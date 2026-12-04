@@ -600,7 +600,12 @@ version: 1
 # ⛔ THE HEAD-DELTA IS A MEASURED READING OF THIS TREE, NOT A BLANKET WORD, and it is stated with
 # the head it was read against: against `origin/main` at the tip this fold takes,
 # `set(fast_pool(head)) - set(fast_pool(main))` is `[]` and the REVERSE difference is `[]` —
-# EMPTY in BOTH directions. ⛔ An earlier cut named `['test_15144_filing_discipline.py']` as the
+# EMPTY in BOTH directions. ⛔ WHAT THE POOL DELTA CANNOT SAY IS `_carry_row_claims`' READING OF THIS BLOCK: over
+# THIS header it returns exactly ONE entry — `test_14371_offline_embed_json.py` at `2.0` — which
+# is the seat the carry arm grades; the `#15170` row is in the map but spelled with no
+# carry-shaped claim, so the arm reads one entry rather than two. Both readings are of the same
+# block, and the difference between them is the point: a set difference counts MEMBERS, a carry
+# claim counts SENTENCES (measured on the header the grader itself reads). ⛔ An earlier cut named `['test_15144_filing_discipline.py']` as the
 # forward member and called it "the filing-discipline pin THIS branch registers in `sdk`", with THREE
 # head-only `durations` keys beside it: that described the PRE-FOLD base, and every one of those rows
 # (`tests/test_15144_filing_discipline.py`; the flat `2.0` keys this and
