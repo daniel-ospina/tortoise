@@ -364,6 +364,9 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
         # the next request fire a SECOND concurrent PATCH for the same key.
         return None
 
+    async def _landed():
+        return True      # the PATCH landed: the window must STAY closed
+
     async def _helper_said_failed():
         # ⛔ THE MOST COMMON FAILURE, AND THE ONE THE SEAM CANNOT SEE:
         # ``update_last_used`` SWALLOWS its own transport failure and returns
@@ -381,7 +384,8 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
 
         for coro, key in ((_boom(), "key-boom"), (_refused(), "key-refused"),
                           (_helper_said_failed(), "key-swallowed"),
-                          (_bound_miss(), "key-boundmiss")):
+                          (_bound_miss(), "key-boundmiss"),
+                          (_landed(), "key-landed")):
             assert auth_mod.last_used_due(key) is True
             assert auth_mod.last_used_due(key) is False, "precondition"
             task = asyncio.ensure_future(coro)
@@ -391,11 +395,11 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
             with contextlib.suppress(BaseException):
                 await task
             await asyncio.sleep(0.01)  # let the done-callback run
-            if key == "key-boundmiss":
+            if key in ("key-boundmiss", "key-landed"):
                 assert auth_mod.last_used_due(key) is False, (
-                    "a BOUND-MISSED write released the window — the worker is "
-                    "still running it, so the next request would submit a "
-                    "second concurrent PATCH for the same key")
+                    f"{key}: the window was RELEASED when nothing was left in "
+                    "flight — the next request re-admits and submits another "
+                    "PATCH, which is #10893 itself")
             else:
                 assert auth_mod.last_used_due(key) is True, (
                     f"{key}: the failed write did NOT release the window — the "
@@ -405,3 +409,64 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
     assert sum(("did not land" in m) or ("may still land" in m)
                for m in logged) == 4, (
         f"a dropped detached write was not reported: {logged}")
+
+
+def test_the_call_site_writes_ONCE_per_window_not_once_per_request(monkeypatch):
+    """⛔ THE WHOLE POINT, PINNED END TO END.
+
+    Mutation-verified (review cycle 4): removing the gate at the call site
+    (`if last_used_due(...)` → `if org.get("key_id")`) or releasing the window on
+    a LANDED write both restore #10893 — one control-plane PATCH per
+    authenticated request — and neither was caught by a test before this one.
+    Two auths in a row must therefore produce exactly ONE write.
+    """
+    import tortoise.hosted_api as ha
+    import tortoise.supabase_control as sc
+
+    writes = []
+
+    def _counting_write(_cp, key_id):
+        writes.append(key_id)
+        return True                     # it landed
+
+    monkeypatch.setattr(sc, "update_last_used", _counting_write)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "resolve_api_key", lambda _cp, _t: {
+        "org_id": "org-t", "key_id": "key-twice", "tier": "free",
+        "graph_namespace": "org_t_g1", "graph_id": None,
+        "scopes": [], "legacy_full_access": True,
+    })
+    monkeypatch.setattr(ha, "first_api_call_pending", lambda _org: False)
+    monkeypatch.setattr(ha, "_publish_default_namespace", lambda _org: None)
+
+    async def _noop_abuse(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(ha, "_abuse_post_auth", _noop_abuse)
+
+    class _Req:
+        class _State:
+            pass
+        state = _State()
+
+        class url:  # a stand-in for starlette's URL object
+            path = "/v1/points"
+        method = "GET"
+
+    async def _offload_in_a_thread(fn, *, op, best_effort=False, **_kw):
+        return await asyncio.get_running_loop().run_in_executor(None, fn)
+
+    monkeypatch.setattr(ha, "_cp_offload", _offload_in_a_thread)
+
+    async def _run():
+        for _ in range(2):
+            await asyncio.wait_for(
+                ha._get_current_org_supabase(_Req(), "tt_test"), timeout=10.0)
+            for task in list(ha._DETACHED_TELEMETRY):
+                await asyncio.wait_for(task, timeout=10.0)
+
+    asyncio.run(_run())
+    assert writes == ["key-twice"], (
+        f"two authenticated requests produced {len(writes)} last_used write(s), "
+        "expected exactly 1 — the coalescing window is not gating the call site "
+        "(or a landed write is releasing it), which is #10893 itself")

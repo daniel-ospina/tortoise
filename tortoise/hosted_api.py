@@ -4132,8 +4132,10 @@ async def _lifespan(app):
                 if pending:
                     _telemetry_logger.warning(
                         "shutdown: %d detached telemetry write(s) still pending "
-                        "after 5 s — their last_used_at bumps may be lost (the "
-                        "next request for those keys retries after one window)",
+                        "after 5 s — those last_used_at bumps may be lost. The "
+                        "RETRY is not lost: the window is released for those "
+                        "keys (or resets with the process), so the next request "
+                        "bumps again immediately",
                         len(pending))
                     for task in pending:
                         task.cancel()
@@ -14032,10 +14034,18 @@ def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
         #: for outcomes where NOTHING is still in flight for this key.
         release = False
         if finished.cancelled():
+            # ⛔ CANCELLATION CANCELS THE AWAIT, NEVER A STARTED THREAD
+            # (CPython #87185, documented on the seam in ``monitoring``). So a
+            # cancelled submission may be a queued one (will never run) or a
+            # RUNNING one (may still land) — indistinguishable from here. NOT
+            # released, for the same reason the bound-miss arm is not: a release
+            # would let the next request submit a second concurrent PATCH for the
+            # same key. The cost of not releasing is at most one window of
+            # staleness, and the next process starts with an empty window.
             _telemetry_logger.warning(
-                "detached telemetry %r was cancelled before it completed; the "
-                "last_used bump for key %r did not land", op, key_id)
-            release = True
+                "detached telemetry %r was cancelled; the last_used bump for "
+                "key %r may or may not have landed (a started worker cannot be "
+                "cancelled)", op, key_id)
         else:
             exc = finished.exception()
             if exc is not None:

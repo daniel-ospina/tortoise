@@ -1720,8 +1720,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # a per-call cost on the cold path. What it removes
             # is the same-key PATCH on the loop the first time each window opens.
             # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
-            # ``resolve_api_key`` above is UN-threaded (2 sequential PostgREST
-            # round trips on the event loop; its OAuth twin is ``to_thread``'d
+            # ``resolve_api_key`` above is UN-threaded (3+ sequential PostgREST
+            # round trips on the event loop — ``api_keys``, the orgs row, the
+            # ``graphs`` row, plus a lineage read per ancestor; ``monitoring``'s
+            # seam docstring counts up to 8; its OAuth twin is ``to_thread``'d
             # for exactly this reason). Left untouched here — a separate defect,
             # not a claim of this change.
             try:
