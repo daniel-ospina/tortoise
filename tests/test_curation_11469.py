@@ -1268,11 +1268,14 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
     # A SOURCE (`productSpec`) is also carried and filed, and it DOES lose its pack
     # attribution when the catalog dies (measured: `rows_without_pack` 0 -> 1), so it
     # catches total catalog loss just as this arm does. What it cannot catch is a
-    # regression on the POINT axis ITSELF: with a source fixture the test stays green
-    # even when every namespaced POINT kind stops resolving — measured, by dropping
-    # the namespaced-prefix resolution for the `pointKind` bucket only — because the
-    # source path never consults that bucket. Points are the population the census is
-    # dominated by, so only the point arm covers that regression.
+    # regression on the POINT axis ITSELF: measured by dropping the namespaced-prefix
+    # resolution for the `pointKind` bucket only, the arm's TWO-VALUE COMPARISON stays
+    # green in both catalog states — the source path never consults that bucket, so it
+    # cannot distinguish them. ⛔ That comparison is not the whole test: the
+    # fixture-independent `pack_for` assertion under the mapping load reds on exactly
+    # that regression WHICHEVER fixture the arm ships, so the sentence is about the
+    # census arm and not about "the test". The census arm keeps the POINT row because
+    # Points are the population it is dominated by.
     healthy_mapping, healthy_note = C.load_pack_kind_map()
     assert healthy_note is None, f"this test needs a loadable catalog, got: {healthy_note!r}"
     assert C.pack_for("product-strategy:jobToBeDone", "point", healthy_mapping) == "product-strategy"
