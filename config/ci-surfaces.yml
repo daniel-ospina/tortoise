@@ -228,8 +228,8 @@ version: 1
 # re-packs the greedy bins by +0.2 s, and the worst shard stays on the same 27 m
 # includes" either. ONE bin move happens at this delta, and it is THIS lane's: the ONE added `#15170` `core`
 # registration re-packs the greedy bins by +0.2 s, and the worst shard stays on the same 27 m
-# watchdog. ⛔ THIS CLAUSE
-# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
+# watchdog. ⛔ THIS CLAUSE IS THE SET DIFFERENCE —
+# `set(fast_pool(head)) - set(fast_pool(main))` — and the reading is stated ONCE, in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins are
