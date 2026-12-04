@@ -598,6 +598,13 @@ def _is_the_single_def(tree: ast.AST, name: str) -> bool:
             and node.name == name]
     if len(defs) != 1:
         return False
+    # ⛔ A DECORATED `def` DOES NOT BIND THE FUNCTION (review delta, MEASURED): the decorator runs
+    # and the name receives ITS RETURN VALUE, so the "exactly one def, and nothing else" contract is
+    # already false — a `@_wrap` returning `{}` puts a second `{}` behind the resolver's name inside
+    # the one module the exemption covers, and the scan certified BOUNDED. Measured True before this
+    # arm; every other second-binding family here was already refused.
+    if defs[0].decorator_list:
+        return False
     if _binds_through_an_import(tree, name) or _binds_through_a_pattern(tree, name):
         return False
     # ⛔ A STAR IMPORT BINDS WITH NO NODE TO GRADE (review cycle 10, MEASURED): it was
@@ -862,6 +869,23 @@ def _nested_scope_binds(scope: ast.AST, name: str) -> bool:
         if (args.vararg is not None and args.vararg.arg == name) or \
                 (args.kwarg is not None and args.kwarg.arg == name):
             return True
+    # ⛔ A DECLARATION IS NOT A BINDING (review delta, MEASURED — it REGRESSED a refusal).
+    # `nonlocal name` / `global name` ANNOUNCES that the name refers to the ENCLOSING (or module)
+    # binding, so an `Assign` under that declaration writes OUR dict rather than creating a local.
+    # Counting the Assign as a local bind exempted exactly the one nested shape that provably
+    # mutates what we spread:
+    #
+    #     def _refetch():
+    #         nonlocal socket_kwargs
+    #         socket_kwargs = {}        # our dict, emptied
+    #     _refetch()
+    #     guarded_client(F, host='h', **socket_kwargs)   # scan said BOUNDED
+    #
+    # The own-scope arm already refuses this declaration (`replaceable from another scope`); this
+    # is the same fact one scope in, and the transitive nested rule must not exempt it.
+    for node in _own_scope_nodes(scope):
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+            return False
     for node in _own_scope_nodes(scope):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = (node.targets if isinstance(node, ast.Assign)
@@ -1648,3 +1672,115 @@ def test_graph_viz_fallback_matches_the_product_defaults(monkeypatch):
     mod = _graph_viz_connection_module(monkeypatch)
     assert mod.FALLBACK_SOCKET_CONNECT_TIMEOUT == _DB_CONNECT_TIMEOUT_DEFAULT
     assert mod.FALLBACK_SOCKET_TIMEOUT == _DB_SOCKET_TIMEOUT_DEFAULT
+
+
+#: ⛔ ONE TEST, MANY INPUTS — the granularity the 749-line catalogue got wrong, without giving
+#: up DISCRIMINATION. The owner ruling the two-control test above cites is about *one fixture per
+#: shape* ("10 overly granular tests are worse than 1 bigger test … coverage is counted in
+#: behaviours, never assertions"); it is not a licence for the guard's arms to go ungraded, which is
+#: what the collapse left: neutering the store census, the allow-list default, the shadowed-consumer
+#: set, the pattern family, the import alias, the nested-scope rule or the own-scope
+#: `global`/`nonlocal` refusal all left the suite GREEN (measured, review delta). This is ONE
+#: behaviour ("an unproven read bound is refused") over a table of inputs — the bigger test the
+#: ruling asks for, not a third layer watching the second.
+_BOUND_REFUSALS = (
+    # (source fragment inserted after the resolver read, why)
+    ("    socket_kwargs = {}\n", "a REBOUND local"),
+    ("    socket_kwargs['socket_timeout'] = None\n", "a MUTATED subscript"),
+    ("    _p = socket_kwargs.pop\n    _p('socket_timeout', None)\n", "an EXTRACTED bound method"),
+    ("    strip(bounds=socket_kwargs)\n", "a KEYWORD argument to a non-consumer"),
+    ("    _kill(socket_kwargs)\n", "a POSITIONAL argument to a non-consumer"),
+    ("    from imphelper import EMPTY as socket_kwargs\n", "an IMPORT ALIAS rebinding"),
+    ("    match {'b': {}}:\n        case {'b': socket_kwargs}:\n            pass\n",
+     "a `match` MAPPING capture"),
+    ("    match []:\n        case [*socket_kwargs]:\n            pass\n", "a `match` STAR pattern"),
+    ("    match {}:\n        case {**socket_kwargs}:\n            pass\n", "a `match` REST pattern"),
+    ("    def g():\n        socket_kwargs.pop('socket_timeout', None)\n    g()\n",
+     "a nested CLOSURE sink"),
+    ("    class C:\n        socket_kwargs['socket_timeout'] = None\n", "a CLASS BODY"),
+    ("    def g():\n        nonlocal socket_kwargs\n        socket_kwargs = {}\n    g()\n",
+     "a `nonlocal` REBIND"),
+    ("    def give():\n        return socket_kwargs\n    g = give()\n"
+     "    g.pop('socket_timeout', None)\n", "a nested RETURN escape"),
+)
+
+
+def _bound_in_source(src: str, *, resolver_home: bool = False) -> bool:
+    """Does the guard certify the construction in ``src`` as read-bounded?"""
+    tree = ast.parse(src)
+    call = _spread_of(tree)
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    return _carries_a_read_bound(
+        call, _enclosing_function(call, parents), tree, resolver_home)
+
+
+def test_an_unproven_read_bound_is_refused_across_the_evasion_families():
+    """One behaviour, a table of inputs — and every arm behind it is DISCRIMINATING.
+
+    Each row below was measured to be REFUSED, and each row is the reason one specific arm exists:
+    neutering that arm turns its row green (this is how the review-delta sweep found the arms
+    ungraded). The controls at the end mean the test cannot be satisfied by refusing everything.
+
+    ⚠️ TWO ARMS ARE REDUNDANT WITH THE ALLOW-LIST AND CANNOT BE PINNED BY A ROW: the "exactly ONE
+    store" census and the keyword-to-a-non-consumer branch. Measured, neutering either leaves every
+    row green, because the allow-list's trailing `return False` refuses the same shapes anyway. The
+    rows still pin the BEHAVIOUR (which is the contract) but they are not offered as discrimination
+    for those two lines — a reader should know which arms are load-bearing. The `global`/`nonlocal`
+    shapes, by contrast, are load-bearing twice over: the own-scope arm refuses a construction under
+    a `global` declaration, and `_nested_scope_binds`'s declaration arm refuses a nested `nonlocal`
+    REBIND (that one REGRESSED when the transitive rule first landed — a `nonlocal` assign was
+    counted as a local bind, which is the exact inversion the declaration means).
+    """
+    for fragment, why in _BOUND_REFUSALS:
+        src = ("def f():\n"
+               "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+               f"{fragment}"
+               "    guarded_client(F, host='h', **socket_kwargs)\n")
+        assert not _bound_in_source(src), (
+            f"{why} hands the constructor a dict with no proven read bound — the #3065 "
+            "`recv()` hang ships green if this is accepted")
+
+    # Controls: the one shape production uses, and one read that is not an evasion.
+    assert _bound_in_source(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n")
+    assert _bound_in_source(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def _unrelated():\n"
+        "        return 1\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), (
+        "a nested scope that never mentions the dict must not block the spread")
+
+    # The construction's OWN scope declaring `global` — the arm that refuses it is separate from
+    # the nested-scope rule, and neutering it ACCEPTS this shape (measured), so it is pinned here
+    # with the module-global it reads.
+    assert not _bound_in_source(
+        "socket_kwargs = {}\n"
+        "def f():\n"
+        "    global socket_kwargs\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), (
+        "a `global` declaration in the construction's own scope makes the local replaceable from "
+        "anywhere — remove that arm and this is ACCEPTED with the constructor receiving `{}`")
+
+    # The narrowed home-module exemption: a DECORATED resolver binds the decorator's
+    # return value, so it is a second binding and must be refused even in its own module.
+    assert not _bound_in_source(
+        "@_wrap\n"
+        "def _bounded_server_socket_kwargs(): return {'socket_timeout': 1}\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n", resolver_home=True), (
+        "a DECORATED resolver is a second binding — the name receives the decorator's "
+        "return value, not the `def`")
+    assert _bound_in_source(
+        "def _bounded_server_socket_kwargs(): return {'socket_timeout': 1}\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n", resolver_home=True), (
+        "the resolver's own UNDECORATED `def` is what the home exemption exists for")
