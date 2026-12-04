@@ -3569,7 +3569,7 @@ surfaces:
   # CONTRACT on a REAL projection (a `FalkorProjection` resolves nothing, so the
   # pass is a permanent silent no-op; `proj.g` evicts — the non-vacuity arm), and
   # that a DEFAULT deployment ranks nothing at all. Hermetic on the fake handle;
-  # the six cases that need a real graph are `skipif`-guarded on redislite.
+  # the seven cases that need a real graph are `skipif`-guarded on redislite.
   - test_13989_eviction_arming.py
   - test_14853_search_door.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows

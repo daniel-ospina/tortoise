@@ -783,10 +783,17 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     lands the org EXACTLY on the stop — and `used >= refuse_at` refuses, so a
     caller who takes that figure for the target sheds to it and is refused
     anyway. It is therefore published as ``per_graph_target_at_stop_boundary_mb``
-    and ``admits_at_stop_boundary`` says, computed rather than assumed, that the
-    boundary does NOT admit. What DOES admit is any figure strictly below it, and
-    such a figure exists exactly when the retired bytes alone sit strictly under
-    the stop — which is what ``reachable_at_stop`` reports.
+    and ``admits_at_stop_boundary`` says, **computed** rather than assumed,
+    whether that boundary admits. ⛔ **THAT IS THE OVER-BUDGET CASE, AND ONLY
+    THAT ONE (review round 9, P2-5).** An org already at or under the stop has no
+    excess to shed: ``shed_target_mb`` returns the graph's WHOLE size, the
+    boundary leaves the org exactly where it already was — under the stop — and
+    ``admits_at_stop_boundary`` is **True**. So the field is not "always False";
+    it is whatever the arithmetic says at these inputs, which is why it is
+    published rather than assumed. When the boundary does not admit, what DOES
+    is any figure strictly below it, and such a figure exists exactly when the
+    retired bytes alone sit strictly under the stop — which is what
+    ``reachable_at_stop`` reports.
     """
     from tortoise import allowance_gate
     from tortoise.projection_eviction import shed_target_mb
@@ -1051,6 +1058,39 @@ def reset_graph(db: Any, graph: str, *, execute: bool) -> bool:
     return True
 
 
+def _mint_guard(db: Any, graph: str, *, execute: bool) -> str | None:
+    """Why this run must NOT proceed, or ``None`` when it may.
+
+    ⛔ THE GUARD IS A FUNCTION SO EVERY ONE OF ITS FOUR ANSWERS IS PINNED BY A
+    TEST (review round 9, P2-2/P2-3). Inline in `main` only two of them were
+    reachable — held and absent, both on a real store — so two silent regressions
+    were green: `_graphs_held` answering ``True`` on an unreadable list (the
+    read-only run mints again, which is the round-8 defect returning), and this
+    predicate losing its ``execute`` exemption (the documented reproduce command
+    becomes `exit 3 … Pass --execute` while telling the operator to pass the flag
+    they just passed).
+
+    ``--execute`` is exempt and asks the store NOTHING: it is the documented way
+    to CREATE a graph (`reset_graph` + `build_graph`), so an absent graph is the
+    expected input there, not a refusal.
+    """
+    if execute:
+        return None
+    held = _graphs_held(db, graph)
+    if held is True:
+        return None
+    if held is False:
+        return (
+            f"could not measure: the store does not hold {graph!r} — a run "
+            f"without --execute does not CREATE it (the first GRAPH.QUERY "
+            f"would), so there is nothing here to measure. Pass --execute to "
+            f"build the fixture, or name a graph the store holds.")
+    return (
+        f"could not measure: the store's graph list could not be read, so "
+        f"whether {graph!r} exists is UNKNOWN — refusing rather than minting it "
+        f"with the first GRAPH.QUERY.")
+
+
 def _graphs_held(db: Any, graph: str) -> bool | None:
     """Is *graph* in the store? ``None`` when the store could not be asked.
 
@@ -1255,20 +1295,12 @@ def main(argv: list[str] | None = None) -> int:
         # ⛔ THE QUESTION IS ASKED OF `GRAPH.LIST`, which does not mint, and an
         # UNREADABLE list is its own answer: `_graphs_held` returns `None` there
         # and the run refuses. "I could not tell whether it exists" is not a
-        # licence to create it.
-        held = _graphs_held(probe.db, args.graph)
-        if not args.execute and held is not True:
-            print(
-                f"could not measure: the store does not hold {args.graph!r} — a "
-                f"run without --execute does not CREATE it (the first "
-                f"GRAPH.QUERY would), so there is nothing here to measure. Pass "
-                f"--execute to build the fixture, or name a graph the store "
-                f"holds."
-                if held is False else
-                f"could not measure: the store's graph list could not be read, "
-                f"so whether {args.graph!r} exists is UNKNOWN — refusing rather "
-                f"than minting it with the first GRAPH.QUERY.",
-                file=sys.stderr)
+        # licence to create it. The predicate itself is `_mint_guard` below, so
+        # the three read-only answers AND the `--execute` exemption are pinned by
+        # their own arms instead of being reachable only through a full `main`.
+        refusal = _mint_guard(probe.db, args.graph, execute=args.execute)
+        if refusal is not None:
+            print(refusal, file=sys.stderr)
             return 3
         reset = reset_graph(probe.db, args.graph, execute=args.execute)
     finally:

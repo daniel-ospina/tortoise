@@ -1184,29 +1184,41 @@ def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
     store = str(tmp_path / "open_pair.db")
     seed = Real(store, graph_name="tortoise")
     seed.close()
-    # ⛔ THE TARGET EXISTS, on purpose (review round 8). A read-only run on a name
-    # the store does not hold is now REFUSED (see
-    # `test_a_read_only_run_does_not_MINT_an_absent_graph`) rather than measured
-    # into existence, so this arm — whose subject is a run that COMPLETES — seeds
-    # the graph it measures and leaves the absence case to its own test.
-    target = Real(store, graph_name="sha13989a")
+    # ⛔ THE TARGET EXISTS, WITH NO INDEXES (review round 8, sharpened in round
+    # 9). A read-only run on a name the store does not hold is now REFUSED (see
+    # `test_a_read_only_run_does_not_MINT_an_absent_graph`), so this arm — whose
+    # subject is a run that COMPLETES — seeds the graph it measures. It is minted
+    # with a bare `RETURN 1` under the flag PAIR, i.e. the key exists and NOTHING
+    # else does: `ensure_indexes` is the write that leaves `GRAPH.LIST` unchanged
+    # (measured: a default open of an EXISTING graph leaves the list at
+    # `['sha13989a', 'tortoise']` while adding 6 indexes), so a store proof that
+    # only reads `GRAPH.LIST` cannot see the DDL at all.
+    target = Real(store, graph_name="sha13989a", skip_health_check=True,
+                  ensure_indexes=False)
+    target.g.query("RETURN 1")
     target.close()
 
     opened: list[dict] = []
     opened_projs: list[object] = []
-    graphs_after_open: list[list[str]] = []
+    writes_after_open: list[tuple[list[str], int]] = []
+
+    def _index_count(proj) -> int:
+        return len(proj.g.query("CALL db.indexes()").result_set)
 
     def factory(**kwargs):
         opened.append(dict(kwargs))
         # `get` with the REAL defaults on purpose: a regression must redden on the
-        # STORE assertion below (the graph got minted), not on a KeyError from a
-        # kwarg that stopped being passed — the write is the defect.
+        # STORE assertion below (the graph got minted / indexed), not on a KeyError
+        # from a kwarg that stopped being passed — the write is the defect.
         real = Real(store, graph_name=kwargs["graph_name"],
                     skip_health_check=kwargs.get("skip_health_check", False),
                     ensure_indexes=kwargs.get("ensure_indexes", True))
         opened_projs.append(real)
-        # THE MEASUREMENT: the store's graph list the instant this open returned.
-        graphs_after_open.append(sorted(real.db.list_graphs()))
+        # THE MEASUREMENT: the WHOLE store write surface the instant this open
+        # returned — the graph list (a mint) AND the index count (a DDL write that
+        # a mint-only reading is blind to).
+        writes_after_open.append(
+            (sorted(real.db.list_graphs()), _index_count(real)))
         return real
 
     monkeypatch.setattr(projection_module, "FalkorProjection", factory)
@@ -1218,13 +1230,18 @@ def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
                       "--sources", "0", "--out", str(out)])
     assert code == 0, "a read-only run is still a run that measures"
     # ⛔ THE PROOF, ON THE STORE, FIRST — because the WRITE is the defect, not the
-    # kwarg: with either flag at its default the FIRST construction adds the graph
-    # (`sha13989a`) to `GRAPH.LIST`, and this is the assertion that reddens.
-    assert graphs_after_open, "the factory was never called"
-    for graphs in graphs_after_open:
+    # kwarg: with either flag at its default the FIRST construction either MINTs
+    # the graph or adds its 6 indexes, and this is the assertion that reddens.
+    # Both halves are read because the two flags cover different writes, and the
+    # mint-only reading the round-8 arm used could not see the DDL at all.
+    assert writes_after_open, "the factory was never called"
+    for graphs, indexes in writes_after_open:
         assert graphs == ["sha13989a", "tortoise"], (
             "opening the projection MINTED a graph — the constructor's health "
-            f"probe/DDL wrote to a 'read-only' run: {graphs}")
+            f"probe wrote to a 'read-only' run: {graphs}")
+        assert indexes == 0, (
+            "opening the projection issued schema DDL — the constructor added "
+            f"{indexes} index(es) to a 'read-only' run")
     # …and the arguments the pin above rests on, so a future regression names the
     # flag it dropped instead of only the symptom.
     assert len(opened) >= 2, opened
@@ -1240,6 +1257,7 @@ def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
         f"{[getattr(p, '_closed', None) for p in opened_projs]}")
 
 
+@pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
 def test_a_read_only_run_does_not_MINT_an_absent_graph(
         monkeypatch, tmp_path, capsys):
     """⛔ "READ-ONLY" WAS FALSE AT THE FIRST `GRAPH.QUERY` (review round 8, P2-1).
@@ -1291,6 +1309,63 @@ def test_a_read_only_run_does_not_MINT_an_absent_graph(
     assert graphs == ["tortoise"], (
         "the read-only run MINTED the absent graph with its first GRAPH.QUERY: "
         f"{graphs}")
+
+
+def test_the_mint_guard_answers_all_FOUR_ways(monkeypatch, tmp_path):
+    """⛔ EVERY ANSWER OF THE GUARD IS PINNED, NOT JUST THE TWO A RUN CAN SHOW
+    (review round 9, P2-2/P2-3).
+
+    Inline in `main` only "held" and "absent" were reachable, both on a real
+    store, so two silent regressions were green:
+
+      * `_graphs_held` answering `True` on an UNREADABLE list — the read-only run
+        mints the graph again, which is the round-8 defect returning, with the
+        README still publishing the fail-closed promise; and
+      * the `execute` exemption disappearing — the documented reproduce command
+        (`--execute` on a graph a fresh lane container does not hold) becomes
+        `exit 3 … Pass --execute` while telling the operator to pass the flag
+        they just passed.
+
+    `--execute` is also asserted to ask the store NOTHING: an exempt run must not
+    depend on an unreadable `GRAPH.LIST`.
+    """
+    tool = _tool()
+
+    class _Held(_DB):
+        def list_graphs(self):
+            return ["sha13989a"]
+
+    class _Absent(_DB):
+        def list_graphs(self):
+            return []
+
+    class _Unreadable(_DB):
+        def list_graphs(self):
+            raise RuntimeError("GRAPH.LIST timed out")
+
+    class _Watched(_Unreadable):
+        asked = 0
+
+        def list_graphs(self):
+            type(self).asked += 1
+            return super().list_graphs()
+
+    # 1 — held: no refusal, the run proceeds.
+    assert tool._mint_guard(_Held(), "sha13989a", execute=False) is None
+    # 2 — absent: refuse, and the message says the graph is not there.
+    absent = tool._mint_guard(_Absent(), "sha13989a", execute=False)
+    assert absent is not None and "does not hold" in absent, absent
+    # 3 — UNREADABLE: refuse too. "I could not tell" is not a licence to create.
+    unknown = tool._mint_guard(_Unreadable(), "sha13989a", execute=False)
+    assert unknown is not None and "UNKNOWN" in unknown, unknown
+    # 4 — `--execute` is exempt at every answer, and asks the store nothing.
+    watched = _Watched()
+    assert tool._mint_guard(watched, "sha13989a", execute=True) is None
+    assert watched.asked == 0, (
+        "the --execute exemption consulted GRAPH.LIST — an exempt run must not "
+        "depend on a list it does not need")
+    for db in (_Held(), _Absent(), _Unreadable()):
+        assert tool._mint_guard(db, "sha13989a", execute=True) is None, db
 
 
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):
