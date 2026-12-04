@@ -203,6 +203,11 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #         team_{ORG} BEFORE step 2, org_{ORG} after); backups/{ORG}/{ts}_{rnd}/… for the
 #         by-name copy above — and in every case manifest.graph_name == that namespace,
 #         plus the read-back coverage `create_backup` already performed.
+#         ⛔ AND THE LABEL PROVES NOTHING BY ITSELF: `manifest.graph_name` is the string the
+#            caller passed, so the discriminating leg is the SOURCE — require
+#            `manifest.node_count` == `db.select_graph("org_{ORG}").query("MATCH (n) RETURN
+#            count(n)")`, read on the same handle you passed as `proj.g`. Without that leg a
+#            dump of `team_{ORG}` labelled `org_{ORG}` passes both of the others.
 #         ⛔ Step 5 DELETES the per-GRAPH prefixes — copy those dumps out of the
 #            product's pool first (Step 5 carries the requirement). `backups/{ORG}/default/…`
 #            is not reachable that way: a default graph can never become a tombstone.
@@ -217,11 +222,20 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #       org_id=ORG, graph_name="org_{ORG}")` (hosted_backup.py:2378) — the same function
 #       the sweep itself calls (backup_sweep.py:2194). Omitting `graph_id` keeps the
 #       LEGACY FLAT key shape `backups/{ORG}/{ts}_{rnd}/…` (:2308-2318); it encrypts with
-#       the configured backup key, writes `manifest.graph_name`, uploads, and PROVES
-#       coverage by destination read-back (`verify_ledger`, :2494). ⛔ NOT `dump_graph`
-#       (:549) — that is a pure export: no upload, no manifest, no encryption, no
-#       read-back, and its own counts are "never the reference for whether the dump is
-#       complete" (:809).
+#       the configured backup key, writes `manifest.graph_name`, uploads, and reads the
+#       artifact back (`verify_ledger`, :2496). ⛔ NOT `dump_graph` (:549) — a pure export:
+#       no upload, no manifest, no encryption, no read-back, and its own counts are
+#       "never the reference for whether the dump is complete" (:810).
+#    ⛔ **AND `graph_name=` IS ONLY A LABEL — `proj.g` IS WHAT GETS READ.** Every byte comes
+#       from `dump_graph(proj.g, graph_name=graph_name)` (:2402), and inside it `graph_name`
+#       is used solely for error messages and the returned label (:701-803) — no query is
+#       scoped by it. The sweep is self-consistent by construction (`proj =
+#       SimpleNamespace(g=g)` where `g = db.select_graph(graph_name)`, backup_sweep.py:2189,
+#       :1838); an operator's call is NOT. So bind the handle explicitly:
+#         g = db.select_graph("org_{ORG}")
+#         create_backup(SimpleNamespace(g=g), registry, storage, org_id=ORG, graph_name="org_{ORG}")
+#       — and see the verify block: without binding, `manifest.graph_name` echoes whatever
+#       string you typed and a dump of `team_{ORG}` would pass every leg.
 #    So: sweep for the rows it can see, PLUS that by-name dump for the namespace the
 #    tenant actually writes to. A dump that follows the sweep alone backs up 36 MB of
 #    residue and none of the data.
