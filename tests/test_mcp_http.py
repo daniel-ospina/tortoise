@@ -2346,8 +2346,8 @@ class TestSC5IndexFilesSurface:
             "tortoise_index_sources_from_directory missing from TOOL_REGISTRY")
         assert entry.http_policy is False, "must be http_policy=False (#329 filesystem walk)"
         assert entry.sdk_method == "index_sources_from_directory"
-        assert entry.annotations.readOnlyHint is False
-        assert entry.annotations.destructiveHint is True
+        assert entry.annotations.read_only_hint is False
+        assert entry.annotations.destructive_hint is True
         assert "tortoise_index_sources_from_directory" not in HTTP_ALLOWED
         # description carries the corpus_name guidance line (cycle-21)
         assert "corpus_name" in entry.description
