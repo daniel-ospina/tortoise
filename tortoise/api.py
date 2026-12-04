@@ -25,10 +25,10 @@ from .ids import now_iso, ulid
 # shared with the SDK doors and the hosted surfaces — see the leaf module.
 from .kind_fallbacks import named_kind
 
-# #11825: an :Event carries no lifecycle, so this door — the THIRD one onto an
-# Event node, after `create_entity` and `_update_entity` — refuses the terminal
-# half of the status vocabulary too. `live` is the leaf status module (it
-# imports nothing from here), so this adds no cycle.
+# #11825 → #15147: an :Event's lifecycle is the DECISION STATE TABLE, and this
+# door — the THIRD one onto an Event node, after `create_entity` and
+# `_update_entity` — runs the same guard, so the table holds here too. `live` is
+# the leaf status module and imports nothing from here, so this adds no cycle.
 from .live import label_names_an_event, refuse_event_lifecycle_state
 
 # #2782: the money value's WRITE gate, at the one seam that bypasses

@@ -345,9 +345,9 @@ def enumerate_ended(graph, *, entity_type: str = "point", kind: str | None = Non
     if entity_type not in FAMILIES:
         raise ValueError(
             f"ended_scope answers for the knowledge kinds that have a lifecycle "
-            f"({', '.join(sorted(FAMILIES))}) — not {entity_type!r}. An Event has "
-            f"no lifecycle (design §8) and an Operator/Source has no ending this "
-            f"model defines, so there is no ended population to enumerate."
+            f"({', '.join(sorted(FAMILIES))}) — not {entity_type!r}. An Event's "
+            f"ending is the DECISION lifecycle's (`endedAt`/`status`, #15147) and "
+            f"has its own read; an Operator/Source has no ending here at all."
         )
     # ``kind`` is NARROWED ON, never ignored: a caller that named one kind and
     # got the whole family back would read an enumeration of everything as the

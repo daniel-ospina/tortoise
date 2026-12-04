@@ -25413,7 +25413,7 @@ class TortoiseSDK:
             if missing_ok:
                 return None
             raise ValueError(f"No point {point_id!r}")
-        # ── #11825 → the LIFECYCLE doors: an `:Event` has no lifecycle ──
+        # ── #11825/#15147 → the LIFECYCLE doors: an `:Event`'s lifecycle is ──
         # The three terminalizing doors (`retract_point` / `supersede_point` /
         # `invalidate_point`) reach this guard BEFORE any write, and each of them
         # writes a TERMINAL status — so a node carrying BOTH `:Point` and
@@ -25462,9 +25462,9 @@ class TortoiseSDK:
         ).result_set[0][0]):
             raise ValueError(
                 f"Point {point_id!r} carries the :Event label — {method} "
-                f"cannot terminalize it: an :Event has no lifecycle, so a "
-                f"terminal status would store a value no reader names and no "
-                f"retrieval leg filters (#11825)")
+                f"cannot terminalize it: an :Event's lifecycle is the DECISION "
+                f"state table (`status`/`endedAt`/`outcome`), so a Point-lane "
+                f"terminal word is a value no reader names (#11825/#15147)")
         if kind == "operator" and not allow_operator:
             raise ValueError(
                 f"Point {point_id!r} is an operator — {method} is for "
@@ -57413,9 +57413,9 @@ class TortoiseSDK:
                 # It runs HERE — once, inside the loop, AFTER a mounted
                 # `:Subject`/`:Object` row is known to exist — and not at the top
                 # of the block: the same props bag also addresses `:Event`s, and
-                # an Event has no lifecycle (#11825 / the design's §8), so its
-                # writer-supplied `status` must stay untouched until S7 retires
-                # it. A lifecycle node's word is normalised (re-spelling,
+                # an Event's `status` is the DECISION lifecycle's word (#15147),
+                # normalised by its own guard — so it stays untouched here.
+                # A lifecycle node's word is normalised (re-spelling,
                 # `archived`/`retracted` → `deprecated`) or refused with a
                 # performable repair (`outdated`, the position words), and EVERY
                 # key that renders as `status` is rewritten to the canonical word
@@ -58376,7 +58376,7 @@ class TortoiseSDK:
         # is correct for both now, so the door is ONE call: a re-spelling or a
         # declared synonym is normalised into `props` (the value the fold
         # stores), and `outdated` / a position word is refused with the repair
-        # named. `:event` is untouched — an Event has no lifecycle (#11825).
+        # named. `:event` is untouched — `status` there is the decision lifecycle's.
         if t in ("subject", "object"):
             # ⛔ A write that names `status` TWICE is not a write this door can
             # reason about, and guessing is a BYPASS — the same refusal the
