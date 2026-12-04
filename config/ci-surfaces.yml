@@ -120,15 +120,6 @@ version: 1
 # `[]`, and no `durations` row moves either (stated once, in the head-delta
 # paragraph below). ⛔ THE
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive — the delta at THIS head is stated ONCE, in the
-# head-delta paragraph below (this branch's `sdk` registration and its THREE head-only `durations`
-# keys); the ONE `core` row this lane had also queued (`tests/test_15170_record_tenant_count.py`)
-# is `main`'s own `#15198` landing and sits in BOTH manifests here. ⛔ THE
-# SET DIFFERENCE below, not by a possessive — at THIS head it is ONE added `core` registration
-# (named in the head-delta paragraph below), with an EMPTY reverse difference and NO added
-# `durations` key on either side. (`tests/test_15170_record_tenant_count.py`, the row an earlier cut
-# of this clause named, is `main`'s own `#15198` landing and sits in BOTH manifests here — stated
-# once, in the head-delta paragraph below.) ⛔ THE
 # SET DIFFERENCE below, not by a possessive — at THIS head it is EMPTY IN BOTH DIRECTIONS: no added
 # registration and no added `durations` key, because the ONE row this change once queued
 # (`tests/test_10893_shared_graph_connection.py`) is `origin/main`'s own now that `#15214` MERGED,
@@ -161,6 +152,9 @@ version: 1
 # head's manifest contribution is NONE, stated ONCE in the head-delta paragraph below: the `core`
 # registration this lane once added is `main`'s since `#15198` (`ea5ba926f28a`), and nothing in
 # `durations` moves — the two rows an earlier cut credited here belong to
+# head's manifest contribution is stated ONCE, in the head-delta paragraph below: NOTHING — the
+# ONE `core` registration this lane had queued is `main`'s own `#15198` landing, and nothing moves
+# in `durations` — the two rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
@@ -176,6 +170,7 @@ version: 1
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
 # NONE, and it is stated ONCE, there: both set differences are empty and no `durations` row moves.
+# stated ONCE, there: EMPTY in both directions.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -192,11 +187,22 @@ version: 1
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
 # packs ten shards at 795.2 s (a, b, d, e, f, h, i, j, k, l) and two at 795.3 s (c, g), so
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), beside `main`'s
+# own `tests/test_15170_record_tenant_count.py` (`core`, #15198 — the `#15170`
+# tenant-count artifact: the file had no classification at all, which is the
+# `manifest-integrity` drift the registration repairs), and beside `main`'s own
+# `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
+# pin; it holds NO `durations` entry, so it takes the header default) — the verb
+# packs ten shards at 795.2 s (a, b, d, e, f, h, i, j, k, l) and two shards at 795.3 s (c, g), so
 # `ceil(795.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 795.3 = 2.0370) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
+# every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
+# the pool (`tests/test_12372_entity_type_dropped.py`,
+# `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
+# `tests/test_12582_kind_typeerror.py`) and the ONE row IT ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
 # that the pre-`#14916` tree did not) MINUS the four suite files it RETIRED FROM THE POOL
 # (`tests/test_12372_entity_type_dropped.py`,
@@ -249,6 +255,12 @@ version: 1
 # the graded clause above states THIS tree's split, re-derived with the verb rather than inferred
 # from the manifest. ⛔ THIS CLAUSE
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
+# that the pre-`#14916` tree did not) — PLUS two later `main` registrations that re-packed the bins
+# after this clause was first derived: `#15164`'s `api` row (`tests/test_14919_rest_ingest.py`,
+# `durations` 8.4 s) and `#15163`'s `sdk` row (`tests/test_15144_filing_discipline.py`, flat
+# default), which together moved the light shards from `e`/`i` to `c`/`g` and the pair from
+# `794.1 / 794.0` through `794.8 / 794.7` to `795.2 / 795.3`.
+# ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is EMPTY IN BOTH DIRECTIONS
@@ -257,10 +269,11 @@ version: 1
 # keys-only-head, keys-only-main and VALUE-diff sets are all `[]`).
 # ⛔ THE TWO EMISSIONS ARE THE SAME SPLIT, and that is a MEASUREMENT of both trees with the verb,
 # not an inference from the equal pools: `--emit-push-matrix` on this head and on `origin/main`
-# prints ten at `794.1` s (`a,b,c,d,f,g,h,j,k,l` — the two light shards are `e` and `i`) and two at
-# `794.0` s on BOTH sides. The `793.9` / `(f, l)` split an earlier cut of this clause carried was a
-# real reading of an EARLIER `origin/main` and is STALE now, which is why the figure is re-derived
-# per tree rather than carried.
+# prints ten at `795.2` s (`a,b,d,e,f,h,i,j,k,l` — the two light shards are `c` and `g`) and two at
+# `795.3` s on BOTH sides. The `794.8` / `794.7` (`d`, `h`) split and the `794.1` / `794.0` (`e`,
+# `i`) and `793.9` / `(f, l)` ones earlier cuts of this clause carried were real readings of
+# EARLIER `origin/main` revisions and are STALE now — `#15164`'s and `#15163`'s rows re-packed
+# them — which is why the figure is re-derived per tree rather than carried.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE DELTA WAS ONE ADDED `core` ROW and that the bins moved.
 # That was true only WHILE THIS CHANGE WAS AN OPEN PR, whose head predated `origin/main` gaining the
 # row; `#15214` has since MERGED, so the row is `main`'s and the delta is empty. The correction was
@@ -424,9 +437,10 @@ version: 1
 # row's note is rewritten. The case count this row used to stale
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the figures are re-derived on BOTH trees
 # with the verb rather than carried from either: `--emit-push-matrix` prints the SAME split here and
-# on `origin/main` — ten at `794.1` s, two at `794.0` s, the two light shards `e` and `i` — because
-# the pools are equal. The `793.9` / `(f, l)` split that once stood in this paragraph was a reading
-# of an EARLIER `origin/main`; it is stale at this head, not a difference between the trees.
+# on `origin/main` — ten at `795.2` s, two at `795.3` s, the two light shards `c` and `g` — because
+# the pools are equal. The `794.1` / `794.0` split that once stood in this paragraph (and the
+# `793.9` / `(f, l)` one before it) was a reading of an EARLIER `origin/main`; it is stale at this
+# head, not a difference between the trees.
 # ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S EXACTLY: NO row is added, none is retired,
 # no existing weight is re-cut and no `main` row's note is rewritten. The ONE `core` registration
 # this change introduced (`tests/test_10893_shared_graph_connection.py`) MERGED into `origin/main`
@@ -481,6 +495,8 @@ version: 1
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
 # it is measured as EMPTY IN BOTH DIRECTIONS. (The "three added
+# it is measured as EMPTY in both directions, because the one row this lane had queued is `main`'s
+# own `#15198` landing. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -709,6 +725,10 @@ version: 1
 # where a lane that registered a row carried it. On THIS head the per-key reading is the EQUAL
 # one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`), so the pool
 # difference IS empty; it is stated once, in the head-delta paragraph above, and is
+# where a lane that registered a row carried it. On THIS head the per-key reading happens to be the
+# EQUAL one — `surfaces` and `durations` compare equal to `origin/main`'s value by value (measured
+# by parsing both manifests), because the one row this lane queued is `main`'s own `#15198`
+# landing; it is stated once, in the head-delta paragraph above, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next, and this head is the TRUE one for a third,
 # independent reason (a landing took the row). It read "this PR adds no test file and leaves the selector untouched, so the pool
@@ -729,6 +749,10 @@ version: 1
 # sentence, which credited `#14916`'s rows to this lane) nor the ONE `core` registration the
 # pre-`#15198` heads of this branch carried — TRUE there, FALSE here, the same rot in the other
 # direction. Those `#14916`
+# head-delta paragraph above — ⛔ measured on this tree, where BOTH differences ARE empty (the
+# equality is a MEASUREMENT of this delta, never the blanket word carried from another tree), and
+# it is NOT "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of
+# this sentence, which credited `#14916`'s rows to this lane). Those `#14916`
 # rows and retirements ARE `main`'s, but they do not both sit in BOTH pools: the retired files are
 # on no surface and in no other pool list at either revision, so `fast_pool()` holds none of them,
 # while the one added row
@@ -840,6 +864,13 @@ version: 1
 # BOTH `origin/main` and this head — the last pair did NOT move, because `#15214` MERGED and the
 # `core` row it introduced is `main`'s own now (stated once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
+# `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `794.1 / 794.0` on BOTH
+# `origin/main` and this head BEFORE `#15164` and `#15163` landed, `794.8 / 794.7` after
+# `#15164` alone, and `795.2 / 795.3` on BOTH at this head — `#15214`'s `core` row moved nothing,
+# while `#15164`'s `api` row (`tests/test_14919_rest_ingest.py`, 8.4 s) and `#15163`'s `sdk` row
+# (`tests/test_15144_filing_discipline.py`) are what re-packed the pair (stated once, above), and
+# none of them is this lane's. ⛔ NONE OF THOSE IS
+# "the last move": each landing that adds a registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
 # cut of this clause spelled `#13989`'s step as `792.5 / 792.6` -> `792.8 / 792.7`, which is not
 # what that tree emits (measured: SIX shards at `792.7`, SIX at `792.8`) — the same
