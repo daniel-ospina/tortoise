@@ -13257,9 +13257,18 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: selector), and no arm read it — the carried-claim class this block exists to prevent, one level in.
 #: Matched on masked text (`_unquoted_block`), so the QUOTED record of the deleted spelling is not
 #: read as the live claim it corrects.
+#: ⛔ THE `durations`-IDENTICAL SPELLING IS READ TOO, and it was NOT (#15138 review round 5, P2):
+#: a cut of the block stated "`durations` on this tree is IDENTICAL to `main`'s, row for row —
+#: measured: both maps hold the same keys, no key changed value" beside its own "returns ONE added
+#: `core` row", and this arm was GREEN over the pair because neither alternative above matched that
+#: spelling. The NEGATION is excluded by lookbehind, because the corrected sentence reads "is NOT
+#: identical to `main`'s" — a matcher without it reds on the repair, which is the false-block half
+#: this arm's own accepted-fixtures list exists to prevent.
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
-    r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+    r"|compare\s+EQUAL\s+to\s+`main`'s"
+    r"|(?<!NOT )(?<!not )(?<!not\s{2})identical\s+to\s+`main`'s"
+    r"|both\s+maps\s+hold\s+the\s+same\s+keys", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13359,6 +13368,20 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`core` registration`), so injecting a zero-delta claim beside it stays GREEN — the "
         "no-op gate this widening exists to close (#5373 class): a matcher bound to a spelling "
         "the block no longer uses grades nothing")
+    # ⛔ THE `durations`-IDENTICAL SPELLING TOO, in both directions (#15138 round 5, P2). The block
+    # shipped "`durations` on this tree is IDENTICAL to `main`'s … both maps hold the same keys"
+    # beside "returns ONE added `core` row", and this arm returned `None` for the pair — a matcher
+    # bound to two spellings the block had stopped using grades nothing (the no-op gate this whole
+    # test exists to close). Measured on the shipped block before the fix: `None`.
+    durations_identical = (
+        "`durations` on this tree is IDENTICAL to `main`'s, row for row — measured: both maps hold "
+        "the same keys, no key changed value. The pool gains ONE `core` registration over "
+        "`origin/main`.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(_emission_block_header(durations_identical)) is not None, (
+        "the checker does not read the `durations`-IDENTICAL spelling, so the block can ship "
+        "\"both maps hold the same keys\" beside its own added row and stay GREEN — verified on "
+        "the shipped block before #15138's round-5 fix, where this returned `None`")
     # ⛔ AND THE RESIDUE IS NON-EMPTY WHEN THE DELTA SPELLING COMES FIRST — the window used to run
     # from `zero.start()` to `delta.end()`, which is the EMPTY STRING once the two sit more than
     # 120 characters apart in that order, and `""` is falsy: a consumer writing
@@ -13391,6 +13414,10 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
+        # ⛔ AND THE CORRECTED `durations` SENTENCE IS ACCEPTED — the negation must not read as a
+        # zero-delta claim, or the widening reds on the very repair it asks for (#15138 round 5).
+        "`durations` on this tree is NOT identical to `main`'s — ONE key is present here and absent "
+        "there, and the pool gains TWO `core` registrations over `origin/main`.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "

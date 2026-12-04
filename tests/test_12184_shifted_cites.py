@@ -328,9 +328,10 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "def write_knowledge_batch(self, bundle: dict"),
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
-    # measured here — `def list_knowledge(` is `:31422` at this head (`:31388` on `origin/main`,
-    # i.e. before this branch's 34-line `_whole_limit` insert at `sdk.py:14262`), so the cite was
-    # ~1083 lines wrong before `#15117` existed and
+    # measured here — `def list_knowledge(` is `:31422` at this head AND `:31422` on `origin/main`
+    # (measured: this branch adds no `sdk.py` line at that site; the `_whole_limit` helper an earlier
+    # cut of THIS parenthetical credited to this branch is `main`'s, at `:14287`), so the cite was
+    # 1,117 lines short (31,422 − 30,305) before `#15117` existed and
     # no pin read it (`#15142` review round 1, P2). Pinned by content so the next re-point reds
     # instead of shipping.
     (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31422`)", _SDK, 31422,
@@ -338,8 +339,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND THE PAIR `#15142` RE-POINTED IN §5 HAD NO PIN EITHER (`#15142` review round 2, P2):
     # the `mcp_server.py:4548`/`:4656` pair was re-pointed to `:4549`/`:4657` in the document AND in
     # its second copy (`tests/test_substrate_map.py`), and NOTHING graded it — the exact
-    # ⛔ AND IT WAS RE-POINTED AGAIN by #15138 (its `mcp_server.py` guard shifts that file by 27
-    # lines), to `:4583`/`:4691` — in the document, its second copy AND the two rows below, which
+    # ⛔ AND IT WAS RE-POINTED AGAIN by #15138 (its `mcp_server.py` guard shifts that file by 34
+    # lines — measured, `origin/main` `:4549`/`:4657` → this head `:4583`/`:4691`, which is +34 at
+    # BOTH cites), to `:4583`/`:4691` — in the document, its second copy AND the two rows below, which
     # is why the rows exist.
     # "re-point nobody grades ships green" shape this file exists for, and the same commit added a
     # row for `list_knowledge` for that reason. Each token below occurs exactly once in the
