@@ -185,7 +185,8 @@ version: 1
 # VALUE-diff sets are `[]`).
 # ⛔ SO THIS TREE'S EMISSION IS **NOT** `origin/main`'s, and the difference is that ONE pool member:
 # `--emit-push-matrix` reads `six at 794.2 (a, b, c, d, e, g) / six at 794.3 (f, h, i, j, k, l)`
-# here against `main`'s `ten at 794.1 / two at 794.0` — adding one 2.0-weight file to a greedy
+# here against `main`'s `ten at 795.2 (a, b, d, e, f, h, i, j, k, l) / two at 795.3 (c, g)` —
+# adding one 2.0-weight file to a greedy
 # pack re-packs the bins. The minute does not move (`27 m` on both), which is exactly why the
 # partition is stated and not only the minute.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
@@ -293,9 +294,10 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `ten at 794.1 / two at 794.0` here against `origin/main`'s `ten at 793.9 / two at
-# 794.0` — this head's ONE added `core` row re-packs the greedy bins, moving the two light shards
-# from `(f, l)` to `(e, i)` (the head-delta paragraph below states the delta once).
+# they read `two at 795.3 (a, k) / ten at 795.4` here against `origin/main`'s `ten at 795.2 /
+# two at 795.3 (c, g)` — this head's ONE added row re-packs the greedy bins, so the two light
+# shards are `(a, k)` here where `main`'s are `(c, g)` (the head-delta paragraph below states the
+# delta once).
 # ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S EXCEPT for this head's OWN row: ONE `core`
 # registration (`tests/test_10893_shared_graph_connection.py`) added, absent from `durations` in
 # BOTH manifests (measured, so the file takes the header default), PLUS this lane's own

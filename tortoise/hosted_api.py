@@ -35465,13 +35465,13 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     for r in candidates:
         if r.get("namespace") and wanted == r["namespace"]:
             return _row(r)
-    # 5. the published sentinel resolves by KIND, in both lanes.
+    # 4. the published sentinel resolves by KIND, in both lanes.
     if wanted == "default":
         for r in candidates:
             if r.get("kind") == "default":
                 return _row(r)
         return None
-    # 4. a name — only when UNIQUE. Two matches is a refusal, never a guess: a
+    # 5. a name — only when UNIQUE. Two matches is a refusal, never a guess: a
     #    silent pick is a wrong-graph write the caller cannot detect.
     folded = wanted.casefold()
     by_name = [r for r in candidates if (r.get("name") or "").casefold() == folded]
@@ -35604,7 +35604,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     credential namespace drift → 403 GRAPH_MISMATCH; body over the wire cap → 413;
     malformed or out-of-vocabulary body → 422 with the failing field and a fix;
     Phase-1 bundle violations → 422 ERR_BUNDLE_INVALID listing ALL of them;
-    quota gate → 402; ok graph that resolved to the `"default"` SENTINEL rather than a
+    quota gate → 402; a graph that resolved to the `"default"` SENTINEL rather than a
     stable id → 409 INGEST_TARGET_UNRESOLVED (the record's `(org_id, graph_id)` FK
     cannot hold the sentinel — `POST /v1/graphs/{id}/promote` mints the row; #15164
     review finding 3); Phase-2 partial commit → 409 INGEST_PARTIAL_COMMIT with the
@@ -35618,7 +35618,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     is promoted), INGEST_TARGET_AMBIGUOUS wrote NOTHING and needs a disambiguating id,
     and INGEST_PARTIAL_COMMIT wrote PART of the bundle (the caller audits it and re-sends
     only the remainder). ⛔ AND A 422 IS NOT PROOF THAT NOTHING WROTE: Phase 1 is
-    deliberately not exhaustive — `sdk.py:32211-32215` says an ENTITY item's
+    deliberately not exhaustive — `sdk.py:32382-32385` says an ENTITY item's
     caller-supplied `id`, or a belief prop the sanitizer refuses, "passes Phase 1 and
     raises in step 3 with the earlier items committed" — which is why INGEST_REFUSED
     carries `audit_required` rather than a "just re-submit" fix.
@@ -35737,7 +35737,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
             }) from None
     except ValueError as exc:
         # ⛔ A VALUE ERROR IS NOT PROOF THAT NOTHING WAS WRITTEN (#8755). Phase 1 is
-        # deliberately not exhaustive: `sdk.py:32211-32215` states that an ENTITY
+        # deliberately not exhaustive: `sdk.py:32382-32385` states that an ENTITY
         # item's caller-supplied `id`, or a belief prop the sanitizer refuses,
         # "passes Phase 1 and raises in step 3 with the earlier items committed".
         # So this arm keeps 422 — a bundle-SHAPE refusal is the common case and the
