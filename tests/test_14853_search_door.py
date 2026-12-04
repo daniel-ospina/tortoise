@@ -1213,12 +1213,15 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
     nothing else. Declared here so the pair reads as the deliberate
     belt-and-braces it is, not as two independently load-bearing rules.
 
-    NEGATIVE CONTROL — NO MUTANT FOUND, declared rather than sold as a guard: the
-    `padded` page below is green with the candidate guard, without it, without the
-    carrier guard, and with both removed. The carrier there names `"real name"`,
-    which NO row in the page carries (neither row's own content), so the lookup
-    misses on key equality before the guard can matter. It pins the OUTCOME for a
-    real name beside a blank row; it is not evidence about either guard.
+    ⛔ THIS TEST CARRIES EXACTLY ONE ASSERTION, ON PURPOSE. A candidate-side
+    guard has no witness of its own: the only page that can distinguish it is the
+    page above, and only with the carrier guard also removed. A second assertion
+    over a "real name beside a blank row" was tried and DELETED — it was green
+    with either guard present and with both removed, because such a carrier names
+    a row the page does not carry and the lookup misses on key equality before a
+    guard can matter. Assertions that cannot vary under a mutation are dead weight
+    that reads as coverage (agent-infra#3442 rule 3), so it is gone rather than
+    declared.
     """
     blank_carrier = [
         {"id": "stale", "content": "old claim", "superseded_by": "   "},
@@ -1226,10 +1229,3 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
         {"id": "other", "content": "unrelated"},
     ]
     assert [r["id"] for r in _order(blank_carrier)] == ["stale", "blank", "other"]
-    # Declared no-mutant control (see the docstring) — a REAL name that no row
-    # carries is left alone beside a whitespace-only row, under every mutation.
-    padded = [
-        {"id": "stale", "content": "old claim", "superseded_by": "real name"},
-        {"id": "blank", "content": "   "},
-    ]
-    assert [r["id"] for r in _order(padded)] == ["stale", "blank"]
