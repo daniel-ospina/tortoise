@@ -152,7 +152,9 @@ multi-label node once per matching label, and multi-label nodes are real —
 `cache_eviction.py:954-956` measures three and `hosted_api.py:16394-16397` names four more —
 while the identity insert is emitted once per journal record under that record's single
 `node.label` (`record_projection.py:4174-4196`).
-So the flag is a **FLOOR** operand, which is exactly what the warning calls it. Without it the same
+So the flag is a **FLOOR** operand — `--graph-resident`'s help states it in those words: the
+comparison is a FLOOR and not a reconciliation, and the printed warning says "PRESENT is a
+FLOOR" rather than calling the operand one. Without it the same
 empty record is
 `EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
 

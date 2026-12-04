@@ -691,7 +691,7 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
         lines.append(
             "  ⚠️ NO SCAN BOUND: `--statement-timeout 0` was passed, so THIS "
             "TOOL installed no statement timeout on the `count(*)` scans "
-            "above. ⛔ That is a statement about what this run set, not about "
+            "below. ⛔ That is a statement about what this run set, not about "
             "the session's effective timeout: `_default_connect` PRESERVES the "
             "operator's own startup options (`record_writer.py:1163-1170`), so "
             "a DSN carrying `options=-c statement_timeout=5000` still bounds "

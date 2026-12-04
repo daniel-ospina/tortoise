@@ -346,7 +346,9 @@ migrations deliberately do not do.
 # so the record files one row for it while the node count scores `0` (its label is
 # neither `Source` nor one of the other five), and every such omission makes the count
 # smaller — so `row count < resident` stays SILENT over a real gap. That is why the
-# warning calls itself a floor.
+# comparison is a FLOOR and not a reconciliation — `--graph-resident`'s help says so in
+# those words. (The warning line itself attaches FLOOR to the VERDICT — "PRESENT is a
+# FLOOR" — and names the operand's axis separately; it does not call the operand a floor.)
 # ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: it grades ONE label, so a
 # Point-only residency is satisfied while Event/Session/Source rows are missing — the
 # shortfall warning goes silent — and a tenant with no Point at all yields `0`, which reads
@@ -369,7 +371,9 @@ migrations deliberately do not do.
 # `sum(resident_counts().values())` as the mistake to avoid.
 # Supply it and the count becomes a verdict (`RECORD-GAP` when the graph has rows and the
 # record has none); omit it and an empty record stays UNJUDGED rather than being called
-# healthy. Either way the comparison is a FLOOR, which is what the warning calls it.
+# healthy. Either way the comparison is a FLOOR and not a reconciliation — the wording is
+# `--graph-resident`'s help, which states it exactly; the printed warning says "PRESENT is
+# a FLOOR" and, on its next line, that the operand is ROWS on the record's axis.
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
     --graph-resident 120   # ← the graph's IDENTITY-ROW count on those six labels (a
