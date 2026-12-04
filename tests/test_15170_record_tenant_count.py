@@ -628,6 +628,13 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     assert (f"data rows, all data tables: {payload['rows_data_scoped']}"
             in text), (
         "the human surface must print the same decisive reading as --json", text)
+    # …and the NODE-denominated reading beside it: `data rows` sums ≈2 rows per
+    # node, so a reader who sees the sum next to `graph resident` without this
+    # figure can read a complete record as oversupplied. Dropping the field left
+    # the suite green (#15196 review cycle 2).
+    assert f"node rows: {payload['rows_nodes_scoped']}" in text, (
+        "the always-on line must carry the reading comparable to "
+        "`graph resident`", text)
 
 
 def test_a_bypassing_role_refuses_rather_than_answering(armed, capsys):
@@ -664,17 +671,30 @@ def test_render_takes_the_residency_as_a_parameter(armed):
     """The library path must not need `main()` to have stamped the dict.
 
     `_render` read `result["graph_resident"]`, a key only `main()` sets, so
-    `_render(measure(...) | verdict_for(...))` printed a GAP verdict followed by
-    "no --graph-resident given" and a first line starting `None —`: the output
-    contradicting its own verdict, which is the class this PR exists to remove
-    (#15176 review P3).
+    `_render(measure(...) | verdict_for(...))` printed a GAP verdict with NO
+    `graph resident` figure on its count line — the reader who supplied a
+    residency could not see what the record was being compared against. The one
+    discriminating assertion is the figure itself; the old code printed the
+    verdict word correctly, so asserting only that would have passed.
+    (`EMPTY-SCOPE-UNJUDGED` additionally emitted a trailing clause claiming no
+    residency was given; that clause cannot appear under a GAP verdict, so it is
+    not asserted here — #15196 review P3.)
     """
     armed["scoped_by_table"] = {"record_cursor": 1}
     result = rtc.measure(org_id=ORG, graph_id=GRAPH)
     result["verdict"] = rtc.verdict_for(result, 120)
     text = rtc._render(result, 120)
     assert text.startswith(rtc.VERDICT_GAP), text
-    assert "graph resident: 120" in text, text
+    assert "graph resident: 120" in text, (
+        "the residency supplied to _render must reach the count line", text)
+
+    # …and the un-judged path must carry it too, where the trailing clause could
+    # otherwise deny the residency the reader just passed in.
+    result["verdict"] = None  # `verdict_for` returns an already-decided verdict
+    result["verdict"] = rtc.verdict_for(result, 0)
+    text = rtc._render(result, 0)
+    assert text.startswith(rtc.VERDICT_EMPTY_UNJUDGED), text
+    assert "graph resident: 0" in text, text
     assert "no --graph-resident given" not in text, (
-        "the residency WAS given; the trailing clause must say so", text)
-    assert "None" not in text, text
+        "resident 0 IS a residency; the clause must not claim none was given",
+        text)

@@ -117,7 +117,7 @@ exit 3
 
 `--graph-resident 1` is the graph's node count for the tenant, supplied by the caller — the tool
 counts the record and has no graph handle (`README.md` §5). Without it the same empty record is
-`EMPTY-SCOPE-UNJUDGED` (exit 0) — a count is a fact about one store; emptiness is a fact about two.
+`EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
 
 ## What this proves, and what it does not
 

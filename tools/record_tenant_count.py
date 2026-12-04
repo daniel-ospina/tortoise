@@ -324,7 +324,7 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         # pool, so a session-level SET is inherited by the next borrower — a
         # 30 s statement timeout silently imposed on whatever runs next, the
         # same leak class the pool's own `autocommit` normalisation exists for
-        # (`record_writer.py:1675`). `tools/record_runner.py:433-437` is the
+        # (`record_writer.py:1675`). `tools/record_runner.py:434-439` is the
         # sibling idiom, and it is transaction-local for this reason. The
         # connection is not autocommit (normalised False on borrow), so `true`
         # covers every statement of this measurement.
@@ -459,7 +459,6 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
             f"bookkeeping/feed tables only ({', '.join(_non_data_tables(result))}"
             f") — a cursor or a feed row is not node DATA and cannot satisfy "
             f"RECORD-PRESENT, which is why this record reads {result['verdict']}.")
-    nodes = result.get("rows_nodes_scoped")
     if (resident is not None and nodes is not None
             and result["verdict"] == VERDICT_PRESENT and nodes < resident):
         # PRESENT is a FLOOR, and this is the ONE reading dimensionally
