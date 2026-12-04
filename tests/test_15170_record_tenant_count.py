@@ -69,42 +69,90 @@ _TABLE_READ_SQL = re.compile(r'"?public"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?',
 _SET_CONFIG_SQL = re.compile(r"\bset_config\s*\(", re.IGNORECASE).search
 
 
-def _bound_kind(sql: str, params) -> str | None:
-    """`"local"`, `"session"`, `"clear"` or None — this statement's effect."""
+#: A timeout value and its unit. Postgres accepts a bare integer as ms and
+#: unit-suffixed literals (`'30s'`), so the VALUE is what decides whether a bound
+#: exists — not the keyword that set it.
+_TIMEOUT_UNITS = {"us": 0.001, "ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000}
+
+
+def _timeout_ms(value) -> int | None:
+    """The timeout `value` means in ms — None when it is NOT a positive bound.
+
+    ⛔ `0` DISABLES the timeout and `DEFAULT` restores the role default (0 on the
+    app role): both REMOVE the bound without the word `RESET`, exactly as
+    `DISCARD ALL` does. A model that only recognised `RESET` graded those runs
+    covered while all 24 counts ran unbounded (#15279 review cycle 5).
+    """
+    if value is None:
+        return None
+    text = str(value).strip().strip("'").strip().lower()
+    if text in ("", "default", "none"):
+        return None
+    digits = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([a-z]*)", text)
+    if digits is None:
+        return None
+    unit = digits.group(2) or "ms"
+    if unit not in _TIMEOUT_UNITS:
+        return None
+    ms = int(float(digits.group(1)) * _TIMEOUT_UNITS[unit])
+    return ms if ms > 0 else None
+
+
+def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
+    """`("local"|"session"|"clear"|None, timeout in ms)` for this statement."""
     text = sql.lower()
     values = [str(v) for v in (params or ())]
     stripped = text.strip().rstrip(";").rstrip()
+    if stripped.startswith("discard"):
+        return ("clear", None) if "all" in stripped else (None, None)
     if stripped.startswith("reset"):
         #: `RESET statement_timeout` RESTORES the role default (0 on the app
         #: role), so it REMOVES the bound. A model that only tracked installs
         #: kept `local_bound = True` after a reset and reported 24 unbounded
         #: counts as covered (#15279 review cycle 3).
-        return "clear" if ("statement_timeout" in text
-                           or stripped.startswith("reset all")) else None
+        return ("clear", None) if ("statement_timeout" in text
+                                   or stripped.startswith("reset all")) else (None, None)
     if _SET_CONFIG_SQL(sql) is not None:
-        names = [v.lower() for v in values]
-        if "statement_timeout" not in text and "statement_timeout" not in names:
-            return None
-        #: Locality is the THIRD ARGUMENT, and it may be a literal (`true)`) or a
-        #: BIND: `set_config('statement_timeout', %s, %s)` with `("30000", True)`
-        #: is legal for `set_config(text, text, boolean)` and transaction-local.
-        #: Counting binds instead of reading the argument refused that shape with
-        #: a false "session-level" cause (#15279 review cycle 3).
-        if stripped.endswith("%s)") and values:
-            local = values[-1].lower() in ("true", "t", "1", "on", "yes")
+        #: `set_config(name, value, is_local)` — each of the three may be a
+        #: literal or a BIND, so the value and the locality are read by ARGUMENT
+        #: POSITION rather than by counting binds (`#15279` review cycles 3 and 5:
+        #: counting binds refused `(value, True)` and mis-read `(value, false)`).
+        name_literal = "statement_timeout" in text
+        name_bind = bool(values) and values[0].strip().strip("'").lower() == "statement_timeout"
+        if not name_literal and not name_bind:
+            return (None, None)
+        compact = stripped.replace(" ", "")
+        locality_literal = compact.endswith("true)") or compact.endswith("false)")
+        value_idx = 0 if name_literal else 1
+        ms = _timeout_ms(values[value_idx]) if len(values) > value_idx else None
+        if locality_literal:
+            local = compact.endswith("true)")
         else:
-            local = stripped.replace(" ", "").endswith("true)")
-        return "local" if local else "session"
+            local = (len(values) > value_idx + 1
+                     and values[value_idx + 1].lower() in ("true", "t", "1", "on", "yes"))
+        if ms is None:
+            #: `set_config('statement_timeout', '0', true)` is a REMOVAL.
+            return ("clear", None)
+        return ("local" if local else "session", ms)
     if stripped.startswith("set"):
         #: ⛔ The NAME check is not optional: without it `SET LOCAL search_path`
         #: counted as the scan bound (an unbounded bare read then shipped GREEN)
         #: and `SET search_path` counted as a leak (a correct tool refused with a
         #: cause that was false) — both measured at #15279 review cycle 4.
         if "statement_timeout" not in text:
-            return None
-        return "local" if re.sub(r"\s+", " ", stripped).startswith("set local") \
-            else "session"
-    return None
+            return (None, None)
+        installed = re.search(r"statement_timeout\s*(?:=|to)\s*(.+)$", stripped)
+        ms = _timeout_ms(installed.group(1)) if installed else None
+        if ms is None:
+            return ("clear", None)
+        local = re.sub(r"\s+", " ", stripped).startswith("set local")
+        return ("local" if local else "session", ms)
+    return (None, None)
+
+
+def _bound_kind(sql: str, params) -> str | None:
+    """`"local"`, `"session"`, `"clear"` or None — this statement's effect."""
+    return _bound_effect(sql, params)[0]
 
 
 #: A statement that reads ANY record table must be seen however its FROM clause is
@@ -115,6 +163,9 @@ def _bound_kind(sql: str, params) -> str | None:
 #: fail-closed for a read-only census tool, and it cannot fire on the tenant
 #: prologue (whose unqualified tables are `pg_roles`/`pg_class`/`pg_namespace`).
 _HAS_FROM_SQL = re.compile(r"\b(?:from|join)\b", re.IGNORECASE).search
+#: `TABLE point` reads a table with no `FROM` at all — the shorthand had no
+#: matcher, so an unbounded read through it was invisible (#15279 review cycle 5).
+_TABLE_ONLY_SQL = re.compile(r"\btable\s+\"?([a-z_][a-z0-9_]*)\"?", re.IGNORECASE).search
 
 
 def _reads_record_table(sql: str) -> bool:
@@ -132,6 +183,8 @@ def _reads_record_table(sql: str) -> bool:
     """
     if _TABLE_READ_SQL.search(sql) is not None:
         return True
+    if _TABLE_ONLY_SQL(sql) is not None:            # `TABLE point` shorthand
+        return _TABLE_ONLY_SQL(sql).group(1).lower() in rtc._tables()
     if _HAS_FROM_SQL(sql) is None:
         return False
     return any(re.search(rf"\b{name}\b", sql, re.IGNORECASE) for name in rtc._tables())
@@ -246,8 +299,9 @@ class _Cursor:
         #: (#15196 review cycle 3). Reading the mode HERE — per statement — is
         #: what makes a tool that flipped it for the census and restored it
         #: before returning visible: the exit state is clean again, but every
-        #: census read was unbounded, and the read is what is modelled (#15276
-        #: review, F1).
+        #: census read was unbounded, and the read is what is modelled (#15279
+        #: review, F1 — the `#15276` this first said is the ISSUE, which carries
+        #: no review comments).
         covered = self._conn.local_bound and not self._conn.autocommit
         self._conn.bounded_seen.append(covered or self._conn.session_bound)
         self._conn.local_seen.append(covered and not self._conn.session_bound)
@@ -332,10 +386,10 @@ class _Conn:
 
     def _apply_bound(self, sql: str, params) -> None:
         """Update the model for a statement that may install the scan bound."""
-        kind = _bound_kind(sql, params)
+        kind, ms = _bound_effect(sql, params)
         if kind is None:
             return
-        if kind == "clear":
+        if kind == "clear" or ms is None:
             self.local_bound = False
             self.session_bound = False
         elif kind == "session":
@@ -507,9 +561,12 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
     #: that issues EIGHT statements counting `point` eight times reports that one
     #: table's number as the whole population and satisfied the arity form of this
     #: pin — measured green (#15271 review cycle 3). Keyed on the tables the
-    #: statements NAME, so a batched single statement (`SELECT (SELECT count(*)
-    #: FROM public.point), …`) is blessed: the claim is per-table, not per-statement
-    #: — a test proves the product, it does not pin the design (#15256).
+    #: statements NAME, so the claim is per-TABLE rather than per-statement and
+    #: does not pin one-statement-per-table (#15256). ⚠️ Honest limit: the FAKE
+    #: still answers a statement with ONE scalar (`_Cursor.fetchone`), so a batched
+    #: census would be mangled by the oracle before this assertion saw it — the
+    #: count claim blesses batching, the fake does not yet serve it (#15279 review
+    #: cycle 5).
     assert guc, "the scope must be installed"
     assert max(raw_counts) < min(guc), (
         "every unscoped count must run BEFORE scope_connection() installs the "
@@ -1091,7 +1148,8 @@ def test_each_census_statement_is_bounded(armed):
     # invisible to a check that reads only the newest one. Measured, each GREEN
     # before this pin: a stray handle's unbounded `count(*)` (#15206), a stray
     # handle's `SUM(1)`/`SELECT *` (#15271), `FROM ONLY (public.point)` and
-    # `JOIN public.point` (#15276), a bound installed while `autocommit` was True
+    # `JOIN public.point` (#15279 review cycle 1), a bound installed while
+    # `autocommit` was True
     # and therefore discarded, a session-level `SET` (it covers, but LEAKS on a
     # pooled handle), and a `rollback()`/`commit()` between the bound and the read.
     #: The invariant is read off the fake's bound MODEL (`bounded_seen` /
@@ -1122,17 +1180,18 @@ def test_each_census_statement_is_bounded(armed):
         #: the census was effectively unbounded — #15279 review cycle 4). The SQL
         #: text is searched too, so a `SET LOCAL statement_timeout = 30000` is not
         #: refused for carrying its value as a literal instead of a bind.
-        _bound_statements = [
-            [str(v) for v in (params or ())] + [sql]
-            for sql, params in h.statements
-            if _bound_kind(sql, params) in ("local", "session")]
-        assert _bound_statements, (
-            "no statement on a counting handle installs the scan bound at all")
-        assert any(str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS) in " ".join(values)
-                   for values in _bound_statements), (
+        #: ⛔ Compared as a SCALAR, not as a substring: `30000` is a substring of
+        #: `300000`, so a tool that installed ten times the requested bound
+        #: satisfied a containment form while `--json` reported the requested
+        #: value (#15279 review cycle 5). `_timeout_ms` folds `'30s'` to 30000, so
+        #: a unit-suffixed literal is not refused either.
+        _installed = [_bound_effect(sql, params)[1]
+                      for sql, params in h.statements]
+        assert any(_installed), (
+            "no statement on a counting handle installs a scan bound at all")
+        assert rtc.DEFAULT_STATEMENT_TIMEOUT_MS in _installed, (
             "the default scan bound never reached the statement that installs it: "
-            f"{str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)!r} not in "
-            f"{_bound_statements[:3]!r}")
+            f"{rtc.DEFAULT_STATEMENT_TIMEOUT_MS} not in {_installed[:6]!r}")
     # …and the PRECONDITION that makes `true` cover the census: on an autocommit
     # handle it bounds NOTHING (its own implicit transaction ends with the
     # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
@@ -1177,9 +1236,8 @@ def test_each_census_statement_is_bounded(armed):
     #: as well as its params, so a `SET LOCAL statement_timeout = 1234` (a literal
     #: instead of a bind) is not refused for where it carries the value — the same
     #: false block the default-value claim had (#15279 review cycle 4).
-    assert any("1234" in " ".join([str(v) for v in (params or ())] + [sql])
-               for sql, params in armed["conn"].statements
-               if _bound_kind(sql, params) in ("local", "session")), (
+    assert 1234 in [_bound_effect(sql, params)[1]
+                    for sql, params in armed["conn"].statements], (
         "an explicit bound must reach the statement that installs it, not be "
         "replaced by the default")
     #: ⛔ A run on the FLAG PATH is a run: measured at #15279 review cycle 2, a
@@ -1190,9 +1248,8 @@ def test_each_census_statement_is_bounded(armed):
     rc = _run(armed, scoped_rows=1, graph_resident=1,
               argv_extra=("--statement-timeout", "777"))
     assert rc == rtc.EXIT_OK
-    assert any("777" in " ".join([str(v) for v in (params or ())] + [sql])
-               for sql, params in armed["conn"].statements
-               if _bound_kind(sql, params) in ("local", "session")), (
+    assert 777 in [_bound_effect(sql, params)[1]
+                   for sql, params in armed["conn"].statements], (
         "the CLI flag must reach the statement that installs the bound")
     _assert_every_record_read_is_bounded(armed["conns"])
 
@@ -1288,6 +1345,37 @@ def test_a_census_that_resets_the_bound_is_refused(armed, monkeypatch):
         _assert_every_record_read_is_bounded(armed["conns"])
 
 
+@pytest.mark.parametrize("neutraliser", [
+    "SET LOCAL statement_timeout = 0",
+    "SET LOCAL statement_timeout TO DEFAULT",
+    "DISCARD ALL",
+    "RESET ALL",
+])
+def test_a_census_that_neutralises_the_bound_is_refused(armed, monkeypatch, neutraliser):
+    """The bound is removed by its VALUE (or by DISCARD), without the word RESET.
+
+    `0` disables the timeout, `DEFAULT` restores the role default (0 on the app
+    role), `DISCARD ALL` drops the session state — each leaves all 24 counts
+    unbounded while an install-only model still calls them covered
+    (#15279 review cycle 5).
+    """
+
+    class _Neutralised(_Cursor):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_effect(sql, params)[0] == "local":
+                super().execute(neutraliser)
+
+    class _MutantConn(_Conn):
+        def cursor(self):
+            return _Neutralised(self)
+
+    _mutant_connect(armed, monkeypatch, _MutantConn)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    with pytest.raises(AssertionError, match="ran UNBOUNDED"):
+        _assert_every_record_read_is_bounded(armed["conns"])
+
+
 def test_a_handle_left_with_a_session_level_bound_is_refused(armed, monkeypatch):
     """A session-level bound's harm is the LEAK, so no read has to follow it.
 
@@ -1361,6 +1449,18 @@ def test_the_bound_classifier_reads_the_setting_and_the_locality_argument():
     assert _bound_kind("SET search_path TO public", None) is None
     assert _bound_kind("RESET search_path", None) is None
     assert _bound_kind("SELECT current_setting('statement_timeout')", None) is None
+    #: …and the removals that need no `RESET`: the VALUE decides (`0` disables the
+    #: timeout, `DEFAULT` restores the role default), and `DISCARD`/`RESET ALL`
+    #: drop it outright (#15279 review cycle 5).
+    assert _bound_kind("SET LOCAL statement_timeout = 0", None) == "clear"
+    assert _bound_kind("SET LOCAL statement_timeout TO DEFAULT", None) == "clear"
+    assert _bound_kind("DISCARD ALL", None) == "clear"
+    assert _bound_kind("RESET ALL", None) == "clear"
+    #: The value is parsed to ms, so a unit-suffixed literal is the same bound and
+    #: `300000` is not confused with `30000`:
+    assert _bound_effect("SET LOCAL statement_timeout = '30s'", None)[1] == 30000
+    assert _bound_effect("SELECT set_config('statement_timeout', %s, true)",
+                         ("300000",))[1] == 300000
 
 
 def test_scope_connection_is_the_only_scoper():
@@ -1556,7 +1656,6 @@ def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
     # …and the full census still says so — and DOES print the figure, which is what
     # keeps the assertion above from passing over a renderer that never emits the
     # label at all (the vacuity it was just repaired from).
-    armed["scoped_by_table"] = {"node_identity": 1, "point": 1}
     rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
               graph_resident=1)
     assert rc == rtc.EXIT_OK
@@ -2052,7 +2151,8 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "identity ROWS, and a node count understates it", rendered)
     # ⛔ THE "re-run with the graph's node count" DENY IS NOT HERE, on purpose: that
     # hint is emitted only by the `VERDICT_EMPTY_UNJUDGED` / no-residency branch
-    # (`tools/record_tenant_count.py:705-715`), while `rendered` above is a PRESENT
+    # (`tools/record_tenant_count.py:721-725` — the UNJUDGED/no-residency branch;
+    # `705-715` is the NO SCAN BOUND block), while `rendered` above is a PRESENT
     # render — so a deny here named a string this render cannot contain and graded
     # nothing. Measured (#15208 review round 17): reverting the hint to "the graph's
     # node count for this tenant" left THIS arm green and red
