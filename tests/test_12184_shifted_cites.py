@@ -121,7 +121,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. ⛔ AND THE
     # UPPER-BAND ROWS BELOW MOVED `+53`, NOT `+40` — the extra `13` is INHERITED, not this PR's:
     # `main`'s rows in that band were ALREADY 13 short (measured: `git show origin/main:tortoise/sdk.py
-    # | sed -n 38277p` is the `:Document` line, while `main`'s row pinned `:38264`, the line ABOVE it;
+    # | sed -n 38277p` is the `:Document` line, 13 lines below the `:38264` `main` pinned;
     # likewise `:37795` -> `:37808`, `:38263` -> `:38276`). So `+13` (stale on `main`) `+40` (this
     # PR's shift) is the `+53` each of them moved. Re-derived
     # by CONTENT at this head — each pinned fragment was grepped in `tortoise/sdk.py` and the pin
@@ -254,11 +254,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
     # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
-    # head it is `28959`, where this branch's own `sdk.py` edits have carried it (they are not
-    # `+196/-67`'s, and the row below is pinned on the moved value). So it was stale on that base already, and following the
+    # head it is `28959`, where this branch's own `sdk.py` edits have carried it (`main`'s own `+24`
+    # advance after that base, plus this PR's `+28` block, is the `+52` from `28907` to `28959`). So it was stale on that
+    # base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
-    # this head's it is the `_belief_timeline` comment about an id-less stub. Same file, a function the
+    # this head's `:28635` reads `company to a topic's name appended its decisions to that topic's`
+    # (the id-less-stub comment sits at `:28687`), so what the reader lands in is not the filter either. Same file, a function the
     # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
