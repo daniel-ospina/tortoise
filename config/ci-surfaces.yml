@@ -196,7 +196,7 @@ version: 1
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
-# `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately
+# `main`'s `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) — the sentence is deliberately
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
@@ -207,7 +207,7 @@ version: 1
 # `30674016dfb7` rebase did to this block: it left `main`'s clause, this branch's, and two older
 # ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
 # splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
-# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
+# `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) is among the rows those paragraphs
 # name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
 # `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
 # which `test_the_fast_shards_header_block_states_no_span_twice` reds (#5373). #14723 measured seven-and-four,
@@ -240,8 +240,8 @@ version: 1
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
 # files this PR RETIRES" — that row and those four retirements are `main`'s (`#14916`), measured:
-# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` nine
-# times and the four retired files are absent from `tests/` entirely; the reverse difference is
+# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` once, on
+# `api`, and the four retired files are absent from `tests/` entirely; the reverse difference is
 # empty, not four. The other said "EMPTY at this head, in BOTH directions: this lane adds no test
 # file", which is `main`'s reading and false here. A POSESSIVE IS NOT A MEASUREMENT: name the row
 # the set difference returns, or do not state a delta. ⚠️ An earlier cut named
@@ -448,25 +448,40 @@ version: 1
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
 # rows and retirements ARE on `main`, so they are in BOTH pools and move no set difference at this
 # delta.
-# `durations` on this tree is IDENTICAL to `main`'s, row for row — measured: both maps hold the
-# same keys, no key changed value, and the zero-row reading REPLACES an earlier claim that five rows
-# differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
+# ⛔ THIS SENTENCE WAS `main`'S READING OF `main`, AND IT IS FALSE ON THIS HEAD — corrected here
+# rather than inherited (#15124 review, P1, measured): it read "`durations` on this tree is
+# IDENTICAL to `main`'s, row for row … both maps hold the same keys, no key changed value", which
+# held when `#15125` wrote it and does not hold here, because this lane carries the TWO `durations`
+# rows `#15125` left implicit (they are in the `durations:` map below, and the map's own ENTRY RULE —
+# "a default is not a reading" — is why they exist). Measured per key by `yaml.safe_load` of both
+# manifests: those two keys ADDED (`tests/test_15097_one_walk.py`,
+# `tests/test_core_state_decls_11927.py`, both at the flat `DEFAULT_FAST_WEIGHT`), NONE removed, NONE
+# changed value; `surfaces` is `main`'s row for row, because `#15125` registered both files itself
+# and this lane registers no file at all. The retired reading it replaces is the older one — five
+# rows differing one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
 # EMISSION STILL MOVES on this tree, and it is the added `core` rows that move it (one row for the
-# fold that measured this paragraph; three at THIS head, none carrying a `durations` row):
+# fold that measured this paragraph; three at THIS head, and TWO of those three DO carry a
+# `durations` row — this lane's, in the map below — so this parenthetical no longer reads
+# "none carrying a `durations` row"; it read that on `main` and `#15124`'s review measured it false):
 # the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
 # 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
-# GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
-# differs by those rows' `core` registrations only — and `main`'s `#14858` triple
+# GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces` does
+# NOT differ at all at this head (`#15125` registered all three of those rows itself), so nothing
+# rides on them here — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
-# found it false again, and this head finds it true for a THIRD reason, the pool).
+# found it false again, and this head finds it FALSE for a THIRD reason — `durations` carries two
+# rows `main` lacks, which is exactly why the blanket sentence above is corrected in place rather
+# than re-read as true. What IS true per key is narrower and is the durable form: `surfaces` is
+# `main`'s row for row, and no `durations` VALUE moved — only two keys exist here that do not exist
+# there).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
