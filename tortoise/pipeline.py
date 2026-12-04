@@ -1101,6 +1101,19 @@ def _is_core_kind_name(name: str) -> bool:
     ``status_folds``, which imports THIS module, so the edge exists only at call
     time. It reads a module-level frozenset, so there is no index to go stale.
 
+    ⛔ THE TEST IS CASE-INSENSITIVE, AND THAT IS NOT LENIENCY. ``CORE_ALIASED_KINDS``
+    records the kind the way the REGISTRY declares it — ``WorkItem``, capitalised —
+    while an Object stores the kind the way the extractor writes it, BARE AND
+    LOWERCASE (``workitem``, ``tortoise/extractor.py``'s GitHub issue/PR mint), and
+    this module's own connector key is the lowercase ``core:workitem``. A
+    case-SENSITIVE membership therefore answered ``False`` for the ONE core kind
+    that ships a pipeline: ``advance_stage(sdk, 'W1', 'core:workitem', 'in_progress')``
+    applied on ``main`` (``0802c9836a``) and raised
+    ``pipeline 'core:workitem' does not apply to 'W1'`` on ``f3a50447c7`` — a
+    regression this bound introduced, measured before and after. Case-folding
+    admits nothing new about a PACK kind: ``tranche`` is not a member under any
+    casing, which is the half the bound exists for.
+
     FAILS CLOSED on an import failure: the alias is an ENLARGEMENT of what binds
     a pipeline, so a binding rule that cannot load its vocabulary must refuse the
     enlargement rather than grant it. (Unreachable in practice — anything that can
@@ -1110,7 +1123,12 @@ def _is_core_kind_name(name: str) -> bool:
         from tortoise.pack_registry import CORE_ALIASED_KINDS
     except Exception:  # pragma: no cover - import-cycle guard, never expected
         return False
-    return name in CORE_ALIASED_KINDS
+    if name in CORE_ALIASED_KINDS:
+        return True
+    # Case-folded: see the docstring — the registry spells ``WorkItem``, the graph
+    # stores ``workitem``, and the connector key is ``core:workitem``.
+    lowered = name.lower()
+    return any(kind.lower() == lowered for kind in CORE_ALIASED_KINDS)
 
 
 def _core_declared_pipeline(pipeline_key: str) -> dict | None:

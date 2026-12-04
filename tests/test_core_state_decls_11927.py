@@ -616,10 +616,22 @@ class TestCoreKindBinding:
         from tortoise.pipeline import _same_kind
 
         assert CORE_KIND_STATE_DECLS == {}, "the shipped table must be empty here"
-        # Core kinds: the alias holds with NOTHING declared.
+        # Core kinds: the alias holds with NOTHING declared — under BOTH casings.
+        # ⛔ The registry spells a core kind ``WorkItem``; an Object stores the
+        # extractor's bare LOWERCASE mint (``workitem``) and this module's
+        # connector key is the lowercase ``core:workitem``. Pinning only the
+        # registry casing let a case-sensitive membership ship: the alias
+        # answered ``False`` for the one core kind that ships a pipeline, so
+        # ``advance_stage(sdk, 'W1', 'core:workitem', …)`` raised where it
+        # applied on main. Both spellings are pinned, per kind and per direction.
         for kind in ("goal", "target", "indicator", "deployment", "WorkItem"):
-            assert _same_kind(kind, f"core:{kind}") is True, kind
-            assert _same_kind(f"core:{kind}", kind) is True, kind
+            for spelling in {kind, kind.lower()}:
+                assert _same_kind(spelling, f"core:{spelling}") is True, spelling
+                assert _same_kind(f"core:{spelling}", spelling) is True, spelling
+        # The vocabulary a row is actually stored with: the extractor mints
+        # ``workitem``, and the connector pipeline key is ``core:workitem``.
+        assert _same_kind("workitem", "core:workitem") is True
+        assert _same_kind("core:workitem", "workitem") is True
         # Pack kinds: a bare spelling is a stored form of the PACK kind, so the
         # core spelling of the same name is a DIFFERENT kind.
         for kind in ("tranche", "investment", "contract"):
