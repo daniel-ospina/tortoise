@@ -198,11 +198,14 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #   the backup sweep is the product path:
 #     run_backup_sweep(db=…, registry=…, storage=…, config=…, org_ids=[ORG])
 # verify: the R2 key exists AND its manifest lists the graph's namespace
-#         backups/{ORG}/{GID}/… for a custom row, or backups/{ORG}/default/… for the
+#         backups/{ORG}/{GID}/… for a custom row; backups/{ORG}/default/… for the
 #         synthesized default entry (whose namespace is organizations.graph_name —
-#         team_{ORG} BEFORE step 2, org_{ORG} after), and manifest.graph_name == it.
-#         ⛔ Step 5 DELETES this prefix — copy the verified dump out of the
-#            product's backup pool first (Step 5 carries the requirement).
+#         team_{ORG} BEFORE step 2, org_{ORG} after); backups/{ORG}/{ts}_{rnd}/… for the
+#         by-name copy above — and in every case manifest.graph_name == that namespace,
+#         plus the read-back coverage `create_backup` already performed.
+#         ⛔ Step 5 DELETES the per-GRAPH prefixes — copy those dumps out of the
+#            product's pool first (Step 5 carries the requirement). `backups/{ORG}/default/…`
+#            is not reachable that way: a default graph can never become a tombstone.
 #
 # ⛔ AND `org_{ORG}` BY NAME, SEPARATELY: §1.1 — the sweep enumerates
 #    organizations.graph_name (= team_{ORG}) plus the active `graphs` rows, so the
@@ -210,9 +213,15 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #    ⛔ And the sweep CANNOT take it even by asking: `run_backup_sweep` has no target
 #       argument (backup_sweep.py:3014-3024) and its list is `_sweep_graph_list` +
 #       `graph_metadata` (:1666-1691), so a namespace with NO row has no entry at all.
-#       The by-name copy is `hosted_backup.dump_graph(g, graph_name="org_{ORG}")`
-#       (hosted_backup.py:549), which returns a dict YOU must store — record the key you
-#       chose, and note it cannot live under backups/{ORG}/{GID}/ because there is no GID.
+#       The by-name copy is `hosted_backup.create_backup(proj, registry, storage,
+#       org_id=ORG, graph_name="org_{ORG}")` (hosted_backup.py:2378) — the same function
+#       the sweep itself calls (backup_sweep.py:2194). Omitting `graph_id` keeps the
+#       LEGACY FLAT key shape `backups/{ORG}/{ts}_{rnd}/…` (:2308-2318); it encrypts with
+#       the configured backup key, writes `manifest.graph_name`, uploads, and PROVES
+#       coverage by destination read-back (`verify_ledger`, :2494). ⛔ NOT `dump_graph`
+#       (:549) — that is a pure export: no upload, no manifest, no encryption, no
+#       read-back, and its own counts are "never the reference for whether the dump is
+#       complete" (:809).
 #    So: sweep for the rows it can see, PLUS that by-name dump for the namespace the
 #    tenant actually writes to. A dump that follows the sweep alone backs up 36 MB of
 #    residue and none of the data.
