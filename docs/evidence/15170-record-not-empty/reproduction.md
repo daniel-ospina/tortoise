@@ -4,7 +4,7 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
 `psql -f` from `supabase/migrations/`, so the tables, the constraints, the tenancy role and the
 `*_app_tenant` RLS policies are the shipped ones — none hand-written here).
 
-```
+```sql
 postgres=# select policyname, cmd, qual from pg_policies where tablename='point';
  point_read_org   | SELECT | (org_id = current_setting('app.current_org_id'::text, true))
  point_service_role_all | ALL | true
@@ -18,7 +18,7 @@ postgres=# select rolname, rolbypassrls, rolsuper from pg_roles
 
 ## 1. A row exists — as the owner
 
-```
+```sql
 postgres=# insert into public.node_identity (org_id, graph_id, node_label, node_key)
            values ('org_aaa…','g_2b7e4c9d1a6f8035','Point','p_1');
 postgres=# insert into public.point (org_id, graph_id, node_key, id, content)
@@ -29,7 +29,7 @@ postgres=# select 'point rows='||count(*) from public.point;
 
 ## 2. The operator's LITERAL command, as the app role — `#15170`'s measurement, reproduced
 
-```
+```console
 $ psql -U tortoise_record_app -d rec -c "select 'point='||count(*) from public.point"
  point=0
 $ psql -U tortoise_record_app -d rec -c "select 'distinct orgs='||count(distinct org_id) from public.point"
@@ -41,14 +41,14 @@ that the owner still reads as 1 (step 3). This is `#15170`'s exact `(rows, disti
 
 ## 3. The same row, as the owner
 
-```
+```console
 $ psql -U postgres -d rec -c "select 'point='||count(*) from public.point"
  point=1
 ```
 
 ## 4. `tools/record_tenant_count.py` — scoped, it answers
 
-```
+```console
 $ TORTOISE_RECORD_DSN=postgresql://tortoise_record_app:…@127.0.0.1:15432/rec \
   uv run python tools/record_tenant_count.py --org-id org_aaa… --graph-id g_2b7e4c9d1a6f8035 \
       --graph-resident 1
@@ -73,7 +73,7 @@ exit 0
 
 ## 5. The tool also detects a REAL gap (so it is a signal, not a rubber stamp)
 
-```
+```console
 $ psql -U postgres -d rec -c "DELETE FROM public.point; DELETE FROM public.node_identity;"
 $ … tools/record_tenant_count.py --org-id org_aaa… --graph-id g_2b7e4c9d1a6f8035 --graph-resident 1
 RECORD-GAP — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c9d1a6f8035
