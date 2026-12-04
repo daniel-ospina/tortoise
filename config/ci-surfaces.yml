@@ -96,11 +96,13 @@ version: 1
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive: it ADDS ONE row
-# (`tests/test_11609_p12_query_destination.py`, registered on `api` — the graded clause below states
-# its `durations` provenance) and RETIRES FOUR suite files (each registered `api`+`core` — two
-# registrations, ONE pool member each, because the pool is a SET — and each taking its `durations`
-# row with it). ⛔ `main`'s rows include `#8694`'s
+# SET DIFFERENCE below, not by a possessive: it ADDS ONE registration
+# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
+# member) and RETIRES NOTHING. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
+# `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
+# are in NEITHER, so no set difference on this tree can name either, and the graded clause below
+# records them as `main`'s. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
