@@ -13256,10 +13256,14 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: fold where it was TRUE of the PR that wrote it (#14612/#14623 touched no surface list and no
 #: selector), and no arm read it — the carried-claim class this block exists to prevent, one level in.
 #: Matched on masked text (`_unquoted_block`), so the QUOTED record of the deleted spelling is not
-#: read as the live claim it corrects.
+#: read as the live claim it corrects. ⛔ THE INFLECTION IS PART OF THE SPELLING: the block writes
+#: "every surface list **compares** EQUAL to `main`'s", and a matcher bound to `compare` alone missed
+#: it — a fail-open in the ZERO family, so the one real contradiction the arm exists to catch went
+#: unseen whenever the block used the inflected verb (measured 2026-12-04; pre-existing on `main`, and
+#: closed here because a gate that cannot fire is the worse defect).
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
-    r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+    r"|compar(?:e|es|ed)\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13274,12 +13278,16 @@ _DELTA_CLAIM_RE = re.compile(
     r"|returns\s+exactly\s+ONE\s+entry"
     r"|the\s+row\s+this\s+lane\s+registers"
     # the fold paragraph: "the pool gains ONE `core` registration over `origin/main`" — the count is
-    # spelled as a word, and the noun may be bare or in backticks. ⛔ THE NEGATED COUNT IS EXCLUDED:
-    # "the pool gains NO `core` registration" is a ZERO-delta sentence, and matching it here made the
-    # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
-    # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
-    # omits the `gains …` clause, so it could not have caught this).
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration", re.IGNORECASE)
+    # spelled as a word, and the noun may be bare or in backticks. ⛔ NOT A WORD LIST, A BOUNDED
+    # PHRASE: an earlier cut required exactly one `\w+` between `gains` and the noun and excluded the
+    # negations by enumerating them, which left "gains exactly ONE", "gains only one", "gains a
+    # single", "gains ONE new" and "gains 0" on the WRONG side of the verdict (two reviewer rounds
+    # found them one at a time, measured 2026-12-04 — the "bound to one spelling" class this whole
+    # widening exists to close). The quantifier is now `[^.;]{0,40}?` and the ONLY exclusions are the
+    # zero counts, because a sentence with no/zero/none/0 registrations is a ZERO-delta sentence: it
+    # must be ACCEPTED beside a zero claim, not red as a contradiction.
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b|0\b)[^.;]{0,40}?`?core`?\s+registrations?",
+    re.IGNORECASE)
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13374,6 +13382,34 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the contradiction window returned a FALSY residue for a block stating both families "
         "with the delta first — the window must span BOTH claims in EITHER order")
     assert "EQUA" in residue.upper()[:200] or "gains ONE" in residue, residue
+    # ⛔ THE DELTA FAMILY IS CLOSED BY CONSTRUCTION, NOT BY A WORD LIST — every spelling of
+    # "the pool gains <…> core registration(s)" must be REFUSED beside a zero claim, and the zero
+    # counts must be ACCEPTED. Two reviewer rounds found the escapes one at a time (an excluded-word
+    # list missed `0`; a single `\w+` missed `exactly ONE` / `a single` / `ONE new`), so the fixtures
+    # below are the whole family rather than the two shapes that were reported.
+    for delta_phrase in ("gains ONE `core` registration",
+                        "gains exactly ONE `core` registration",
+                        "gains only one `core` registration",
+                        "gains a single `core` registration",
+                        "gains ONE new `core` registration",
+                        "gains one further `core` registration",
+                        "gains 2 core registrations"):
+        blk = (f"the pool {delta_phrase} over `origin/main`"
+               ", and every surface list compares EQUAL to `main`'s, zero differing.\n"
+               "fast_shards: 11\n")
+        assert _zero_delta_contradiction(_emission_block_header(blk)) is not None, (
+            f"the delta matcher does not read {delta_phrase!r} — a block stating BOTH families in "
+            "that spelling stays GREEN, and the quantifier must be a bounded phrase rather than a "
+            "single word")
+    # …and the INFLECTED zero-family verb counts too (pre-existing fail-open on `main`: the pattern
+    # read `compare EQUAL` and the block writes `compares EQUAL`, so the one real contradiction the
+    # arm exists to catch was unseen in the block's own spelling).
+    inflected = ("the pool gains ONE `core` registration over `origin/main`"
+                 ", and every surface list compares EQUAL to `main`'s.\nfast_shards: 11\n")
+    assert _zero_delta_contradiction(_emission_block_header(inflected)) is not None, (
+        "the zero-family matcher does not read the INFLECTED spelling `compares EQUAL to "
+        "`main`'s` — the block's own wording — so the arm is silent over the contradiction it "
+        "was written for")
     # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
     # satisfied by reding on the block's own delta sentence.
     for accepted in (
@@ -13388,6 +13424,11 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # so it could not have caught this).
         "the pool gains no `core` registration over `origin/main` — every surface list compares "
         "EQUAL to `main`'s, value by value, zero differing.\nfast_shards: 11\n",
+        # …and the same for the other ZERO counts, one per spelling: the exclusion is a CLOSED set of
+        # zero counts, not a word list of adverbs, so these are the only shapes it may accept.
+        "the pool gains zero `core` registrations over `origin/main`, zero differing.\nfast_shards: 11\n",
+        "the pool gains none of the `core` registrations over `origin/main`, zero differing.\nfast_shards: 11\n",
+        "the pool gains 0 `core` registrations over `origin/main`, zero differing.\nfast_shards: 11\n",
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
