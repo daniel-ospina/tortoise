@@ -13343,8 +13343,16 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # contradicts itself with — a FALSE RED on true prose, the exact direction the accepted-list note
     # at the bottom of this test condemns. Forbidding `not`/`never` inside the gap closes it: no
     # backtracking path can then place `empty` behind a negation.
-    r"|(?:fast_pool|pool)(?:(?!\breverse\b)[^.\n]){0,80}(?:difference|delta)"
-    r"(?:(?!\b(?:not|never)\b)[^.\n]){0,40}(?:is\s+|:\s*|—\s*)?empty\b"
+    # ⛔ AND BOTH WINDOWS EXCLUDE `durations`/`map` TOO, not just a negation (measured 2026-12-04):
+    # the bare `[^.\n]{0,40}` refused four TRUE sentences of the shape "the pool's `durations` delta
+    # is empty" / "the pool delta in `durations` is empty" — `durations` IS empty in both directions
+    # at a head where the pool is not — and the negation set was `not|never` only, so `NOT`, `no` and
+    # `isn't` still slipped through and read a DELTA sentence ("the pool difference is NOT empty")
+    # as a zero one. Both are the false-red class the `IDENTICAL`/`row for row`/`NO rows`
+    # alternatives were narrowed for, closed the same way and pinned in both directions below.
+    r"|(?:fast_pool|pool)(?:(?!\breverse\b|\bdurations\b|\bmaps?\b)[^.\n]){0,80}(?:difference|delta)"
+    r"(?:(?!(?i:not|no|never)\b|n't\b|\bdurations\b|\bmaps?\b)[^.\n]){0,40}"
+    r"(?:is\s+|:\s*|—\s*)?empty\b"
     # (the verb is a SET, not `gains`: `the pool has NO added row` is the same claim with a
     # different verb and it survived `gains`-only — measured, review cycle 9)
     # ⛔ AND IT IS ANCHORED ON THE CLAIM, NOT ON A VERB LIST (review cycle 10, P2/P3, measured):
@@ -13410,9 +13418,13 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     r"|(?:fast_pool|pool)(?:'s|s'?)?\s+(?:(?!not\b|no\b)[\w,']+\s+){0,3}(?:is|are|remains?|stays?)\s+"
     r"(?:(?!not\b|no\b|never\b)[\w,']+\s+){0,2}`main`'s\b"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
-    # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
-    # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
-    # above its own opposite claim, matching nothing (review cycle 6, P2).
+    # on any head whose lane registers a row, that head's `surfaces` genuinely differ from `main`'s
+    # (one added `core` row), so the UNQUALIFIED sentence is false there whenever it appears beside a
+    # stated delta — it sat five lines above its own opposite claim, matching nothing (review cycle
+    # 6, P2). ⚠️ At THIS head the delta is EMPTY (the registration this lane's commits carried is
+    # `main`'s — `#15198`), so the block states no delta at all and this alternative matches nothing
+    # live; the fixtures below are HYPOTHETICAL shapes, which is what an arm fixture is — they grade
+    # the matcher's discriminating power, not this head's prose.
     # ⛔ BUT ONLY THE UNQUALIFIED FORM IS FALSE, so the alternative carries a lookahead
     # (review cycle 7, P2, measured): `surfaces` ARE `main`'s PLUS this lane's one added `core` row
     # is a TRUE reading at this head, and matching the bare token prefix refused it — the same
@@ -13472,12 +13484,18 @@ _DELTA_CLAIM_RE = re.compile(
     # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
     # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
     # omits the `gains …` clause, so it could not have caught this).
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration"
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+(?:registration|row)"
     # ⛔ AND THE SPELLINGS THE BLOCK USES NOW (measured 2026-12-04 at `c563a71ce1a6`: the live
     # header states its delta as "ONE added `core` registration" and as the SET-DIFFERENCE
     # operation returning a one-element list, and NEITHER matched — so the arm could not red over
     # the very sentences that ship, which is the no-op-gate class its note above already names).
-    r"|ONE\s+added\s+`?\w+`?\s+registration"
+    r"|ONE\s+added\s+`?\w+`?\s+(?:registration|row)"
+    # ⛔ AND THE NOUN IS A SET, not `registration` alone (measured 2026-12-04 on the REBASED tree):
+    # the block stated its delta as "ONE added `core` **row**" in two places, and a matcher bound to
+    # `registration` read NEITHER — so this arm stayed GREEN over a block asserting both families,
+    # the no-op-gate class its own note above names, one word wide. `row` is the block's own noun for
+    # a pool registration; a FALSE blanket spelled with it is pinned below so the alternative stays
+    # load-bearing (`test_every_zero_delta_alternative_is_pinned_by_a_fixture` enforces that).
     r"|set\(fast_pool\(head\)\)\s*-\s*set\(fast_pool\(main\)\)`?\s+returns", re.IGNORECASE)
 
 
@@ -13684,8 +13702,11 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     `durations_floors` entry and `tier1`, value by value, zero differing", four paragraphs above the
     re-derivation that states `set(fast_pool(head)) - set(fast_pool(main))` returns ONE entry. Both
     cannot hold. The per-key reading was the true half (`durations_floors` and `tier1` DO compare
-    equal); the blanket word was the false one, because this lane registers a `core` row and a
-    `durations` row that `main` does not carry.
+    equal); the blanket word was the false one, because on THAT head this lane registered a `core`
+    row and a `durations` row that `main` did not carry. ⚠️ The rebase inverted that premise: at
+    THIS head the registration is `main`'s (`#15198`), the pool delta is EMPTY in both directions,
+    and the block says so — the shape below remains the arm's counter-example, not a description of
+    the tree.
 
     ⛔ DECLARED RESIDUAL — the arm grades SELF-CONSISTENCY, not the measured delta. Measuring the
     delta needs `origin/main`'s manifest, and the `test` job checks out at the default
@@ -13728,8 +13749,10 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`main`'s`), which is FALSE on any head whose lane registers a row — the sentence that "
         "shipped beside this head's own measurement")
     # ⛔ …AND THE TWO ESCAPES THE PREVIOUS LOOKAHEAD LEFT OPEN (review cycle 8, P2/P3). Each is
-    # FALSE at this head — `surfaces` carry one added `core` row, and the POOL gains exactly one row
-    # (only the `durations` map gains none) — and each was ACCEPTED before this fix.
+    # FALSE on the head this arm was built for — `surfaces` carry one added `core` row there, and
+    # the POOL gains exactly one row (only the `durations` map gains none) — and each was ACCEPTED
+    # before this fix. ⚠️ At THIS head the delta is EMPTY, so these are hypothetical false blankets
+    # (see the note above); they pin the matcher, not the tree.
     # ⚠️ NOT PINNED, and the limit is the arm's own: a clause QUALIFIED BY THE WRONG NOUN
     # ("`surfaces` are `main`'s, other than one `durations` row") is still excused, because a
     # matcher can see that a qualifier is present but not that it names the right thing. This arm
@@ -13832,6 +13855,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`core` registration.\nfast_shards: 11\n",
         "the fast pools' registrations are `main`'s. The pool delta over `origin/main` is ONE "
         "added `core` registration.\nfast_shards: 11\n",
+        # ⛔ AND THE `row` NOUN, which the DELTA alternative could not read at all (measured
+        # 2026-12-04 on the REBASED tree: two live sentences stated the delta as "ONE added `core`
+        # **row**" and the matcher, bound to `registration`, read NEITHER — so this arm was GREEN
+        # over a block asserting both families). `row` is the block's own noun for a pool member, so
+        # a false blanket spelled with it is the shape the narrowing must still refuse.
+        "every surface list compares EQUAL to `main`'s, zero differing. The pool delta over "
+        "`origin/main` is ONE added `core` row.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
@@ -13887,6 +13917,19 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "added `core` registration.\nfast_shards: 11\n",
         "the two pools are not EQUAL, key for key. The pool delta over `origin/main` is ONE "
         "added `core` registration.\nfast_shards: 11\n",
+        # ⛔ AND THE FOUR TRUE SPELLINGS THE `empty` ALTERNATIVE USED TO RED (measured 2026-12-04 on
+        # the REBASED tree): `durations` IS empty in both directions at a head where the pool is not,
+        # and the block's own delta sentence is a NEGATED `empty`. Each is one edit from a false
+        # blanket that must stay refused (`the pool difference is empty` is pinned above), so the
+        # narrowing is driven from BOTH sides rather than proved only by the refusal direction.
+        "the pool's `durations` delta is empty. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
+        "the pool difference in `durations` is empty. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
+        "the pool delta in `durations` is empty in both directions. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the pool difference is NOT empty — the row this lane registered is `main`'s now. "
+        "\nfast_shards: 11\n",
         # ⛔ AND THE NEGATED COUNT THAT NAMES THE MAP INSTEAD OF THE MAP`'s NOUN (review cycle 15,
         # P3, measured): the exclusion accepted `in that/t the map` but not the map's own name, so
         # both of these TRUE sentences were REFUSED. `durations` is unchanged at this head.
@@ -13965,8 +14008,9 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         "the two pools are NOT EQUAL — the pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
-        # ⛔ AND THE QUALIFIED `surfaces` FORM IS TRUE AT THIS HEAD, so it must stay accepted
-        # (review cycle 7, P2): `surfaces` ARE `main`'s plus exactly one added `core` row, and a
+        # ⛔ AND THE QUALIFIED `surfaces` FORM IS TRUE ON ANY HEAD WHOSE LANE REGISTERS A ROW, so it
+        # must stay accepted (review cycle 7, P2): `surfaces` ARE `main`'s plus exactly one added
+        # `core` row there, and a
         # bare token-prefix alternative refused that — the same subject-blindness one layer down.
         # Paired with the two refusals pinned below, so the arm's acceptance AND refusal sides are
         # both driven; a fixture that only proves it refuses would have passed over the bare form.
