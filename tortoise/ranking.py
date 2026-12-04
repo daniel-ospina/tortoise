@@ -777,7 +777,7 @@ def _superseded_below_successor(ann: list[dict], *,
     An ``:Object``/``:Subject`` row's is the successor's **NAME, stored
     verbatim** (ONTOLOGY §4.2/§4.3 via ``sdk._supersede_entity``: the ARGUMENT is
     an id, the STORED value is the name), and it is resolved against THIS page by
-    :func:`_successor_by_name` below. A row with no successor, or whose successor
+    the NAME arm of the carrier read below. A row with no successor, or whose successor
     is not in this result set, is untouched (there is nothing for it to
     outrank). Retracted-correcting points are already excluded as superseding
     authority at that source, so this does not re-decide it.
@@ -902,7 +902,7 @@ def _superseded_below_successor(ann: list[dict], *,
         that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
         arm below. (``entity_type="object"`` rows USED to be here for the same
         reason a lane kept re-deriving — their carrier is a NAME string — and are
-        now covered by :func:`_successor_by_name`.)
+        now covered by that NAME arm.)
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
