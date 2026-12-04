@@ -660,6 +660,24 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     for parent in ast.walk(scope):
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
+    # ⛔ A LAMBDA PARAMETER THAT SHADOWS THE NAME is a binding the enclosing-scope walk
+    # cannot see: `g = (lambda socket_kwargs: guarded_client(F, **socket_kwargs))`
+    # receives the PARAMETER, whatever the outer scope holds, and the scan returned
+    # True on it (measured). `ast.Lambda` is not a scope `_enclosing_function` resolves
+    # to — that would refuse every construction merely SITTING inside a lambda — so the
+    # shadowing is read off the path from the construction up to `scope`.
+    path_node = parents.get(use_node)
+    while path_node is not None and path_node is not scope:
+        if isinstance(path_node, ast.Lambda):
+            binds = [a.arg for a in path_node.args.posonlyargs
+                     + path_node.args.args + path_node.args.kwonlyargs]
+            if path_node.args.vararg is not None:
+                binds.append(path_node.args.vararg.arg)
+            if path_node.args.kwarg is not None:
+                binds.append(path_node.args.kwarg.arg)
+            if name in binds:
+                return False      # the spread binds the PARAMETER, not the resolver
+        path_node = parents.get(path_node)
     for node in ast.walk(scope):
         if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
             return False        # replaceable from another scope
@@ -719,7 +737,15 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
 
 
 def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.AST:
-    """The nearest enclosing FunctionDef/AsyncFunctionDef/Module body for ``node``."""
+    """The nearest enclosing FunctionDef/AsyncFunctionDef/Module body for ``node``.
+
+    ⛔ DELIBERATELY NOT ``ast.Lambda``. Resolving a construction INSIDE a lambda to
+    the lambda body would refuse every such construction, shadowing or not, because
+    the name is then a free variable with no store in that scope — an over-block a
+    review measured (the control arm in `test_every_product_client_is_
+    constructed_with_a_read_bound`). Shadowing is checked on the PATH from the node
+    up to this scope instead, where it is the only thing that matters.
+    """
     current: ast.AST | None = node
     while current is not None:
         if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
@@ -1139,6 +1165,28 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         _home_tree, True), \
         ("the resolver's OWN module still passes — there the `def` IS the resolver, which "
          "is why the scan excludes that path rather than the shape")
+
+    # ⛔ AND THE SCOPE HOLE A THIRD REVIEWER MEASURED: `_enclosing_function` walked
+    # `FunctionDef`/`AsyncFunctionDef`/`Module` only, so a LAMBDA PARAMETER that
+    # shadows the resolver local was graded in the OUTER scope — where the name IS
+    # the resolver local — while the constructor actually receives the parameter.
+    # Measured `True` before the shadowing was read off the path from the construction
+    # up to `scope` (`_resolves_to_the_bounded_resolver`); the module docstring's
+    # "every shape the AST exposes is refused" was false until then.
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    g = (lambda socket_kwargs: guarded_client(F, host='h', **socket_kwargs))\n"), \
+        ("a construction inside a LAMBDA whose parameter shadows the resolver local "
+         "must be refused — the shadowing binding is what the constructor receives, "
+         "and an outer-scope walk cannot see it")
+    assert _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    g = (lambda: guarded_client(F, host='h', **socket_kwargs))\n"), \
+        ("the control: a lambda that does NOT shadow the name still resolves it to the "
+         "outer resolver assignment, so `ast.Lambda` must not refuse every construction "
+         "that merely sits inside one")
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
