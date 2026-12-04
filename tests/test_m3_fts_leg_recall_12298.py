@@ -1503,20 +1503,20 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # ⛔ AND AN EIGHTH, from the follow-up single-read + fork-safety fix: resolving the
     # socket bounds ONCE replaced the 10-line "spread the call" comment with a 17-line one,
     # and the `after_in_child` hook added its own block — a net **+30** above all three rows
-    # (`24451 -> 24481`), so they currently read `21615`/`22058`/`22500`. `21292`/`21735`/`22177` are
-    # `21615`/`22058`/`22500` here. Re-derived per row on the live file with `grep -nF`,
+    # (`24451 -> 24481`), so they currently read `21628`/`22071`/`22513`. `21292`/`21735`/`22177` are
+    # `21628`/`22071`/`22513` here. Re-derived per row on the live file with `grep -nF`,
     # never by adding 293 to a previous number — the SYMBOLS are unchanged, only the
     # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15143 by the same insertion, re-derived by
+    # capstone probe cites — moved 14820 -> 15156 by the same insertion, re-derived by
     # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
     # TWO carriers and moved TOGETHER, which is the rule the hops above state.
-    ("tortoise/projection/__init__.py", 21615, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21615`"),
-    ("tortoise/projection/__init__.py", 22058, "def _create_fulltext_index(",
-     "`:22058`"),
-    ("tortoise/projection/__init__.py", 22500,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22500`"),
+    ("tortoise/projection/__init__.py", 21628, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21628`"),
+    ("tortoise/projection/__init__.py", 22071, "def _create_fulltext_index(",
+     "`:22071`"),
+    ("tortoise/projection/__init__.py", 22513,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22513`"),
 )
 
 

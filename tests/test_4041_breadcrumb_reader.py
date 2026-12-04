@@ -221,9 +221,9 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       (`tortoise/__main__.py:5823`-`5830`) passes no deadline of its own; what
       bounds it is the store.  On the embedded lane that is a 10 s socket
       timeout, fail-closed by default and with no ``off`` opt-out
-      (`tortoise/projection/__init__.py:703`, `:912`-`:918`), plus one retry
-      (`:769`) and a 2 s connect bound with a sub-second backoff (`:702`,
-      `:770`-`:771`) — over the four reads the digest issues
+      (`tortoise/projection/__init__.py:716`, `:925`-`:931`), plus one retry
+      (`:782`) and a 2 s connect bound with a sub-second backoff (`:715`,
+      `:783`-`:784`) — over the four reads the digest issues
       (`tortoise/sdk.py:40754`-`40776`) that is ≈ 4 × 2 × 10 s ≈ 80 s typical
       and a little more at worst, either way PAST this 60 s bound, which is the
       case `session-start.sh:756`-`:757` names.
@@ -232,7 +232,7 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       `TORTOISE_DB_SOCKET_TIMEOUT` an operator
       CAN switch off (`:133`-`:134`) — where it outlives the bound, the extent
       is the operator's: a finite value is capped at the knob's own 600 s
-      ceiling (`_DB_TIMEOUT_MAX_PER_LANE_S`, `:728`; above it the knob fails
+      ceiling (`_DB_TIMEOUT_MAX_PER_LANE_S`, `:741`; above it the knob fails
       loud rather than clamping, `:175`-`:179`), and unbounded only under that
       documented `none`/`off`/`0` opt-out.
       The BACKGROUNDED install-probe beacon (`session-start.sh:786`) is the
