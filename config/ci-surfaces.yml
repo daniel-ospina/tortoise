@@ -674,6 +674,10 @@ version: 1
 # landing; it is stated once, in the head-delta paragraph above, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
+# where a lane that registered a row carried it. (On THIS head the same claim is FALSE, by
+# measurement rather than by the word: `surfaces.core` differs by this head's ONE added
+# registration and the pool difference is non-empty in the forward direction — which is precisely why the word is
+# the defect, since the same sentence is true on one head and false on the next.) It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
@@ -695,6 +699,9 @@ version: 1
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
 # with an EMPTY reverse difference; at THIS head the same set difference returns NOTHING IN EITHER
 # DIRECTION, stated once in the head-delta paragraph above — ⛔ measured on this tree, and it is
+# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `core`
+# REGISTRATION in the forward direction and NOTHING in the reverse, stated once in the head-delta
+# paragraph above — ⛔ measured on this tree, and it is
 # neither "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of
 # this sentence, which credited `#14916`'s rows to this lane) nor the ONE `ep` registration the
 # branch heads carried before `#15151` landed it. Those `#14916`
@@ -767,6 +774,10 @@ version: 1
 # landing changed is `surfaces`, by those three `core` registrations only (this head's
 # `surfaces` are `main`'s PLUS one row, measured: the only per-surface difference against
 # `origin/main` is `core` -> `test_10893_shared_graph_connection.py`) — and `main`'s `#14858` triple
+# `surfaces` are `main`'s plus the ONE `core` row above, measured: the only per-surface
+# difference against `origin/main` is
+# `core` -> `test_15170_record_tenant_count.py`) — and `main`'s `#14858` triple
+# `surfaces` are `main`'s PLUS this head's own ONE `core` registration, measured) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
@@ -788,7 +799,7 @@ version: 1
 # `durations` carried two rows `main` lacked, which is exactly why the blanket sentence above is
 # corrected in place rather than re-read as true, and why the reading is re-done per head instead of
 # remembered: at THIS head no key exists here that does not exist there. What IS true per key is the
-# durable form: `surfaces` is `main`'s row for row, and no `durations` VALUE moved).
+# durable form: `surfaces` is `main`'s PLUS this head's own ONE `core` registration, and no `durations` VALUE moved).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
@@ -3978,7 +3989,9 @@ surfaces:
   # reads (`record_projection.scope_connection`, `TENANT_GUC_SQL`, `NODE_TABLES`,
   # `THE_RECORD_TABLES`, `record_writer`'s DSN seam) is a `core`-selecting path, and the suite is
   # HERMETIC — every surface is a fake cursor/connection, no DB, no URI, no network — so it costs
-  # `core` nothing. ⛔ THIS ROW IS WHY THIS HEAD CAN PASS ITS REQUIRED GATE AT ALL: `#15176` merged
+  # the `core` lane no DB/URI provisioning. ⛔ IT IS NOT FREE IN THE PACKER: it carries no
+  # `durations` row, so it takes the flat `DEFAULT_FAST_WEIGHT` (2.0) — and that added weight is
+  # what re-packs the bins 6/6 -> 10/2 and moves the worst shard 793.8 -> 794.0 s. ⛔ THIS ROW IS WHY THIS HEAD CAN PASS ITS REQUIRED GATE AT ALL: `#15176` merged
   # the suite with NO registration, so `tools/ci_selection.py --integrity` failed on `main` at
   # `82abff1638` with `❌ manifest drift: ['test_15170_record_tenant_count.py']`, and
   # `manifest-integrity` is a NON-DELEGABLE leg of the required `python-ci-gate` — red for every
