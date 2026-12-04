@@ -600,7 +600,7 @@ scheme.**
 returned **five** names for the org `3326a01ea34ae595d84de5d8f9` — and **no bare
 `g_…` name among them**:
 
-```
+```text
 org_3326a01ea34ae595d84de5d8f9                                    # the org default
 org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed       # graph `live-v5`
 org_3326a01ea34ae595d84de5d8f9_g_d99392a8c0334f37be7efd8219       # graph `acl-verify-20261027`
