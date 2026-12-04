@@ -17289,12 +17289,18 @@ durations:
   # sentence claims.
   test_14904_pi_loader_path.py: 2.0
   test_recall_neighborhood.py: 1.6
-  # ⛔ THESE TWO ROWS ARE WHAT #15120 STILL CONTRIBUTES AFTER `origin/main` (`13f112fd6b`) REGISTERED
-  # both files itself: `main` added the `surfaces.core` entries for `#15097`/`#11927` (its own fold
-  # says so at the block's head), but it carries NO `durations` row for either, so both files were
-  # being packed at the implicit header default. The map's own doctrine — "a default is not a
-  # reading" — is why the row must EXIST, and `--integrity` stays green over an absent one, so this
-  # row is the only record of the weight. Both take the flat `DEFAULT_FAST_WEIGHT` and NOT a local
+  # ⛔ THESE TWO ROWS ARE `main`'s AT THIS HEAD; what follows is the HISTORY of how they arrived, and
+  # it was re-cut because an earlier spelling stated the opposite in the PRESENT tense — it said
+  # `main` carries NO `durations` row for either, which at this head's base is false (`#15204` review,
+  # F3: two statements of one span in the same block disagreeing is the rot class this block polices).
+  # `13f112fd6b` registered both files' `surfaces.core` entries (its own fold says so at the block's
+  # head) while carrying NO `durations` row for either, so at THAT base both were packed at the
+  # implicit header default and #15120 contributed the rows above. At THIS head's base that fold has
+  # caught up — `origin/main` carries BOTH rows, at the same flat `DEFAULT_FAST_WEIGHT` as here, which
+  # is why the delta paragraph at this block's head says neither row is this lane's. ⛔ The history is
+  # kept for the RULE it records: the map's own doctrine — "a default is not a reading" — is why the
+  # row must EXIST, and `--integrity` stays green over an absent one, so an absent row leaves no
+  # record of the weight at all. Both take the flat `DEFAULT_FAST_WEIGHT` and NOT a local
   # reading (#3400/#4348: a file the refresher's push-to-main window has never sampled cannot carry a
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
