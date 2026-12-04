@@ -13315,7 +13315,7 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # (`NO new row`, `NO added row`, `NO extra row`, `NO single row`). The subject stays the POOL so
     # the TRUE `durations` readings are untouched, and the `in that/the map` exclusion stays exactly
     # as narrow as the claim it excuses.
-    r"|(?:fast_pool|pool)[^.\n]{0,80}(?:difference|delta)[^.\n]{0,40}(?:is\s+|:\s*|—\s*)?empty\b"
+    r"|(?:fast_pool|pool)(?:(?!\breverse\b)[^.\n]){0,80}(?:difference|delta)[^.\n]{0,40}(?:is\s+|:\s*|—\s*)?empty\b"
     # (the verb is a SET, not `gains`: `the pool has NO added row` is the same claim with a
     # different verb and it survived `gains`-only — measured, review cycle 9)
     # ⛔ AND IT IS ANCHORED ON THE CLAIM, NOT ON A VERB LIST (review cycle 10, P2/P3, measured):
@@ -13333,6 +13333,14 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # `(?:\w+\s+){0,3}` cannot cross the comma in "SIZE,", so the negation must sit on the pool.
     r"|(?:fast_pool|pool)\s+(?:(?!and\b|or\b|nor\b)\w+\s+){0,3}NO\b\s+(?:\w+\s+){0,3}rows?"
     r"(?!\s+in\s+(?:that|the)\s+(?:`?\w+`?\s+)?map\b)"
+    # ⛔ AND THE TWO SPELLINGS THAT STILL SAID ZERO WITHOUT THE WORD `NO` (review cycle 12, P3,
+    # measured): "the pool is `main`'s, row for row" and "the pool gains zero rows" are both FALSE
+    # at this head and BOTH were ACCEPTED — the `IDENTICAL` alternative needs its adjective, so
+    # copula + row-phrase and `zero rows` went unread beside a stated delta. The subject stays the
+    # POOL, so the TRUE `durations` sentences ("the two `durations` maps are IDENTICAL row for row")
+    # are untouched.
+    r"|(?:fast_pool|pool)[^.\n]{0,60}\b(?:row|key)\s+for\s+(?:row|key)\b"
+    r"|(?:fast_pool|pool)[^.\n]{0,40}zero\s+rows?\b"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
     # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
@@ -13532,12 +13540,44 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the pool is UNCHANGED from `main`'s. The pool delta over `origin/main` is ONE added "
         "`core` registration.\nfast_shards: 11\n",
+        # ⛔ AND THE TWO SPELLINGS CYCLE 12 MEASURED AS STILL-GREEN (P3): both are FALSE at this
+        # head — the pool carries one added registration — and both were ACCEPTED, because the
+        # `IDENTICAL` alternative needs its adjective and the negated-count alternative needs the
+        # word `NO`. The subject stays the POOL, so the TRUE `durations` sentences beside them
+        # ("the two `durations` maps are IDENTICAL row for row") remain accepted.
+        "the pool is `main`'s, row for row. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the pool gains zero rows. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
             "excuses bare `but`/`other`/`plus`-as-connective, an adverb-bound copula, a "
             "one-adjective negated count, or a truncated `empty` claim, is a FALSE PASS — the "
             "direction this arm exists to close")
+    # ⛔ AND THE SET-DIFFERENCE DELTA SPELLING IS PINNED ON ITS OWN (review cycle 12, P3,
+    # measured): neutralising that alternative left the whole arm green while its eight siblings
+    # each red something, because every other delta fixture also carries `ONE added … registration`.
+    _set_difference = ("`set(fast_pool(head)) - set(fast_pool(main))` returns "
+                       "`['test_15170_record_tenant_count']`")
+    _zero_clause = "every surface list compares EQUAL to `main`'s, zero differing"
+    assert _zero_delta_contradiction(_emission_block_header(
+        f"{_set_difference}.\n{_zero_clause}\nfast_shards: 11\n")) is not None, (
+        "the set-difference delta spelling is admitted by `_DELTA_CLAIM_RE` but graded by "
+        "NOTHING: beside a zero-delta claim it returned None, so deleting that alternative "
+        "would go silent")
+    # ⛔ AND THE REVERSE DIFFERENCE IS TRUE AT THIS HEAD, so a POOL sentence that mentions it must
+    # NOT be read as a zero-delta claim (review cycle 12, P2, measured): `set(fast_pool(main)) -
+    # set(fast_pool(head))` is `[]`, and refusing the block's own way of saying so was a FALSE RED.
+    for accepted in (
+        "the pool gains ONE added `core` registration and the reverse difference is empty.\n"
+        "fast_shards: 11\n",
+    ):
+        assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
+            f"the checker REFUSES a TRUE sentence about the REVERSE difference: {accepted!r} — "
+            "`set(fast_pool(main)) - set(fast_pool(head))` is `[]` at this head, and the block "
+            "says so in these words, so matching `difference … empty` across `reverse` is a false "
+            "block on true prose")
     # ⛔ AND IT MUST READ THIS TREE'S OWN SECTION OF THAT CLASS — the FOLD paragraph's spelling,
     # which none of the three alternatives above matched (measured 2026-12-04 at `64b80cef57`: the
     # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH
