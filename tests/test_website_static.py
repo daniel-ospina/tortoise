@@ -1986,8 +1986,18 @@ def test_tortoise_decide_skill_ships_the_workflow():
         assert marker in src, f"skill missing the {marker!r} step"
     # Tool-based (MCP): the skill must reference the graph-write tools, not
     # require a local FalkorDB.
-    assert "create_point" in src or "tortoise_create_point" in src, \
-        "the skill must be tool-based (MCP write tools)"
+    # ⛔ THE DOOR RENAMED, SO THE MARKER MOVED WITH IT. `tortoise_create_point`
+    # was retired into `tortoise_create_entity(type="point", …)` (#13556), and
+    # the SERVED decide skill was re-pointed to it by #15150 (S5) — whose own
+    # ratchet (`tests/test_served_skills.py`) FORBIDS naming the retired verb in
+    # new text, so a served copy that still carried it would be the defect. This
+    # pin kept the retired spelling and therefore redded on `main` from #15150
+    # until here, for a surface that is genuinely correct: the assertion's
+    # subject is "the skill names the graph-write door", never one spelling of
+    # it. It discriminates the same way — a skill that stopped naming any write
+    # tool (or that required a local FalkorDB) loses `create_entity` too.
+    assert "create_entity" in src, \
+        "the skill must be tool-based (MCP write tools: `tortoise_create_entity`)"
 
 
 def test_welcome_provisioning_pipeline_is_dead_since_1566():
