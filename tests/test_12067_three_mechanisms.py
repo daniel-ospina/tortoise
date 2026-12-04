@@ -268,9 +268,17 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
     real_read = TortoiseEP._read_message
     real_write = TortoiseEP._write_message
 
-    def _spy_read(self, op_id, claim_id, rel_type="IMPL"):
+    # ⛔ FORWARD-LOOKING SYMMETRY ONLY — NOT the reason the write spy below forwards, and not a
+    # guard this pin can exercise today: `_read_message` is `(self, op_id, claim_id,
+    # rel_type="IMPL")` (tortoise/ep.py:875) and every caller passes at most a third POSITIONAL,
+    # so this `**kwargs` forwards nothing and closing it back reds no row here. It stays because
+    # the SIBLING write seam below DID grow `raw=`/`scale=` without changing this pin's subject,
+    # and a spy with a CLOSED keyword set does not merely fail to observe such an argument — it
+    # raises TypeError inside the factor, so the pin would red on a signature change that is not
+    # what it tests. `rel_type` stays EXPLICIT because it IS the property under test.
+    def _spy_read(self, op_id, claim_id, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_read(self, op_id, claim_id, rel_type)
+        return real_read(self, op_id, claim_id, rel_type, **kwargs)
 
     # #15223: forward the writer's keyword surface instead of restating it. #15151
     # gave `_write_message` `raw=`/`scale=` (`ep.py:977-981`), and `_update_factor`
@@ -278,10 +286,12 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
     # N-ARY sibling's call, which this pin never reaches), so a spy frozen to
     # #12067's five positional arguments raised TypeError before the assertion
     # could run. The spy's claim — which `rel_type` reaches the storage edge — is
-    # unchanged by those kwargs; only the signature had drifted.
-    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kw):
+    # unchanged by those kwargs; only the signature had drifted. `rel_type` stays
+    # EXPLICIT because it is the property under test; the remaining keywords are
+    # forwarded untouched.
+    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_write(self, op_id, claim_id, ma, mb, rel_type, **kw)
+        return real_write(self, op_id, claim_id, ma, mb, rel_type, **kwargs)
 
     monkeypatch.setattr(TortoiseEP, "_read_message", _spy_read)
     monkeypatch.setattr(TortoiseEP, "_write_message", _spy_write)

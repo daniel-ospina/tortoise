@@ -1237,6 +1237,21 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
     assert evidence["absent_from_graph"] == len(keys), evidence
     assert evidence["evicted_by_this_run"] is None, (
         "a read-only run published an eviction count")
+    # ⛔ AND THE MAIN-PASS FIGURE IS `None` ON A READ-ONLY RUN TOO (attestation
+    # review of this PR, P3 — the same class the CAPPED arm's pin closes for the
+    # `execute=True` branch). Measured BEFORE this assertion existed: dropping only
+    # the `execute` conjunct from `evicted_main_pass` (`getattr(report, "removed",
+    # None)` with no `if execute`) left the whole file green — i.e. a run that deleted
+    # NOTHING published `0` evictions where the sibling field above publishes
+    # `None`. That is the "an absence is not an eviction" confusion this very arm
+    # exists to prevent, guarded on one field and not on the other; the assertion
+    # below is what kills that mutant now.
+    # ⛔ NO TOTAL IS TYPED ABOVE OR BELOW, ON PURPOSE: this file grows, so a count
+    # written beside an assertion is falsified by the next row added to it. Three
+    # review cycles here were spent on exactly that, so the claim is stated as
+    # history ("before this assertion existed") and the count is left out.
+    assert evidence["evicted_main_pass"] is None, (
+        "a read-only run published a main-pass count")
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
@@ -1330,11 +1345,273 @@ def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypa
         tool._non_vacuity = non_vacuity_orig
     evidence = out["evidence"]
     assert evidence["absent_from_graph"] == 2, evidence
+    # ⛔ THE MAIN-PASS FIGURE IS A PUBLISHED EVIDENCE FIGURE TOO (agent-infra#3442
+    # rule 3 — a field with no assertion that can redden is a finding).
+    # `evicted_by_this_run` reads `report.removed` DIRECTLY, so mutating THIS field
+    # alone moved nothing a suite looked at: before the assertions below existed,
+    # `"evicted_main_pass": len(gone) if execute else None` was green. This is the
+    # arm where the executor's 2,000 and the bounded probe's 2 both appear, so it is
+    # the arm that tells them apart. A read-only run cannot: the mutant's own
+    # `else None` branch makes it publish `None` there too, so no read-only arm —
+    # whatever its `gone` population — can distinguish the correct field from THAT
+    # mutant. And the 3-key arm above compares the field to a `report.removed`
+    # that is *also* 3 — which is why the defect was invisible there.
+    assert evidence["evicted_main_pass"] == out["report"]["removed"] == 2000, (
+        "the main-pass figure must read the EXECUTOR's count; `len(gone)` would "
+        f"publish the bounded probe's 2 here: {evidence}")
     assert evidence["evicted_by_this_run"] == 2000, (
         "the field must read the EXECUTOR's count; `len(gone)` would publish the "
         f"bounded probe's 2: {evidence}")
     assert evidence["evicted_by_this_run"] != evidence["absent_from_graph"], evidence
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
+
+
+def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FIELD(
+        monkeypatch):
+    """⛔ THE THIRD BRANCH OF THE SAME EXPRESSION (attestation review, P3).
+
+    `"evicted_main_pass": getattr(report, "removed", None) if execute else None`
+    has THREE paths, and the two arms above pin only two of them. The third is the
+    `getattr` DEFAULT: `execute=True` with a report that carries no `removed`.
+    Before this row existed, replacing only that default with `0`
+    (`getattr(report, "removed", 0) if execute else None`) was green, because
+    nothing called the tool with such a report.
+
+    It matters because the field's own doctrine is that an ABSENT reading is not a
+    zero: `0` here would publish "this pass removed nothing" for a reporter that
+    never said how much it removed. The correct answer is `None` ("not measured"),
+    which is what the `getattr` default already returns — this row is what makes
+    that a contract instead of an accident.
+
+    P3 and not higher: in production `report` is always `MakeRoomReport`, whose
+    `removed: int = 0` always exists (`tortoise/projection_eviction.py:366`), so
+    this path is reachable only through a substituted report.
+
+    ⛔ ITS SIBLING `evicted_by_this_run` IS THE SAME QUESTION, AND THE ANSWER
+    DIFFERS. That field coalesces an absent reading to 0 —
+    `(getattr(report, "removed", 0) or 0) + …` — so on this very run it publishes
+    **0** where the field above publishes **None**. Before the `== 0` assertion below
+    existed, changing that default to `777` was green — nothing pinned it. It is
+    pinned below AS IT BEHAVES, not as the doctrine would want it: making
+    it publish `None` is a production change to that expression and does not belong
+    in a test-only change. The number here is the pin; the README should not be read
+    as saying the two fields agree on an unmeasured pass.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            # An executor that reports what it CONSIDERED but not what it REMOVED.
+            return types.SimpleNamespace(
+                considered=5, errors=[],
+                as_dict=lambda: {"considered": 5})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        # ⛔ `_evicted_coordinates` returns NO gone keys, so `if execute and gone:`
+        # at the call site is False and `_non_vacuity` is never called — patching it
+        # here would be dead code that reads as if the non-vacuity arm took part.
+        monkeypatch.setattr(tool, "_evicted_coordinates", lambda *_a, **_k: ([], 0))
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+    evidence = out["evidence"]
+    # `None` is ALSO the read-only answer, so pin the arm itself or this could pass
+    # for the wrong reason if a regression made the run read-only.
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] is None, (
+        "a report that never stated its removals must publish NOT MEASURED, not a "
+        f"`0` that reads as `this pass removed nothing`: {evidence}")
+    assert evidence["evicted_by_this_run"] == 0, (
+        "the SUM deliberately coalesces an absent reading to 0 (see the row's "
+        "docstring: it disagrees with the field above, and that is pinned as it "
+        f"behaves): {evidence}")
+
+
+def test_a_MEASURED_zero_is_not_published_as_NOT_MEASURED(monkeypatch):
+    """⛔ THE OTHER DIRECTION OF THE SAME CONFUSION (attestation review, P3).
+
+    The row above pins an ABSENT reading to `None`. The mirror case is a reporter
+    that DID measure and found zero: `getattr(report, "removed", None)` returns `0`
+    there, and collapsing it (`getattr(report, "removed", None) or None`) publishes
+    "not measured" for a measurement — the same absence/zero confusion in the
+    opposite direction. It was unpinned: that mutant was green before this row existed.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            # A reporter that MEASURED, and measured zero.
+            return types.SimpleNamespace(
+                removed=0, considered=5, errors=[],
+                as_dict=lambda: {"removed": 0, "considered": 5})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        monkeypatch.setattr(tool, "_evicted_coordinates", lambda *_a, **_k: ([], 0))
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+    evidence = out["evidence"]
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] is not None, (
+        "a reporter that MEASURED zero must not be published as NOT MEASURED: "
+        f"{evidence}")
+    assert evidence["evicted_main_pass"] == 0, evidence
+
+
+def test_the_SUM_coalesces_a_None_removed_one_clause_PAST_the_getattr_default(
+        monkeypatch):
+    """⛔ `or 0` IS A SECOND COALESCE, PAST THE `getattr` DEFAULT (attestation review, P3).
+
+    `evicted_by_this_run` is `(getattr(report, "removed", 0) or 0) + …`. The `getattr`
+    default covers an ABSENT attribute; `or 0` covers one that EXISTS and is `None`,
+    which would otherwise raise `TypeError` out of the stage. Deleting `or 0` was green
+    before this row existed, because no arm called the tool with `removed=None`.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            # The attribute exists, and is `None` — not absent, not zero.
+            return types.SimpleNamespace(
+                removed=None, considered=5, errors=[],
+                as_dict=lambda: {"removed": None, "considered": 5})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        monkeypatch.setattr(tool, "_evicted_coordinates", lambda *_a, **_k: ([], 0))
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+    evidence = out["evidence"]
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] is None, evidence
+    assert evidence["evicted_by_this_run"] == 0, (
+        "the SUM's `or 0` is what keeps a present-but-`None` reading from raising "
+        f"`TypeError` out of the stage: {evidence}")
+
+
+def test_the_SUM_coalesces_a_None_from_the_NON_VACUITY_arm_too(monkeypatch):
+    """⛔ THE SECOND ADDEND HAS ITS OWN `or 0` (attestation review, P3).
+
+    `evicted_by_this_run` is `(getattr(report, "removed", 0) or 0) + (held.get("removed")
+    or 0)`. The row above pins the FIRST coalesce; this one drives the second, for a
+    non-vacuity arm that reports `None` where a number belongs, and the sum raises
+    `TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'` when it is
+    dropped.
+
+    ⛔ IT IS NOT THE SECOND COALESCE'S ONLY PIN, AND AN EARLIER CUT OF THIS
+    DOCSTRING SAID IT WAS (attestation review, P3 — MEASURED). Dropping that `or 0`
+    on the PRE-PR test file reddens two rows that already existed
+    (`test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published`,
+    `test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED`): `2
+    failed, 63 passed`. What this row owns is the CONTRACT — and, since the
+    executor's `2` here differs from `len(gone)`'s `1`, its value assertions can
+    redden a `len(gone)` mutant, which the equal-numbered arms above cannot.
+
+    `gone` is NON-EMPTY here on purpose: with nothing gone the
+    call site never reaches `_non_vacuity`, and patching it would be dead code — the
+    trap the no-`removed` row documents.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    non_vacuity_orig = tool._non_vacuity
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            # ⛔ `2`, NOT `_evicted_coordinates`' ONE gone key: equal numbers make
+            # every assertion below pass under a `len(gone)` mutant as well, which is
+            # the vacuous shape the 3-key arms above are documented as having.
+            return types.SimpleNamespace(
+                removed=2, considered=1, errors=[],
+                as_dict=lambda: {"removed": 2, "considered": 1})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        monkeypatch.setattr(
+            tool, "_evicted_coordinates",
+            lambda *_a, **_k: ([("Point", "p000")], 3))
+        monkeypatch.setattr(tool, "_non_vacuity", lambda *_a, **_k: {
+            "checked": 1, "held": 1, "removed": None,
+            "presented": 1, "considered": 1})
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+        tool._non_vacuity = non_vacuity_orig
+    evidence = out["evidence"]
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] == 2, evidence
+    assert evidence["evicted_by_this_run"] == 2, (
+        "the non-vacuity addend's `or 0` is what keeps a `None` there from raising "
+        f"`TypeError`: {evidence}")
 
 
 def test_the_eviction_count_INCLUDES_the_non_vacuity_arms_own_deletions(monkeypatch):

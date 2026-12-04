@@ -3956,7 +3956,21 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # while changing nothing. `CORE_ALSO` is the one mechanism both loops consult.
              # Pinned by
              # tests/test_14691_structure_evidence.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/14691-structure-validation/")
+             "docs/evidence/14691-structure-validation/",
+             # #15198 review: `tools/record_tenant_count.py` is the #15170 tenant-count
+             # artifact, and `tests/test_15170_record_tenant_count.py` (registered `core`)
+             # imports it and pins its source text. `tools/` is a flat
+             # `NON_PYTHON_PREFIXES` entry, so MEASURED before this entry:
+             # `--changed-files tools/record_tenant_count.py` -> `surfaces: []` and the pin
+             # ABSENT from `test_files` — the tool's scoped/raw count pair, its
+             # `EMPTY-SCOPE-UNJUDGED` state and its `RECORD-GAP` exit 3 could all be
+             # weakened on a tool-only diff with every falsifier asleep. That is the
+             # #1349/#3332/#3616 silent-drop class, and it is the fail-OPEN direction for
+             # THIS file: the tool's whole job is to decide whether a deployment's record
+             # is empty, so the diff most worth guarding is an edit to the deciding code.
+             # With the entry: `surfaces: ['core']` and the pin selected. Pinned by
+             # tests/test_15170_record_tenant_count.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/record_tenant_count.py")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",
