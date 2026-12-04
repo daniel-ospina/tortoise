@@ -1766,8 +1766,19 @@ def question_scope(embed_list: Mapping,
     each side says ABOUT the subject, which is what two sides can disagree about.
 
     Returns ``[{subject, assertions: [{index, section, content, tokens, names,
-    source_ref, token_seq, answer}]}]`` with only scopes holding at least TWO assertions (a one-
-    assertion scope cannot contradict anything). Sorted, so the plan is reproducible.
+    source_ref, token_seq, answer, kinds}]}]`` with only scopes holding at least TWO
+    assertions (a one-assertion scope cannot contradict anything). Sorted, so the plan is
+    reproducible.
+
+    ⛔ ``kinds`` BELONGS ON THAT LIST AND IS CONDITIONAL. :func:`_rows_with_kinds` attaches
+    it only when the batch's entities DECLARE a kind, so a row for an entity with
+    ``kind: ""`` carries no ``kinds`` key at all (measured at this head: the two shapes
+    differ by exactly that field). It is load-bearing — :func:`_triage_one` reads
+    ``a["kinds"]`` / ``b["kinds"]`` as the DECLARED-CONSTRAINT gate's input — and the
+    measured consequence of a ``kinds``-less row is recorded six lines above
+    (:func:`_rows_with_kinds`): the declaration loaded, validated and NEVER FIRED. So a
+    caller that builds rows to this description must carry the field, exactly as the
+    paragraph below requires of ``names`` and ``token_seq``.
 
     ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
     round 4, finding 2). An earlier spelling of this line listed four keys and omitted
