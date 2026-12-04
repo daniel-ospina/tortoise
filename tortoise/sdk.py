@@ -59668,6 +59668,18 @@ class TortoiseSDK:
                 "shape": "session:<session_id>",
             },
         }
+        if entity_type is not None:
+            # ⛔ NO ENTITY DOOR STORES A SPAN: `_wire_inline_source` returns
+            # `span_stored: False` for every entity, so the quote/span keys are
+            # not offered where they cannot land (#15163 F7 residual).
+            _remedy.pop("optional", None)
+        if entity_type in ("object", "event"):
+            # ⛔ `extractedFrom` IS WIRED ONLY ON A POINT (and on a document via
+            # `_ENTITY_SOURCE_LABELS`). On an object or an event the alternative
+            # below would swap this note for `extracted_from_inert` and leave the
+            # gap where it was, so it is SCOPE-MARKED rather than advertised as
+            # available on this type (#15163 F7 residual).
+            _remedy["alternative"]["scope"] = {"type": "point"}
         if entity_type == "subject":
             # ⛔ THE REMEDY MUST BE ONE THIS DOOR CAN HONOUR (#15163 review F7,
             # MEASURED). `references` is declared `Source -> Event | Object |
@@ -59753,9 +59765,17 @@ class TortoiseSDK:
         if _ref:
             # Declared, but INERT for this type: no writer honours it.
             _node_id = node.get("id") or node.get("eventId")
+            # ⛔ THE THIRD PART MUST BE PERFORMABLE (#15163 F7 residual, measured).
+            # "Either use a door that wires it" names NO SUCH DOOR: `_ENTITY_SOURCE_LABELS`
+            # is `{"document": "Source"}`, so no entity door materialises a
+            # declared `extractedFrom`. The shape that DOES wire this node is the
+            # inline `source=`, so the note says that, and it carries the same
+            # structured `remedy` its sibling `no_source` does. (The citation was
+            # `4.6`, which is the Source PROPERTY table; the predicate is §3.4.)
             return {"advisories": [{
                 "code": "extracted_from_inert",
                 "node_id": _node_id,
+                "entity_type": entity_type,
                 "message": (
                     f"extractedFrom is not wired for type={entity_type!r}. The "
                     "ref is stored as a plain property and NO :Source is "
@@ -59763,9 +59783,17 @@ class TortoiseSDK:
                     "`extractedFrom` is declared Point -> Source (ONTOLOGY "
                     "3.3); a derived Event or Object reaches its source "
                     "through its own `references` link (link_source_to_entity, "
-                    "4.6). Either use a door that wires it, or drop the ref so "
-                    "the node does not assert a source it cannot show."
+                    "3.4). No entity door wires a DECLARED ref — pass it inline "
+                    "as source={'url': …} instead, which does wire this node, or "
+                    "drop the ref so the node does not assert a source it "
+                    "cannot show."
                 ),
+                "remedy": {
+                    **({"scope": {"type": "point"}}
+                       if entity_type == "subject" else {}),
+                    "argument": "source",
+                    "shape": {"url": "<url>"},
+                },
                 "advisory": True,
             }]}
         # ── no_source: GIVEN ON EVERY TYPE, with a REMEDY THAT TYPE HONOURS ──
