@@ -52,9 +52,10 @@ Live, 2026-12-04T03:53:51Z, `GET https://api.premiselabs.co/health` → `.record
 ```
 
 *Elided keys:* this excerpt keeps the fields cited below and drops the rest of the block
-(`cache_leg_failures`, `counters_error`, `refusal_error`, `tenancy_error`, `armed_but_uncut`,
-`armed_but_halted`, `fetched_at`, …). It is **abridged, not filtered** — nothing was removed to change
-a reading, and §4 cites two of the elided keys from the same response.
+(`cache_leg_failures`, `counters_error`, `refusal_error`, `tenancy_error`, `armed_but_halted`,
+`fetched_at`, …). It is **abridged, not filtered** — nothing was removed to change
+a reading, and §4 cites two keys of this same response: one shown in the excerpt
+(`armed_but_uncut`) and one elided (`armed_but_halted`).
 
 **`record_writes_applied: 3099`, and `record_last_write_at` is the instant of the request.** The
 process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` rules out
@@ -221,7 +222,8 @@ Eight days later, on a newer head, the same counter is `161` with `record_writes
 rate is the same order; the cause is not necessarily the same one.** `#14746` fixed a *producer* refusal;
 the door's remaining `write_failed` arms are: the allocator (`seeded`/`halted`/absent cursor ⇒
 `write_failed` with an `_allocator_refusal_cause` warning), `position_divergence`, and a genuine
-record-write failure. ⛔ `plan_refused` and `journal_collision` ride the SAME counter under their OWN
+record-write failure, and `position_unverifiable` (the append could not PROVE its position —
+`tortoise/record_writer.py:4571-4588`). ⛔ `plan_refused` and `journal_collision` ride the SAME counter under their OWN
 labels and are **NOT** `write_failed` arms — the code says so in as many words:
 *"not the same fact as `write_failed`, and counted apart since"* (`tortoise/record_writer.py:4906-4916`;
 call site `:4848`) and *"⛔ This is NOT `write_failed`: no statement was executed"* (`:4969-4971`).
@@ -235,10 +237,11 @@ is the signal §5 adds.
 first thing to rule out, and `armed_but_uncut: 0` / `armed_but_halted: 0` do **not** rule it out (they
 count the distinct uncut/halted **GRAPHS** this process has seen — `len(_UNCUT_GRAPHS)` /
 `len(_UNCUT_HALTED)`, capped and retracted graph by graph by a repair — not the refusal itself, and
-NOT the lifetime OBSERVATION counts, which are separate `…_observations` keys; reading these as
-observations *"would size an incident wrongly"*, `tortoise/record_writer.py:3215-3218`, `:3167-3174`.
-Both keys ride the same `/health` response but are elided from the §1 excerpt above, which is
-**abridged**).
+NOT the lifetime OBSERVATION counts, which are separate `…_observations` keys; the module's own
+docstring warns the conflation in the OTHER direction too, since reading the OBSERVATIONS key *as a
+graph count* *"would size an incident wrongly"*, `tortoise/record_writer.py:3167-3174`, and the
+measured keys are `:3215-3218`). `armed_but_uncut` rides the same `/health` response and IS shown in
+the §1 excerpt above; `armed_but_halted` is the one that excerpt elides (it is **abridged**).
 
 ---
 

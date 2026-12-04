@@ -32,8 +32,9 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    It is abbreviated because §5 is about the verdict, not the invocation — §4 is where the
    invocation is the subject.
 4. **The app role's `LOGIN` and password, provisioned out of band and not shown.** This is the
-   second prerequisite a replaying reader cannot infer (item 2, the parent rows, is the first —
-   item 3 is explicitly neither), and it is disclosed here because it fails on a database carrying
+   second prerequisite a replaying reader cannot infer (item 2, the parent rows, is the first — the
+   other items are an abbreviation, a redaction and an output omission, none of them a
+   precondition), and it is disclosed here because it fails on a database carrying
    ONLY the migrations. The migration creates the role passwordless and `NOLOGIN`
    on purpose — `CREATE ROLE tortoise_record_app NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB
    NOCREATEROLE` (`supabase/migrations/20261025000001_record_tenancy_role_and_guc.sql:113-114`) — and
@@ -168,13 +169,13 @@ filed, under that write's single label — a `:Document` gets one under `Source`
 (`hosted_api.py:16405-16419`). A per-label SUM is not this figure either: it counts a
 multi-label node once per matching label, and multi-label nodes are real —
 `cache_eviction.py:954-956` measures three and `hosted_api.py:16394-16397` names four more —
-while the identity insert is emitted once per journal record under that record's single
-`node.label` (`record_projection.py:4174-4196`).
+while the identity insert is emitted once per NODE the plan writes, under that node's single
+`node.label` (`record_projection.py:4174-4196`) — so a `TurnsRecorded` record, whose payload is a
+`turns` LIST (`:6606-6608`), emits ONE insert PER TURN, still all under `Point` (`:6644-6659`).
 So the **comparison** is a **FLOOR**, not a reconciliation — `--graph-resident`'s help states
 it in those words — and the printed warning attaches FLOOR to the VERDICT ("PRESENT is a
 FLOOR") while naming the operand's axis separately; neither surface calls the *operand* a
-floor. Without it the same
-empty record is
+floor. Without it the same empty record is
 `EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
 
 ## What this proves, and what it does not
