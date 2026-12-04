@@ -1023,10 +1023,13 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # so the verdict is the semantic predicate the gate itself applies — an org
     # STRICTLY under its stop admits (nothing needs shedding); an org AT or over it
     # does not, because `used >= refuse_at` refuses with or without a pass — which
-    # is float-stable and is what `shed_target_mb`'s own branches say. The
-    # published figure stays the reconstruction, so the two are one ulp apart in the
-    # cases above; that is a property of floating-point subtraction, not of the
-    # policy.
+    # is float-stable and is what `shed_target_mb`'s own branches say. ⛔ THIS
+    # PARAGRAPH USED TO END "the published figure stays the reconstruction, so the
+    # two are one ulp apart in the cases above" — FALSE as of round 17 below, which
+    # replaced the reconstruction with `min(org_mb, stop)`: both are now EXACT, so
+    # the published pair and the verdict agree to the last bit at every input. Read
+    # the paragraph below; this one is the reason the predicate changed, not a
+    # description of what ships.
     #
     # ⛔ AND THE PUBLISHED FIGURE IS NOW FLOAT-EXACT TOO (review round 17, P2-1).
     # Leaving the reconstruction there kept the pair one ulp apart in the OTHER
