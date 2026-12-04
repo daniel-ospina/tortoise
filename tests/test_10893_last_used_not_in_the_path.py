@@ -6,7 +6,8 @@ authentication"), and it gated every authenticated request anyway —
 
 * the REST Supabase lane ``await``-ed the offload, so the request resumed only
   after the worker's PATCH had RETURNED (one control-plane round trip per
-  request; 145–722 ms measured on production 2026-12-04);
+  request; 145–722 ms measured on production 2026-12-04 *while that host was
+  saturated* — re-measured on its replacement, 2.8–135.7 ms);
 * the registry/MCP lanes called it SYNCHRONOUSLY on the event loop, stopping
   the loop for that round trip.
 
@@ -50,9 +51,14 @@ def _fresh_gate(monkeypatch):
 def _clock(monkeypatch, start=1000.0):
     """Drive ``auth``'s ONE clock. The throttle compares stamps, so a test that
     injects a different clock space (epoch seconds, say) would exercise a
-    scenario production cannot reach — and would read as "recently used"."""
+    scenario production cannot reach — and would read as "recently used".
+
+    ⛔ PATCHED THROUGH ``auth._now``, NOT ``auth.time.monotonic`` (#10893 review
+    cycle 8, P3): ``auth.time`` is the stdlib module, so patching its attribute
+    freezes ``time.monotonic()`` process-wide, event loop included.
+    """
     state = {"t": start}
-    monkeypatch.setattr(auth_mod.time, "monotonic", lambda: state["t"])
+    monkeypatch.setattr(auth_mod, "_now", lambda: state["t"])
     return state
 
 
@@ -62,6 +68,34 @@ def test_first_touch_is_due_and_the_next_is_not(monkeypatch):
     assert auth_mod.last_used_due("key-a") is True
     clock["t"] += 0.5
     assert auth_mod.last_used_due("key-a") is False
+
+
+def test_the_seam_itself_delegates_to_the_monotonic_clock(monkeypatch):
+    """``_now`` is a SEAM, not a clock of its own: its entire job is to return
+    ``time.monotonic()`` through a name ``auth`` can patch.
+
+    ⛔ PINNED BECAUSE IT WAS UNWITNESSED (#10893 review cycle 9, P2). Every gate
+    test above patches ``auth._now`` ITSELF, so swapping the body for
+    ``time.time()`` — a wall clock that can step backwards, which
+    ``last_used_due``'s own contract forbids — redded NOTHING (measured). The
+    delegation is the contract, so it gets its own witness.
+
+    ``auth.time`` is replaced on the MODULE, not patched globally, so this test
+    freezes no real clock (the hazard ``_now`` exists to remove).
+    """
+    class _FakeTime:
+        @staticmethod
+        def monotonic():
+            return 4321.0
+
+        @staticmethod
+        def time():
+            return 99.0
+
+    monkeypatch.setattr(auth_mod, "time", _FakeTime())
+    assert auth_mod._now() == 4321.0, (
+        "_now must return time.monotonic(); a wall clock (or a constant) here "
+        "would let a backwards step suppress a live credential")
 
 
 def test_the_window_reopens(monkeypatch):
@@ -195,14 +229,19 @@ def test_detach_telemetry_keeps_the_task_alive_until_it_settles():
 
 
 def test_the_scheduling_shape_does_not_wait_for_a_blocked_write(monkeypatch):
-    """THE defect, made observable: a write that has not returned must not hold
-    the caller.
+    """The HELPER PAIR's shape: schedule, never await.
 
     The assertion is on ORDERING, not duration: at the instant the caller moves
-    on, the telemetry write is provably still blocked in its gate. Awaiting it
-    (the pre-#10893 REST shape) makes this assertion unsatisfiable — the caller
-    could not reach it, which is why the whole thing is inside a bounded
-    ``wait_for``: a hang is a red, not a slow pass.
+    on, the submitted write is provably still blocked in its gate.
+
+    ⛔ SCOPE, CORRECTED (#10893 review cycle 8, P3). This test does NOT call the
+    production call site — it drives ``_detach_telemetry(ensure_future(
+    _cp_offload(...)))`` directly, so restoring ``await _cp_offload(...)`` at
+    ``_get_current_org_supabase`` leaves it GREEN. An earlier docstring claimed
+    the opposite ("awaiting it makes this assertion unsatisfiable"), which was
+    false about the code under test. The pin on the REAL call site is
+    ``test_the_real_auth_path_does_not_wait_for_a_blocked_write``; this one owns
+    the helper pair, and that is all it claims.
     """
     import tortoise.hosted_api as ha
 
@@ -332,12 +371,6 @@ def test_the_real_auth_path_does_not_wait_for_a_blocked_write(monkeypatch):
     asyncio.run(_run())
 
 
-def test_the_gate_admits_the_first_request_for_a_credential():
-    """The call site's condition: a fresh credential DOES bump (no silent
-    suppression of #1854's rotation ordering)."""
-    assert auth_mod.last_used_due("key-first") is True
-
-
 def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
     """The settle callback owns the OUTCOME, not just the reference.
 
@@ -382,7 +415,9 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
     async def _run():
         # ⛔ ``_telemetry_logger``, not ``_logger``: the detached writer logs on
         # the "tortoise.api" channel and must NOT rebind the module's own
-        # "tortoise.hosted_api" logger (that would move 269 call sites).
+        # "tortoise.hosted_api" logger (that would move every call site in the
+        # file to a different namespace — the count is deliberately not quoted,
+        # because it rots within a day).
         monkeypatch.setattr(
             ha._telemetry_logger, "warning",
             lambda fmt, *a, **k: logged.append(fmt % a if a else fmt))

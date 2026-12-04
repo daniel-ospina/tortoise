@@ -2173,6 +2173,19 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     working: the census landed, this check reddened, and §5 was re-measured instead
     of the number being quietly widened or the guard loosened.
 
+    ⛔ AND THE TWO `sdk.py` ADDRESSES MOVED AGAIN AT `#15158` (`8b19a3887b`), whose `sdk.py` `+88/−8`
+    fold (hunks at `:31909` / `:31923` / `:31964`) sits above both of them. Re-derived BY CONTENT at
+    that head — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line that
+    carries it, never by adding a constant: `:38315`→`:38435`, `:38357`→`:38477` — that fold's `+80`
+    plus this PR's own `+40` (`tortoise/sdk.py` inserts at `:14259` and `:29580`) — and this docstring
+    is §5's hand-maintained second copy, so the two must state the same addresses. ⛔ The document's
+    copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
+    still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
+    grep -n 'sdk.py:3831'`), which is exactly how the two copies came to disagree; both read
+    `:38435`/`:38477` at this head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
+    re-measured rather than assumed — a `+80` that reached them would have been an artefact of assuming
+    every cite moved.
+
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
     the four FIGURES, and the address pin below reads the four addresses above — but
     nothing reads this narrative (measured before that pin existed: this docstring
@@ -2373,11 +2386,21 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #: The four `:Document` lines §5's move list names, as
 #: `(file, line, fragment, statement)`.
 #:
+#: ⛔ RE-DERIVED AT `#15158` (`8b19a3887b`): that fold's `sdk.py` insert (+88/−8, hunks at `:31909` /
+#: `:31923` / `:31964`) is above the two `sdk.py` addresses here and below none of them, so BOTH moved
+#: +80 (`38315`→`38395`, `38357`→`38437`) while the `live.py` pair did not — that fold DOES edit
+#: `tortoise/live.py` (`7`/`7`), but its hunks are at `:1451` / `:1495`, BELOW both cited lines, so
+#: only the pair is unmoved; do not read "the pair is unmoved" as "the file was untouched").
+#: Re-anchored by grepping each fragment, not by applying the constant — the uniform +80 is
+#: the check, and the `:38395`/`:38437` pair is separated by ORDER (the fragment ` ``:Document`` node).`
+#: occurs twice, `record_decision` first) because no per-row fragment can tell those two apart.
+#:
 #: The move-list docstring above is §5's hand-maintained SECOND COPY — its own words —
 #: and, unlike the document's copy, no row graded it. That is how it shipped citing
 #: `sdk.py:38311`/`:38353` (both `Args:` lines, four lines above the `:Document` ones)
 #: and `live.py:1371,1381` (nineteen lines above), while `test_12184_shifted_cites`
-#: was green over the document's correct `:38315`/`:38357`/`:1390`/`:1400`. Pinned BY
+#: was green over the document's then-correct `:38315`/`:38357`/`:1390`/`:1400` (`sdk.py` moved
+#: +80 under the first two at `#15158` — see the block above). Pinned BY
 #: CONTENT, the way that table grades the document's copy: the number is a claim about
 #: a line, so what is checked is the line.
 #:
