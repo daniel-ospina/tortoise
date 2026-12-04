@@ -672,12 +672,12 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   explanation, not a conclusion: `#10175`'s own measurement holds that the node cap is **per
   ORG**, not per graph — `max_points` lives on the org row and is compared against
   `count_org_usage(org_id, "points")`, counted *"in the tenant graph"* (`#10175` comment
-  `2026-11-07T22:48Z` — which cites those sites as `hosted_api.py:18020-18028` /
-  `quota.py:891-903` at its own sha; **re-pinned at THIS head** they are
-  `hosted_api.py:17819-17844` — `count_org_usage(org["org_id"], "points")` with
-  `max_nodes = org.get("max_points")` at `:17844` — and `quota.py:1051-1063`, whose docstring
-  defines `points` as *"non-episodic Points + Object/Subject nodes + non-episodic Event
-  nodes"*). So "at cap" may
+  `2026-11-07T22:48Z` — which cites those two sites AT ITS OWN SHA; **re-read at THIS
+  head** they are `hosted_api`'s `org_info` handler (`count_org_usage(org["org_id"],
+  "points")`, with `max_nodes = org.get("max_points")` read beside it) and
+  `quota.py:1051-1063`, whose docstring
+  defines `points` as `non-episodic Points + Object/Subject nodes (#1911) + non-episodic Event
+  nodes (#1977)`). So "at cap" may
   describe the ORG while the two Points counts describe collections read through different scopes.
   **Reconciling them is a precondition of this row's verified dump** (a re-read of the cap counter
   and the operator layer on one handle, plus whether the cap was raised or Points evicted between
