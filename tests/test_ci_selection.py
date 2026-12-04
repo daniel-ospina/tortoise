@@ -4476,6 +4476,28 @@ def test_tmpdir_sweep_tool_change_selects_core_not_tier1():
     assert set(r["test_files"]) != _tier1()
 
 
+def test_record_tenant_count_tool_change_selects_core_not_tier1():
+    # #15209 review F3: `tools/record_tenant_count.py` owns
+    # tests/test_15170_record_tenant_count.py. Registering the SUITE in `core`
+    # fixed `--integrity` and made the suite run when a *record* module moves —
+    # but `tools/` is a flat NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row
+    # matches the tool, so a census-tool-only diff filtered to `changed == []`,
+    # took the docs-only early return and fell back to tier-1 smoke, where the
+    # suite is NOT registered. The instrument's own 27 pins — the exit-code
+    # contract the eviction precondition is read from, the data-table verdict, the
+    # scan bound — therefore ran on no PR that edits only the instrument.
+    #
+    # Measured before the CORE_ALSO entry (pre-fix state, not a guess):
+    # `select(["tools/record_tenant_count.py"])` -> surfaces=[], full=False, and
+    # `test_15170_record_tenant_count.py` ABSENT from `test_files`. Mutation check:
+    # removing the entry restores exactly that and fails the asserts below.
+    r = _sel(["tools/record_tenant_count.py"])
+    assert r["full"] is False, r
+    assert "core" in r["surfaces"], r
+    assert "test_15170_record_tenant_count.py" in r["test_files"], r
+    assert set(r["test_files"]) != _tier1()
+
+
 def test_ram_window_census_tool_change_selects_core_not_tier1():
     # #13102 review F1: `tools/ram_window_census.py` is ADDED by #13084 and owns
     # tests/test_13084_ram_window_census.py — the 12 pins for the census's ONE

@@ -34,11 +34,15 @@ artifact impossible to repeat silently.
 
 WHY A COUNT AND NOT `read_record_view`. The question is "is this tenant's
 record empty?", not "what is in it": a per-table `count(*)` is two round trips
-and no row materialisation — and every one of those statements is BOUNDED
-(`DEFAULT_STATEMENT_TIMEOUT_MS`, overridable with `--statement-timeout`),
-because the connect bound is not a scan bound and twelve unbounded counts over the
-whole record is not "safe on a schedule". With both bounds in place it is safe to
-run against production and safe to run on a schedule. The scoping is NOT
+and no row materialisation — and every one of those statements is BOUNDED by
+default (`DEFAULT_STATEMENT_TIMEOUT_MS`, overridable with `--statement-timeout`),
+because the connect bound is not a scan bound and twenty-four unbounded counts over
+the whole record is not "safe on a schedule". With both bounds in place it is safe to
+run against production and safe to run on a schedule. ⛔ The DEFAULT is the whole
+claim: `--statement-timeout 0` DISABLES the scan bound on purpose
+(`#15170` post-merge review, P3 — the `if bound_ms:` guard made `0` a silent
+bypass of the bound this paragraph asserted universally), and that run says so on
+its own output rather than only in this docstring. The scoping is NOT
 re-implemented here — it comes from
 `record_projection.scope_connection`, the one declaration, which also refuses a
 connection whose role bypasses RLS (a bypassing DSN would make `scoped == raw`
@@ -69,9 +73,9 @@ Exit codes
     5  EMPTY-SCOPE-UNJUDGED: the record is empty and NO residency was given, or
        the graph is empty too. Its own code on purpose — see `EXIT_UNJUDGED`:
        exit 0 must never mean "not measured" on an eviction precondition
-    2  usage: a tenant half was empty, `--graph-resident` was negative, or
-       `record_dsn()` REFUSED the DSN it was given (a typo'd scheme, a hostless
-       paste, raw whitespace)
+    2  usage: a tenant half was empty, `--graph-resident`, `--connect-timeout`
+       or `--statement-timeout` was negative, or `record_dsn()` REFUSED the DSN
+       it was given (a typo'd scheme, a hostless paste, raw whitespace)
     1  the record could not be read — a connect or posture refusal, a statement
        error or timeout, or an armed deployment with no Postgres driver installed
 
@@ -136,7 +140,7 @@ DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
 
 
 def _non_negative_int(text: str) -> int:
-    """`--graph-resident` is a COUNT of nodes: a negative value is a usage error.
+    """`--graph-resident` is an IDENTITY-ROW count: negative is a usage error.
 
     \u26d4 Not clamped, not ignored (`#15176` review, P3). `type=int` alone accepted
     `-5`, which then flowed into `verdict_for` as "the graph has no rows" and was
@@ -144,6 +148,66 @@ def _non_negative_int(text: str) -> int:
     honest non-verdict, in a tool whose whole thesis is "never turn a
     not-measured into a zero". A usage error is the only honest answer to a
     residency that cannot describe a graph.
+
+    `0` is legal: an empty graph is a coherent pair, not a bad flag.
+    """
+    value = _non_negative(text, what="identity-row count",
+                          because="a graph cannot hold a negative number of "
+                                  "identity rows, and accepting it would file a "
+                                  "nonsense residency as an honest non-verdict")
+    return value
+
+
+def _non_negative_seconds(text: str) -> int:
+    """`--connect-timeout` is a BOUND: negative is a usage error, `0` is not.
+
+    \u26d4 A negative is not a driver error the caller can see: libpq reads it as
+    "wait indefinitely" (`libpq-connect.html`, ``connect_timeout``), so `-5`
+    removed the bound quietly \u2014 the sibling of the `--statement-timeout 0` case,
+    but undocumented on every surface (#15208 review, F4). `0` stays legal
+    because the door treats a falsey value as "unset"
+    (`record_writer.py:1157-1158`, `connect_timeout or
+    CONNECT_TIMEOUT_SECONDS`), so it selects the default bound rather than
+    removing it.
+    """
+    return _non_negative(text, what="connect timeout in seconds",
+                         because="libpq reads a negative connect timeout as "
+                                 "'wait indefinitely', so it removes the bound "
+                                 "this flag exists to set")
+
+
+def _non_negative_ms(text: str) -> int:
+    """`--statement-timeout` is a BOUND: negative is a usage error, `0` is not.
+
+    ⛔ The same `type=int` on this flag passed a negative straight into
+    `set_config('statement_timeout', …)`, which Postgres rejects \u2014 so the run
+    reported "the record could not be read" (exit 1) for what is really a bad
+    flag (`#15170` post-merge review, P3). `0` stays legal and MEANS something
+    (`no scan bound`) \u2014 see the render, which prints it.
+    """
+    return _non_negative(text, what="statement timeout in milliseconds",
+                         because="a negative timeout is not a bound, and passing "
+                                 "it to `set_config` reports it as an unreadable "
+                                 "record instead of a bad flag")
+
+
+def _non_negative(text: str, *, what: str, because: str) -> int:
+    """Parse `text` as an int \u2265 0, or raise argparse's usage error.
+
+    One core for EVERY integer flag, so the CLI cannot grow a second, laxer
+    integer parser. The `what`/`because` pair keeps each message naming the
+    operand it came from, which a shared "must be \u2265 0" would not.
+
+    \u26d4 THE ONE-CORE CLAIM WAS FALSE WHEN THIS DOCSTRING FIRST LANDED, and the
+    correction is the point of the sentence above (#15208 review, F4):
+    `--statement-timeout` was routed through here while `--connect-timeout` sat
+    one line away as a bare `type=int`. A negative there is not even an error \u2014
+    libpq's own reference (PostgreSQL 16, `libpq-connect.html`, ``connect_timeout``)
+    says *"Zero, negative, or not specified means wait indefinitely"* \u2014 so
+    `--connect-timeout -5` silently removed the connect bound with no surface
+    saying so. The docstring claimed a property the module did not have; every
+    integer flag now routes through this core, so the claim is true rather than
+    narrowed.
     """
     try:
         value = int(text)
@@ -152,9 +216,7 @@ def _non_negative_int(text: str) -> int:
             f"{text!r} is not an integer") from None
     if value < 0:
         raise argparse.ArgumentTypeError(
-            f"{value} is not a node count \u2014 a graph cannot hold a negative "
-            "number of nodes, and accepting it would file a nonsense residency "
-            "as an honest non-verdict")
+            f"{value} is not an acceptable {what} \u2014 {because}")
     return value
 
 
@@ -175,23 +237,61 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="the tenant graph_id (`public.graphs.id`, `g_<hex>`)")
     p.add_argument("--graph-resident", type=_non_negative_int, default=None,
                    metavar="N",
-                   help="how many nodes the GRAPH holds for this tenant. "
-                        "Supplying it turns the count into a verdict "
-                        "(`RECORD-GAP` when the graph has rows and the record "
-                        "has none); omitting it leaves an empty record "
-                        "UNJUDGED rather than calling it healthy.")
+                   help="how many identity rows the GRAPH's nodes would file for "
+                        "this tenant — the SAME axis the record is counted on "
+                        "(`node_identity`, whose `node_label` is CHECK-limited "
+                        "to the six recorded labels: Point, Event, Subject, "
+                        "Object, Source, Session). ⛔ A COUNT OF NODES IS NOT "
+                        "THAT NUMBER, and the difference runs in the direction "
+                        "that hides a shortfall: a six-label node count misses "
+                        "the nodes the record DOES file under one of the six "
+                        "without carrying the label (a bare `:Document` is "
+                        "projected as a `Source` row, so the RECORD counts it "
+                        "while a count over those six labels does not — the "
+                        "node carries `Document`, not `Source`, until "
+                        "`migrate_kinds.py:430` relabels it), and every such "
+                        "omission makes the count SMALLER, so `rows < resident` "
+                        "falls silent. That is why the comparison is a FLOOR "
+                        "and not a reconciliation. Supplying it turns the count "
+                        "into a verdict (`RECORD-GAP` when the graph has rows "
+                        "and the record has none); omitting it leaves an empty "
+                        "record UNJUDGED rather than calling it healthy. ⛔ Two "
+                        "counting rules are NOT to be mixed: `node_identity` is "
+                        "keyed `(org_id, graph_id, node_label, node_key)` and "
+                        "holds ONE row per (label, key) the PROJECTION filed, "
+                        "under that write's SINGLE label — so `:Tag` contributes "
+                        "NO row (there is no `tag` table in `NODE_TABLES`) while "
+                        "a `:Document` DOES, under `Source`. Do not derive the "
+                        "figure from `labels(n)[0]`: the engine does not "
+                        "guarantee label order, and this repo removed a "
+                        "position-keyed rule on exactly that ground "
+                        "(`hosted_api.py:16405-16419`, #14593).")
+
     p.add_argument("--json", action="store_true",
-                   help="one JSON object on stdout (for a scheduled runner)")
-    p.add_argument("--connect-timeout", type=int, default=None,
+                   help="one JSON object on stdout (for a scheduled runner). "
+                        "`rows_nodes_scoped` is the `node_identity` ROW count — "
+                        "the field comparable to `--graph-resident`, and not a "
+                        "six-label node count, which is smaller (an ALL-labels "
+                        "one can exceed the record instead)")
+    p.add_argument("--connect-timeout", type=_non_negative_seconds,
+                   default=None,
                    metavar="S",
                    help="seconds to wait for the record (default: the door's "
-                        "own CONNECT_TIMEOUT_SECONDS)")
-    p.add_argument("--statement-timeout", type=int, default=None,
+                        "own CONNECT_TIMEOUT_SECONDS). It is a BOUND: a "
+                        "negative is a usage error, because libpq reads one "
+                        "as `wait indefinitely` \u2014 which would silently remove "
+                        "the bound. `0` selects the default bound, not none.")
+    p.add_argument("--statement-timeout", type=_non_negative_ms, default=None,
                    metavar="MS",
                    help="bound each census statement, in milliseconds "
                         f"(default: {DEFAULT_STATEMENT_TIMEOUT_MS}). The "
                         "connect bound does not bound a scan, and this tool "
-                        "runs twelve `count(*)` scans over the whole record.")
+                        "runs twelve tables, each counted scoped AND unscoped — "
+                        "twenty-four `count(*)` statements over the whole record. "
+                        "`0` DISABLES the scan bound on purpose and is the only "
+                        "spelling that does — it is printed on the run's own "
+                        "output so an unbounded run cannot be mistaken for a "
+                        "bounded one.")
     return p
 
 
@@ -229,6 +329,65 @@ def _data_tables() -> tuple[str, ...]:
     from tortoise.record_projection import NODE_TABLES
 
     return ("node_identity", "relation", *NODE_TABLES)
+
+
+def identity_labels() -> tuple[str, ...]:
+    """The node labels that carry a `node_identity` row — SIX, not "every node".
+
+    ⛔ This exists because the floor warning compared two counts whose axes were
+    never the same, and said so in a comment (`#15170` post-merge review, P1):
+    `node_identity.node_label` is CHECK-restricted to exactly these six,
+    `supabase/migrations/20261012000001_record_event_stream.sql:55` —
+    `CHECK (node_label IN ('Point','Event','Subject','Object','Source','Session'))`
+    — while a graph also holds labels that get NO identity row at all. The
+    record's own code names the gap: `:Tag` has no `tag` table in `NODE_TABLES`,
+    so "the record holds no `(Tag, key)` identity"
+    (`tortoise/record_projection.py:5578-5581`, again at `:5755`).
+
+    So `node_identity` is one row per (label, key) the PROJECTION FILED, under
+    that write's SINGLE label, for a node carrying one of these six — and
+    nothing here may call it "one row per node", because the graph-side figure
+    is a FLOOR. The two directions that make a wrong operand dangerous:
+
+    * a `:Point`-only operand (a shape the README's §6 note names as the wrong
+      dimension, and one an operator reaches for first) grades only Point rows.
+      Over a COMPLETE record the warning can never fire on it — six labels'
+      worth of rows never fall below a Point-only count — which is the inert
+      direction; over a short record it fires, but only when the missing rows
+      happen to take the total below the Point count. Both readings are
+      therefore weaker than they look.
+    * an all-labels operand (what `--graph-resident`'s help said) includes
+      labels that file no identity row at all and can exceed the record on a
+      complete one.
+
+    ⛔ AND THE SIX LABELS DO NOT PARTITION THE NODE SET EITHER, which is why the
+    help prescribes no Cypher: a `:Document` is projected as a `Source` row and
+    therefore HAS an identity row (`record_projection.py:1821-1826`), while a
+    bare `:Document` node's `labels(n)[0]` is `'Document'` — so a
+    first-label-keyed count silently excludes a node the record counts. Label
+    ORDER is not guaranteed by the engine (the Cypher manual says so, and this
+    repo removed a position-keyed rule for that reason,
+    `hosted_api.py:16405-16419`, #14593). Nor does a per-label SUM reproduce it:
+    it counts a multi-label node once per matching label, and multi-label nodes
+    are REAL here rather than a lone raw-Cypher artifact
+    (`cache_eviction.py:954-956` measures three — `(n:Point:Object)`,
+    `(e:Object:Event)`, `(n:Document:Source)` — and `hosted_api.py:16394-16397`
+    names four more, `(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`,
+    `(:Subject:Source)`), while the identity insert is emitted ONCE per journal
+    record under that record's single `node.label`
+    (`record_projection.py:4174-4196`). So a node the record filed once can be
+    counted twice or more by a label sum.
+    So the resident operand is a FLOOR, derived by the projection's own rule at
+    best — never an equality.
+
+    Derived from `NODE_TABLES` rather than re-spelled for the same reason
+    `_data_tables()` is: one declaration of which table materialises which
+    label. A second hand-kept list here would be the drift this file exists to
+    remove.
+    """
+    from tortoise.record_projection import NODE_TABLES
+
+    return tuple(sorted(label for label, _key in NODE_TABLES.values()))
 
 
 def _count(cur: Any, table: str, *, scoped: bool,
@@ -319,12 +478,21 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         # statement for exactly that reason (`record_backup.py:1079`,
         # `record_serve.py:1075`); this is the same `set_config`, which takes a
         # bind parameter where `SET` cannot (#15176 review P2).
+        # ⛔ TRANSACTION-local (`true`), not session-local (`false`): the handle
+        # is POOLED (`_PooledConnection`, #9558) and `close()` RETURNS it to the
+        # pool, so a session-level SET is inherited by the next borrower — a
+        # 30 s statement timeout silently imposed on whatever runs next, the
+        # same leak class the pool's own `autocommit` normalisation exists for
+        # (`record_writer.py:1675`). `tools/record_runner.py:434-439` is the
+        # sibling idiom, and it is transaction-local for this reason. The
+        # connection is not autocommit (normalised False on borrow), so `true`
+        # covers every statement of this measurement.
         bound_ms = (DEFAULT_STATEMENT_TIMEOUT_MS if statement_timeout_ms is None
                     else statement_timeout_ms)
         if bound_ms:
             timeout_cur = conn.cursor()
             timeout_cur.execute(
-                "SELECT set_config('statement_timeout', %s, false)",
+                "SELECT set_config('statement_timeout', %s, true)",
                 (str(int(bound_ms)),))
         cur = conn.cursor()
         # ── raw: no tenant GUC. This is the operator's ad-hoc psql, exactly.
@@ -359,13 +527,22 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         "tables_raw": raw,
         "rows_scoped": total_scoped,
         "rows_data_scoped": total_data,
-        # `node_identity` holds EXACTLY one row per node (PK is
-        # `(org_id, graph_id, node_label, node_key)`), so this is the only
-        # reading here dimensionally comparable to `--graph-resident`, which is
-        # a NODE count. Comparing the data-row SUM against it was wrong by
-        # construction — see `_render` (#15176 review P2).
+        # `node_identity` holds one row per (label, key) the projection FILED
+        # for a node of the six recorded labels (PK is
+        # `(org_id, graph_id, node_label, node_key)`, and `node_label` is
+        # CHECK-restricted to those six — `identity_labels()`), so it is the
+        # only reading here dimensionally comparable to a `--graph-resident`
+        # operand over the same six. Comparing the data-row SUM against it was
+        # wrong by construction — see `_render` (#15176 review P2) — and
+        # comparing it against an all-labels or a single-label operand was the
+        # same error one axis out (#15170 post-merge review, P1).
         "rows_nodes_scoped": (scoped.get("node_identity")
                               if "node_identity" in scoped else None),
+        #: The bound this run ACTUALLY installed. `0` means none, and it is
+        #: carried here rather than left implicit in the argv so `--json` and the
+        #: text render can both say an unbounded run happened (`#15170`
+        #: post-merge review, P3: the elimination of the bound was silent in both).
+        "statement_timeout_ms": int(bound_ms),
         "data_tables": [t for t in data_tables if t in scoped],
         "rows_raw": total_raw,
         "rls_hid_rows": total_raw == 0 and total_scoped > 0,
@@ -403,16 +580,50 @@ def _non_data_tables(result: dict[str, Any]) -> list[str]:
             if n > 0 and t not in data]
 
 
-def _render(result: dict[str, Any]) -> str:
+def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
+    """Render a `measure()` result — the residency is a PARAMETER, not a key.
+
+    It used to be read out of `result["graph_resident"]`, a key only `main()`
+    sets, so on the natural library path (`measure()` → `verdict_for()` →
+    `_render()`) the count line carried NO `graph resident` figure at all: the
+    reader who had just supplied a residency could not see what the record was
+    being compared against (#15176 review P3).
+
+    ⚠️ The caller must still stamp `result["verdict"]` via `verdict_for()` —
+    `_render` prints the verdict word and does not derive it, so an unstamped
+    result renders a first line starting `None —`. That is a caller contract, not
+    something this parameter changes (#15196 review cycle 2).
+    """
     if result["verdict"] == VERDICT_NOT_ARMED:
         return (f"{VERDICT_NOT_ARMED}: {result['note']}")
     data_scoped = result["rows_data_scoped"]
-    resident = result.get("graph_resident")
+    resident = graph_resident
+    #: One row per (label, key) the projection FILED, over the six recorded labels
+    #: (`identity_labels()`) — NOT one row per node, so this is the only reading on
+    #: this line dimensionally comparable to a `--graph-resident` operand stated on
+    #: the same axis — never to a node count over all labels, and never to a single
+    #: label's count.
+    nodes = result.get("rows_nodes_scoped")
     # The resident count is on the ALWAYS-ON line, not only in the warning: an
     # eviction lane comparing the pair must not have to trigger a warning to see
-    # what it is comparing `data rows` against (#15176 review round 3 nit).
+    # what it is comparing NODES against (#15176 review round 3 nit). `data rows`
+    # is labelled as the ROW SUM it is, so the two figures beside each other
+    # cannot be read as one reconciled pair — a healthy record holds ~2 rows per
+    # node plus one per edge, so 12,000 rows beside 10,000 nodes is not a
+    # surplus (#15176 review P3).
+    # ⚠️ The label is derived from what THIS run counted: `measure(tables=…)` is
+    # public and may omit data tables, so "all data tables" printed over a subset
+    # would be a completeness claim the run's own dict contradicts (#15196 review
+    # cycle 2).
+    counted = set(result.get("data_tables") or ())
+    data_label = ("data rows, all data tables"
+                  if counted == set(_data_tables())
+                  else "data rows, data tables counted")
     counts = (f"  scoped rows: {result['rows_scoped']}  "
-              f"(data rows: {data_scoped}  unscoped rows: {result['rows_raw']}")
+              f"({data_label}: {data_scoped}  "
+              f"unscoped rows: {result['rows_raw']}")
+    if nodes is not None:
+        counts += f"  identity rows: {nodes}"
     if resident is not None:
         counts += f"  graph resident: {resident}"
     lines = [
@@ -432,24 +643,60 @@ def _render(result: dict[str, Any]) -> str:
             f"bookkeeping/feed tables only ({', '.join(_non_data_tables(result))}"
             f") — a cursor or a feed row is not node DATA and cannot satisfy "
             f"RECORD-PRESENT, which is why this record reads {result['verdict']}.")
-    nodes = result.get("rows_nodes_scoped")
     if (resident is not None and nodes is not None
             and result["verdict"] == VERDICT_PRESENT and nodes < resident):
-        # PRESENT is a FLOOR, and this is the ONE reading dimensionally
-        # comparable to `--graph-resident`: `node_identity` holds exactly one row
-        # per node. Comparing the SUM of eight data tables against a node count
-        # (the first version) could not fire until the record was below roughly
-        # half the graph — an inert warning in the dangerous direction, on an
-        # eviction gate (#15176 review P2).
+        # PRESENT is a FLOOR, and `node_identity` is the ONE reading on the
+        # same axis as `--graph-resident`: one row per (label, key) the
+        # projection FILED, under that write's single label. Comparing the SUM
+        # of eight data tables against a node count (an earlier version) could
+        # not fire until the record was below roughly half the graph — an inert
+        # warning in the dangerous direction, on an eviction gate (#15176 review
+        # P2). The operand is still a FLOOR, not an equality, and the message
+        # says so: a six-label node count omits rows the record files (a bare
+        # `:Document` lands under `Source`) and an all-labels one exceeds it.
+        # ⛔ AND THE AXIS IS NAMED IN THE MESSAGE, not only in this comment: the
+        # warning is read by whoever is about to arm an eviction, and the operand
+        # it fires against is caller-supplied. A message that says "the graph's
+        # resident nodes" over a six-label count invited a `:Point`-only operand
+        # (which grades one label's rows and so falls silent over a real
+        # shortfall) or an all-labels one (which fires on a complete record)
+        # (#15170 post-merge review, P1).
+        labels = identity_labels()
         lines.append(
-            f"  ⚠️ node rows ({nodes}) < the graph's resident nodes "
-            f"({resident}) — PRESENT is a FLOOR, not a reconciliation: this "
-            f"tenant's record is missing nodes.")
+            f"  ⚠️ identity rows ({nodes}) < resident identity rows on the six "
+            f"recorded labels ({resident}) — PRESENT is a FLOOR, not a "
+            f"reconciliation: this tenant's record may be missing nodes. ⛔ The "
+            f"operand is ROWS on the record's axis; a six-label NODE count is "
+            f"smaller and silences this line.")
+        lines.append(
+            f"  ⚠️ the comparison is over {', '.join(labels)} ONLY, and "
+            f"`node_identity` is keyed `(org_id, graph_id, node_label, "
+            f"node_key)` — so it holds one row per (label, key) the projection "
+            f"FILED, not one row per graph node. A `:Tag` node has no identity "
+            f"row at all (no `tag` table); a `:Document` DOES, under `Source`. "
+            f"A resident figure taken from `labels(n)[0]` is not this operand — "
+            f"the engine does not guarantee label order.")
     if result.get("rls_hid_rows"):
         lines.append(
             "  ⚠️ the unscoped count is 0 while the scoped count is not — this "
             "IS the #15170 artifact: the tenant GUC is the difference, and an "
             "ad-hoc `psql` on this DSN cannot see the rows.")
+    if result.get("statement_timeout_ms") == 0:
+        # ⛔ The bound is the tool's own safety claim (`:37-40`). It can be
+        # disabled, and when it IS, the run says so: a figure produced by
+        # twenty-four unbounded `count(*)` scans must not be indistinguishable
+        # from one produced under the default bound (#15170 post-merge review,
+        # P3 — `if bound_ms:` made `--statement-timeout 0` a SILENT bypass in
+        # text and `--json` alike).
+        lines.append(
+            "  ⚠️ NO SCAN BOUND: `--statement-timeout 0` was passed, so THIS "
+            "TOOL installed no statement timeout on the `count(*)` scans "
+            "below. ⛔ That is a statement about what this run set, not about "
+            "the session's effective timeout: `_default_connect` PRESERVES the "
+            "operator's own startup options (`record_writer.py:1163-1170`), so "
+            "a DSN carrying `options=-c statement_timeout=5000` still bounds "
+            "them and was not read here. The connect bound does not bound a "
+            "scan.")
     width = max((len(t) for t in result["tables"]), default=0)
     for table, scoped in sorted(result["tables"].items()):
         raw = result["tables_raw"].get(table, 0)
@@ -462,13 +709,18 @@ def _render(result: dict[str, Any]) -> str:
         if resident is None:
             lines.append(
                 "  (no --graph-resident given: an empty record is UNJUDGED, not "
-                "healthy. Re-run with the graph's node count for this tenant to "
-                "get RECORD-GAP or a clean scope.)")
+                "healthy. Re-run with the graph's IDENTITY-ROW count on the six "
+                "recorded labels — not a six-label node count, which understates "
+                "(and not an all-labels one, which can overstate) — to get "
+                "RECORD-GAP or a clean scope.)")
         else:
             lines.append(
-                f"  (the graph holds no node for this tenant either (resident "
-                f"{resident}) — an empty record with an empty graph is a "
-                f"coherent pair, not a gap.)")
+                f"  (the identity-row figure supplied is {resident}, so it "
+                f"says nothing is resident for the record to be missing — an "
+                f"empty record beside that is a coherent pair, not a gap. "
+                f"\u26a0 0 identity rows is NOT 0 nodes: a `:Tag` node files no "
+                f"identity row of its own, so if you passed a node count, re-run "
+                f"with the identity-row figure.)")
     return "\n".join(lines)
 
 
@@ -515,12 +767,14 @@ def main(argv: list[str] | None = None) -> int:
 
     result["verdict"] = verdict_for(result, args.graph_resident)
     if args.graph_resident is not None:
+        # `--json` carries the residency; the TEXT render takes it as a
+        # parameter, so the two surfaces cannot disagree about what was given.
         result["graph_resident"] = args.graph_resident
 
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
-        print(_render(result))
+        print(_render(result, args.graph_resident))
 
     if result["verdict"] == VERDICT_NOT_ARMED:
         return EXIT_NOT_ARMED

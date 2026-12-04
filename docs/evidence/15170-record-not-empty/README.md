@@ -1,3 +1,14 @@
+---
+title: "#15170 — the record store HAS been written; the 0-row reading is a silent empty read"
+type: evidence
+domain: platform
+doc_status: final
+created: 2026-12-04
+subjects.team: epistemic-team
+aboutSubjects: Tortoise record store, Tortoise memory graph, tenancy boundary
+aboutObjects: "#15170, #15176, the Postgres record, the tenancy boundary/RLS, `record_write_failures`, `write_failed`, `tortoise_record_app`, the `/health` `.record` payload, `durability: lost`"
+---
+
 # #15170 — the record store HAS been written; the 0-row reading is a silent empty read
 
 **Measured:** 2026-12-04T03:53:51Z against the production app (`tortoise-y4mjjq`),
@@ -59,7 +70,7 @@ a reading, and §4 cites two of the elided keys from the same response.
 **`record_writes_applied: 3099`, and `record_last_write_at` is the instant of the request.** The
 process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` rules out
 one specific skip shape — the journal-less lane (`sdk._record_write_without_journal`,
-`tortoise/sdk.py:16849`) — **but on its own it does NOT establish that no pre-socket skip occurred**,
+`tortoise/sdk.py:16883`) — **but on its own it does NOT establish that no pre-socket skip occurred**,
 and a first draft of this record claimed it did. Four other tokens in `LIVE_WRITE_REFUSALS`
 (`tortoise/record_writer.py:2766-2769`: `malformed_dsn`, `no_tenant`, `no_tenant_carried`,
 `circuit_open`) are refused before any socket and are counted in `record_write_failures`, **not** in
@@ -190,7 +201,8 @@ record may hold every row and the by-id entity union still answers this way.
 `write_failed: 161`, every one with `durability: "lost"` — and `lost` means **NEITHER store holds
 the record**. The cut-over arm set `journal_skipped`: the caller never appended, so there is no
 journal line for any replay to find and nothing can heal it (`tortoise/monitoring.py:813-819`;
-`_count_write_failure(..., lost=journal_skipped)`, `tortoise/record_writer.py:2679-2682`;
+`_count_write_failure(..., lost=journal_skipped)`, documented at
+`tortoise/record_writer.py:2668-2682` and CALLED with that shape at `:4571`;
 `journal_skipped` ≡ *"the CALLER did not append at all"*, `tortoise/record_writer.py:4444-4446` — the
 family is split by exactly that fact in `record_write_failures_durability`, `#14860`). `lagging` is
 the OTHER class — *the journal holds the record and a replay heals it* — and `lagging` is **empty**
@@ -219,8 +231,12 @@ raising `RecordProjectionError` and taking the whole record write with it:
 Eight days later, on a newer head, the same counter is `161` with `record_writes_applied = 3099`. **The
 rate is the same order; the cause is not necessarily the same one.** `#14746` fixed a *producer* refusal;
 the door's remaining `write_failed` arms are: the allocator (`seeded`/`halted`/absent cursor ⇒
-`write_failed` with an `_allocator_refusal_cause` warning), `position_divergence`, a genuine record-write
-failure, or `plan_refused`. ⛔ **`refusal` CANNOT distinguish them** — the door's own docstring records
+`write_failed` with an `_allocator_refusal_cause` warning), `position_divergence`, and a genuine
+record-write failure. ⛔ `plan_refused` and `journal_collision` ride the SAME counter under their OWN
+labels and are **NOT** `write_failed` arms — the code says so in as many words:
+*"not the same fact as `write_failed`, and counted apart since"* (`tortoise/record_writer.py:4906-4916`;
+call site `:4848`) and *"⛔ This is NOT `write_failed`: no statement was executed"* (`:4969-4971`).
+⛔ **`refusal` CANNOT distinguish them** — the door's own docstring records
 that all allocator refusals deliberately stay one bucket (`record_writer.write_live_record`, "⛔ THE
 DIFFERENCE IS **NOT** VISIBLE IN ``refusal``"). Reading which one it is needs the WARNING lines, which
 is the signal §5 adds.
@@ -228,9 +244,12 @@ is the signal §5 adds.
 ⚠️ `TORTOISE_RECORD_ALLOCATE = '1'` is armed on this deployment, and an **armed** write on a graph whose
 `record_cursor` row is `seeded`/`halted`/absent is refused `write_failed` **before any statement** — the
 first thing to rule out, and `armed_but_uncut: 0` / `armed_but_halted: 0` do **not** rule it out (they
-count uncut/halted *observations* on graphs this process has seen, not the refusal itself —
-`tortoise/record_writer.py:3218`; both keys ride the same `/health` response but are elided from the §1
-excerpt above, which is **abridged**).
+count the distinct uncut/halted **GRAPHS** this process has seen — `len(_UNCUT_GRAPHS)` /
+`len(_UNCUT_HALTED)`, capped and retracted graph by graph by a repair — not the refusal itself, and
+NOT the lifetime OBSERVATION counts, which are separate `…_observations` keys; reading these as
+observations *"would size an incident wrongly"*, `tortoise/record_writer.py:3215-3218`, `:3167-3174`.
+Both keys ride the same `/health` response but are elided from the §1 excerpt above, which is
+**abridged**).
 
 ---
 
@@ -257,8 +276,9 @@ would have saved:
    unscoped number as if it were a population, and prints the tenant it measured.
 
    It measures **both** counts on one connection in one transaction and prints the pair, so the artifact
-   is not merely avoided — it is *shown*: `scoped rows: 2  (data rows: 2  unscoped rows: 0)` on a
-   populated record is the `#15170` reading beside its correction. `--graph-resident N` turns the count
+   is not merely avoided — it is *shown*: `scoped rows: 2  (data rows, all data tables: 2  unscoped
+   rows: 0  identity rows: 1)` on a populated record is the `#15170` reading beside its correction.
+   `--graph-resident N` turns the count
    into a verdict: `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record's
    **data** tables have none (a `record_cursor` or feed row does not count — see §6),
    `EMPTY-SCOPE-UNJUDGED` (exit `5`, deliberately not `0` — an exit status a runner acts on must never
@@ -295,8 +315,27 @@ So the two conclusions do not move:
   least one DATA row", so a graph of 10,000 nodes whose record kept a single `point` row satisfies it.
   It is therefore a **necessary** condition on arming eviction and never a sufficient one: arming still
   requires a reconciliation of the record's population against the graph's. The tool prints the one
-  comparison that is dimensionally sound — `node_identity` row count (exactly one row per node) beside
-  `--graph-resident` — and warns when the record holds FEWER node rows than the graph has nodes. Its
+  comparison that is dimensionally sound — the `node_identity` row count (one row per **(label, key)
+  the projection FILED** under one of the six labels that index records — Point, Event, Subject,
+  Object, Source, Session — which is **not** "one row per node": a node of those six the record
+  never filed has ZERO rows, which is this tool's own premise, and a node filed under two of them
+  has two) beside `--graph-resident`, which must be stated on that SAME axis — how many identity
+  rows the graph's nodes would file under those same six — and warns when the record holds FEWER of
+  those rows than the graph has. ⛔ A six-label NODE COUNT is a FLOOR, not that number, and its
+  error runs in the direction that HIDES a shortfall: a bare `:Document` is projected as a `Source`,
+  so the record files a row for it while a node count scores 0, and every such omission makes the
+  count smaller — `row count < resident` stays silent over a real gap. ⛔ Both halves of that axis
+  are load-bearing and neither is "every node":
+  `node_identity.node_label` is CHECK-restricted to those six
+  (`supabase/migrations/20261012000001_record_event_stream.sql:55`) and a graph also holds labels that
+  get NO identity row — `:Tag` has no `tag` table in `NODE_TABLES`, so "the record holds no
+  `(Tag, key)` identity" (`tortoise/record_projection.py:5578-5581`, again at `:5755`). A
+  `MATCH (n:Point)` operand grades Point rows only: over a COMPLETE record the warning can
+  never fire on it (six labels' worth of rows never fall below a Point count), and over a
+  short record it fires only if the missing rows take the total below that count — weaker
+  than it looks, in the direction that hides a shortfall; an all-labels `MATCH (n)` operand
+  makes it **false** (it fires on a complete record); both
+  were measured against `_render` by the post-merge review, and this is an eviction precondition. Its
   **absence is not proof of completeness**: it fires only on a shortfall in that one reading, and
   nothing here reconciles edges, payloads or per-label populations (#15176 review P2).
 - **No graph data may be deleted** on the assumption that the record holds it.
@@ -307,19 +346,65 @@ instrument that returns zero by design"** — §2/§5.
 
 ---
 
-⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
+⚠️ The health surface is `GET /health` → `.record` (built by `hosted_api._record_health()`,
+`tortoise/hosted_api.py:8594`, fed by the `monitoring` counters — ☑ **not** a key of
+`monitoring.metrics()`, which carries those counters TOP-LEVEL and has no `record` key at all). It is
 fetched here anonymously; `docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record",
-and the record's connecting role is documented under `## Secrets Matrix` at `docs/infra-runbook.md:5800`
-("The record's connecting role").
+and the record's connecting role is documented under `### The record's connecting role`
+(`docs/infra-runbook.md:5800`) — ⛔ not `## Secrets Matrix`, which is the table of secret NAMES at
+`:4743`. Step 1 there (`:5827`) grants the role `LOGIN` (`ALTER ROLE … LOGIN` at `:5844`), which the
+migrations deliberately do not do.
 
 ### The signal, run
 
 ```bash
-# per-tenant, through the boundary — the question #15170 thought it had answered
+# `--graph-resident` is supplied BY THE CALLER: the tool counts the RECORD and has no
+# graph handle, by design (one instrument, one store). Supply the figure on the RECORD's
+# axis — how many identity rows the graph's nodes would file under those same six labels
+# (`node_identity`'s CHECK: Point, Event, Subject, Object, Source, Session).
+# ⚠️ A six-label NODE COUNT is a FLOOR, not that number, and the error runs in the
+# direction that HIDES a shortfall: a bare `:Document` node is projected as a `Source`,
+# so the record files one row for it while the node count scores `0` (its label is
+# neither `Source` nor one of the other five), and every such omission makes the count
+# smaller — so `row count < resident` stays SILENT over a real gap. That is why the
+# comparison is a FLOOR and not a reconciliation — `--graph-resident`'s help says so in
+# those words. (The warning line itself attaches FLOOR to the VERDICT — "PRESENT is a
+# FLOOR" — and names the operand's axis separately; it does not call the operand a floor.)
+# ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: it grades ONE label, so a
+# Point-only residency is satisfied while Event/Session/Source rows are missing — the
+# shortfall warning goes silent — and a tenant with no Point at all yields `0`, which reads
+# as "the graph is empty too". `:GraphEvent` is absent from `node_identity` by design
+# (`tortoise/event_record.py:38`), so a label-agnostic `MATCH (n)` over-counts instead.
+# ⛔ AND THERE IS NO EXACT CYPHER FOR IT, which is why none is prescribed. `node_identity`
+# is keyed `(org_id, graph_id, node_label, node_key)`, so it holds one row per (label, key)
+# the PROJECTION FILED, under that write's single label: a `:Tag` node has NO row (no
+# `tag` table in `NODE_TABLES`), a `:Document` DOES have one — under `Source`
+# (`record_projection.py:1821-1826`). So neither `labels(n)[0] IN (…)` nor a per-label SUM is
+# the same operand: the first silently drops a bare `:Document` node the record counts,
+# and label ORDER is not guaranteed by the engine (this repo removed a position-keyed
+# rule for that reason — `hosted_api.py:16405-16419`, #14593); the second counts a
+# multi-label node once per matching label, and multi-label nodes are REAL rather than a
+# lone raw-Cypher artifact — `cache_eviction.py:954-956` measures three (`(n:Point:Object)`,
+# `(e:Object:Event)`, `(n:Document:Source)`) and `hosted_api.py:16394-16397` names four more
+# (`(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`, `(:Subject:Source)`) — while the
+# identity insert is emitted ONCE per journal record under that record's single
+# `node.label` (`record_projection.py:4174-4196`). `cache_eviction.py:956-980` names
+# `sum(resident_counts().values())` as the mistake to avoid.
+# Supply it and the count becomes a verdict (`RECORD-GAP` when the graph has rows and the
+# record has none); omit it and an empty record stays UNJUDGED rather than being called
+# healthy. Either way the comparison is a FLOOR and not a reconciliation — the wording is
+# `--graph-resident`'s help, which states it exactly; the printed warning says "PRESENT is
+# a FLOOR" and, in the SAME line, that the operand is ROWS on the record's axis. (The
+# warning line that follows carries the six labels and the `node_identity` keying, not
+# that clause.)
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
-    --graph-resident "$(<the graph's node count for this tenant>)"
+    --graph-resident 120   # ← the graph's IDENTITY-ROW count on those six labels (a
+                           #    six-label NODE count is smaller and silences the warning;
+                           #    an ALL-labels one can exceed the record instead)
 # exit 0 RECORD-PRESENT · 5 EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
+# each census statement is bounded transaction-locally by `--statement-timeout`
+# (default `DEFAULT_STATEMENT_TIMEOUT_MS`, 30 s): the connect bound does not bound a scan.
 ```
 
 Wiring it to an alert is deliberately NOT done here: the surface it hangs off (`/health` → `.record`)
