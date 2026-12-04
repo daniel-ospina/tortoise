@@ -257,8 +257,9 @@ would have saved:
    unscoped number as if it were a population, and prints the tenant it measured.
 
    It measures **both** counts on one connection in one transaction and prints the pair, so the artifact
-   is not merely avoided — it is *shown*: `scoped rows: 2  (data rows: 2  unscoped rows: 0)` on a
-   populated record is the `#15170` reading beside its correction. `--graph-resident N` turns the count
+   is not merely avoided — it is *shown*: `scoped rows: 2  (data rows, all data tables: 2  unscoped
+   rows: 0  node rows: 1)` on a populated record is the `#15170` reading beside its correction.
+   `--graph-resident N` turns the count
    into a verdict: `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record's
    **data** tables have none (a `record_cursor` or feed row does not count — see §6),
    `EMPTY-SCOPE-UNJUDGED` (exit `5`, deliberately not `0` — an exit status a runner acts on must never
@@ -315,11 +316,26 @@ and the record's connecting role is documented under `## Secrets Matrix` at `doc
 ### The signal, run
 
 ```bash
-# per-tenant, through the boundary — the question #15170 thought it had answered
+# `--graph-resident` is supplied BY THE CALLER: the tool counts the RECORD and has no
+# graph handle, by design (one instrument, one store). Take the tenant's node count from
+# its graph — and count the SAME labels `node_identity` records, not just Points:
+#   GRAPH.QUERY <graph> "MATCH (n) WHERE labels(n)[0] IN
+#     ['Point','Event','Subject','Object','Source','Session'] RETURN count(n)"
+# ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: `node_identity` holds one row for
+# each of those six labels (its CHECK, `supabase/migrations/20261012000001_record_event_stream.sql:55`),
+# so a Point-only residency is satisfied while Event/Session/Source rows are missing — the
+# shortfall warning goes silent — and a tenant with no Point at all yields `0`, which reads
+# as "the graph is empty too". `:GraphEvent` is absent from `node_identity` by design
+# (`tortoise/event_record.py:38`), so a label-agnostic `MATCH (n)` over-counts instead.
+# ⛔ `<graph>` there is a STAND-IN for the graph's name, not shell syntax: inside
+# `$( )` a `<` is a REDIRECT, so a pasted `$(<…>)` fails with "no such file" rather
+# than looking anything up.
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
-    --graph-resident "$(<the graph's node count for this tenant>)"
+    --graph-resident 120   # ← the tenant's node count, from the graph above
 # exit 0 RECORD-PRESENT · 5 EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
+# each census statement is bounded transaction-locally by `--statement-timeout`
+# (default `DEFAULT_STATEMENT_TIMEOUT_MS`, 30 s): the connect bound does not bound a scan.
 ```
 
 Wiring it to an alert is deliberately NOT done here: the surface it hangs off (`/health` → `.record`)
