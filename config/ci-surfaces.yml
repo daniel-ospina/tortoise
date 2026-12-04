@@ -286,9 +286,9 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they ARE the figures in the emission clause at the head of this block, while `origin/main`'s own copy emitted
-# `ten at 792.9 / two at 793.0` before `#15147`'s ONE added `ep` row took it to `six at 793.7 /
-# six at 793.8` — measured with `--emit-push-matrix` on both trees — and the `core` registration of
+# they ARE the figures in the emission clause at the head of this block, while `#15147`'s BASE
+# `76f477571c` emitted `ten at 792.9 / two at 793.0` before that lane's ONE added `ep` row took it to
+# `six at 793.7 / six at 793.8` — measured with `--emit-push-matrix` on those trees — and the `core` registration of
 # `tests/test_15170_record_tenant_count.py` has since re-packed it again. ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S
 # EXCEPT for this change's OWN two rows: ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) and ONE `durations` row for it; nothing is retired,
@@ -382,7 +382,7 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; at THIS head the pool gains ONE row — the `core` registration of
+# fold's reading; at THIS head the pool gains ONE `core` registration over `origin/main` —
 # `tests/test_15170_record_tenant_count.py`, stated once above — and this change's ONLY manifest
 # contribution is that registration plus its ONE `durations` row, at the flat `DEFAULT_FAST_WEIGHT`
 # — so the two `durations` maps differ by exactly that one key, with no key removed and no existing
@@ -582,7 +582,7 @@ version: 1
 # ⛔ `#13989`'S LANDING WAS NOT THE LAST MOVE BEFORE `#15147`'S — MEASURED, THERE WAS ONE MORE HOP:
 # `#13989`'s landing (`e525e5995d`, `#15135`) added `tests/test_13989_eviction_arming.py` (`core`, no
 # `durations` row) and took the split from `792.5 / 792.6` to `792.8 / 792.7`; `#15178`'s landing
-# (`76f477571c`) then registered `tests/test_10893_last_used_not_in_the_path.py` (`core`, no
+# (`76f477571c`) then registered `tests/test_10893_last_used_not_in_the_path.py` (`core`+`api`, no
 # `durations` row) and took it to `792.9 / 793.0`, which is the base `#15147` landed on; before
 # `#13989`, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
@@ -17173,7 +17173,7 @@ durations:
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
   # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so adding
-  # these rows moves NO shard: `origin/main` emitted ten at 792.9 s / two at 793.0 s and
+  # these rows moves NO shard: `#15147`'s base emitted ten at 792.9 s / two at 793.0 s and
   # `#15147`'s head six at 793.7 s / six at 793.8 s — that +0.8 s move was that file's `10.0`
   # `durations` row, not its registration alone: the registration adds the membership and +0.1 s, the
   # weight the rest (the block at the head of this file measures both). Those two rows are not what
