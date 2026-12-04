@@ -49834,8 +49834,8 @@ class TortoiseSDK:
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
-                        # #14853 (the last `#14721` door): the SAME epistemic
-                        # decoration the object arm above carries, and for the
+                        # #14853 (the SUBJECT arm): the SAME epistemic
+                        # decoration the object arm below carries (`:49879`), and for the
                         # same two reasons. `_supersede_entity` writes
                         # `status='superseded'` + `supersededBy=<NAME>` on a
                         # Subject too (§4.2/§4.3: the stored value is the

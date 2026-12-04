@@ -896,13 +896,15 @@ def _superseded_below_successor(ann: list[dict], *,
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
-      * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
-        (``sdk.py:49746-49752``) reads ``id, name, subjectKind`` and no
-        ``status``/``supersededBy`` at all, so there is no carrier to resolve:
-        that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
-        arm below. (``entity_type="object"`` rows USED to be here for the same
-        reason a lane kept re-deriving — their carrier is a NAME string — and are
-        now covered by that NAME arm.)
+      * ``entity_type="subject"`` rows USED to be a CARRIER gap for the same
+        reason ``entity_type="object"`` rows did: the SUBJECT branch of the
+        entity fetch read ``id, name, subjectKind`` and no
+        ``status``/``supersededBy``, so a replaced Subject was served with no
+        status and no successor. It now reads both (``sdk.py:49827-49853``) and
+        writes the same two keys the object arm does, so its carrier is the
+        successor's NAME and the NAME arm below resolves it. Both families are
+        page-scoped, so their names cannot collide; two same-named Subjects
+        collapse to a count of 2 and fail closed.
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE

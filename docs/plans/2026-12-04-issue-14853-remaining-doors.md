@@ -198,6 +198,12 @@ Each step's test fails without its change (PROVE re-measures every row).
    `test_an_unreadable_carrier_map_is_loud_and_changes_nothing` (producer monkeypatched to `{}`: page
    served unchanged **and** the warning fires).
 9. **Prose close-out**: `ranking.py` inventory; `mcp_server.py:5017-5018` order sentence.
+   The `mcp_server.py` sentence landed with the two bare claim doors (`#15159`, merge
+   `594e2056f8b6`). The inventory's
+   SUBJECT bullet — the one that said a Subject has "no carrier to resolve" and cited
+   `sdk.py:49746-49752` (a Point provenance block, not the subject branch) — was falsified
+   as soon as the subject arm was decorated, so it is rewritten in the past tense with the
+   real location (`sdk.py:49827-49853`) in the PR that decorates that arm (`#15217`).
 
 ## 8. Acceptance
 
