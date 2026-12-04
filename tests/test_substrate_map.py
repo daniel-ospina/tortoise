@@ -2149,10 +2149,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4657`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38315` and `_file_human_approval`'s `:38357`
+    docstring at `tortoise/sdk.py:38395` and `_file_human_approval`'s `:38437`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4549` is the `# prop named "error"` comment, the prose is at `:4657`;
-    the two `:Document` docstring lines are `:38315` / `:38357` — ⛔ and these four
+    the two `:Document` docstring lines are `:38395` / `:38437` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2383,14 +2383,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38315` and `:38357` each occur TWICE in that paragraph (the move-list sentence and
+#: `:38395` and `:38437` each occur TWICE in that paragraph (the move-list sentence and
 #: the "re-measured" recap), so reverting the move-list mention to `:38311` while
 #: leaving the recap intact kept the first version of this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sdk.py", 38315, "``:Document`` node).", "`tortoise/sdk.py:38315`"),
-    ("tortoise/sdk.py", 38357, "``:Document`` node).", "`_file_human_approval`'s `:38357`"),
+    ("tortoise/sdk.py", 38395, "``:Document`` node).", "`tortoise/sdk.py:38395`"),
+    ("tortoise/sdk.py", 38437, "``:Document`` node).", "`_file_human_approval`'s `:38437`"),
     ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
     ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
 )
