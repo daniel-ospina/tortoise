@@ -152,22 +152,17 @@ version: 1
 # `_pipeline_stages34.py`, and `main`'s `tests/test_13094_graphevent_record_home.py` and
 # `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
-# measured by the set difference below, not this PR's — beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 794.2 s (a, b, c, d, e, g) and six shards at 794.3 s (f, h, i, j, k, l), so
-# `ceil(794.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.3 = 2.0395) on every one of the twelve shards, so the two agree by construction
+# measured by the set difference below, not this PR's —
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), beside `main`'s
 # own `tests/test_15170_record_tenant_count.py` (`core`, #15198 — the `#15170`
 # tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs), and beside THIS head's own
 # `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
 # pin; it holds NO `durations` entry, so it takes the header default) — the verb
-# packs ten shards at 794.1 s (a, b, c, d, f, g, h, j, k, l) and two shards at 794.0 s (e, i), so
-# `ceil(794.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 794.4 s (a, b, c, d, e, g, h, i, j, l) and two shards at 794.5 s (f, k), so
+# `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.1 = 2.0400) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -190,12 +185,6 @@ version: 1
 # worst shard by a fraction of a second while the 27 m watchdog is unchanged. `main` had already
 # taken the `ep` row (`tests/test_15147_ep_scenario.py`) and `#10893`'s row (`#15081`, `1cae28f4b5`)
 # before this head was cut, so neither is part of this delta. ⛔ THIS CLAUSE
-# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
-# paragraph below, because a second statement of the same span is the splice this block polices.
-# ⛔ What that means for the emission is narrower than it used to read: every `main` row either
-# landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins are
-# `origin/main`'s own EXCEPT for the ONE `ep` row this lane adds, which re-packs them by +0.8 s —
-# measured with `--emit-push-matrix` on both trees. ⛔ THIS CLAUSE
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is EMPTY IN BOTH DIRECTIONS
 # — the set and its reverse both return `[]` — because the ONE row #15198's manifest repair
 # classifies (`tests/test_15170_record_tenant_count.py`) is `main`'s own landing and sits in BOTH
