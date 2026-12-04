@@ -307,7 +307,7 @@ def test_hops_bounds_the_structural_leg(sdk):
     assert {e["related_id"] for e in one} == {part}
     assert whole in {e["related_id"] for e in two}, (
         f"the 2-hop structural neighbour is missing at hops=2: {two!r}")
-    deeper = [e for e in two if e["related_id"] == whole][0]
+    deeper = next(e for e in two if e["related_id"] == whole)
     assert deeper["depth"] == 2
     # and the deeper entry states the edge's own endpoints rather than a
     # direction token relative to a node the payload does not name (#14852)
