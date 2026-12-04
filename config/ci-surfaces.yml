@@ -104,6 +104,8 @@ version: 1
 # SET DIFFERENCE below, not by a possessive — at THIS head it is ONE added `core` registration
 # (`tests/test_15170_record_tenant_count.py`) and NO `durations` row (the `durations` delta is empty
 # in both directions), with an EMPTY reverse difference (stated once, in the head-delta
+# SET DIFFERENCE below, not by a possessive — at THIS head it is ONE added `core` registration and
+# NO `durations` row, with an EMPTY reverse difference (stated once, in the head-delta
 # paragraph below). ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -127,6 +129,7 @@ version: 1
 # registration, and nothing in `durations` — the two rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
+# lane's manifest contribution is the ONE `core` surface registration the head-delta paragraph below names.
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -140,6 +143,7 @@ version: 1
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
 # stated ONCE, there: ONE added `core` registration and NO `durations` row.
+# stated ONCE, there: ONE added `core` registration and NO `durations` row for it.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -260,6 +264,8 @@ version: 1
 # this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
 # and the pool delta over `origin/main` at this head is ONE added `core` registration with an EMPTY
 # reverse difference, `['test_15170_record_tenant_count.py']` — `#15081`'s
+# and the pool delta over `origin/main` at this head is ONE added `core` registration
+# (`tests/test_15170_record_tenant_count.py`) with an EMPTY reverse difference: `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
@@ -590,6 +596,8 @@ version: 1
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
 # with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
 # head-delta paragraph above — ⛔ measured on this tree, and it is neither
+# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `core`
+# registration, stated once in the head-delta paragraph above — ⛔ measured on this tree, and it is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
