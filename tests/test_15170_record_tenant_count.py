@@ -252,20 +252,35 @@ def test_an_empty_record_without_residency_is_unjudged_not_healthy(armed):
 # same treatment `_tag_claim` gets, one function up.
 _NEGATION_BEFORE = re.compile(
     r"(?:is not|isn't|does not mean|never)\b"
-    r"(?:(?!\b(?:but|yet|however|so|therefore|thus)\b)[^.;]){0,40}$")
+    # ⛔ The ORDINARY coordinators are in this list because round 14 measured that
+    # "… is not 0 nodes, AND the graph holds no node" — the round-9 P1 falsehood,
+    # joined by a conjunction — was spared without them.
+    r"(?:(?!\b(?:but|yet|however|so|therefore|thus|and|while|whereas|"
+    r"although|though|plus)\b)[^.;]){0,40}$")
 # A negation may also govern from AFTER the claim ("… cannot be concluded"), which
-# is why an adversative alone is not enough to condemn it (#15208 round 13).
-_NEGATION_AFTER = re.compile(r"\b(?:cannot|can't|could not|may not|is not something)\b")
-_NO_NODE_CLAIM = re.compile(r"the graph (?:holds|has|files) no (?:node|identity rows?)\b")
-_NODE_COUNT = re.compile(r"\bnode count")
-_FORBIDS = re.compile(r"\b(?:not|never|rather than|instead of)\b[^.;]{0,60}$")
+# is why an adversative alone is not enough to condemn it (#15208 round 13) — but
+# only inside the SAME sentence: round 14 measured that a raw 60-char slice let
+# "the graph holds no node. This cannot happen." through.
+_NEGATION_AFTER = re.compile(
+    r"\b(?:cannot|can't|could not|may not|is not something)\b")
+_NO_NODE_CLAIM = re.compile(
+    r"the graph (?:holds|has|files) no (?:node|identity rows?)\b", re.IGNORECASE)
+_NODE_COUNT = re.compile(r"\bnode[ -]counts?\b", re.IGNORECASE)
+# ⛔ `(?!\s+mind\b)`: a bare forbidding word in the clause is not a forbiddance
+# of the operand — "NEVER mind the identity rows, supply the six-label node count"
+# blessed the mention and reached the render as a prescription (measured, round 14).
+_FORBIDS = re.compile(
+    r"\b(?:not|never|rather than|instead of)\b(?!\s+mind\b)[^.;]{0,60}$")
 
 
 def _no_node_claims(text: str) -> list[str]:
     """`the graph holds no node` claims that NOTHING in the sentence negates."""
     return [m.group(0) for m in _NO_NODE_CLAIM.finditer(text)
             if not (_NEGATION_BEFORE.search(text[:m.start()])
-                    or _NEGATION_AFTER.search(text[m.end():m.end() + 60]))]
+                    # the same SENTENCE only — a later sentence's negation is
+                    # about something else (#15208 round 14)
+                    or _NEGATION_AFTER.search(
+                        text[m.end():].split(". ", 1)[0]))]
 
 
 def _unforbidden_node_count_mentions(text: str) -> list[str]:
@@ -325,9 +340,15 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
         "a `:Tag` files no row, but the graph holds no node cannot be concluded"), (
         "a negation AFTER the claim must spare it too — the adversative alone "
         "is not a take-back (#15208 review round 13)")
-    assert _no_node_claims(
-        "0 identity rows is not 0 nodes, yet the graph holds no node"), (
-        "an UNNEGATED claim must be flagged — this is the round-11 defect")
+    for _conj in ("yet", "and", "while", "although"):
+        assert _no_node_claims(
+            f"0 identity rows is not 0 nodes, {_conj} the graph holds no node"), (
+            f"an UNNEGATED claim joined by {_conj!r} must be flagged — the "
+            f"round-11 defect in its ordinary-coordinator form")
+    assert _no_node_claims("The graph holds no node"), (
+        "a sentence-initial claim must be flagged (the pattern is IGNORECASE)")
+    assert _no_node_claims("the graph holds no node. This cannot happen."), (
+        "a negation in the NEXT sentence must not spare the claim")
     # …the LEADING clause must name what was actually supplied. `"identity-row
     # figure"` occurs again in the trailing caution, so asserting it anywhere let
     # "the graph's node count supplied is 0" — the defect this commit removes —
@@ -355,6 +376,12 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     assert _unforbidden_node_count_mentions(
         "the graph's node count supplied is 0"), (
         "an unqualified node count in the leading clause must be flagged")
+    assert _unforbidden_node_count_mentions(
+        "Never mind the identity rows, supply the six-label node count"), (
+        "an idiom carrying a forbidding word blesses nothing")
+    assert _unforbidden_node_count_mentions(
+        "its six-label Node count is the same operand"), (
+        "the mention pattern must be case-insensitive")
     # …and the caution must state that the two zeroes differ, in either direction.
     # Either spelling of the same true statement: "0 identity rows is not 0
     # nodes" or "0 identity rows does not mean the graph holds no node". Pinning
@@ -399,7 +426,13 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # `docs/evidence/15170-record-not-empty/README.md:354`), so "not a node count"
     # without the label set names a direction that is only right half the time
     # (#15208 review round 10).
-    assert "six-label" in hint, (
+    # Either wording of the qualifier the tool itself uses (`--graph-resident`'s
+    # help says "the six recorded labels"; the warning says "six-label"). ⛔ The
+    # mention itself must still be a FORBIDDING one — "a node count restricted to
+    # those six labels does understate" describes it and is refused by the
+    # per-mention arm above, deliberately: a hint that names the operand without
+    # forbidding it is read as an instruction, which is the round-7 defect.
+    assert re.search(r"\bsix[- ](?:labels?|label|recorded)\b", hint), (
         "the hint must scope the node-count comparison to the six labels", hint)
     # …and it may not PRESCRIBE the operand it warns about, in any phrasing: the
     # round-7 defect returned green under the "for this tenant" deny above.
