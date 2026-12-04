@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import tempfile
+from contextlib import suppress
 
 import httpx
 import pytest
@@ -666,6 +667,49 @@ def _isolate_process_env():
     for k, v in before.items():
         if os.environ.get(k) != v:
             os.environ[k] = v
+
+
+@pytest.fixture(autouse=True)
+def _isolate_last_used_gate():
+    """⛔ THE #10893 COALESCING WINDOW MUST NOT CROSS TESTS.
+
+    ``auth.last_used_due`` is process-global by design (one throttle per
+    credential per process), so without this a test that authenticates a
+    credential leaves it "already bumped" for the next test — which then
+    observes NO ``api_keys.last_used_at`` write and reads as the #685
+    write-through being broken. That is order-dependent state deciding a
+    result, the same class ``_isolate_process_env`` and
+    ``_isolate_record_health_registry`` exist for.
+    """
+    from tortoise.auth import reset_last_used_gate
+
+    _drain_detached_telemetry()
+    reset_last_used_gate()
+    yield
+    _drain_detached_telemetry()
+    reset_last_used_gate()
+
+
+def _drain_detached_telemetry():
+    """Settle/cancel the telemetry tasks a test scheduled and did not wait for.
+
+    ⛔ THE OTHER PROCESS-GLOBAL #10893 INTRODUCES. ``hosted_api._DETACHED_TELEMETRY``
+    holds tasks whose lambda resolves ``get_control_plane()`` at EXECUTION time,
+    so a task still pending when a test ends would call the NEXT test's
+    monkeypatched control plane with the PREVIOUS test's key id — order-dependent
+    state deciding a result, and a later write-through assertion could pass for
+    the wrong reason. Cancelling is correct (a cancelled bump is released, so the
+    next request retries); a task from a closed loop is skipped rather than
+    raised over.
+    """
+    try:
+        from tortoise import hosted_api as _ha
+    except Exception:
+        return
+    for task in list(_ha._DETACHED_TELEMETRY):
+        with suppress(Exception):
+            task.cancel()
+        _ha._DETACHED_TELEMETRY.discard(task)
 
 
 @pytest.fixture(autouse=True)

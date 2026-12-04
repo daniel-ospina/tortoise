@@ -1569,7 +1569,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # C2 (#2111): accept tk_ scoped keys too. Lazy import preserves the
         # module's documented "imports ONLY tortoise.sdk + starlette"
         # contract (auth.py triggers pepper env checks at module import).
-        from tortoise.auth import API_KEY_PREFIXES
+        # #10893: ``last_used_due`` rides THIS import for the same reason — a
+        # module-level ``from tortoise.auth import ...`` here would make the
+        # pepper env check an import-time failure of the MCP process.
+        from tortoise.auth import API_KEY_PREFIXES, last_used_due
         if not (token.startswith(API_KEY_PREFIXES) or token.startswith("oat_")):
             if not token:
                 return _jsonrpc_error(
@@ -1703,9 +1706,20 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # best-effort write; telemetry must NEVER gate auth, so a write
             # failure is swallowed. OAuth tokens have no api_keys row
             # (key_id None) → no write.
+            # #10893: COALESCED per key (``auth.last_used_due``). ⚠️ WHAT THIS
+            # DOES *NOT* CLAIM: this block sits inside the CACHE-MISS branch, so
+            # it already ran at most once per 60 s per token rather than on
+            # every tool call — the gate is belt-and-braces against the REST
+            # lane's window, not the removal of a per-call cost. What it removes
+            # is the same-key PATCH on the loop the first time each window opens.
+            # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
+            # ``resolve_api_key`` above is UN-threaded (2 sequential PostgREST
+            # round trips on the event loop; its OAuth twin is ``to_thread``'d
+            # for exactly this reason). Left untouched here — a separate defect,
+            # not a claim of this change.
             try:
                 _key_id = org.get("key_id")
-                if _key_id:
+                if _key_id and last_used_due(_key_id):
                     from datetime import UTC, datetime
                     if is_supabase_enabled():
                         from tortoise.supabase_control import (  # noqa: I001

@@ -79,7 +79,12 @@ from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op with
     tenant_provisioned,
 )  # E1–E8 session endpoints (D1)
 from tortoise.audit_events import AuditLogger
-from tortoise.auth import API_KEY_PREFIXES, hash_api_key
+from tortoise.auth import (
+    API_KEY_PREFIXES,
+    hash_api_key,
+    last_used_due,
+    release_last_used,
+)
 from tortoise.capture_receipts import (  # #3809: ONE key definition
     capture_last_error_key as _capture_last_error_key,
 )
@@ -4101,6 +4106,23 @@ async def _lifespan(app):
         # `submit()` with "cannot schedule new futures after shutdown".
         with suppress(Exception):
             await _stop_liveness(app)
+        # #10893: drain the detached telemetry writes. They are NOT awaited by
+        # the request that scheduled them, so a still-pending one would be
+        # destroyed with the loop — losing the last ``last_used_at`` bump before
+        # a deploy, which is the #1854 class (a live credential that looks
+        # never-used gets rotated first). Bounded: the window is one bump per
+        # credential, and a wedged write must not hold the shutdown open.
+        if _DETACHED_TELEMETRY:
+            _settled, pending = await asyncio.wait(
+                list(_DETACHED_TELEMETRY), timeout=5.0)
+            if pending:
+                _logger.warning(
+                    "shutdown: %d detached telemetry write(s) still pending "
+                    "after 5 s — their last_used_at bumps will be lost "
+                    "(the next request for those keys retries)",
+                    len(pending))
+                for task in pending:
+                    task.cancel()
 
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
@@ -10294,16 +10316,23 @@ async def get_current_org(request: Request) -> dict:
             await _audit_auth_failure(request, "parent_key_revoked")
             raise HTTPException(status_code=401, detail="Invalid API key")
         # #685: track last_used_at for key hygiene/rotation — write-through on
-        # every successful auth. The registry graph is small (orgs × keys) and
-        # a single indexed SET on an already-fetched node adds negligible overhead.
+        # use (NOT on every successful auth: #10893 coalesces it to one bump per
+        # key per window). The registry graph is small (orgs × keys) and a
+        # single indexed SET on an already-fetched node is cheap.
         # Best-effort only: a telemetry write must never gate authentication.
-        try:  # noqa: SIM105
-            sdk._get_registry().query(
-                "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
-                params={"id": key_id, "now": datetime.now(UTC).isoformat()},
-            )
-        except Exception:
-            pass
+        # #10893: the SET is SYNCHRONOUS on the event loop, so before this it
+        # stopped the loop for a round trip on every authenticated request (see
+        # ``auth.last_used_due``). ⚠️ It still stops the loop on the request
+        # that crosses the window — this gate removes the per-request cost, not
+        # the sync call. Threading it is a separate change.
+        if last_used_due(key_id):
+            try:  # noqa: SIM105
+                sdk._get_registry().query(
+                    "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
+                    params={"id": key_id, "now": datetime.now(UTC).isoformat()},
+                )
+            except Exception:
+                pass
         # #528: activation telemetry — first successful API auth per org.
         # Dedup is in-process + thread-safe (single-worker caveat noted in
         # tortoise/analytics.py); distinct_id is the key creator's user UUID
@@ -10466,7 +10495,8 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
     )
     try:
         # #3498: the key resolution is 2-3 sequential PostgREST round-trips
-        # (api_keys + teams rung + the last_used_at PATCH) and is SYNCHRONOUS
+        # (api_keys + teams rung; the last_used_at PATCH is a SEPARATE, now
+        # detached write — see the #685/#10893 block below) and is SYNCHRONOUS
         # by construction — off the loop, or one slow dependency call delays
         # every request in the process (including /health). The unit of
         # offload is the RESOLUTION, not each round-trip: one thread hop keeps
@@ -10491,14 +10521,29 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # #685: last_used_at write-through on api_keys.id — best-effort
         # (telemetry must never gate auth). Membership-only resolutions have
         # no api_keys row (key_id=None) → no write.
-        if org.get("key_id"):
+        #
+        # ⛔ #10893: this used to ``await`` the offload. The helper is
+        # best-effort and the pool is not the auth one, but the AWAIT made the
+        # request resume only after the worker's PATCH had RETURNED — so every
+        # authenticated request paid one full control-plane round trip for
+        # telemetry before its handler ran (145–722 ms on production
+        # 2026-12-04, on the ``/v1/points?limit=1`` path this issue is about).
+        # The write is now SCHEDULED, never awaited, and coalesced per key by
+        # ``auth.last_used_due``, so the common request pays a dict lookup and
+        # the write still lands (on the request that crosses the window).
+        # ``best_effort=True`` is unchanged: a refused or bound-missed offload
+        # is swallowed rather than mapping onto the seam's fail-closed 503.
+        if last_used_due(org.get("key_id")):
             # #3498 review P1: best-effort by contract — an OFFLOAD failure
             # (pool saturated / bound missed) must NOT become a new way for
             # telemetry to gate auth. The helper already swallows its own
             # transport errors; best_effort swallows the seam's too.
-            await _cp_offload(
+            # #10893: SCHEDULED, never awaited — ``_detach_telemetry`` keeps a
+            # strong reference so the task is not collected mid-flight.
+            _detach_telemetry(asyncio.ensure_future(_cp_offload(
                 lambda: update_last_used(get_control_plane(), org["key_id"]),
-                op="update_last_used", best_effort=True)
+                op="update_last_used", best_effort=True)),
+                op="update_last_used", key_id=org["key_id"])
         # #528: activation telemetry — first successful API auth per org.
         # created_by (key creator's user UUID) joins web + server funnels,
         # with org_id fallback for keys that predate created_by.
@@ -13924,6 +13969,62 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
         if unavailable is not None:
             raise unavailable() from None
         raise _control_plane_unavailable() from None
+
+
+#: #10893: strong references to the telemetry tasks this process has scheduled
+#: and not yet settled. A bare ``asyncio.ensure_future`` may be garbage
+#: collected before it runs (the loop holds only a weak reference), which for a
+#: DETACHED write is a silent drop — the same class the #3498 seam exists to
+#: make visible. Discarded the moment its task settles; the number outstanding
+#: is one per credential ADMITTED by ``auth.last_used_due`` whose write has not
+#: finished, so it is bounded by live credentials per window rather than by
+#: request rate.
+_DETACHED_TELEMETRY: set[asyncio.Task] = set()
+_logger = logging.getLogger("tortoise.api")
+
+
+def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
+                      key_id: str | None = None) -> None:
+    """Keep a scheduled telemetry task alive until it settles (#10893).
+
+    ⛔ OWNING THE OUTCOME IS THE POINT. ``best_effort=True`` swallows the
+    *offload seam's* failures (a refused submission, a missed wait bound) — NOT
+    an exception raised by the helper itself, which ``_cp_offload``'s own
+    contract lets propagate. A detached task has no caller to raise into, so
+    without this callback a helper failure ends as "Task exception was never
+    retrieved" at GC, with no ``op`` to attribute it to, and nothing retries.
+
+    So the callback retrieves the result and, when the write did NOT land
+    (refused / raised / cancelled), releases the coalescing window so the next
+    request for that credential tries again (``auth.release_last_used``) instead
+    of waiting out a window in which nothing was written.
+    """
+    _DETACHED_TELEMETRY.add(task)
+
+    def _settle(finished: asyncio.Task) -> None:
+        _DETACHED_TELEMETRY.discard(finished)
+        landed = False
+        if finished.cancelled():
+            _logger.warning(
+                "detached telemetry %r was cancelled before it ran; the "
+                "last_used bump for key %r did not land", op, key_id)
+        else:
+            exc = finished.exception()
+            if exc is not None:
+                _logger.warning(
+                    "detached telemetry %r failed (%s: %s); the last_used bump "
+                    "for key %r did not land",
+                    op, type(exc).__name__, exc, key_id)
+            else:
+                landed = finished.result() is not OFFLOAD_REFUSED
+                if not landed:
+                    _logger.warning(
+                        "detached telemetry %r was REFUSED by a saturated pool; "
+                        "the last_used bump for key %r did not land", op, key_id)
+        if not landed and key_id is not None:
+            release_last_used(key_id)
+
+    task.add_done_callback(_settle)
 
 
 def _graph_unavailable(_exc: object | None = None) -> HTTPException:
