@@ -591,7 +591,6 @@ def test_a_REAL_fork_gives_the_child_a_usable_lock(fake_clients):
     `os._exit` in the child is deliberate: no pytest teardown, no double-report.
     """
     import os
-    import sys
 
     if not hasattr(os, "fork"):                 # pragma: no cover - platform
         pytest.skip("no fork on this platform")
@@ -615,10 +614,10 @@ def test_a_REAL_fork_gives_the_child_a_usable_lock(fake_clients):
         proj_mod._SHARED_SERVER_LOCK.release()
 
     assert code == 0, (
-        "the forked child could not acquire the lock (exit {c}) — the "
+        f"the forked child could not acquire the lock (exit {code}) — the "
         "`after_in_child` hook is NOT REGISTERED, so the child inherited the "
         "parent's HELD lock with no thread left to release it, and its first "
-        "host-lane projection would block forever".format(c=code))
+        "host-lane projection would block forever")
 
     # The map must be emptied in the child, and the parent's client left ALONE.
     # A second fork reports those two facts the same way.
