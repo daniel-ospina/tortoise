@@ -68,7 +68,7 @@ version: 1
 # INTO, never carried from the branch that first wrote it, and never spliced from BOTH parents: a
 # fold that keeps two re-derivations makes the guard read the clause twice, which is a red no
 # reader of the prose can see. On THIS tree — which is itself a FOLD of `origin/main`
-# (`git rev-list --count --merges origin/main..HEAD` reads TEN, so the "NO merge commit on this
+# (`git rev-list --count --merges origin/main..HEAD` reads SIXTEEN, so the "NO merge commit on this
 # branch" spelling an earlier cut carried is FALSE here) — the emission and pool claims below are
 # re-measured here rather than inherited from a fold, and the relation to the base is stated as the
 # OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
@@ -136,7 +136,7 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# stated ONCE, there: ONE added `core` registration and NO `durations` row for it.
+# stated ONCE, there: ONE added `core` registration, and ONE `durations` row for it at `2.0`.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -238,13 +238,13 @@ version: 1
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` — are in BOTH pools
 # here, so no set difference can name them; the `#15125` paragraph below records their provenance.
-# ⛔ THIS HEAD CARRIES NO MERGE COMMIT (measured: `git log --merges origin/main..HEAD` is empty),
-# AND EVERY PASSAGE ABOVE IS `main`'S RECORD, NOT THIS LANE'S. ⛔ THE RELATION IS STATED AS THE
+# ⛔ THIS HEAD IS ITSELF A FOLD OF `origin/main` (measured: `git rev-list --count --merges
+# origin/main..HEAD` reads sixteen), AND EVERY PASSAGE ABOVE IS `main`'S RECORD, NOT THIS LANE'S.
 # OPERATION, never as an equality to `origin/main`: that ref advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is ONE added `core` registration
-# (`tests/test_15170_record_tenant_count.py`, ONE pool member) and NO `durations` row, with an
+# (`tests/test_15170_record_tenant_count.py`, ONE pool member) and ONE `durations` row for it, at the header's flat `2.0`, with an
 # EMPTY reverse difference — the three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.
@@ -529,8 +529,8 @@ version: 1
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
 # where a lane that registered a row carried it. (On THIS head the same claim happens to be TRUE, by
-# measurement rather than by the word: every key of the two manifests' data blocks is value-for-value
-# identical and the pool difference is empty in both directions — which is precisely why the word is
+# measurement rather than by the word: every key COMMON to the two manifests' data blocks is value-for-value
+# identical — but the pool difference is NOT empty: it holds this lane's ONE added `core`
 # the defect, since the same sentence is true on one head and false on the next.) It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
@@ -542,8 +542,8 @@ version: 1
 # `ep` key alone was identical — the row there is `main`'s
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
-# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `ep`
-# registration, stated once in the head-delta paragraph above — ⛔ measured on this tree, and it is neither
+# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `core`
+# registration (`tests/test_15170_record_tenant_count.py`), stated once in the head-delta paragraph above — ⛔ measured on this tree, and it is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
@@ -564,8 +564,8 @@ version: 1
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
-# ⛔ At THIS head the emission moves ONCE from `main`'s — this lane's ONE added `ep` row takes the
-# split from `792.9 / 793.0` to `793.7 / 793.8` — and the re-derived sentence above states it. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# ⛔ At THIS head the emission moves ONCE from `main`'s — this lane's ONE added `core` row takes the
+# split from `six at 793.7 / six at 793.8` to `ten at 793.9 / two at 794.0` — and the re-derived sentence above states it. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
