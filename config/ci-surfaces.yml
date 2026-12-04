@@ -203,9 +203,12 @@ version: 1
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
 # (`#14916`) — this change retires nothing.
 #
-# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `two at 793.0 / ten at 792.9` here, and `origin/main`'s own copy emits a DIFFERENT pair
-# measured with `--emit-push-matrix` on both trees, which is what an empty set difference implies.
+# The emission figures are re-derived on THIS tree with the verb rather than carried — the graded
+# clause above IS that re-derivation, and it is the ONLY statement of the pair in this block: an
+# earlier cut restated the figures here, which is the very decay the clause below warns about.
+# ⛔ `origin/main`'s own copy of that clause states a DIFFERENT pair, and the reason is the
+# registration this fold adds rather than a splice: that row is not on `main`, so main's bins are
+# packed one member lighter. Measured with `--emit-push-matrix` on both trees.
 # ⛔ AND THE WHOLE DATA REGION BELOW `fast_shards:` IS `main`'S, verb for verb: this change adds
 # no row, retires no row, re-weights no row and rewrites no row's note, so the ONLY difference
 # between this file and `main`'s is this comment block. The case count this row used to stale
@@ -14990,7 +14993,7 @@ durations:
   # `durations` coverage below the 90% floor (#3400). Do NOT substitute a
   # measured-on-this-box timing; the weight is a shard-layout input that must
   # model CI, not this box.
-  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ The `core` REGISTRATION above is `main`'s (`#15125`); the row THIS PR adds is the WEIGHT, because a registered fast file carrying no `durations` key is packed at the header default while the map states no reading for it — the row is where that reading will land. (Not a coverage-floor rescue: measured, the map is at 98.68 % on `origin/main`'s own manifest (1350/1368) and 98.83 % here (1352/1368), against a `DURATION_COVERAGE_MIN` of 0.9, so nothing was under the floor on either tree.) `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
+  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ The `core` REGISTRATION above is `main`'s (`#15125`); the row THIS PR adds is the WEIGHT, because a registered fast file carrying no `durations` key is packed at the header default while the map states no reading for it — the row is where that reading will land. (Not a coverage-floor rescue: measured with the map's own `duration_coverage_issues`, the reading is IDENTICAL on this tree and on `origin/main` — 1352 of 1370 fast files (98.69 %), 18 packing at the flat default — against a `DURATION_COVERAGE_MIN` of 0.9, so nothing was under the floor on either tree (an earlier cut of this parenthetical quoted 1350/1368 and 1352/1368: both denominators were one pool move stale, and the guard's own denominator is `len(fast_pool())`, which is 1370 on each side).) `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_status_folds_2729.py: 3.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.9
   test_pack_state.py: 7.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 7.6
   # #9068: this row is REQUIRED, not cosmetic — the file is new to the fast pool
