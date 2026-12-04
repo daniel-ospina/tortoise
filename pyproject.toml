@@ -67,6 +67,15 @@ dependencies = [
     # the KEY VALUE, so single-character keys only escape by CPython string interning. Watch
     # THAT issue, not a version number, for the release that restores the override.
     "pyyaml>=6.0,!=6.0.4",
+    # ⛔ `fastmcp` is a META-package: its wheel carries only `dist-info`, and the
+    # `fastmcp` MODULE is supplied by `fastmcp-slim`, which fastmcp pins EXACTLY
+    # (`fastmcp-slim[client,server]==<same version>`). So the two can only move
+    # together — a bump of the transitive `fastmcp-slim` pin alone is not merely
+    # stale, it is UNSATISFIABLE: `pip install -r requirements.txt` raises
+    # ResolutionImpossible, which breaks the hosted/self-host image build that
+    # installs that file. That is exactly the shape of #15283 (dependabot wrote
+    # `fastmcp-slim==3.4.10` into requirements.txt while this line stayed 3.4.6).
+    # Bump BOTH: change this pin, then `uv lock`, then regenerate requirements.txt.
     "fastmcp==3.4.10",
     "prometheus-client>=0.16",
     "posthog>=3.0",
