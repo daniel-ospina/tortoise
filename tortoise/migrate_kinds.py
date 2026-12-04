@@ -129,13 +129,35 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # therefore not migrated; deciding point→object relocation is the same
     # follow-up the `bug` note below carries (#2786).
     ("requirement",  "product-strategy:requirement",  "object"),
+    # #15147 S11 promoted the four `product-strategy` option/state kinds to
+    # objectKinds (`_POINT_KINDS_REMOVED` in `tortoise/domain_loader.py`), so
+    # their rows live on the OBJECT arm for exactly `requirement`'s reason above
+    # (#7848). ⛔ THE THIRD ELEMENT IS A LABEL, not a note: `_do_migrate` derives
+    # it from `ENTITY_LABELS` and compiles the row to
+    # `MATCH (n:Point {pointKind: $old}) SET n.pointKind = $new RETURN count(n)`
+    # (`$old='useCase'`, `$new='product-strategy:useCase'`) — the sanctioned
+    # migration manufacturing a `:Point` whose kind the model
+    # now declares ONLY as an objectKind (`known_kinds('pointKind')` no longer
+    # carries the bare spelling, and the hosted `CreatePointRequest.valid_kind`
+    # refuses it; no door screens this writer at all — by design, #9068). They
+    # also never reached the population that SHOULD converge: an
+    # `:Object {objectKind:'useCase'}` is not a `:Point` and was not matched.
+    # ⛔ AND THESE ROWS DO NOT RELOCATE A LEGACY `:Point {pointKind:'useCase'}`.
+    # That is #7848's rule, not an omission: a kind-property SET cannot move a
+    # node between labels, so a stored legacy point stays where it is — readable
+    # through the BARE spelling (`read_filter_kinds('useCase')` ->
+    # `['useCase', 'product-strategy:useCase']`), while the namespaced spelling
+    # does not expand back (the #6146 asymmetry pinned in `pack_registry`).
+    # Whether point→object relocation is repaired is #2786's cross-layer work.
+    ("useCase",          "product-strategy:useCase",          "object"),
+    ("jobToBeDone",      "product-strategy:jobToBeDone",      "object"),
+    ("userJourney",      "product-strategy:userJourney",      "object"),
+    ("valueProposition", "product-strategy:valueProposition", "object"),
 
     # ── Point kinds ────────────────────────────────────────────────────
-    ("useCase",      "product-strategy:useCase",      "point"),
-    ("jobToBeDone",  "product-strategy:jobToBeDone",  "point"),
-    ("userJourney",  "product-strategy:userJourney",  "point"),
+    # `workflow` and `technicalDebt` stay on this arm: neither was promoted, and
+    # whether either is a point kind at all is not this file's decision.
     ("workflow",     "product-strategy:workflow",     "point"),
-    ("valueProposition", "product-strategy:valueProposition", "point"),
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
     # landing) — a legacy bug POINT can no longer be re-typed dev:bug point
     # (commit-schema calibration). Legacy dev:bug points pre-date the re-
