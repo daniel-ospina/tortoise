@@ -1252,19 +1252,35 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
     proved a healthy arm at all. It now uses a REAL pack for a REAL carried kind.
     **The two arms must differ in the VALUE, not merely in key presence.**
     """
-    # The healthy arm needs a row that is BOTH carried and filed. Since #15147 S11
+    # The healthy arm needs a row that is BOTH carried and filed. #15147 S11
     # (`0802c9836af8`) promoted `jobToBeDone`/`useCase`/`userJourney`/
-    # `valueProposition` from `pointKinds` to `objectKinds`, there is no such
-    # POINT: `SIGNAL_KINDS` (the carry rule) and the packs' `pointKinds` sets no
-    # longer intersect — measured, the only pack-owned point kinds are
-    # `rationale`/`risk`/`technicalDebt`/`contentPerformance`/`estimate`/
-    # `retrospective`, and every one classifies `undecidable`. A SOURCE whose
-    # `sourceKind` is a pack-owned `documentKind` is carried by `classify_source`
-    # and filed by the same catalog, so it is a healthy arm in the true sense:
-    #     row(node_type='source', kind='productSpec', ...) -> carry / product-strategy
+    # `valueProposition` from `pointKinds` to `objectKinds` — a DECLARED change
+    # ("These are STATES, not claims") — so the BARE point spelling no longer
+    # resolves (`pack_for("jobToBeDone", "point")` is None) and the bare
+    # `SIGNAL_KINDS` ∩ the packs' `pointKinds` is empty.
+    #
+    # ⛔ BUT THE POINT AXIS IS STILL REACHABLE, and staying on it is the whole
+    # point of this arm. Stored Points carry the NAMESPACED spelling the promotion
+    # deliberately left readable (`product-strategy:jobToBeDone`), which `pack_for`
+    # resolves by its prefix, so a carried-and-FILED POINT does exist:
+    #     row(node_type='point', kind='product-strategy:jobToBeDone')
+    #         -> carry / product-strategy
+    # A SOURCE (`productSpec`) is also carried and filed, and it DOES lose its pack
+    # attribution when the catalog dies (measured: `rows_without_pack` 0 -> 1), so it
+    # catches total catalog loss just as this arm does. What it cannot catch is a
+    # regression on the POINT axis ITSELF: measured by dropping the namespaced-prefix
+    # resolution for the `pointKind` bucket only, a SOURCE-FIXTURE BUILD of the two-value
+    # comparison stays green UNDER BOTH CODE VERSIONS — the source path never consults that
+    # bucket — so it cannot distinguish the REGRESSED CODE from the healthy one. ⛔ The
+    # SHIPPED (point) arm's comparison does red on that mutant (its healthy reading moves
+    # 0 -> 1, so it flips to 'no difference'); that is precisely what makes the point row
+    # the one to keep. ⛔ That comparison is not the whole test: the fixture-independent
+    # `pack_for` assertion under the mapping load reds on exactly that regression WHICHEVER
+    # fixture the arm ships, so the sentence is about the census arm and not about "the
+    # test". The census arm keeps the POINT row because Points are its dominant population.
     healthy_mapping, healthy_note = C.load_pack_kind_map()
     assert healthy_note is None, f"this test needs a loadable catalog, got: {healthy_note!r}"
-    assert C.pack_for("productSpec", "source", healthy_mapping) == "product-strategy"
+    assert C.pack_for("product-strategy:jobToBeDone", "point", healthy_mapping) == "product-strategy"
 
     def plan_row():
         # The fixture MUST carry non-carried rows that also have no pack, or
@@ -1274,8 +1290,8 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
         # not-carried and unfiled — they are exactly the population that made the
         # old field read ~the same in both catalog states.
         return C.build_plan(
-            [row("s1", node_type="source", kind="productSpec",
-                 content="https://example.com/spec"),
+            [row("s1", node_type="point", kind="product-strategy:jobToBeDone",
+                 content="Ship the release notes by Friday."),
              row("n1", content="Let me look."),
              row("n2", content="Let me check that.")],
             source_graph="old", target_graph="new",
