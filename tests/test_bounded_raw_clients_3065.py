@@ -761,7 +761,19 @@ def _own_scope_nodes(scope: ast.AST):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
                                   ast.Lambda, ast.ClassDef)):
-                continue            # a nested scope binds its own names
+                # ⛔ THE BODY IS ANOTHER SCOPE, BUT THE HEADER RUNS HERE. A default
+                # (`def g(d=socket_kwargs.pop('socket_timeout', None))`), a decorator
+                # argument, a base expression or an annotation is evaluated in THIS
+                # scope at def/class-creation time, so it is a mention here — and a
+                # mutation sink. Skipping the WHOLE node hid them and certified a site
+                # whose dict had already been stripped (measured: six shapes, three
+                # proven at runtime to deliver no `socket_timeout`).
+                for field, value in ast.iter_fields(child):
+                    if field == "body":
+                        continue        # the only part that is another scope
+                    items = value if isinstance(value, list) else [value]
+                    stack.extend(x for x in items if isinstance(x, ast.AST))
+                continue            # never descend into the BODY
             stack.append(child)
 
 
@@ -831,9 +843,9 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
             if name in binds:
                 return False      # the spread binds the PARAMETER, not the resolver
         path_node = parents.get(path_node)
-    for node in _own_scope_nodes(scope):
+    for node in ast.walk(scope):
         if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
-            return False        # replaceable from another scope
+            return False        # replaceable from another scope, including a nested one
     mentions = [node for node in _own_scope_nodes(scope)
                 if isinstance(node, ast.Name) and node.id == name]
     if not mentions or not any(node is use_node for node in mentions):
@@ -1496,6 +1508,46 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         "    guarded_client(F, host='h', **socket_kwargs)\n"), \
         ("a store belonging to a NESTED scope must not prove this scope's name — the "
          "spread reads the module global here, which is `{}`")
+
+    # ⛔ AND THE OTHER HALF OF THAT NARROWING: a nested scope's BODY is another scope, but its
+    # HEADER is evaluated HERE at def/class-creation time, and a nested `global`/`nonlocal`
+    # declaration makes this name replaceable. Skipping the whole node hid both and certified a
+    # site whose dict had already been stripped — MEASURED, six shapes, three proven at runtime
+    # to deliver a dict with no `socket_timeout`.
+    _H = ("def f():\n"
+          "    socket_kwargs = _bounded_server_socket_kwargs()\n")
+    for src, why in (
+        (_H + "    def g(d=socket_kwargs.pop('socket_timeout', None)):\n"
+              "        return d\n"
+              "    guarded_client(F, host='h', **socket_kwargs)\n",
+         "a nested DEFAULT expression, which runs immediately and strips the bound"),
+        (_H + "    @mutate(socket_kwargs)\n"
+              "    def g():\n        pass\n"
+              "    guarded_client(F, host='h', **socket_kwargs)\n",
+         "a nested DECORATOR argument, which also runs immediately"),
+        (_H + "    class K(dict(socket_kwargs)):\n        pass\n"
+              "    guarded_client(F, host='h', **socket_kwargs)\n",
+         "a nested CLASS BASE expression"),
+        (_H + "    g = (lambda d=socket_kwargs.pop('socket_timeout', None): d)\n"
+              "    guarded_client(F, host='h', **socket_kwargs)\n",
+         "a LAMBDA DEFAULT, the same header shape one node type over"),
+        (_H + "    def mutate():\n"
+              "        nonlocal socket_kwargs\n"
+              "        socket_kwargs = {}\n"
+              "    mutate()\n"
+              "    guarded_client(F, host='h', **socket_kwargs)\n",
+         "a nested `nonlocal` rebinding, which replaces the bound dict"),
+    ):
+        assert not _bound_in(src), f"{why} must be refused"
+    assert not _bound_in(
+        "socket_kwargs = {}\n"
+        "def f():\n"
+        "    def g():\n"
+        "        global socket_kwargs\n"
+        "        socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a nested `global` declaration rebinds the module name this construction reads — "
+         "the declaration is scanned over ALL descendants, not this scope's nodes")
 
 
     # ⛔ TWO MORE SHAPES A REVIEW MEASURED, each accepted while the constructor received a dict with
