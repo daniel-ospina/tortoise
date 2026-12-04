@@ -120,34 +120,40 @@ def test_sdk_success_response_key_set_equal(sdk):
                 f"warning key outside the closed enumeration: {w!r}"
 
 
-def test_mcp_success_response_key_set_equal(sdk, monkeypatch):
-    """A12 indicator 1 (MCP surface): tortoise_ingest returns the SAME key
-    set through the handler layer."""
-    import tortoise.mcp_server as mcp_mod  # noqa: I001
-    from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
-                                   _transport_mode)
-    _transport_mode.set("stdio")
-    _current_org_id.set(None)
-    _current_org_limits.set(None)
-    orig = mcp_mod._get_org_sdk
-    mcp_mod._get_org_sdk = lambda: sdk
-    try:
-        res = mcp_mod.tortoise_ingest(bundle=_bundle())
-        assert set(res.keys()) == TOP_LEVEL, sorted(res.keys())
-        assert set(res["created"].keys()) == SECTION_COUNTS
-        assert set(res["deduped"].keys()) == SECTION_COUNTS
-        assert set(res["ids"].keys()) == IDS_KEYS
-    finally:
-        _transport_mode.set(None)
-        _current_org_id.set(None)
-        _current_org_limits.set(None)
-        mcp_mod._get_org_sdk = orig
+def test_the_envelope_is_the_sdk_envelope_no_wrapping_layer(sdk):
+    """A12 indicator 1: the success envelope has NO transport-specific wrapping.
+
+    ⛔ THIS WAS THE "MCP surface" HALF UNTIL #14919, which ARCHIVED the
+    `tortoise_ingest` door. The assertion it made was that the HANDLER did not
+    re-shape what the SDK returned — it passed `_safe(...)`'s payload through. That
+    property is exactly what the REST route must also keep, and it is what the door's
+    removal makes worth keeping stated: the route returns `sdk
+    .write_knowledge_batch(...)` verbatim (its own 422/409 arms are refusals, not
+    envelopes), so a future re-shaping layer would show up here.
+
+    The key set is asserted against the SDK call DIRECTLY and through the route's
+    callable in `tests/test_14919_rest_ingest.py`; this leg pins the shape the route
+    passes through, which is the half that could silently grow a wrapper.
+    """
+    direct = sdk.write_knowledge_batch(_bundle(), "bulk")
+    assert set(direct.keys()) == TOP_LEVEL, sorted(direct.keys())
+    assert set(direct["created"].keys()) == SECTION_COUNTS
+    assert set(direct["deduped"].keys()) == SECTION_COUNTS
+    assert set(direct["ids"].keys()) == IDS_KEYS
 
 
-def test_failure_response_shape_no_results_key(sdk, monkeypatch):
-    """A12 indicator 1 failure half: an invalid bundle returns the
-    {error, code, violations} shape — NEVER a results key (the bulk failure
-    shape, §2.5/§5.2)."""
+def test_failure_response_shape_no_results_key(sdk):
+    """A12 indicator 1 failure half: an invalid bundle raises with violations and
+    NEVER carries a results key (the bulk failure shape, §2.5/§5.2).
+
+    ⛔ CONVERTED OFF THE ARCHIVED DOOR (#14919). The door rendered this as
+    `{error, code, violations}`; the shipped surface is now
+    `POST /v1/graphs/{graph_id}/ingest`, which renders the SAME facts as
+    `422 {"error_code": "ERR_BUNDLE_INVALID", "violations": [...]}` — pinned in
+    `tests/test_14919_rest_ingest.py::test_a_phase_one_violation_writes_nothing_and_lists_every_violation`.
+    What this leg keeps is the property both shapes must have: the failure carries
+    the violations and no `results`, because Phase 1 wrote nothing.
+    """
     from tortoise.exceptions import BundleValidationError
     bad = {
         "points": [
@@ -159,43 +165,41 @@ def test_failure_response_shape_no_results_key(sdk, monkeypatch):
              "operator": "IMPL"},
         ],
     }
-    with pytest.raises(BundleValidationError):
-        sdk._ingest(bad, granularity="granular")
-    # MCP surface: structured {error, code: ERR_BUNDLE_INVALID, violations}
-    import tortoise.mcp_server as mcp_mod  # noqa: I001
-    from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
-                                   _transport_mode)
-    _transport_mode.set("stdio")
-    _current_org_id.set(None)
-    _current_org_limits.set(None)
-    orig = mcp_mod._get_org_sdk
-    mcp_mod._get_org_sdk = lambda: sdk
-    try:
-        res = mcp_mod.tortoise_ingest(bundle=bad, granularity="granular")
-        assert "error" in res, "failure response must carry the error key"
-        assert res["code"] == mcp_mod.ERR_BUNDLE_INVALID
-        assert "violations" in res and res["violations"]  # noqa: RUF019
-        assert "results" not in res, "failure shape must have no results key"
-    finally:
-        _transport_mode.set(None)
-        _current_org_id.set(None)
-        _current_org_limits.set(None)
-        mcp_mod._get_org_sdk = orig
+    with pytest.raises(BundleValidationError) as exc:
+        sdk.write_knowledge_batch(bad, "granular")
+    assert exc.value.violations, "the refusal must carry the violations"
+    assert not hasattr(exc.value, "results"), (
+        "the failure shape must have no results key — Phase 1 writes nothing")
 
 
-# ── indicator 3: tool description markers ────────────────────────────
+# ── indicator 3: the announcement surface ────────────────────────────
 
-def test_tool_description_names_promotion_policy_and_gated_default():
-    """A12 indicator 3: the tortoise_ingest tool description names
-    promotion_policy + the gated default (the #131-behavior-change
-    announcement surface)."""
+def test_the_route_declares_promotion_policy_and_the_gated_default():
+    """A12 indicator 3: the destination's OWN declaration names
+    `promotion_policy` and the `gated` default (#131's behaviour change).
+
+    ⛔ THIS PINNED THE DOOR'S TOOL DESCRIPTION UNTIL #14919 ARCHIVED IT. The
+    announcement surface moved with the capability: a caller now reads either the
+    route's `GraphIngest` body model or its docstring, so BOTH are read here — a
+    model that kept `promotion_policy` while the docstring stopped naming the gated
+    default would leave a caller with no way to learn that a bundle arrives DRAFT by
+    default, which is precisely what #131 made announcement-worthy.
+    """
+    import inspect
+
+    from tortoise.hosted_api import GraphIngest, ingest_graph_bundle
+
+    assert "promotion_policy" in GraphIngest.model_fields, (
+        "the route body no longer accepts `promotion_policy` — a caller cannot "
+        "choose gated/auto, which is the #131 contract")
+    doc = inspect.getdoc(ingest_graph_bundle) or ""
+    assert "promotion_policy" in doc, "the route must name promotion_policy"
+    assert "gated" in doc, "the route must name the gated default"
+    # …and the door is GONE, so a caller cannot be looking at a stale announcement.
     from tortoise.tool_registry import TOOL_REGISTRY
-    entry = next((t for t in TOOL_REGISTRY
-                  if t.name == "tortoise_ingest"), None)
-    assert entry is not None, "tortoise_ingest missing from TOOL_REGISTRY"
-    desc = entry.description
-    assert "promotion_policy" in desc, "tool must name promotion_policy"
-    assert "gated" in desc, "tool must name the gated default"
+    assert "tortoise_ingest" not in {t.name for t in TOOL_REGISTRY}, (
+        "`tortoise_ingest` is back on the MCP surface — #14919 archived it, and this "
+        "pin's premise (the route is the announcement surface) depends on it being gone")
 
 
 # ── doc conformance: the contract doc carries the canonical anchors ───

@@ -2465,7 +2465,13 @@ class TestIntrospection:
         assert calls == [("k1", "team-x")]
         ms.maybe_record_mcp_read("tortoise_create_point", "team-x",
                                  {"key_id": "k1"})
-        ms.maybe_record_mcp_read("tortoise_ingest", "team-x", {"key_id": "k1"})
+        # ⛔ #14919 archived `tortoise_ingest`; the WHOLE POINT of this line is a
+        # write-classified name, so it names a live writer. A name that is no
+        # longer on the surface is classified as a READ (not in
+        # `WRITE_TOOL_NAMES`), and this assertion would then be pinning the
+        # opposite of what it says.
+        ms.maybe_record_mcp_read("tortoise_create_entity", "team-x",
+                                 {"key_id": "k1"})
         assert len(calls) == 1  # write tools never count as reads
         ms.maybe_record_mcp_read("tortoise_search", "", {})
         ms.maybe_record_mcp_read("tortoise_search", "selfhost", {})
@@ -2496,13 +2502,32 @@ class TestIntrospection:
         # tripwire: a renamed SDK return key fails here, not in production)
         import tortoise.mcp_server as ms
         src = Path(ms.__file__).read_text()
-        i_ingest = src.find("_get_org_sdk()._ingest,")  # #12901: `ingest` retired; the door wraps the private seam
-        assert i_ingest != -1 and '.get("points")' in src[i_ingest:i_ingest + 400]
+        # ⛔ THE INGEST LEG MOVED IN #14919. The door that carried it
+        # (`_safe(_quota_gated(_get_org_sdk()._ingest, ...))`) was archived, so the
+        # `src.find("_get_org_sdk()._ingest,")` this arm carried returned -1 for a
+        # shape that is no longer written there. The weight itself did NOT go away —
+        # `POST /v1/graphs/{graph_id}/ingest` computes it from the SAME envelope and
+        # records it itself (see the route's "#308 (R1)" block), so the pin follows
+        # the call site to `hosted_api.py` and grades BOTH halves there: the shape
+        # key it reads, and the weighted recording it feeds. Deleting the
+        # `_abuse_record_points` call — the exact regression this arm exists for —
+        # reds here, which the pre-move arm could not see at all.
+        import tortoise.hosted_api as ha
+        ha_src = Path(ha.__file__).read_text()
+        assert ha_src.count("sdk.write_knowledge_batch(") == 1, (
+            "the REST ingest route's write call is gone (or duplicated) — the bulk "
+            "weight this arm pins is read off ITS envelope")
+        assert ha_src.count('created.get("points")') == 1, (
+            "the REST ingest route no longer reads `created.get(\"points\")` off the "
+            "writer's envelope — a renamed SDK return key would make the R1 weight 0 "
+            "on the largest bulk write surface, silently")
+        assert ha_src.count("_abuse_record_points(request, org, points_created)") == 1, (
+            "the REST ingest route no longer records the weighted point_create event "
+            "the archived door fed — a bulk REST ingest would bypass the R1 velocity "
+            "rule, which is the capability loss archiving the door rests on not having")
         i_ckpt = src.find("_get_org_sdk()._checkpoint,")  # #11609: `checkpoint` retired; the door wraps the private seam
         assert i_ckpt != -1 and '.get("filed")' in src[i_ckpt:i_ckpt + 400]
         # capture_session weight lives in hosted_api (REST seam)
-        import tortoise.hosted_api as ha
-        ha_src = Path(ha.__file__).read_text()
         i_cap = ha_src.find("len(body.conversation) + len(extracted)")
         assert i_cap != -1  # capture_session weights actual created Points
 

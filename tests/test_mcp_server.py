@@ -863,74 +863,97 @@ class TestEventsHttpSurface:
 
 
 class TestIngestPromotionPolicy:
-    """Epic #902 W4 A0 — promotion_policy param on the MCP tortoise_ingest
-    tool (E2E-8.3 parity: exposed identically on SDK + MCP; invalid value →
-    ERR_INVALID naming valid values). Also pins the ERR_INVALID constant that
-    the granularity rejection always referenced but never defined (latent
-    NameError on the pre-SDK param path)."""
+    """Epic #902 W4 A0 — the `promotion_policy` param on the ingest write.
 
-    def test_mcp_tool_schema_exposes_promotion_policy(self):
-        # E2E-8.3: the registered tool's JSON schema carries the param with
-        # the same default as the SDK signature (schema derives from the
-        # handler function — parity by construction, pinned here).
-        import asyncio
-        tools = asyncio.run(mcp_mod.mcp.list_tools())
-        t = next(
-            x for x in tools
-            if (getattr(x, "name", None) or (x.get("name") if isinstance(x, dict) else None))
-            == "tortoise_ingest"
-        )
-        params = getattr(t, "parameters", None)
-        if params is None:
-            params = t.get("inputSchema") if isinstance(t, dict) else None
-        schema = params.model_json_schema() if hasattr(params, "model_json_schema") else params
-        props = (schema or {}).get("properties", {})
-        assert "promotion_policy" in props
-        assert props["promotion_policy"].get("default") == "gated"
-        assert "granularity" in props
+    ⛔ #14919 MOVED THIS CLASS OFF THE MCP DOOR, which it ARCHIVED, onto the
+    implementation the REST route (`POST /v1/graphs/{graph_id}/ingest`) calls.
+    Every assertion below is the same statement it was before: which items a
+    `gated` write refuses, that `auto` promotes the SOURCE side live and only
+    the source side, and that `granular` forwards policy verbatim. What changed
+    is the LAYER: the door's body was a thin guard wrapper that re-implemented
+    `_check_gated_status` and then called `write_knowledge_batch` (with the same
+    reader at the same depth — its own docstring said so), so the guards are still
+    graded, now at the one place that defines them.
 
-    def test_mcp_invalid_promotion_policy_err_invalid(self):
-        res = mcp_mod.tortoise_ingest(bundle={}, promotion_policy="atomic")
-        assert res["code"] == mcp_mod.ERR_INVALID == -32003
-        assert "gated" in res["error"] and "auto" in res["error"]
+    The door's `_SafeError` envelope (`code: -32003` / `-32008`) does not survive
+    it: the route renders the same facts as `422 INVALID_PROMOTION_POLICY` /
+    `INVALID_GRANULARITY` / `ERR_BUNDLE_INVALID`, pinned in
+    `tests/test_14919_rest_ingest.py`.
+    """
 
-    def test_mcp_invalid_granularity_err_invalid(self):
-        # Regression pin: the granularity rejection previously referenced an
-        # undefined ERR_INVALID → NameError instead of the contract shape.
-        res = mcp_mod.tortoise_ingest(bundle={}, granularity="atomic")
-        assert res["code"] == mcp_mod.ERR_INVALID == -32003
-        assert "bulk" in res["error"] and "granular" in res["error"]
+    def test_the_route_body_exposes_promotion_policy_with_the_gated_default(self):
+        # E2E-8.3: the shipped surface must carry the param with the SAME default as
+        # the SDK signature. It used to be read off the tool's derived JSON schema;
+        # the door is archived, so the two live declarations are read instead — the
+        # route's body model and the method's own signature — and they must agree.
+        import inspect
 
-    def test_mcp_gated_rejects_explicit_live_item(self):
-        # INGEST_CONTRACT row 9 at the MCP layer: explicit status:'live' under
-        # gated returns the structured ERR_INVALID shape naming the routes.
-        res = mcp_mod.tortoise_ingest(
-            bundle={"points": [{"kind": "claim", "content": "A",
-                                 "status": "live"}]})
-        assert res["code"] == mcp_mod.ERR_INVALID == -32003
-        assert "not allowed under promotion_policy 'gated'" in res["error"]
-        assert "promotion_policy='auto'" in res["error"]
+        from tortoise.hosted_api import GraphIngest
+        from tortoise.sdk import TortoiseSDK
 
-    def test_mcp_gated_rejects_nested_props_and_case_variant(self):
-        # PR #1073 re-review P0s/P1 at the MCP layer: nested props={status:live},
-        # case variants, and canonical terminal statuses must all return
-        # ERR_INVALID under gated.
+        field = GraphIngest.model_fields.get("promotion_policy")
+        assert field is not None, "the route body no longer accepts promotion_policy"
+        assert field.default == "gated", field.default
+        assert "granularity" in GraphIngest.model_fields
+        sig = inspect.signature(TortoiseSDK.write_knowledge_batch)
+        assert sig.parameters["promotion_policy"].default == "gated", (
+            "the SDK default and the route default must be the same value — a route "
+            "that defaulted to `auto` would promote a curated write silently")
+
+    def _sdk(self, request, tmp_path):
+        from tortoise.sdk import TortoiseSDK
+        sdk = TortoiseSDK(os.path.join(str(tmp_path), "ing.db"))
+        request.addfinalizer(sdk.close)  # match repo teardown convention
+        return sdk
+
+    def test_an_invalid_promotion_policy_is_refused_naming_the_vocabulary(self, request, tmp_path):
+        sdk = self._sdk(request, tmp_path)
+        with pytest.raises(ValueError) as exc:
+            sdk.write_knowledge_batch({}, "bulk", promotion_policy="atomic")
+        assert "gated" in str(exc.value) and "auto" in str(exc.value)
+
+    def test_an_invalid_granularity_is_refused_naming_the_vocabulary(self, request, tmp_path):
+        # Regression pin (kept through the move): the granularity rejection once
+        # referenced an undefined error symbol, so it raised NameError instead of
+        # naming the contract. The SDK's own refusal is the one that must be clean.
+        sdk = self._sdk(request, tmp_path)
+        with pytest.raises(ValueError) as exc:
+            sdk.write_knowledge_batch({}, "atomic")
+        assert "bulk" in str(exc.value) and "granular" in str(exc.value)
+
+    def test_gated_rejects_an_explicit_live_item(self, request, tmp_path):
+        # INGEST_CONTRACT row 9: explicit status:'live' under gated is a violation
+        # naming the sanctioned routes.
+        from tortoise.exceptions import BundleValidationError
+
+        sdk = self._sdk(request, tmp_path)
+        with pytest.raises(BundleValidationError) as exc:
+            sdk.write_knowledge_batch(
+                {"points": [{"kind": "claim", "content": "A", "status": "live"}]},
+                "bulk")
+        messages = " ".join(v["message"] for v in exc.value.violations)
+        assert "not allowed under promotion_policy 'gated'" in messages
+        assert "promotion_policy='auto'" in messages
+
+    def test_gated_rejects_nested_props_and_case_variant(self, request, tmp_path):
+        # PR #1073 re-review P0s/P1: nested props={status:live}, case variants, and
+        # canonical terminal statuses are all violations under gated.
+        from tortoise.exceptions import BundleValidationError
+
+        sdk = self._sdk(request, tmp_path)
         for item in ({"kind": "claim", "content": "A",
                       "props": {"status": "live"}},
                      {"kind": "claim", "content": "A", "status": "Live"},
                      {"kind": "claim", "content": "A", "status": "retracted"},
                      {"kind": "claim", "content": "A",
                       "props": {"status": "archived"}}):
-            res = mcp_mod.tortoise_ingest(
-                bundle={"points": [item]})
-            assert res["code"] == mcp_mod.ERR_INVALID == -32003
-            assert "not allowed under promotion_policy 'gated'" in res["error"]
+            with pytest.raises(BundleValidationError) as exc:
+                sdk.write_knowledge_batch({"points": [item]}, "bulk")
+            messages = " ".join(v["message"] for v in exc.value.violations)
+            assert "not allowed under promotion_policy 'gated'" in messages, item
 
     def _sdk_backed_ingest(self, request, monkeypatch, tmp_path, *, reify=False, **kw):
-        from tortoise.sdk import TortoiseSDK
-        sdk = TortoiseSDK(os.path.join(str(tmp_path), "ing.db"))
-        request.addfinalizer(sdk.close)  # match repo teardown convention
-        monkeypatch.setattr("tortoise.mcp_server._get_org_sdk", lambda: sdk)
+        sdk = self._sdk(request, tmp_path)
         conn = {"from": "pA", "to": "pB", "operator": "IMPL"}
         if reify:
             # §8 (INGEST_CONTRACT): reify:true anchors a REAL operator node
@@ -946,93 +969,85 @@ class TestIngestPromotionPolicy:
             ],
             "connections": [conn],
         }
-        res = mcp_mod.tortoise_ingest(bundle=bundle, **kw)
-        return res
+        granularity = kw.pop("granularity", "bulk")
+        res = sdk.write_knowledge_batch(bundle, granularity, **kw)
+        return res, sdk
 
-    def test_mcp_gated_default_keeps_source_draft(self, request, monkeypatch, tmp_path):
-        # Agent journey: ingest via tortoise_ingest → read status back via
-        # tortoise_get_point (the read surface the agent actually calls).
-        # #8499 endpoint-kind gate (owner ruling 2026-10-13): a plain IMPL
-        # between two :Points is REIFIED — under gated the sources stay draft
-        # AND the operator node exists (status 'draft'), so the connection
-        # entry is the operator id, not the direct-edge descriptor.
-        res = self._sdk_backed_ingest(request, monkeypatch, tmp_path)
-        assert "error" not in res, res
+    def test_gated_default_keeps_source_draft(self, request, monkeypatch, tmp_path):
+        # Agent journey: ingest → read the status back through the READ surface.
+        # #8499 endpoint-kind gate (owner ruling 2026-10-13): a plain IMPL between
+        # two :Points is REIFIED — under gated the sources stay draft AND the
+        # operator node exists (status 'draft'), so the connection entry is the
+        # operator id, not the direct-edge descriptor.
+        res, sdk = self._sdk_backed_ingest(request, monkeypatch, tmp_path)
         pA, pB = res["ids"]["points"]
-        assert mcp_mod.tortoise_get_point(pA)["status"] == "draft"
-        assert mcp_mod.tortoise_get_point(pB)["status"] == "draft"
+        assert sdk._get_point(pA)["status"] == "draft"
+        assert sdk._get_point(pB)["status"] == "draft"
         op_id = res["ids"]["connections"][0]
         assert isinstance(op_id, str)
-        op = mcp_mod.tortoise_get_point(op_id)
+        op = sdk._get_point(op_id)
         assert op["is_operator"] is True and op["op_type"] == "IMPL"
         assert op["status"] == "draft", op
         assert any("point_mediated_route" in w for w in res["warnings"]), \
             res["warnings"]
 
-    def test_mcp_auto_promotes_source_live(self, request, monkeypatch, tmp_path):
-        res = self._sdk_backed_ingest(
+    def test_auto_promotes_source_live(self, request, monkeypatch, tmp_path):
+        res, sdk = self._sdk_backed_ingest(
             request, monkeypatch, tmp_path, promotion_policy="auto")
-        assert "error" not in res, res
         pA, pB = res["ids"]["points"]
-        assert mcp_mod.tortoise_get_point(pA)["status"] == "live"
-        assert mcp_mod.tortoise_get_point(pB)["status"] == "draft"  # source-only
-        # §8 + #8499: the reified operator is observable through the MCP read
-        # surface too — auto promotes it live (the live side of #780).
+        assert sdk._get_point(pA)["status"] == "live"
+        assert sdk._get_point(pB)["status"] == "draft"  # source-only
+        # §8 + #8499: the reified operator is observable through the read surface
+        # too — auto promotes it live (the live side of #780).
         op_id = res["ids"]["connections"][0]
         assert isinstance(op_id, str)
-        assert mcp_mod.tortoise_get_point(op_id)["status"] == "live"
+        assert sdk._get_point(op_id)["status"] == "live"
 
-    def test_mcp_granular_auto_parity(self, request, monkeypatch, tmp_path):
-        # E2E-5 at the MCP layer: granularity is forwarded verbatim and the
-        # auto×granular combination holds through the agent-facing tool.
-        res = self._sdk_backed_ingest(
+    def test_granular_auto_parity(self, request, monkeypatch, tmp_path):
+        # E2E-5: granularity is forwarded verbatim and the auto×granular
+        # combination holds.
+        res, sdk = self._sdk_backed_ingest(
             request, monkeypatch, tmp_path,
             granularity="granular", promotion_policy="auto")
-        assert "error" not in res, res
         assert res["granularity"] == "granular"
         assert isinstance(res.get("results"), list) and res["results"]
         pA, _ = res["ids"]["points"]
-        assert mcp_mod.tortoise_get_point(pA)["status"] == "live"
+        assert sdk._get_point(pA)["status"] == "live"
 
-    def test_mcp_gated_granular_parity(self, request, monkeypatch, tmp_path):
-        # E2E-5 second cell at the MCP layer: gated default holds in granular
-        # mode (no forced-auto window on the granular code path).
-        res = self._sdk_backed_ingest(
+    def test_gated_granular_parity(self, request, monkeypatch, tmp_path):
+        # E2E-5 second cell: gated default holds in granular mode (no forced-auto
+        # window on the granular code path).
+        res, sdk = self._sdk_backed_ingest(
             request, monkeypatch, tmp_path, granularity="granular")
-        assert "error" not in res, res
         assert res["granularity"] == "granular"
         pA, pB = res["ids"]["points"]
-        assert mcp_mod.tortoise_get_point(pA)["status"] == "draft"
-        assert mcp_mod.tortoise_get_point(pB)["status"] == "draft"
-        # #8499: reified on the granular path too — the gate lives in the
-        # shared connection loop, so bulk and granular cannot diverge.
+        assert sdk._get_point(pA)["status"] == "draft"
+        assert sdk._get_point(pB)["status"] == "draft"
+        # #8499: reified on the granular path too — the gate lives in the shared
+        # connection loop, so bulk and granular cannot diverge.
         assert isinstance(res["ids"]["connections"][0], str)
 
-    def test_mcp_gated_reify_operator_keeps_draft(self, request, monkeypatch, tmp_path):
-        # #780 semantics preserved for REAL operator nodes (route 'operator'
-        # via reify:true): under gated the operator is written status:'draft'.
-        res = self._sdk_backed_ingest(
+    def test_gated_reify_operator_keeps_draft(self, request, monkeypatch, tmp_path):
+        # #780 semantics preserved for REAL operator nodes (route 'operator' via
+        # reify:true): under gated the operator is written status:'draft'.
+        res, sdk = self._sdk_backed_ingest(
             request, monkeypatch, tmp_path, reify=True)
-        assert "error" not in res, res
         op_id = res["ids"]["connections"][0]  # operator-route entry is the id
-        op = mcp_mod.tortoise_get_point(op_id)
-        assert "error" not in op, op
+        op = sdk._get_point(op_id)
         assert op["status"] == "draft"
 
-    def test_mcp_auto_reify_operator_is_live(self, request, monkeypatch, tmp_path):
-        # #780 live-side on a REAL operator node. #5089 changed what 'auto'
-        # writes: the operator used to be born with NO status property (which
-        # excluded it from the strict grounding selector while the replay's
-        # coalesce produced 'live', so the rebuild alone changed its grounding
-        # participation). The auto door now writes the 'live' the replay
-        # reproduces — this asserts the CURRENT contract, and it is what
-        # replaced the old `assert "status" not in op`.
-        res = self._sdk_backed_ingest(
+    def test_auto_reify_operator_is_live(self, request, monkeypatch, tmp_path):
+        # #780 live-side on a REAL operator node. #5089 changed what 'auto' writes:
+        # the operator used to be born with NO status property (which excluded it
+        # from the strict grounding selector while the replay's coalesce produced
+        # 'live', so the rebuild alone changed its grounding participation). The
+        # auto path now writes the 'live' the replay reproduces — this asserts the
+        # CURRENT contract, and it is what replaced the old
+        # `assert "status" not in op`.
+        res, sdk = self._sdk_backed_ingest(
             request, monkeypatch, tmp_path, reify=True, promotion_policy="auto")
-        assert "error" not in res, res
         op_id = res["ids"]["connections"][0]
-        op = mcp_mod.tortoise_get_point(op_id)
-        assert "error" not in op, op
+        op = sdk._get_point(op_id)
         assert op["status"] == "live"
 
 
@@ -1165,7 +1180,13 @@ class TestStdioEntrypointToolRegistration:
             # ninth envelope door, `expand_relationships`, retired: it was itself one of
             # them). Writing one view's base with the other's head lands on a number no
             # population has.
-            assert len(names) >= 28, f"expected >=28 tools, got {len(names)}"
+            # ⛔ #14919: 28 -> 27. `tortoise_ingest` was the LAST door off the owner's
+            # 27-target and it was ARCHIVED (after its REST destination was built and its
+            # only caller moved onto it), so the stdio entrypoint now serves exactly the
+            # target count. The floor moves with it: it exists to catch a registration
+            # that silently dropped a row, and a floor below the live count would let one
+            # departure through unnoticed.
+            assert len(names) >= 27, f"expected >=27 tools, got {len(names)}"
             # Onboarding-critical tools must be present (Step 0 + the set).
             # #3883: tortoise_health is RETIRED — the consolidator is advertised
             # and the retired name still answers, with a warning, off the list.
