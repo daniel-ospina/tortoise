@@ -52,7 +52,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1666,1705`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
-| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
+| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5 item 3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
@@ -118,7 +118,7 @@ a choice that is expensive; it is a choice whose fidelity nobody has measured.
    whatever reads it.
 3. **The pre-#3543 `team_{org_id}` namespace is residue, not a retirement candidate yet.**
    It has no row of its own (the *default* row carries it), and the product refuses to
-   tombstone a default; §5.3 says why that is a fence and not an oversight.
+   tombstone a default; §5 item 3 says why that is a fence and not an oversight.
 4. **Rebuild is deferred, and gated on a verified dump — `#15170` supplies the reason.**
    The record is written but store-wide lossy, and **its per-graph coverage is unmeasured**:
    a rebuild from it alone is lossy at best and at `RECORD-GAP` at worst, which is why
@@ -156,7 +156,6 @@ rollbacks (`hosted_api.py:40985`, `:20307`, `:7829`), the restore drill's scratc
 `tools/projection_eviction_shadow.py --graph … --execute` (`:1377`, which `GRAPH.DELETE`s
 whatever graph its resolved port serves), `tools/ask_shape_rate.py` (`:838`), and
 `tortoise.subject_binding`'s `select_graph(…).delete()` (`:700`). The one to keep away from
-these graphs is `tools/reap_empty_test_graphs.py --execute`: it drops a namespace with **no
 these graphs is `tools/reap_empty_test_graphs.py --execute`: it drops a namespace with **no
 tombstone at all**. Its gates are why it is not a one-liner — dry-run unless `--execute`, the
 owning org must resolve, the org must be a TEST/AGENT org (or be named explicitly with
@@ -217,10 +216,12 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 
 This is `set_graph_recording` (`supabase_control.py:5283`): it sets the per-graph
 `session_recording` override (#2115), so **session-CAPTURE writes stop while reads keep
-working — and nothing else stops.** The override's only readers are the capture gate
-(`hosted_api._session_recording_allowed`, `hosted_api.py:43619`) and the row itself; a
-direct write verb (`tortoise_create_point`, an ingest, a diary write) still lands on a
-frozen graph. ⛔ **So do not read this step as "the graph is quiet"** — the verify below is
+working — and nothing else stops.** It **stops** one gate, the capture handler
+(`hosted_api._session_recording_allowed`, `hosted_api.py:43619`); the column is also *read
+back* by `graph_metadata` (`supabase_control.py:4494`), `GET /v1/graphs`
+(`hosted_api.py:35633`) and the SDK's graph list (`sdk.py:52612`), and none of those gates a
+write. A direct write verb (`tortoise_create_point`, an ingest, a diary write) still lands
+on a frozen graph. ⛔ **So do not read this step as "the graph is quiet"** — the verify below is
 the proof, and a `total` that still moves means a writer this override does not gate, which
 has to be cut at the credential (revoke or re-point its key — step 3) before any dump can be
 called verified.
@@ -244,12 +245,17 @@ changes behaviour**; the change is that the meter, the sweep and the ACL stop na
 ⛔ **This step has no product verb, and that is stated rather than papered over.** No
 surface writes a default row's `namespace`: `GraphPatch` accepts only `name` and `recording`
 (`hosted_api.py:33633`, `extra="forbid"`), `set_graph_name`'s docstring says the namespace is
-*"NEVER touched by a rename"* (`supabase_control.py:5152`), and
-`POST /v1/graphs/{id}/promote` moves the pointer only to an **existing** graph's namespace
-(`promote_default_graph`, `supabase_control.py:5545`) — which `org_{ORG}` does not have, since
-it is the rowless namespace this step exists to declare. So the change is an operator
-control-plane edit, applied with the four-way verification below as its gate; naming the
-graph `org_{ORG}` first and promoting it is the alternative if a row is minted for it.
+*"NEVER touched by a rename"* (`supabase_control.py:5152`), and `_provision_graph` derives
+every minted namespace as `org_{org_id}_{gid}` (`hosted_api.py:32996`) — so nothing produces
+the bare `org_{ORG}` a mint creates no row for. So the change is an operator
+control-plane edit, applied with the four-way verification below as its gate.
+
+⚠️ And **a rename is not this path** (the namespace is never touched by one). The shape that
+*does* work, with one operator row-write first: create a `graphs` row whose `namespace` is
+exactly `org_{ORG}`, then `POST /v1/graphs/{graph_id}/promote` — its SQL accepts the bare
+`org_{org_id}` target (`supabase/migrations/20261102000001_graphs_promote_default.sql:288`)
+and moves both the `kind='default'` row and `organizations.graph_name` in one transaction
+(`supabase_control.promote_default_graph`, `:5545`).
 
 **Do this before any sweep's output is trusted as the gate** — until it lands, `run_backup_sweep`
 backs up the residue and misses the data, and the storage meter under-reports the tenant.
@@ -314,7 +320,7 @@ to `active` and the purge skips it.
 curl -m 300 -X POST "$API/v1/internal/backups/purge" \
   -H "Authorization: Bearer $INTERNAL_KEY" -H 'Content-Type: application/json'
 # ⛔ `Authorization: Bearer`, NOT `X-Internal-Key`: `_check_internal`
-#    (`hosted_api.py:7630`) reads the `authorization` header and 401s anything
+#    (`hosted_api.py:7631`) reads the `authorization` header and 401s anything
 #    else. -m 300 because /v1/internal/ is exempt from the app's transport wait
 #    bound (#4939), so this timeout is the request's only bound
 #    (docs/ops/registry-backup-dr.md:35).

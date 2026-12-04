@@ -85,9 +85,10 @@ to `live-v5`. Both exist: `tk_eb30094` is bound to **live-v5**, and the two `tt_
 (`tt_a889230`, `tt_e7dbea6`) to **live-v4**. The divergence is not only "fleet vs customer"
 — it runs **inside the fleet**: two credentials, two different test graphs, and the one
 in use is `live-v4`. (`tt_` is the prefix the mint gives a key with no scopes AND no graph
-binding — `hosted_api.py:21320` — so these two are unscoped legacy keys, not session keys;
-only `tt_e7dbea6` has ever been used, and that use is this probe's own MCP call, 1.25 s
-after `census.json`'s `measured_at`.)
+binding — `hosted_api.py:21320`; both rows carry `graph_id g_2b7e4c9d1a6f8035` today, which is
+the binding step 3 acts on, so label them by the shape the prefix records rather than by the
+binding they have since acquired. Of the two, only `tt_e7dbea6` has ever been used, and that
+use is this probe's own MCP call, 1.25 s after `census.json`'s `measured_at`.)
 
 ### 3. What `live-v4` holds — and that it is being written to *while we measure*
 
@@ -105,18 +106,16 @@ to (`#9340` refuses re-targeting, so every other row is a refusal — see `censu
 Every reading above, with its timestamp and its source, is in `readings.json` — including
 the intermediate ones and the window each delta covers, so the growth claim this section
 rests on is auditable from the artifact and not only from this table. What is auditable is
-the **arithmetic and the windows**; the three intermediate readings' console output is
-**not committed** (only the last run's report is, as `census.json`), and `readings.json`
-says so. Each of the three
-intermediate readings is the **console output of its own invocation** of
+the **arithmetic and the windows**: the three intermediate readings' console output was
+**not retained** (only the last run's report is committed, as `census.json`), which
+`readings.json` states, and it is why only the last row carries sub-minute precision. Each
+of the three intermediate readings is the **console output of its own invocation** of
 `probes/census_via_hosted.py` (the probe reports **one** `structure` reading per run), and
-the instant beside it is the minute-resolution mark the operator recorded for that run,
-because the three intermediate runs' console output was **not retained** (only the last run's
-report is committed, as `census.json`), so for those the operator's mark is all that survives —
-which is also why only the last row carries sub-minute precision. Each run's own report DID
-carry its own `measured_at`: the probe stamps it once per run, before the first request
-(`probes/census_via_hosted.py:139`), and prints it once at the end. What the file adds is
-those marks and the arithmetic, not a second measurement.
+the instant beside it is the minute-resolution mark the operator recorded for that run — the
+run's own sub-minute stamp is not recoverable, because that run's output was not kept. Each
+run's report DID carry that stamp: the probe sets `measured_at` once per run, before the
+first request (`probes/census_via_hosted.py:168`), and prints the whole report once at the
+end. What the file adds is those marks and the arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
 probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
