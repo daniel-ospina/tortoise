@@ -682,13 +682,24 @@ def _isolate_process_env():
 #    and two in `test_status_as_reported_single_declaration_10524` — `ONTOLOGY.md:1181`
 #    and `audit.py:582` pointer drift), and `test-carve-out` failed
 #    `test_12067_three_mechanisms::test_the_mechanism_never_reaches_the_cypher_rel_position`
-#    (`TypeError: …_spy_write() got an unexpected keyword argument 'raw'`), which
-#    also reproduces at base and is still red at this head. Base-owned, all.
+#    (`TypeError: …_spy_write() got an unexpected keyword argument 'raw'`). Base-owned, all
+#    four.
+#  * ⛔ AND THAT IS A RECORD, NOT A LIVE EXCLUSION — this bullet used to end "which
+#    also reproduces at base and is still red at this head", and NONE of the four is
+#    red at this head any more. `main` retired them: `#15204` gave `_spy_write` the
+#    `**kwargs` its callers pass, and the other three went with later landings.
+#    RE-MEASURED on this tree rather than assumed:
+#      TORTOISE_TEST_CARVE_OUT=1 uv run pytest \
+#        tests/test_12067_three_mechanisms.py \
+#        tests/test_status_as_reported_single_declaration_10524.py \
+#        tests/test_curation_11469.py -q   ->  322 passed
+#    Stating them as current would be the same carried-figure rot this whole block
+#    exists to retire, one paragraph up.
 #  * The LOCAL observation that motivated the removal, stated as what it is: two
 #    full shard-`a` runs WITH the fixture each failed ONE extra test, a DIFFERENT
 #    one each time (`test_6110_key_identity`'s key-index seek; then
 #    `test_w4_why_enrichment`'s bounded batch read), while the same pool without
-#    the fixture failed exactly the three base-owned ones. ⚠️ UNATTRIBUTED: a
+#    the fixture failed exactly the three base-owned shard-`a` ones. ⚠️ UNATTRIBUTED: a
 #    later attempt to reproduce it by re-injecting the identical fixture produced
 #    only the three, so this is an intermittent local observation, not a law —
 #    and neither of those two files references the cache seam at all.
