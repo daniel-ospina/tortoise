@@ -2507,7 +2507,7 @@ def decompose(rows: list[dict], *, arm: str = "cold",
     tails: dict[str, int] = {r.get("id") or "": _source_transcript_tokens(
         r.get("id")) for r in docs}
 
-    def _per_call(stage: str) -> tuple[float, float, float]:
+    def _per_call(stage: str, *, subtract_tail: bool = True) -> tuple[float, float, float]:
         """(calls/doc, prompt tokens per call, completion tokens per call).
 
         MEDIANS, not means: the longest document (127,914 tokens, 9.3% of the
@@ -2516,6 +2516,14 @@ def decompose(rows: list[dict], *, arm: str = "cold",
         every mean per-call figure upward — the mean S1 call is 11,673 tokens
         against a median of 7,138. A mean would describe that document's
         leverage; the issue is about the median document.
+
+        ⛔ `subtract_tail=False` is the SAME median with the SOURCE TRANSCRIPT
+        tail left IN — the subtraction's "before" term (`story_with_the_tail`).
+        It is a flag on this function rather than a second copy of the formula
+        because **one owner per statistic** is this file's rule (the table rows
+        are declared by `_STATIC_ROW_SLOTS`): the token source, the population
+        and the median then cannot describe different quantities, which is how
+        a hand-copied "before" literal outlived a regeneration (#15115).
         """
         calls, pc, oc = [], [], []
         for r in docs:
@@ -2524,7 +2532,8 @@ def decompose(rows: list[dict], *, arm: str = "cold",
                 continue
             calls.append(s["calls"])
             # the tail rides on EVERY S2/S4 call for a document that carries one
-            tail = tails.get(r.get("id") or "", 0) if stage in ("s2", "s4") else 0
+            tail = (tails.get(r.get("id") or "", 0)
+                    if subtract_tail and stage in ("s2", "s4") else 0)
             pc.append((s["prompt_tokens"] / s["calls"]) - tail)
             oc.append(s["completion_tokens"] / s["calls"])
         return (sum(calls) / len(calls), statistics.median(pc),
@@ -2566,6 +2575,20 @@ def decompose(rows: list[dict], *, arm: str = "cold",
     # composition total rises by (c2 + c4) x clause and the residual falls by
     # the same, which is what makes §1's fit-vs-composition agreement tighter.
     story = max(0.0, pc2 - s2_sys - clause)
+    #: ⛔ ONE OWNER PER STATISTIC. The "before" term below is `_per_call`'s own
+    #: median with the tail left IN, never a second copy of the formula: the
+    #: file's doctrine (see `_per_call`'s docstring, and `_STATIC_ROW_SLOTS`) is
+    #: one owner per predicate, so an edit to the token source or the population
+    #: cannot leave this term describing a formula the row no longer uses.
+    #: ⛔ AND THE PAIR IS DERIVED, NOT COPIED. This paragraph used to print a
+    #: hand-copied "2,656 → 2,110", and BOTH terms move together whenever the
+    #: corpus or the pack vocabulary does (they moved by the same ~31 tokens when
+    #: `indicator` became a core Object kind, #15118) — so the regeneration left a
+    #: stale pair in the document that CONTRADICTED the solved row two lines
+    #: below it while the regenerate-the-bundle test stayed green: the literal
+    #: lived here, so every regeneration faithfully re-emitted it (#15115).
+    _c2_raw, pc2_with_the_tail, _oc2_raw = _per_call("s2", subtract_tail=False)
+    story_with_the_tail = max(0.0, pc2_with_the_tail - s2_sys - clause)
     embed = max(0.0, pc4 - s4_sys - story - clause)
     #: the median per-call tail (0 for a transcript-free corpus — which the nine
     #: affected documents above are not; see `source_transcript` in the result).
@@ -2636,6 +2659,9 @@ def decompose(rows: list[dict], *, arm: str = "cold",
             "documents_with_a_tail": sum(1 for v in tails.values() if v),
             "tokens_per_call_median": tail_med,
             "tokens_per_call_max": max(tails.values()) if tails else 0,
+            #: the subtraction's own before/after pair, both derived (see above)
+            "story_with_the_tail": round(story_with_the_tail, 1),
+            "story_after_the_subtraction": round(story, 1),
         },
         "solved": {"story_tokens": round(story, 1),
                    "embed_list_tokens": round(embed, 1),
@@ -3475,8 +3501,10 @@ def render_decompose(dec: dict) -> str:
             f"{st['tokens_per_call_max']:,} tokens per call). Those tails are "
             "**subtracted per document before the medians**, so the *S1's story* "
             "row is the narrative alone — without the subtraction it books "
-            "verbatim source text as narrative (measured: 2,656 → 2,110 tokens "
-            "per S2 call). The median document carries none, which is why the "
+            "verbatim source text as narrative (measured: "
+            f"{st['story_with_the_tail']:,.0f} → "
+            f"{st['story_after_the_subtraction']:,.0f} tokens per S2 call). "
+            "The median document carries none, which is why the "
             "correction moves the row and adds no row of its own.")
         lines.append("")
     solved = dec["solved"]
