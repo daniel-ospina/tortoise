@@ -17952,20 +17952,16 @@ def _cmd_decide(args) -> int:
     all_operator_ids: list[str] = []
 
     try:
-        # ── Create all points ──
-        all_points: dict[str, str] = {}
-        for pid, content in {**options, **criteria, **findings}.items():
-            kind = (
-                "option" if pid.startswith(("opt:", "option:")) else
-                "criterion" if pid.startswith(("crit:", "criterion:")) else
-                "evidence"
-            )
-            try:
-                p = sdk._create_point(kind, content, dedup=True)
-                all_points[pid] = p["id"]
-                print(f"  ✓ {pid} → {p['id']}")
-            except Exception as e:
-                print(f"  ⚠ {pid}: {e}")
+        # ── The decision's nodes: options are ENTITIES, claims are STATEMENTs ──
+        # #15147 S5 — the SHAPE lives in `tortoise.decide_wiring`, shared with
+        # `graph-scripts/decide.py`; this door used to mint `option` /
+        # `criterion` / `evidence` kinds that the model never declared (#14910).
+        # #9631 is why it is not a copy: this door kept its own per-run edge
+        # cache long after the script was fixed, and a second copy of THIS would
+        # drift the same way.
+        from tortoise.decide_wiring import create_decision_nodes
+        all_points, option_ids, _option_status = create_decision_nodes(
+            sdk, options, criteria, findings, report=print)
 
         # ── Resolve helper: name → point_id ──
         def _resolve(name: str) -> str:
@@ -18140,12 +18136,14 @@ def _cmd_decide(args) -> int:
             print(f"\n✓ EP computed: {result['iterations']} iterations, converged={result['converged']}")
             confs = result.get("confidences", {})
 
+            # The ranking population is the OPTION ENTITIES (#15147 S5), not
+            # every key — a criterion is no longer an option-shaped Point, and
+            # the `opt:` prefix test was the same fiction as the kinds.
             opt_conf: dict[str, float] = {}
-            for pid, cid in all_points.items():
-                if pid.startswith(("opt:", "option:")):
-                    mean = confs.get(cid, {}).get("mean")
-                    if isinstance(mean, (int, float)):
-                        opt_conf[pid] = float(mean)
+            for pid, cid in option_ids.items():
+                mean = confs.get(cid, {}).get("mean")
+                if isinstance(mean, (int, float)):
+                    opt_conf[pid] = float(mean)
 
             if opt_conf:
                 print("\n=== OPTION CONFIDENCE (higher = more supported) ===")

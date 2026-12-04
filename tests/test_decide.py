@@ -112,7 +112,9 @@ class TestDecideScriptSmoke:
         uri = _live_utils.legacy_uri(graph)
         res = subprocess.run(
             [sys.executable, "graph-scripts/decide.py",
-             "--options", '{"opt:a":"Option A","opt:b":"Option B"}',
+             "--options",
+             '{"opt:a":{"text":"Option A","status":"live"},'
+             '"opt:b":{"text":"Option B","status":"live"}}',
              "--criteria", '{"crit:1":"Criterion 1"}',
              "--findings", '{"finding:1":"Finding 1"}',
              "--edges", '[["crit:1","IMPL","opt:a"],["finding:1","IMPL","opt:a"],["finding:1","NAND","opt:b"]]',
@@ -601,6 +603,16 @@ class TestIssue400EPFixes:
 # 4 operators, option confidence 0.5736 → 0.5184.
 # ─────────────────────────────────────────────────────────────────────────────
 
+#: #15147 S5: an option is an ENTITY now, and a candidate that does not exist
+#: yet is a `draft` entity — which is EP-INERT in the COMMITTED calculation, so
+#: a draft pool ranks nothing (the read-only scenario ranks those; #15147 S8).
+#: These fixtures model options that ALREADY EXIST (they assert a ranking over
+#: committed belief), so they declare them live — the shape the model gives an
+#: option that is already a real work item.
+def _live(text: str) -> dict:
+    return {"text": text, "status": "live"}
+
+
 def _load_decide_script():
     """Import graph-scripts/decide.py as a module (it is a script, not a package)."""
     import importlib.util
@@ -641,7 +653,7 @@ class TestIssue6671DecideRerunIsIdempotent:
             edge = [*edge, label]
         return {
             "context": "issue-6671",
-            "options": {"opt:a": "Option A", "opt:b": "Option B"},
+            "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
             "criteria": {"crit:1": "Criterion 1"},
             "findings": {"finding:1": "Finding 1"},
             "edges": [edge, ["finding:1", "NAND", "opt:b"]],
@@ -936,7 +948,7 @@ class TestIssue6671ReviewGaps:
         decide = _load_decide_script()
         data = {
             "context": "issue-6671-rerun",
-            "options": {"opt:a": "Option A", "opt:b": "Option B"},
+            "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
             "criteria": {"crit:1": "Criterion 1"},
             "findings": {},
             "edges": [["crit:1", "IMPL", "opt:a"], ["crit:1", "NAND", "opt:b"]],
@@ -1044,7 +1056,7 @@ class TestIssue6671ReviewGaps:
         decide = _load_decide_script()
         data = {
             "context": "issue-6671-foreign",
-            "options": {"opt:a": "Option A", "opt:b": "Option B"},
+            "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
             "criteria": {"crit:1": "Criterion 1"},
             "findings": {},
             "edges": [["crit:1", "IMPL", "opt:a"], ["crit:1", "NAND", "opt:b"]],
@@ -1164,7 +1176,7 @@ class TestIssue9631CliDecideRerunIsIdempotent:
 
     def _decision(self):
         return {
-            "options": {"opt:a": "Option A", "opt:b": "Option B"},
+            "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
             "criteria": {"crit:1": "Criterion 1"},
             "findings": {"finding:1": "Finding 1"},
             "edges": [["crit:1", "IMPL", "opt:a"], ["finding:1", "NAND", "opt:b"]],
@@ -1266,7 +1278,7 @@ class TestIssue9631CliDecideRerunIsIdempotent:
         `opt:b` vanished)."""
         db = self._db(tmp_path, monkeypatch)
         data = {
-            "options": {"opt:a": "Option A", "opt:b": "Option B"},
+            "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
             "criteria": {"crit:1": "Criterion 1", "crit:2": "Criterion 2"},
             "findings": {},
             "edges": [["crit:1", "IMPL", "opt:a"]],
@@ -1365,8 +1377,13 @@ class TestIssue9631CliDecideRerunIsIdempotent:
         writer = TortoiseSDK()
         writer._proj = _projection_for(db)
         try:
-            crit = writer._create_point("criterion", crit_text)
-            opt = writer._create_point("option", opt_text)
+            # #15147 S5: the shape the flow writes now — a criterion is a
+            # `statement` Point and an option is an ENTITY. This test is about a
+            # pre-#7852 operator carrying no `direction`, which is orthogonal to
+            # the kinds, so the fixture must use the shapes the CLI will.
+            crit = writer._create_point("statement", crit_text)
+            opt = writer.create_entity(
+                "object", opt_text, objectKind="WorkItem", status="live")["node"]
             op_id = writer._create_operator(
                 "NAND", crit["id"], [opt["id"]])["id"]
             # The pre-#7852 shape: the operator exists, `direction` does not.
@@ -1377,7 +1394,9 @@ class TestIssue9631CliDecideRerunIsIdempotent:
             writer._proj.close()
 
         data = {
-            "options": {"opt:a": opt_text},
+            # named by id, so the run resolves to the SEEDED entity and its
+            # operator rather than minting a second option of the same name
+            "options": {"opt:a": {"id": opt["id"]}},
             "criteria": {"crit:1": crit_text},
             "findings": {},
             "edges": [["crit:1", "NAND", "opt:a"]],
