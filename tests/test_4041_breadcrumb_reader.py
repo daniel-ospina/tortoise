@@ -221,7 +221,7 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       (`tortoise/__main__.py:5823`-`5830`) passes no deadline of its own; what
       bounds it is the store.  On the embedded lane that is a 10 s socket
       timeout, fail-closed by default and with no ``off`` opt-out
-      (`tortoise/projection/__init__.py:729`, `:923`-`:929`), plus one retry
+      (`tortoise/projection/__init__.py:735`, `:938`-`:944`), plus one retry
       (`:780`) and a 2 s connect bound with a sub-second backoff (`:734`,
       `:802`-`:803`) — over the four reads the digest issues
       (`tortoise/sdk.py:40754`-`40776`) that is ≈ 4 × 2 × 10 s ≈ 80 s typical
