@@ -722,3 +722,16 @@ graph name. The decisive rows, so the next lane does not re-derive them:
   whose URI branch is explicitly uncovered by its pin) and
   `mcp_server._dispatch_graph_name` (raw concatenation). Both are follow-ups; this
   PR closes the ones the meter, the sweep, the writer and the ACL use.
+- **The sweep's DEFAULT pointer is still its own reader, and unifying it is not a
+  one-line change.** `backup_sweep.org_graph_name` reads
+  `organizations.graph_name` for the default while the write path opens the
+  active `kind='default'` row's `namespace` (via `graph_metadata`). They agree on
+  every healthy org — `20261028000001` §3 pins them together — and can differ on a
+  repaired pointer. ⚠️ **Attempted here and reverted, with the reason:** routing
+  `org_graph_name` through `graph_metadata` first red two
+  `tests/test_backup_sweep.py` tests that pin the sweep's
+  resolution-failure isolation (`GRAPH_NAME_RESOLUTION_FAIL` must fire as an
+  incident; a swallowed failure degraded to `empty_skipped`). The sweep's
+  fail-closed incident contract outranks the narrowing, so the unification needs
+  a change that preserves "a resolution failure is an incident" — not a `try/except`
+  around a new read.
