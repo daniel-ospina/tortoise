@@ -1667,7 +1667,7 @@ def _wait_bound_refusal_result(name: str | None = None,
 
 
 async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
-                           version, task_meta):
+                           version):
     """Resolve the `graph` argument AND dispatch, inside ONE task (#9762).
 
     The resolution used to run in ``_wrapped_call_tool`` BEFORE the dispatch
@@ -1716,12 +1716,11 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
     with contextlib.ExitStack() as stack:
         await _resolve_graph_argument(graph_ref, stack)
         return await _original_call_tool(
-            name, arguments, version=version, run_middleware=True,
-            task_meta=task_meta)
+            name, arguments, version=version, run_middleware=True)
 
 
 async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
-                                     task_meta, graph_ref: str | None = None):
+                                     graph_ref: str | None = None):
     """Await the real tool dispatch under the transport wait bound (#3834).
 
     On breach the caller gets a legible refusal that REUSES the shipped
@@ -1808,10 +1807,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
         dispatch = (_original_call_tool(
-            name, arguments, version=version, run_middleware=True,
-            task_meta=task_meta) if graph_ref is None else
-            _scoped_dispatch(name, arguments, graph_ref, version=version,
-                             task_meta=task_meta))
+            name, arguments, version=version, run_middleware=True) if graph_ref is None else
+            _scoped_dispatch(name, arguments, graph_ref, version=version))
         # #10749: bind the DEADLINE THIS seam is about to enforce, so a handler that
         # owns its own bounded phases (tortoise_health) can clamp them under it
         # instead of re-deriving a deadline from the arrival stamp — which does not
@@ -3190,20 +3187,25 @@ def _dispatch_graph_name() -> str:
 
 
 async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None, *,
-                             version=None, run_middleware: bool = True,
-                             task_meta=None):
+                             version=None, run_middleware: bool = True):
     """Telemetry-instrumented single dispatch point (installed as mcp.call_tool).
 
     Emits one mcp_tool_call analytics event per client tool call — the ``status``
     vocabulary is documented at ``_emit_mcp_tool_call_telemetry`` — with
     latency measured around the tool execution only (transport auth runs
-    before this point and is excluded). Background-task dispatches
-    (task_meta) are measured at scheduling granularity — our tools never use
-    them, and the #888 evidence window runs normal synchronous clients.
+    before this point and is excluded).
+
+    ⛔ NO ``task_meta`` PARAMETER, and its absence is not an oversight: ``mcp`` 2.x
+    removed task-augmented ``tools/call`` from ``FastMCP.call_tool`` (fastmcp 4.x
+    routes background work through Docket instead), so forwarding the argument became
+    a ``TypeError`` on THIS seam — every dispatch that resolved a graph raised before
+    reaching the tool (#15311). Our tools never used task metadata (the #888 evidence
+    window runs normal synchronous clients), so the fix is to mirror the API we
+    wrap rather than keep a parameter nothing can supply.
     """
     if not run_middleware:
         return await _original_call_tool(name, arguments, version=version,
-                                         run_middleware=False, task_meta=task_meta)
+                                         run_middleware=False)
     org_id = _current_org_id.get() or ""
     # #2050: budget BEFORE the scope gate — the REST twin charges before its
     # scope check too, so the two surfaces agree on what consumes budget.
@@ -3274,8 +3276,7 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
             result = _wait_bound_refusal_result(name, arguments, dispatched=False)
         else:
             result = await _await_under_mcp_wait_bound(
-                name, arguments, version=version, task_meta=task_meta,
-                graph_ref=graph_ref)
+                name, arguments, version=version, graph_ref=graph_ref)
         # #3675: the items this call RETURNED. Counted here, before the status
         # classification below, so the row carries the result of the dispatch
         # whether that dispatch succeeded or failed: a transport-wait-bound

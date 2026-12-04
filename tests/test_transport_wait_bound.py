@@ -1926,7 +1926,7 @@ async def test_mcp_seam_drains_a_one_time_setup(fast_bound, monkeypatch):
 
     sentinel = object()
 
-    async def _dispatch(name, arguments, *, version, run_middleware, task_meta):
+    async def _dispatch(name, arguments, *, version, run_middleware):
         event.set()
         # The seam bound the owner before creating THIS task; a real load would
         # read it in ``EmbeddingModel.__init__``.
@@ -1939,7 +1939,7 @@ async def test_mcp_seam_drains_a_one_time_setup(fast_bound, monkeypatch):
     monkeypatch.setattr(ms, "_original_call_tool", _dispatch)
 
     result = await ms._await_under_mcp_wait_bound(
-        "_bound_cold", {}, version=None, task_meta=None)
+        "_bound_cold", {}, version=None)
     assert result is sentinel, "the MCP seam refused a one-time setup as a breach"
 
 
