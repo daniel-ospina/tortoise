@@ -35583,10 +35583,12 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
                 "message": (f"the bundle was partially applied: {str(exc)[:300]}"),
                 "batch_id": getattr(exc, "batch_id", None),
                 "fix": ("re-submitting the SAME bundle is absorbed for POINTS "
-                        "(content-hash dedup) and SOURCES (url) — ⛔ BUT NOT FOR ENTITY "
-                        "ITEMS: that leg is APPEND-ONLY, so a re-ingest mints a new "
-                        "occurrence with a new id and thus a new operator (see the SDK's "
-                        "`_ingest`; `tortoise_ingest`'s own registry row says the same). "
+                        "(content-hash dedup) and SOURCES (url) — ⛔ BUT NOT FOR "
+                        "`document`/`event` ENTITY ITEMS: those are APPEND-ONLY occurrence "
+                        "records, so a re-ingest mints a new occurrence with a new id and "
+                        "thus a new operator (`docs/INGEST_CONTRACT.md`). `subject`/`object` "
+                        "entity items do merge — they resolve-or-mint BY NAME — so the "
+                        "exception is the occurrence pair, not the whole entity section. "
                         "Read the batch_id's rows and re-send only the remainder"),
             }) from None
     except ValueError as exc:
@@ -35597,7 +35599,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
         # So this arm keeps 422 — a bundle-SHAPE refusal is the common case and the
         # right code for it — but it must NOT tell the caller to just re-submit:
         # that is the false atomicity claim this door's own block forbids, and on
-        # the append-only entity leg a blind re-send mints duplicate rows.
+        # the `document`/`event` entity leg a blind re-send mints duplicate rows.
         # `audit_required` is the disclosure that makes the 422 honest.
         raise HTTPException(
             status_code=422,
@@ -35608,8 +35610,9 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
                 "fix": ("audit the graph (and the target's batch rows) BEFORE re-sending: "
                         "this refusal is raised on bundle SHAPE, and the writer can raise "
                         "it AFTER earlier items committed (#8755), so a blind re-send can "
-                        "duplicate append-only entity items. Correct the field the message "
-                        "names, then verify what landed; see docs/INGEST_CONTRACT.md"),
+                        "duplicate `document`/`event` occurrence records. Correct the field "
+                        "the message names, then verify what landed; see "
+                        "docs/INGEST_CONTRACT.md"),
             }) from None
 
     created = (result or {}).get("created") or {}

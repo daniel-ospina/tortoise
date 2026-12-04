@@ -9759,16 +9759,28 @@ def _emission_block_header(manifest_text: str) -> str:
     # terminated the bare marker and the NEXT line's `#` survived in the joined text as a literal
     # token: `… at 11. # Raising this trades …`. The joined string is what every arm in this family
     # READS, so a stray `#` mid-sentence is a defect in the subject, not only in a message.
-    # ⚠️ CORRECTED (#15164 review round 1, P2): an earlier spelling of this comment claimed the
-    # stray `#` was what made `test_the_fast_shards_header_block_carries_no_half_deleted_
-    # parenthetical` red, i.e. a FALSE BLOCK on TRUE prose. MEASURED AND FALSE. A `#` cannot move
-    # paren balance — `_unbalanced_parenthetical` counts only `(` and `)` — and the block's real
-    # unbalance at that head came from a missing CLOSER in the `test_11609_p12_query_destination`
-    # paragraph, which is a true positive. Measured on `76f477571c`: old join and new join return
-    # the same verdict on all eight arms in this family (paren red, 22 spans, 0 divergences), and
-    # on the head this lane builds, both joins are GREEN. So this change fixes the SUBJECT TEXT and
-    # changes no verdict; it is kept because `[ \t]` is the correct spelling, and this note exists
-    # so the next reader debugging a real severed-parenthetical red does not look here.
+    # ⚠️ CORRECTED TWICE — read both, because the FIRST correction was itself wrong.
+    # (1) An earlier spelling claimed the stray `#` was what made
+    # `test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical` red, i.e. a FALSE
+    # BLOCK on TRUE prose. MEASURED AND FALSE: a `#` cannot move paren balance
+    # (`_unbalanced_parenthetical` counts only `(` and `)`).
+    # (2) The replacement spelling claimed the block's real unbalance was "a missing CLOSER in the
+    # `test_11609_p12_query_destination` paragraph". ALSO WRONG, and this is the failure mode the
+    # repo's doctrine names — a `⚠️ CORRECTED` marker steers the next reader TO the replacement, so
+    # a wrong correction propagates where a plain omission would not have. MEASURED on the head
+    # that correction named (`76f477571c`), with the file's own detector: `final depth: -1`, an
+    # ORPHAN CLOSER at the `surfaces`/`durations` (`#14858`) paragraph —
+    #
+    #   … what this lane adds is two `durations` rows, both at the flat default) — `main`'s
+    #   `#14858` triple `durations` row, so the header default applies). ⛔ A DELTA IS NAMED ONLY …
+    #
+    # — i.e. the damage class is a deleted OPENER (the docstring's "its CLOSER behind and its
+    # opener gone"), not a missing closer, and the paragraph is `#14858`'s, not
+    # `test_11609_p12_query_destination`'s. What IS supported about the join change: both joins
+    # report that same fragment at that head (0 divergences), and on the head this lane builds both
+    # joins are GREEN — so the change fixes the SUBJECT TEXT and alters no verdict. It is kept
+    # because `[ \t]` is the correct spelling and it stops the join injecting a stray token into
+    # the text every arm in this family READS.
     return re.sub(r"\n[ \t]*#[ \t]?", " ", header)
 
 

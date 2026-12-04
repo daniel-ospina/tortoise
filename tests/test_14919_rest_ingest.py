@@ -420,6 +420,80 @@ def test_a_partial_commit_is_a_409_that_carries_the_batch_id(sb, monkeypatch):
     assert detail["fix"]
 
 
+def test_a_shape_refusal_discloses_that_the_write_may_have_started(sb, monkeypatch):
+    """⛔ A 422 IS NOT PROOF THAT NOTHING WROTE — the arm must SAY so (#8755).
+
+    `sdk.py` states the hazard in its own words: an ENTITY item's caller-supplied
+    `id`, or a belief prop the sanitizer refuses, "passes Phase 1 and raises in
+    step 3 with the earlier items committed". So the `except ValueError` arm keeps
+    422 (a SHAPE refusal is the right code for the common case) but must carry the
+    disclosure that the caller has to audit before re-sending — otherwise this door
+    makes the one claim its own block forbids: an all-or-nothing promise over a
+    non-transactional writer.
+
+    ⛔ THIS CASE EXISTS BECAUSE THE FIELD HAD NO TEST. `audit_required` could be
+    deleted in a refactor and every suite stayed green — the "green while the claim
+    dies" shape the round-2 review named (P2).
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    tc, _fake = sb
+    _as(_credential())
+
+    def _boom(self, bundle, granularity="bulk", *, promotion_policy="gated"):
+        return (_ for _ in ()).throw(
+            ValueError("'id' is server-managed and cannot be set via props."))
+
+    monkeypatch.setattr(TortoiseSDK, "write_knowledge_batch", _boom)
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest", json={"bundle": _bundle()})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "INGEST_REFUSED", detail
+    assert detail["audit_required"] is True, (
+        "a shape refusal that the writer can raise AFTER a partial write must disclose "
+        "that the caller has to audit before re-sending (#8755); without this field the "
+        "422 is a false atomicity claim")
+    fix = detail["fix"].lower()
+    assert "audit" in fix, detail["fix"]
+    assert "before" in fix, detail["fix"]
+
+
+def test_the_sentinel_target_is_refused_before_the_write(sb, monkeypatch):
+    """The `"default"` SENTINEL is not an id: 409, and no SDK opened.
+
+    ⛔ THIS IS THE MECHANICAL ENFORCEMENT OF THE ROUTE'S P0 CLAIM, and until this
+    case existed it was justified by PROSE ALONE: the seeded fake gives the default
+    row a `stable_id`, so `_resolve_ingest_target`'s `real_id == "default"` arm was
+    unreachable from the suite and could have been deleted without reddening
+    anything. The state it guards is REAL, not synthetic: an org whose `kind='default'`
+    row does not exist yet gets the sentinel from `graph_metadata`, and its refusal
+    copy ("run `POST /v1/graphs/{id}/promote` once") is never otherwise exercised.
+
+    Reached by pinning the target row to the sentinel rather than by re-seeding the
+    fake, because the fake's row shape is `_graph_row`'s and the production shape is
+    the seam's — the seam is where the sentinel is minted.
+    """
+    import tortoise.hosted_api as _ha
+
+    tc, _fake = sb
+    seen = _capture_tenant(monkeypatch)
+
+    def _sentinel_row(org_id, graph_ref):
+        async def _inner():
+            return {"id": "default", "namespace": f"org_{TEAM}", "kind": "default"}
+        return _inner()
+
+    monkeypatch.setattr(_ha, "_ingest_target_row", _sentinel_row)
+    _as(_credential())
+
+    r = tc.post(f"/v1/graphs/{DEFAULT_ID}/ingest", json={"bundle": _bundle()})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "INGEST_TARGET_UNRESOLVED", detail
+    assert "promote" in detail["fix"], detail["fix"]
+    assert not seen, "no SDK may be opened for a sentinel target — the refusal is BEFORE the write"
+
+
 def test_a_phase_one_violation_writes_nothing_and_lists_every_violation(sb):
     """Phase-1 validation is the atomic half: zero mutation, all violations."""
     tc, _fake = sb
