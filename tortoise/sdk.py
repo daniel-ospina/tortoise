@@ -11680,14 +11680,34 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
                 session_id=session_id, measured=False,
                 verdict_override="not_applicable",
                 reason=f"{mode} — no extraction ran"))
-        minted = list(_capture_minted_ids(list(extracted or [])))
+        claims = list(extracted or [])
+        minted = list(_capture_minted_ids(claims))
         operators = list((meta or {}).get("operator_ids") or [])
         if not minted and not operators:
-            if extracted:
+            if claims:
+                # ⛔ "minted nothing" has TWO causes and they are not the same
+                # lane: every claim folded onto an existing node (ordinary
+                # dedup), or a claim the extractor called NEW came back
+                # WITHOUT an id. The second is a broken provenance stamp — the
+                # exact regression this block exists to surface — so it must
+                # not be reported under the same `not_applicable` that means
+                # "nothing to measure".
+                from tortoise.write_verb import DEDUP_NEW
+                unstamped = [p for p in claims
+                             if p.get("dedup", DEDUP_NEW) == DEDUP_NEW
+                             and not p.get("id")]
+                if unstamped:
+                    return _filing.receipt_block(_filing.FilingShape(
+                        session_id=session_id, measured=False,
+                        verdict_override="unmeasurable",
+                        reason=(f"{len(unstamped)} of {len(claims)} extracted "
+                                f"claim(s) are marked {DEDUP_NEW!r} but carry no "
+                                f"id — nothing can be looked up, so the shape "
+                                f"is unknown, not absent")))
                 return _filing.receipt_block(_filing.FilingShape(
                     session_id=session_id, measured=False,
                     verdict_override="not_applicable",
-                    reason=(f"all {len(extracted)} extracted claim(s) folded "
+                    reason=(f"all {len(claims)} extracted claim(s) folded "
                             f"onto existing nodes (dedup) — nothing new to "
                             f"measure")))
             return _filing.receipt_block(

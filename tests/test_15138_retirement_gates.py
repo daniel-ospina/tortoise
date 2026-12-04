@@ -493,3 +493,58 @@ def test_already_running_is_flagged_not_reported_as_a_purge(monkeypatch, capsys)
     assert rc == 0
     assert "already_running" in captured.err
     assert "did nothing" in captured.err
+
+
+def test_purged_can_actually_be_recorded(capsys):
+    """MEASURED P1: `record --stage purged` could NEVER succeed — the store-wide
+    acknowledgement was not threaded to `record`, and `recording=True` read the
+    row out of the very ledger entry the command was about to write. The only
+    route to a recorded purge was hand-editing the ledger, which bypasses every
+    gate in this tool."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                  "--evidence", "observed in graph_metadata",
+                  "--row", '{"purged_at": "2026-01-09T00:00:00Z", '
+                           '"purged_residual": false}'])
+    assert rc == 0
+    assert "purged" in rg.read_ledger("acl-verify")["stages"]
+
+
+def test_recording_purged_without_a_row_is_refused():
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                  "--evidence", "it returned 200"])
+    assert rc == 2
+
+
+def test_re_recording_keeps_the_row_it_did_not_replace():
+    """Updating a stage's EVIDENCE must not delete the observation the gate
+    rests on (which would silently un-verify a tombstone)."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    before = rg.read_ledger("acl-verify")["stages"]["tombstoned"]["row_observed"]
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "tombstoned",
+                  "--evidence", "re-read from graph_metadata"])
+    assert rc == 0
+    after = rg.read_ledger("acl-verify")["stages"]["tombstoned"]
+    assert after["row_observed"] == before
+    assert after["evidence"] == "re-read from graph_metadata"
+
+
+def test_an_unreadable_deleted_at_does_not_skip_the_restore_window():
+    """MEASURED P2: `_parse_ts` returning None was treated exactly like an
+    ABSENT stamp, so an unparseable one silently disabled the window check and
+    a purge inside the 7 days ran (erasing nothing) with a 2xx."""
+    _seed_tombstone("acl-verify", deleted_at="last week", copy_out=True)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is False
+    assert "CANNOT BE CHECKED" in why
+
+
+def test_a_tombstone_row_with_an_unreadable_stamp_is_not_verified():
+    """The same value must be refused one stage earlier, where it is recorded."""
+    _seed_tombstone("acl-verify", deleted_at="last week", copy_out=True)
+    ok, why = rg.gate("acl-verify", "tombstone_verified",
+                      rg.read_ledger("acl-verify"))
+    assert ok is False
+    assert "not a readable timestamp" in why

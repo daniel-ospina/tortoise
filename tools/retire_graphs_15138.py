@@ -24,6 +24,12 @@ loop of `curl`s cannot hold that fence, so this tool holds it:
    requires a verified dump; a purge requires the tombstone verification *and* a
    dump copied out of the product's backup pool (step 5 deletes the pool's copy
    of every dump it purges — the plan's §4 Step 5).
+   ⚠️ **The purge is STORE-WIDE, not per-graph**: the endpoint takes no graph
+   and no org, so it erases every expired tombstone in every org and each one's
+   dump. The gate therefore demands `--acknowledge-store-wide-purge` *and* a
+   recorded copy-out for every tombstoned graph in the retirement order — and it
+   refuses **inside the 7-day restore window**, because the product skips a
+   tombstone younger than that, so a `200 OK` there erased nothing.
 2. **The rehearsal is the order.** `acl-verify-20261027` (empty) must complete
    tombstone + verify before `live-v5` may be tombstoned. There is no flag to
    reorder it.
@@ -72,6 +78,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import UTC
@@ -242,6 +249,7 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
          reopen_11469: str | None = None,
          acknowledge_store_wide: bool = False,
          recording: bool = False,
+         row: dict[str, Any] | None = None,
          now: float | None = None) -> tuple[bool, str]:
     """The one gate function. Returns ``(allowed, reason)``.
 
@@ -307,7 +315,13 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
             "`copied_out_to` on dumped_verified, or `dumped_copy_path` on "
             "tombstone_verified.")
 
-    if stage == "purged":
+    if stage == "purged" and not recording:
+        # ⛔ EXECUTION preconditions, not recording ones. "May I run the purge"
+        # and "may I record that it purged" are different questions, and the
+        # answer to the second is the observed row (`purged_at`), which only
+        # exists after the first — requiring it here would make the stage
+        # unreachable and push the operator into hand-editing the ledger.
+        #
         # The purge is STORE-WIDE (`run_graph_purge(org_ids=None)`), so a gate
         # that checks only this graph's copy-out under-protects the blast
         # radius: it erases every expired tombstone in every org, and their
@@ -319,14 +333,15 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
                 "tombstone (and its dump) in EVERY org. Pass "
                 "--acknowledge-store-wide-purge once every graph in the "
                 "retirement order has its copy-out recorded.")
-        unprotected = [
-            g for g in RETIREMENT_ORDER
-            if "tombstoned" in read_ledger(g).get("stages", {})
-            and not (read_ledger(g)["stages"].get("tombstone_verified", {})
-                     .get("dumped_copy_path")
-                     or read_ledger(g)["stages"].get("dumped_verified", {})
-                     .get("copied_out_to"))
-        ]
+        unprotected = []
+        for g in RETIREMENT_ORDER:
+            peer = read_ledger(g).get("stages", {})
+            if "tombstoned" not in peer:
+                continue
+            if (peer.get("tombstone_verified", {}).get("dumped_copy_path")
+                    or peer.get("dumped_verified", {}).get("copied_out_to")):
+                continue
+            unprotected.append(g)
         if unprotected:
             return False, (
                 f"purge would erase the dumps of {', '.join(unprotected)} too, "
@@ -336,8 +351,17 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
         # period, so a 2xx inside it erased nothing.
         deleted_at = _parse_ts(
             done.get("tombstoned", {}).get("row_observed", {}).get("deleted_at"))
+        raw_deleted_at = (done.get("tombstoned", {})
+                          .get("row_observed", {}).get("deleted_at"))
+        if raw_deleted_at and deleted_at is None:
+            return False, (
+                f"the recorded deleted_at {raw_deleted_at!r} is not a timestamp "
+                f"this tool can read, so the {PURGE_GRACE_DAYS}-day restore "
+                f"window CANNOT BE CHECKED. The window is not skipped silently: "
+                f"a purge inside it erases nothing and a 2xx would attest a "
+                f"step that did not happen. Re-record `tombstoned` with the "
+                f"row's ISO-8601 deleted_at.")
         if deleted_at is not None:
-            import time
             elapsed_days = ((now if now is not None else time.time())
                             - deleted_at) / 86400.0
             if elapsed_days < PURGE_GRACE_DAYS:
@@ -371,7 +395,8 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
         # Two different questions: "may I RUN the purge" (the preconditions
         # above) and "may I RECORD that it purged" (this — the observed row).
         # Running it cannot require its own outcome.
-        row = done.get("purged", {}).get("row_observed")
+        row = row if isinstance(row, dict) else (
+            done.get("purged", {}).get("row_observed"))
         if not isinstance(row, dict):
             return False, (
                 "purged needs the ROW as observed AFTER the purge "
@@ -400,6 +425,9 @@ def _predicate_failures(row: dict[str, Any]) -> list[str]:
         bad.append(f"status={row.get('status')!r} (requires 'deleted')")
     if not row.get("deleted_at"):
         bad.append("deleted_at is empty (a tombstone must be stamped)")
+    elif _parse_ts(row.get("deleted_at")) is None:
+        bad.append(f"deleted_at={row.get('deleted_at')!r} is not a readable "
+                   f"timestamp (the purge's restore window is computed from it)")
     if row.get("purged_at") is not None:
         bad.append("purged_at is set (purged tombstones are not purged again)")
     return bad
@@ -422,9 +450,16 @@ def plan_text() -> str:
         for s in STAGES:
             if graph == "canonical" and s != "declared":
                 continue
-            ok, why = gate(graph, s, led)
+            # `acknowledge_store_wide=True` HERE ONLY: the plan view is asking
+            # "what else is missing", and hard-coding the operator's runtime
+            # acknowledgement would make the purge row permanently read
+            # "blocked" while the real gap (a sibling's copy-out, or the
+            # restore window) stayed invisible.
+            ok, why = gate(graph, s, led, acknowledge_store_wide=True)
             mark = "✓" if s in done else ("→" if ok else "·")
             state = "recorded" if s in done else ("READY" if ok else "blocked")
+            if s == "purged" and ok and s not in done:
+                state = "READY (+ --acknowledge-store-wide-purge)"
             rendered.append(f"  {mark} {s:18} {state}")
             if not ok and s not in done:
                 rendered.append(f"      ↳ {why}")
@@ -562,21 +597,37 @@ def main(argv: list[str] | None = None) -> int:
     ledger = read_ledger(graph)
 
     if args.cmd == "record":
+        observed: dict[str, Any] | None = None
+        if args.row:
+            try:
+                observed = json.loads(args.row)
+            except json.JSONDecodeError as exc:
+                print(f"--row is not JSON: {exc}", file=sys.stderr)
+                return 2
+            if not isinstance(observed, dict):
+                print("--row must be a JSON OBJECT (one row, as observed)",
+                      file=sys.stderr)
+                return 2
+        # Parsed BEFORE the gate: a stage whose evidence IS the row cannot have
+        # its gate read that row out of the ledger entry it is about to write.
         ok, why = gate(graph, args.stage, ledger,
                        reopen_11469=getattr(args, "reopen_11469", None),
-                       recording=True)
+                       recording=True, row=observed)
         if not ok:
             print(f"⛔ refusal: {why}", file=sys.stderr)
             return 2
         rec: dict[str, Any] = {"evidence": args.evidence}
         if args.copied_out_to:
             rec["copied_out_to"] = args.copied_out_to
-        if args.row:
-            try:
-                rec["row_observed"] = json.loads(args.row)
-            except json.JSONDecodeError as exc:
-                print(f"--row is not JSON: {exc}", file=sys.stderr)
-                return 2
+        prev = ledger.get("stages", {}).get(args.stage, {})
+        if observed is not None:
+            rec["row_observed"] = observed
+        elif isinstance(prev.get("row_observed"), dict):
+            # ⛔ Re-recording a stage to update its EVIDENCE must not silently
+            # delete the observation the whole gate rests on.
+            rec["row_observed"] = prev["row_observed"]
+            print("note: no --row given — keeping the row_observed already on "
+                  f"{graph}:{args.stage}", file=sys.stderr)
         ledger.setdefault("stages", {})[args.stage] = rec
         path = write_ledger(graph, ledger)
         print(f"recorded {graph}:{args.stage} → {_display(path)}")

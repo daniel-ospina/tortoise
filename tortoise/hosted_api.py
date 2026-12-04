@@ -240,6 +240,7 @@ from tortoise.sdk import (
     _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,  # #3892: shared "stored, never extracted" disclosure
     _CAPTURE_NO_PROVIDER_MODE,  # #3892: keyless-capture receipt mode (reused, not reinvented)
     _CAPTURE_NO_PROVIDER_WARNING,  # #3892: the canonical "stored, not extracted" notice
+    _FILING_BLOCK_KEYS,  # ...and the key set it documents, never re-spelled
     _WRITER_CLOCK,  # #3985: the resolution's "falls to the writer's clock" sentinel
     REPORT_HOOK_URL,  # #2335 WI-2: the bug_report.yml report-hook target
     InvertedSupersedeWindow,  # #5363: the named #4021 refusal the commit path maps to 422
@@ -629,9 +630,10 @@ async def _run_off_loop_fail_open(fn, /, *args, executor=None, **kwargs):
     warning) without four copies of one ``try``/``except``.
 
     Only for legs that are NON-FATAL by contract: an escaped worker exception is
-    swallowed here too, which is what "fail-open" means for the three capture
-    closures it serves — the session-alive probe, the orphan sweep, and the
-    extraction/EP pass.
+    swallowed here too, which is what "fail-open" means for the capture closures
+    it serves — the session-alive probe, the orphan sweep, the extraction/EP
+    pass, and (#15138) the filing-quality measure, which is the same class of
+    fixed per-capture cost and must never fail a committed capture.
     """
     try:
         return await _run_off_loop(
@@ -26597,8 +26599,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _filing_block = {
                 "verdict": "unmeasurable", "measured": False,
                 "reason": "the capture pool could not dispatch the measurement",
-                **{k: 0 for k in ("points", "operators", "objects",
-                                  "subjects", "sources", "edges")},
+                **{k: 0 for k in _FILING_BLOCK_KEYS},
             }
         resp["filing"] = _filing_block
         # #5516: the write-time notice that a fact was written against a Source

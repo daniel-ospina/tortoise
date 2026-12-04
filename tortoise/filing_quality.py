@@ -248,9 +248,13 @@ def receipt_block(shape: FilingShape, **bands: Any) -> dict[str, Any]:
         "sources": shape.sources,
         "edges": shape.edges,
         "reason": reason,
+        # ⛔ ALWAYS present — never only on the failure arms. A monitor that
+        # branches on `measured` (the field that distinguishes "counted clean"
+        # from "count could not be taken") must not KeyError on every
+        # SUCCESSFUL capture, which is the KeyError class #15138's review P2-2
+        # raised, moved to a different key.
+        "measured": bool(shape.measured),
     }
-    if not shape.measured:
-        block["measured"] = False
     return block
 
 

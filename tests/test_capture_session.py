@@ -375,7 +375,10 @@ def test_capture_receipt_carries_filing_quality(sdk):
                 "sources", "edges", "reason"):
         assert key in block, block
     assert block["verdict"] in fq.VERDICTS
-    assert "measured" not in block  # measured=True is omitted, by contract
+    # ⛔ `measured` is ALWAYS present (#15138 review P2-5). It used to be
+    # omitted on success, which made a monitor that branches on it KeyError
+    # precisely on the good path.
+    assert block["measured"] is True
     assert block["points"] >= 1
     # The verdict must AGREE with the counts it reports — the block cannot say
     # "structured" over a zero-operator, zero-entity shape.
@@ -8370,16 +8373,37 @@ def test_empty_capture_receipt_carries_the_filing_block(sdk):
         assert set(_FILING_BLOCK_KEYS) <= set(res["filing"])
 
 
-def test_a_fully_deduped_capture_is_not_a_coverage_gap(sdk):
-    """#15138 review P2-3: claims that all fold onto existing nodes mint nothing,
-    and reporting that as `unmeasurable` puts ordinary folding in the same
-    bucket as a broken provenance stamp. It is `not_applicable`."""
+def test_the_dedup_arm_is_not_a_coverage_gap__and_a_missing_id_is(sdk):
+    """#15138 review P2-3/P2-4: "minted nothing" has two causes.
+
+    The earlier version of this test re-captured the same conversation, which
+    takes the **replay** arm (`extracted == []`), so it never reached the dedup
+    arm at all — its assertion named "folded onto existing nodes" while the
+    code it passed through said "no extraction ran". Both arms are exercised
+    here, directly.
+    """
+    from tortoise.sdk import _capture_filing_block
+    from tortoise.write_verb import DEDUP_CONTENT_HASH_HIT
+
+    folded = _capture_filing_block(
+        object(), "s1",
+        [{"claim": "a", "dedup": DEDUP_CONTENT_HASH_HIT},
+         {"claim": "b", "dedup": DEDUP_CONTENT_HASH_HIT}], {})
+    assert folded["verdict"] == "not_applicable", folded
+    assert "folded onto existing nodes" in folded["reason"]
+
+    # A claim the extractor calls NEW but which came back WITHOUT an id is a
+    # broken provenance stamp — the regression this block exists to surface.
+    # It must NOT be filed under the same `not_applicable` as ordinary folding.
+    unstamped = _capture_filing_block(
+        object(), "s1", [{"claim": "a", "dedup": "new", "id": None}], {})
+    assert unstamped["verdict"] == "unmeasurable", unstamped
+    assert "no id" in unstamped["reason"]
+
+
+def test_a_replay_is_not_applicable_never_unmeasurable(sdk):
     res = sdk._capture_session(CONV)
-    assert res["filing"]["verdict"] in ("points_only", "no_operator_layer",
-                                        "thin", "sparse", "structured")
-    # Re-capture the same conversation: every claim folds.
     again = sdk._capture_session(CONV, session_id=res["session_id"])
-    # A replay is `not_applicable`, never `unmeasurable`.
     assert again["filing"]["verdict"] == "not_applicable"
     assert "no extraction ran" in again["filing"]["reason"]
 
@@ -8388,7 +8412,7 @@ def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(monkeypatc
     """#15138 review P2-2: a monitor reading receipt["filing"]["points"] must
     not KeyError on the failure path."""
     import tortoise.filing_quality as fq
-    from tortoise.sdk import _FILING_BLOCK_KEYS, _capture_filing_block
+    from tortoise.sdk import _capture_filing_block
 
     def _boom(*a, **k):
         raise RuntimeError("store on fire")
@@ -8398,5 +8422,9 @@ def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(monkeypatc
     block = _capture_filing_block(object(), "s1", [{"id": "p1"}], {})
     assert block["verdict"] == "unmeasurable"
     assert block["measured"] is False
-    for key in _FILING_BLOCK_KEYS:
-        assert block[key] == 0
+    success = _capture_filing_block(
+        object(), "s1", [{"id": "p1", "dedup": "new"}], {})
+    # ⛔ `measured` used to appear ONLY on the failure arms, so a monitor
+    # branching on it KeyError'd on every SUCCESSFUL capture.
+    assert "measured" in success, success
+    assert set(block) == set(success), (set(block) ^ set(success))

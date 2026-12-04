@@ -213,8 +213,9 @@ def test_receipt_block_is_always_present_and_names_the_verdict(proj):
         assert key in block
     assert block["verdict"] == "points_only"
     assert block["points"] == 6
-    # A measured shape does not claim to be unmeasured.
-    assert "measured" not in block
+    # `measured` is ALWAYS present (review P2-5): the field a monitor branches
+    # on must not be absent precisely on the good path.
+    assert block["measured"] is True
 
 
 def test_receipt_block_of_an_unmeasurable_shape_says_so():
@@ -262,3 +263,45 @@ def test_report_states_the_unmeasurable_count_separately():
     assert "UNMEASURABLE: 1" in out
     # The gap is never rendered as a clean zero.
     assert "coverage gap, not zero" in out
+
+
+# ── `not_applicable`: the reader the new verdict was added for (P2-7) ──
+
+def test_not_applicable_is_a_distinct_verdict():
+    """A lane that ran no extraction is neither a finding nor a coverage gap —
+    and `classify()` must honour the override ahead of the counts, because a
+    dedup-folded capture legitimately carries zeroes."""
+    shape = fq.FilingShape(measured=False, verdict_override="not_applicable",
+                           reason="replayed — no extraction ran")
+    assert fq.classify(shape)[0] == "not_applicable"
+    assert "not_applicable" in fq.VERDICTS
+    # ...and WITHOUT the override the same zeroed shape reads as `empty`, not
+    # as `unmeasurable` and not as a finding.
+    assert fq.classify(fq.FilingShape()) [0] == "empty"
+
+
+def test_an_override_outside_the_closed_set_is_refused():
+    """`VERDICTS` is the vocabulary; an override must not smuggle a new word."""
+    with pytest.raises(ValueError):
+        fq.classify(fq.FilingShape(verdict_override="probably_fine"))
+
+
+def test_the_report_counts_not_applicable_once_and_separately():
+    """The report must not count a not-applicable row as measured, as
+    unmeasurable, or twice — that double count is what the verdict was for."""
+    rows = [
+        fq.FilingShape(session_id="a", points=6, operators=1, objects=2,
+                       subjects=1, measured=True),
+        fq.FilingShape(session_id="b", measured=False,
+                       verdict_override="not_applicable",
+                       reason="replayed — no extraction ran"),
+        fq.FilingShape(session_id="c", measured=False,
+                       reason="store unavailable"),
+    ]
+    out = fq.format_report(rows)
+    assert "sessions measured: 1 of 3" in out
+    assert "NOT APPLICABLE: 1" in out
+    assert "UNMEASURABLE: 1" in out
+    # the not-applicable row is rendered in its own section, not the gap one
+    na = out.split("NOT APPLICABLE:")[1].split("UNMEASURABLE:")[0]
+    assert "no extraction ran" in na and "store unavailable" not in na
