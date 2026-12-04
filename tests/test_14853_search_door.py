@@ -1190,15 +1190,21 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
     blank-NAMED row is creatable — `_create_object("   ")` is accepted — and so is
     a blank CARRIER, through the born-superseded CREATE door
     (`_refuse_bare_lifecycle_carrier` returns as soon as the status IS
-    `superseded`, `sdk.py:6359`, and the only successor-naming check AMONG THE
-    CREATE AND UPDATE DOORS is the UPDATE door's, `sdk.py:55561`;
-    `sdk.py:6528-6531` states that residual verbatim). `_supersede_entity`
-    (`sdk.py:26058`, refusing at `sdk.py:26241-26251`) IS a third check and
-    refuses an empty stripped name, but it is ONE door, not every door, and it is
-    not the create door. The arm's contract is still that a name nobody can
-    pronounce on is inert, and an empty key is the one key every WHITESPACE-ONLY
-    name collapses onto (a padded-but-non-blank name strips to its content and is
-    unaffected).
+    `superseded`, `sdk.py:6359`, and never looks at the carrier). SCOPED TO THE
+    STATUS-CARRIER AXIS: the CREATE door DOES have a successor-naming check on the
+    `goalState` axis — `_create_entity` → `_sanitize_props` (`sdk.py:54508`) →
+    `_refuse_inconsistent_goal_ending` (`sdk.py:9546`) → `_goal_successor_named`
+    (`sdk.py:6893`), pinned on the CREATE door by
+    `tests/test_13035_goal_ending_consistency.py:1477`. The `status`-carrier has
+    none there, and `sdk.py:54520-54522` says so outright ("a born-superseded
+    create that names the status stays writable"); `sdk.py:6528-6531` records the
+    consequence. `_supersede_entity` (`sdk.py:26058`, refusing at
+    `sdk.py:26241-26251`) refuses an empty stripped name on ITS door, and the
+    UPDATE door's check is `_assert_supersession_names_a_successor`
+    (`sdk.py:55314`) — but neither is the create door. The arm's contract is still
+    that a name nobody can pronounce on is inert, and an empty key is the one key
+    every WHITESPACE-ONLY name collapses onto (a padded-but-non-blank name strips
+    to its content and is unaffected).
 
     ⛔ THE GUARDS ARE A PAIR, measured: removing either side alone leaves 70/70
     green across THIS file and `test_14721_superseded_never_outranks.py`, because

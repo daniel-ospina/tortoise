@@ -1017,18 +1017,25 @@ def _superseded_below_successor(ann: list[dict], *,
     #     and lands a real ``:Object``, because that door does no name validation;
     #   * a blank CARRIER is writable too, through the BORN-SUPERSEDED CREATE
     #     door: ``_refuse_bare_lifecycle_carrier`` returns as soon as the status
-    #     IS ``superseded`` (``sdk.py:6359``) and never looks at the carrier, and
-    #     the only successor-naming check AMONG THE CREATE AND UPDATE DOORS is
-    #     the UPDATE door's (``_assert_supersession_names_a_successor``,
-    #     ``sdk.py:55314``, called from one site, ``sdk.py:56726``) —
-    #     ``sdk.py:6528-6531`` states the residual verbatim
+    #     IS ``superseded`` (``sdk.py:6359``) and never looks at the carrier. ⛔
+    #     SCOPED TO THE STATUS-CARRIER AXIS: the CREATE door DOES have a
+    #     successor-naming check on the ``goalState`` axis — ``_create_entity``
+    #     calls ``_sanitize_props`` (``sdk.py:54508``), which refuses through
+    #     ``_refuse_inconsistent_goal_ending`` (``sdk.py:9546``) →
+    #     ``_goal_successor_named`` (``sdk.py:6893``), pinned on the CREATE door by
+    #     ``tests/test_13035_goal_ending_consistency.py:1477``. What has no check
+    #     there is the ``status``-carrier, which ``sdk.py:54520-54522`` states
+    #     outright ("a born-superseded create that names the status stays
+    #     writable"), and ``sdk.py:6528-6531`` records the consequence
     #     ("``create_object``/``create_subject`` have NO second check … so those
-    #     rows were born ``superseded`` naming nobody"). ``_supersede_entity``
-    #     (``sdk.py:26058``, refusing at ``sdk.py:26241-26251``) IS a third check
-    #     and refuses an empty stripped name, but it is ONE door, not every door,
-    #     and it is not the create door. So this guard closes a LIVE wrong-row move
-    #     that a blank carrier and a blank-named ``:Object`` can reach together,
-    #     not a raw/imported shape alone.
+    #     rows were born ``superseded`` naming nobody"). The naming check on the
+    #     UPDATE door is ``_assert_supersession_names_a_successor``
+    #     (``sdk.py:55314``, called from one site, ``sdk.py:56726``), and
+    #     ``_supersede_entity`` (``sdk.py:26058``, refusing at
+    #     ``sdk.py:26241-26251``) refuses an empty stripped name on ITS door — but
+    #     neither is the create door. So this guard closes a LIVE wrong-row move
+    #     that a STATUS-ONLY blank carrier and a blank-named ``:Object`` can reach
+    #     together, not a raw/imported shape alone.
     #
     # ⛔ THE TWO GUARDS ARE A PAIR, and that is stated because it was MEASURED:
     # removing EITHER side alone leaves 70/70 green across
