@@ -132,7 +132,7 @@ def test_a_shared_client_serves_a_later_projection_after_an_earlier_close():
     """
     ep = _lane()
     first = _projection("test_shared_conn_seq", endpoint=ep)
-    first.g.query("RETURN 1")
+    first.g.ro_query("RETURN 1")
     client = first.db
     pool = client.connection.connection_pool
     conn = pool.get_connection()

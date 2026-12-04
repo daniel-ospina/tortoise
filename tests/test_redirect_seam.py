@@ -408,7 +408,7 @@ def test_redirect_connection_boundedness(uri_env):
         # the loop drops the projection. So this one holds the pool STRONG, takes
         # the connections it owns, closes, and requires every `_sock` to be gone.
         owned.append(FalkorProjection(_tmp_db("seam-conn-disconnect.db")))
-        owned[0].g.query("RETURN 1")
+        owned[0].g.ro_query("RETURN 1")
         pool = owned[0].db.connection.connection_pool
         connections = (list(pool._available_connections)
                        + list(pool._in_use_connections))
