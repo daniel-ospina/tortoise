@@ -27267,8 +27267,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # LITERAL HERE — a loop over `_VALUE_LONG` ITSELF cannot detect a deletion,
         # because deleting an entry removes it from the loop the witness iterates:
         # the witness shrinks with the thing it watches. Measured, review round
-        # 23: the first cut of this witness iterated the set and stayed `12
-        # passed` with `--data` deleted. That matters because the direction of the
+        # 23: the first cut of this witness iterated the set and stayed GREEN with
+        # `--data` deleted. Deliberately no count — one written here had already
+        # drifted. That matters because the direction of the
         # loss is the UNSAFE one: an unlisted option is walked as a BOOLEAN, its
         # value becomes a URL position, and `"$PRODUCT_PAGE_URL" --data
         # "$CANONICAL_PRODUCT_URL"` is then SELECTED as the product-page read — a
@@ -27317,6 +27318,54 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             assert "NAMES the canonical URL" in refused, (
                 f"`{flag}` is listed in `_VALUE_LONG` as VALUE-TAKING, but its "
                 "value was not walked past: the canonical URL was taken as a "
+                "positional URL argument and the line was SELECTED over a body "
+                "that fetches a different page — the UNSAFE direction this "
+                f"lexicon exists to prevent: {refused!r}")
+
+        # ⛔ AND THE SHORT LEXICON GETS THE SAME LITERAL INVENTORY, ONE LETTER AT A
+        # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
+        # direction, but a letter with no case of its own was invisible to the
+        # class (`E` is listed twice in the string; an earlier round pinned `D`
+        # alone). No count here either — one written in this spot had already
+        # drifted. Measured, review round 24: deleting `H`, `E`, `d`,
+        # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
+        # `y`, `o` or `w` EACH left the class GREEN, and the loss is not
+        # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
+        # "$CANONICAL_PRODUCT_URL" "$PRODUCT_PAGE_URL"')` returns BOTH words, so
+        # a line that sends the reference as a header and fetches a DIFFERENT page
+        # is SELECTED as the product-page read and every drive grades the wrong
+        # line green. The neighbouring `-H` case does not cover it: its value is
+        # `Referer: $CANONICAL_PRODUCT_URL`, which is refused with or without `H`.
+        # The literal string is written out here for the same reason the long
+        # inventory is: a loop over `_VALUE_SHORT` shrinks with the set it watches.
+        value_short_inventory = "oweEHdXmAbcuxTFEKUrzYytDCQP"
+        short_missing = sorted(set(value_short_inventory) - set(self._VALUE_SHORT))
+        assert not short_missing, (
+            f"`_VALUE_SHORT` no longer lists {short_missing} as VALUE-TAKING. The "
+            "walk then treats the letter as a BOOLEAN, its value becomes a "
+            "positional URL, and a body fetching a DIFFERENT page can be "
+            "SELECTED as the product-page read — the UNSAFE direction this "
+            "lexicon exists to prevent. The inventory is literal above because a "
+            "loop over the set cannot detect a deletion from the set")
+        # No local void-witness assert here on purpose: the variant loop above
+        # already refuses a body whose status read has stopped carrying
+        # `"$CANONICAL_PRODUCT_URL"` (`the {label} variant changed nothing`), so a
+        # second copy in this loop could never be the row that reds — dead weight
+        # that reads as coverage. Measured, review cycle 4: rewriting the
+        # workflow's status read to `"${CANONICAL_PRODUCT_URL}"` reds the variant
+        # loop, long before this loop is reached.
+        for letter in sorted(set(value_short_inventory)):
+            body_letter = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"',
+                f'"$PRODUCT_PAGE_URL" -{letter} "$CANONICAL_PRODUCT_URL"'))
+            refused = ""
+            try:
+                self._status_read_span(body_letter)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"`-{letter}` is listed in `_VALUE_SHORT` as VALUE-TAKING, but "
+                "its value was not walked past: the canonical URL was taken as a "
                 "positional URL argument and the line was SELECTED over a body "
                 "that fetches a different page — the UNSAFE direction this "
                 f"lexicon exists to prevent: {refused!r}")
