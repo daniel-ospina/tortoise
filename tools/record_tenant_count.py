@@ -1,0 +1,302 @@
+"""Is there a ROW in the record for THIS tenant — asked through the tenant boundary.
+
+`#15170` was filed on a measurement that read
+
+    point (0, 0) · graph_event (0, 0) · session (0, 0) · source (0, 0) ·
+    relation (0, 0) · object 0 · subject 0        → (rows, distinct orgs)
+
+and concluded *"nothing has ever landed in them"*. The record was in fact being
+written and committed at that moment (`/health` → `record_writes_applied: 3099`,
+`record_last_write_at` equal to the instant of the read). The zero was the
+RECORD'S TENANCY BOUNDARY working exactly as designed: `public` record tables
+carry RLS keyed on `current_setting('app.current_org_id', true)`, and an unset
+GUC makes `USING` see NULL — which Postgres reads as "no rows", never as an
+error (`supabase/migrations/20261025000001_record_tenancy_role_and_guc.sql`,
+item 4; pinned with an anti-vacuity guard in
+`supabase/tests/20261022000001_record_tenancy_posture.sql` §8). Only
+`record_projection.scope_connection()` sets that GUC, transaction-locally, and
+only the record's two doors call it.
+
+So the one command an operator reaches for is the one command that CANNOT
+answer. This tool is the answer, and it is also the demonstration:
+
+    raw    — the count with NO tenant GUC: what an ad-hoc `psql "$DSN" -c
+             'select count(*) …'` sees. Under the app role this is 0 for every
+             table, over a populated record.
+    scoped — the same count after `scope_connection()`: the population.
+
+Both are printed on the SAME connection in the SAME transaction, so
+`raw 0 / scoped N` is not a coincidence — it is the boundary, measured. That
+pair is the single most useful thing this tool emits, because it makes the
+artifact impossible to repeat silently.
+
+WHY A COUNT AND NOT `read_record_view`. The question is "is this tenant's
+record empty?", not "what is in it": a per-table `count(*)` is two round trips
+and no row materialisation, so it is safe to run against production and safe to
+run on a schedule. The scoping is NOT re-implemented here — it comes from
+`record_projection.scope_connection`, the one declaration, which also refuses a
+connection whose role bypasses RLS (a bypassing DSN would make `scoped == raw`
+and the whole measurement meaningless).
+
+⚠️ `--graph-resident` is what turns a count into a VERDICT. "The record has 0
+rows for this tenant" is only a defect when the GRAPH has rows for it — with no
+residency given, an empty record is reported as `EMPTY-SCOPE-UNJUDGED`, never as
+a gap. This is `#13082`'s shape taken literally: the graph is a capped
+projection, so a non-empty graph with an empty record is the one state that
+means the record lost the data.
+
+Usage
+-----
+    uv run python tools/record_tenant_count.py --org-id org_x --graph-id g_y
+    uv run python tools/record_tenant_count.py --org-id org_x --graph-id g_y \
+        --graph-resident 120 --json
+
+Exit codes
+----------
+    0  rows present for this tenant, or the scope is empty and no graph
+       residency was given (a count, not a verdict)
+    3  RECORD-GAP: the graph has rows for this tenant and the record has none
+    4  the record is NOT ARMED (no `TORTOISE_RECORD_DSN`) — a named state, and
+       emphatically not a zero
+    2  usage: a tenant half was empty, or the DSN is malformed
+    1  the record could not be read (connect, posture refusal, statement error)
+
+⛔ Never report exit 0 from this tool as "the record is healthy" without reading
+the printed counts: `RECORD-PRESENT` means at least one row in at least one
+table, which is the boundary this issue needed and not a reconciliation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import sys
+from collections.abc import Iterable
+from typing import Any
+
+#: The verdict words. Closed set — a caller matching on stdout wires these names
+#: (`--json`'s `verdict` field is the same word), so growing it is a change to
+#: whatever consumes them rather than a wording tweak.
+VERDICT_PRESENT = "RECORD-PRESENT"
+VERDICT_GAP = "RECORD-GAP"
+VERDICT_EMPTY_UNJUDGED = "EMPTY-SCOPE-UNJUDGED"
+VERDICT_NOT_ARMED = "RECORD-NOT-ARMED"
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+EXIT_GAP = 3
+EXIT_NOT_ARMED = 4
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="record_tenant_count",
+        description=(
+            "Count the record's rows for ONE (org_id, graph_id), through the "
+            "tenant boundary — and show, on the same connection, what an "
+            "unscoped count would have reported instead."
+        ),
+    )
+    p.add_argument("--org-id", required=True,
+                   help="the tenant org_id. Required, never guessed: an "
+                        "unscoped count is the #15170 trap this tool exists to "
+                        "replace, so there is no 'all orgs' mode.")
+    p.add_argument("--graph-id", required=True,
+                   help="the tenant graph_id (`public.graphs.id`, `g_<hex>`)")
+    p.add_argument("--graph-resident", type=int, default=None,
+                   metavar="N",
+                   help="how many nodes the GRAPH holds for this tenant. "
+                        "Supplying it turns the count into a verdict "
+                        "(`RECORD-GAP` when the graph has rows and the record "
+                        "has none); omitting it leaves an empty record "
+                        "UNJUDGED rather than calling it healthy.")
+    p.add_argument("--json", action="store_true",
+                   help="one JSON object on stdout (for a scheduled runner)")
+    p.add_argument("--connect-timeout", type=int, default=None,
+                   metavar="S",
+                   help="seconds to wait for the record (default: the door's "
+                        "own CONNECT_TIMEOUT_SECONDS)")
+    return p
+
+
+def _tables() -> tuple[str, ...]:
+    from tortoise.record_projection import THE_RECORD_TABLES
+
+    return THE_RECORD_TABLES
+
+
+def _count(cur: Any, table: str, *, scoped: bool,
+           org_id: str, graph_id: str) -> int:
+    """`count(*)` for one table, filtered by the tenant when `scoped`.
+
+    The filter is spelled HERE and not composed from caller input: `table` comes
+    from `THE_RECORD_TABLES` (a closed tuple of declared record tables), so the
+    identifier interpolation cannot be reached by anything a user typed.
+    """
+    if scoped:
+        cur.execute(
+            f"SELECT count(*) FROM public.{table}"
+            f" WHERE org_id = %s AND graph_id = %s", (org_id, graph_id))
+    else:
+        cur.execute(f"SELECT count(*) FROM public.{table}")
+    row = cur.fetchone()
+    if row is None:
+        raise RuntimeError(f"public.{table} returned no count row")
+    return int(row[0] if not isinstance(row, dict) else next(iter(row.values())))
+
+
+def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
+            tables: Iterable[str] | None = None) -> dict[str, Any]:
+    """Count `raw` (no GUC) and `scoped` (through the boundary) per table.
+
+    One connection, one transaction, raw FIRST: the unscoped read has to happen
+    before `scope_connection()` sets the GUC, or it is not the artifact.
+
+    Raises `RecordWriter.NotArmed`-shaped states as its own dict (never a count)
+    and lets a connect/posture/statement failure propagate — a count that cannot
+    be taken is not a zero.
+    """
+    from tortoise import record_projection, record_writer
+
+    table_list = tuple(tables) if tables is not None else _tables()
+
+    dsn = record_writer.record_dsn()  # raises RecordWriteError when malformed
+    if not dsn:
+        return {
+            "verdict": VERDICT_NOT_ARMED,
+            "armed": False,
+            "org_id": org_id,
+            "graph_id": graph_id,
+            "tables": {},
+            "note": (
+                "TORTOISE_RECORD_DSN is unset, so there is no record to count. "
+                "This is a NAMED state (record not armed) and not a zero-row "
+                "record — reporting 0 here would be the same collapse the "
+                "#15170 measurement made."
+            ),
+        }
+
+    conn = record_writer._default_connect(dsn, connect_timeout=connect_timeout)
+    try:
+        cur = conn.cursor()
+        # ── raw: no tenant GUC. This is the operator's ad-hoc psql, exactly.
+        raw = {t: _count(cur, t, scoped=False,
+                         org_id=org_id, graph_id=graph_id)
+               for t in table_list}
+        # ── scoped: the ONE declaration installs both halves — the GUC and the
+        #    role-posture refusal (a bypassing DSN makes the two equal).
+        record_projection.scope_connection(conn, org_id)
+        scoped = {t: _count(cur, t, scoped=True,
+                            org_id=org_id, graph_id=graph_id)
+                  for t in table_list}
+        if hasattr(conn, "rollback"):
+            conn.rollback()  # read-only; leave nothing open on a pooled handle
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+    total_scoped = sum(scoped.values())
+    total_raw = sum(raw.values())
+    return {
+        "verdict": None,  # decided by the caller, which knows the residency
+        "armed": True,
+        "org_id": org_id,
+        "graph_id": graph_id,
+        "tables": scoped,
+        "tables_raw": raw,
+        "rows_scoped": total_scoped,
+        "rows_raw": total_raw,
+        "rls_hid_rows": total_raw == 0 and total_scoped > 0,
+    }
+
+
+def verdict_for(result: dict[str, Any], graph_resident: int | None) -> str:
+    """The ONE place a count becomes a verdict (`#13082`'s shape, literally).
+
+    An empty record is a DEFECT only when the graph holds rows for the same
+    tenant; with no residency given the honest answer is UNJUDGED, because
+    "0 rows" is a fact about two stores and a count is a fact about one.
+    """
+    if result["verdict"]:
+        return result["verdict"]
+    if result["rows_scoped"] > 0:
+        return VERDICT_PRESENT
+    if graph_resident is None:
+        return VERDICT_EMPTY_UNJUDGED
+    return VERDICT_GAP if graph_resident > 0 else VERDICT_EMPTY_UNJUDGED
+
+
+def _render(result: dict[str, Any]) -> str:
+    if result["verdict"] == VERDICT_NOT_ARMED:
+        return (f"{VERDICT_NOT_ARMED}: {result['note']}")
+    lines = [
+        f"{result['verdict']} — org_id={result['org_id']} "
+        f"graph_id={result['graph_id']}",
+        f"  scoped rows: {result['rows_scoped']}  "
+        f"(unscoped rows: {result['rows_raw']})",
+    ]
+    if result.get("rls_hid_rows"):
+        lines.append(
+            "  ⚠️ the unscoped count is 0 while the scoped count is not — this "
+            "IS the #15170 artifact: the tenant GUC is the difference, and an "
+            "ad-hoc `psql` on this DSN cannot see the rows.")
+    width = max((len(t) for t in result["tables"]), default=0)
+    for table, scoped in sorted(result["tables"].items()):
+        raw = result["tables_raw"].get(table, 0)
+        lines.append(f"  {table:<{width}}  scoped={scoped:<8} raw={raw}")
+    if result["verdict"] == VERDICT_EMPTY_UNJUDGED:
+        lines.append(
+            "  (no --graph-resident given: an empty record is UNJUDGED, not "
+            "healthy. Re-run with the graph's node count for this tenant to "
+            "get RECORD-GAP or a clean scope.)")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    org_id = (args.org_id or "").strip()
+    graph_id = (args.graph_id or "").strip()
+    if not org_id:
+        print("record_tenant_count: --org-id must be non-empty — an empty org "
+              "would fall back to an unscoped count, which is the trap",
+              file=sys.stderr)
+        return EXIT_USAGE
+    if not graph_id:
+        print("record_tenant_count: --graph-id must be non-empty — the record's "
+              "tables are keyed (org_id, graph_id) and a half pair files "
+              "nothing", file=sys.stderr)
+        return EXIT_USAGE
+
+    from tortoise.record_writer import RecordWriteError
+
+    try:
+        result = measure(org_id=org_id, graph_id=graph_id,
+                         connect_timeout=args.connect_timeout)
+    except RecordWriteError as exc:
+        print(f"record_tenant_count: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except Exception as exc:
+        print(f"record_tenant_count: the record could not be read "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        return EXIT_ERROR
+
+    result["verdict"] = verdict_for(result, args.graph_resident)
+    if args.graph_resident is not None:
+        result["graph_resident"] = args.graph_resident
+
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        print(_render(result))
+
+    if result["verdict"] == VERDICT_NOT_ARMED:
+        return EXIT_NOT_ARMED
+    if result["verdict"] == VERDICT_GAP:
+        return EXIT_GAP
+    return EXIT_OK
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry
+    raise SystemExit(main())

@@ -114,7 +114,10 @@ DO $$ … FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','eve
 ```
 
 ⇒ **Three rows exist, the app role reads zero from all ten tables, and no error is raised.** That is the
-`#15170` measurement, reproduced by a test that is green in CI.
+`#15170` measurement, reproduced by a test that is green in CI **and** reproduced live on a real
+PostgreSQL 16 carrying these same migrations — see
+[`reproduction.md`](reproduction.md), where the operator's literal command answers `point=0` /
+`distinct orgs=0` over a table that holds 1 row, and the scoped count through the door answers `1`.
 
 ### The reported shape matches the artifact exactly, not a partial one
 
@@ -211,5 +214,29 @@ would have saved:
    change) is that guard: it sets the GUC through `scope_connection()`, refuses to report a bare
    unscoped number as if it were a population, and prints the tenant it measured.
 
+   It measures **both** counts on one connection in one transaction and prints the pair, so the artifact
+   is not merely avoided — it is *shown*: `scoped rows: 2 (unscoped rows: 0)` on a populated record is
+   the `#15170` reading beside its correction. `--graph-resident N` turns the count into a verdict:
+   `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record has none,
+   `EMPTY-SCOPE-UNJUDGED` (exit `0`) when no residency was supplied — because a count is a fact about
+   one store and emptiness is a fact about two (`#13082`'s shape, literally). Verified against a real
+   PostgreSQL 16 with these migrations: `RECORD-PRESENT` on a seeded row, `RECORD-GAP` after deleting
+   it (`reproduction.md` §§4-5).
+
 ⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
 fetched here anonymously; `docs/infra-runbook.md` §9 owns the operator procedure.
+
+### The signal, run
+
+```bash
+# per-tenant, through the boundary — the question #15170 thought it had answered
+uv run python tools/record_tenant_count.py \
+    --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
+    --graph-resident "$(<the graph's node count for this tenant>)"
+# exit 0 RECORD-PRESENT / EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
+```
+
+Wiring it to an alert is deliberately NOT done here: the surface it hangs off (`/health` → `.record`)
+already publishes `ok`, `degraded_reasons`, `record_last_write_at` and `record_writes_applied`, and
+choosing the pager is an operational decision this lane does not own. What was missing was the
+*question*, and it now has one executable answer.
