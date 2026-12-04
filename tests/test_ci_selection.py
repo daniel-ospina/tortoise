@@ -13540,6 +13540,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the pool is UNCHANGED from `main`'s. The pool delta over `origin/main` is ONE added "
         "`core` registration.\nfast_shards: 11\n",
+        # ⛔ ⛔ AND THIS ONE CARRIES NO `key for key` / `row for row` TAIL ON PURPOSE (review cycle
+        # 13, P3, measured): the `IDENTICAL` alternative was UNPINNED, because BOTH fixtures that
+        # looked aimed at it also carry a tail the `row/key for row/key` alternative matches — so
+        # neutralising the `IDENTICAL` branch left the arm GREEN, while `the pool on this tree is
+        # IDENTICAL to `main`'s` (no tail) was a FALSE PASS one word away. This sentence is refused
+        # by the `IDENTICAL` alternative ALONE; verified by neutralising every other branch in turn.
+        "the pool on this tree is IDENTICAL to `main`'s. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
         # ⛔ AND THE TWO SPELLINGS CYCLE 12 MEASURED AS STILL-GREEN (P3): both are FALSE at this
         # head — the pool carries one added registration — and both were ACCEPTED, because the
         # `IDENTICAL` alternative needs its adjective and the negated-count alternative needs the
