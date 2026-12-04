@@ -621,8 +621,38 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
     stripped dict — "the name is not the symbol", the identical asymmetry one
     name over. The caller passes an EMPTY consumer set when a consumer's name is
     shadowed, so a shadowed consumer is simply not trusted.
+
+    ⛔ TWO BINDING FAMILIES PRODUCE NO ``ast.Name`` AND WERE INVISIBLE HERE
+    (review cycle 6, MEASURED). ``_binds_through_a_pattern`` was applied only to
+    the LOCAL's name inside ``_resolves_to_the_bounded_resolver``, never to the
+    two symbols ``_carries_a_read_bound`` trusts by identifier — and a LAMBDA's
+    parameters were never inspected at all (the parameter check below is on
+    ``FunctionDef``/``AsyncFunctionDef`` only). Both certified BOUNDED while the
+    constructor received no read bound:
+
+        match (lambda: {}):
+            case _bounded_server_socket_kwargs: pass      # binds the RESOLVER name
+        def f():
+            socket_kwargs = _bounded_server_socket_kwargs()   # -> {} at runtime
+            guarded_client(F, host='h', **socket_kwargs)      # scan said BOUNDED
+
+        def f():
+            g = (lambda _bounded_server_socket_kwargs:
+                 guarded_client(F, host='h', **_bounded_server_socket_kwargs()))
+            g(lambda: {})                                     # scan said BOUNDED
+
+    So the pattern family is graded FIRST, for whatever ``name`` the caller asks
+    about, and ``ast.Lambda`` parameters join the parameter check.
     """
+    if _binds_through_a_pattern(tree, name):
+        return True
     for node in ast.walk(tree):
+        if isinstance(node, ast.Lambda):
+            params = [*node.args.posonlyargs, *node.args.args,
+                      *node.args.kwonlyargs, node.args.vararg, node.args.kwarg]
+            if any(param is not None and param.arg == name for param in params):
+                return True
+            continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name == name:
                 return True
@@ -1351,6 +1381,45 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
             "    socket_kwargs = _bounded_server_socket_kwargs()\n"
             f"    guarded_client(F, host='h', **socket_kwargs{tail})\n"), \
             f"{why} must be refused: the guard grades the whole keyword list"
+
+    # ⛔ TWO BINDING FAMILIES PRODUCE NO `ast.Name`, SO THEY WERE INVISIBLE TO THE
+    # SYMBOL CHECK UNLESS THE LOCALS RULE HAPPENED TO CATCH THEM (review cycle 6,
+    # MEASURED). `_binds_through_a_pattern` was applied only to the LOCAL's name,
+    # never to the symbols trusted by identifier — and a LAMBDA's parameters were
+    # never inspected at all. Both certified BOUNDED for a construction that
+    # received no read bound.
+    assert not _bound_in(
+        "match (lambda: {}):\n"
+        "    case _bounded_server_socket_kwargs: pass\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a `match` capture that binds the RESOLVER's name must refuse — the pattern "
+         "family produces no ast.Name, so it is graded for the trusted symbols too")
+    assert not _bound_in(
+        "match (lambda d: d):\n"
+        "    case _shared_server_client_key: pass\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    _shared_server_client_key(socket_kwargs)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("the same capture on a CONSUMER's name must refuse — an exemption keyed on a "
+         "name is not a guarantee about what the callee does")
+    assert not _bound_in(
+        "def f():\n"
+        "    g = (lambda _bounded_server_socket_kwargs:\n"
+        "         guarded_client(F, host='h', **_bounded_server_socket_kwargs()))\n"
+        "    g(lambda: {})\n"), \
+        ("a LAMBDA parameter that binds the resolver's name must refuse — the "
+         "parameter check on FunctionDef/AsyncFunctionDef never saw a Lambda")
+    # …and a lambda whose parameters are unrelated still passes, so the rule is not
+    # satisfied by refusing every lambda.
+    assert _bound_in(
+        "def f():\n"
+        "    from tortoise.projection import _bounded_server_socket_kwargs\n"
+        "    g = (lambda x: guarded_client(F, host='h', "
+        "**_bounded_server_socket_kwargs()))\n"), \
+        "an unrelated lambda parameter does not shadow the resolver"
 
     # ⛔ AND THE SCOPE HOLE A THIRD REVIEWER MEASURED: `_enclosing_function` walked
     # `FunctionDef`/`AsyncFunctionDef`/`Module` only, so a LAMBDA PARAMETER that
