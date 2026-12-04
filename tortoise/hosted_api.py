@@ -12155,7 +12155,8 @@ def _carry_allowances(org: dict, resource: str) -> dict:
 
 
 def _check_org_limit(org: dict, resource: str, *,
-                     slot_credit: int = 0, sdk=None) -> None:
+                     slot_credit: int = 0, sdk=None,
+                     truth_carried: bool = False):
     """Enforce per-org limits. Raises 402 (payment required) when at capacity.
 
     resource: 'points' | 'api_keys' | 'sessions' | 'users' | 'graphs'
@@ -12224,6 +12225,21 @@ def _check_org_limit(org: dict, resource: str, *,
     #resolved by `quota.resolve_org_limits` — the REST lanes build their dicts
     #from their own store reads and never read those columns, and an uncarried
     #allowance is UNLIMITED to the gate (see `tortoise/allowance_gate.py`).
+
+    ``truth_carried`` (#13134) is the DOOR's declaration that this request
+    reaches the RECORD before any derived store, so an over-cap ``graph_storage``
+    reading must decline the CACHE rather than refuse the request (#13829's
+    two-armed rule). Only the CAPTURE door passes it today, and only with a
+    measured proof: ``record_writer.record_holds_turns`` says the record can hold
+    this capture's turns, the ``SessionRecorded`` append precedes the ``:Session``
+    MERGE, and the ``TurnsRecorded`` carrier precedes every fold. Passing it
+    without that proof would let a graph-only capture lose its transcript, which
+    is why the default is ``False`` and the refusal stays.
+
+    RETURNS the :class:`~tortoise.allowance_gate.CacheFoldDenial` the gate
+    published, or ``None``. It is returned rather than left in a ContextVar
+    because the fold runs in a DIFFERENT context (see the return statement), and
+    ``_check_org_limit_off_loop`` forwards it across the offload seam.
 
     ⚠️ For a resource in ``ALLOWANCE_GATED_RESOURCES`` that fill is ONE
     control-plane read, so an ``async def`` request path MUST run this call off
@@ -12372,8 +12388,9 @@ def _check_org_limit(org: dict, resource: str, *,
         # `max_points`, so an eager resolve was measured as 0 -> 1 `_make_sdk` per
         # capture, 764 us of it embedded, on the event loop — for a count that
         # never ran. A caller that DOES pass `sdk=` has already paid it.
-        enforce_org_limit(
+        cache_fold = enforce_org_limit(
             org, resource, slot_credit=slot_credit, sdk=sdk,
+            truth_carried=truth_carried,
             sdk_factory=(None if sdk is not None
                          else (lambda: _gate_sdk_for(org, resource))))
     except QuotaExceededError as e:
@@ -12401,6 +12418,16 @@ def _check_org_limit(org: dict, resource: str, *,
         # fault is never double-logged — and the off-loop twin emits the SAME
         # body, because one fault must not have two answers (#9567 round 12).
         _raise_quota_check_failed(org_id, resource, e)
+    # #13134: the gate's cache-fold verdict, threaded OUT rather than only left
+    # in this context's ContextVar. The capture door's FOLD runs in a different
+    # context (a capture-pool submission under a copy of the request's), so a
+    # ContextVar set here would be invisible there — `_check_org_limit_off_loop`
+    # returns this to its caller, which hands it to the write lane and re-publishes
+    # it (`allowance_gate.publish_cache_fold_denial`). ``None`` on every arm that
+    # published nothing: an under-cap reading, an unarmed dimension, a dimension
+    # this door does not gate, and every resource but ``sessions``/``points``/
+    # ``documents``.
+    return cache_fold
 
 
 async def _carry_allowances_off_loop(org: dict, resource: str, *,
@@ -12475,7 +12502,8 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
 
 async def _check_org_limit_off_loop(org: dict, resource: str, *,
                                     op: str = "check_org_limit.points",
-                                    sdk=None, unavailable=None) -> None:
+                                    sdk=None, unavailable=None,
+                                    truth_carried: bool = False):
     """``_check_org_limit`` for an ``async def`` door — each read on ITS lane.
 
     ``unavailable`` (#10967) reaches the CARRY only (``_carry_allowances_off_loop``,
@@ -12551,8 +12579,15 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     """
     carried = await _carry_allowances_off_loop(org, resource, op=op,
                                               unavailable=unavailable)
-    await _graph_offload(
-        lambda: _check_org_limit(carried, resource, sdk=sdk), op=op)
+    # #13134: the gate runs inside `_graph_offload`, i.e. under a COPY of this
+    # context — a `CacheFoldDenial` it sets there cannot reach this caller, and a
+    # verdict left inside the copy cannot leak out either. So the value is
+    # RETURNED and handed on as DATA; the fold that must honour it (the capture
+    # write lane) runs in yet another submission, and `_capture_session_impl`
+    # re-publishes it into the request context for the folds that ride there.
+    return await _graph_offload(
+        lambda: _check_org_limit(carried, resource, sdk=sdk,
+                                 truth_carried=truth_carried), op=op)
 
 
 def _ingest_rate_limited(admission, *, resource: str) -> HTTPException:
@@ -24594,9 +24629,70 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # threading `meters=` through `quota.enforce_org_limit` (it calls
     # `enforce_allowances(limits, org_id=…, resource=…)` with no meter
     # override). Filed rather than absorbed: #10949.
-    await _check_org_limit_off_loop(org, "sessions",
-                                    op="check_org_limit.sessions", sdk=sdk,
-                                    unavailable=_capture_control_plane_unavailable)
+    # ⛔ #13134 — THIS DOOR NOW DECLARES WHETHER ITS WRITE IS TRUTH-CARRIED, and
+    # that declaration is MEASURED, not assumed. `graph_storage` gates
+    # `sessions` too (it used to be a bypass: `enforce_allowances` returns
+    # before reading the meter for a resource the dimension does not declare,
+    # so an over-cap tenant's capture was never compared while its `points`
+    # writes refused). The owner ruling of 2026-11-23 (relayed on #13134) says
+    # the product does not refuse on RAM alone — the excess moves off the
+    # projection — so the over-cap arm must be the FOLD's, not a refusal.
+    #
+    # The proof, and WHERE it comes from (`record_writer.record_holds_turns`, the
+    # SAME predicate the turn writer and the read doors ask): a durable journal,
+    # an armed record DSN, a resolved tenant and a closed connect breaker mean the
+    # record can hold this capture's turns. In that state the ORDER is
+    # record-first, measured on the two writers this door calls:
+    #   * `SessionRecorded` is appended BEFORE the `:Session` MERGE
+    #     (`_write_session_and_turns`, #9206), and
+    #   * the `TurnsRecorded` carrier is emitted in place of the graph turn batch
+    #     (`_write_capture_turns`'s `_record_first` lane, #10000) — so the turn
+    #     `:Point`s are record-projected and the cache never sees them.
+    # With that proof the gate serves the capture and returns a
+    # `CacheFoldDenial`; without it the graph IS the turns' only durable copy, the
+    # declaration is False, and the cap refuses exactly as #13829 requires.
+    #
+    # ⚠️ The predicate is asked AGAIN inside the writer (it owns the decision
+    # `#10000` requires be made at the write, not at the door): if it flipped
+    # between here and the write — the breaker tripped mid-capture — the cache
+    # write runs anyway, because truth outranks the cap.
+    from tortoise.record_writer import record_holds_turns
+
+    _capture_journal = sdk._get_event_log()
+    _capture_truth_carried = record_holds_turns(
+        journal_configured=_capture_journal is not None,
+        durable=(_capture_journal is not None
+                 and getattr(_capture_journal, "durable", True)),
+        tenant=getattr(sdk, "_record_tenant", None))
+    # ⛔ DOOR ENTRY CLEARS, DOOR EXIT PUBLISHES (the #13829 freshness rule). The
+    # clear is what keeps a verdict from an EARLIER capture in this context — a
+    # test that calls this impl twice, the MCP bridge under one `asyncio.run` —
+    # from being inherited by this request's worker copies. The publish is the
+    # other half: the gate ran under a COPY of this context (`_graph_offload`),
+    # so its ContextVar cannot reach us; the RETURNED verdict is re-published
+    # HERE, and every cache fold this request submits from now on inherits it.
+    from tortoise.allowance_gate import (
+        clear_cache_fold_denial,
+        publish_cache_fold_denial,
+    )
+
+    clear_cache_fold_denial()
+    _capture_cache_denial = await _check_org_limit_off_loop(
+        org, "sessions", op="check_org_limit.sessions", sdk=sdk,
+        unavailable=_capture_control_plane_unavailable,
+        truth_carried=_capture_truth_carried)
+    publish_cache_fold_denial(_capture_cache_denial)
+    if _capture_cache_denial is not None:
+        # The capture is SERVED (the record will hold it) and the CACHE declines
+        # its points. Loud, because the degradation is otherwise only visible in
+        # the gate's own warning: this is the arm the 2026-11-23 ruling asks for
+        # — the excess moves off the projection, the turn is not refused.
+        _logger.warning(
+            "capture of session %s: the DERIVED cache is over its %s allowance "
+            "(#13134) — serving the capture to the RECORD and declining the "
+            "cache fold (used=%s, hard stop=%s)",
+            body.session_id or "<new>", _capture_cache_denial.dimension,
+            _capture_cache_denial.used, _capture_cache_denial.limit)
 
     # #4051 §3.1 — the per-org ingest allowance, on the CAPTURE lane too.
     #
@@ -24772,6 +24868,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         source=body.source,
         actor_user_id=_actor_uid, machine_id=body.machine_id,
         model=body.model, session_existed=session_existed,
+        # #13134: the gate's cache-fold verdict, carried as DATA into the write
+        # lane — the fold it describes runs in THIS submission's own context, so
+        # the request's re-published verdict does not reach it.
+        cache_fold_denial=_capture_cache_denial,
         embed_fn=lambda texts: _capture_turn_embeddings(
             texts, proj.required_embedding_dim),
         # #8488 scope 1: the enriched ``embeddingText`` (owner ruling #8932),
