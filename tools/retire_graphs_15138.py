@@ -377,6 +377,27 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
         # exists after the first — requiring it here would make the stage
         # unreachable and push the operator into hand-editing the ledger.
         #
+        # ⛔ The window and the tombstone are read from the ROW, not from the
+        # presence of a stage name. `--row ''` can clear `tombstoned`'s
+        # observation, and a gate that only checked `tombstone_verified` being
+        # recorded then armed a store-wide purge with the window unmeasured —
+        # the clear the tool's own refusal printed as the remedy.
+        tomb_row = done.get("tombstoned", {}).get("row_observed")
+        if not isinstance(tomb_row, dict):
+            return False, (
+                "the purge needs the TOMBSTONE row still recorded — its "
+                "`deleted_at` is the only source of the restore window, and a "
+                "purge inside that window erases nothing while deleting the "
+                "dumps of the tombstones it skipped. Re-record `tombstoned` "
+                "with the row as it reads now.")
+        bad_tomb = _predicate_failures(tomb_row)
+        if bad_tomb:
+            return False, (
+                "the recorded tombstone row no longer satisfies the predicate: "
+                f"{'; '.join(bad_tomb)}. The purge SKIPS such a row, so a 2xx "
+                "would attest a step that did not happen — re-record what the "
+                "row reads now.")
+        #
         # The purge is STORE-WIDE (`run_graph_purge(org_ids=None)`), so a gate
         # that checks only this graph's copy-out under-protects the blast
         # radius: it erases every expired tombstone in every org, and their
@@ -746,15 +767,16 @@ def main(argv: list[str] | None = None) -> int:
     _COPY_FIELD_STAGE = (("copied_out_to", "dumped_verified"),
                          ("dumped_copy_path", "tombstone_verified"))
     if args.cmd == "record":
-        # ⛔ `--row` is read only where a gate reads a row: the two OWNED stages
-        # plus `tombstone_verified` (whose gate reads the row from `tombstoned`
-        # — so a row given THERE is a silent no-op of the same class as a
-        # copy-out on the wrong stage).
-        if args.row and args.stage not in (*_ROW_OWNERS, "tombstone_verified"):
-            print(f"⛔ --row is read only on {', '.join(_ROW_OWNERS)} "
-                  f"(`tombstone_verified` reads the row from `tombstoned`); you "
-                  f"passed --stage {args.stage}, where no gate reads it. Record "
-                  f"the observation in --evidence instead.", file=sys.stderr)
+        # ⛔ `--row` is read only on the two stages that OWN a row. Note
+        # `tombstone_verified` is NOT one of them: its gate reads the row out of
+        # `tombstoned`, so a row given there is a silent no-op — the same class
+        # as a copy-out on the wrong stage.
+        if args.row and args.stage not in _ROW_OWNERS:
+            print(f"⛔ --row is read only on {', '.join(_ROW_OWNERS)} — "
+                  f"`tombstone_verified` verifies the row recorded on "
+                  f"`tombstoned`. You passed --stage {args.stage}, where no gate "
+                  f"reads a row: its observation belongs in --evidence.",
+                  file=sys.stderr)
             return 2
         for field, owner in _COPY_FIELD_STAGE:
             if getattr(args, field, None) is not None and args.stage != owner:
@@ -788,14 +810,6 @@ def main(argv: list[str] | None = None) -> int:
                 print("--row must be a JSON OBJECT (one row, as observed)",
                       file=sys.stderr)
                 return 2
-        # Parsed BEFORE the gate: a stage whose evidence IS the row cannot have
-        # its gate read that row out of the ledger entry it is about to write.
-        ok, why = gate(graph, args.stage, ledger,
-                       reopen_11469=getattr(args, "reopen_11469", None),
-                       recording=True, row=observed)
-        if not ok:
-            print(f"⛔ refusal: {why}", file=sys.stderr)
-            return 2
         rec: dict[str, Any] = {"evidence": args.evidence}
         # '' CLEARS the field (see the refusal below); only a non-empty path
         # is written.
@@ -826,13 +840,19 @@ def main(argv: list[str] | None = None) -> int:
                     # `tombstone_verified` would pass on a row read BEFORE the
                     # namespace came back, and the purge's restore-window would
                     # measure from that stale `deleted_at`.
+                    # ⛔ `purged` offers no clear: `record --stage purged`
+                    # REQUIRES a row, so `--row ''` would be refused by the
+                    # gate anyway — and a refusal that prints an unusable
+                    # remedy is how an operator ends up hand-editing the ledger.
+                    clear_hint = ("" if args.stage == "purged"
+                                  else " or --row '' to clear it")
                     print(f"⛔ {graph}:{args.stage} already records a "
                           f"row_observed and this call would keep it. Re-supply "
                           f"--row with the row as it reads NOW (a re-tombstone, "
                           f"or a SECOND purge, is a new observation — carrying "
                           f"the old stamp forward would attest the first event "
-                          f"under the second's evidence), or --row '' to clear "
-                          f"it.", file=sys.stderr)
+                          f"under the second's evidence){clear_hint}.",
+                          file=sys.stderr)
                     return 2
                 elif isinstance(prev.get(field), dict):
                     rec[field] = prev[field]
@@ -852,10 +872,13 @@ def main(argv: list[str] | None = None) -> int:
                       f"corresponds to the dump you verified, or {flag} '' to "
                       f"clear it.", file=sys.stderr)
                 return 2
-        # ⛔ Validate the PROJECTED ledger, not the pre-write one: a `record`
-        # that CREATES the two-different-copies state used to exit 0 and leave
-        # every later gate refusing — and the clear it told the operator to use
-        # was itself blocked by that state.
+        # ⛔ Validate the PROJECTED ledger, and ONLY it. A `record` that CREATES
+        # the two-different-copies state used to exit 0 and leave every later
+        # gate refusing; validating the pre-write ledger as well was worse —
+        # once the state existed, the pre-write view refused every repair the
+        # message named, so no in-tool route out of it existed. The projection
+        # carries every precondition the pre-write view did AND the pending
+        # fields, so it is strictly more informed.
         projected = {**ledger, "stages": {**ledger.get("stages", {}),
                                           args.stage: rec}}
         ok, why = gate(graph, args.stage, projected,

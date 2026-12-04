@@ -599,7 +599,10 @@ def test_an_unreadable_deleted_at_does_not_skip_the_restore_window():
     ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
                       acknowledge_store_wide=True, now=1796400000.0)
     assert ok is False
-    assert "CANNOT BE CHECKED" in why
+    # the refusal now names the row as the problem, one step earlier and with
+    # the same conclusion: the window cannot be computed, so the purge is not
+    # armed (cycle-7 P1: it used to be SKIPPED when the row was cleared)
+    assert "restore window" in why or "not a readable timestamp" in why
 
 
 def test_a_tombstone_row_with_an_unreadable_stamp_is_not_verified():
@@ -873,7 +876,66 @@ def test_a_row_reserved_for_a_stage_that_reads_none_is_refused(capsys):
     rc = rg.main(["record", "--graph", "acl-verify", "--stage", "frozen",
                   "--evidence", "frozen", "--row", '{"note": "nobody reads this"}'])
     assert rc == 2
-    assert "no gate reads it" in capsys.readouterr().err
+    assert "no gate reads a row" in capsys.readouterr().err
+
+
+def test_a_row_on_tombstone_verified_is_refused_because_nothing_reads_it(capsys):
+    """MEASURED P2 (cycle 7): the previous commit allowed a row here while its
+    own message said the gate reads the row from `tombstoned` — so it accepted a
+    row no gate ever looks at and called it `recorded`."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "tombstone_verified", "--evidence", "row recorded here",
+                  "--row", '{"id": "g_NOT-THE-GRAPH", "kind": "nonsense"}'])
+    assert rc == 2
+    assert "recorded on `tombstoned`" in capsys.readouterr().err
+
+
+def test_clearing_the_tombstone_row_disarms_the_purge(capsys):
+    """MEASURED P1 (cycle 7): the clear form the tool prints as the remedy left
+    `tombstone_verified` recorded with NO row, and the purge gate — which read
+    the window only when a row happened to be there — then ARMED a store-wide
+    purge with the window unmeasured."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    assert rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                   acknowledge_store_wide=True, now=1796400000.0)[0] is True
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "tombstoned",
+                    "--evidence", "the namespace came back", "--row", ""]) == 0
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is False
+    assert "TOMBSTONE row" in why
+
+
+def test_a_conflicted_ledger_can_still_be_repaired(capsys):
+    """MEASURED P1 (cycle 7): the pre-write gate ran on the UNREPAIRED ledger, so
+    once the two-copies conflict existed every `record` was refused — including
+    the repair its own message named — leaving hand-editing as the only exit."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    led = rg.read_ledger("acl-verify")
+    led["stages"]["tombstone_verified"]["dumped_copy_path"] = "/archive/OTHER.dump"
+    rg.write_ledger("acl-verify", led)          # a ledger an older revision wrote
+    # the repair the message names:
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "re-taken dump",
+                  "--copied-out-to", "/archive/OTHER.dump"])
+    assert rc == 0
+    assert rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                   acknowledge_store_wide=True, now=1796400000.0)[0] is True
+
+
+def test_purged_does_not_offer_a_clear_it_would_refuse(capsys):
+    """MEASURED P2 (cycle 7): the refusal printed `--row '' to clear it` for
+    `purged` too, where the clear is (rightly) refused — an unusable remedy is
+    how an operator ends up hand-editing the ledger."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                    "--evidence", "first", "--row",
+                    json.dumps(_purged_row())]) == 0
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                  "--evidence", "second"])
+    assert rc == 2
+    assert "--row ''" not in capsys.readouterr().err
 
 
 def test_a_peer_graph_with_conflicting_copies_blocks_the_store_wide_purge():
