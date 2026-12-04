@@ -890,6 +890,15 @@ class TortoiseEP:
                        msg_alpha: float, msg_beta: float,
                        rel_type: str = "IMPL") -> None:
         key = (op_id, claim_id, rel_type)
+        # #15151: the scenario arm records which claims a factor actually MOVED.
+        # The cache KEY is not that record — `_load_cache` manufactures a
+        # `(0.0, 0.0)` slot for every incoming edge even when the edge carries no
+        # message at all, so key-membership counts a node nothing reached. A
+        # WRITE is the event, and this is the only place a forward message is
+        # written. `run()` never sets the attribute, so it is untouched.
+        _touched = getattr(self, '_scenario_touched', None)
+        if _touched is not None:
+            _touched.add(claim_id)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
@@ -939,6 +948,13 @@ class TortoiseEP:
                             msg_alpha: float, msg_beta: float,
                             rel_type: str = "IMPL") -> None:
         key = (src_id, tgt_id, rel_type)
+        # #15151: a back-message is written ON the direct edge but bears on the
+        # SOURCE claim's posterior (see `_update_claim_posterior`), so the source
+        # is what the scenario arm's touch record must name — and, as with the
+        # forward path, a loaded `(0.0, 0.0)` slot is not a write.
+        _touched = getattr(self, '_scenario_touched', None)
+        if _touched is not None:
+            _touched.add(src_id)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
@@ -3164,6 +3180,9 @@ class TortoiseEP:
                 for cid in self._evidence
                 if cid in interior_set
             }}
+            # The write record the fallback below reads, owned for exactly the
+            # duration of this solve (dropped in the `finally` with the caches).
+            self._scenario_touched: set[str] = set()
             rng = random.Random(seed)  # NEVER the module-global stream
             if live_interior:
                 for _iteration in range(self.max_iter):
@@ -3204,28 +3223,32 @@ class TortoiseEP:
             # belief instead, at the LOWEST precedence so an explicit prior or
             # an immutable baseline still outranks it. A read, never a write.
             #
-            # ⛔ The test is "no MESSAGE reached it", not "forms no factor". A
-            # node can be a factor PARTICIPANT and still receive nothing: a
-            # single-input operator is appended as a factor and `_update_factor`
-            # returns immediately, and a `direction='->'` factor writes a message
-            # only to its TARGET (the common option->outcome wiring), so its
-            # SOURCE receives nothing at all — `'-'` and n-ary `'-'` write to
-            # neither end. Gating on "forms no factor" missed every one of those
-            # and MEASURED a bare 0.5 for a committed 0.9 option: `participants`
-            # is built from the assembled factors, not from "factors that
-            # actually moved this node". The two caches ARE that record —
-            # `_msg_cache` keys and `_back_cache` SOURCES are the two write
-            # paths that can move a node.
+            # ⛔ The test is "a factor WROTE a message for it", not "forms no
+            # factor" and NOT "has a cache slot". A node can be a factor
+            # PARTICIPANT and still receive nothing: a single-input operator is
+            # appended as a factor and `_update_factor` returns immediately, a
+            # `direction='->'` factor writes only to its TARGET (the common
+            # option->outcome wiring) so its SOURCE receives nothing, `'-'` and
+            # n-ary `'-'` write to neither end, and a factor skipped as
+            # degenerate writes nothing at all. `participants` is built from the
+            # ASSEMBLED factors, so gating on it MEASURED a bare 0.5 for a
+            # committed 0.9.
+            # ⛔ And the cache KEY is not the record either: `_load_cache`
+            # manufactures a `(0.0, 0.0)` slot for every incoming edge even when
+            # the edge carries no message (`coalesce(r.msg_alpha, 0.0)`), so
+            # key-membership counts a node nothing ever reached — MEASURED: a
+            # committed `0.2` came back as `0.5` stamped `basis: "scenario"`.
+            # The WRITE is the event, so `_write_message` / `_write_back_message`
+            # record it in `_scenario_touched` while this arm owns that set.
             #
             # Applied AFTER the solve, because "did anything move this node" is
             # only knowable then: injecting the committed belief as EVIDENCE
             # before the loop let a leftover persisted message ride along with
             # it, which is neither the committed belief nor a number any
             # assembled factor produced.
-            messaged = {cid for (_o, cid, _r) in self._msg_cache}
-            messaged |= {src for (src, _t, _r) in self._back_cache}
+            touched = getattr(self, "_scenario_touched", set())
             uncomputed = [cid for cid in live_interior
-                          if cid not in messaged and cid not in prior_evidence]
+                          if cid not in touched and cid not in prior_evidence]
             if uncomputed:
                 for cid, (_a, _b) in self._read_committed_beliefs(
                         uncomputed).items():
@@ -3236,7 +3259,7 @@ class TortoiseEP:
             for cid in live_interior:
                 a, b = self._node_cache.get(cid, (1.0, 1.0))
                 total = a + b
-                computed = cid in messaged or cid in prior_evidence
+                computed = cid in touched or cid in prior_evidence
                 nodes[cid] = {
                     # The same mean `_flush_cache` mirrors into
                     # `n.confidence`; here it is a number in a dict and goes
@@ -3260,6 +3283,7 @@ class TortoiseEP:
             # Prove the in-memory working set does not survive the call. The
             # sibling would take it to the grave anyway; deleting it here makes
             # the discard explicit and assertable.
+            self._scenario_touched = None
             self._clear_caches()
 
         ep_after = self._graph_ep_version()

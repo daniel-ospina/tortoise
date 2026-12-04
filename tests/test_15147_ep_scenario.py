@@ -933,14 +933,19 @@ def test_the_boundary_clamp_reads_the_posterior_not_the_prior(sdk_factory):
         sdk.close()
 
 
-def test_a_node_no_message_reaches_is_marked_not_computed(sdk_factory):
-    """The fallback is "no MESSAGE reached it", not "forms no factor".
+def test_a_node_no_factor_writes_a_message_for_is_marked_not_computed(sdk_factory):
+    """The fallback's test is "a factor WROTE a message", not "has a slot".
 
-    A node can be a factor PARTICIPANT and still receive nothing: `_update_factor`
-    writes a message only to the TARGET of a `direction='->'` factor — the common
-    option->outcome wiring — so its SOURCE receives nothing at all. Gated on
-    "forms no factor", that source was priced as a computation and returned a
-    bare 0.5 with `factors: 1` and nothing in the result saying so.
+    Both weaker tests were measured wrong on this graph:
+
+    * "forms no factor" — a single-input operator IS appended as a factor and
+      `_update_factor` returns immediately, so the target is never recomputed;
+    * "has a cache entry" — `_load_cache` manufactures a `(0.0, 0.0)` slot for
+      every incoming edge via `coalesce(r.msg_alpha, 0.0)`, so a node nothing
+      reached still looks messaged and comes back `0.5` stamped `"scenario"`.
+
+    The graph below is the first shape (one input edge, so no factor to solve):
+    committed `0.9` / `0.2` claims that a scenario must report, not flatten.
     """
     sdk, proj, _unused, _ids = _open(sdk_factory)
     try:
@@ -958,10 +963,43 @@ def test_a_node_no_message_reaches_is_marked_not_computed(sdk_factory):
             "direction:'->', status:'live'})-[:IMPL {idx:0}]->(t)")
         ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
         res = ep.scenario(["scn-opt", "scn-out"])
-        opt = res["nodes"]["scn-opt"]
-        assert opt["basis"] == "scenario-committed", opt
-        assert opt["confidence"] == pytest.approx(0.9), opt
-        # The TARGET did receive a message, so it IS a computation.
-        assert res["nodes"]["scn-out"]["basis"] == "scenario", res["nodes"]
+        # Neither node is reached by a factor that can move it: the operator has
+        # a single input, so `_update_factor` returns without writing. Both keep
+        # the belief the graph commits, and both SAY so.
+        for cid, conf in (("scn-opt", 0.9), ("scn-out", 0.2)):
+            node = res["nodes"][cid]
+            assert node["basis"] == "scenario-committed", node
+            assert node["confidence"] == pytest.approx(conf), node
+        assert res["basis"]["factors"] == 1, res["basis"]
+    finally:
+        sdk.close()
+
+
+def test_a_direction_minus_operator_moves_neither_end(sdk_factory):
+    """`direction='-'` writes to neither endpoint — both keep their belief.
+
+    MEASURED before the write-record fix: committed `0.9` claims came back `0.5`
+    stamped `"scenario"`, i.e. published as calculations this call never made.
+    """
+    sdk, proj, _unused, _ids = _open(sdk_factory)
+    try:
+        for cid, ca, cb in (("scn-m1", 9.0, 1.0), ("scn-m2", 9.0, 1.0)):
+            proj.g._query(
+                "CREATE (n:Point {id:$id, is_operator:false, status:'live', "
+                "confidence:0.9, baseline_set:false, ep_alpha:$a, ep_beta:$b, "
+                "posterior_alpha:$a, posterior_beta:$b})",
+                params={"id": cid, "a": ca, "b": cb})
+        proj.g._query(
+            "MATCH (a:Point {id:'scn-m1'}), (b:Point {id:'scn-m2'}) "
+            "CREATE (op:Point {id:'scn-mx', op_type:'NAND', is_operator:true, "
+            "direction:'-', status:'live'})-[:NAND {idx:0}]->(a)")
+        proj.g._query(
+            "MATCH (op:Point {id:'scn-mx'}), (b:Point {id:'scn-m2'}) "
+            "CREATE (op)-[:NAND {idx:1}]->(b)")
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-m1", "scn-m2"])
+        for cid in ("scn-m1", "scn-m2"):
+            assert res["nodes"][cid]["basis"] == "scenario-committed", res["nodes"]
+            assert res["nodes"][cid]["confidence"] == pytest.approx(0.9), res["nodes"]
     finally:
         sdk.close()
