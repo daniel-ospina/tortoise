@@ -197,7 +197,13 @@ before an arm can be justified.
   things it carries differ from what the tool emits now, and none is a measured
   figure: `C_units.per_graph_target_at_stop_mb` was renamed to
   `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
-  the org exactly ON the stop, which the gate refuses); `B_reread` now carries
+  the org exactly ON the stop **whenever the org is over it**, which the gate
+  refuses there; ⛔ it is NOT always a refusing figure — an org already at or under
+  the stop has no excess to shed, so the boundary is the graph's whole size and
+  `admits_at_stop_boundary` is `true`, which
+  `tests/test_13989_eviction_arming.py::
+  test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit` pins);
+  `B_reread` now carries
   `mechanism`; `evidence.checked` was renamed `checked_record_rows` and a
   `searched_ranked_candidates` denominator was added (the old pair were the same
   number by construction, so "checked 200 / evicted 200" implied a population that
@@ -239,6 +245,21 @@ before an arm can be justified.
     null` is a diagnosis rather than a hole);
   * **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
     signal could not key).
+* **The read-only promise covers the FIRST QUERY too, not only the OPENER**
+  (review round 8). The flag pair below makes `FalkorProjection.__init__`
+  write-free, and that was measured at the OPEN — which is not where the next
+  `GRAPH.QUERY` happens. `count_nodes` issues one (`MATCH (n) RETURN count(n)`),
+  and FalkorDB **creates** a graph on any `GRAPH.QUERY`: measured on an embedded
+  store, `GRAPH.LIST` was `[]`, the count returned `[[0]]`, and the list then
+  held the name. So a read-only run pointed at a name the store did not hold
+  still MINTED it — the same write the pair was introduced to stop, one
+  statement later — and a typo, a wrong box or a wrong name left a stray graph
+  behind that a later `--execute` run's `reset_graph` reads as "exists". A run
+  without `--execute` now asks `GRAPH.LIST` (which does not mint) and **refuses
+  with exit 3** when the graph is absent, or when the list cannot be read at all:
+  "I could not tell whether it exists" is not a licence to create it. Pinned on a
+  real store by `tests/test_13989_eviction_arming.py::
+  test_a_read_only_run_does_not_MINT_an_absent_graph`.
 * **The read-only promise covers the OPENER too** (review round 5).
   `FalkorProjection.__init__` issues a health-probe `GRAPH.QUERY` — and on a graph
   the store does not hold, the first one CREATES it — plus schema DDL, unless it
