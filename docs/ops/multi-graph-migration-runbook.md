@@ -674,11 +674,19 @@ and an org whose sweep list raised is `sweep-unreadable`, because "not measured"
 is not "clean". It is READ-ONLY: the only commands issued are `GRAPH.LIST`, a per-graph
 `MATCH (n) RETURN count(n)` and one INSTANCE-WIDE `INFO memory`, through the write-free
 handle `reap_empty_test_graphs._read_handle` (the flag PAIR — `ensure_indexes=False`
-alone still creates a missing graph via the open-time probe, #11113). ⛔ **There is NO
-per-graph memory command: this line used to name `GRAPH.MEMORY USAGE`, and the tool never
-issues it** (`grep -c 'GRAPH.MEMORY' tools/graph_topology_census.py` reads 0). FalkorDB has no
-per-graph memory figure — `reap_empty_test_graphs._used_memory` (`conn.info("memory")`) says why —
-so the census reports no memory column at all rather than a number it cannot measure.
+alone still creates a missing graph via the open-time probe, #11113). ⛔ **The census issues no per-graph memory command — deliberately, and
+not because one does not exist.** A per-graph byte figure DOES exist:
+`GRAPH.MEMORY USAGE <graph> SAMPLES <n>`, wrapped by
+`tortoise/graph_storage.py:measure_graph_storage` (which the backup sweep's
+`_record_org_storage` calls per graph — `tortoise/backup_sweep.py:1829`). It is a SAMPLES
+ESTIMATE that is BLIND to the HNSW vector index (`graph_storage`'s caveat 3: 8.5x-21.7x
+under-report on the index share), so it is a RANGE, not an allocation. To measure a
+blind-spot graph's size, call that meter; do NOT expect the census's
+`instance_used_memory` column to answer it, and do not read `grep -c 'GRAPH.MEMORY'` in
+this tool as proof that the command does not exist — it proves only that this tool
+does not call it. ⚠️ An earlier revision of this paragraph said "There is NO per-graph
+memory command"; that was false, and it would have sent an operator away from the one
+instrument that measures the blind spots.
 
 ### 7.4 What may be retired, and in what order
 

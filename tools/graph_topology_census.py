@@ -16,10 +16,18 @@ This tool answers the question the decision needs, per graph, with LIVE counts:
         is it in the set `backup_sweep._sweep_graph_list` dumps and meters?
         how many nodes does it hold?
 
-    ⛔ NOT "how much memory": FalkorDB has no PER-GRAPH memory figure (only an
-    instance-wide `INFO memory`), so the report carries `instance_used_memory` and
-    NO per-row memory key. This line promised one until the #15138 review caught
-    it — a column nobody could measure reads as a measured zero.
+    ⛔ NOT "how much memory" — but for a sharper reason than "it cannot be
+    measured": a per-graph byte figure DOES exist on FalkorDB
+    (`GRAPH.MEMORY USAGE <graph> SAMPLES <n>`, wrapped by
+    `graph_storage.measure_graph_storage`), and the backup sweep meters every
+    graph it dumps with it (`_record_org_storage`). It is a SAMPLES ESTIMATE that
+    is BLIND to the HNSW vector index — `graph_storage`'s caveat 3, 8.5x-21.7x
+    under-report on the index share — so it is a RANGE with a caveat, not an
+    allocation, and it is scoped to the graphs the SWEEP knows about, which is
+    exactly the set this tool must not assume. So the report carries the EXACT
+    instance-wide `instance_used_memory` (`INFO memory`) and NO per-row memory
+    key: a per-row column here would read as a measured allocation and would be a
+    lower bound, which is the number this decision must not be given.
 
 The buckets are named in the vocabulary the decision uses (`SWEPT`,
 `BLIND_SPOT`, `UNRESOLVED`, `SWEEP_UNREADABLE`) and exported, so a test asserts
@@ -30,8 +38,9 @@ from `reap_empty_test_graphs._read_handle`, whose write-freedom is the flag PAIR
 (`skip_health_check=True, ensure_indexes=False`) — opening a graph the store does
 not hold would otherwise CREATE it through the open-time health probe (#11113).
 The only commands issued are `GRAPH.LIST`, a per-graph `MATCH (n) RETURN count(n)`,
-and one INSTANCE-WIDE `INFO memory` (there is no per-graph memory figure on
-FalkorDB — `reap_empty_test_graphs._used_memory` says why).
+and one INSTANCE-WIDE `INFO memory`. The per-graph `GRAPH.MEMORY USAGE`
+estimate is deliberately NOT issued (see WHY THIS EXISTS): it is blind to the
+vector index, and this report's memory column is the exact instance figure.
 
 WHY IT IS NOT FOLDED INTO `reap_empty_test_graphs.py`: that tool DELETES, and its
 safety argument is "only empty test-org graphs". This one reports on graphs that
