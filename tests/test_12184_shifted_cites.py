@@ -335,7 +335,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # head it reads `29128` (`grep -n 'dedup_reviewed IS NULL' tortoise/sdk.py` — one line, the
     # filter), which is `+221` from `28907` (`+90` to `28997` before `#15144`, then that fold's `+131`).
     # ⛔ The components this clause used to sum — `main`'s `+24`
-    # advance after that base, this PR's `+28` block, `main`'s `+4` comment insert, i.e. `+56` — are
+    # advance after that base, `main`'s `#15108` (`33a6e2739a798`) `+28` block, `main`'s `+4` comment insert, i.e. `+56` — are
     # what that `+90` comprised; the remaining `+34` arrived with `main`'s later landings, which is why the
     # figure is read at the head being merged rather than summed. So it was stale on that
     # base already, and following the
