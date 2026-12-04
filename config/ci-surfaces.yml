@@ -157,8 +157,17 @@ version: 1
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
 # packs ten shards at 792.9 s (a, d, e, f, g, h, i, j, k, l) and two at 793.0 s (b, c), so
 # `ceil(793.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 792.8 s (b, c, e, g, h, j) and six at 792.7 s (a, d, f, i, k, l), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# measured by the set difference below, not this PR's — and `tests/test_record_verb.py`
+# (`#14938`, dual `core`+`api`, no `durations` row) is on BOTH sides too, measured: it is in the pool
+# here and on `origin/main`, so it is not this delta either — the verb
+# packs six shards at 793.2 s (a, d, e, g, i, l) and six at 793.3 s (b, c, f, h, j, k), so
+# `ceil(793.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 793.0 = 2.0429) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.3 = 2.0421) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -298,6 +307,10 @@ version: 1
 # `--emit-push-matrix` on all three trees).
 # ⛔ NEITHER FOLD LINEAGE'S SPELLING HAS TO BE RECONCILED HERE (`origin/main`'s copy MATCHES verb for
 # verb, and is what the sentence above re-derived against), and the SPAN is stated ONCE — above, in the
+# they read `six at 793.2 / six at 793.3` here and `ten at 792.4 / two at 792.5` in `main`'s own
+# copy: the added `#15147` `ep` row and its `durations` weight re-pack the greedy bins by +0.8 s
+# without moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
 # `main`'s `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) — the sentence is deliberately
@@ -11194,6 +11207,11 @@ surfaces:
   - test_5058_provider_silent_cost.py
   ep:
   - test_15147_ep_scenario.py
+  # ⛔ The row above needs its WEIGHT too. `test_11702_absent_belief_state.py`'s
+  # row states the rule: "The row must EXIST, not merely default (a default is
+  # not a reading)" — with no row a new file takes the header's flat 2.0 s, which
+  # understates this one by ~5x and mis-packs the greedy bins. See `durations:`
+  # below for the MEASURED figure and how it was taken.
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   # #11855: the ranker half of the unreadable-operand pins. `GraphRanker` and
   # `StateRanker`'s `_fetch_point_signals` live in `tortoise/ranking.py`, which
@@ -14996,6 +15014,7 @@ durations:
   test_body_cap_sweep.py: 3.8  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 63.8
   test_agent_signup_idempotency.py: 10.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 4.9
   test_ep_local_395.py: 16.4  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 46.6
+  test_15147_ep_scenario.py: 10.0  # new in #15147 S8; no junit-census row exists yet, so this is a MEASURED READING rather than a default — 14 cases in 9.37 s whole-file on a private lane box (`uv run python tools/test_lane.py run -- tests/test_15147_ep_scenario.py -q -p no:cacheprovider` at this PR's head). Every case builds per-test graphs and the twin-graph case builds TWO, so the header's flat 2.0 UNDERSTATED it by ~5x and mis-packed the bins by +0.8 s; `tools/ci_timing.py --refresh-durations` replaces this row from junit once a push-to-main sweep includes the file.
   # #6211: locally measured on this host, docker lane, whole-file wall time over
   # several runs (shape: 23 tests / 12-19 s; scale: 4 tests / 10-19 s incl. the
   # 3,353-claim fixture build). The spread is host load, not test content, so
