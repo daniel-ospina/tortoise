@@ -23,8 +23,10 @@ This tool answers the question the decision needs, per graph, with LIVE counts:
     graph it dumps with it (`_record_org_storage`). It is a SAMPLES ESTIMATE that
     is BLIND to the HNSW vector index — `graph_storage`'s caveat 3, 8.5x-21.7x
     under-report on the index share — so it is a RANGE with a caveat, not an
-    allocation, and it is scoped to the graphs the SWEEP knows about, which is
-    exactly the set this tool must not assume. So the report carries the EXACT
+    allocation. (The meter itself is NOT scoped to any list: it takes a name. What
+    is scoped is the shipped METERING path, `_record_org_storage`, which walks the
+    sweep's graph list — and that list is precisely the set this tool must not
+    assume.) So the report carries the EXACT
     instance-wide `instance_used_memory` (`INFO memory`) and NO per-row memory
     key: a per-row column here would read as a measured allocation and would be a
     lower bound, which is the number this decision must not be given.
