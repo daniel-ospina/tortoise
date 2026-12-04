@@ -203,7 +203,7 @@ version: 1
 # watchdog. ⛔ THIS CLAUSE
 # includes" either. ONE bin move happens at this delta, and it is THIS lane's: the ONE added `core`
 # registration re-packs the greedy bins by +0.2 s — worst 793.8 -> 794.0 — and the worst shard stays
-# on the same 27 m watchdog. ⛔ THIS CLAUSE
+# on the same 27 m watchdog. ⛔ THIS CLAUSE MEASURES THE DELTA AS
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
@@ -651,6 +651,13 @@ version: 1
 # ⛔ THE EMISSION LAST MOVED at `#13989`'s landing (`e525e5995d`, `#15135`), which added
 # `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
 # `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
+# ⛔ Next it moved at `#15151`'s landing (`c2d7f1111c`), whose
+# `tests/test_15147_ep_scenario.py` `durations: 10.0` row took
+# `six at 792.7 / six at 792.8` to `six at 793.7 / six at 793.8` — which is `origin/main`'s split at
+# this head, measured with `--emit-push-matrix` on both trees — and before that at `#13989`'s landing
+# (`e525e5995d`, `#15135`), which added `tests/test_13989_eviction_arming.py` (`core`, no
+# `durations` row) and took the split to `792.7 / 792.8`; before it, `#10893`'s landing
+# (`1cae28f4b511`, `#15081`) took
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.

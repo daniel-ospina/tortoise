@@ -570,7 +570,10 @@ def test_each_census_statement_is_bounded(armed):
             f"onto the next pooled borrower: {sql!r}")
         assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
     # …and the PRECONDITION that makes `true` cover the census: on an autocommit
-    # handle it bounds only its own statement, so the twelve UNSCOPED counts
+    # handle it bounds NOTHING (its own implicit transaction ends with the
+    # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
+    # and `_apply_tenant_scope`'s docstring state the same rule), so the twelve
+    # UNSCOPED counts
     # (`measure()` runs them before the scope is installed,
     # `tools/record_tenant_count.py:349-351`) run unbounded and the scoped half
     # is then refused by the GUC read-back
@@ -583,8 +586,8 @@ def test_each_census_statement_is_bounded(armed):
     assert seen, "the census issued no statements — this assertion would be vacuous"
     assert not any(seen), (
         "every census statement must run on a NON-autocommit handle: on an "
-        "autocommit one, `set_config(..., true)` bounds only its own "
-        "statement, so the unscoped counts run unbounded")
+        "autocommit one, `set_config(..., true)` bounds NOTHING — its own implicit "
+        "transaction ends with the statement — so the unscoped counts run unbounded")
     assert armed["conn"].autocommit is False, (
         "the measurement must not leave (or put) the handle in autocommit mode")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
