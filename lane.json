@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15147-scenario-1796343709-p925798-5aaa86ab",
+  "_sha": "bd4f91bca84a471d5001ef0da2ca047c71b19a65",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15147-scenario.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15147-scenario"
+    },
+    {
+      "kind": "sha",
+      "value": "85fb62478144eac3e353353d10f283b6aca6aae3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15147-scenario"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1497,
+  "ended_at": 1796345206,
+  "exit_code": 0,
+  "heartbeat_at": 1796345206,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-scenario-1796343709-p925798-5aaa86ab",
+  "lease_until": 1796381806,
+  "pid": 925798,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796343709,
+  "state": "DONE",
+  "tag": "15147-scenario",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-scenario"
+}
