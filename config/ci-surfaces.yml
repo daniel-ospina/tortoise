@@ -105,10 +105,7 @@ version: 1
 # sides), while the FOUR retired files are in NEITHER, because they are absent from `tests/` on both
 # sides so `fast_pool()` cannot hold them. None of the five moves this delta, for two different
 # reasons — so crediting any of those rows to this PR would attribute a pool
-# move that happened on `main`. ⛔ `main`'s rows include `#8694`'s
-# SET DIFFERENCE below, not by a possessive: it ADDS ONE registration
-# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
-# member) and RETIRES NOTHING. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# move that happened on `main`. ⛔ The `#14916` pair this sentence used to state as this PR's own —
 # `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
 # `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
 # are in NEITHER, so no set difference on this tree can name either, and the graded clause below
@@ -147,7 +144,7 @@ version: 1
 # retired (measured in the fold paragraph below; the `core` rows an earlier cut of this clause
 # credited to this lane are `main`'s, landed in `#15125`). Because the two pools are equal, this
 # tree's emission IS `main`'s own emission — measured with `--emit-push-matrix` on both: ten shards
-# at 792.4 s and two at 792.5 s, the same letter sets, the worst shard on the same 27 m watchdog.
+# at 792.6 s and two at 792.5 s, the same letter sets, the worst shard on the same 27 m watchdog.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. ⛔ THIS CLAUSE
@@ -158,15 +155,13 @@ version: 1
 # nothing was added or retired at this delta, and the worst shard stays on the same 27 m watchdog
 # for THAT reason rather than because retirements were redistributed. ⛔ THIS CLAUSE
 # `set(fast_pool(head)) - set(fast_pool(main))`, when that clause was written THIS lane's delta was
-# ONE added `core` row and nothing retired (see the fold paragraph below) — and `#10893` has since
-# added a SECOND, `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`),
-# the addition the emission above includes; both figures were re-emitted on the head that carries
-# it, where the previous cut stated `six at 791.7 / six at 791.8`. Because `main`'s rows and this
-# lane's rows are
-# both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
-# carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
-# retirements free weight that the greedy packer redistributes, which is why the bins differ from
-# `main`'s while the WORST shard rounds to the same 27 m watchdog. ⛔ THIS CLAUSE
+# ONE added `core` row and nothing retired — a reading that STOPPED being true at `#15125`, which
+# registered those rows on `main`. `tests/test_10893_graph_lane_backlog_inside_wait_budget.py`
+# (dual `core`+`api`) is `#15150`'s and sits in BOTH pools here, so it is not "the addition the
+# emission above includes" either. At THIS head both pools are equal, so `main`'s own emission IS
+# this tree's — measured on both — and the "the bins differ from `main`'s" reading this paragraph
+# carried is that same pre-`#15125` history. The worst shard rounds to the same 27 m watchdog on
+# both trees. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
@@ -209,10 +204,10 @@ version: 1
 # (`e297d88745`) registered the `#15097`/`#11927` pair itself, so by the time this fold ran there was
 # no registration left for this lane to add. That the required `manifest-integrity` was red through a
 # missing classification rather than a code failure is still the class #11978 records, and it is why
-# this lane's registration commits existed at all — they were overtaken by `main`'s own repair.
-# gains ONE `core` registration over `origin/main` — this PR's
-# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`; the pool is a
-# SET, so its two registrations are ONE member) — and the reverse difference is EMPTY. The three
+# this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
+# and the pool delta over `origin/main` is EMPTY in both directions at this head: `#15150`'s
+# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
+# member) arrived on `main`, not here. The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` (`#14984` / `#15097` /
 # `#11927` merged them with no registration at all, so the required `manifest-integrity` was red on
@@ -319,11 +314,8 @@ version: 1
 # the flat `DEFAULT_FAST_WEIGHT` worth 2.0 — so the two `durations` maps differ by exactly those two
 # keys, with no key removed and no existing key's value changed. ⛔ AN EARLIER CUT OF THIS SENTENCE
 # said the maps were "IDENTICAL row for row, zero keys differing", which this PR's own two rows
-# falsify, and credited the pool's three `core` rows to this lane, which `#15125` had already taken.
+# falsify, and credited the pool's `core` rows to this lane, which `#15125` had already taken.
 # `tests/test_11609_p12_query_destination.py` and
-# fold's reading; at THIS head the pool gains ONE `core` row (stated once, above) and it
-# carries no `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
-# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -17067,8 +17059,8 @@ durations:
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
   # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so adding
-  # these rows moves NO shard: the emission `main` re-derived (ten at 792.4 s / two at 792.5 s) is
-  # the emission this tree produces, measured rather than assumed.
+  # these rows moves NO shard: the emission on BOTH trees — `main` and this head — is ten at 792.6 s
+  # / two at 792.5 s, measured rather than assumed.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
   # (`TortoiseSDK(str(tmp_path / "one_walk.db"))`, one redislite `redis-server` spawn per case) and
