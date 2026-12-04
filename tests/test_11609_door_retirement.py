@@ -1380,7 +1380,13 @@ def _resolve_default_row() -> dict:
     assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
     return resolve_graph_target("o", "default", rows=rows)
 
-_ROUTE_DECL = re.compile(r"^@(?:app|router)\.(?:post|put|patch)\(", re.M)
+_WRITE_ATTRS = frozenset({"post", "put", "patch"})
+_ROUTE_DYNAMIC = frozenset({"add_api_route", "add_route"})
+#: Cheap textual pre-scans. Both are only gates for the AST parse below — never a verdict —
+#: and both are deliberately receiver-AGNOSTIC: `^@app\.`/`^@router\.` missed `@api.post(...)`
+#: exactly the way the earlier `@app.`-only pattern missed `selfhost_api.py`'s `router`.
+_ROUTE_DECL = re.compile(r"\.(?:post|put|patch)\(|\.add_api_route\(|\.add_route\(")
+_CALL_DECL = re.compile(r"write_knowledge_batch|\._ingest\(")
 
 
 def _called_attributes(src: str) -> set[str]:
@@ -1404,45 +1410,104 @@ def _called_attributes(src: str) -> set[str]:
     }
 
 
-def _route_modules(root) -> tuple[str, ...]:
-    """Every module under `tortoise/` that declares a post/put/patch route, sorted.
+def _route_modules(root) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`(readable, dynamic)` — the modules under `tortoise/` that DECLARE write routes.
 
-    ⛔ DERIVED, not typed (#11609 lane P17 review). A hand-written module tuple is a subset
-    nobody re-reads: `tortoise/selfhost.py` mounts its own `FastAPI()` app, so a bundle route
-    added there was graded by nothing. The cheap textual pre-scan keeps the AST parse to the
-    modules that can actually match.
+    ⛔ DERIVED, RECURSIVE AND RECEIVER-AGNOSTIC (#11609 lane P17 review). Three successive
+    versions of this population were each a subset nobody re-reads: a hand-typed pair; then
+    an `^@(app|router)\.` regex, which missed `@api.post(...)` and every subdirectory (a
+    `tortoise/routes/ingest.py` was graded by nothing); then a decorator-only scan, which
+    missed `add_api_route(...)`. `readable` are modules whose routes carry a literal path this
+    leg can grade; `dynamic` are modules that register a path it cannot read, returned
+    separately so they are pinned and visible rather than silently ungraded.
     """
-    return tuple(
-        path.name for path in sorted(root.glob("*.py"))
-        if _ROUTE_DECL.search(path.read_text())
-    )
+    readable: list[str] = []
+    dynamic: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        src = path.read_text()
+        if not _ROUTE_DECL.search(src):
+            continue
+        literal = has_dynamic = False
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in node.decorator_list:
+                    if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
+                            and dec.func.attr in _WRITE_ATTRS):
+                        literal = True
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr in _ROUTE_DYNAMIC):
+                target = _route_target(node)
+                if target is None:
+                    has_dynamic = True
+                else:
+                    literal = True
+        name = str(path.relative_to(root))
+        if literal:
+            readable.append(name)
+        if has_dynamic:
+            dynamic.append(name)
+    return tuple(readable), tuple(dynamic)
+
+
+def _route_target(call):
+    """The literal path of an `add_api_route`/`add_route` call, or None if it is not literal."""
+    target = call.args[0] if call.args else next(
+        (k.value for k in call.keywords if k.arg == "path"), None)
+    if isinstance(target, ast.Constant) and isinstance(target.value, str):
+        return target.value
+    return None
+
+
+def _call_population(root):
+    """`(module, source)` for every module under `tortoise/` that names either write seam.
+
+    ⛔ THE SEMANTIC LEG'S POPULATION IS NOT THE ROUTE LEG'S (#11609 lane P17 review): tying it
+    to decorator-bearing modules excluded `tortoise/selfhost.py`, which mounts its own app —
+    a `write_knowledge_batch` call added there left every leg green. The gate here is the
+    TOKEN itself, so a call cannot be missing from the population the way it could be missing
+    from a typed list; `sdk.py` is excluded because it IS the declaration site and the engine's
+    one internal `_ingest` caller.
+    """
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "sdk.py":
+            continue
+        src = path.read_text()
+        if _CALL_DECL.search(src):
+            yield str(path.relative_to(root)), src
 
 
 def _route_paths(src: str) -> tuple[list[str], list[str]]:
-    """`(literal_paths, non_literal_decorators)` for post/put/patch route decorators.
+    """`(literal_paths, non_literal_routes)` for post/put/patch routes in `src`.
 
     ⛔ PARSED, NOT MATCHED (#11609 lane P17 review). The regex this replaces read the SOURCE
     TEXT, so a COMMENT containing `@app.post("/v1/ingest")` redded the leg with a message
     claiming the module now serves that route, and a docstring containing
     `@app.post(PATH_CONST)` inflated the decorator count and false-redded the completeness
-    guard. Both families are graded here (`@app.` and `@router.`), because `hosted_api.py`
-    mounts on `app` while `selfhost_api.py` mounts on a `router`.
+    guard. Both spellings are graded — the decorator families (`@app.` AND `@router.`, which
+    is why an `@app.`-only pattern made this leg a green that graded nothing) and the
+    imperative `add_api_route(...)`/`add_route(...)` idiom this repo also ships.
     """
     paths: list[str] = []
     non_literal: list[str] = []
     for node in ast.walk(ast.parse(src)):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for dec in node.decorator_list:
-            if not (isinstance(dec, ast.Call)
-                    and isinstance(dec.func, ast.Attribute)
-                    and dec.func.attr in {"post", "put", "patch"}):
-                continue
-            first = dec.args[0] if dec.args else None
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                paths.append(first.value)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if not (isinstance(dec, ast.Call)
+                        and isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr in _WRITE_ATTRS):
+                    continue
+                first = dec.args[0] if dec.args else None
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    paths.append(first.value)
+                else:
+                    non_literal.append(f"{node.name}@{dec.lineno}")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in _ROUTE_DYNAMIC):
+            target = _route_target(node)
+            if target is None:
+                non_literal.append(f"{node.func.attr}@{node.lineno}")
             else:
-                non_literal.append(f"{node.name}@{dec.lineno}")
+                paths.append(target)
     return paths, non_literal
 
 
@@ -1573,16 +1638,20 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
 
         root = Path(__file__).resolve().parent.parent / "tortoise"
         # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review).
-        # This scanned a literal `("hosted_api.py", "selfhost_api.py")` — a two-module subset
-        # of the modules that declare write routes. `tortoise/selfhost.py` mounts its own
-        # `FastAPI()` app, so a bundle route added THERE was graded by nothing (measured: it
-        # left all four legs green). Every module declaring a post/put/patch decorator is
-        # graded now, and the set is pinned so a NEW one reds here instead of escaping.
-        modules = _route_modules(root)
+        # This was a literal `("hosted_api.py", "selfhost_api.py")` — a subset of the modules
+        # that declare write routes. `tortoise/selfhost.py` mounts its own `FastAPI()` app, so
+        # a bundle route added THERE was graded by nothing (measured: all four legs stayed
+        # green). The scan is now recursive and receiver-agnostic, and both halves are pinned
+        # so a NEW module reds here instead of escaping.
+        modules, dynamic = _route_modules(root)
         assert modules == ("hosted_api.py", "selfhost_api.py"), (
             f"the route-bearing module population moved: {modules}. This leg grades every "
             "module that declares a post/put/patch route, so a new one is ungraded until it "
             "is listed here — re-measure reason 3 against it before archiving the door")
+        assert dynamic == ("tool_registry.py",), (
+            f"dynamic route registration moved: {dynamic}. `add_api_route`/`add_route` with a "
+            "NON-literal path cannot be graded by this leg, so those modules are pinned here "
+            "rather than skipped silently — re-measure reason 3 against the new one")
         # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
         # `selfhost_api.py` mounts on a `router` (measured — an `@app.`-only pattern matched
         # ZERO of its 9 route decorators and made this leg a green that graded nothing).
@@ -1608,8 +1677,33 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 "#14919). Re-measure reasons 1, 2 and 4 before archiving; archiving on "
                 "this red alone would move the writer under a wrong-tenant write")
             # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
-            # This one is semantic and is the real claim: no route in this module reaches
-            # the approved method or the engine's `_ingest` at all.
+            # The semantic legs below are the real claim — and they run over their OWN
+            # population (every module that names either seam), NOT over `modules`.
+
+    def test_no_module_but_the_declaration_calls_the_structured_bundle_write(self):
+        """Reason 3, semantic half — graded over EVERY module, not only route-bearing ones.
+
+        ⛔ This lived inside the route loop, so it inherited that loop's population — which
+        excluded `tortoise/selfhost.py`, a module that mounts its own `FastAPI()` app but
+        declared only `@app.get` routes. A `write_knowledge_batch` call added there left every
+        leg green (#11609 lane P17 review, measured). The gate here is the TOKEN, so a call
+        cannot be missing from the population the way it can be missing from a typed list.
+        """
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / "tortoise"
+        graded = sorted(name for name, _src in _call_population(root))
+        # ⛔ The population's completeness is structural, not pinned: the gate IS the token, so
+        # a module that calls either seam necessarily enters it. What is pinned is the one
+        # EXCLUSION — `sdk.py` is the declaration site and the engine's own `_ingest` caller.
+        assert "sdk.py" not in graded, (
+            "`sdk.py` must stay excluded from this leg: it DECLARES `write_knowledge_batch` "
+            "and is the engine's only internal `_ingest` caller. Excluding it is the one "
+            "judgement this leg makes about its own population")
+        assert graded, (
+            "no module under `tortoise/` names either seam — this leg would grade nothing, "
+            "which is worse than not having it")
+        for module, src in _call_population(root):
             # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review). This was
             # `assert "write_knowledge_batch" not in src`, a whole-file SUBSTRING test: any
             # comment or docstring naming the destination — which this repo writes constantly
@@ -1622,10 +1716,9 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 "of the four reasons this door is held for (reason 3) — ⛔ NOT the blocker as "
                 "a whole: re-measure reasons 1, 2 and 4, and note that a live caller still "
                 "reads this door. Archiving on this red alone removes the only path it has")
-            # ⛔ No route in either module reaches the engine's `_ingest` at all. Also graded
-            # on the CALL, for the same reason — and receiver-agnostically, because the
-            # literal `"sdk._ingest("` this replaces was bound to the name `sdk`, so
-            # `_data_sdk(req)._ingest(…)`, `graph._ingest(…)` or `engine._ingest(…)` evaded it.
+            # ⛔ Also graded on the CALL, receiver-agnostically: the literal `"sdk._ingest("`
+            # this replaces was bound to the name `sdk`, so `_data_sdk(req)._ingest(…)`,
+            # `graph._ingest(…)` or `engine._ingest(…)` evaded it.
             assert "_ingest" not in called, (
                 f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
                 "structured bundle exists that is not a named REST ingest route. Read it "
