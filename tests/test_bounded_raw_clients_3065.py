@@ -781,8 +781,17 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
             for alias in node.names:
                 binds = (alias.asname == name if alias.asname is not None
                          else alias.name == name)
-                # A module other than the resolver's own cannot be its definition.
-                if binds and node.module != _RESOLVER_HOME_MODULE:
+                if not binds:
+                    continue
+                # ⛔ THE MODULE IS NOT ENOUGH — THE SYMBOL IS GRADED TOO (review
+                # cycle 8, MEASURED). `from tortoise.projection import
+                # undeclared_handle_writes as _bounded_server_socket_kwargs` names the
+                # resolver's own module and binds the resolver's name, and that symbol
+                # is a real no-argument function returning `{}`
+                # (`tortoise/projection/__init__.py:4805`) — a client with NO read
+                # bound, certified BOUNDED. A module does not bind a name to a
+                # definition; the ALIAS does.
+                if node.module != _RESOLVER_HOME_MODULE or alias.name != name:
                     return True
         elif isinstance(node, ast.Import):
             # `import tortoise.projection as <name>` binds the name to a MODULE.
@@ -868,7 +877,11 @@ def _nested_scope_binds(scope: ast.AST, name: str) -> bool:
             if any(_target_binds(item.optional_vars, name)
                    for item in node.items if item.optional_vars is not None):
                 return True
-        elif (isinstance(node, ast.ExceptHandler) and node.name == name) or (isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names) or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+        # ⛔ A `global`/`nonlocal` DECLARATION IS THE OPPOSITE OF A LOCAL BINDING
+        # (review cycle 8, MEASURED): it announces that the name refers to the ENCLOSING
+        # (or module) binding, so counting it as "this scope binds it" skipped the
+        # nested-read refusal for the one nested shape that provably reads OUR dict.
+        elif (isinstance(node, ast.ExceptHandler) and node.name == name) or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                                ast.ClassDef)) and node.name == name):
             return True
     return False
@@ -1577,6 +1590,48 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
             "    socket_kwargs = _bounded_server_socket_kwargs()\n"
             f"    guarded_client(F, host='h', **socket_kwargs{tail})\n"), \
             f"{why} must be refused: the guard grades the whole keyword list"
+
+    # ⛔ A `global`/`nonlocal` DECLARATION IN A NESTED SCOPE IS THE OPPOSITE OF A
+    # LOCAL BINDING (review cycle 8, MEASURED): it announces that the name refers to
+    # OUR binding, so counting it as a local rebind skipped the nested-read refusal
+    # for the one shape that provably reads our dict — and the fallback was a
+    # deny-list that cannot see a mutation passed as a plain call ARGUMENT.
+    for src, why in (
+        ("    def _strip():\n"
+         "        nonlocal socket_kwargs\n"
+         "        _kill(socket_kwargs)\n"
+         "    _strip()\n",
+         "a `nonlocal` declaration plus a helper called with the dict"),
+        ("    def _strip():\n"
+         "        global socket_kwargs\n"
+         "        dict.pop(socket_kwargs, 'socket_timeout', None)\n"
+         "    _strip()\n",
+         "a `global` declaration plus a builtin mutator"),
+        ("    def _strip():\n"
+         "        nonlocal socket_kwargs\n"
+         "        _kill(d=socket_kwargs)\n"
+         "    _strip()\n",
+         "a `nonlocal` declaration plus a KEYWORD-argument mutation"),
+    ):
+        assert not _bound_in(
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            f"{src}"
+            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+            f"{why} must refuse — the declaration says it reads the OUTER dict"
+
+    # ⛔ THE IMPORT ARM GRADES THE SYMBOL, NOT ONLY THE MODULE (review cycle 8,
+    # MEASURED): `from tortoise.projection import undeclared_handle_writes as
+    # _bounded_server_socket_kwargs` names the resolver's own module, and that
+    # symbol is a real no-argument function returning `{}` — no read bound at all.
+    assert not _bound_in(
+        "from tortoise.projection import undeclared_handle_writes as "
+        "_bounded_server_socket_kwargs\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a DIFFERENT symbol from the resolver's own module, imported under the "
+         "resolver's name, must refuse — the alias carries the definition")
 
     # ⛔ A NESTED SCOPE CAN MUTATE OUR DICT, AND ITS READ IS THE MUTATION ROUTE
     # (review cycle 7, MEASURED). The own-scope census excludes nested bodies, and

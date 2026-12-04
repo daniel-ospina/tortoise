@@ -248,7 +248,9 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       when both its arms miss (`:687`-`:698` has no `else`, and a stall in the
       `-d` test at `:690` is already inside the function with no child yet),
       and the beacon does not exist at all unless `_probe_reachable` passed
-      (`:802`).  Nor is the group limited to them: `_record_hook_run` — called
+      (`:781` — `tortoise/claude-hooks/session-start.sh`, NOT
+      `projection/__init__.py`; this file cites both, and a blanket re-point of
+      the projection offsets wrongly moved this one).  Nor is the group limited to them: `_record_hook_run` — called
       after `:801`, at `:809` — has two command substitutions (`:519`, `:520`,
       the second exec'ing `date`) and a `mkdir` (`:521`), so that window
       carries its own short-lived children.
