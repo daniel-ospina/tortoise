@@ -225,8 +225,7 @@ version: 1
 # `--emit-push-matrix` on both trees — the move is the ONE added file being packed into the
 # lightest hull, and the worst shard sits on the same 27 m watchdog either way. ⛔ `ten shards at
 # 792.9 s and two shards at 793.0 s` was an EARLIER cut's `main` figure, true before `#15151`
-# (`c2d7f11`) landed that registration
-# landed the `ep` registration; no arm reads this spelling (`_EMISSION_CLAUSE_RE` needs
+# (`c2d7f11`) landed the `ep` registration; no arm reads this spelling (`_EMISSION_CLAUSE_RE` needs
 # `at N.N s (names)`), so it survived green.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the PRE-FOLD head, whose base
