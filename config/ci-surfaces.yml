@@ -197,7 +197,8 @@ version: 1
 # clause above IS that re-derivation, and `main`'s own copy of it states the same pair, measured on
 # BOTH trees: the registrations are identical on both sides, so no repack is owed and the worst
 # shard stays at 27 m. ⛔ An earlier cut of this sentence stated a pair whose worst group read
-# `792.4` s, which NEITHER tree emits — that figure appears in no `--emit-push-matrix` — and an
+# `792.4` s, which NEITHER parent of THIS fold emits — that figure belongs to `e297d88745`'s own
+# emission, not to this head's or `main`'s — and an
 # earlier cut still claimed a +0.5 s repack against figures `main` no longer states. ⛔ `main`'s
 # SPELLING NOW DESCRIBES THIS TREE, so the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
@@ -451,32 +452,33 @@ version: 1
 # `ep` key alone was identical — the row there is `main`'s
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
-# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `core`
-# row and an empty reverse difference, stated once above — ⛔ measured, and it is neither
-# "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
-# sentence, which credited `#14916`'s rows to this lane) nor
-# "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
-# rows and retirements ARE on `main`, so they are in BOTH pools and move no set difference at this
-# delta.
-# `durations` on this tree is IDENTICAL to `main`'s, row for row — measured: both maps hold the
-# same keys, no key changed value, and the zero-row reading REPLACES an earlier claim that five rows
-# differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
-# suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
+# with an EMPTY reverse difference; at THIS head the same set difference is EMPTY in BOTH directions
+# (1368 pool members on each side, measured), stated once above — ⛔ measured, and it is neither
+# "`tests/test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
+# sentence, which credited `#14916`'s rows to this lane) nor a standing "BOTH differences are empty"
+# rule: the per-key parse below is what decides, and at this head both halves happen to be empty.
+# Those `#14916` rows and retirements ARE on `main`, so they are in BOTH pools and move no set
+# difference at this delta.
+# `durations` is NOT identical to `main`'s here — the two maps differ by exactly TWO keys,
+# `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py`, both at the flat `2.0`,
+# and both are the WEIGHTS this lane adds (which is what REPLACES an earlier claim that five rows
+# differed one each way — `#14916`'s delta, false here: `#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
-# EMISSION STILL MOVES on this tree, and it is the added `core` row that moves it (one row for the
-# fold that measured this paragraph; ONE at THIS head, carrying no `durations` row):
-# the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
-# 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
-# ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
+# EMISSION DOES NOT MOVE on this tree: `push_legs()` partitions both manifests identically
+# (`ten at 792.6 / two at 792.5` on EACH side, the same packed total), because the pool difference is
+# EMPTY and the two added `durations` rows are the header default, so nothing re-packs and the worst
+# shard stays at 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR
+# THE ADDED ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
-# GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
-# differs by those rows' `core` registrations only — and `main`'s `#14858` triple
-# is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
+# GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces` differs
+# by NOTHING at this delta (every registration is `main`'s, and `main`'s `#14858` triple
+# is on BOTH sides, so it is not this delta). So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
-# found it false again, and this head finds it true for a THIRD reason, the pool).
+# found it false again, and this head finds it false for a different reason — the two added WEIGHTS,
+# while the pool half is empty).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
