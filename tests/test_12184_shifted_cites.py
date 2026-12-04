@@ -109,6 +109,10 @@ _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: It carried THREE unpinned `file:line` cites and went stale by the commit that wrote it, which is
 #: why its rows carry pins now.
 _BLOCKERS = "docs/architecture/11609-STRUCTURAL-BLOCKERS.md"
+#: `#7949`'s plan doc — the D-row that carries the `declared = declared_relation_predicates()`
+#: handoff. The `docs/00_index.md`-facing sibling of that figure lives in the D5 cell of the
+#: capstone bundle's `05-verify.md`, which is its own (unpinned, still-open) problem: #13832.
+_PLAN_04 = "docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md"
 
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
@@ -351,6 +355,20 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      '# prop named "error" must not suppress the onboarding observation.'),
     (_SUBSTRATE, '`:4657`', "tortoise/mcp_server.py", 4657,
      'D10 retires :Document —'),
+    # --- docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md — the `#7949` D-row.
+    # ⛔ `#15142` re-pointed these three and this file's own rule is that EVERY re-point a branch
+    # writes carries a content pin (`#15142` review round 3, P2 — MEASURED: reverting
+    # `sdk.py:29514` to its stale `29486` left `test_7949_capstone_measure.py` at `293 passed`, so
+    # the row and the tree could disagree with NO reader on either side). The re-point was to the
+    # `#15136` `+4` (`sdk.py`) plus `#14940`'s `+24` — 28 in total, not one offset — so the old
+    # `pack_registry.py:637`/`:664` named comment lines rather than the `def` and its union.
+    # Each token below occurs exactly once in the document, so the uniqueness arm accepts them.
+    (_PLAN_04, "tortoise/sdk.py:29514", _SDK, 29514,
+     "declared = declared_relation_predicates()"),
+    (_PLAN_04, "pack_registry.py:682", "tortoise/pack_registry.py", 682,
+     "def declared_relation_predicates("),
+    (_PLAN_04, '`:708`', "tortoise/pack_registry.py", 708,
+     'declared |= {r.get("predicate")'),
 )
 
 
@@ -438,7 +456,7 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # `_BLOCKERS` joins in the P12 review round 2: its `tortoise_ingest` record carried three
     # `file:line` cites with NO pin at all, and two were stale at the head that wrote them.
     assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV,
-                    _BLOCKERS}
+                    _BLOCKERS, _PLAN_04}
     # 119 -> 21 at the test-bureaucracy cut: 101 of the 119 rows held at `origin/main`
     # `0fbfbb5b210c` pinned the deleted
     # `CAPABILITY-PLACEMENT-AUDIT.md` (counted BY DOCUMENT, which is why the number is larger than
@@ -469,7 +487,7 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
-    assert len(_PINS) == 39, (
+    assert len(_PINS) == 42, (
         f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
