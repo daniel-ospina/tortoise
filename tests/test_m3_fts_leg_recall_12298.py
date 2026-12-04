@@ -1496,9 +1496,9 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # re-derived per row on the live file with `grep -nF`, never by adding to a
     # previous number — the SYMBOLS are unchanged, only the lines.
     # ⛔ AND A SEVENTH, from #10893 (this branch): its `shared_server_client` seam, its
-    # comment block and the shared-client skip in `register_gc_close` are a net **+278**
+    # comment block and the shared-client skip in `register_gc_close` are a net **+285**
     # lines ABOVE all three rows (a further +9 lands BELOW them, in `close()`), so the
-    # rows moved +278 while the file total moved +287; `21292`/`21735`/`22177` are
+    # rows moved +285 while the file total moved +294 (24149 -> 24443); `21292`/`21735`/`22177` are
     # `21577`/`22020`/`22462` here. Re-derived per row on the live file with `grep -nF`,
     # never by adding 257 to a previous number — the SYMBOLS are unchanged, only the
     # lines. The fourth fragment — the `# Ensure pointKind is present` comment the

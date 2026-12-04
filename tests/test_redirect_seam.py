@@ -360,21 +360,48 @@ def test_redirect_connection_boundedness(uri_env):
     # of weakref REFERENCES stops being a leak signal on its own — and the count
     # of DISTINCT pools is not one either, measured both ways on this head:
     #
-    #   shared (this change)        : 20 references, 1 distinct pool
-    #   per-request (pre-#10893)    : 1 reference,  1 distinct pool  <- because
-    #                                 `close()` disconnects each one and only the
-    #                                 loop's last survivor is still alive
+    #   shared (this change)        : 20 LIVE references, 1 distinct pool
+    #   per-request (pre-#10893)    : 1 LIVE reference,  1 distinct pool  <-
+    #                                 because `close()` disconnects each one and
+    #                                 only the loop's last survivor is alive (the
+    #                                 19 dead refs deref to None, so an
+    #                                 UNFILTERED distinct count sees 2)
     #
     # So each half alone is satisfied by BOTH shapes, and the assertion has to
-    # name the pair: 20 live references to ONE pool is the sharing this change
-    # introduces, and `close()` still disconnecting (rather than the loop
-    # leaking) is what the reference count would fall below. A second pool
-    # appearing, or a close() that stopped disconnecting, breaks the pair.
-    live = [r for r in pools if r is not None]
-    distinct = {id(ref()) for ref in live}
+    # name the pair: 20 LIVE references to ONE pool is the sharing this change
+    # introduces, and a second pool appearing breaks the distinct count.
+    live = [ref() for ref in pools if ref() is not None]
+    distinct = {id(pool) for pool in live}
     assert len(distinct) == 1 and len(live) == 20, \
         (f"the 20 projections of one endpoint must share ONE pool: "
-         f"{len(live)} live weakrefs, {len(distinct)} distinct pools")
+         f"{len(live)} live referents, {len(distinct)} distinct pools")
+
+    # ⛔ AND THE OTHER DIRECTION — "close() stopped disconnecting" — is NOT
+    # visible on the shared shape (one pool is one pool whether or not anything
+    # disconnected), so it keeps its own arm below, on the shape where it IS
+    # measurable: the cache disabled, i.e. the per-request client this test was
+    # written against. There, `close()` disconnecting is what keeps the live
+    # referents from accumulating to 20.
+    from tortoise import projection as _proj_mod
+    _cap = _proj_mod._SHARED_SERVER_CLIENTS_CAP
+    # ⛔ The map is consulted BEFORE the cap, so an entry published by the loop
+    # above would be handed out again and every projection would still be
+    # `_db_shared` — the arm would measure the shared shape twice.
+    _proj_mod.reset_shared_server_clients()
+    _proj_mod._SHARED_SERVER_CLIENTS_CAP = 0
+    unshared = []
+    try:
+        for i in range(20):
+            p = FalkorProjection(_tmp_db(f"seam-conn-unshared-{i}.db"))
+            unshared.append(weakref.ref(p.db.connection.connection_pool))
+            p.close()
+    finally:
+        _proj_mod._SHARED_SERVER_CLIENTS_CAP = _cap
+    gc.collect()
+    still_live = [ref() for ref in unshared if ref() is not None]
+    assert len(still_live) <= 1, \
+        (f"close() leaked {len(still_live)} of 20 ConnectionPool instances "
+         f"when each projection owned its own client (weakref)")
     probe = redis.Redis(host=_live_utils.service_host(),
                     port=_live_utils.docker_port(),
                         password=_live_utils.docker_password(),
