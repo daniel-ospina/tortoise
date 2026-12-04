@@ -328,7 +328,7 @@ def _no_server_retry():
 # against the pinned `redis 7.4.1`) are what the claim rests on. One CA re-parse blocked the
 # single event loop for seconds, which is the shape of the 6 s read: every
 # concurrent request waits behind it. The earlier per-call-site fixes
-# (#4661's cached registry probe, #39928's offloaded onboarding projection)
+# (#4661's cached registry probe, #2924's offloaded onboarding projection)
 # each removed ONE such site; the DATA lane still rebuilt its client per
 # request.
 #

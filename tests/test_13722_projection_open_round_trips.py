@@ -27,12 +27,17 @@ THE THREE THINGS THIS FILE PINS, each a way the fix could be defeated:
    FAIL the same detector, so the test measures the mechanism rather than a
    coincidence of the current string.
 3. **The open's round-trip count is bounded** against a real store — #13722's
-   own metric. One trivial read is 1 round trip; a steady-state open measured
-   11 on the docker lane, of which 6 are protocol commands (AUTH + the handshake)
-   and 5 are `GRAPH.QUERY` (enumerated below; a lane whose connection is already
-   authenticated sees the other 10). A change that makes the open cost more fails
-   here instead of after
-   a deploy.
+   own metric. One trivial read is 1 round trip. #13722 enumerated a COLD open
+   at 11 on the docker lane: 6 protocol commands (AUTH + the handshake) and 5
+   `GRAPH.QUERY`. ⛔ SINCE #10893 THE GRAPH CONNECTION IS PER-PROCESS, so the
+   6-command protocol prefix is paid ONCE, not per request: the WARM open a
+   hosted request pays is the 5 `GRAPH.QUERY` (measured below with this file's
+   own recorder; a per-request client still pays 10 on a no-password lane, 11
+   with AUTH). What this arm guarantees now is that the open stays
+   GRAPH-bounded and that an AGGREGATING statement is caught by the filter
+   below; the count bound of 12 reds on growth past it, not at 11->12, and the
+   "a fresh client per request" shape is pinned by
+   `test_10893_shared_graph_connection.py`.
 
 HOW DISCRIMINATING A REVERT IS (measured, so a later reader inherits the real
 number): reverting the probe to `count(n)` reddens **3 of these 8 arms** on a
@@ -436,7 +441,10 @@ def _live_uri():
 #:
 #:     cold open, fresh client   : 41 wire commands (graph creation included)
 #:     warm open, shared pool    :  5 — all `GRAPH.QUERY`
-#:     per-request client (cap 0): 10 (the pre-#10893 shape)
+#:     per-request client (cap 0): 10 — 5 protocol + 5 `GRAPH.QUERY` on THIS
+#:                                 lane, which carries no password; add AUTH
+#:                                 (+1) on a password lane, which is the 11 the
+#:                                 #13722 enumeration above was taken at
 #:
 #: The WARM number is what a hosted request pays, and it is the five
 #: graph-bounded statements — the protocol prefix is gone from the per-request

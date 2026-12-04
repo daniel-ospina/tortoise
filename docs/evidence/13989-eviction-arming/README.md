@@ -90,7 +90,7 @@ conclusion therefore rests on those tests, not on this run.
 ⚠️ **The handle-level guard does NOT refuse today** (`#9124` part 2), so the delete
 through `proj.g` is COUNTED AND LOGGED, not refused. The arming switch is
 `tortoise/projection/__init__.py:4665` `_HANDLE_GUARD_ENFORCES: bool = False`, read
-by BOTH statement doors (`:21113` at `proj.db.select_graph(...)`, `:6502` at
+by BOTH statement doors (`:5316` at `proj.db.select_graph(...)`, `:6509` at
 `proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
 `raise`s `DirectCacheWriteRefused` (`:4602`) once armed. ⛔ **Do not grep for that
 name to find its state — read it, or read the census.** Round 12 concluded it was
