@@ -175,6 +175,13 @@ UNFILTERED_PUSH_OK = {
         "push is starved (see MERGED_TREE_GUARD)"
     ),
     "publish-pypi.yml": "the push arm is a TAG (`v*`), and GitHub does not evaluate `paths` for tag pushes",
+    "security.yml": (
+        "a secret scanner cannot take a path filter: ANY merged tree can carry a "
+        "credential, in a doc, a fixture, or a generated file, and the file that "
+        "carries it is exactly the one a `paths:` list would be written to exclude. "
+        "The scan is range-scoped to the pushed commits and costs ~2 s, so the "
+        "whole-tree question is affordable on every push (#15251)"
+    ),
 }
 
 # The guard that keeps a lint-red MAIN from reddening every PR's merge ref

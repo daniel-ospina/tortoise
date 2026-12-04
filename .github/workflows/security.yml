@@ -1,0 +1,197 @@
+# Security baseline — the machine-enforced half of the security posture (#15251).
+#
+# WHY THIS IS A SEPARATE WORKFLOW, NOT A LEG IN ci.yml / python-ci.yml:
+#   `python-ci-gate` is already this repo's critical path. Every job here is
+#   INDEPENDENT of the test suite — it needs a checkout and nothing else — so as a
+#   separate workflow it runs in parallel with `python-ci` and adds no serial time
+#   to a PR. It also keeps the security surface reviewable in one 100-line file
+#   instead of a 5,831-line one.
+#
+# WHAT EACH JOB PREVENTS (the failure behind the check, per the process-weight rule):
+#   secrets            — a credential committed in a PR. GitHub's own secret scanning
+#                        (provider patterns) covers pushes and is already on with push
+#                        protection, but it runs AFTER the push and only knows provider
+#                        patterns; this catches the PR before it merges, and catches
+#                        high-entropy shapes with no provider signature.
+#   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04:
+#                        42 advisories across 10 packages in the shipped requirements.txt
+#                        (pyjwt 15, authlib 9, mcp 5), all of which reached `main`
+#                        because nothing looked.
+#   dependency-audit   — the same class, on a schedule: dependency-review only sees what
+#                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
+#                        invisible to it. This one asks "is the lockfile vulnerable
+#                        today" and is deliberately NOT on the PR path.
+#
+# DELIBERATELY NOT HERE:
+#   Semgrep / Snyk / Trivy / ZAP. CodeQL (default setup, enabled at the repo level) does
+#   SAST with real dataflow for $0 on a public repo and needs no file; Dependabot alerts
+#   and security updates are enabled at the repo level — those open fix PRs WITHOUT a
+#   `.github/dependabot.yml`, which is only what configures scheduled VERSION updates;
+#   container scanning and DAST are post-merge concerns with a stable staging target we
+#   do not have yet. Adding any of them buys a dashboard, not detection, and buys it
+#   with a second account and a rules file to maintain.
+#
+# ⛔ THE GATE'S OWN DEPENDENCIES ARE PINNED:
+#   the gitleaks release is pinned to an exact version AND its tarball checked against the
+#   published sha256 (a security gate that runs `latest` is a supply-chain hole in the
+#   gate itself), and dependency-review is pinned to a major tag like the rest of this
+#   repo's actions.
+
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly: catches a CVE disclosed AFTER the dependency landed.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+# Least privilege by default; each job widens only what it needs.
+permissions:
+  contents: read
+
+# A superseded PR run is dead weight — cancel it. Never cancel a `main` run: its result
+# is the record for that commit.
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The scan is a COMMIT-RANGE scan, so both ends of the range must exist in
+          # the clone. A shallow clone does not contain the base commit.
+          fetch-depth: 0
+
+      # Pinned, verified-by-checksum release binary rather than a mutable action tag:
+      # this job's whole purpose is supply-chain hygiene, so its own dependency cannot
+      # be a `@v2` that can be re-pointed.
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          # From gitleaks_8.30.1_checksums.txt — the linux_x64 asset, verified 2026-12-04.
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o /tmp/gitleaks.tar.gz "$url"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          install -m 0755 /tmp/gitleaks "$RUNNER_TEMP/gitleaks"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gitleaks" version
+
+      # RANGE-SCOPED ON PURPOSE. A full-history scan of this repo is 42,301 commits and
+      # ~35 minutes, and finds 2,422 hits dominated by entropy heuristics on SQL/Python
+      # test fixtures — a day-one red that would teach everyone to bypass the job. The
+      # question this job answers is the one that matters and is cheap: "does THIS
+      # change introduce a secret?"
+      #
+      # FORK PRs: `pull_request.base.sha`/`head.sha` are present for forks, so the same
+      # range works; only the token is read-limited, and gitleaks needs no token.
+      - name: Scan the change range
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+            ends="${PR_BASE} ${PR_HEAD}"
+          elif [ -n "${PUSH_BEFORE:-}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            range="${PUSH_BEFORE}..${SHA}"
+            ends="${PUSH_BEFORE} ${SHA}"
+          else
+            # First push to a branch, or a manual dispatch: scan the tip commit only.
+            # `-1 <sha>` rather than `<sha>~1..<sha>` so a root/orphan commit cannot
+            # make the range unparseable.
+            range="-1 ${SHA}"
+            ends="${SHA}"
+          fi
+          for rev in $ends; do
+            if ! git rev-parse --verify --quiet "${rev}^{commit}" >/dev/null; then
+              echo "::error::gitleaks range endpoint ${rev} is not in this clone — refusing to report a scan that saw nothing"
+              exit 1
+            fi
+          done
+
+          # ⛔ A GREEN EXIT FROM AN EMPTY SCAN IS THE FAILURE THIS BLOCK EXISTS FOR.
+          # Measured on gitleaks 8.30.1: an unresolvable endpoint (`0000…0..HEAD`) and an
+          # empty range (`HEAD..HEAD`) BOTH exit 0, print "0 commits scanned" and
+          # "no leaks found". A force-pushed-away `before`/`base.sha`, or a base that
+          # moved, would therefore produce a GREEN GATE THAT LOOKED AT NOTHING — the one
+          # outcome worse than a red. So the count gitleaks reports is required to be
+          # non-zero, on top of the endpoint resolution above.
+          log=$(mktemp)
+          rc=0
+          gitleaks git --redact --no-banner --log-opts="${range}" --verbose >"$log" 2>&1 || rc=$?
+          cat "$log"
+
+          scanned=$(grep -oE '[0-9]+ commits? scanned' "$log" | grep -oE '^[0-9]+' | head -1 || true)
+          if [ -z "${scanned:-}" ]; then
+            echo "::error::gitleaks reported no commit count — the scan did not run"
+            exit 1
+          fi
+          if [ "$scanned" -lt 1 ]; then
+            echo "::error::gitleaks scanned 0 commits for range ${range} — a green result here would be meaningless"
+            exit 1
+          fi
+          echo "scanned ${scanned} commit(s)"
+          exit $rc
+
+  dependencies:
+    name: dependencies (dependency-review)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      # ⛔ PINNED TO AN EXACT VERSION, and `@v5` is NOT a valid ref for this action — a
+      # reference to it fails resolution and the `dependencies` job would error on every PR
+      # (`GET /repos/actions/dependency-review-action/git/ref/tags/v5` → 404; the repo
+      # publishes `v5.0.0`/`v5.0.1`). Verified 2026-12-04. This is the one place the
+      # repo's usual `@vN` major-tag style cannot be followed, because the major tag was
+      # never cut for v5.
+      - uses: actions/dependency-review-action@v5.0.1
+        with:
+          # HIGH and above blocks. Everything lower annotates the PR without blocking —
+          # a low-severity finding that stops a merge is how a gate gets bypassed.
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+          # A licence gate is a legal question, not a security one, and is not enabled
+          # here; add `allow-licenses` deliberately if it becomes one.
+
+  dependency-audit:
+    name: dependency-audit (pip-audit, scheduled)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # requirements.txt is the DEPLOYED surface: Dockerfile.hosted and Dockerfile.selfhost
+      # both `pip install -r requirements.txt`. Auditing the lockfile's exported form is
+      # therefore auditing what actually ships, not a dev-only resolution.
+      - name: Audit the deployed requirements
+        # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
+        # a required check, so it never blocks a merge; it exists to answer "is the
+        # lockfile vulnerable TODAY", and at the time of writing the answer is yes
+        # (42 advisories / 10 packages — tracked in #15252). The remedy when it reds is a
+        # lock bump, not a bypass. Deliberately NOT `continue-on-error`: a permanently
+        # green audit of a vulnerable tree is worse than a red one.
+        run: |
+          set -euo pipefail
+          pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off

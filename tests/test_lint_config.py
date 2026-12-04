@@ -47,9 +47,52 @@ def test_ruff_rule_surface_is_explicit(pyproject: dict) -> None:
     """Explicit select — ruff 0.16 changed its default surface to 413 rules.
 
     Relying on the default would drift the baseline with every ruff bump.
+
+    The trailing `S` ids are the security regression guard (#15251). They are spelled as
+    IDS rather than the `S` category for the same reason `E`/`F`/`B` are spelled out: a
+    ruff bump that grows the category must not silently grow the gate. Every id here is
+    measured at ZERO findings in this tree — that is what makes it a guard rather than a
+    backlog — and the rules that DO have findings (`S310`, `S314`, `S324`, `S506`, `S602`,
+    `S603`, `S607`, `S608`) are deliberately absent; CodeQL default setup covers them with
+    dataflow instead of pattern matching.
     """
     lint = pyproject["tool"]["ruff"]["lint"]
-    assert lint["select"] == ["E", "F", "B", "UP", "I", "SIM", "RUF"]
+    assert lint["select"] == [
+        "E",
+        "F",
+        "B",
+        "UP",
+        "I",
+        "SIM",
+        "RUF",
+        # RCE / unsafe deserialisation
+        "S301",
+        "S302",
+        # archive extraction + shell execution
+        "S202",
+        "S604",
+        "S605",
+        "S606",
+        "S609",
+        "S601",
+        # TLS / transport "we turned verification off"
+        "S113",
+        "S323",
+        "S501",
+        "S502",
+        "S504",
+        "S505",
+        "S507",
+        # cryptography choices that are wrong by construction
+        "S303",
+        "S304",
+        "S305",
+        # web rendering (S201/S702 excluded: flask and mako are not in uv.lock, so
+        # those ids can never fire from this tree)
+        "S308",
+        "S701",
+        "S704",
+    ]
 
 
 def test_ruff_deferred_style_rules_declared(pyproject: dict) -> None:
