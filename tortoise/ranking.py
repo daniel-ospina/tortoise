@@ -943,7 +943,7 @@ def _superseded_below_successor(ann: list[dict], *,
         counts[rid] = counts.get(rid, 0) + 1
     where = {rid: i for i, rid in enumerate(ids)
              if rid and counts[rid] == 1}
-    # NAME carriers (#14853, the last #14721 door): an :Object row's
+    # NAME carriers (#14853): an :Object row's
     # ``superseded_by`` is the successor's NAME stored verbatim (§4.2/§4.3), so
     # the dict arm above finds no ``id`` and the row used to be skipped — measured
     # on the object door, replaced Object at index 0 above its successor. Resolve

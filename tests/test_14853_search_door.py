@@ -895,7 +895,7 @@ def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, capl
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# The LAST #14721 door: an :Object's successor is a NAME, not an id (#14853)
+# The OBJECT name arm: an :Object's successor is a NAME, not an id (#14853)
 # ─────────────────────────────────────────────────────────────────────────────
 # `_supersede_entity` stores the successor's NAME, verbatim (§4.2/§4.3): the door
 # takes an ID and stores the name, because every name-keyed reader of
@@ -1162,9 +1162,16 @@ def test_a_name_never_resolves_ACROSS_families():
     The write door requires the successor to be a node of the SAME family ("a
     Subject cannot supersede an Object"), so an :Object's recorded name can never
     name a :Subject. Admitting both labels into ONE namespace would let a replaced
-    Object be moved below a same-named Subject on any page that serves both —
-    a latent widening with no reachable benefit (subject rows carry no carrier at
-    all on the search door), so the key is (family, name).
+    Object be moved below a same-named Subject on any page that serves both, so the
+    key is (family, name).
+
+    ⚠️ THE PARENTHETICAL THAT USED TO CLOSE THAT SENTENCE — "subject rows carry no
+    carrier at all on the search door" — was TRUE when the arm shipped and is now
+    FALSE: the subject branch is decorated too (`sdk.py:49852`), so a Subject's
+    carrier is a NAME resolved by this same page-local map. The key's justification
+    no longer rests on the widening being inert; it rests on the write door's own
+    refusal, which is what makes an :Object's name unable to name a :Subject in the
+    first place. Left as a guard, not a latent-widening footnote.
     """
     rows = [
         {"id": "o1", "content": "old commitment", "superseded_by": "NordicFreight",
