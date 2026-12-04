@@ -832,6 +832,11 @@ def test_a_failed_GROWTH_reading_gives_NO_target_to_a_mutating_pass(
     code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
                       "--retired-mb", "45", "--points", "60", "--hubs", "0",
                       "--sources", "0", "--growth-points", "2", "--execute",
+                      # ⛔ THE PORT IS NAMED: `--execute` on a GUESSED port is a
+                      # REFUSAL (exit 2) since round 9, so with none named this arm
+                      # would test the port guard instead of the growth reading —
+                      # and would pass or fail with the box's environment.
+                      "--port", "16393",
                       "--out", str(out)])
     assert code == 3, "a failed growth reading is not a verdict"
     report = json.loads(out.read_text())
@@ -1549,7 +1554,9 @@ def test_a_store_that_refuses_the_second_open_or_the_fixture_answers_3(
     monkeypatch.setattr(tool, "build_graph", boom)
     code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
                       "--points", "4", "--hubs", "0", "--sources", "0",
-                      "--execute"])
+                      # The port is NAMED so this arm tests the fixture refusal:
+                      # `--execute` on a guessed port is refused (exit 2) first.
+                      "--execute", "--port", "16393"])
     assert code == 3, f"a refused fixture answered {code}, not 3"
     assert "fixture could not be built" in capsys.readouterr().err
 
