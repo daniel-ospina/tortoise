@@ -45722,11 +45722,15 @@ class TortoiseSDK:
             _pids = [r["id"] for r in results if r.get("id")]
             _pstate = fetch_point_epistemic_state(proj.g, _pids) if _pids else {}
             if _pids and not _pstate:
-                # #8487's rule, applied here: the producer answers ``{}`` BOTH
-                # when nothing was superseded and when its read FAILED (it
-                # swallows the failure — ``search_engine.py:7956-7959``). Silence
-                # would let a failed read pass as "nothing was superseded", and
-                # the replaced claim would then lead with no signal at all.
+                # #8487's rule, applied here: the producer emits ONE entry per
+                # requested id and sets ``superseded_by`` to ``None`` when
+                # nothing replaced it (``search_engine.py:7819-7826``), so an
+                # EMPTY map for a NON-empty page of ``:Point`` ids means the read
+                # DID NOT RUN — it swallows the failure and returns what it has
+                # (``search_engine.py:7956-7959``). The sibling consumer states
+                # the same rule at ``sdk.py:49827-49831``. Silence would let a
+                # failed read pass as "nothing was superseded", and the replaced
+                # claim would then lead with no signal at all.
                 _logger.warning(
                     "#14853: the supersede carrier read answered nothing for %d "
                     "served entry-point row(s); the supersede order cannot be "
@@ -51950,11 +51954,15 @@ class TortoiseSDK:
             _gids = [r["id"] for r in ranked if r.get("id")]
             _gstate = fetch_point_epistemic_state(proj.g, _gids) if _gids else {}
             if _gids and not _gstate:
-                # #8487's rule: the producer answers ``{}`` BOTH when nothing is
-                # superseded and when its read FAILED (it swallows the failure —
-                # ``search_engine.py:7956-7959``). Silence would let a failed
-                # read pass as "nothing was superseded" and the replaced claim
-                # would lead with no signal at all.
+                # #8487's rule: the producer emits ONE entry per requested id
+                # (``superseded_by: None`` when nothing replaced it —
+                # ``search_engine.py:7819-7826``), so an EMPTY map for a
+                # NON-empty page of ``:Point`` ids means the read DID NOT RUN;
+                # it swallows the failure and returns what it has
+                # (``search_engine.py:7956-7959``). The sibling consumer states
+                # the same rule at ``sdk.py:49827-49831``. Silence would let a
+                # failed read pass as "nothing was superseded" and the replaced
+                # claim would lead with no signal at all.
                 _logger.warning(
                     "#14853: the supersede carrier read answered nothing for %d "
                     "served gap row(s); the supersede order cannot be applied",

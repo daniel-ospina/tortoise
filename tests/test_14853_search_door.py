@@ -796,10 +796,14 @@ def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
     assert substring[0][0] <= 2, substring
     assert len(query) == 1, query
     assert len(fallback) == 1, fallback
-    # A ONE-row page pays no read at all: the constraint cannot act there
-    # (`if n < 2: return ann`) and `explore_connections` calls this door at
-    # `limit=1` on every walk — measured at 33 % of that call's wall time.
+    # A ONE-row page pays no read at all, on BOTH doors: the constraint cannot
+    # act there (`if n < 2: return ann`) and `explore_connections` calls the
+    # entry-point door at `limit=1` on every walk — measured at 33 % of that
+    # call's wall time. The gaps door needs its own assertion: deleting ITS gate
+    # alone leaves every other pin green.
     assert arm(1, lambda lim: sdk._suggest_entry_points(EP_QUERY, limit=lim)) == []
+    assert arm(1, lambda lim: sdk._recall_gaps(
+        kind="statement", include_superseded=True, min_load=0, limit=lim)) == []
     # ⛔ THE DISCRIMINATING LEG: a 4-row pool served at limit=2. Read the page
     # (2 ids) or read the POOL (4 ids) — this is the only assertion here that
     # separates them, and it reds if the read is moved above the pool cut.
@@ -810,14 +814,49 @@ def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
         "not the served page")
 
 
-def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, caplog):
-    """R4: `{}` is BOTH "nothing superseded" and "the read failed".
+def test_a_healthy_page_with_no_supersession_is_silent(caplog):
+    """The OTHER half of R4: the warning must not fire on a healthy page.
 
-    The producer swallows its failure and answers `{}` (`search_engine.py:7956-7959`),
-    so a silent door would serve "nothing was superseded" over a failed read and
-    let the replaced claim lead with no signal at all. The page must be served
-    unchanged AND the failure must be audible — the `#8487` rule the sibling
-    consumer applies at `sdk.py:49761-49765`.
+    `fetch_point_epistemic_state` emits one entry per id with
+    `superseded_by: None` when nothing replaced the claim, so a page with no
+    supersession is NON-empty and must be silent. The wrong reading of the
+    producer ("`{}` means nothing was superseded") turns this warning into noise
+    on every page that has no successor — which is most of them, and it is the
+    same signal `#8487` relies on. Measured: warning on "no successor found"
+    leaves every other pin green, so this is the only place the two readings
+    are told apart.
+    """
+    import logging
+
+    sdk = _sdk()
+    sdk._create_point("statement", "The temperature log is retained for "
+                                  "twelve months of chilled deliveries")
+    sdk._create_point("statement", "ColdPath Logistics runs the northern route")
+
+    caplog.set_level(logging.WARNING, logger="tortoise.sdk")
+    rows = sdk._recall_gaps(kind="statement", min_load=0)
+    entry_points = sdk._suggest_entry_points("temperature log", limit=5)
+    assert rows and entry_points, (rows, entry_points)
+    assert not [r for r in caplog.records if "#14853" in r.message], [
+        r.message for r in caplog.records]
+
+
+def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, caplog):
+    """R4: an EMPTY map for a non-empty page means the read did not run.
+
+    ⛔ Not "nothing was superseded": `fetch_point_epistemic_state` emits ONE entry
+    per requested id and sets `superseded_by` to `None` when nothing replaced it
+    (`search_engine.py:7819-7826`), so a healthy page with no supersession comes
+    back NON-empty. `{}` means no requested id matched or the read raised — the
+    producer swallows that failure (`search_engine.py:7956-7959`) and returns
+    what it has. A silent door would therefore serve a failed read as "nothing
+    was superseded" and let the replaced claim lead with no signal at all. The
+    page must be served unchanged AND the failure must be audible — the `#8487`
+    rule the sibling consumer applies at `sdk.py:49827-49831`.
+
+    ⛔ And a pin that fired on the WRONG reading would be worse than none: warn
+    on "no successor found" and every healthy page cries wolf. The producer's
+    shape above is what makes `not _pstate` the right condition.
     """
     import logging
 
