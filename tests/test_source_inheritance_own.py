@@ -831,7 +831,13 @@ class TestMCPAnnotationsContract:
 
         tools = asyncio.run(_get())
         t = tools["tortoise_list_knowledge"]
-        ro = getattr(t.annotations, "read_only_hint", False)
+        # ⛔ `is not True` on a `getattr(…, False)` default is the silent shape this
+        # PR exists to remove: a renamed field reads `False` and the guard passes,
+        # so the tool could start advertising readOnlyHint with nothing reddening.
+        # Assert the field exists (an absent attribute raises) and that it is not
+        # True.
+        assert t.annotations is not None, "served tool carries no annotations"
+        ro = t.annotations.read_only_hint
         assert ro is not True, (
             "tortoise_list_knowledge's source_reliability arm writes the "
             "reliability cache — no readOnlyHint"
@@ -855,7 +861,8 @@ class TestMCPAnnotationsContract:
 
         tools = asyncio.run(_get())
         a = tools["tortoise_manage_source_trust"].annotations
-        assert getattr(a, "destructive_hint", False) is True
+        assert a is not None, "served tool carries no annotations"
+        assert a.destructive_hint is True
 
 
 #: ONE document. NOTE (measured, and it matters): the write path applies S0a and

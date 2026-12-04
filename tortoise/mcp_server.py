@@ -10643,21 +10643,22 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary. It is NOT a claim about
 # the transport gates, which are a transcription with a documented drift edge --
 # see `_transport_would_dispatch_jsonrpc_post`.
-def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
+def _tools_call_rejection(raw: Any, *,
+                          version: str | None = None) -> list[dict[str, Any]] | None:
     """The SDK's own validation errors for a ``tools/call`` envelope, or None.
 
-    Gate 3 is the producer of the arm this guard names (the receive loop is the
-    one exception SITE, and it has a second arm this guard cannot reach -- see
-    the module comment above). These are the SDK's own expressions, in the
-    order the SDK runs them:
+    These are the SDK's own functions, in the order the SDK runs them -- not
+    restatements of its expressions, so the guard cannot drift from its oracle:
 
-    1. ``JSONRPCMessage.model_validate(raw)`` -- the transport's pure-format
-       check. On failure the transport owns the answer (its 400 carrying
-       ``-32602 Validation error: ...``; ``-32700`` is the earlier
+    1. ``jsonrpc_message_adapter.validate_python(raw)`` -- the SDK's exported
+       ``TypeAdapter`` for the ``JSONRPCMessage`` union (v2 made that union, and
+       ``ClientRequest``, plain ``UnionType`` ALIASES: ``.model_validate`` and
+       ``.root`` are gone). On failure the transport owns the answer (its 400
+       carrying ``-32602 Validation error: ...``; ``-32700`` is the earlier
        ``json.loads`` failure), so this returns None and the request passes
        through untouched.
-    2. ``isinstance(message.root, JSONRPCRequest)`` -- the transport dispatches
-       ONLY a request; a notification / response / error body is answered
+    2. ``isinstance(message, JSONRPCRequest)`` -- the transport dispatches ONLY
+       a request; a notification / response / error body is answered
        ``202 Accepted`` (`mcp/server/streamable_http.py`). This gate is
        load-bearing for a body carrying ``method``/``id`` **and an ``error``
        member**, which the union resolves to ``JSONRPCError`` (measured: a
@@ -10665,36 +10666,43 @@ def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
        rejection reason and is handled by gate 3). Without this gate the guard
        would replace that body's 202 with a ``-32602`` -- the over-strict
        direction, which breaks a working caller.
-    3. ``ClientRequest.model_validate(<root re-dumped by_alias/exclude_none>)``
-       -- what ``BaseSession._receive_loop`` runs, and the producer of the
-       opaque ``-32602 "Invalid request parameters"`` this guard exists to
-       replace.
+    3. ``mcp_types.methods.validate_client_request(method, version, params)``
+       -- the SDK's own per-method surface check, the one the server's request
+       path runs before any handler (`mcp/server/runner.py`). Its ``loc`` paths
+       are already the member paths this guard renders (``params.name``,
+       ``params.arguments``), so no second, concrete-variant pass is needed.
 
-    Those three gates gate the arm this guard is for: an envelope the SDK
-    rejects. The same SDK ``except`` also answers a well-formed request when
-    ``_handle_incoming`` raises, and there is no member to name in that arm --
-    the caller passes through and the SDK keeps the last word, which is why this
-    guard is a message fix and not a fix for #3656's transient (see the module
-    comment above).
+    ⛔ GATE 3 IS DELIBERATELY THE SURFACE FUNCTION AND NOT THE MONOLITH MODEL.
+    Validating with ``client_request_adapter`` / ``CallToolRequest`` (the
+    ``mcp_types._types`` models) made this guard REJECT payloads the installed
+    server serves, because those models carry fields the per-version surface
+    model does not declare: measured, ``meta.progressToken`` given a mapping or
+    a float, ``meta`` as a string, ``requestState``, ``inputResponses`` -- all
+    ADMITTED by ``validate_client_request('tools/call', …)`` and rejected by the
+    monolith. That is the over-strict direction, which breaks a working caller.
 
-    The REASON comes from ``CallToolRequest``, the one variant that
-    ``method == "tools/call"`` discriminates to. A union failure reports every
-    variant's errors (a 30-entry dump naming ``PingRequest``, ``GetTaskRequest``
-    and the rest), which is noise on the wire; the concrete variant reports only
-    the members of THIS call -- ``params.name``, ``params.arguments``, ... If the
-    concrete variant unexpectedly validates anyway, the union's own errors are
-    used rather than a fabricated reason.
+    Gate 3 is also the producer of the arm this guard names (the receive loop is
+    the one exception SITE, and it has a second arm this guard cannot reach --
+    see the module comment above). The same SDK ``except`` answers a well-formed
+    request when ``_handle_incoming`` raises, and there is no member to name in
+    that arm -- the caller passes through and the SDK keeps the last word, which
+    is why this guard is a message fix and not a fix for #3656's transient.
+
+    ``version`` is the request's ``mcp-protocol-version`` header (the middleware
+    passes it); absent means the SDK's default, which is what the transport
+    substitutes.
 
     Returns None when the envelope is one the SDK admits -- and ALSO whenever
-    the reproduction cannot be made (models unavailable, an unexpected
-    exception). A guard that cannot reproduce the SDK's verdict must never
-    invent one: pass-through is the fail-safe direction, and it is why a stale
-    copy of these expressions can rename an error but can never refuse a
-    request the SDK would have served.
+    the reproduction cannot be made (funcs unavailable, a version whose surface
+    has no ``tools/call``, an unexpected exception). A guard that cannot
+    reproduce the SDK's verdict must never invent one: pass-through is the
+    fail-safe direction, and it is why this guard can rename an error but can
+    never refuse a request the SDK would have served.
     """
     try:
-        from mcp.types import (CallToolRequest, JSONRPCRequest,  # noqa: I001
-                               client_request_adapter, jsonrpc_message_adapter)
+        from mcp.types import JSONRPCRequest, jsonrpc_message_adapter  # noqa: I001
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types import methods as _methods
         from pydantic import ValidationError as _PydanticValidationError
     except Exception:  # pragma: no cover - import guard, never a request failure
         return None
@@ -10724,20 +10732,19 @@ def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
         # response / error body is answered 202, not "invalid params".
         if not isinstance(message, JSONRPCRequest):
             return None
-        dumped = message.model_dump(by_alias=True, mode="json",
-                                    exclude_none=True)
     except Exception:
         return None  # the transport owns this failure; do not pre-empt it
     try:
-        client_request_adapter.validate_python(dumped)
-    except _PydanticValidationError as union_exc:
-        try:
-            CallToolRequest.model_validate(dumped)
-        except _PydanticValidationError as concrete_exc:
-            return _errors(concrete_exc)
-        except Exception:  # pragma: no cover - fall back to the union dump
-            return _errors(union_exc)
-        return _errors(union_exc)  # pragma: no cover - unreachable in practice
+        _methods.validate_client_request(
+            message.method,
+            version or DEFAULT_NEGOTIATED_VERSION,
+            message.params)
+    except KeyError:
+        # (method, version) is absent from that version's surface: the SDK's
+        # answer is -32601 "Method not found", which is not a shape error.
+        return None
+    except _PydanticValidationError as exc:
+        return _errors(exc)
     except Exception:  # pragma: no cover - never invent a reason
         return None
     return None
@@ -10820,24 +10827,26 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     transport refuses. The tests pin the gates enumerated below; a new upstream
     gate is not detectable from here.
     """
+    # ⛔ MCP SDK v2 DELETED `mcp.shared.version` (its names moved to
+    # `mcp_types.version`) and SPLIT the list in two: the legacy transport serves
+    # `HANDSHAKE_PROTOCOL_VERSIONS`, and every other value is routed to the modern
+    # entry, which validates it itself ("the legacy version-gate is gone",
+    # `mcp/server/streamable_http.py::_validate_request_headers`). Importing the v1
+    # module name made THIS whole `try` raise, so the guard returned False for every
+    # request — the #3656 middleware became inert and the opaque `-32602` /
+    # `data: ""` came back, which is the exact regression the tests in
+    # `tests/test_mcp_http.py::TestToolCallAdmissionBoundary` red on. Composing both
+    # lists is a SNAPSHOT of the versions v2 knows: a known version proceeds (the
+    # guard may name the rejected member), an unknown one returns False and the SDK
+    # answers — the documented safe direction.
     try:
         from mcp.server.streamable_http import CONTENT_TYPE_JSON, CONTENT_TYPE_SSE
         from mcp.server.streamable_http_manager import DEFAULT_MAX_REQUEST_BODY_SIZE
-        # ⛔ MCP SDK v2 DELETED `mcp.shared.version` (its names moved to
-        # `mcp_types.version`) and SPLIT the list in two: the legacy transport
-        # serves `HANDSHAKE_PROTOCOL_VERSIONS`, and every other value is routed to
-        # the modern entry, which validates it itself ("the legacy version-gate is
-        # gone", `mcp/server/streamable_http.py::_validate_request_headers`).
-        # Importing the v1 module name made THIS whole `try` raise, so the guard
-        # returned False for every request — the #3656 middleware became inert and
-        # the opaque `-32602` / `data: ""` came back, which is the exact regression
-        # the tests in `tests/test_mcp_http.py::TestToolCallAdmissionBoundary` red
-        # on. Composing both lists is a SNAPSHOT of the versions v2 knows: a known
-        # version proceeds (the guard may name the rejected member), an unknown one
-        # returns False and the SDK answers — the documented safe direction.
         from mcp.types import DEFAULT_NEGOTIATED_VERSION
-        from mcp_types.version import (HANDSHAKE_PROTOCOL_VERSIONS,
-                                       MODERN_PROTOCOL_VERSIONS)
+        from mcp_types.version import (
+            HANDSHAKE_PROTOCOL_VERSIONS,
+            MODERN_PROTOCOL_VERSIONS,
+        )
     except Exception:  # pragma: no cover - never pre-empt on an import failure
         return False
     known_protocol_versions = (*HANDSHAKE_PROTOCOL_VERSIONS,
@@ -10851,9 +10860,23 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     parts = [p.strip() for p in content_type.split(";")[0].split(",")]
     if not any(p == CONTENT_TYPE_JSON for p in parts):
         return False  # _check_content_type: 415
-    accepted = [m.strip() for m in headers.get("accept", "").split(",")]
-    has_json = any(m.startswith(CONTENT_TYPE_JSON) for m in accepted)
-    has_sse = any(m.startswith(CONTENT_TYPE_SSE) for m in accepted)
+    # ⛔ RFC 7231 wildcards + case/parameter normalisation, mirroring the SDK's
+    # own `check_accept_headers` (`mcp/server/streamable_http.py`). v1 compared
+    # the raw comma parts with `startswith`, so a pre-bump transcription matched
+    # it exactly; v2 normalises (`;`-params stripped, lower-cased) and honours
+    # `*/*` (both types), `application/*` (JSON) and `text/*` (SSE). Without this
+    # the guard returned False for every wildcard client — `*/*` is what several
+    # real clients send — so the middleware was skipped and the SDK answered with
+    # #3656's opaque `-32602` / `data: ""`: the feature off for those callers,
+    # silently. `tests/test_mcp_http.py` pins the equivalence against the SDK's
+    # function for these shapes.
+    accepted = [m.strip().split(";")[0].strip().lower()
+                for m in headers.get("accept", "").split(",")]
+    has_wildcard = "*/*" in accepted
+    has_json = has_wildcard or any(
+        t in (CONTENT_TYPE_JSON, "application/*") for t in accepted)
+    has_sse = has_wildcard or any(
+        t in (CONTENT_TYPE_SSE, "text/*") for t in accepted)
     if not (has_json and has_sse):
         return False  # _validate_accept_header: 406
     # The SDK substitutes the default only when the header is ABSENT (`is
@@ -11073,7 +11096,8 @@ def create_http_app(*, allowed_origins: list[str] | None = None,
             if (raw.get("jsonrpc") != "2.0" or "id" not in raw
                     or raw.get("method") != "tools/call"):
                 return await call_next(request)
-            errors = _tools_call_rejection(raw)
+            errors = _tools_call_rejection(
+                raw, version=request.headers.get("mcp-protocol-version"))
             if errors is None:
                 return await call_next(request)
             from starlette.responses import Response
