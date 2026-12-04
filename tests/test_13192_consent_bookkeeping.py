@@ -734,6 +734,21 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     _word = line[k:_w]
                     _opened = False
                     if _word == "case" and _cmd:
+                        if _pat_sub:
+                            # ⛔ REFUSED, NOT GUESSED, AND NOT BLANKED (#15098 review round
+                            # 12, P2 — MEASURED). A `case` opened inside a `$( … )` that is
+                            # ITSELF in case-pattern position cannot be modelled: `_pat_sub`
+                            # is a COUNT, so the walk cannot say which frame the next `)`
+                            # belongs to. Certifying an extent here is the fail-OPEN direction:
+                            # `  : ${x:-$(case q in $(case r in z) : ;; esac)) echo } ;; esac)
+                            # ; fi ; }` is `bash -n` rc 0 (len 72) and came back 54, leaving
+                            # `;; esac) ; fi ; }` READABLE AS CODE — a synthesised `fi` closer.
+                            # The caller treats `None` as UNREADABLE, so this fails closed, just
+                            # as the two already-graded shapes in
+                            # `test_the_unmodelled_nested_case_in_a_pattern_substitution_refuses`
+                            # do; the class is unreachable in this repo's artifact (measured: no
+                            # `${…$(case …)}` construct in `.github/scripts/`).
+                            return None
                         _cases.append("await_in")
                         _opened = True
                     elif _word == "in" and _cases and _cases[-1] == "await_in":
@@ -828,6 +843,11 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                 if _cases and _cases[-1] == "pattern" and line.startswith("$(", k):
                     _depth += 1
                     _pat_sub += 1
+                    # A substitution STARTS at command position (#15098 review round 12).
+                    # Without this the word after `$(` is never read as a reserved word, so
+                    # the `case` frame that makes this class unmodellable never opens and the
+                    # refusal above is unreachable.
+                    _cmd = True
                     k += 2
                     continue
                 if c == "(":
@@ -10684,6 +10704,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         not give it, its `)` is taken back by `_pat_sub` instead of terminating the pattern
         list, and the extent resolves to `None` — a REFUSAL.
 
+        ⛔ THE REFUSAL IS NOW EXPLICIT AT THE `case` OPENER, NOT A COUNT COLLISION (#15098
+        review round 12, P2 — MEASURED). Two of the three shapes below resolved to `None` only
+        because the counts happened to collide; the third did not, and it came back **54
+        against bash's 72**, leaving `;; esac) ; fi ; }` READABLE AS CODE — a SYNTHESISED `fi`
+        closer, the fail-OPEN direction this module exists to prevent (`#2140`). The walk now
+        returns `None` where such a frame opens, so the class is fail-closed by construction
+        rather than by arithmetic luck, and that shape is graded below.
+
         ⛔ THIS ROW ASSERTS THE REFUSAL, NOT CORRECTNESS (#15098 review round 7, second
         pass). It is here so the limit is GRADED: the change that introduced it fixed 201
         shapes in a 1,035-line corpus of `bash -n`-clean lines and regressed these 8, all to
@@ -10698,6 +10726,10 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         for _line in (
             "  : ${x:-$(case q in $((($(case r in (a) : ;; esac))))) a=$(b) ;; esac)}",
             "  : ${x:-$(case q in $(case r in ($(case r in (a) : ;; esac)) : ;; esac)) a=$(b) ;; esac)}",
+            # ⛔ THE SHAPE THE COUNT COLLISION DID NOT CATCH (#15098 review round 12): it
+            # resolved to **54 against bash's 72** before the explicit refusal, with the tail
+            # left readable as code. `bash -n -c` rc 0, len 72.
+            "  : ${x:-$(case q in $(case r in z) : ;; esac)) echo } ;; esac) ; fi ; }",
         ):
             _parse = subprocess.run(["bash", "-n", "-c", _line],
                                     capture_output=True, text=True)
