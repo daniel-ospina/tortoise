@@ -986,13 +986,24 @@ def _order(rows: list[dict]) -> list[dict]:
 
 
 def test_a_name_carrier_holds_its_row_below_the_row_it_names():
-    """The arm's positive case: one candidate row, mode moves."""
+    """The arm's positive case: one candidate row, mode moves.
+
+    ⛔ The trailing row is LOAD-BEARING, not decoration: with the successor as the
+    LAST row, "directly below its successor" and "moved to the end of the page"
+    are the SAME sequence, so this test passed for a placement that sinks the row
+    to the tail — the global "ended sorts last" tier #761-771 built, measured and
+    REJECTED because it pushes every replaced row to the bottom. Measured: dropping
+    ``trailing`` let a tail-placement mutant pass this file, the #14721 file and
+    four neighbouring suites (179 tests). The row after the successor is what
+    tells a displacement from a re-sort.
+    """
     out = _order([
         {"id": "stale", "content": "the old claim", "superseded_by": "the new claim"},
         {"id": "impostor_other", "content": "unrelated"},
         {"id": "succ", "content": "the new claim"},
+        {"id": "trailing", "content": "served after the successor"},
     ])
-    assert [r["id"] for r in out] == ["impostor_other", "succ", "stale"], out
+    assert [r["id"] for r in out] == ["impostor_other", "succ", "stale", "trailing"], out
 
 
 def test_a_name_naming_TWO_rows_is_left_alone():
@@ -1221,6 +1232,15 @@ def test_the_replaced_subject_never_outranks_its_successor():
     assert n in served, f"its successor must be in the same page: {_page(rows)}"
     assert served.index(n) < served.index(s), (
         "a replaced Subject outranked the Subject that replaced it: " + _page(rows))
+    # ADJACENCY, because this page cannot tell "below" from "last": the replaced
+    # row is the tail of this fixture, so a tail-sinking placement would satisfy
+    # the pair assertion above. The exact placement ("directly after the
+    # successor", never "to the end of the page") is pinned at the function,
+    # where a trailing row makes the two sequences distinguishable —
+    # ``test_a_name_carrier_holds_its_row_below_the_row_it_names``.
+    assert served.index(s) == served.index(n) + 1, (
+        "the replaced Subject was moved further than directly below its "
+        "successor: " + _page(rows))
 
 
 def test_the_premise_a_replaced_subject_leads_without_the_constraint(_no_constraint):
