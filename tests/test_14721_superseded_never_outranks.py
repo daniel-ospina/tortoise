@@ -735,8 +735,9 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     the successor mid-page the tail branch is NEVER REACHED (measured: 0 of 101
     `_tag_between` calls) — a mid-page-only fixture would leave this pin
     vacuous for the very defect its name is about, and the plan's Task 2
-    requires BOTH positions. The `hub_at = n - 1` arm asserts the tail branch
-    was entered, so the fixture cannot silently stop covering it.
+    requires BOTH positions. Each arm that reaches the tail RECORDS it, and the
+    assertion is made AFTER the loop over that accumulation — never inside the
+    arm it guards, where removing the arm would remove the assertion too.
 
     The keys are read through a passthrough around `_tag_between`, which is
     handed the LIVE tag list; the object survives the call, so its contents are
