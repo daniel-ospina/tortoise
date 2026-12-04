@@ -489,10 +489,11 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         # and `_park_connection` normalises it OFF on release
         # (`record_writer.py:1714-1718`; the borrow path only rolls the parked
         # transaction back) — so `true` covers every statement of this
-        # measurement. ⚠️ On an AUTOCOMMIT handle it bounds only its own
-        # statement: the twelve UNSCOPED counts below (`:349-351`, run before
-        # the scope is installed) would run unbounded, and the scoped half would
-        # then be refused by `scope_connection()`'s GUC read-back
+        # measurement. ⚠️ On an AUTOCOMMIT handle it bounds NOTHING — its own
+        # implicit transaction ends with the statement, so the setting is
+        # discarded with it: the twelve UNSCOPED counts below (`:349-351`, run
+        # before the scope is installed) would run unbounded, and the scoped half
+        # would then be refused by `scope_connection()`'s GUC read-back
         # (`record_projection._apply_tenant_scope`) rather than counted. That is
         # why the suite pins the handle's mode at EVERY statement, and not only
         # the SQL spelling or the flag at exit (#15196 review cycle 3).
