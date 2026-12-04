@@ -1986,8 +1986,18 @@ def test_tortoise_decide_skill_ships_the_workflow():
         assert marker in src, f"skill missing the {marker!r} step"
     # Tool-based (MCP): the skill must reference the graph-write tools, not
     # require a local FalkorDB.
-    assert "create_point" in src or "tortoise_create_point" in src, \
-        "the skill must be tool-based (MCP write tools)"
+    # ⛔ THE DOOR RENAMED, SO THE MARKER MOVED WITH IT. `tortoise_create_point`
+    # was retired into `tortoise_create_entity(type="point", …)` (#13556), and
+    # the SERVED decide skill was re-pointed to it by #15150 (S5) — whose own
+    # ratchet (`tests/test_served_skills.py`) FORBIDS naming the retired verb in
+    # new text, so a served copy that still carried it would be the defect. This
+    # pin kept the retired spelling and therefore redded on `main` from #15150
+    # until here, for a surface that is genuinely correct: the assertion's
+    # subject is "the skill names the graph-write door", never one spelling of
+    # it. It discriminates the same way — a skill that stopped naming any write
+    # tool (or that required a local FalkorDB) loses `create_entity` too.
+    assert "create_entity" in src, \
+        "the skill must be tool-based (MCP write tools: `tortoise_create_entity`)"
 
 
 def test_welcome_provisioning_pipeline_is_dead_since_1566():
@@ -19976,6 +19986,42 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"the bar colour was read out of an unterminated "
                     f"<{container}>; that declaration is dead, so the inline "
                     "`#060b14` paints.")
+        # ⛔ THE REFUSALS ABOVE ARE NOT SELF-SUFFICIENT — THE INERT BUCKET NEEDS
+        # A MARKUP-FREE FIXTURE OF ITS OWN (#15115 review, MEASURED). Every
+        # parked fixture above spells its rule as `<noscript><style>…`, so the
+        # rule's PRELUDE carries `<` and `_MARKUP_IN_PRELUDE_RE` refuses it
+        # BEFORE the `inert` bucket is ever consulted. Measured on this PR's
+        # base (`origin/main` = `1889697e750e`): deleting the `brace`-in-`inert`
+        # check left this entire test GREEN before these fixtures existed
+        # (1 passed, 335 deselected), and REDs it with them in
+        # place (1 failed) — a mechanism presented as the live one with no
+        # assertion behind it, which is the exact class row 6 of #15115 claims
+        # to have closed. (A peer review reported the same deletion reds it on
+        # `main`; `main`'s file answers 336 passed under that mutant instead,
+        # because it holds none of these fixtures — and the `inert` bucket was
+        # the only refusal for a parked rule only BEFORE `_MARKUP_IN_PRELUDE_RE`
+        # landed, `9d3719b2d26`.) The fixtures below put an EMPTY BLOCK first,
+        # so the walk's prelude for the parked rule begins after its `}`
+        # (`"\n#video:fullscreen "`, no markup, no `;`), and only the inert
+        # bucket can refuse it.
+        for container in ("noscript", "template"):
+            markup_free_parked = f"{competitor}\n<{container}>x{{}}\n{live}"
+            assert _fullscreen_object_fit_declarations(markup_free_parked)[
+                ":fullscreen"] == ("cover", None), (
+                    f"a `:fullscreen` rule whose PRELUDE carries no markup, "
+                    f"parked inside an unclosed <{container}>, was read as "
+                    "coverage. The `inert` bucket must test the rule's `{` — "
+                    "not a position that lands outside the container — or a "
+                    "page whose only sheet is the crop certifies the letterbox.")
+        markup_free_in_script = (f"{competitor}\n"
+                                "<script>x{}\n" + live)
+        assert _fullscreen_object_fit_declarations(markup_free_in_script)[
+            ":fullscreen"] == ("cover", None), (
+                "a `:fullscreen` rule whose prelude carries no markup, spelled "
+                "inside an unclosed `<script>` body, was read as coverage — the "
+                "`script` spans must sit in the SAME `inert` bucket as "
+                "`<noscript>`/`<template>`, not only be skipped by the holder "
+                "reader.")
         # ⛔ …BUT THE EOF ARM MUST NOT REACH INTO A `<script>` BODY (#15049
         # review 27, finding 3, MEASURED). With `|\Z`, a bare `<template>` /
         # `<noscript>` MENTION in JavaScript opened an inert span to
@@ -20877,8 +20923,14 @@ class TestHeroVideoFullscreenLetterboxes:
         certified. The same string placed BEFORE the only sheet swallowed the
         real sheet instead, REDding a correct page — the over-block mirror — and
         `<title>use <template></title>` did the same to the inert scan. Raw-text
-        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are blanked before
-        the tag scans, so both directions are read correctly.
+        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are established by
+        `_region_spans`' single left-to-right text-region pass — an opener found
+        inside one is not a tag — so both directions are read correctly. (The
+        previous mechanism blanked those contents with `_tag_scannable` before
+        two independent tag scans; the #15049 region pass (`9d3719b2d26`,
+        #15115) deleted it — not this PR, whose diff removes no such helper —
+        and this sentence names the pass that replaced it so a maintainer does
+        not go looking for a blanking step that no longer exists.)
         """
         css_text = (
             "<style>\n"

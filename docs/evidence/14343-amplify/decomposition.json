@@ -231,6 +231,8 @@
  "source_transcript": {
   "documents": 50,
   "documents_with_a_tail": 9,
+  "story_after_the_subtraction": 2078.5,
+  "story_with_the_tail": 2625.0,
   "tokens_per_call_max": 1976,
   "tokens_per_call_median": 0.0
  },
