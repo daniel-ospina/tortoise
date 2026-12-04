@@ -331,7 +331,7 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         # (`record_writer.py:1714-1718`; the borrow path only rolls the parked
         # transaction back) — so `true` covers every statement of this
         # measurement. ⚠️ On an AUTOCOMMIT handle it bounds only its own
-        # statement: the twelve UNSCOPED counts below (`:347-350`, run before
+        # statement: the twelve UNSCOPED counts below (`:349-351`, run before
         # the scope is installed) would run unbounded, and the scoped half would
         # then be refused by `scope_connection()`'s GUC read-back
         # (`record_projection._apply_tenant_scope`) rather than counted. That is

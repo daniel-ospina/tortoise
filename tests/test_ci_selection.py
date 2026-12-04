@@ -13264,9 +13264,13 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # (measured 2026-12-04 at `c563a71ce1a6`: `_zero_delta_contradiction` returned `None` and BOTH
     # matchers found NOTHING in the live header while it carried three of these — the no-op gate
     # this arm exists to close, reopened by the rewrite that introduced the newer spellings).
-    r"|empty\s+in\s+both\s+directions"
-    r"|gains\s+NO\s+row"
-    r"|only\s+two\s+keys\s+exist\s+here", re.IGNORECASE)
+    # ⛔ SCOPED TO THE POOL ON PURPOSE: `durations` IS value-for-value `main`'s on this head, so a
+    # TRUE sentence about it ("the key-set difference is empty in both directions", "`durations`
+    # gains NO row here") must stay ACCEPTED. The blank subject is what made the blanket false
+    # (measured: a subject-blind alternative refused both of those true sentences, which is the
+    # class the accepted-list note at the bottom of this test condemns).
+    r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
+    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13368,8 +13372,8 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`main`'s, zero differing.\nfast_shards: 11\n"
     )
     assert _zero_delta_contradiction(_emission_block_header(live_spelling)) is not None, (
-        "the checker does not read the FOLD paragraph's delta spelling (`the pool gains ONE "
-        "`core` registration`), so injecting a zero-delta claim beside it stays GREEN — the "
+        "the checker does not read the block's OWN delta spelling (`ONE added `core` "
+        "registration`), so injecting a zero-delta claim beside it stays GREEN — the "
         "no-op gate this widening exists to close (#5373 class): a matcher bound to a spelling "
         "the block no longer uses grades nothing")
     # ⛔ AND THE RESIDUE IS NON-EMPTY WHEN THE DELTA SPELLING COMES FIRST — the window used to run
@@ -13401,6 +13405,15 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # so it could not have caught this).
         "the pool gains no `core` registration over `origin/main` — every surface list compares "
         "EQUAL to `main`'s, value by value, zero differing.\nfast_shards: 11\n",
+        # ⛔ AND A TRUE `durations`-ONLY sentence beside a delta claim must stay accepted: the
+        # `durations` maps ARE `main`'s on this head, and a subject-blind zero-delta alternative
+        # refused both of these (measured, review cycle 4 — P3). The widened alternatives require
+        # the POOL as their subject for exactly this reason.
+        "`durations` on this tree is `main`'s, key for key: the key-set difference is empty in "
+        "both directions, since the added file carries no row. The pool delta over `origin/main` "
+        "is ONE added `core` registration.\nfast_shards: 11\n",
+        "`durations` gains NO row here — the added file takes the flat header default. The pool "
+        "delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
