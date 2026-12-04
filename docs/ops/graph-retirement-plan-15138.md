@@ -1,0 +1,276 @@
+---
+title: "#15138 — retire a tenant graph by TOMBSTONE: the decision and the ordered plan"
+type: operations
+domain: platform
+doc_status: live
+created: 2026-12-04
+ownedBy: epistemic-team
+subjects.team: epistemic-team
+aboutSubjects: Tortoise graph topology, per-tenant graph identity, graph retirement, control-plane tombstones
+aboutObjects: "#15138, #15170, #13989, #13082, PR #15141, docs/evidence/15138-topology-census-20261204"
+---
+
+# `#15138` — retire a tenant graph by TOMBSTONE
+
+**Status:** the decision and the order. ⛔ **Nothing in this document has been
+executed**: no graph was frozen, tombstoned, dropped or deleted. Every step below is
+blocked by a gate named in §6, and the first two gates are open today.
+
+Measurement behind it: `docs/evidence/15138-topology-census-20261204/` (what was
+measured, with the refusal text for everything that could not be). Resolver and census
+tool: PR `#15141`.
+
+---
+
+## 1. The classification — per graph, four facts and a fate
+
+"Reproducible from the record" is the column everything else turns on. **`#15170`
+measured 0 rows in every record table, for every org** — so today the answer is **no**,
+for every graph, and a graph retired today is a graph that cannot be rebuilt.
+
+| # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
+|---|---|---|---|---|---|---|
+| 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1661,1700`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
+| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,557 Points / 2,604 operators**, and **growing while measured** (+47 Points in 3 min); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
+| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
+| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | 0 in the issue's table; **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
+
+Two rows are **not** in this table because they are not graphs: the bare
+`g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
+namespace, and no code mints an id as a name (PR `#15141`, §"two namespaces and one id").
+
+---
+
+## 2. The decision: **(C) hybrid — canonicalise the locator onto the namespace that already holds the data**
+
+Not (A) "pick a scheme and migrate the data": there is nothing to migrate *to* — the data
+is already in one namespace (`org_{org_id}`) and the control plane simply does not declare
+it. Not (B) "one clean graph, rebuilt": **impossible today**, and `#15170` is a stronger
+version of phase 1's argument — phase 1 said re-*extraction* was unavailable (no raw text),
+but with **0 rows in every record table** even a re-*projection* is unavailable. (B) is not
+a choice that is expensive; it is a choice that produces an empty graph.
+
+**The decision, in four clauses:**
+
+1. **The canonical graph is `org_{org_id}`** — the namespace the org-wide write path already
+   opens — and the control plane must **declare** it rather than derive something else. One
+   name, one place, no migration, no deletion.
+2. **The retired set is the three custom test graphs** (`live-v4`, `live-v5`,
+   `acl-verify-20261027`), retired by the product's own **tombstone → verify → purge** path,
+   in the order §4 gives, each **only after a verified dump** and a **verified re-home** of
+   whatever reads it.
+3. **The pre-#3543 `team_{org_id}` namespace is residue, not a retirement candidate yet.**
+   It has no row of its own (the *default* row carries it), and the product refuses to
+   tombstone a default; §5.3 says why that is a fence and not an oversight.
+4. **Rebuild is deferred and BLOCKED on `#15170`.** Not "not preferred" — blocked: with an
+   empty record there is no durable side to rebuild *from*, which also means `#13989`'s
+   eviction must stay off (an eviction to an empty record is a deletion).
+
+---
+
+## 3. The invariant this whole plan exists for
+
+> **Retiring storage without tombstoning the row does not retire the graph.**
+
+Measured on this tenant: `org_3326…_g_2b7e4c9d…` (357 MB) was hand-deleted, the
+control-plane row stayed **active**, and the graph came back (71 MB — it is row 3 above,
+and it is *growing*). The row is a **rebuild target**; the namespace is a cache of it.
+
+**Three properties make the product's path safe, and the plan uses them instead of
+re-implementing them:**
+
+| property | where it lives |
+|---|---|
+| **Delete is a tombstone, never a drop.** `DELETE /v1/graphs/{id}` stamps `status='deleted'` + `deleted_at`, revokes the graph's keys, drops the ACL user; a default row is refused (`403`) | `hosted_api.delete_graph` (`hosted_api.py:34785`) → `supabase_control.soft_delete_graph` (`supabase_control.py:5012`) |
+| **The drop re-verifies the row first, then the ownership of the name.** Before `GRAPH.DELETE`, the purge requires the row to *still* be an unpurged tombstone, and requires the namespace to derive from *this* graph id (`org_{org}_{gid}` / `team_{org}_{gid}`) — a re-occupied namespace is RETAINED and the row stamped `purged_residual`, never dropped | `backup_sweep._purge_tombstone` (`backup_sweep.py:3995`), `_row_still_tombstoned` (`:4062`), `_drop_graph_namespace` (`:3851`) |
+| **There is a recovery window between the two.** `_GRAPH_PURGE_GRACE_DAYS = RESTORE_WINDOW_DAYS = 7` (`backup_sweep.py:3786`, `retention.py:30`); inside it `POST /v1/graphs/trash/{id}/restore` puts the row back and the purge skips it | `supabase_control.restore_graph` (`supabase_control.py:5051`) |
+
+**Exactly one component deletes storage: the purge.** Nothing in this plan calls
+`GRAPH.DELETE`, `db.select_graph(ns).delete()`, or `GRAPH.DELETE` on the store
+directly — a hand drop is what the incident did, and it left the fence (the row) intact.
+
+---
+
+## 4. The ordered plan
+
+Order is the safety property; each step's verification is the next step's precondition.
+`{ORG}` = `3326a01ea34ae595d84de5d8f9`. Run every step with an operator credential — a
+`team:manage` key plus `graphs:delete` (the MCP key on a lane box holds neither).
+
+### Step 0 — DUMP (blocking, and not a formality)
+
+```bash
+# per graph, from inside the app or a box holding the data-plane handle:
+#   the backup sweep is the product path: run_backup_sweep(registry, db, storage, org_ids=[ORG])
+# verify: the R2 key exists AND its manifest lists the graph's namespace
+#         backups/{ORG}/{GID}/… and the manifest's graph_name == the namespace
+```
+
+**Gate:** with `#15170` open, a dump is the **only** copy. ⛔ No graph advances past this
+step without a **verified** dump — "the sweep ran" is not verification; the artifact and
+the namespace it claims are.
+
+### Step 1 — FREEZE (stop the bleed before the dump is trusted)
+
+```bash
+curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
+  -H "Authorization: Bearer $OPERATOR_KEY" -H 'Content-Type: application/json' \
+  -d '{"recording": false}'
+```
+
+This is `set_graph_recording` (`supabase_control.py:5274`) — writes stop reaching the
+graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew +47 Points in
+three minutes *while being measured*; a dump of a moving graph cannot be verified, and a
+retirement whose projection is still being written is a retirement that loses the delta.
+
+**Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
+readings five minutes apart.
+
+### Step 2 — DECLARE the canonical namespace (one org, no data moved)
+
+Set the org's default pointer and the `kind='default'` row's `namespace` to
+`org_{ORG}` — the string `_data_graph_name` already opens, so **no write path changes
+behaviour**; the change is that the meter, the sweep and the ACL now name the graph the
+data is actually in.
+
+**Verify (all four must name `org_{ORG}`):** `backup_sweep._sweep_graph_list(cp, ORG)`,
+`graph_metadata(cp, ORG)`'s default row, `acl_graph_users._graph_namespace(...)`, and
+`hosted_api._data_graph_name(org)`. This is exactly the agreement PR `#15141`'s test
+asserts; it is the runbook check for the live instance.
+
+### Step 3 — RE-HOME the fleet credential
+
+`tt_a889230` / `tt_e7dbea6` are bound to `live-v4` (evidence README §2). A retired graph's
+keys are revoked at tombstone, so the fleet must be re-pointed **before** step 5 — and
+after step 0 proved `live-v4`'s content is dumped or re-homed into `org_{ORG}`.
+
+**Verify:** a fleet write lands in `org_{ORG}` (one ingest, then a read back by namespace),
+and `GET /v1/team/keys` shows no live key bound to a graph in the retirement set.
+
+### Step 4 — TOMBSTONE (one graph at a time, lowest risk first)
+
+Order: `acl-verify-20261027` → `live-v5` → `live-v4`.
+
+```bash
+curl -X DELETE "$API/v1/graphs/{GID}?org_id={ORG}" \
+  -H "Authorization: Bearer $OPERATOR_KEY"      # needs graphs:delete; default → 403
+```
+
+(`hosted_api.delete_graph` → `supabase_control.soft_delete_graph`: `status='deleted'`,
+`deleted_at` stamped, graph keys revoked, ACL user dropped, quota slot freed, name reusable.)
+
+**Verify — this is the verification step between tombstone and delete, and it is the same
+predicate the purge itself will apply:**
+
+```sql
+-- the row must be an UNPURGED TOMBSTONE of a NON-default kind
+select id, kind, status, deleted_at, purged_at
+  from graphs where org_id = :ORG and id = :GID;
+-- required: kind='custom' AND status='deleted' AND purged_at IS NULL
+-- and the namespace must be exactly org_{ORG}_{GID} (or team_{ORG}_{GID})
+```
+
+`backup_sweep._row_still_tombstoned` (`backup_sweep.py:4062`) reads precisely this before
+any drop; a row that does not match it is **skipped**, not dropped. A `restore` inside the
+grace window flips it back to `active` and the purge skips it.
+
+### Step 5 — PURGE (after the grace window — the only step that erases bytes)
+
+```bash
+curl -X POST "$API/v1/internal/backups/purge" -H "X-Internal-Key: $INTERNAL_KEY"
+```
+
+(`hosted_api.backups_purge` → `run_graph_purge` → `_purge_tombstone`: re-verify tombstone →
+ownership guard → `GRAPH.DELETE` → backup artifacts → stamp `purged_at`, **row kept**.)
+
+**Verify:** the row carries `purged_at` (and `purged_residual=false`); the namespace is
+absent from the store; the trash list no longer offers a restore. A `residual=true` row
+means the ownership guard tripped — the **namespace was retained** because it no longer
+derives from that graph id, and that is an operator question, not a retry.
+
+---
+
+## 5. What is NOT permitted
+
+1. ⛔ **`GRAPH.DELETE` on a namespace whose row is active.** That is the incident: the row
+   stays a rebuild target and the graph returns. Tombstone first, always.
+2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (rows 1 and 2). There is nothing to
+   tombstone, so nothing verifies, and nothing prevents a rebuild. A namespace with no row
+   is **adopted or archived**, never dropped.
+3. ⛔ **Tombstoning the default row.** The product refuses it (`403`), and by construction:
+   tombstoning the default would leave an org with zero live defaults — a state no surface
+   can repair (`default_graph_id_for` filters `status='active'`; `trash_graphs` lists
+   `kind='custom'` only; `restore_graph` refuses `kind='default'`). So `team_{org_id}`
+   (row 2) **cannot be retired by this path while the default row points at it** — step 2
+   moves the pointer off it first, and what remains is §5.4's problem.
+4. ⛔ **Retiring anything while the record is empty and the dump is unverified.** `#15170`.
+   A graph retired today is a graph that cannot be rebuilt; the record cannot rebuild it
+   either.
+5. ⛔ **Arming eviction (`#13989`) to make room.** With an empty record, eviction is
+   deletion. (Phase 1's `#15135` measured what arming it would do, and did not arm it.)
+
+### 5.4 The residual this plan does NOT close
+
+A namespace with **no row** can never be retired by the tombstone path — rows 1 and 2 are
+both in that shape, and row 2 is the one to watch: after step 2 repoints the default, no
+surface declares `team_{ORG}` at all, and there is still no verb that tombstones a
+namespace rather than a row. Until one exists, the only safe disposition is
+**dump + freeze + an operator decision recorded on `#15138`**, never a drop. Naming this
+is deliberately part of the plan: it is the difference between "we retired it" and "we
+deleted it and the row was never there to stop it coming back".
+
+---
+
+## 6. Gates, and who they block
+
+| gate | blocks | owner |
+|---|---|---|
+| `#15170` (record store empty) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild may not proceed at all | `#15170` |
+| A **verified dump** per graph | steps 4–5 for that graph | operator (step 0) |
+| `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
+| `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
+
+---
+
+## 7. Research — external pass, and what it changed
+
+**Rung:** 2 — `web_search` (`model="sonar"`); rung 1 unavailable (`Unknown MCP Server
+'seo-intelligence'`). ⚠️ The `web_search` **tool** refused in this session — `PERPLEXITY_API_KEY`
+is not in the harness process env on this box (it is in `~/keys.env`) — so both queries went
+to the same provider and the same model (`sonar`) over `api.perplexity.ai`. **2 attempted /
+2 returned.** Queries: (1) blue/green replacement and retirement of a derived projection when
+a durable store is authoritative; (2) per-tenant graph naming/identity and tombstone-vs-drop in
+multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
+
+**What it changed — three things this plan would not otherwise have had:**
+
+1. **Generation fencing is the missing half of "tombstone first".** The sources converge on
+   the same rule: *"Never interpret 'database absent' as 'tenant may be recreated'"* — a
+   creation must require the catalog row to be `ACTIVE` (plus a generation/incarnation
+   token), never merely absent. That is exactly the incident's mechanism, stated as a
+   design invariant, and it is why §3 puts the verification on the **row**, not on the
+   namespace.
+2. **FalkorDB's `GRAPH.DELETE` is a hard delete with no tombstone of its own** — so the
+   tombstone *must* live in the control plane and outlive the drop. Our `purged_at`-stamped
+   row is that design, and it is what makes the ownership guard meaningful.
+3. **The old projection should be read-only during the bake period.** That produced step 1
+   (FREEZE) — which the draft order did not have, and which this tenant's growth curve
+   (+47 Points in 3 minutes) makes mandatory rather than tidy.
+
+---
+
+## 8. Residual uncertainty, stated rather than smoothed
+
+- **`organizations.graph_name` was not read** from this box (`GET /v1/graphs` → 403
+  `GRAPH_LISTING_VIA_SESSION`; `/v1/graphs/{id}/packs` → 403 `dashboard_login_disabled`).
+  That the default row's namespace is the **pre-#3543** `team_{org_id}` is therefore an
+  inference from the owner-measured table plus `moved_default_namespace`'s documented
+  legacy arm — confirm it in the same read that runs step 2's verification.
+- **Rows 4 and 5 hold counts measured inside the app on 2026-12-03**, not from this box
+  (`#9340` refuses re-targeting). They are labelled as such; a caller that needs a live
+  number needs the census tool on a box with the control plane.
+- **The byte figures are the owner's**; this box can read node counts and nothing about
+  memory. `0.0 MB` in the issue's table for a graph holding 7,388 nodes is still an open
+  measurement question (phase 1 §"What I could NOT establish"), and the census tool is
+  what settles it — not this document.

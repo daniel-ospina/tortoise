@@ -1,0 +1,177 @@
+{
+ "api": "https://api.premiselabs.co",
+ "cannot_measure_here": [
+  "GRAPH.LIST \u2014 refused to a per-graph tenant key (#11113), so the server-wide graph population is not enumerable from this box",
+  "Supabase control plane \u2014 TORTOISE_RECORD_DSN / Supabase settings are absent, so tools/graph_topology_census.py exits 2",
+  "per-graph BYTES \u2014 GRAPH.MEMORY USAGE needs the store handle; the hosted surface exposes no per-graph memory read"
+ ],
+ "counts": {
+  "measured": 1,
+  "names": 5,
+  "unmeasurable_from_this_box": 4
+ },
+ "declared_keys": [
+  {
+   "created_at": "2026-11-13T17:19:32.076592+00:00",
+   "created_via": "provisioned",
+   "graph_id": "g_311d79c684de4d0e8953d189ed",
+   "key_prefix": "tk_eb30094",
+   "last_used_at": "2026-11-17T15:44:59.782941+00:00",
+   "revoked_at": null,
+   "scopes": [
+    "graphs:read",
+    "graphs:write"
+   ]
+  },
+  {
+   "created_at": "2026-10-27T16:03:22.42356+00:00",
+   "created_via": "provisioned",
+   "graph_id": "g_2b7e4c9d1a6f8035",
+   "key_prefix": "tk_f397e3f",
+   "last_used_at": null,
+   "revoked_at": null,
+   "scopes": [
+    "graphs:read"
+   ]
+  },
+  {
+   "created_at": "2026-09-13T12:47:47.085769+00:00",
+   "created_via": "provisioned",
+   "graph_id": "g_2b7e4c9d1a6f8035",
+   "key_prefix": "tt_a889230",
+   "last_used_at": null,
+   "revoked_at": null,
+   "scopes": []
+  },
+  {
+   "created_at": "2026-09-12T04:16:18.031685+00:00",
+   "created_via": "provisioned",
+   "graph_id": "g_2b7e4c9d1a6f8035",
+   "key_prefix": "tt_e7dbea6",
+   "last_used_at": "2026-12-04T04:07:53.501127+00:00",
+   "revoked_at": null,
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T16:09:55.814336+00:00",
+   "created_via": "recovery",
+   "graph_id": null,
+   "key_prefix": "tt_0cb69ae",
+   "last_used_at": "2026-09-04T13:19:56.006702+00:00",
+   "revoked_at": "2026-09-13T12:47:39.019725+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T13:23:11.192807+00:00",
+   "created_via": "recovery",
+   "graph_id": null,
+   "key_prefix": "tt_3c2af79",
+   "last_used_at": "2026-08-28T16:06:37.060866+00:00",
+   "revoked_at": "2026-08-28T16:09:55.814336+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T12:39:20.493557+00:00",
+   "created_via": "recovery",
+   "graph_id": null,
+   "key_prefix": "tt_7dc11d1",
+   "last_used_at": "2026-08-28T12:39:22.075395+00:00",
+   "revoked_at": "2026-08-28T13:23:11.192807+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T09:02:59.235515+00:00",
+   "created_via": "recovery",
+   "graph_id": null,
+   "key_prefix": "tt_e1f4967",
+   "last_used_at": "2026-08-28T10:48:09.917236+00:00",
+   "revoked_at": "2026-08-28T12:39:20.493557+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T08:27:19.173335+00:00",
+   "created_via": "bootstrap",
+   "graph_id": null,
+   "key_prefix": "tt_e6c544f",
+   "last_used_at": "2026-08-28T08:41:14.422789+00:00",
+   "revoked_at": "2026-09-10T17:24:50.958085+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T08:22:58.744942+00:00",
+   "created_via": "bootstrap",
+   "graph_id": null,
+   "key_prefix": "tt_d4073ac",
+   "last_used_at": null,
+   "revoked_at": "2026-09-10T17:24:50.958085+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T01:03:52.387025+00:00",
+   "created_via": "bootstrap",
+   "graph_id": null,
+   "key_prefix": "tt_49c216e",
+   "last_used_at": null,
+   "revoked_at": "2026-09-10T17:24:50.958085+00:00",
+   "scopes": []
+  },
+  {
+   "created_at": "2026-08-28T01:03:29.726302+00:00",
+   "created_via": "provisioned",
+   "graph_id": null,
+   "key_prefix": "tt_d515805",
+   "last_used_at": null,
+   "revoked_at": "2026-09-07T12:49:12.37078+00:00",
+   "scopes": []
+  }
+ ],
+ "graph_names": [
+  "org_3326a01ea34ae595d84de5d8f9",
+  "org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed",
+  "team_3326a01ea34ae595d84de5d8f9",
+  "org_3326a01ea34ae595d84de5d8f9_g_d99392a8c0334f37be7efd8219",
+  "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035"
+ ],
+ "live_bound_graph_ids": [
+  "g_2b7e4c9d1a6f8035",
+  "g_311d79c684de4d0e8953d189ed"
+ ],
+ "measured_at": "2026-12-04T04:07:52.255680+00:00",
+ "rows": [
+  {
+   "graph": "org_3326a01ea34ae595d84de5d8f9",
+   "refusal": "No graph 'org_3326a01ea34ae595d84de5d8f9' is reachable from this workspace. Reachable graphs: 'default' (id g_0bcdb207ef7336c3, graph_id 'default'), 'acl-verify-20261027' (g_d99392a8c0334f37be7efd8219), 'live-v4' (g_2b7e4c9d1a6f8035), 'live-v5' (g_311d79c684de4d0e8953d189ed).",
+   "structure": null
+  },
+  {
+   "graph": "org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed",
+   "refusal": "This credential is bound to one graph and cannot be re-targeted by a `graph` argument (requested 'live-v5' (g_311d79c684de4d0e8953d189ed)).",
+   "structure": null
+  },
+  {
+   "graph": "team_3326a01ea34ae595d84de5d8f9",
+   "refusal": "This credential is bound to one graph and cannot be re-targeted by a `graph` argument (requested 'default' (id g_0bcdb207ef7336c3, graph_id 'default')).",
+   "structure": null
+  },
+  {
+   "graph": "org_3326a01ea34ae595d84de5d8f9_g_d99392a8c0334f37be7efd8219",
+   "refusal": "This credential is bound to one graph and cannot be re-targeted by a `graph` argument (requested 'acl-verify-20261027' (g_d99392a8c0334f37be7efd8219)).",
+   "structure": null
+  },
+  {
+   "graph": "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035",
+   "refusal": null,
+   "structure": {
+    "gate0_jtbds": 0,
+    "gate1_use_cases": 0,
+    "gate2_user_journeys": 0,
+    "gate3_workflows": 0,
+    "gate4_requirements": 0,
+    "gate_total": 0,
+    "operators": 2608,
+    "total": 11574
+   }
+  }
+ ],
+ "source": "GET /v1/team/keys + MCP tortoise_graph_overview"
+}

@@ -1,0 +1,132 @@
+---
+title: "#15138 — the tenant's graphs, measured from a box with only a team key"
+type: evidence
+domain: platform
+doc_status: live
+created: 2026-12-04
+ownedBy: epistemic-team
+subjects.team: epistemic-team
+aboutSubjects: Tortoise graph topology, per-tenant graph identity, control-plane graph rows
+aboutObjects: "#15138, #15170, #13989, #13082, PR #15141, docs/ops/graph-retirement-plan-15138.md"
+---
+
+# `#15138` — the tenant's graphs, measured from a box with only a team key
+
+This directory is the **measurement** half of `#15138` phase 2. The decision and the
+retirement plan it feeds are in `docs/ops/graph-retirement-plan-15138.md`.
+
+Phase 1 (`PR #15141`) delivered the resolver and `tools/graph_topology_census.py`.
+**That tool cannot run on this box**, and the point of this directory is to say so with
+the tool's own refusal rather than with a claim, and then to measure the subset a team
+key *can* measure — because that subset turns out to contain the fact the decision
+turns on.
+
+## What could not be measured here, and why (measured, not assumed)
+
+| surface | status | verbatim reason |
+|---|---|---|
+| `tools/graph_topology_census.py` | **refused, exit 2** | `no Supabase control plane configured — the census compares the store against the CONTROL-PLANE sweep set, so a registry/embedded deployment has nothing to compare` |
+| `GRAPH.LIST` (server-wide population) | **refused** | a per-graph tenant key is refused `GRAPH.LIST` (`#11113`), so the store-wide graph list is not enumerable from a tenant key |
+| `GET /v1/graphs` (control-plane rows) | **403** | `GRAPH_LISTING_VIA_SESSION` — *"This REST endpoint lists an account's graphs from a signed-in session, so an API key cannot call it"* |
+| `GET /v1/graphs/{id}/packs` (per-graph metadata) | **403** | `dashboard_login_disabled` — *"API-key dashboard login is disabled for this team"* |
+| `fly ssh console -a tortoise-y4mjjq` (how the issue's table was measured) | **unavailable** | no `fly`/`flyctl` on this box |
+| per-graph **bytes** | **not exposed** | `GRAPH.MEMORY USAGE` needs the store handle; the hosted surface offers no per-graph memory read. The byte figures in the issue's table were measured inside the app and are **not** re-measured here |
+
+So this is **not** a complete census and must never be rendered as one. Two of the
+`#15138` decisions do not need the refused surfaces, which is why the measurement below
+is still decision-grade.
+
+## What could be measured (`census.json`, produced by `probes/census_via_hosted.py`)
+
+Provenance: `measured_at` in `census.json` (`2026-12-04T04:04Z`), branch base
+`e525e5995d` (`origin/main` at dispatch). Re-run with:
+
+```bash
+set -a; . ~/keys.env; set +a
+export TORTOISE_API_URL=https://api.premiselabs.co
+uv run python docs/evidence/15138-topology-census-20261204/probes/census_via_hosted.py \
+    --out docs/evidence/15138-topology-census-20261204/census.json
+```
+
+### 1. The tenant's graph namespaces — 5, and no bare `g_` among them
+
+```text
+org_3326a01ea34ae595d84de5d8f9                                  ← the org-SDK default namespace
+org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed     ← live-v5
+org_3326a01ea34ae595d84de5d8f9_g_d99392a8c0334f37be7efd8219     ← acl-verify-20261027
+org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035              ← live-v4
+team_3326a01ea34ae595d84de5d8f9                                 ← pre-#3543 org-level spelling
+```
+
+This reproduces phase 1's finding: **`g_311d79c684de4d0e8953d189ed` is a graph id, never a
+graph name.** The listing contains no bare-id name, and `#15138`'s "third naming scheme"
+is the id being read as a name.
+
+### 2. The declared rows, as the key surface answers them
+
+`GET /v1/team/keys` (this key holds `keys:manage`) returns 12 keys, 4 of them live and
+graph-bound:
+
+| key | `graph_id` | scopes | created | last used |
+|---|---|---|---|---|
+| `tk_eb30094` | `g_311d79c684de4d0e8953d189ed` (live-v5) | `graphs:read`, `graphs:write` | 2026-11-13 | 2026-11-17 |
+| `tk_f397e3f` | `g_2b7e4c9d1a6f8035` (live-v4) | `graphs:read` | 2026-10-27 | never |
+| `tt_a889230` | `g_2b7e4c9d1a6f8035` (live-v4) | — (session key) | 2026-09-13 | — |
+| `tt_e7dbea6` | `g_2b7e4c9d1a6f8035` (live-v4) | — (session key) | 2026-09-12 | — |
+
+⛔ **This corrects a phase-1 statement.** Phase 1 reported the fleet credential as bound
+to `live-v5`. Both exist: `tk_eb30094` is bound to **live-v5**, and the two live MCP keys
+**this box actually uses** (`tt_a889230`, `tt_e7dbea6`) are bound to **live-v4**. The
+divergence is not only "fleet vs customer" — it runs **inside the fleet**: two
+credentials, two different test graphs, and the one in use is `live-v4`.
+
+### 3. What `live-v4` holds — and that it is being written to *while we measure*
+
+`tortoise_graph_overview(section="structure")` on the one graph this credential is bound
+to (`#9340` refuses re-targeting, so every other row is a refusal — see `census.json`):
+
+| reading | `total` | `operators` |
+|---|---|---|
+| 2026-12-03 (issue comment, inside the app) | 11,331 (Points) | — |
+| 2026-12-04T04:01Z | 11,510 | 2,598 |
+| 2026-12-04T04:02Z | 11,517 | 2,600 |
+| 2026-12-04T04:04Z | 11,557 | 2,604 |
+| 2026-12-04T04:07Z (`census.json`) | **11,574** | **2,608** |
+
+**+243 Points in six minutes.** The graph a retirement plan would
+target is an **active write target right now**. Any plan that begins with "delete the
+test graphs" begins by deleting live data — which is the second reason the order below is
+*freeze → dump → tombstone → verify → purge*, and not *delete*.
+
+The other four namespaces are **refusals, not zeros** (`census.json` keeps `structure:
+null` and the refusal text apart, so no reader can render them as empty):
+
+- `org_3326…_g_311d79…`, `team_3326…`, `org_3326…_g_d99392a8…` —
+  *"This credential is bound to one graph and cannot be re-targeted by a `graph`
+  argument"*
+- `org_3326a01ea34ae595d84de5d8f9` (the 86 MB one) — *"No graph '…' is reachable from
+  this workspace"*, i.e. **the namespace the customer's writes land in has no row the
+  product will open by name**.
+
+### 4. The record store
+
+Not re-measured here (`#15170` owns it, measured inside the app: **0 rows in every
+table, for every org**). It is load-bearing for the plan, so the plan treats it as a
+gate rather than an assumption: **while it holds, nothing is reproducible and no
+retirement can complete.**
+
+## What this measurement changed
+
+1. **The canonical graph cannot be "the default row's namespace" as the row stands.**
+   The row derives from `organizations.graph_name`, and the org-wide write path does
+   **not** read that value: `_data_graph_name` (`tortoise/hosted_api.py:1661`) answers
+   `_graph_name_for_namespace(org_id)` → **`org_{org_id}`** for every org that has not
+   promoted (`_default_graph_name` → `None`, `#10180`). So the product *writes* to
+   `org_3326…` (86 MB) while the row *declares* `team_3326…` (36 MB) — the pre-#3543
+   spelling, which no data migration rewrote.
+2. **`live-v4` is the fleet's live memory, not residue.** Retiring it without a dump is
+   the only irreversible action on the board.
+3. **Nothing on this box can enumerate blind spots.** `org_3326…`'s 86 MB is visible only
+   because it appears in the MCP listing; a namespace that appears in neither that list
+   nor the control plane is still invisible from here. `tools/graph_topology_census.py`
+   on a box with the control plane remains the way to close that.
