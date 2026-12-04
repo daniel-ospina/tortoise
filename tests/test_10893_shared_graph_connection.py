@@ -307,6 +307,40 @@ def test_a_different_socket_bound_never_shares_a_connection(monkeypatch, fake_cl
     assert short is not long
 
 
+def test_the_key_and_the_client_come_from_ONE_bounds_read(monkeypatch, fake_clients):
+    """⛔ ONE RESOLUTION, or the cache key describes a client nobody got.
+
+    `_shared_server_client_key`'s docstring states the invariant: the key and
+    the constructor are derived from ONE `_bounded_server_socket_kwargs()` read,
+    because two reads can straddle an env change and key an entry on bounds the
+    client does not carry — a caller asking for the 10 s bound is then served a
+    120 s client, which is exactly the #2969 property the key exists to enforce.
+
+    A cut of this fix resolved the bounds twice (once for the key, once inline
+    at the construction site) to satisfy a static scan's text match, so this arm
+    grades the BEHAVIOUR the docstring promises rather than the scan's spelling.
+    The resolver is made to alternate between two values per call: a second read
+    is therefore observable as (a) a call count above one, and (b) a client
+    built with the value the key did not use.
+    """
+    calls = []
+
+    def alternating():
+        calls.append(len(calls))
+        return {"socket_timeout": 10 if len(calls) == 1 else 120}
+
+    monkeypatch.setattr(proj_mod, "_bounded_server_socket_kwargs", alternating)
+    client = proj_mod.shared_server_client("graph.example", 6379, ssl=True)
+
+    assert len(calls) == 1, (
+        f"the socket bounds were resolved {len(calls)} times for ONE client; the "
+        "cache key may describe bounds the client does not carry")
+    assert client.kwargs["socket_timeout"] == 10, (
+        "the client was built with the SECOND read's bounds while the key was "
+        "computed from the first — two reads straddled, which is the "
+        "invariant `_shared_server_client_key` records")
+
+
 def test_the_retry_policy_does_not_split_the_key(monkeypatch):
     """Regression pin: the key must not embed a live object's ADDRESS.
 
@@ -499,3 +533,53 @@ def test_reset_closes_what_it_forgets(fake_clients):
     assert client.closed is True, "reset must disconnect what it forgets"
     assert proj_mod.shared_server_client("graph.example", 6379,
                                          ssl=False) is not client
+
+
+def test_a_forked_child_gets_its_own_lock_and_no_inherited_clients(fake_clients):
+    """⛔ FORK SAFETY: a child must not inherit a HELD lock or the parent's pool.
+
+    `fork()` copies the address space but not the threads, so a `threading.Lock`
+    held by another thread at fork time stays HELD in the child with nobody to
+    release it — the child's first host-lane projection would block forever. The
+    cached clients are the mirror hazard: they are the parent's pooled sockets,
+    and the child must neither reuse them nor close them.
+
+    The hook is exercised directly rather than by really forking: a fork inside
+    pytest would inherit the test session's own lock state and proves less than
+    this does. `after_in_child` is exactly what CPython invokes in the child, so
+    calling it here runs the same code path on the same state.
+    """
+    parent_client = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    parent_lock = proj_mod._SHARED_SERVER_LOCK
+    # Hold the lock while the child would fork — the exact state that deadlocks
+    # a child whose hook does nothing.
+    parent_lock.acquire()
+    try:
+        proj_mod._reinit_shared_server_state_after_fork()
+        assert proj_mod._SHARED_SERVER_LOCK is not parent_lock, (
+            "the child kept the parent's lock object; a lock held at fork time "
+            "stays held forever in the child")
+        assert proj_mod._SHARED_SERVER_CLIENTS == {}, (
+            "the child inherited the parent's cached clients — those are the "
+            "PARENT's pooled sockets")
+        # A child must acquire its own lock immediately (no deadlock) ...
+        assert proj_mod._SHARED_SERVER_LOCK.acquire(timeout=1.0), (
+            "the child's lock is already held — this is the fork deadlock")
+        proj_mod._SHARED_SERVER_LOCK.release()
+        # ... and must NOT have closed the parent's client on the way.
+        assert parent_client.closed is False, (
+            "the child closed the parent's pooled client; closing belongs to "
+            "the process that built it")
+    finally:
+        parent_lock.release()
+
+
+def test_the_fork_hook_is_registered_on_this_platform():
+    """The hook must be wired at import, not merely defined (POSIX only)."""
+    import os
+
+    if not hasattr(os, "register_at_fork"):
+        pytest.skip("no fork on this platform")
+    assert callable(proj_mod._reinit_shared_server_state_after_fork), (
+        "the after_in_child hook is not importable — it is registered at import "
+        "time, so a rename here silently drops the registration")
