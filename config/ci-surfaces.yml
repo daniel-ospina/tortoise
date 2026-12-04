@@ -17226,10 +17226,11 @@ durations:
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
   # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so these rows
-  # move NO shard, and this lane adds NO `core` registration and NO `durations` row: `#15198`
-  # registered `test_15170_record_tenant_count.py` on `main`, so the `+0.2 s` move that earlier cuts
-  # attributed to this lane is that landing's, not this one's. Measured with `--emit-push-matrix`,
-  # not assumed.
+  # move NO shard. ⛔ THIS CORRECTION IS SCOPED TO THE `durations`-ROW CLAIM ABOVE. The lane-delta
+  # figures elsewhere in this block (the `fast_pool` difference, the `+0.2 s` bin move and the
+  # emission it moves) narrate `#15198`'s fold and were taken before that landing was on `main`;
+  # they are that fold's record, NOT a reading of this head, and this note neither restates nor
+  # re-derives them — a second statement of that span is the splice this block polices.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
   # (`TortoiseSDK(str(tmp_path / "one_walk.db"))`, one redislite `redis-server` spawn per case) and
