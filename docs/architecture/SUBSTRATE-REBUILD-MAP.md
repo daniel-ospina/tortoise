@@ -312,13 +312,13 @@ map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4656`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4657`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
 `tortoise/sdk.py:38311` and `_file_human_approval`'s `:38353`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4548` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4549` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4656`; `sdk.py:37811` is a
+`:Document` retirement prose is at `:4657`; `sdk.py:37811` is a
 ``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37842`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 `:Document` docstring lines are `:38311` in `record_decision` (opening `:38291`;
