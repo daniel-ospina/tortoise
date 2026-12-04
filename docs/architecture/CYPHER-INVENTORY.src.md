@@ -114,7 +114,7 @@ prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, whi
 cannot do. Measured on this tree:
 
 * `rg -o '\.(ro_)?(query|execute)\s*\(' <those 329 files>` → **1,666** across **115** files: exactly the
-tool's number. A bare `rg … tortoise/` gives **1,671 / 116**, the 6 extra occurrences living in
+tool's number. A bare `rg … tortoise/` gives **1,672 / 116**, the 6 extra occurrences living in
 the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,666 / 115** on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide

@@ -161,7 +161,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # head. `main` carried every `sdk.py` address below ~80 short of its OWN tree when this branch
     # merged it (measured: `main`'s table cites `:37815` while `main`'s `sdk.py` carries that
     # fragment at `:37895`), and this branch adds NO `sdk.py` lines at all (`HEAD` and the merge base
-    # are both 64747 lines, and `_whole_limit` — cited above as this branch's — is `main`'s, at
+    # are both 64868 lines, and `_whole_limit` — cited above as this branch's — is `main`'s, at
     # `:14287`), so the merged numbering is exactly `main`'s, stale numbers included.
     # Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 37764→37895,

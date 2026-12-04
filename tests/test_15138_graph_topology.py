@@ -111,6 +111,45 @@ def test_the_rest_data_path_refuses_an_id_shaped_namespace():
         == f"org_{ORG}_{GID}"
 
 
+def test_the_export_path_refuses_an_id_shaped_graph_name():
+    """The EXPORT opener too — the seam this PR's own contract had missed (#15138 review F2).
+
+    `_org_graph_name` returns the stored `organizations.graph_name` VERBATIM and its caller
+    hands that to `_make_sdk(graph_name=...)`, whose `_get_proj()` runs `_ensure_indexes()` and
+    an open-time health probe — both of which CREATE a graph the store does not hold (#11113).
+    So an id-shaped column here did not merely dump the wrong graph: it could mint a graph
+    NAMED BY AN ID, one door over from where `backup_sweep.org_graph_name` already refused the
+    same column. Measured before the guard: `_org_graph_name({"graph_name": GID}, ORG)`
+    returned the id unchanged with no exception, so nothing in this file exercised it.
+
+    Narrow on purpose: only the id SHAPE is refused, so the fallback and the two legacy shapes
+    a self-host deployment really stores still pass.
+    """
+    from fastapi import HTTPException
+
+    from tortoise.hosted_api import _org_graph_name
+
+    with pytest.raises(HTTPException) as excinfo:
+        _org_graph_name({"graph_name": GID}, ORG)
+    # 409, not 500: the org exists and the request is well formed — the stored locator is the
+    # defect, and the detail names the column to repair rather than echoing the offending id.
+    assert excinfo.value.status_code == 409
+    assert "organizations.graph_name" in str(excinfo.value.detail)
+    assert GID not in str(excinfo.value.detail)
+    # The legal row shapes are untouched — a guard that refused these would block exports the
+    # product itself mints (`org_{org_id}` since #1903, `org_{name}` from sdk.org_create, and
+    # the pre-rename `team_{x}`).
+    assert _org_graph_name({"graph_name": f"org_{ORG}"}, ORG) == f"org_{ORG}"
+    assert _org_graph_name({"graph_name": f"team_{ORG}"}, ORG) == f"team_{ORG}"
+    # The FALLBACK still composes, unchanged. ⛔ It is NOT guarded here and this test does not
+    # pretend otherwise: `org_` + an id is not ID-SHAPED, so the narrow shape test passes it, and
+    # refusing it needs a CLAIMED `graph_id` to compare against — which this helper does not hold
+    # (the same residual `backup_sweep.org_graph_name` documents). Asserting a refusal here would
+    # have been a test of a behaviour the guard does not have, which is how the seam this test
+    # covers came to be missed in the first place.
+    assert _org_graph_name({}, ORG) == f"org_{ORG}"
+
+
 def test_the_mcp_open_refuses_an_id_shaped_namespace(monkeypatch):
     """The MCP lane must fail like the REST lane, not open a graph REST refuses."""
     monkeypatch.setattr(mcp_auth, "_current_org_id", _Const(ORG))
@@ -361,8 +400,27 @@ def test_the_census_opens_the_store_with_the_WRITE_FREE_flag_pair(monkeypatch):
     open-time health probe CREATES a graph it does not hold (#11113), so the pair
     (`skip_health_check=True, ensure_indexes=False`) is the whole read-only
     property. This drives the real `_read_handle` and pins it.
+
+    ⛔ AND IT DRIVES THE CENSUS'S OWN SYMBOL, not the reaper's (#15138 review F3).
+    The first cut of this test called `reaper._read_handle()` and never touched
+    `tools/graph_topology_census.py`, so replacing the census's acquisition with a
+    write-capable open left every arm green — the census's read-onlyness (its safety
+    argument for running against production) was prose only. Two claims are now
+    graded, and each reds on a different edit: the IDENTITY pin reds a
+    re-implementation, and the drive reds a symbol that is the reaper's function but
+    loses the flag pair.
     """
+    from tools import graph_topology_census as census
     from tools import reap_empty_test_graphs as reaper
+
+    # ONE definition, not two: the census documents that it delegates this whole
+    # property to the reaper's helper (`tools/graph_topology_census.py`, WHY IT IS NOT
+    # FOLDED INTO `reap_empty_test_graphs.py`). A second implementation is the
+    # divergence `graph_identity` exists to remove, one seam over.
+    assert census._read_handle is reaper._read_handle, (
+        "the census acquired its own store handle instead of delegating to "
+        "`reap_empty_test_graphs._read_handle` — the write-freedom asserted below is "
+        "then a property of a DIFFERENT function than the one this tool runs")
 
     seen = {}
 
@@ -377,7 +435,8 @@ def test_the_census_opens_the_store_with_the_WRITE_FREE_flag_pair(monkeypatch):
 
     monkeypatch.setattr("tortoise.projection.FalkorProjection", _FakeProjection)
     monkeypatch.setenv("TORTOISE_DB_URI", "redis://localhost:6379/0")
-    reaper._read_handle()
+    # ⛔ The CENSUS's symbol, so the drive grades the function the tool actually calls.
+    census._read_handle()
     assert seen["skip_health_check"] is True
     assert seen["ensure_indexes"] is False
 

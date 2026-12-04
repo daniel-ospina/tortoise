@@ -37976,10 +37976,37 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
     the stored name verbatim removes the dependence on the prefix rule
     entirely, for both conventions and for custom sub-graphs.
     """
+    # ⛔ #15138: this column is the SAME one `backup_sweep.org_graph_name` now refuses,
+    # and it is an OPENER — the caller hands the return value to
+    # `_make_sdk(graph_name=...)`, whose `_get_proj()` runs `_ensure_indexes()` and an
+    # open-time health probe (both CREATE a graph the store does not hold, #11113).
+    # Until this guard existed, a row whose `graph_name` carried an ID exported (and
+    # could create) a graph NAMED BY AN ID, one door over from where the sweep refused
+    # it — the exact divergence `graph_identity` exists to remove. Narrow on purpose:
+    # only the id SHAPE is refused, so a self-host deployment's free-form names
+    # (`tortoise`, `org_{name}`) pass untouched. `graph_id` is not in scope here (this
+    # helper holds no claimed id), so the EMBEDDED-id arm stays the documented residual
+    # it is in `backup_sweep.org_graph_name`.
+    from tortoise.graph_identity import GraphIdentityError, assert_openable_graph_name
+
     graph_name = org_node.get("graph_name")
-    if graph_name:
-        return str(graph_name)
-    return f"org_{org_id}"
+    try:
+        if graph_name:
+            return assert_openable_graph_name(
+                str(graph_name), where="hosted_api._org_graph_name")
+        return assert_openable_graph_name(
+            f"org_{org_id}", where="hosted_api._org_graph_name")
+    except GraphIdentityError as exc:
+        # 409, not 500: the request is well-formed and the ORG exists — the stored
+        # locator is the defect, and only a control-plane repair fixes it. The detail
+        # names the column so the operator is not left guessing (the sweep's identical
+        # refusal is the other half of the same repair).
+        raise HTTPException(
+            status_code=409,
+            detail=("This organization's stored graph locator is an ID, not a graph "
+                    "name, so there is no graph to export. Repair "
+                    "`organizations.graph_name` to the graph's namespace and retry."),
+        ) from exc
 
 
 def _export_graph_snapshot(graph_name: str):
