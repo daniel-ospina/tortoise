@@ -1293,14 +1293,14 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
     if _kind is None:
         _kind = event_kind if event_kind is not None else _stored.get("eventKind")
     if names_a_decision(_kind):
+        # `props` over `stored` — exactly the merge `SET n += $props` performs,
+        # so a DECLARED key wins over the node's value (a declared `None` too).
+        _ended_at = _stored.get("endedAt")
         if "endedAt" in _mapping:
             _ended_at = _mapping.get("endedAt")
-        else:
-            _ended_at = _stored.get("endedAt")
+        _outcome = _stored.get("outcome")
         if "outcome" in _mapping:
             _outcome = _mapping.get("outcome")
-        else:
-            _outcome = _stored.get("outcome")
         if not _word_declared:
             _effective_word = _stored.get("status")
         read_decision_state(ended_at=_ended_at, outcome=_outcome,

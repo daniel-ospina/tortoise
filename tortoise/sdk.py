@@ -34082,7 +34082,7 @@ class TortoiseSDK:
             from .lifecycle_vocabulary import (
                 decision_state_violation,
                 names_a_decision,
-                read_caller_status as _read_word,
+                read_caller_status,
             )
             # `status: None` is the DOCUMENTED clear route the door ACCEPTS, so it
             # is not a violation (review cycle 5, P2).
@@ -34116,7 +34116,7 @@ class TortoiseSDK:
                     _faults.append(_word_refusal)
                     continue
                 try:
-                    _stored_word = _read_word(_value, kind=":Event",
+                    _stored_word = read_caller_status(_value, kind=":Event",
                                               count=False)
                 except ValueError:  # pragma: no cover - parity guard above
                     continue
@@ -34143,12 +34143,12 @@ class TortoiseSDK:
                            f"bundle is rejected at validation. "
                            + " ".join(_faults)
                            + " WHAT TO DO: pass one of the four lifecycle words "
-                           f"(`draft` / `live` / `deprecated` / `superseded`) with "
-                           f"the `endedAt`/`outcome` its row names; for a thing "
-                           f"that has not happened yet you may also use a plan "
-                           f"(`core:plan`); for ingest bookkeeping use "
-                           f"`eventStatus` (`pending` -> `indexed`); to clear a "
-                           f"legacy word pass `status: None`.",
+                           "(`draft` / `live` / `deprecated` / `superseded`) with "
+                           "the `endedAt`/`outcome` its row names; for a thing "
+                           "that has not happened yet you may also use a plan "
+                           "(`core:plan`); for ingest bookkeeping use "
+                           "`eventStatus` (`pending` -> `indexed`); to clear a "
+                           "legacy word pass `status: None`.",
             })
         local: dict[str, tuple[str, dict]] = {}
         for section in ("sources", "points", "entities"):
@@ -56429,19 +56429,19 @@ class TortoiseSDK:
             # by `(endedAt, outcome, word)` and a write may supply only one of
             # them, so the door reads the node's current values and lets the
             # caller's keys override them — the merge `SET n += $props` performs.
-            # ONE query, not two: the reachability probe already runs, so the
-            # other three fields ride the same indexed read.
-            _ev = proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
-                "RETURN count(e), head(collect(e.endedAt)), "
-                "       head(collect(e.outcome)), head(collect(e.eventKind))",
-                params={"id": id_val},
-            ).result_set[0]
-            if _ev[0]:
+            # ⛔ TWO indexed reads, not one, and the trade is deliberate (#15179):
+            # the probe above answers "is this node an Event"; the helper answers
+            # "what does it currently carry". ONE spelling of the stored triple is
+            # worth more than a merged query — this door and the two state-op
+            # doors must judge the same fields, and it was this door's own copy
+            # that omitted `status` and FALSELY refused a word-less delta below.
+            from .decision_lifecycle import stored_event_lifecycle
+            _stored = stored_event_lifecycle(proj.g, id_val)
+            if _stored is not None:
                 refuse_event_lifecycle_state(
-                    props, door="update_entity",
-                    stored={"endedAt": _ev[1], "outcome": _ev[2],
-                            "eventKind": _ev[3]})
+                    props, door="update_entity", stored=_stored)
+            # (`stored` carries the WORD too: a delta declaring only
+            # `outcome`/`endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four
         # lifecycle words and returns only for a CLEAR (`status=None`, the
         # documented un-mark route for a legacy row); the decision arm judges the

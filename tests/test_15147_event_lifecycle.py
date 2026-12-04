@@ -379,3 +379,134 @@ class TestTheBundleDoor:
         bundle = self._bundle()
         bundle["entities"][0]["status"] = "live"
         assert sdk._validate_bundle(bundle) == []
+
+
+# ── 5. the STATE-OP door (the repair #15179's review measured) ───────────────
+
+
+class TestTheStateOpDoor:
+    """A `EntityMutated` state op is a WRITE DOOR onto a decision's row.
+
+    The table judges the triple that will RESULT, and a restatus record carries
+    the DELTA only — one or two of ``status``/``endedAt``/``outcome``. Before this
+    repair the arm read ``eventKind`` off the state map (absent), so
+    ``names_a_decision(None)`` was False, ARM 2 never ran, and only the four-word
+    arm applied. Measured at the reviewed head: a concluded decision accepted
+    ``state={"status": "deprecated"}`` and stored exactly the row §4.5 declares
+    impossible, and a called-off decision accepted ``state={"status": "live"}``
+    and became the ambiguity the outcome slot exists to remove. Nothing reds on
+    those rows — the consistency gate compares the WORD, and the word is legal;
+    the COMBINATION is what only the table judges.
+    """
+
+    def _api(self, sdk):
+        from tortoise.api import EventAPI
+        from tortoise.log import EventLog
+        return EventAPI(
+            EventLog(os.path.join(sdk._test_root, "stateop.jsonl")),
+            initiated_by="user", projection=sdk._get_proj())
+
+    def _restatus(self, api, eid, **state):
+        api.emit_belief("EntityMutated", id=eid, label="Event", op="restatus",
+                        state=state)
+
+    def test_a_call_off_cannot_land_on_a_concluded_decision(self, sdk):
+        """The row the table says NEVER exists, through a shipped public door."""
+        eid = _decision(sdk, status="live")
+        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
+                             status="live")
+        before = _event_props(sdk, eid)
+        with pytest.raises(ValueError, match="NEVER carries an outcome"):
+            self._restatus(self._api(sdk), eid, status="deprecated")
+        assert _event_props(sdk, eid) == before, (
+            "the refusal must precede the write (the atomicity rule every guard "
+            "beside this one states)")
+
+    def test_the_word_alone_cannot_end_a_called_off_decision(self, sdk):
+        """`live` + `endedAt` + no outcome is the ambiguity the outcome slot removes."""
+        eid = _decision(sdk, status="live")
+        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, status="deprecated")
+        before = _event_props(sdk, eid)
+        with pytest.raises(ValueError, match="must record an outcome"):
+            self._restatus(self._api(sdk), eid, status="live")
+        assert _event_props(sdk, eid) == before
+
+    def test_the_emit_chokepoint_refuses_the_same_row(self, sdk):
+        """`_emit` is reachable too, so the refusal cannot live on one door."""
+        eid = _decision(sdk, status="live")
+        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
+                             status="live")
+        with pytest.raises(ValueError, match="NEVER carries an outcome"):
+            self._api(sdk)._emit(
+                "EntityMutated", {"id": eid, "label": "Event",
+                                  "op": "restatus",
+                                  "state": {"status": "deprecated"}})
+
+    def test_the_legal_conclude_still_lands(self, sdk):
+        """Control: no over-block on the row the table DEFINES.
+
+        The state map declares no word, so the word can only come from the node —
+        which is why the stored half carries ``status`` as well as the triple.
+        """
+        eid = _decision(sdk, status="live")
+        self._restatus(self._api(sdk), eid, endedAt=_DECIDED_AT, outcome="opt-z")
+        row = _event_props(sdk, eid)
+        assert (row["status"], row["endedAt"], row["outcome"]) == (
+            "live", _DECIDED_AT, "opt-z")
+
+
+class TestTheStoredHalf:
+    def test_a_delta_without_the_word_is_judged_against_the_stored_word(self, sdk):
+        """#15179 review: the update door's stored read omitted `status`.
+
+        A delta that declares only ``outcome``/``endedAt`` then made the table
+        see ``word=None`` on a node that HAS a word, and refused the most natural
+        conclude correction as "declares `endedAt`/`outcome` but no lifecycle
+        word" — an over-block whose DIAGNOSIS is false, which is the class this
+        file's guards keep recording.
+        """
+        eid = _decision(sdk, status="live")
+        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
+                             status="live")
+        sdk.update_knowledge(eid, outcome="opt-b")
+        row = _event_props(sdk, eid)
+        assert (row["status"], row["endedAt"], row["outcome"]) == (
+            "live", _DECIDED_AT, "opt-b")
+
+    def test_the_read_legs_and_the_write_predicate_agree_on_the_kind(self, sdk):
+        """#15179 review P2 — one scope, two answers, in one change.
+
+        The write predicate tolerates a NAMESPACED kind (``core:decision``,
+        ``pkg:x:decision``: the segment after the LAST colon is the local name a
+        pack declares) and a decision written that way was table-ENFORCED at the
+        door while ABSENT from both reads — so the rows the table protects were
+        invisible to the readers that serve them.
+
+        Graded through BOTH ends at once, over spelling the acceptance boundary
+        from either side, so an edit to the Python predicate or to the Cypher
+        mirror reds here rather than drifting silently.
+        """
+        from tortoise.lifecycle_vocabulary import names_a_decision
+
+        kinds = ["decision", "DECISION", " decision ", "core:decision",
+                 "pkg:x:decision", "decision_x", "core:notdecision", "point"]
+        g = sdk._get_proj().g
+        ids: dict[str, str] = {}
+        for idx, kind in enumerate(kinds):
+            eid = f"kind-scope-{idx}"
+            g.query(
+                "CREATE (e:Event {eventId:$id, eventKind:$k, status:'live', "
+                "endedAt:$t, outcome:'opt-1', startedAt:$t})",
+                params={"id": eid, "k": kind, "t": _DECIDED_AT})
+            ids[kind] = eid
+
+        concluded = {r["eventId"] for r in concluded_decisions(g)}
+        finished = {r["eventId"] for r in finished_decisions(g)}
+        for kind, eid in ids.items():
+            expected = names_a_decision(kind)
+            assert (eid in concluded) is expected, (
+                f"`concluded_decisions` and `names_a_decision` disagree about "
+                f"{kind!r}: predicate={expected}, read={eid in concluded}")
+            assert (eid in finished) is expected, (
+                f"`finished_decisions` and `names_a_decision` disagree about "
+                f"{kind!r}: predicate={expected}, read={eid in finished}")

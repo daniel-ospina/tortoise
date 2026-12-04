@@ -42,7 +42,26 @@ __all__ = [
     "finished_decisions",
     "is_decision_concluded",
     "is_decision_finished",
+    "stored_event_lifecycle",
 ]
+
+#: The KIND half of the read — :func:`~tortoise.lifecycle_vocabulary.names_a_decision`
+#: as a Cypher predicate, namespaces included.
+#:
+#: ⛔ MIRRORED, not derived: Cypher cannot call the Python predicate. The two
+#: must still answer ONE question, because they sit at the two ends of one rule —
+#: the write door tolerates a NAMESPACED kind (``core:decision``, ``pkg:x:decision``;
+#: the segment after the LAST colon is the local name a pack declares), so the
+#: reads must tolerate it too. Measured before the mirror (#15179 review, P2): an
+#: Event written with ``eventKind='core:decision'`` was table-ENFORCED at the write
+#: door and ABSENT from both reads below — two answers about one scope, in one
+#: change. The mirror is graded through BOTH ends at once by
+#: ``tests/test_15147_event_lifecycle.py::test_the_read_legs_and_the_write_predicate_agree_on_the_kind``,
+#: which walks spellings through each, so an edit to either side reds.
+_DECISION_KIND = (
+    f"toLower(trim(coalesce(e.eventKind, ''))) = '{DECISION_EVENT_KIND}' "
+    f"OR toLower(trim(coalesce(e.eventKind, ''))) ENDS WITH ':{DECISION_EVENT_KIND}'"
+)
 
 #: The decision half of the read, as ONE Cypher predicate pair.
 #:
@@ -61,12 +80,69 @@ def _decision_rows(graph, predicate: str, limit: int) -> list[dict]:
         return []
     rows = graph.query(
         "MATCH (e:Event) "
-        f"WHERE toLower(trim(coalesce(e.eventKind, ''))) = '{DECISION_EVENT_KIND}' "
+        f"WHERE ({_DECISION_KIND}) "
         f"  AND ({predicate}) "
         "RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
         params={"lim": limit},
     ).result_set
     return [row[0] for row in rows]
+
+
+#: The STORED half of the decision state table, as ONE read (#15147 S3).
+#:
+#: ⛔ ``status`` IS PART OF THE READ. A door that merges a delta over
+#: ``endedAt``/``outcome`` alone makes the table see ``word=None`` on a node that
+#: HAS a word, and refuses the most natural conclude payload with a diagnosis
+#: that is simply false. Measured at #15179's review: ``update_knowledge(decision,
+#: outcome='opt-b')`` on a concluded decision was REFUSED as "declares
+#: `endedAt`/`outcome` but no lifecycle word" — over-block with a wrong diagnosis,
+#: on a row the table accepts.
+#:
+#: ⛔ BOTH identity keys, matching ``sdk._update_entity``'s reachability probe
+#: (``e.eventId = $id OR e.id = $id``): a ``:Point:Event`` hybrid carries its
+#: identity on ``id``, and the doors must not disagree about which nodes are
+#: Events — that disagreement is the #3311 / review-cycle-10 class, one field over.
+#:
+#: A ``count(e)`` aggregate, so the read answers exactly one row for a miss as
+#: well as for a hit (an empty ``result_set`` is not the miss signal here).
+_STORED_LIFECYCLE = (
+    "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
+    "RETURN count(e), head(collect(e.endedAt)), "
+    "       head(collect(e.outcome)), head(collect(e.eventKind)), "
+    "       head(collect(e.status))")
+
+
+def stored_event_lifecycle(graph, event_id: object) -> dict | None:
+    """The target ``:Event``'s current ``(endedAt, outcome, eventKind, status)``.
+
+    The STORED half of the table: the writer applies ``SET n += $props``, so the
+    row the table must judge is ``props`` OVER this, and
+    :func:`tortoise.live.refuse_event_lifecycle_state` performs exactly that merge.
+
+    ``None`` when there is nothing to merge — no graph, a non-``str`` id (the fold
+    refuses anything else: ``if not isinstance(rid, str): return 0``), or no node
+    under either identity key. The door then judges the declared values alone,
+    which is the narrower and correct answer there.
+
+    ⛔ ONE read for every door that has to answer this (the two state-op arms and
+    ``sdk._update_entity``), so no door can drift on which fields ``stored``
+    carries — the defect that made the word-less delta above a false refusal was
+    precisely one door spelling its own read.
+
+    I/O failures PROPAGATE. An unreadable handle is an outage, not a caller's bug,
+    and a door that treats it as "no node" would silently skip the table; the
+    caller decides its own posture (``_emit`` lets it abort before its commit
+    point, ``EventAPI.emit_belief`` degrades at its eager arm and lets ``_emit``
+    re-read at the commit point).
+    """
+    if graph is None or not isinstance(event_id, str):
+        return None
+    row = graph.query(_STORED_LIFECYCLE,
+                      params={"id": event_id}).result_set[0]
+    if not row[0]:
+        return None
+    return {"endedAt": row[1], "outcome": row[2],
+            "eventKind": row[3], "status": row[4]}
 
 
 def concluded_decisions(graph, *, limit: int = 50) -> list[dict]:

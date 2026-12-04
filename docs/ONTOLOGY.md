@@ -535,7 +535,7 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 > **agentSession Event (#909 §4.3 #1):** the canonical eventKind for session-capture Events is **`AgentSession`** — EXACT code spelling (capital A; sdk.py `ingest_corpus`, session_indexer.py); `sessionCaptured` (the core kind still written by the regex capture path) is an **alias of the same concept** — both remain valid kinds, **no migration**. The capture graph's `:Session` node (session container, `CONTAINS` → turn Points) also carries `is_episodic: true` — the quota `sessions` branch counts `MATCH (s:Session)` (plan §4.4, slice 2).
 
 **An Event is a dated fact AND may carry a projection-owned lifecycle — the
-#15147 reversal.** This paragraph used to say the opposite (*"carries no
+`#15147` reversal.** This paragraph used to say the opposite (*"carries no
 projection-owned state … no Event `status` field and no Event state fold"*).
 That was the approved model of #11824 / #13100 (2026-11-16/17) and the owner
 **reversed** it on 2026-12-03: a **deliberation is one record whose pre-open,
@@ -546,20 +546,20 @@ record: `docs/plans/2026-12-03-decision-process-and-options.md` §1.1.
 
 What the reversal changes here, and what it does **not**:
 
-* The projection **declares the Event `status` field** (the row above) and the
+- The projection **declares the Event `status` field** (the row above) and the
   consistency gate now compares `status` for `Object` / `Subject` / **`Event`**
   (`consistency._STATUS_COMPARED_LABELS`). An `EntityMutated` state op replays the
   word through the same generic `SET n += $state` arm, so a status write survives
   `rebuild_all`.
-* **A later Event still does not rewrite an earlier one.** #13100's read rule
+- **A later Event still does not rewrite an earlier one.** #13100's read rule
   survives as a rule: a dated fact is corrected by a later fact, never by a status
   flip on an earlier one — the payload and `startedAt` are never edited, and a
   revised decision is a NEW decision event. The **one carve-out is supersession**,
   which writes the word (and `endedAt` if it had not ended) on the earlier event
   so a replaced decision is findable *as replaced* — the second `OVERRIDES` line.
-* `eventStatus` is a different field: the **ingest** marker (`pending` /
+- `eventStatus` is a different field: the **ingest** marker (`pending` /
   `indexed`), never a lifecycle word, and never compared.
-* A routine progress update still must not retire a commitment: a `deprecated`
+- A routine progress update still must not retire a commitment: a `deprecated`
   write is an ENDING and is refused on a decision that recorded an outcome (see
   the table below).
 

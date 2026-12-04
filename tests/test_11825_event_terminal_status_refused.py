@@ -93,7 +93,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 import tortoise.lifecycle_vocabulary as lifecycle_vocabulary
-from tortoise import live
 from tortoise.api import EventAPI
 from tortoise.live import (
     EPISTEMIC_LABELS,

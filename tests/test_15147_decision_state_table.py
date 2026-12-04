@@ -45,10 +45,12 @@ from tortoise.lifecycle_vocabulary import (
 )
 from tortoise.live import refuse_event_lifecycle_state
 
-# ── the six legal rows, as DATA ─────────────────────────────────────────────
-# ``(word, endedAt, outcome)``. `outcome` uses a sentinel for ABSENT so the
-# cross-product below can be built mechanically; `none` and an option id are the
-# SAME row shape (the table's "an option id, or the literal none").
+# ── the six legal ROWS, expanded to EIGHT tuples, as DATA ───────────────────
+# ``(word, endedAt, outcome)``. The table has SIX rows (§1) and this set has
+# eight ENTRIES, because the two "an outcome present" rows each split into an
+# option id and the literal ``none`` — `none` and an option id are the SAME row
+# shape (the table's "an option id, or the literal none") — and `outcome` uses a
+# sentinel for ABSENT so the cross-product below can be built mechanically.
 ABSENT = "<absent>"
 _SET = "2026-12-03T10:00:00Z"
 _OUTCOME = "opt-42"

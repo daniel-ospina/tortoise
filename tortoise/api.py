@@ -1736,6 +1736,7 @@ class EventAPI:
         # Measured at the head that added the splice (review: conflict-sweep lane F):
         # ``'a string'``/``42``/``None`` each raised ``TypeError``, and the guard
         # whose comment explains why such a container is refused was unreachable.
+        from .decision_lifecycle import stored_event_lifecycle
         _guards = [payload, *record]
         if record and isinstance(record[0], dict):
             _guards.append({**payload, **record[0]})
@@ -1761,9 +1762,30 @@ class EventAPI:
                     and label_names_an_event(_map.get("label"))
                     and _op in _ENTITY_MUTATION_STATE_OPS):
                 _state = _map.get("state")
+                # ── #15179 review P1: the STATE arm needs the NODE ────────
+                # The table judges the triple that will RESULT, and a restatus
+                # record carries the delta only — `state` is one or two of
+                # `status`/`endedAt`/`outcome`. Without the stored half this arm
+                # read `eventKind` as `None`, `names_a_decision(None)` was False,
+                # and ARM 2 NEVER RAN: only the four-word arm was applied.
+                # Measured at the reviewed head: a concluded decision (live +
+                # endedAt + outcome) accepted `state={"status": "deprecated"}` and
+                # stored EXACTLY the row §4.5 declares impossible, and a
+                # called-off decision accepted `state={"status": "live"}` and
+                # became the ambiguity the outcome slot exists to remove. Nothing
+                # reds on those rows — the consistency gate compares the WORD and
+                # the word is legal; the COMBINATION is what only the table judges.
+                # `stored=` is the same read `sdk._update_entity` passes (ONE
+                # helper, `decision_lifecycle.stored_event_lifecycle`), so the
+                # three doors cannot disagree about which fields the table sees.
+                # I/O PROPAGATES here: this seam is the commit point, and aborting
+                # before a write is the atomicity rule the arms beside it state.
                 refuse_event_lifecycle_state(
                     _state if isinstance(_state, dict) else {},
-                    door=f"the `{type_}` envelope")
+                    door=f"the `{type_}` envelope",
+                    event_kind=_map.get("eventKind"),
+                    stored=stored_event_lifecycle(
+                        getattr(self.projection, "g", None), _map.get("id")))
         if record:
             if len(record) > 1:
                 raise TypeError(
@@ -2360,9 +2382,36 @@ class EventAPI:
                 and isinstance(payload.get("op"), str) \
                 and payload.get("op") in _ENTITY_MUTATION_STATE_OPS:
             _state = payload.get("state")
+            from .decision_lifecycle import stored_event_lifecycle
+            # ── #15179 review P1: the STORED half, at this door too ───────
+            # Same read, same merge, same table as `_emit`'s state-op arm — this
+            # call exists to answer with a refusal that NAMES the door the caller
+            # used, before the best-effort `except` below can swallow it.
+            # ⛔ THE READ IS DEGRADED HERE, NOT PROPAGATED. This call sits
+            # OUTSIDE that `try`, and `_emit` re-runs the identical read at its
+            # commit point — so an unreadable handle here must not become the one
+            # I/O failure this door lets escape `ep.run()`, the measured class at
+            # `3f5c61601` (journal delta 0, an `OSError` out of a public method).
+            # The residual is stated rather than hidden: when this read fails the
+            # eager refusal cannot fire, and `_emit`'s own refusal would then be
+            # logged-and-dropped by that same `except` — the identical trade the
+            # money / percent / kind gates above record (a deterministic payload
+            # refusal swallowed there is the F2 divergence). It is narrow on
+            # purpose: the read and `_emit`'s read are the same query on the same
+            # handle milliseconds apart, so a difference means the node went away
+            # between them — and then there is no node left to write an illegal
+            # row onto, which is why the collapse is to "no stored half" rather
+            # than to a false refusal.
+            try:
+                _stored = stored_event_lifecycle(
+                    getattr(self.projection, "g", None), payload.get("id"))
+            except OSError:
+                _stored = None
             refuse_event_lifecycle_state(
                 _state if isinstance(_state, dict) else {},
-                door="EventAPI.emit_belief")
+                door="EventAPI.emit_belief",
+                event_kind=payload.get("eventKind"),
+                stored=_stored)
         try:
             self._emit(type_, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100
