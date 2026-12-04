@@ -1014,6 +1014,18 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "`tag` table in NODE_TABLES); a mere negation word is not that claim — "
         "\":Tag` gets no special treatment and files a row\" must red",
         _tag_win)
+    # …and the clause may not take the claim back in the same breath: "`:Tag` has
+    # no row of its own BUT the record files one anyway" states the true fragment
+    # and then denies it (measured), so an AFFIRMATIVE filing in the same window
+    # reds alongside it.
+    assert not re.search(
+        r"\b(?:files?|writes?|holds?|has|gets?)\s+(?:a|an|one)\s+(?:\w+\s+)?"
+        r"(?:identity\s+)?row\b",
+        _tag_win,
+    ), (
+        "the `:Tag` clause both denies and affirms a row — the affirmation is "
+        "the claim the record contradicts",
+        _tag_win)
     # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
     # literally; the caution beside it is pinned by keyword, not by sentence.
     assert "labels(n)[0]" in flat_help, (

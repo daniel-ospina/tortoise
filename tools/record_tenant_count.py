@@ -560,10 +560,11 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
         return (f"{VERDICT_NOT_ARMED}: {result['note']}")
     data_scoped = result["rows_data_scoped"]
     resident = graph_resident
-    #: One row per node OF THE SIX RECORDED LABELS (`identity_labels()`), so this
-    #: is the only reading on this line dimensionally comparable to a
-    #: `--graph-resident` operand over the same six — never to a node count over
-    #: all labels, and never to a single label's count.
+    #: One row per (label, key) the projection FILED, over the six recorded labels
+    #: (`identity_labels()`) — NOT one row per node, so this is the only reading on
+    #: this line dimensionally comparable to a `--graph-resident` operand stated on
+    #: the same axis — never to a node count over all labels, and never to a single
+    #: label's count.
     nodes = result.get("rows_nodes_scoped")
     # The resident count is on the ALWAYS-ON line, not only in the warning: an
     # eviction lane comparing the pair must not have to trigger a warning to see
