@@ -130,12 +130,19 @@ Two callers reach it with a declared label:
 `Subject`/`Event` endpoints are not Point-bearing and take the Object path"* (`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — and the
 declarations partition as **34 Object↔Object**, **6 more direct-shape but not Object↔Object** (4
 `Object→Subject`, 1 `Object→Event`, 1 `Event→Object`), and **1 Point-involved**. ⛔ RE-DERIVED at
-the `#15209` head: the partition here read `28 Object↔Object` / `3 Object→Subject` / `2
-Point-involved` until `#15150` (`0802c9836a`) moved `useCase` — the `fromKind` of
-`product-strategy:addresses` (`useCase→feature`) — from that pack's `pointKinds` into its
-`objectKinds`, which took that row off the Point axis and gave `Object↔Object` the cell the
-partition lost. The surviving Point-involved declaration is the ONE `agent-ops:groundedIn`
-(`Object→Point`). Kind-bearing declarations stay **41**. The counts are re-derived on every run by
+the `#15209` head — and an earlier cut of this note credited the whole move to `#15150`, which is
+FALSE: the `28 / 3 / 2` this paragraph carried was **the paragraph's own freeze**, left un-re-measured
+across TWO declared population deltas, both recorded in full in the scope's errata table (`#11001`:
+relations `36→39`, kind-bearing `35→38`, `Object↔Object` `28→30`, `Object→Subject` `3→4`; and
+`#7860`: relations `39→42`, kind-bearing `38→41`, `Object↔Object` `30→33`). `#15150`
+(`0802c9836a`) moved the **AXIS of exactly ONE relation, not the population**: `useCase` — the
+`fromKind` of `product-strategy:addresses` (`useCase→feature`) — went from that pack's `pointKinds`
+into its `objectKinds`, so `Object↔Object` went `33→34` and Point-involved `2→1` while the totals
+held at 42 relations / 41 kind-bearing / 40 `IMPL` + 1 `NAND`. ⚠️ The `28 / 3 / 2` restatement was
+also short on its own terms — it sums to 33, not the 35 kind-bearing of that era — which is the
+second reason it is retired here rather than re-cited. The surviving Point-involved declaration is
+the ONE `agent-ops:groundedIn` (`Object→Point`). Kind-bearing declarations are **41**, a total
+`#15150` neither added to nor retired from. The counts are re-derived on every run by
 `tests/test_11656_endpoint_kind_binding_scope.py`, which now reads
 `docs/plans/2026-11-09-11656-endpoint-kind-binding.md` §1.1 for them. So a declared IMPL label over
 a mismatched **direct-shape** pair is writable today with

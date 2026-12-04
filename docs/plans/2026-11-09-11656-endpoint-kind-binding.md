@@ -89,8 +89,8 @@ is `ingest`'s, not `create_direct_edge`'s: `_effective_route` is called only ins
 (`sdk.py::TortoiseSDK._ingest` and its `_check_endpoints` / `_check_endpoint_race` helpers), and `create_direct_edge`'s own docstring says so — *"`ingest()` adds the
 terminal-endpoint guard below PLUS the Point-mediated route gate (#8499)"* (`sdk.py::TortoiseSDK._create_direct_edge`, its docstring). So
 `link_entities` writes that 1 as a direct edge today — one `Object→Point` — which is why pin 14's
-`link_entities` arm must still cover a Point-bearing pair in **both** directions (the synthetic fixture does;
-the shipped packs no longer exercise the `Point→Object` side). ⚠️ The earlier "32 of 35" figure was the
+`link_entities` arm must still cover a Point-bearing pair in **both** directions (a synthetic fixture
+can; the shipped packs no longer exercise the `Point→Object` side). ⚠️ The earlier "32 of 35" figure was the
 **non-`Subject`** count relabelled (35 − 3 `Subject`), which absorbed the four non-`Subject` non-Object rows.
 So a declared IMPL label over a mismatched **direct-shape** pair is writable today with no gate. **⇒ `create_direct_edge` is IN scope, gating the `label` only**
 (its epistemic semantics are untouched).
