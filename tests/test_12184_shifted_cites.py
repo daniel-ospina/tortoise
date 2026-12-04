@@ -262,6 +262,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
     (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, 5110, "for rank, (pid, _score) in enumerate(ranked)"),
     (_M3_BRIEF, "`search_engine.py:5029`", _SE, 5029, "def rrf_fusion("),
+    # ⛔ AND THE ROW'S CYPHER RANGE WAS GRADED BY NOTHING (#15142 review round 3, P2). The `the leg`
+    # row states TWO addresses — `run_fts_query` at `:2981` and "Cypher at `:3193-3202`" — and only
+    # the first had a row above. `#15136`'s `search_engine.py` hunks moved both, so the range was
+    # re-pointed here and read by nothing: the same "one number graded, its neighbour read by
+    # nothing" shape this file's `:38024` note describes. Pinned on the range's FIRST line, which is
+    # the `CALL` the row itself quotes, so the next insert above it reds instead of shipping.
+    (_M3_BRIEF, "`:3193-3202`", _SE, 3193, "CALL db.idx.fulltext.queryNodes("),
     # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point EARLIER, into §3 (which spans
     # `:222`-`:271`: the `jsonb` cost bullet, then a walk-seeds bullet's §1.5 headroom tail; §6.1
     # opens at `:294`, §6.2 at `:306`) — while the
@@ -282,6 +289,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # that IS the filter, so the next offset-only edit reds instead of shipping.
     # ⛔ AND +4 AGAIN AT #14721, for the same single cause as the four `_M3_BRIEF` rows above.
     (_EVIDENCE, "search_engine.py:3174-3189", _SE, 3174, "if label in _STATUS_FILTERED_LABELS"),
+    # ⛔ AND THE ROW'S SECOND NUMBER WAS GRADED BY NOTHING (#15142 review round 2, P2). The sentence
+    # above states two addresses — the range, and `_STATUS_FILTERED_LABELS`'s own declaration at
+    # `:148` — and only the range had a row. `#15136`'s first hunk is `@@ -5,6 +5,7 @@`, ONE line
+    # (`import contextlib`) at the top of the file, so everything below it (including this declaration,
+    # which sits far above
+    # the `+3` block) moved `+1` on its own, and the `:148` was left pointing at the COMMENT TAIL
+    # `#: added HERE too, or its terminal nodes stay search-visible.` MEASURED at this head:
+    # `grep -n '_STATUS_FILTERED_LABELS: tuple' tortoise/search_engine.py` -> `149:`.
+    (_EVIDENCE, "`_STATUS_FILTERED_LABELS`, `:149`", _SE, 149, "_STATUS_FILTERED_LABELS: tuple"),
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address
@@ -310,14 +326,16 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
     # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
-    # head it is `28963`, where this branch's own `sdk.py` edits have carried it (`main`'s own `+24`
-    # advance after that base, plus this PR's `+28` block, plus `main`'s own `+4` comment insert, is the
-    # `+56` from `28907` to `28963`). So it was stale on that
+    # head it reads `28997` (`grep -n 'dedup_reviewed IS NULL' tortoise/sdk.py` — one line, the
+    # filter), which is `+90` from `28907`. ⛔ The components this clause used to sum — `main`'s `+24`
+    # advance after that base, this PR's `+28` block, `main`'s `+4` comment insert, i.e. `+56` — are
+    # what THAT fold moved; the remaining `+34` arrived with `main`'s later landings, which is why the
+    # figure is read at the head being merged rather than summed. So it was stale on that
     # base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
-    # this head's `:28639` reads `company to a topic's name appended its decisions to that topic's`
-    # (the id-less-stub comment sits at `:28691`), so what the reader lands in is not the filter either. Same file, a function the
+    # this head's `:28673` reads `company to a topic's name appended its decisions to that topic's`
+    # (the id-less-stub comment sits at `:28725`), so what the reader lands in is not the filter either. Same file, a function the
     # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
@@ -509,14 +527,16 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # paragraph — `:Document` after the `:Source` line, and the `mcp_server.py` retirement
     # prose (a file the base never touched). Each now has a row, so the next merge reds instead
     # of shipping a figure that its own neighbours refute.
-    # 39 -> 37 at the `origin/main` `8b19a388` merge: the two sides' rows for the SAME
-    # (source, content) pair collapse to one each — `main` pinned its own figure and this branch
-    # pinned its own, and the merged tree matches neither, so each pair was re-derived by CONTENT
-    # and the duplicate dropped. Measured, not asserted: the set of (source, content) pairs the
-    # table covers is a SUPERSET of the pre-merge table's (no pair lost), while two rows were
-    # single-instance duplicates of pairs already graded.
-    assert len(_PINS) == 37, (
-        f"_PINS carries {len(_PINS)} rows, not 37 — a re-pointed cite was added or dropped without "
+    # ⛔ 39 -> 37 -> 39: the `origin/main` `8b19a388` merge DROPPED TWO OF `main`'s PINS — the
+    # `:149` `_STATUS_FILTERED_LABELS` declaration and the `:3193-3202` Cypher range — while a
+    # comment here claimed the set of (source, content) pairs was unchanged. MEASURED: both figures
+    # resolve at this tree (`grep -n '_STATUS_FILTERED_LABELS: tuple' tortoise/search_engine.py` ->
+    # `149:`; `sed -n '3193p' tortoise/search_engine.py` -> the `CALL db.idx.fulltext.queryNodes(`
+    # line), and neither row was a duplicate of a pair that survived, so both were restored and the
+    # count is `main`'s again. What MAY be dropped is a second row for a pair that is already graded;
+    # what may not is a row only `main` carried.
+    assert len(_PINS) == 39, (
+        f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
