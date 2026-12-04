@@ -1233,6 +1233,19 @@ def test_execute_on_a_GUESSED_port_is_refused(monkeypatch):
     monkeypatch.setattr(projection_module, "FalkorProjection", _boom)
     monkeypatch.delenv(tool.PORT_ENV, raising=False)
 
+    # ⛔ THE SOURCE IS PART OF THE ANSWER, and it is asserted DIRECTLY: the guard's
+    # behaviour was pinned while the value it PUBLISHES was not, so a future
+    # `port_source = PORT_SOURCE_FLAG` in the report would have stayed green.
+    monkeypatch.delenv(tool.PORT_ENV, raising=False)
+    assert tool.resolved_port(None) == (tool.FALLBACK_PORT,
+                                       tool.PORT_SOURCE_FALLBACK)
+    monkeypatch.setenv(tool.PORT_ENV, "16402")
+    assert tool.resolved_port(None) == (16402, tool.PORT_SOURCE_ENV)
+    assert tool.resolved_port(16499) == (16499, tool.PORT_SOURCE_FLAG), (
+        "an explicit --port wins over the env and says so — the precedence lives in "
+        "`resolved_port` alone, so this arm is what keeps the flag branch reachable")
+    monkeypatch.delenv(tool.PORT_ENV, raising=False)
+
     # The guess: refused BEFORE the projection is even opened, so nothing on that
     # port is touched — assert that directly rather than trusting the exit code.
     assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",

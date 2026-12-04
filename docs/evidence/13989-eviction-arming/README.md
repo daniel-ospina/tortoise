@@ -250,20 +250,28 @@ before an arm can be justified.
     `admits_at_stop_boundary` (the org figure the boundary target lands on, and
     whether it is admitted — the boundary is not a target, because
     `used >= refuse_at` refuses);
-  * **top level — three fields:** `execute` (the discriminator the `graph_reset`
+  * **top level — five fields:** `execute` (the discriminator the `graph_reset`
     bullet below tells you to read `graph_reset` beside — it did not exist at the
     top level until round 9), `nodes_planned` (0 without `--execute`) and
     `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh
     run even when the named graph did not exist, since there was nothing to
     delete), which separate what the fixture was ASKED to create from what the
-    graph holds. ⛔ `graph_reset` does NOT distinguish a read-only run from a
+    graph holds; plus `port` and `port_source` (`flag` / `env` / `fallback`), the
+    port this run actually dialled and HOW it was known — `fallback` is the tool's
+    built-in guess, and it can only appear on a read-only run because `--execute`
+    on it is REFUSED (exit 2). ⛔ `graph_reset` does NOT distinguish a read-only run from a
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
   * **`evidence` — one RENAME and one new field** (round 9): `evicted` is gone
     (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
-    replace it), so `measurement.json`'s `evicted: 0.0` has no successor by that
-    name;
+    replace it), so the recorded `evicted` field has no successor by that name. The
+    figure is NOT typed here on purpose: the artifact carries `evicted` **200** on
+    the graph-handle arm and **0** on the dry-run arm (`A_seam_projection_handle`),
+    and an earlier cut of this bullet quoted a `0.0` that appears in neither — it
+    was `freed_mb`'s value beside `evicted`'s name, a conflated pair a reader
+    following this list's own instruction would catch and distrust. Read the field,
+    do not take a number from this sentence;
   * **both seam arms — one field each:** `unmeasured` (always emitted, `null` or
     the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
     null` is a diagnosis rather than a hole);

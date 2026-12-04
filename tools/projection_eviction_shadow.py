@@ -1334,21 +1334,25 @@ def main(argv: list[str] | None = None) -> int:
                          "GRAPH.QUERY from opening the projection — and only "
                          "measures what the graph already holds, refusing "
                          "(exit 3) when the store does not hold that graph "
-                         "rather than minting it")
+                         "rather than minting it. ⛔ IT ALSO REQUIRES A PORT "
+                         "SOMETHING NAMED: refused (exit 2) when neither --port "
+                         "nor $TORTOISE_TEST_DOCKER_PORT is given, because the "
+                         f"built-in default ({FALLBACK_PORT}) is a guess and a "
+                         "sibling lane's container can be behind it")
     ap.add_argument("--i-mean-it", dest="mean_it", default=None,
                     help="required when --graph names a protected graph — the "
                          "fleet's literals, or an org_*/team_* production shape")
     ap.add_argument("--out", default=None, help="write the JSON report here")
     args = ap.parse_args(argv)
 
-    if args.port is None:
-        try:
-            args.port, port_source = resolved_port(None)
-        except ValueError as exc:
-            print(f"refusing to guess the port: {exc}", file=sys.stderr)
-            return 2
-    else:
-        port_source = PORT_SOURCE_FLAG
+    # ⛔ THE PRECEDENCE LIVES IN ONE PLACE (`resolved_port`), and the flag arm is
+    # reached because the explicit port is passed IN rather than tested for here: a
+    # second copy of "flag wins over env" is how the two drift.
+    try:
+        args.port, port_source = resolved_port(args.port)
+    except ValueError as exc:
+        print(f"refusing to guess the port: {exc}", file=sys.stderr)
+        return 2
 
     # ⛔ A GUESSED PORT MUST NOT AUTHORISE A WRITE. The fallback is this tool's own
     # historical literal, and `test_lane.py::pick_port` publishes lanes on the same
