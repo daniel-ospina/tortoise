@@ -813,6 +813,18 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     _cmd = _word in ("if", "then", "else", "elif", "do", "while",
                                      "until", "time", "coproc", "!")
                     continue
+                if _cases and _cases[-1] == "pattern" and line.startswith("$((", k):
+                    # ⛔ A `$(( … ))` IN A PATTERN IS A REAL SUBSTITUTION, NOT A LITERAL
+                    # GROUP (#15098 review round 4 / #15067 review round 40, P1/B —
+                    # MEASURED). bash: `: ${x:-$(case q in $(x)) echo } ;; esac)}` is
+                    # `bash -n` rc 0 and ends at the LAST `}` — the line's final character; a
+                    # flat pattern count ended at the `)` of `$(x)` and computed 35, leaving
+                    # `;; esac)}` unblanked. The direction is truncation (fail-closed), but the
+                    # diagnosis about the artifact is wrong.
+                    _depth += 2
+                    _pat_sub += 2
+                    k += 3
+                    continue
                 if _cases and _cases[-1] == "pattern" and line.startswith("$(", k):
                     _depth += 1
                     _pat_sub += 1
@@ -10564,16 +10576,16 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         of the expansion is read as code — the direction that can synthesise a closer. The
         expectation below is the whole expansion blanked.
         """
-        # ⛔ `$((` INSIDE A PATTERN OPENS TWO LEVELS, AND ONE BRANCH DOES IT (#15067 review
-        # round 41, P2/B; corrected in #15098 review round 10 — MEASURED). The
-        # `$(`-in-pattern branch below advances past `$(` and the generic `(` handler opens
-        # the second level, so the pair takes both back on `))`; the rows here and in
-        # `test_an_arithmetic_pattern_inside_a_case_keeps_the_extent` grade THAT branch
-        # (removing it: extent 37 against bash's 47, **3 failed**). A dedicated `$((`-in-pattern
-        # branch used to sit ahead of it and was MEASURED REDUNDANT — disabling it left the
-        # whole suite green (`185 passed`) and a sweep of `bash -n`-clean pattern shapes found
-        # 0 differing extents — so it was deleted rather than kept as a mechanism no assertion
-        # can falsify, which this file forbids.
+        # ⛔ `$((` INSIDE A PATTERN OPENS TWO LEVELS (#15067 review round 41, P2/B;
+        # corrected and GRADED in #15098 review round 10 — MEASURED). The `$(`-in-pattern
+        # branch clears the two characters and the generic `(` handler opens the second level,
+        # so `$((…))` is read correctly; the `$((`-specific branch below it is what keeps
+        # `_cmd` FALSE inside the arithmetic, and that is load-bearing when the arithmetic
+        # holds a reserved word. Both are now graded by
+        # `test_an_arithmetic_pattern_inside_a_case_keeps_the_extent` — an earlier form of
+        # this comment called the `$((` branch "ungraded, and load-bearing", which was the
+        # right verdict for the wrong reason: ungraded it was, and the row that grades it did
+        # not exist until round 10.
         _arith = "  : ${x:-$(case q in $((1+1))) echo } ;; esac)}"
         assert _parameter_expansion_end(_arith, 4) == _arith.rindex("}") + 1, (
             "`$((` in a pattern opens two levels; a flat count ends at its first `)`")
@@ -10596,28 +10608,30 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         (#15098 review round 4, the `$((` half of P1/B — MEASURED, and it SHIPPED UNGRADED).
 
         `$((1+2))` in pattern position is an ARITHMETIC EXPANSION, not a literal group — bash
-        matches it as `3`. A bare `(` opens nothing there (the pattern-group rule); a `$(`
-        opens one level and the generic `(` handler opens the second, so a `$((` takes TWO and
-        both are taken back on `))`. Without that branch the extent of
+        matches it as `3`. A bare `(` opens nothing there (the pattern-group rule); a `$(` opens
+        one level and the generic `(` handler opens the second, so a `$((` takes TWO and both
+        are taken back on `))`. The `$( … )`-AS-PATTERN shapes below are carried by the
+        `$(`-in-pattern branch — deleting it turns `$(x)` into **33 against bash's 43** and
+        reds three rows — and the dedicated `$((`-in-pattern branch is load-bearing on a
+        RESERVED WORD inside the arithmetic: with it deleted the extent of
 
-            : ${x:-$(case q in $((1+2))) echo } ;; esac)}
+            : ${x:-$(case q in $((case))) echo } ;; esac)}
 
-        comes back **37 against bash's 47** — measured by deleting it: `3 failed` (this row,
-        `test_a_case_pattern_inside_a_substitution_keeps_the_extent`, and
-        `test_the_unmodelled_nested_case_in_a_pattern_substitution_refuses`) — because the
-        arithmetic's `)` and the substitution's own `)` are both read as the pattern list's
-        terminator, and `;; esac)}` is left readable as CODE: the under-blank direction, which
-        can synthesise a closer the guard does not have.
+        comes back **38 against bash's 48** (`40 vs 50` on the `|y` spelling), leaving the tail
+        ` ;; esac)}` readable as CODE — the under-blank direction, which can synthesise a closer
+        the guard does not have. Mechanism, measured: the `$((` branch skips the pair WITHOUT
+        touching `_cmd`, so a reserved word inside the arithmetic stays an operand; the sibling
+        path sets `_cmd = True`, opens a case frame bash never opens, and the fifth `)` then
+        terminates the substitution early.
 
-        ⛔ A DEDICATED `$((`-IN-PATTERN BRANCH WAS MEASURED REDUNDANT AND DELETED (#15098
-        review round 10, P2 — MEASURED). It added the same two levels and advanced `k` one
-        further, so disabling it left the whole suite green (`185 passed`) and a sweep of
-        `bash -n`-clean pattern shapes, reserved words included, found 0 differing extents;
-        the `$(` branch above carries every graded shape. An earlier form of this docstring
-        called that branch load-bearing and cited this row as its missing assertion — both
-        halves were false, and keeping the branch would have left a mechanism no assertion
-        can falsify. Each line's premise is anchored to `bash -n` rather than to this file, so
-        the row is graded against the vendor.
+        ⛔ THAT BRANCH SHIPPED WITH NO ROW (`185 passed` with it disabled — measured in review
+        round 10), which is what let an earlier form of this docstring claim a counterfactual
+        (`37 against bash's 47`) that is FALSE for this branch: `47` is what an extent of the
+        first line measures with only this branch disabled, and the `37` appears only when
+        BOTH pattern branches are deleted. The `$((case))` shapes below are the missing
+        assertion: deleting this branch now reds THIS row (measured: `1 failed, 184 passed`).
+        Each line's premise is anchored to `bash -n` rather than to this file, so the row is
+        graded against the vendor.
         """
         for _line in ("  : ${x:-$(case q in $((1+2))) echo } ;; esac)}",
                       "  : ${x:-$(case q in $((1+2))|y) echo } ;; esac)}",
@@ -10629,7 +10643,16 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                       # bug — the inner `(` of `$(((1+2)))` was swallowed as a literal
                       # `(pattern)` group and the extent came back short. bash ends this line
                       # at the LAST `}` (len), which is what the assertion below demands.
-                      "  : ${x:-$(case q in $(((1+2)))) echo } ;; esac)}"):
+                      "  : ${x:-$(case q in $(((1+2)))) echo } ;; esac)}",
+                      # ⛔ A RESERVED WORD INSIDE THE ARITHMETIC (#15098 review round 10,
+                      # P1 — MEASURED: `185 passed` with the `$((`-in-pattern branch disabled,
+                      # so that branch was ungraded). WITH it, `$((case))` in pattern position
+                      # keeps bash's extent; without it `_cmd` becomes True inside the
+                      # arithmetic and the reserved word opens a case frame bash never opens,
+                      # cutting the extent at the fifth `)` (38 against bash's 48).
+                      "  : ${x:-$(case q in $((case))) echo } ;; esac)}",
+                      "  : ${x:-$(case q in $((case))|y) echo } ;; esac)}",
+                      "  : ${x:-$(case esac in $((case))|y) echo } ;; esac)}"):
             _parse = subprocess.run(["bash", "-n", "-c", _line],
                                     capture_output=True, text=True)
             assert _parse.returncode == 0, (
