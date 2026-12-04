@@ -31,6 +31,7 @@ assertion that arming is safe. These are the blockers, not a green light.
 """
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 
@@ -213,6 +214,19 @@ def test_the_non_vacuity_arm_blames_the_RECORD_gate_when_the_row_is_gone():
         record = tool.FakeRecord("o", "g")
         for key in ("k0", "k1", "k2"):
             record.put("Point", key)
+        # ⛔ THE PROBE MUST HAVE ANSWERED (review round 3, P3-C). `record_probe`
+        # converts ANY exception into `False`, so a `record_serve.read_node` that
+        # raised for every candidate yields `cause == "record-held"` and this test
+        # still passed — "the probe failed" masquerading as "the record held it".
+        # So: a row the record HOLDS probes True, and the fake carries the read.
+        present = type("Candidate", (), {"population": "Point", "key": "k1"})()
+        record.statements.clear()
+        assert tool.record_probe(record, "o", "g")(present) is True, (
+            "a PRESENT row must probe True, or the False below is a probe "
+            "failure rather than evidence about the gate")
+        sql = " ".join(" ".join(s.split()) for s, _ in record.statements)
+        assert "FROM public.point" in sql, record.statements
+        assert "k1" in record.statements[-1][1], record.statements[-1]
         held = tool._non_vacuity(
             proj, record, _fold(["k0", "k1", "k2"]), org_id="o", graph_id="g",
             handle=proj.g, measure=_by_node_count(proj, 40.0))
@@ -355,12 +369,19 @@ def test_the_units_stage_reports_BOTH_reachabilities():
     clear the STOP?" and "can it leave HEADROOM under the CAP?" are different
     questions. Reporting only the cap overstates the refusal; reporting only the
     stop overstates the eviction budget.
+
+    ⛔ The stop is asserted as `cap × HARD_STOP_MULTIPLE`, not as `150.0`: a copy
+    of the gate's band inside this stage is a number the gate can move out from
+    under it (review round 3, P3-A).
     """
+    from tortoise import allowance_gate
+
     tool = _tool()
     # 100 MB graph, org 160 MB, cap 100 MB → stop 150 MB.
     # excess over cap 60 < 100 → reachable; excess over stop 10 → also reachable.
     both = tool.stage_c_units(100.0, cap_mb=100.0, retired_mb=60.0)
-    assert both["hard_stop_mb"] == pytest.approx(150.0)
+    assert both["hard_stop_mb"] == pytest.approx(
+        100.0 * allowance_gate.HARD_STOP_MULTIPLE)
     assert both["per_graph_target_mb"] == pytest.approx(40.0)
     assert both["per_graph_target_at_stop_boundary_mb"] == pytest.approx(90.0)
     assert both["reachable"] is True and both["reachable_at_stop"] is True
@@ -537,3 +558,299 @@ def test_the_reported_node_count_is_read_BACK_from_the_graph():
 
     assert tool.count_nodes(type("P", (), {"g": _Graph([[8240]])})()) == 8240
     assert tool.count_nodes(type("P", (), {"g": _Graph([])})()) is None
+
+
+# ── 5. a failed reading is never published as a measurement (review round 3) ──
+#
+# `graph_storage._failed_reading` reports `total_mb=0.0, ok=False`. Every figure
+# the report publishes is derived from a reading, so `reading.total_mb or 0.0`
+# turned a BROKEN INSTRUMENT into a measurement: a fabricated `freed_mb`, a
+# `live_graph_mb: 0` behind "the live graph alone cannot bring the org under the
+# CAP or the STOP", and — worst — `target_mb = 0.0` for a pass that MUTATES the
+# graph. The first reading was guarded; these pin the rest.
+
+
+def _reading(mb: float, *, ok: bool = True, error: str | None = None):
+    total = mb if ok else 0.0
+    return GraphStorageReading(
+        graph_name="sha13989a", total_mb=total, indices_mb=0.0, samples=1,
+        repeats=1, readings_mb=(total,) if ok else (), min_mb=total,
+        max_mb=total, spread_mb=0.0, measured_at="2026-12-03T00:00:00Z",
+        ok=ok, error=error)
+
+
+class _Rows:
+    def __init__(self, rows) -> None:
+        self.result_set = rows
+
+
+class _FakeGraph:
+    """Just enough graph for `main` to run: real statements, no server.
+
+    ``resident`` is how many "does the graph still hold this key?" probes answer
+    YES before the rest come back empty, which is what makes a PARTIAL sweep
+    reproducible — i.e. what lets a test tell the searched population apart from
+    the evicted one.
+    """
+
+    def __init__(self, *, resident: int = 10_000) -> None:
+        self.queries: list[tuple[str, object]] = []
+        self.resident = resident
+
+    def query(self, statement, params=None, **kwargs):
+        self.queries.append((statement, params))
+        flat = " ".join(statement.split())
+        if "count(n)" in flat:
+            return _Rows([[3]])
+        if "RETURN id(n) LIMIT 1" in flat:
+            return _Rows([[7]])
+        if "RETURN n LIMIT 1" in flat:
+            if self.resident > 0:
+                self.resident -= 1
+                return _Rows([[{"id": "x"}]])
+            return _Rows([])
+        return _Rows([])
+
+    def deletes(self) -> list[str]:
+        return [q for q, _ in self.queries if "DELETE" in q.upper()]
+
+
+class _DB:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def execute_command(self, *args) -> None:
+        self.calls.append(args)
+
+
+class _FakeProj:
+    graph_name = "sha13989a"
+
+    def __init__(self) -> None:
+        self.g = _FakeGraph()
+        self.db = _DB()
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def test_a_failed_GROWTH_reading_gives_NO_target_to_a_mutating_pass(
+        monkeypatch, tmp_path):
+    """⛔ THE DANGEROUS HALF OF THE SAME HOLE (review round 3, P2-1).
+
+    Every stage derives its target from the growth reading
+    (`max(0.0, grown_mb - shed_mb)`). A failed reading reports `total_mb=0.0`, so
+    the target became `0.0` — "sweep toward nothing" — and with `--execute` stage
+    A acts on it: up to `batch × max_passes` nodes deleted on the strength of an
+    instrument that never answered. Nothing may run, and the run is not a verdict.
+    """
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    proj = _FakeProj()
+    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    # Stage A's own instrument answers, so the pass is genuinely willing to act:
+    # without this the arm below could pass because make_room refused for its OWN
+    # (failed) measure rather than because the growth guard stopped anything.
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+
+    calls = {"n": 0}
+
+    def meter(_proj):
+        calls["n"] += 1
+        if calls["n"] == 2:  # …the GROWTH reading, the second `_reading`
+            return _reading(0.0, ok=False, error="GRAPH.MEMORY USAGE refused")
+        return _reading(50.0)
+
+    monkeypatch.setattr(tool, "_reading", meter)
+    out = tmp_path / "growth.json"
+    # 60 fixture points, so the never-read mass the policy ranks first exists: the
+    # fixture's first 3 are hot and the next 40 warm (`ledger_fold`), i.e. a small
+    # fixture has NOTHING evictable and "no DELETE" would then hold for the wrong
+    # reason.
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--retired-mb", "45", "--points", "60", "--hubs", "0",
+                      "--sources", "0", "--growth-points", "2", "--execute",
+                      "--out", str(out)])
+    assert code == 3, "a failed growth reading is not a verdict"
+    report = json.loads(out.read_text())
+    assert report["live_graph_grown_mb"] is None, report
+    assert report["stages"] == {}, report["stages"]
+    assert "could_not_measure" in report, report
+    # THE POINT: no target of zero was handed to a pass that deletes.
+    assert proj.g.deletes() == [], (
+        "a failed growth reading became target_mb=0.0 and the pass swept toward "
+        f"it: {proj.g.deletes()}")
+
+
+def test_a_failed_POST_PASS_reading_is_NOT_published_as_a_0_MB_graph(
+        monkeypatch, tmp_path):
+    """⛔ THE HEADLINE FIGURES CAME FROM AN UNCHECKED READING (P2-1).
+
+    `after_a.total_mb or 0.0` fed stage B a fabricated `freed_mb` and stage C a
+    `live_graph_mb: 0`, which then announced "the live graph alone cannot bring
+    the org under the CAP or the STOP" as if it had measured a graph that holds
+    nothing. A run that cannot read its own result did not measure it.
+    """
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    proj = _FakeProj()
+    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+    monkeypatch.setattr(tool, "stage_e_signal",
+                        lambda *a, **k: {"skipped": "run-local file IO"})
+
+    # Arm the failure exactly at the POST-pass reading: stage A's own instrument
+    # is `measure_projection_storage`, so flipping the flag after a seam returns
+    # leaves A2 and the stage-D dry run unaffected.
+    state = {"fail_after_pass": False}
+    real_seam = tool.stage_a_seam
+
+    def seam(*args, **kwargs):
+        result = real_seam(*args, **kwargs)
+        state["fail_after_pass"] = True
+        return result
+
+    monkeypatch.setattr(tool, "stage_a_seam", seam)
+
+    def meter(_proj):
+        if state["fail_after_pass"]:
+            return _reading(0.0, ok=False, error="GRAPH.MEMORY USAGE timed out")
+        return _reading(50.0)
+
+    monkeypatch.setattr(tool, "_reading", meter)
+    out = tmp_path / "after.json"
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--retired-mb", "45", "--points", "4", "--hubs", "0",
+                      "--sources", "0", "--growth-points", "2",
+                      "--out", str(out)])
+    assert code == 3, "a failed post-pass reading is not a verdict"
+    report = json.loads(out.read_text())
+    assert report["live_graph_after_mb"] is None, report
+    assert "B_reread" not in report["stages"], report["stages"]
+    assert "C_units" not in report["stages"], report["stages"]
+    assert "could_not_measure" in report, report
+    # The fabricated headline is gone, not merely qualified.
+    assert "cannot bring the org" not in json.dumps(report), report
+
+
+def test_the_SEAM_does_not_turn_a_failed_reading_into_a_freed_mb(monkeypatch):
+    """`stage_a_seam`'s own `freed_mb` had the identical hole (P2-1, :370).
+
+    `(before.total_mb or 0) - (after.total_mb or 0)` publishes "freed 50 MB" when
+    the instrument never answered — the figure the whole stage exists to produce.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    calls = {"n": 0}
+
+    def measure(_proj):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _reading(50.0)
+        return _reading(0.0, ok=False, error="GRAPH.MEMORY USAGE refused")
+
+    monkeypatch.setattr(graph_storage, "measure_projection_storage", measure)
+    proj = _FakeProj()
+    keys = ["p000", "p001"]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                            target_mb=1.0, execute=False, handle=proj.g)
+    assert out["before_mb"] == pytest.approx(50.0), out
+    assert out["after_mb"] is None, out
+    assert out["freed_mb"] is None, (
+        f"a failed reading was published as a measurement: freed_mb={out['freed_mb']!r}")
+    assert "after" in (out["unmeasured"] or {}), out
+
+
+def test_the_evicted_arm_publishes_the_population_it_SEARCHED(monkeypatch):
+    """⛔ `checked` EQUALS `evicted` BY CONSTRUCTION (review round 3, P3-B).
+
+    It increments only inside `for label, key in gone`, so a partial sweep read
+    "checked 3 / evicted 3" — as if three were the population the graph probe
+    searched. The denominator that exists is how many ranked candidates were
+    visited, and it must be published beside it.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+    keys = [f"p{i:03d}" for i in range(5)]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    proj = _FakeProj()
+    proj.g.resident = 2  # only the first two probes still hold their node
+    out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                            target_mb=1.0, execute=False, handle=proj.g)
+    evidence = out["evidence"]
+    assert evidence["searched_ranked_candidates"] == 5, evidence
+    assert evidence["evicted"] == 3, evidence
+    assert evidence["checked_record_rows"] == 3, evidence
+    assert evidence["searched_ranked_candidates"] > evidence["checked_record_rows"], (
+        "the report must name the population it searched, or a partial sweep reads "
+        f"as a complete one: {evidence}")
+
+
+def test_the_units_stage_DERIVES_the_stop_from_the_gates_band(monkeypatch):
+    """⛔ A COPY OF THE GATE'S BAND IS NOT THE GATE'S BAND (P3-A).
+
+    `stop = cap_mb * 1.5` restated `allowance_gate.HARD_STOP_MULTIPLE`, so a band
+    change left stage C measuring a stop that no longer exists while its test went
+    on pinning the copy. Moving the constant must move the stage.
+    """
+    from tortoise import allowance_gate
+
+    tool = _tool()
+    assert tool.stage_c_units(100.0, cap_mb=100.0, retired_mb=60.0)[
+        "hard_stop_mb"] == pytest.approx(100.0 * allowance_gate.HARD_STOP_MULTIPLE)
+    monkeypatch.setattr(allowance_gate, "HARD_STOP_MULTIPLE", 2.0)
+    moved = tool.stage_c_units(100.0, cap_mb=100.0, retired_mb=60.0)
+    assert moved["hard_stop_mb"] == pytest.approx(200.0), moved
+    assert moved["org_excess_over_stop_mb"] == pytest.approx(-40.0), moved
+
+
+def test_the_B_reread_mechanism_cannot_contradict_what_the_arms_MEASURED():
+    """⛔ THE SENTENCE EXISTED TO PREVENT OVERCLAIMING AND THEN MADE ONE (P2-2).
+
+    `mechanism` asserted the gate "…accepts a delta-refreshed one" while the same
+    call recorded `delta_refresh.admitted: false` (64 MB against a 30 MB stop, on
+    `#13989`'s own input). The string must be composed FROM the arms' verdicts, so
+    this test derives the expected token from `admitted` on both an all-refuse
+    input and one where the delta refresh genuinely passes.
+    """
+    tool = _tool()
+
+    refused = tool.stage_b_reread(
+        org_id="o", cap_mb=20.0, org_recorded_mb=70.0, sweep_live_mb=25.0,
+        now_live_mb=29.0, after_live_mb=23.0)
+    assert refused["today_reader"]["admitted"] is False, refused
+    assert refused["delta_refresh"]["admitted"] is False, refused
+    mechanism = refused["mechanism"]
+    for label in ("today_reader", "delta_refresh"):
+        verdict = "ADMITS" if refused[label]["admitted"] else "REFUSES"
+        assert f"{label}={verdict}" in mechanism, mechanism
+    assert "accepts" not in mechanism, (
+        "the mechanism string claims an outcome the arms did not produce: "
+        + mechanism)
+    assert "understates the true org figure by 4.0 MB" in mechanism, mechanism
+
+    # …and the other direction, so the token is a measurement and not a constant.
+    admitted = tool.stage_b_reread(
+        org_id="o", cap_mb=20.0, org_recorded_mb=40.0, sweep_live_mb=25.0,
+        now_live_mb=25.0, after_live_mb=10.0)
+    assert admitted["today_reader"]["admitted"] is False, admitted
+    assert admitted["delta_refresh"]["admitted"] is True, admitted
+    for label in ("today_reader", "delta_refresh"):
+        verdict = "ADMITS" if admitted[label]["admitted"] else "REFUSES"
+        assert f"{label}={verdict}" in admitted["mechanism"], admitted["mechanism"]

@@ -75,11 +75,16 @@ used to sit here.** Both arms **REPLACE**
 (`unittest.mock.patch`, `stage_b_reread`) and re-run `enforce_allowances`. So
 "the gate's own meter still reads 70 MB" was never a reading of a live meter: a
 real gauge is written only by a backup sweep, and no lane-local run can produce
-one. What is measured is the gate's **arithmetic** — it refuses the figure it was
-just handed and would accept a delta-refreshed one — and the 64-vs-68 gap, which
-is the fail-open error the delta refresh would introduce. The tool now emits the
-same sentence as `B_reread.mechanism` in the JSON, so the artifact cannot be read
-as the stronger claim.
+one. What is measured is the gate's **arithmetic on a given figure**: at THIS
+input **both arms are refused** — 70 MB and 64 MB against a 30 MB stop — so the
+arm shows no admission contrast at all, and the 64-vs-68 gap is the fail-open
+error a delta refresh would introduce *if* it were the figure handed to a gate
+that would otherwise admit. ⛔ **An earlier revision of this paragraph claimed the
+gate "would accept a delta-refreshed one", which its own `delta_refresh.admitted:
+false` contradicts** (review round 3); the tool now COMPOSES the sentence from the
+arms' own outcomes into `B_reread.mechanism`, so the JSON cannot carry that claim
+while the data refuses it — and a test pins the two against each other in both
+directions (an all-refuse input and one where the delta arm genuinely admits).
 
 The gauge (`_graph_storage_mb` → `metering.get_graph_storage_reading`) is written
 only by the backup sweep, so a truthful eviction is invisible to it. The obvious
@@ -171,15 +176,26 @@ before an arm can be justified.
 * **The usage distribution is a fixture.** `#13103` owns measuring the real one;
   this run measures what the policy does with a given distribution, which is the
   question arming needs answered.
-* **`measurement.json` is an EARLIER run's output and is not re-cut here.** Two
-  things it carries differ from what the tool emits now, and neither is a measured
+* **`measurement.json` is an EARLIER run's output and is not re-cut here.** Four
+  things it carries differ from what the tool emits now, and none is a measured
   figure: `C_units.per_graph_target_at_stop_mb` was renamed to
   `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
-  the org exactly ON the stop, which the gate refuses), and `B_reread` now carries
-  `mechanism` saying the gauge is a patched constant. Both are `null`/absent in
-  this run, so nothing measured is missing; regenerating the file needs a fresh
-  lane container and would rewrite every figure in it, which is not this fix's
-  call to make.
+  the org exactly ON the stop, which the gate refuses); `B_reread` now carries
+  `mechanism`; `evidence.checked` was renamed `checked_record_rows` and a
+  `searched_ranked_candidates` denominator was added (the old pair were the same
+  number by construction, so "checked 200 / evicted 200" implied a population that
+  was never searched); and a stage that could not read the meter now publishes
+  `null` plus `unmeasured`/`could_not_measure` instead of a `0 MB` figure. All are
+  `null`/absent in this run, so nothing measured is missing; regenerating the file
+  needs a fresh lane container and would rewrite every figure in it, which is not
+  this fix's call to make.
+* **A failed meter reading is EXIT 3, not a 0 MB graph.** `GRAPH.MEMORY USAGE`
+  failing yields `total_mb=0.0, ok=False` (`graph_storage._failed_reading`), and a
+  0.0 divided into a target would hand a mutating pass a target of zero. Every
+  reading the report consumes is now `ok`-checked: a failed growth or post-pass
+  reading stops the run with exit 3 and no stage runs, and `stage_a_seam`
+  publishes `null` `freed_mb` with the failed reading named in `unmeasured`.
+  Pinned by three tests that redden on an `ok=False` reading.
 * **`GRAPH.MEMORY USAGE` reports whole MB**, so the fixture is sized so the
   figures are not one node's rounding (9 MB is the smallest readable graph here);
   the arithmetic is scale-free but the granularity is not.
