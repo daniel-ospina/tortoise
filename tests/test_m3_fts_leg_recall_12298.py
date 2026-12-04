@@ -1496,11 +1496,13 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # re-derived per row on the live file with `grep -nF`, never by adding to a
     # previous number — the SYMBOLS are unchanged, only the lines.
     # ⛔ AND A SEVENTH, from #10893 (this branch): its `shared_server_client` seam, its
-    # comment block and the shared-client skip in `register_gc_close` are a net **+285**
+    # comment block and the shared-client skip in `register_gc_close` are a net **+289**
     # lines ABOVE all three rows (a further +9 lands BELOW them, in `close()`), so the
-    # rows moved +285 while the file total moved +294 (24149 -> 24443); `21292`/`21735`/`22177` are
+    # rows moved +289 while the file total moved +298 (24149 -> 24447 — measured with
+    # `git diff --numstat origin/main..HEAD -- tortoise/projection/__init__.py` -> `306 8`);
+    # `21292`/`21735`/`22177` are
     # `21581`/`22024`/`22466` here. Re-derived per row on the live file with `grep -nF`,
-    # never by adding 285 to a previous number — the SYMBOLS are unchanged, only the
+    # never by adding 289 to a previous number — the SYMBOLS are unchanged, only the
     # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
     # capstone probe cites — moved 14820 -> 15109 by the same insertion, re-derived by
     # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below

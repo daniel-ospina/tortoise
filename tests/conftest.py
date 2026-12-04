@@ -683,7 +683,10 @@ def _isolate_process_env():
 #    and `audit.py:582` pointer drift), and `test-carve-out` failed
 #    `test_12067_three_mechanisms::test_the_mechanism_never_reaches_the_cypher_rel_position`
 #    (`TypeError: …_spy_write() got an unexpected keyword argument 'raw'`), which
-#    also reproduces at base and is still red at this head. Base-owned, all.
+#    also reproduced at base `82abff163863` (its `_spy_write` took no `**kwargs`).
+#    ⛔ It is NOT red on the head this branch now stands on: `main` has since given
+#    that spy `**kwargs`, so `pytest tests/test_12067_three_mechanisms.py` is 67
+#    passed here (measured). Base-owned, all.
 #  * The LOCAL observation that motivated the removal, stated as what it is: two
 #    full shard-`a` runs WITH the fixture each failed ONE extra test, a DIFFERENT
 #    one each time (`test_6110_key_identity`'s key-index seek; then
