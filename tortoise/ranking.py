@@ -871,24 +871,26 @@ def _superseded_below_successor(ann: list[dict], *,
         (``docs/evidence/14721-search-door``, ``out/before.json``): the complete
         view returned the superseded doc-01 claim at rank 1 above the doc-05
         refutation at rank 3, on the corpus's own question;
-      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on its ``query=``
-        (topic scope) arm, whose pool is built from ``_tortoise_fts_query``'s
-        rows and therefore carries the carrier.
+      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on BOTH arms: the
+        ``query=`` (topic scope) arm's pool comes from ``_tortoise_fts_query``'s
+        rows and carries the carrier already; the ``kind=`` (population-scan)
+        arm's rows are five-key dicts and read the carrier for the SERVED page
+        (one bounded batch read, ``#14853``) so the constraint is no longer
+        inert there. The carrier STAYS on that arm's rows — the ``query=`` arm
+        already serves it, so this is the same ``SearchResult`` shape;
+      * ``_suggest_entry_points``'s served page (``sdk.py``) — both arms, added
+        by ``#14853``: the substring arm's density score AND the fallback arm's
+        confidence sort both re-lead a replaced claim, so the call runs after
+        every re-sorter (including ``graph_ranker.rerank``). That surface's row
+        contract is ``{id, name, kind, confidence}``, so the carrier is read for
+        the ORDER and removed again before the rows are returned.
     So the invariant holds for ``recall(mode="state")`` and for
-    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")`` **on the arms
-    named above**.
+    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")``/
+    ``search_knowledge(mode="entry_points")`` **on the arms named above**.
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
-      * ``recall_gaps``'s ``kind=`` (population-scan) arm — its pool rows are
-        built in ``_recall_gaps`` as five-key raw node dicts (``{id, content,
-        point_kind, status, entity_type}``), which carry no ``superseded_by``.
-        The call site is ALREADY there (the page is shared with the ``query=``
-        arm); what is missing is the carrier, i.e. a per-page epistemic read on
-        that path — a cost decision, not another call.
-      * ``_suggest_entry_points`` — it returns ``{id, name, kind, confidence}``
-        rows and drops the carrier at construction.
       * ``entity_type="object"`` rows — their carrier is the successor's NAME
         string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
         the successor's name — ``sdk.py:26034-26036``), and this function

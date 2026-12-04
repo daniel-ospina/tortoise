@@ -45693,6 +45693,36 @@ class TortoiseSDK:
 
         results.sort(key=lambda r: r["confidence"], reverse=True)
         results = results[:limit]
+        # #14853 (the #14721 remainder): this arm has NO status filter (the
+        # clauses above match on content only) and its score is match DENSITY
+        # (`0.5 + 0.5 * len(q)/len(content)` above), so a SHORTER replaced claim
+        # is the tighter match and LEADS — on the current view too, not just the
+        # complete one. Its rows are built four-key and carry no carrier, so the
+        # ordering call at the return would be inert here until one is attached.
+        #
+        # ONE bounded read of the SERVED page (<= ``limit`` ids), from the same
+        # producer ``_tortoise_fts_query`` uses — the incoming CORRECTS edge, not
+        # a second denormalised copy. The carrier is used for the ORDER ONLY and
+        # is removed again before the return (the row contract below is four
+        # keys); the fallback arm carries it through its own literal instead.
+        if results:
+            from .search_engine import fetch_point_epistemic_state
+            _pids = [r["id"] for r in results if r.get("id")]
+            _pstate = fetch_point_epistemic_state(proj.g, _pids) if _pids else {}
+            if _pids and not _pstate:
+                # #8487's rule, applied here: the producer answers ``{}`` BOTH
+                # when nothing was superseded and when its read FAILED (it
+                # swallows the failure — ``search_engine.py:7956-7959``). Silence
+                # would let a failed read pass as "nothing was superseded", and
+                # the replaced claim would then lead with no signal at all.
+                _logger.warning(
+                    "#14853: the supersede carrier read answered nothing for %d "
+                    "served entry-point row(s); the supersede order cannot be "
+                    "applied", len(_pids))
+            for _r in results:
+                _carrier = (_pstate.get(_r.get("id")) or {}).get("superseded_by")
+                if _carrier:
+                    _r["superseded_by"] = _carrier
 
         # Hybrid fallback if no string matches (Phase 0, #7748).
         # Confidence contract (#22): fallback results must live in the [0, 0.5)
@@ -45731,14 +45761,38 @@ class TortoiseSDK:
             for r in fts_results:
                 rrf = r.get("scores", {}).get("rrf", 0.0)
                 confidence = round(0.49 * rrf / max_rrf, 4)
+                # #14853: the carrier is already ON this row (the search door
+                # attaches it), so this arm pays no read — it only has to stop
+                # dropping it. ``None`` for a row with no successor, never an
+                # empty dict; it is removed again before the return.
                 results.append({"id": r["id"], "name": r.get("content", ""),
-                                "kind": r.get("point_kind", ""), "confidence": confidence})
+                                "kind": r.get("point_kind", ""), "confidence": confidence,
+                                "superseded_by": r.get("superseded_by")})
             results.sort(key=lambda r: r["confidence"], reverse=True)
 
         # #25: optional graph-informed rerank (persisted EP confidence,
         # operator connectivity, recency). Off by default (backward compat).
         if graph_ranker is not None and results:
             results = graph_ranker.rerank(results, entity_type="point", query=q)
+
+        # #14853: a replaced claim never outranks the claim that replaced it — on
+        # THIS door too, and only now: the ordering runs AFTER every pass that
+        # re-owns the order (the substring arm's density sort above, the fallback
+        # arm's own confidence sort at ``:45736`` INSIDE the fallback block, and
+        # ``graph_ranker.rerank`` on its arm — which sorts by ``final_score`` and
+        # does not apply this constraint). Placing it any earlier lets a later
+        # sort re-lead the replaced row, which is the same defect with a fix in
+        # front of it. On the SERVED page, like ``_recall_state``: a successor
+        # that is not in this page is not served either, so this can only reorder
+        # rows already here and cannot drag the replaced row out of the page.
+        # The carrier is an INTERNAL input to that ordering and is popped again —
+        # a ``pop``, never a rebuild from the four key names, because the
+        # ``graph_ranker`` arm's rows legitimately carry ``graph_ranking``
+        # (``ranking.py:1537-1538``, pinned by ``tests/test_ranking.py:248``).
+        from .ranking import _superseded_below_successor as _order_served_page
+        results = _order_served_page(results)
+        for r in results:
+            r.pop("superseded_by", None)
 
         _ledger_record("Point", results, kind="text")  # #7983: rows SERVED
         return results
@@ -51864,16 +51918,39 @@ class TortoiseSDK:
         ][:limit]
         # #14853 (the #14721 remainder): the same pairwise constraint as the
         # search door, on the SERVED page. WHICH ARM CARRIES THE CARRIER IS NOT
-        # THE SAME ON BOTH — stated because it decides what this line does:
+        # THE SAME ON BOTH — stated because it decides what the two blocks below
+        # do:
         #   * ``query=`` (topic scope) builds its pool from
         #     ``_tortoise_fts_query``'s rows (``dict(r, entity_type="point")``
-        #     above), and those carry ``superseded_by`` — so this line is LIVE
-        #     there, and measured: the replaced claim at index 0 above its
-        #     successor at index 1 before it.
-        #   * ``kind=`` (population scan) builds 5-key raw node dicts, which
-        #     carry NO ``superseded_by``, so this line is INERT on that arm
-        #     today. It is one call site because the page is one page; closing
-        #     that arm needs the carrier, not a second call (``#14853``).
+        #     above), and those carry ``superseded_by`` — LIVE there, measured: the
+        #     replaced claim at index 0 above its successor at index 1 before it.
+        #     This arm pays NO new read.
+        #   * ``kind=`` (population scan) builds 5-key raw node dicts, which carry
+        #     NO ``superseded_by`` (#14853) — so the constraint would be INERT on
+        #     that arm. It reads the carrier for the SERVED page below: one
+        #     bounded batch read of <= ``limit`` ids, from the one producer the
+        #     search door uses (the incoming CORRECTS edge). The key STAYS on the
+        #     returned row: the ``query=`` arm already serves it, so gaining it
+        #     here is in-contract (``SearchResult`` shape, present-only —
+        #     ``search_engine.py:2200-2201``).
+        if not query and ranked:
+            from .search_engine import fetch_point_epistemic_state
+            _gids = [r["id"] for r in ranked if r.get("id")]
+            _gstate = fetch_point_epistemic_state(proj.g, _gids) if _gids else {}
+            if _gids and not _gstate:
+                # #8487's rule: the producer answers ``{}`` BOTH when nothing is
+                # superseded and when its read FAILED (it swallows the failure —
+                # ``search_engine.py:7956-7959``). Silence would let a failed
+                # read pass as "nothing was superseded" and the replaced claim
+                # would lead with no signal at all.
+                _logger.warning(
+                    "#14853: the supersede carrier read answered nothing for %d "
+                    "served gap row(s); the supersede order cannot be applied",
+                    len(_gids))
+            for _r in ranked:
+                _gcarrier = (_gstate.get(_r.get("id")) or {}).get("superseded_by")
+                if _gcarrier:
+                    _r["superseded_by"] = _gcarrier
         from .ranking import _superseded_below_successor as _order_served_page
         ranked = _order_served_page(ranked)
         # #7983: the pool above opted out; the rows the caller RECEIVES are a read.

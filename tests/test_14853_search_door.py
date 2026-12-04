@@ -58,6 +58,22 @@ uses the same two rival CLAIMS with the refutation abbreviated to its
 consequence, where the measured raw order is stale 4.1015 vs successor 0.4388.
 Reading the fixture as "doc-05's sentence" would be wrong; it reproduces the
 SHAPE (a relevant replaced claim outscoring its successor), not the wording.
+
+THE TWO REMAINING CLAIM DOORS, AND WHAT EACH ONE NEEDED (`#14853`, later)
+-----------------------------------------------------------------------
+The search door above was wired with a CALL. These two were not the same shape:
+
+* `recall(mode="gaps")`, the `kind=` arm — the call was already there and was
+  INERT: the population scan builds five-key raw node dicts with no carrier.
+  Fixed by reading the carrier for the SERVED page (one bounded batch read).
+* `_suggest_entry_points` — no call at all, and two different mechanisms inside
+  it: the substring arm scores match DENSITY (so a SHORTER replaced claim is the
+  tighter match and leads — on the CURRENT view, which has no status filter
+  there), and the hybrid fallback already HAD the carrier on its FTS row and
+  dropped it in the row literal. Fixed by attaching a carrier on the first and
+  carrying the existing one on the second, with one ordering call after every
+  re-sorter (`graph_ranker.rerank` included) and a `pop` before the return —
+  that surface's row contract is four keys, unlike the search door's.
 """
 
 from __future__ import annotations
@@ -443,3 +459,341 @@ def test_the_legacy_fallback_tier_orders_its_page_too(monkeypatch):
     assert s in served and n in served, _page(rows)
     assert served.index(n) < served.index(s), (
         "the legacy fallback put the replaced claim first: " + _page(rows))
+
+
+# ── #14853 (the #14721 remainder): the two carrier-less CLAIM doors ───────────
+# Both of these DOORS existed with the constraint already wired (the gaps page)
+# or absent altogether (the entry-point page). Two different mechanisms, one
+# defect: a replaced claim above the claim that replaced it.
+#
+# ⛔ THE FIXTURES DIFFER ON PURPOSE. `_build` records the replacement through the
+# product's own `supersede_knowledge` door, which marks the replaced row terminal
+# (`sdk.py:27863-27872`) — so any surface whose retrieval leg filters terminal
+# rows can only serve that pair in the COMPLETE view. The entry-point FALLBACK
+# arm reads that leg with no terminal opt-in, so its reachable shape is the
+# raw/imported row the module docstring names: a `CORRECTS` edge with no status
+# word, written directly. That is stated at the fixture, not discovered later.
+#
+# ⛔ EDGE DIRECTION. `supersede_knowledge` writes successor → predecessor
+# (`sdk.py:27874-27877` `MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id})
+# MERGE (a)-[:CORRECTS]->(b)`), so the replaced row's carrier arrives as an
+# INCOMING edge. Written the other way the fixture reproduces nothing — measured,
+# and the reason this comment exists.
+
+#: The substring arm scores by match DENSITY, so its defect needs a replaced
+#: claim SHORTER than its successor (a tighter match on the same query).
+EP_QUERY = "ColdPath"
+EP_STALE = "ColdPath holds a cold-chain certificate"
+EP_SUCCESSOR = ("ColdPath's vehicles could not show a cold-chain certificate, "
+                "so we reverted to NordicFreight")
+
+#: The fallback arm needs a query `CONTAINS` cannot match (word order) but the
+#: lexical leg can, plus a replaced row the terminal filter does not remove.
+EP_FALLBACK_QUERY = "validated cold-chain certificate deliveries chilled"
+
+EP_KEYS = {"id", "name", "kind", "confidence"}
+
+
+def _entry_point_pair(sdk: TortoiseSDK) -> tuple[str, str]:
+    s = sdk._create_point("statement", EP_STALE)["id"]
+    n = sdk._create_point("statement", EP_SUCCESSOR)["id"]
+    assert sdk.supersede_knowledge(s, n).get("invalidated") is True
+    return s, n
+
+
+def _raw_supersede(sdk: TortoiseSDK, stale: str, successor: str) -> None:
+    """The raw/imported shape: the CANONICAL edge, no terminal status word."""
+    sdk._get_proj().g.query(
+        "MATCH (a:Point {id:$new}), (b:Point {id:$old}) "
+        "CREATE (a)-[:CORRECTS]->(b)",
+        params={"new": successor, "old": stale})
+
+
+# ── door 1: `recall(mode="gaps")`, the POPULATION-SCAN arm ────────────────────
+
+def _gap_fixture(sdk: TortoiseSDK) -> tuple[str, str]:
+    """The replaced pair plus epistemic LOAD on the replaced claim only.
+
+    Without the load its gaps score is 0 and it would not be a gap at all; with
+    it, the score itself ranks the replaced claim first — which is the premise
+    the ordering test below asserts before it claims anything.
+    """
+    s, n = _build(sdk, "certificate")
+    other = sdk._create_point(
+        "statement", "Chilled goods cannot be delivered without a log entry")["id"]
+    sdk._create_operator("IMPL", s, [other])
+    return s, n
+
+
+def test_the_gaps_population_scan_orders_its_page():
+    """`kind=` is the arm whose rows carried NO carrier — the constraint was inert.
+
+    The call site was already there (`_recall_gaps` applies it to the shared
+    page); what was missing was the carrier, so this asserts the page AND the
+    carrier: the replaced row must now carry the producer's own dict, with the
+    successor's id in it, the AX shape `#15079` pinned on the search door.
+    """
+    sdk = _sdk()
+    s, n = _gap_fixture(sdk)
+
+    rows = sdk._recall_gaps(kind="statement", include_superseded=True,
+                            min_load=0)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the gaps door's population scan put the replaced claim first: "
+        + _page(rows))
+    stale = next(r for r in rows if r["id"] == s)
+    carrier = stale.get("superseded_by")
+    assert isinstance(carrier, dict), stale
+    assert carrier.get("id") == n, carrier
+
+
+def test_the_gaps_population_scan_premise_the_score_wants_the_replaced_claim_first():
+    """NEGATIVE CONTROL for the test above, on its own premise.
+
+    The gaps score is `load / (1 + support)`; the fixture gives the replaced
+    claim the load. If the score stops ranking it first, the ordering test
+    above measures nothing — red here instead of passing vacuously there.
+    """
+    sdk = _sdk()
+    s, n = _gap_fixture(sdk)
+
+    rows = sdk._recall_gaps(kind="statement", include_superseded=True,
+                            min_load=0)
+    stale = next(r for r in rows if r["id"] == s)
+    successor = next(r for r in rows if r["id"] == n)
+    assert (stale["gaps_ranking"]["score"]
+            > successor["gaps_ranking"]["score"]), (stale, successor)
+
+
+def test_the_gaps_query_scope_arm_still_carries_and_orders():
+    """The `query=` arm is the arm that was ALREADY live — it must stay so.
+
+    Also pins the asymmetry the plan declares: this arm serves the carrier today,
+    so the `kind=` attach must not have changed it (a strip here would have
+    removed a served key from an arm that was already correct).
+    """
+    sdk = _sdk()
+    s, n = _gap_fixture(sdk)
+
+    rows = sdk._recall_gaps(query="validated cold-chain certificate ColdPath",
+                            include_superseded=True, min_load=0)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), _page(rows)
+    stale = next(r for r in rows if r["id"] == s)
+    assert isinstance(stale.get("superseded_by"), dict), stale
+
+
+# ── door 2a: `_suggest_entry_points`, the SUBSTRING arm ───────────────────────
+
+def test_the_entry_points_substring_arm_orders_its_page():
+    """No status filter and a density score ⇒ a shorter replaced claim leads."""
+    sdk = _sdk()
+    s, n = _entry_point_pair(sdk)
+
+    rows = sdk._suggest_entry_points(EP_QUERY, limit=5)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "entity resolution led with the replaced claim: " + _page(rows))
+
+
+def test_the_entry_points_substring_arm_premise(_no_constraint):
+    """WITHOUT the constraint the replaced claim leads — the fixture bites."""
+    sdk = _sdk()
+    s, n = _entry_point_pair(sdk)
+
+    rows = sdk._suggest_entry_points(EP_QUERY, limit=5)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(s) < served.index(n), (
+        "PREMISE BROKEN: the density score no longer prefers the shorter "
+        "replaced claim, so the ordering test above measures nothing: "
+        + _page(rows))
+
+
+def test_the_entry_points_rows_keep_their_exact_key_set():
+    """The carrier is an INTERNAL input to the ordering — never a served key.
+
+    `tortoise_suggest_entry_points`' documented response contract is
+    `{id, name, kind, confidence}` (`mcp_server.py:5067-5068`, "does not carry
+    the state"), so the fix orders the page and pops the carrier it read. A
+    rebuild from the four names would be wrong for a different reason: the
+    `graph_ranker` arm's rows legitimately carry `graph_ranking`.
+    """
+    sdk = _sdk()
+    _entry_point_pair(sdk)
+
+    for limit in (1, 5):
+        rows = sdk._suggest_entry_points(EP_QUERY, limit=limit)
+        assert rows, limit
+        for r in rows:
+            assert set(r) == EP_KEYS, (limit, r)
+
+    # …and with the REAL ranker the fifth key is the ranker's own annotation,
+    # which a "rebuild from the four names" strip would silently destroy.
+    from tortoise.ranking import GraphRanker
+
+    ranked = sdk._suggest_entry_points(EP_QUERY, limit=5,
+                                      graph_ranker=GraphRanker(sdk._get_proj()))
+    assert ranked, "the ranker arm served nothing"
+    for r in ranked:
+        assert "graph_ranking" in r, r
+        assert "superseded_by" not in r, r
+
+
+def test_a_successor_outside_the_page_does_not_move_the_replaced_row():
+    """Page edge: the replaced row the page contains stays where it is."""
+    sdk = _sdk()
+    s, _n = _entry_point_pair(sdk)
+
+    page = sdk._suggest_entry_points(EP_QUERY, limit=1)
+    assert _ids(page) == [s], _page(page)
+    assert set(page[0]) == EP_KEYS, page[0]
+
+
+def test_the_graph_ranker_arm_cannot_undo_the_order():
+    """The ordering must run AFTER the one pass that re-sorts the page.
+
+    `graph_ranker.rerank` sorts by `final_score` and does not apply the currency
+    constraint, so a call placed above it is inert on this arm — the same defect
+    with a fix in front of it. The stub re-leads the replaced row whatever it is
+    given, which is exactly that pass.
+    """
+    sdk = _sdk()
+    s, n = _entry_point_pair(sdk)
+
+    class _ReleadStale:
+        def rerank(self, rows, **_kw):
+            return sorted(rows, key=lambda r: r.get("id") != s)
+
+    rows = sdk._suggest_entry_points(EP_QUERY, limit=5,
+                                     graph_ranker=_ReleadStale())
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the constraint ran before the graph rerank, which re-led the replaced "
+        "claim: " + _page(rows))
+    assert set(rows[0]) == EP_KEYS, rows[0]
+
+
+# ── door 2b: `_suggest_entry_points`, the HYBRID FALLBACK arm ─────────────────
+
+def test_the_entry_points_fallback_arm_orders_its_page():
+    """The fallback DROPPED a carrier it already held — one row literal."""
+    sdk = _sdk()
+    s = sdk._create_point("statement", PAIRS["certificate"]["stale"])["id"]
+    n = sdk._create_point("statement", EP_SUCCESSOR)["id"]
+    sdk._create_point("statement", NEUTRAL)
+    _raw_supersede(sdk, s, n)
+
+    # PREMISE 1: this query cannot be matched by the substring arm (`CONTAINS`
+    # needs the whole string as a substring; only the word order differs).
+    assert not any(
+        EP_FALLBACK_QUERY.lower() in (row[0] or "").lower()
+        for row in sdk._get_proj().g.query(
+            "MATCH (n:Point) WHERE n.is_operator = false RETURN n.content"
+        ).result_set), "PREMISE BROKEN: the substring arm can match this query"
+    # PREMISE 2: the carrier is already on the row the fallback starts from.
+    fts = sdk._tortoise_fts_query(EP_FALLBACK_QUERY, limit=5)
+    stale_fts = next((r for r in fts if r.get("id") == s), None)
+    assert stale_fts is not None, _page(fts)
+    assert (stale_fts.get("superseded_by") or {}).get("id") == n, stale_fts
+
+    rows = sdk._suggest_entry_points(EP_FALLBACK_QUERY, limit=5)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the entry-point fallback put the replaced claim first: " + _page(rows))
+    assert set(rows[0]) == EP_KEYS, rows[0]
+
+
+# ── the read itself: cost, silence, and the loud failure ──────────────────────
+
+def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
+    """R1: the fix must not read the page twice, nor read where it need not.
+
+    Counts the ONE producer. Baseline on this tree: `gaps kind=` 0, `gaps query=`
+    1 (inside `_tortoise_fts_query`), entry-point substring 0, entry-point
+    fallback 1. Attaching on BOTH gaps arms would take `query=` to 2 — the
+    defect this pins.
+    """
+    import tortoise.search_engine as search_engine
+
+    calls: list[int] = []
+    real = search_engine.fetch_point_epistemic_state
+
+    def _counting(graph, ids):
+        calls.append(len(ids))
+        return real(graph, ids)
+
+    monkeypatch.setattr(search_engine, "fetch_point_epistemic_state", _counting)
+
+    sdk = _sdk()
+    _gap_fixture(sdk)
+    _entry_point_pair(sdk)
+
+    calls.clear()
+    sdk._recall_gaps(kind="statement", include_superseded=True, min_load=0)
+    kind_calls = len(calls)
+
+    calls.clear()
+    sdk._recall_gaps(query="validated cold-chain certificate ColdPath",
+                     include_superseded=True, min_load=0)
+    query_calls = len(calls)
+
+    calls.clear()
+    sdk._suggest_entry_points(EP_QUERY, limit=5)
+    substring_calls = len(calls)
+
+    calls.clear()
+    sdk._suggest_entry_points(EP_FALLBACK_QUERY, limit=5)
+    fallback_calls = len(calls)
+
+    assert (kind_calls, query_calls, substring_calls, fallback_calls) == (1, 1, 1, 1), (
+        "producer reads per door: "
+        f"kind={kind_calls} query={query_calls} "
+        f"substring={substring_calls} fallback={fallback_calls}")
+
+
+def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, caplog):
+    """R4: `{}` is BOTH "nothing superseded" and "the read failed".
+
+    The producer swallows its failure and answers `{}` (`search_engine.py:7956-7959`),
+    so a silent door would serve "nothing was superseded" over a failed read and
+    let the replaced claim lead with no signal at all. The page must be served
+    unchanged AND the failure must be audible — the `#8487` rule the sibling
+    consumer applies at `sdk.py:49761-49765`.
+    """
+    import logging
+
+    import tortoise.search_engine as search_engine
+
+    monkeypatch.setattr(search_engine, "fetch_point_epistemic_state",
+                        lambda *a, **k: {})
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    caplog.set_level(logging.WARNING, logger="tortoise.sdk")
+    rows = sdk._recall_gaps(kind="statement", include_superseded=True, min_load=0)
+    served = _ids(rows)
+    # Served, unchanged in composition — the failed read costs the ORDER, not rows.
+    assert s in served and n in served, _page(rows)
+    # The page is not reordered on a read that did not answer…
+    row = next(r for r in rows if r["id"] == s)
+    assert "superseded_by" not in row, row
+    # …and it says so.
+    assert any("#14853" in rec.message and rec.levelno == logging.WARNING
+               for rec in caplog.records), [r.message for r in caplog.records]
+
+    # The SECOND door that reads the carrier must be just as loud — a warning
+    # wired on one door only is the shape this pin exists to prevent.
+    caplog.clear()
+    ep_rows = sdk._suggest_entry_points("ColdPath", limit=5)
+    ep_served = _ids(ep_rows)
+    assert s in ep_served and n in ep_served, _page(ep_rows)
+    assert all("superseded_by" not in r for r in ep_rows), ep_rows
+    assert any("#14853" in rec.message and rec.levelno == logging.WARNING
+               for rec in caplog.records), [r.message for r in caplog.records]
