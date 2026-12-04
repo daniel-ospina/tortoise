@@ -1137,7 +1137,7 @@ def _same_kind(a: object, b: object) -> bool:
     more): three folded — ``apply_stage_fold``'s binding guard, ``advance_stage``'s
     cross-pipeline refusal, and ``advance_stage``'s current-stage resolution — and
     the one exact comparison in ``_binds_core_work_item``. Outside it, two more,
-    both folded by this PR's review: ``planned_occurrence``'s plan resolver (a byte
+    both folded by #15215's review: ``planned_occurrence``'s plan resolver (a byte
     equality until #15215's review P1 measured that the writer could stamp
     ``'core:Plan'`` and the resolver then refuse the plan it had just admitted),
     and ``github_indexer``'s ``_declared_stage_slot`` (a byte-exact ``.get(key)``

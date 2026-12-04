@@ -212,8 +212,9 @@ def plan_kinds() -> frozenset[str]:
     ⛔ NOT "every spelling that names a plan" (#15215 review, P3). That was true
     while ``is_plan_kind`` was `in PLAN_KINDS`; it is not any more, because the
     fold widened the PREDICATE and deliberately not the READ: `is_plan_kind`
-    admits `plan`/`PLAN`/`core:Plan`/`core:PLAN` (the writer's predicate), while
-    this set — the `WHERE p.objectKind IN $kinds` parameter of the Q5 read — is
+    admits every casing of BOTH spellings — `plan`, `PLAN`, `Plan`, `core:plan`,
+    `core:Plan`, `core:PLAN` (the writer's predicate) — while this set, the
+    `WHERE p.objectKind IN $kinds` parameter of the Q5 read, is
     still the two CANONICAL spellings. A `core:Plan` row is therefore a plan to
     every writer here and invisible to that read, which is #15213's "they widen
     no READ door" decision seen from the read side: a read that folded case would
@@ -377,17 +378,24 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # and the WRITER's own answer on that row is a refusal, not a raise.
         bound_elsewhere = True
     else:
-        # ⛔ ``str.__str__`` IS KEPT, not an artefact of the old expression: the
-        # store keeps what a caller wrote, so a ``str`` SUBCLASS that lies to
-        # ``__eq__`` must not become this pipeline's key — and ``_same_kind``
-        # opens with ``a == b``, which such a subclass controls. Say which variable
-        # answered, because they answer OPPOSITE ways: with a
-        # ``Lying('venture:deal')``, ``_same_kind`` answers **True**, so the ``not``
-        # here makes ``bound_elsewhere`` **False** — the liar IS adopted as this
-        # pipeline's key. Normalised, ``_same_kind`` answers False and
-        # ``bound_elsewhere`` becomes True, so the foreign key is refused. (The name
-        # in scope answers the opposite of "bound", so "bound=True before" — the
-        # wording this comment carried — described the polarity backwards.)
+        # ⛔ ``str.__str__`` IS KEPT, not an artefact of the old expression.
+        # ``_same_kind`` opens with ``a == b``, which a ``str`` SUBCLASS controls
+        # for its OWN instances, so a caller handing this resolver a subclass that
+        # lies to ``__eq__`` would otherwise have it adopted as this pipeline's
+        # key. ⚠️ **The STORE is not the route, and saying it is was wrong:**
+        # measured, a write of `pipelineStageKey=Lying('venture:deal')` reads back
+        # as an exact `str` — the store flattens a subclass on write, so no
+        # round-trip carries one. That is precisely why this cannot be pinned by a
+        # stored row and why the pin passes the value DIRECTLY. The route is an
+        # in-process caller: this resolver is on the operator-promotion path and
+        # on the Q5 read, and both take the key from their caller rather than from
+        # a round trip. Say which variable answered, because they answer OPPOSITE
+        # ways: with a ``Lying('venture:deal')``, ``_same_kind`` answers **True**,
+        # so the ``not`` here makes ``bound_elsewhere`` **False** — the liar IS
+        # adopted as this pipeline's key. Normalised, ``_same_kind`` answers False
+        # and ``bound_elsewhere`` becomes True, so the foreign key is refused. (The
+        # name in scope answers the opposite of "bound", so "bound=True before" —
+        # the wording this comment carried — described the polarity backwards.)
         # `is_plan_kind` normalises identically, one predicate over; the writer
         # passes the raw key, so this is the READER being stricter about the VALUE,
         # exactly as it is about the kind. Pinned by
