@@ -368,12 +368,12 @@ version: 1
 # registration), NONE removed, NONE changed value. ⛔ THE SENTENCE THAT STOOD HERE read "no
 # `durations` key moves … the SAME keys, with no key added", which the row above falsifies; the
 # durable form is the per-key parse, re-read at each head rather than remembered.
-# `tests/test_11609_p12_query_destination.py` and
-# fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
-# (stated once, above), and none of them carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
-# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
-# the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
-# them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
+# `tests/test_11609_p12_query_destination.py` and the four retired suite files are `main`'s
+# (`#14916`), and an earlier cut of this paragraph credited them to this lane (`#14978` re-review
+# round 43, P1). `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
+# (stated once, above) — but ⛔ TWO of those five DO carry a `durations` row, on BOTH sides
+# (`test_15097_one_walk.py` and `test_core_state_decls_11927.py`, both `2.0`), and the two maps are
+# NOT identical: the ONE added key is stated above. Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` is the OTHER SIDE of a set difference, never a commit
@@ -529,10 +529,10 @@ version: 1
 # `durations` rewrite on either side moves no member of the pool. ⛔ THE IDENTICAL-TO-`main` CLAIM
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
-# where a lane that registered a row carried it. (On THIS head the same claim happens to be TRUE, by
-# measurement rather than by the word: every key COMMON to the two manifests' data blocks is value-for-value
-# identical — but the pool difference is NOT empty: it holds this lane's ONE added `core`
-# the defect, since the same sentence is true on one head and false on the next.) It read "this PR adds no test file and leaves the selector untouched, so the pool
+# where a lane that registered a row carried it. On THIS head it is FALSE too, and that is the
+# point: `durations` holds ONE key here that `main` lacks and `surfaces.core` one more, so a blanket
+# "identical to `main`" word would be the defect again, not the reading. It read "this PR adds no
+# test file and leaves the selector untouched, so
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
@@ -576,11 +576,11 @@ version: 1
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
-# found it false again, and this head finds it FALSE for a THIRD reason — `durations` carries two
-# rows `main` lacks, which is exactly why the blanket sentence above is corrected in place rather
-# than re-read as true. What IS true per key is narrower and is the durable form: `surfaces` is
-# `main`'s row for row, and no `durations` VALUE moved — only two keys exist here that do not exist
-# there).
+# found it false again, and this head finds it FALSE for a THIRD reason — `durations` carries ONE
+# row `main` lacks, which is exactly why the blanket sentence above is corrected in place rather
+# than re-read as true. What IS true per key is narrower and is the durable form: `surfaces` gains
+# exactly ONE row (in `core`), no `durations` VALUE moved, and exactly ONE key exists here that does
+# not exist there).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
