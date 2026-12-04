@@ -3778,7 +3778,7 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     one phrasing and exposed its complement, because prose has no finite phrasing set.
     ⛔ SO THE DETECTOR READS THE CORPUS'S OWN STRUCTURE: an emphasis run that OPENS a
     paragraph, whose rendered text BEGINS with ``Owner approval`` / ``Approval``. All
-    **8** bolded approval labels in the landed corpus open their paragraph with the
+    **9** bolded approval labels in the landed corpus open their paragraph with the
     phrase, so this is the document's convention, not a heuristic about it. A negation
     IN PROSE is excluded BY CONSTRUCTION — ``No **owner approval** was required:`` does
     not OPEN with the phrase — instead of by a word list, which is what makes that
