@@ -741,64 +741,64 @@ def test_the_entry_points_fallback_arm_orders_its_page():
 # ── the read itself: cost, silence, and the loud failure ──────────────────────
 
 def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
-    """R1: the fix must not read the page twice, nor read where it need not.
+    """R1: one bounded read per arm, and none where the constraint cannot act.
 
-    Counts the ONE producer. Baseline on this tree: `gaps kind=` 0, `gaps query=`
-    1 (inside `_tortoise_fts_query`), entry-point substring 0, entry-point
-    fallback 1. Attaching on BOTH gaps arms would take `query=` to 2 — the
-    defect this pins.
+    The bound is `<= limit` PER CALL, and it is asserted against the limit that
+    call was given — not a loose constant. It matters: the gaps `kind=` pool is
+    the whole kind population (`_query(kind=…)`, no LIMIT), so a read taken from
+    the POOL instead of the served page (the alternative §2.1 rejected) is only
+    visible when the pool is wider than the limit. The last leg below is exactly
+    that shape.
     """
     import tortoise.search_engine as search_engine
 
-    calls: list[int] = []
-    sizes: list[int] = []
+    calls: list[tuple[int, int]] = []  # (ids read, the limit of the call)
+    box = {"limit": 0}
     real = search_engine.fetch_point_epistemic_state
 
     def _counting(graph, ids):
-        calls.append(len(ids))
-        sizes.append(len(ids))
+        calls.append((len(ids), box["limit"]))
         return real(graph, ids)
 
     monkeypatch.setattr(search_engine, "fetch_point_epistemic_state", _counting)
 
     sdk = _sdk()
-    _gap_fixture(sdk)
+    _gap_fixture(sdk)          # 4 statement points: the pool is WIDER than 2
     _entry_point_pair(sdk)
 
-    calls.clear()
-    sdk._recall_gaps(kind="statement", include_superseded=True, min_load=0)
-    kind_calls = len(calls)
+    def arm(limit: int, fn) -> list[tuple[int, int]]:
+        calls.clear()
+        box["limit"] = limit
+        fn(limit)
+        return list(calls)
 
-    calls.clear()
-    sdk._recall_gaps(query="validated cold-chain certificate ColdPath",
-                     include_superseded=True, min_load=0)
-    query_calls = len(calls)
+    kind = arm(20, lambda lim: sdk._recall_gaps(
+        kind="statement", include_superseded=True, min_load=0, limit=lim))
+    query = arm(20, lambda lim: sdk._recall_gaps(
+        query="validated cold-chain certificate ColdPath",
+        include_superseded=True, min_load=0, limit=lim))
+    substring = arm(5, lambda lim: sdk._suggest_entry_points(EP_QUERY, limit=lim))
+    fallback = arm(5, lambda lim: sdk._suggest_entry_points(EP_FALLBACK_QUERY, limit=lim))
 
-    calls.clear()
-    sdk._suggest_entry_points(EP_QUERY, limit=5)
-    substring_calls = len(calls)
-
-    calls.clear()
-    sdk._suggest_entry_points(EP_FALLBACK_QUERY, limit=5)
-    fallback_calls = len(calls)
-
-    assert (kind_calls, query_calls, substring_calls, fallback_calls) == (1, 1, 1, 1), (
-        "producer reads per door: "
-        f"kind={kind_calls} query={query_calls} "
-        f"substring={substring_calls} fallback={fallback_calls}")
-
-    # …and every read is BOUNDED by the page it serves (R1's premise). A read
-    # moved above the pool cut would keep the call count and break this.
-    assert all(n <= 10000 for n in sizes), sizes
-    assert sizes, "the read never ran, so the bound above measured nothing"
-
-    # A ONE-ROW page pays no read at all: `_superseded_below_successor` cannot
-    # act there (`if n < 2: return ann`), and `explore_connections` calls this
-    # door at `limit=1` on every walk. Measured before the gate: 33% of that
-    # call's wall time spent on a page it could never change.
-    calls.clear()
-    sdk._suggest_entry_points(EP_QUERY, limit=1)
-    assert len(calls) == 0, calls
+    assert len(kind) == 1, kind
+    assert len(query) == 1, query
+    assert len(substring) == 1, substring
+    assert len(fallback) == 1, fallback
+    for reads in (kind, query, substring, fallback):
+        size, limit = reads[0]
+        assert size <= limit, (reads, "a read wider than the page it serves")
+    # A ONE-row page pays no read at all: the constraint cannot act there
+    # (`if n < 2: return ann`) and `explore_connections` calls this door at
+    # `limit=1` on every walk — measured at 33 % of that call's wall time.
+    assert arm(1, lambda lim: sdk._suggest_entry_points(EP_QUERY, limit=lim)) == []
+    # ⛔ THE DISCRIMINATING LEG: a 4-row pool served at limit=2. Read the page
+    # (2 ids) or read the POOL (4 ids) — this is the only assertion here that
+    # separates them, and it reds if the read is moved above the pool cut.
+    narrow = arm(2, lambda lim: sdk._recall_gaps(
+        kind="statement", include_superseded=True, min_load=0, limit=lim))
+    assert [size for size, _ in narrow] == [2], (
+        f"the gaps read took {narrow} ids for a 2-row page — it read the pool, "
+        "not the served page")
 
 
 def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, caplog):

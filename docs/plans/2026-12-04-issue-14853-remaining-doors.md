@@ -185,9 +185,12 @@ Each step's test fails without its change (PROVE re-measures every row).
    **1** (its rows come from `_tortoise_fts_query`), and **0** on a ONE-row page — where
    `_superseded_below_successor` cannot act (`if n < 2: return ann`) and `explore_connections`
    calls this door at `limit=1` (measured at 33 % of that call's wall time before the gate was
-   added). It also asserts every recorded read is `<= limit` ids. This is the test that reds if a
-   page is read twice (attaching on BOTH gaps arms takes `query=` to 2) or if the read moves above
-   the pool cut.
+   added). It also asserts every recorded read is `<= limit` ids **against the limit that call was
+   given** — and its last leg is the discriminating one: the gaps pool is the whole kind population
+   (no LIMIT), so a 4-row pool served at `limit=2` must read exactly **2** ids. Measured: reading the
+   POOL instead of the served page reds it (and was green before that leg existed). This is the test
+   that reds if a page is read twice (attaching on BOTH gaps arms takes `query=` to 2) or if the read
+   moves above the pool cut.
 8. **Degradation is not silent** (R4): on the arms that read the carrier, a non-empty page whose map
    comes back **empty** is the producer's failure answer (`search_engine.py:7956-7959` swallows and
    returns a partial/empty map) — the door logs a warning and leaves the order untouched, the
