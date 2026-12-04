@@ -13345,8 +13345,14 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # measured): "the pool is `main`'s." beside a stated delta was ACCEPTED — one deletion away
     # from the `, row for row` form refused above. The shape is the `surfaces` alternative's,
     # with `pool` as the subject, and negation stays excluded for the reason given there.
-    r"|(?:fast_pool|pool)\s+(?:(?!not\b|no\b)[\w,']+\s+){0,3}(?:is|are|remains?|stays?)\s+"
-    r"(?:\w+\s+){0,2}`main`'s\b"
+    # ⛔ AND BOTH WINDOWS CARRY THE SAME NEGATION EXCLUSION (review cycle 14, P2, measured):
+    # the post-copula window had none, so TRUE negated prose — "the pool is NOT `main`'s",
+    # "the pool is never `main`'s" — was a FALSE RED, one edit from the block's own `THE TWO
+    # POOLS ARE NOT EQUAL`. The subject also admits the possessive/plural forms of the same
+    # false claim (`the pool's registrations are `main`'s`, `the pools are `main`'s`), which
+    # were FALSE PASSES while the subject was bound to `pool\s+`.
+    r"|(?:fast_pool|pool)(?:'s|s)?\s+(?:(?!not\b|no\b)[\w,']+\s+){0,3}(?:is|are|remains?|stays?)\s+"
+    r"(?:(?!not\b|no\b|never\b)[\w,']+\s+){0,2}`main`'s\b"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
     # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
@@ -13697,6 +13703,12 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the fast pool is `main`'s. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE POSSESSIVE / PLURAL SUBJECT FORMS of the same false claim (review cycle 14,
+        # P3, measured): both were FALSE PASSES while the subject was bound to `pool` + whitespace.
+        "the pool's registrations are `main`'s. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
+        "the pools are `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
@@ -13733,6 +13745,17 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         "the fast pool's `durations` map is `main`'s, row for row. The pool delta over "
         "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        # ⛔ AND TRUE NEGATED PROSE MUST STAY ACCEPTED (review cycle 14, P2, measured): the
+        # copula alternative's POST-copula window had no negation exclusion, so all four of these
+        # were FALSE REDS — one edit from the block's own `THE TWO POOLS ARE NOT EQUAL`.
+        "the pool is NOT `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the pool is not `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the pool is never `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the fast pool is not `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a TRUE sentence about the REVERSE difference: {accepted!r} — "
