@@ -35,9 +35,15 @@ import record_tenant_count as rtc  # noqa: E402
 ORG = "org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 GRAPH = "g_2b7e4c9d1a6f8035"
 
-#: The exact four tables `#15170` measured as `(0, 0)`, plus one it did not
-#: query — so a fake that special-cases a table name cannot pass this by
-#: accident.
+#: The eight tables the fake answers for, chosen from the tool's own record of
+#: the `#15170` measurement so a fake that special-cases a table name cannot pass
+#: by accident: the FIVE the issue reported as `(0, 0)` (`point`, `graph_event`,
+#: `session`, `source`, `relation`), the two it printed as a bare `0` without the
+#: orgs pair (`object`, `subject`), and one it never queried at all
+#: (`journal_event`) — a record table the census must still count.
+#: Deliberately does NOT carry `record_cursor`: a subset that already held the
+#: bookkeeping row could not show the `#15176` P1 shape (see
+#: `test_a_cursor_row_alone_is_a_gap_not_a_present`).
 TABLES = ("point", "graph_event", "session", "source", "relation",
           "object", "subject", "journal_event")
 
@@ -68,18 +74,30 @@ class _Cursor:
         if "rolbypassrls" in sql or "pg_roles" in sql:
             return (ORG, False)   # (tenant read back, bypassing?)
         if "WHERE org_id = %s AND graph_id = %s" in sql:
-            return (self._conn.scoped_rows,)
+            return (self._conn.scoped_for(sql),)
         return (self._conn.raw_rows,)
 
 
 class _Conn:
-    def __init__(self, *, scoped_rows: int = 0, raw_rows: int = 0) -> None:
+    def __init__(self, *, scoped_rows: int = 0, raw_rows: int = 0,
+                 scoped_by_table: dict[str, int] | None = None) -> None:
         self.statements: list[tuple[str, object]] = []
         self.scoped_rows = scoped_rows
         self.raw_rows = raw_rows
+        #: Per-table scoped counts. When set, it is the ONLY answer to a scoped
+        #: count — a table absent from the dict counts 0. That is what lets a
+        #: test put a row in `record_cursor` and nowhere else, which is the
+        #: deployment shape the `#15176` P1 finding is about.
+        self.scoped_by_table = dict(scoped_by_table or {})
         self.rolled_back = 0
         self.closed = 0
-        self.scoped_by: list[str] = []
+
+    def scoped_for(self, sql: str) -> int:
+        """The scoped count for the table this statement names."""
+        if not self.scoped_by_table:
+            return self.scoped_rows
+        table = sql.split("FROM public.", 1)[1].split()[0]
+        return self.scoped_by_table.get(table, 0)
 
     def cursor(self):
         return _Cursor(self)
@@ -102,7 +120,8 @@ def armed(monkeypatch):
 
     def _connect(dsn, *, connect_timeout=None):
         holder["conn"] = _Conn(scoped_rows=holder.get("scoped_rows", 0),
-                               raw_rows=holder.get("raw_rows", 0))
+                               raw_rows=holder.get("raw_rows", 0),
+                               scoped_by_table=holder.get("scoped_by_table"))
         return holder["conn"]
 
     monkeypatch.setattr(record_writer, "_default_connect", _connect)
@@ -110,9 +129,10 @@ def armed(monkeypatch):
 
 
 def _run(holder, *, scoped_rows=0, raw_rows=0, graph_resident=None,
-         argv_extra=()):
+         scoped_by_table=None, argv_extra=()):
     holder["scoped_rows"] = scoped_rows
     holder["raw_rows"] = raw_rows
+    holder["scoped_by_table"] = scoped_by_table
     args = ["--org-id", ORG, "--graph-id", GRAPH, *argv_extra]
     if graph_resident is not None:
         args += ["--graph-resident", str(graph_resident)]
@@ -148,11 +168,24 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed):
     assert result["rls_hid_rows"] is True
 
     # …and the raw read runs BEFORE the scope, or it is not the artifact.
+    # ⚠️ The bound must be discriminating, which the old "first statement with
+    # no `WHERE org_id`" form was NOT: the scope prologue (`set_config`, then
+    # the GUC read-back/role posture) carries no `WHERE org_id` either, so a tool
+    # that scoped FIRST still satisfied it. The claim is an ORDER between three
+    # events, so it is asserted as one (#15176 review P2).
     stmts = [s for s, _ in armed["conn"].statements]
-    first_filtered = next(i for i, s in enumerate(stmts) if "WHERE org_id" in s)
-    first_unfiltered = next(i for i, s in enumerate(stmts) if "WHERE org_id" not in s)
-    assert first_unfiltered < first_filtered, (
-        "the unscoped read must run before scope_connection() installs the GUC")
+    raw_counts = [i for i, s in enumerate(stmts)
+                  if "count(*)" in s and "WHERE org_id = %s" not in s]
+    scoped_counts = [i for i, s in enumerate(stmts)
+                     if "WHERE org_id = %s AND graph_id = %s" in s]
+    guc = [i for i, s in enumerate(stmts) if "set_config" in s]
+    assert raw_counts, "the unscoped counts must run at all"
+    assert guc, "the scope must be installed"
+    assert max(raw_counts) < min(guc), (
+        "every unscoped count must run BEFORE scope_connection() installs the "
+        "GUC, or the raw number is already scoped and proves nothing")
+    assert min(guc) < min(scoped_counts), (
+        "no scoped count may run before the GUC is installed")
 
 
 def test_an_empty_record_with_graph_residency_is_a_gap(armed):
@@ -167,21 +200,59 @@ def test_an_empty_record_without_residency_is_unjudged_not_healthy(armed):
     rc = _run(armed, scoped_rows=0, graph_resident=None, argv_extra=("--json",))
     assert rc == rtc.EXIT_OK
     assert rtc.verdict_for(
-        {"verdict": None, "rows_scoped": 0}, None) == rtc.VERDICT_EMPTY_UNJUDGED
+        {"verdict": None, "rows_data_scoped": 0}, None) == \
+        rtc.VERDICT_EMPTY_UNJUDGED
 
 
-def test_rows_present_is_present_even_when_the_graph_is_empty(armed):
+def test_rows_present_is_present_even_when_the_graph_is_empty():
     """A populated record is never a gap, whatever the graph holds."""
-    assert rtc.verdict_for({"verdict": None, "rows_scoped": 3}, 0) == \
+    assert rtc.verdict_for({"verdict": None, "rows_data_scoped": 3}, 0) == \
         rtc.VERDICT_PRESENT
-    assert rtc.verdict_for({"verdict": None, "rows_scoped": 3}, 999) == \
+    assert rtc.verdict_for({"verdict": None, "rows_data_scoped": 3}, 999) == \
         rtc.VERDICT_PRESENT
 
 
 def test_an_empty_graph_and_empty_record_is_not_a_gap(armed):
     """No rows anywhere is a coherent pair, not a divergence."""
-    assert rtc.verdict_for({"verdict": None, "rows_scoped": 0}, 0) == \
+    assert rtc.verdict_for({"verdict": None, "rows_data_scoped": 0}, 0) == \
         rtc.VERDICT_EMPTY_UNJUDGED
+
+
+def test_a_cursor_row_alone_is_a_gap_not_a_present(armed):
+    """⚠️ The `#15176` P1 falsifier: RECORD-GAP must be REACHABLE.
+
+    `THE_RECORD_TABLES` includes `record_cursor` — the allocator's own row,
+    present for every graph that is seeded or allocating, which on the
+    deployment this tool is for (`TORTOISE_RECORD_ALLOCATE=1`, writes applying)
+    means it is ALWAYS there. A verdict that answered `RECORD-PRESENT` on
+    `rows_scoped > 0` therefore answered PRESENT over a record with every node
+    table empty, making `RECORD-GAP` unreachable for exactly the population the
+    tool exists to check — and that verdict is `#13989`'s eviction precondition,
+    a guard on irreversible deletion.
+
+    This test seeds the cursor and NOTHING else. It fails on any implementation
+    that decides PRESENT from the whole census.
+    """
+    armed["scoped_by_table"] = {"record_cursor": 1}
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH)
+    assert result["tables"]["record_cursor"] == 1
+    assert result["rows_scoped"] == 1, "the census counts the cursor row"
+    assert result["rows_data_scoped"] == 0, (
+        "the DECISIVE reading must not count the allocator's bookkeeping row")
+    assert "record_cursor" not in result["data_tables"]
+
+    rc = _run(armed, scoped_by_table={"record_cursor": 1}, graph_resident=120,
+              argv_extra=("--json",))
+    assert rc == rtc.EXIT_GAP, (
+        "a cursor row over empty data tables is a RECORD-GAP, not a PRESENT — "
+        "it must never satisfy an eviction precondition")
+
+
+def test_data_rows_alone_still_read_present(armed):
+    """The conservative reading must not be so narrow that it cannot say yes."""
+    rc = _run(armed, scoped_by_table={"point": 1, "record_cursor": 1},
+              graph_resident=120, argv_extra=("--json",))
+    assert rc == rtc.EXIT_OK
 
 
 def test_unarmed_is_a_named_state_with_its_own_exit(monkeypatch):
@@ -216,15 +287,28 @@ def test_scope_connection_is_the_only_scoper():
     source = (REPO_ROOT / "tools" / "record_tenant_count.py").read_text(
         encoding="utf-8")
     assert "scope_connection" in source
-    # The module DOCSTRING names the GUC and the predicates on purpose (it has
-    # to explain the trap), so the assertion is about EXECUTABLE code: strip the
-    # docstring and comments by parsing, then look at the string literals and
-    # calls that actually run.
+    # The assertion is about EXECUTABLE code, so docstrings are excluded — and
+    # they are excluded for real: `ast.walk` collects every `Constant` str
+    # INCLUDING docstrings, so the old comment claimed an exemption the code did
+    # not implement and a future docstring naming `set_config` would have failed
+    # a test about executable code (#15176 review P3). Comments are invisible to
+    # the AST and need no handling.
     tree = ast.parse(source)
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+            continue
+        body = node.body or []
+        if (body and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            docstrings.add(id(body[0].value))
     literals: list[str] = []
     calls: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in docstrings):
             literals.append(node.value)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             calls.append(node.func.attr)
@@ -241,7 +325,12 @@ def test_scope_connection_is_the_only_scoper():
 
 
 def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
-    """A scheduled runner reads `--json`; the human reads the text. One answer."""
+    """A scheduled runner reads `--json`; the human reads the text. One answer.
+
+    Both surfaces are asserted, not only `--json`: the text path goes through
+    `_render()`, which had no assertion at all, so a divergence there would have
+    shipped unmeasured (#15176 review P3).
+    """
     armed["scoped_rows"] = 2
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -250,6 +339,15 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     assert payload["rows_scoped"] == 2 * len(payload["tables"])
     assert set(payload["tables"]) == set(payload["tables_raw"]), (
         "every table must report BOTH counts, or the artifact is half-measured")
+    assert "rows_data_scoped" in payload and "data_tables" in payload, (
+        "the decisive reading must be on the machine surface, or a runner is "
+        "grading the census it does not mean")
+
+    assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH]) == 0
+    text = capsys.readouterr().out
+    assert rtc.VERDICT_PRESENT in text, text
+    assert f"data rows: {payload['rows_data_scoped']}" in text, (
+        "the human surface must print the same decisive reading as --json", text)
 
 
 def test_the_connection_is_always_released(armed):

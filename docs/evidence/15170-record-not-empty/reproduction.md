@@ -71,6 +71,17 @@ RECORD-PRESENT — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c
 exit 0
 ```
 
+⚠️ **`record_cursor scoped=0` above is a property of THIS scratch database, not of the
+production one.** Nothing here armed the allocator, so no cursor row was ever inserted. On the
+deployment this tool is for — `TORTOISE_RECORD_ALLOCATE=1`, writes applying — the allocator row
+exists (`record_allocator.SEED_SQL`), and it is the reason the verdict is decided on the DATA
+tables rather than on the whole census: counting the cursor would have answered `RECORD-PRESENT`
+over a record with every node table empty, and `RECORD-GAP` could never have fired (#15176 review
+P1). The transcript above is left exactly as it ran; this note is commentary, not part of it. The
+tool's render line has since gained the decisive reading — it now prints
+`scoped rows: N  (data rows: D  unscoped rows: 0)`, so a reader of this transcript who runs the tool
+today will see one more field than the `scoped rows: 2  (unscoped rows: 0)` line above.
+
 ## 5. The tool also detects a REAL gap (so it is a signal, not a rubber stamp)
 
 ```console

@@ -12,7 +12,7 @@ Two findings, and the second is the real P0 that the first one buried:
 | # | Finding | Class |
 |---|---|---|
 | 1 | The 0-row reading is a **silent empty read** through RLS: an unscoped `SELECT count(*)` on `tortoise_record_app` returns `0` for every table, with no error, over a populated record. | **Measurement artifact** (the premise of `#15170` is false) |
-| 2 | The record **is** losing writes — `write_failed: 161`, all `durability: "lost"`, `status: "degraded"`, `refusing` — and has been for at least 8 days across two different causes. | **Real P0**, live, unreported |
+| 2 | The record **is** losing writes — `write_failed: 161`, all `durability: "lost"` (they reached **neither** the journal nor the record), `status: "degraded"`, `refusing` — and has been for at least 8 days across two different causes. | **Real P0**, live, unreported |
 
 ---
 
@@ -51,6 +51,11 @@ Live, 2026-12-04T03:53:51Z, `GET https://api.premiselabs.co/health` → `.record
 }
 ```
 
+*Elided keys:* this excerpt keeps the fields cited below and drops the rest of the block
+(`cache_leg_failures`, `counters_error`, `refusal_error`, `tenancy_error`, `armed_but_uncut`,
+`armed_but_halted`, `fetched_at`, …). It is **abridged, not filtered** — nothing was removed to change
+a reading, and §4 cites two of the elided keys from the same response.
+
 **`record_writes_applied: 3099`, and `record_last_write_at` is the instant of the request.** The
 process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` also rules out
 the other "never attempted" shape — the journal-less lane
@@ -88,11 +93,16 @@ The app has committed 3,099 writes, so it never took that refusal, so **the role
 `TORTOISE_RECORD_DSN` does not bypass RLS**. Whatever session the operator opened with that same DSN is
 therefore subject to the same policies.
 
-**(b) The GUC is set ONLY inside the two doors, and only transaction-locally.**
+**(b) The GUC is set ONLY by `scope_connection()`, and only transaction-locally.**
 `TENANT_GUC_SQL = "SELECT set_config('app.current_org_id', %s, true)"`
-(`tortoise/record_projection.py:365`) is issued by `scope_connection()`, which is called by
-`replay()` (write door) and `cache_projection.read_record_view()` (read door) — **and by nothing else**.
-An ad-hoc `psql "$TORTOISE_RECORD_DSN" -c 'select count(*) from point'` runs neither, so
+(`tortoise/record_projection.py:365`) is the ONE spelling of that statement in production code, and
+it is executed in exactly one place — `_apply_tenant_scope` (`:8010`), reached only through
+`scope_connection()`. That function has many callers (`replay()` `:9119`, `journal_coverage()`
+`:8748`, `record_serve._read_row()` `:1133`, `read_lifecycle_events()` `:3356`,
+`read_record_view()` `:3839`, and the `record_read`/`record_vector`/`event_record`/`record_text`
+doors): it is the record's single scoping SEAM, not a two-door special case. **What carries the
+argument is the converse, and it holds: an
+ad-hoc `psql "$TORTOISE_RECORD_DSN" -c 'select count(*) from point'` reaches NONE of them**, so
 `app.current_org_id` is unset.
 
 **(c) Unset GUC ⇒ `USING` sees NULL ⇒ zero rows, no error.**
@@ -152,7 +162,7 @@ cutover (`20261025000001_record_tenancy_role_and_guc.sql`, item 4, final sentenc
 
 `#15170` reads `residency: "not-hot"`, `servedFrom: "cache"`, `fallbackReason:
 "record-label-not-served"` as one more proof the record is empty. They are not. That reason token is
-about **coverage**, and `tortoise/record_serve.py:1939-1949` says so:
+about **coverage**, and `tortoise/record_serve.py:1896-1917` says so:
 
 > `_miss_reason()` — "the name for `the record answered no row among the served labels` … `⛔ COVERAGE
 > DECIDES THE NAME` … a plain `record-miss` … makes the empty answer an ESTABLISHED ABSENCE … `FALSE`
@@ -160,17 +170,34 @@ about **coverage**, and `tortoise/record_serve.py:1939-1949` says so:
 > parity (`#9721`), and `Source` is additionally unaddressable by a bare id (`#13351`)."
 
 `residency: "not-hot"` is emitted by `entity_absent_wire` from **the same predicate**
-(`record_serve.py:1949-1951`). So all three fields are the documented `#9721`/`#13351` coverage gap; the
+(`record_serve.py:1619-1673`). So all three fields are the documented `#9721`/`#13351` coverage gap; the
 record may hold every row and the by-id entity union still answers this way.
 
 ---
 
 ## 4. The real P0 the false alarm buried: the record IS losing writes
 
-`write_failed: 161`, every one with `durability: "lost"` — i.e. **the journal holds the line and the
-record does not** (`record_writer._count_write_failure(..., lost=journal_skipped)`, and
-`record_write_failures_durability` splits the family by exactly that fact, `#14860`). The deployment is
-`status: "degraded"`, `record.ok: false`, and `refusing` fired 76.8 s before the read.
+`write_failed: 161`, every one with `durability: "lost"` — and `lost` means **NEITHER store holds
+the record**. The cut-over arm set `journal_skipped`: the caller never appended, so there is no
+journal line for any replay to find and nothing can heal it (`tortoise/monitoring.py:813-819`;
+`_count_write_failure(..., lost=journal_skipped)`, `tortoise/record_writer.py:2679-2682`;
+`journal_skipped` ≡ *"the CALLER did not append at all"*, `tortoise/record_writer.py:4444-4446` — the
+family is split by exactly that fact in `record_write_failures_durability`, `#14860`). `lagging` is
+the OTHER class — *the journal holds the record and a replay heals it* — and `lagging` is **empty**
+here.
+
+⚠️ **A first draft of this record said the opposite** — that `lost` meant "the journal holds the line
+and the record does not". That is `lagging`'s definition, and the inversion was material twice over
+(#15176 review P0):
+
+1. **It understated the defect.** 161 records that reached neither store are GONE, not merely
+   behind. That is precisely the conflation `#14860` split the label to end.
+2. **It pointed the remedy at an instrument that is blind to them.** The journal-vs-record
+   comparisons (`journal_coverage`, `record-reconcile`) enumerate `journal_event`
+   (`record_projection._COVERAGE_SQL`, `:8525-8532`) — and a `lost` write has no `journal_event` row
+   to enumerate.
+
+The deployment is `status: "degraded"`, `record.ok: false`, and `refusing` fired 76.8 s before the read.
 
 This is **not** a new observation, and it is **not** fixed: `#14746` (merged) found the identical
 signature on 2026-11-26 on the same app and fixed one cause — a Mapping-valued `quote`/`search_keys`
@@ -191,7 +218,9 @@ is the signal §5 adds.
 ⚠️ `TORTOISE_RECORD_ALLOCATE = '1'` is armed on this deployment, and an **armed** write on a graph whose
 `record_cursor` row is `seeded`/`halted`/absent is refused `write_failed` **before any statement** — the
 first thing to rule out, and `armed_but_uncut: 0` / `armed_but_halted: 0` do **not** rule it out (they
-count uncut/halted *observations* on graphs this process has seen, not the refusal itself).
+count uncut/halted *observations* on graphs this process has seen, not the refusal itself —
+`tortoise/record_writer.py:3218`; both keys ride the same `/health` response but are elided from the §1
+excerpt above, which is **abridged**).
 
 ---
 
@@ -204,20 +233,24 @@ would have saved:
 
 1. **No alert on `record.ok`.** The product-wide status was `degraded` and nothing paged. The counter
    moved (`0 → 34 → 46 → 182` in 24 h on 2026-11-26; `161` today) with no reader.
-2. **No per-`(org_id, graph_id)` emptiness test.** Every existing signal is a process-wide counter
-   (`record_write_failures`, `record_writes_applied`) or a journal-vs-record comparison
-   (`journal_coverage`, `record-reconcile`). None answers *"is there at least one row for this tenant
-   whose graph is non-empty?"* — which is the question `#15170` believed it had answered, and the only
-   one that detects a whole-tenant record gap.
+2. **No per-`(org_id, graph_id)` emptiness test over the node tables.** Every existing signal is
+   either a process-wide counter (`record_write_failures`, `record_writes_applied`) or a
+   journal-vs-record comparison (`journal_coverage`, `record-reconcile`). `journal_coverage` IS a
+   per-tenant presence reading — but for `journal_event` alone (`record_projection.py:8708`,
+   `_COVERAGE_SQL` `:8525-8532`), so it answers the question for the JOURNAL and not for the record,
+   and it cannot see a `lost` write at all (§4). Nothing answers *"is there at least one row for this
+   tenant, whose graph is non-empty, across the node tables?"* — which is the question `#15170`
+   believed it had answered, and the only one that detects a whole-tenant record gap.
 3. **No guard against the unscoped count.** The single command an operator reaches for — `count(*)` on
    the app DSN — returns a truthful-looking `0` by design. `tools/record_tenant_count.py` (added by this
    change) is that guard: it sets the GUC through `scope_connection()`, refuses to report a bare
    unscoped number as if it were a population, and prints the tenant it measured.
 
    It measures **both** counts on one connection in one transaction and prints the pair, so the artifact
-   is not merely avoided — it is *shown*: `scoped rows: 2 (unscoped rows: 0)` on a populated record is
-   the `#15170` reading beside its correction. `--graph-resident N` turns the count into a verdict:
-   `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record has none,
+   is not merely avoided — it is *shown*: `scoped rows: 2  (data rows: 2  unscoped rows: 0)` on a
+   populated record is the `#15170` reading beside its correction. `--graph-resident N` turns the count
+   into a verdict: `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record's
+   **data** tables have none (a `record_cursor` or feed row does not count — see §6),
    `EMPTY-SCOPE-UNJUDGED` (exit `0`) when no residency was supplied — because a count is a fact about
    one store and emptiness is a fact about two (`#13082`'s shape, literally). Verified against a real
    PostgreSQL 16 with these migrations: `RECORD-PRESENT` on a seeded row, `RECORD-GAP` after deleting
@@ -228,17 +261,22 @@ would have saved:
 It would be easy to read "the record is being written" as "the record is a complete copy, so `#13989`'s
 eviction can be armed". **It is not, and it must not be.**
 
-`record_write_failures.write_failed: 161`, every one with `durability: "lost"` — 161 writes whose
-journal line exists and whose record row does not (`record_write_failures_durability` splits the family
-by exactly that fact, `#14860`). Against `record_writes_applied: 3099` that is roughly one in twenty.
-Evicting a node "to Postgres" while one write in twenty never reached Postgres is still deletion — the
-fraction is smaller than `#15170` assumed and it is not zero.
+`record_write_failures.write_failed: 161`, every one with `durability: "lost"` — 161 writes that
+reached **neither** store: no journal line and no record row (`record_write_failures_durability`
+splits the family by exactly that fact, `#14860`). Against `record_writes_applied: 3099` that is
+roughly one in twenty. Evicting a node "to Postgres" while one write in twenty reached no store at
+all is still deletion — and worse than the rate suggests, because those 161 records are
+unrecoverable rather than merely behind (§4). The fraction is smaller than `#15170` assumed and it is
+not zero.
 
 So the two conclusions do not move:
 
 - **`#13989`'s eviction stays UNARMED** until `record_write_failures` is flat at zero with
   `durability: "lost"` empty, and `tools/record_tenant_count.py` reports `RECORD-PRESENT` for every
-  tenant whose graph is over the cap.
+  tenant whose graph is over the cap. That verdict is decided on the **data** tables only
+  (`node_identity`, `relation`, and `record_projection.NODE_TABLES`) — never on `record_cursor` or a
+  derived feed, because the allocator's own row exists on any armed deployment, and a deletion guard
+  that a bookkeeping row satisfies is not a guard (#15176 review P1).
 - **No graph data may be deleted** on the assumption that the record holds it.
 
 The only thing `#15170`'s correction changes is *which* problem to fix first: not "build the record",

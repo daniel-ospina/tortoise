@@ -13,9 +13,11 @@ carry RLS keyed on `current_setting('app.current_org_id', true)`, and an unset
 GUC makes `USING` see NULL — which Postgres reads as "no rows", never as an
 error (`supabase/migrations/20261025000001_record_tenancy_role_and_guc.sql`,
 item 4; pinned with an anti-vacuity guard in
-`supabase/tests/20261022000001_record_tenancy_posture.sql` §8). Only
-`record_projection.scope_connection()` sets that GUC, transaction-locally, and
-only the record's two doors call it.
+`supabase/tests/20261022000001_record_tenancy_posture.sql` §8).
+`record_projection.scope_connection()` sets that GUC transaction-locally, from
+`TENANT_GUC_SQL` — the ONE spelling of it in production code
+(`record_projection.py:365`, executed at `:8010`) — so every door that scopes
+at all goes through it, and an ad-hoc `psql` on the same DSN sets nothing.
 
 So the one command an operator reaches for is the one command that CANNOT
 answer. This tool is the answer, and it is also the demonstration:
@@ -53,9 +55,11 @@ Usage
 
 Exit codes
 ----------
-    0  rows present for this tenant, or the scope is empty and no graph
-       residency was given (a count, not a verdict)
-    3  RECORD-GAP: the graph has rows for this tenant and the record has none
+    0  DATA rows present for this tenant, or the scope is empty and no graph
+       residency was given (a count, not a verdict). A row in a bookkeeping
+       table (`record_cursor`) or a derived feed does NOT count — see below.
+    3  RECORD-GAP: the graph has rows for this tenant and the record's DATA
+       tables have none
     4  the record is NOT ARMED (no `TORTOISE_RECORD_DSN`) — a named state, and
        emphatically not a zero
     2  usage: a tenant half was empty, or the DSN is malformed
@@ -63,7 +67,22 @@ Exit codes
 
 ⛔ Never report exit 0 from this tool as "the record is healthy" without reading
 the printed counts: `RECORD-PRESENT` means at least one row in at least one
-table, which is the boundary this issue needed and not a reconciliation.
+**data** table, which is the boundary this issue needed and not a reconciliation.
+
+⛔ AND `RECORD-PRESENT` MAY NOT REST ON A BOOKKEEPING ROW. The census counts
+every table in `THE_RECORD_TABLES` (twelve), which includes `record_cursor` —
+the per-graph POSITION ALLOCATOR's own row, which exists for every graph that
+was ever seeded or is allocating (`record_allocator.SEED_SQL`;
+`supabase/migrations/20261116000001_record_cursor_allocator.sql` grants the app
+role SELECT on it and scopes it) — plus the derived feeds (`journal_event`,
+`graph_event`, `session_narrative`). A verdict answering `PRESENT` on any of
+those answers it for a record holding **no node data at all**, which makes
+`RECORD-GAP` unreachable for exactly the population this tool exists to check.
+So the verdict rests on `_data_tables()` ALONE. The other rows are still counted
+and printed — they are diagnostic — but they cannot satisfy the guard, and the
+verdict is deliberately CONSERVATIVE in that direction: this reading is an
+`#13989` eviction precondition, a guard on irreversible deletion, so it must
+fail closed (#15176 review P1).
 """
 
 from __future__ import annotations
@@ -125,6 +144,28 @@ def _tables() -> tuple[str, ...]:
     from tortoise.record_projection import THE_RECORD_TABLES
 
     return THE_RECORD_TABLES
+
+
+def _data_tables() -> tuple[str, ...]:
+    """The tables a `RECORD-PRESENT` verdict may REST on — the tenant's DATA.
+
+    Deliberately NOT all of `THE_RECORD_TABLES`. That tuple also names the
+    allocator's bookkeeping row (`record_cursor`), the derived feeds
+    (`journal_event`, `graph_event`) and the narrative sidecar
+    (`session_narrative`) — none of which is node data, and all of which can be
+    non-empty over a record that holds no node at all. Deciding `PRESENT` on one
+    of those is how `RECORD-GAP` becomes unreachable (#15176 review P1).
+
+    The node half is NOT re-spelled here: it is `record_projection.NODE_TABLES`
+    — the one declaration of which table materialises which label — plus
+    `node_identity` (the identity index an edge's `(label, key)` FK points into)
+    and `relation` (the edges). Those two are in no `NODE_TABLES` entry and are
+    squarely the tenant's data, so they are named explicitly rather than
+    inferred.
+    """
+    from tortoise.record_projection import NODE_TABLES
+
+    return ("node_identity", "relation", *NODE_TABLES)
 
 
 def _count(cur: Any, table: str, *, scoped: bool,
@@ -199,6 +240,11 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
 
     total_scoped = sum(scoped.values())
     total_raw = sum(raw.values())
+    # The DECISIVE reading, beside the census: rows in the data tables only. A
+    # caller that passes its own `tables` may omit every data table, in which
+    # case this is 0 — the fail-closed direction, never a borrowed count.
+    data_tables = _data_tables()
+    total_data = sum(scoped.get(t, 0) for t in data_tables)
     return {
         "verdict": None,  # decided by the caller, which knows the residency
         "armed": True,
@@ -207,6 +253,8 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         "tables": scoped,
         "tables_raw": raw,
         "rows_scoped": total_scoped,
+        "rows_data_scoped": total_data,
+        "data_tables": [t for t in data_tables if t in scoped],
         "rows_raw": total_raw,
         "rls_hid_rows": total_raw == 0 and total_scoped > 0,
     }
@@ -218,25 +266,49 @@ def verdict_for(result: dict[str, Any], graph_resident: int | None) -> str:
     An empty record is a DEFECT only when the graph holds rows for the same
     tenant; with no residency given the honest answer is UNJUDGED, because
     "0 rows" is a fact about two stores and a count is a fact about one.
+
+    ⛔ `PRESENT` is decided on `rows_data_scoped`, NOT `rows_scoped`: the census
+    includes `record_cursor`, whose row exists whenever the allocator is armed,
+    so `rows_scoped > 0` is true over a record with every node table empty —
+    and `GAP` would then be unreachable on precisely the deployment this tool
+    was built to check (#15176 review P1). Read from the dict with `[]`, not
+    `.get()`: a caller that built a result without the decisive reading must
+    fail loudly rather than borrow the census and silently re-open the bug.
     """
     if result["verdict"]:
         return result["verdict"]
-    if result["rows_scoped"] > 0:
+    if result["rows_data_scoped"] > 0:
         return VERDICT_PRESENT
     if graph_resident is None:
         return VERDICT_EMPTY_UNJUDGED
     return VERDICT_GAP if graph_resident > 0 else VERDICT_EMPTY_UNJUDGED
 
 
+def _non_data_tables(result: dict[str, Any]) -> list[str]:
+    """The counted tables that are NOT data, and that are non-empty here."""
+    data = set(_data_tables())
+    return [t for t, n in sorted(result["tables"].items())
+            if n > 0 and t not in data]
+
+
 def _render(result: dict[str, Any]) -> str:
     if result["verdict"] == VERDICT_NOT_ARMED:
         return (f"{VERDICT_NOT_ARMED}: {result['note']}")
+    data_scoped = result["rows_data_scoped"]
     lines = [
         f"{result['verdict']} — org_id={result['org_id']} "
         f"graph_id={result['graph_id']}",
         f"  scoped rows: {result['rows_scoped']}  "
-        f"(unscoped rows: {result['rows_raw']})",
+        f"(data rows: {data_scoped}  unscoped rows: {result['rows_raw']})",
     ]
+    if result["rows_scoped"] > data_scoped:
+        # Shown, never silently absorbed: the reader must be able to see WHY a
+        # record with rows in it is not PRESENT.
+        lines.append(
+            f"  ⚠️ {result['rows_scoped'] - data_scoped} row(s) are in "
+            f"bookkeeping/feed tables only ({', '.join(_non_data_tables(result))}"
+            f") — a cursor or a feed row is not node DATA and does not satisfy "
+            f"RECORD-PRESENT.")
     if result.get("rls_hid_rows"):
         lines.append(
             "  ⚠️ the unscoped count is 0 while the scoped count is not — this "
