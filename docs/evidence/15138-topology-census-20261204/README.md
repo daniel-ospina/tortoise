@@ -150,13 +150,15 @@ the process started, read at that instant.
 ⛔ **But these counters are the STORE's, not a graph's.** The same read carries
 `single_tenant_declared: false` and a DSN hash — no org, no graph, no tenant — so nothing
 here says *which* writes were lost or whether any particular graph is fully covered. That
-is a different read, and `#15170` names it: a scoped count. The doors that set the tenant
-GUC are `record-reconcile --journal` and the health signal `tools/record_tenant_count.py`
-— `#15170`'s tool, in PR `#15176`, **not yet on `main`** — and it is THAT tool's
-`--graph-resident N` that makes a verdict: `RECORD-GAP` (exit 3) when the graph holds rows
-for the tenant and the record holds none, `RECORD-PRESENT` when both do, `RECORD-NOT-ARMED`
-(exit 4) for no DSN. ⛔ `record-reconcile` does **not** take `--graph-resident` (its flags
-are `--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
+is a different read, and `#15170` names it: a scoped count through the record's one scoping
+seam (`record_projection.scope_connection` → `TENANT_GUC_SQL`), which `record-reconcile`
+already drives (`--db --org --graph`; `--journal` adds the journal leg) and which the health
+signal `tools/record_tenant_count.py` drives for a count. ⛔ The verdict is THAT tool's, and
+it landed on `main` as PR `#15176` (`c6d6ac1`): its `--graph-resident N` returns `RECORD-GAP`
+(exit 3) when the graph holds rows for the tenant and the record holds none,
+`RECORD-PRESENT` when both do, `RECORD-NOT-ARMED` (exit 4) for no DSN. ⛔ `record-reconcile`
+does **not** take `--graph-resident` (its flags are
+`--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
 `divergence observed`, not `RECORD-GAP`. A tenant at `RECORD-GAP` loses **everything**, and
 nothing in either artifact excludes it — `#15170`'s own operative sentence is the weaker
 one: *"no graph data may be deleted assuming the record holds it."*

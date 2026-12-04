@@ -37,8 +37,9 @@ record **is written** (3,099 applied at 03:53:51Z → 4,789 at 04:52:47Z), and i
 writes store-wide** (197 `durability.lost` of 4,986 attempts, cumulative at that instant).
 They do **not** measure *this* graph's coverage — that read is a scoped count, through one
 of the GUC-setting doors (`record-reconcile --journal`, or `tools/record_tenant_count.py` —
-`#15170`'s tool, in PR `#15176`, which declares `--graph-resident N` and reports
-`RECORD-GAP`, exit 3, when the graph holds rows for the tenant and the record holds none).
+`#15170`'s tool, **landed on `main` as PR `#15176` (`c6d6ac1`)**, which declares
+`--graph-resident N` and reports `RECORD-GAP`, exit 3, when the graph holds rows for the
+tenant and the record holds none).
 ⛔ `record-reconcile` itself takes no such flag, so do not read its exit 3 as `RECORD-GAP`:
 that code means "divergence observed". Per-graph coverage is **unmeasured** here, i.e. total
 loss for a tenant is possible and not excluded. So a
@@ -52,7 +53,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1661,1700`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes the probe ran); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | 0 in the issue's table; **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
@@ -186,7 +187,7 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 
 This is `set_graph_recording` (`supabase_control.py:5274`) — writes stop reaching the
 graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew **+47 Points in
-3 minutes** (04:01Z → 04:04Z), and +64 over the ≈7 minutes the probe ran — *while being
+3 minutes** (04:01Z → 04:04Z), and +64 over the ≈7 minutes these readings span — *while being
 measured*; a dump of a moving graph cannot be verified, and a retirement whose projection
 is still being written is a retirement that loses the delta.
 
