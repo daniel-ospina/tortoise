@@ -45848,7 +45848,7 @@ class TortoiseSDK:
                 # EMPTY map for a NON-empty page of ``:Point`` ids means the read
                 # DID NOT RUN — it swallows the failure and returns what it has
                 # (``search_engine.py:7956-7959``). The sibling consumer states
-                # the same rule at ``sdk.py:49861-49865``. Silence would let a
+                # the same rule at ``sdk.py:49957-49972``. Silence would let a
                 # failed read pass as "nothing was superseded", and the replaced
                 # claim would then lead with no signal at all.
                 _logger.warning(
@@ -52104,7 +52104,7 @@ class TortoiseSDK:
                 # NON-empty page of ``:Point`` ids means the read DID NOT RUN;
                 # it swallows the failure and returns what it has
                 # (``search_engine.py:7956-7959``). The sibling consumer states
-                # the same rule at ``sdk.py:49861-49865``. Silence would let a
+                # the same rule at ``sdk.py:49957-49972``. Silence would let a
                 # failed read pass as "nothing was superseded" and the replaced
                 # claim would lead with no signal at all.
                 _logger.warning(

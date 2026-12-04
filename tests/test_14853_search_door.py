@@ -856,7 +856,7 @@ def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, capl
     what it has. A silent door would therefore serve a failed read as "nothing
     was superseded" and let the replaced claim lead with no signal at all. The
     page must be served unchanged AND the failure must be audible — the `#8487`
-    rule the sibling consumer applies at `sdk.py:49827-49831`.
+    rule the sibling consumer applies at `sdk.py:49957-49972`.
 
     ⛔ And a pin that fired on the WRONG reading would be worse than none: warn
     on "no successor found" and every healthy page cries wolf. The producer's

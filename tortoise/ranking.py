@@ -908,7 +908,7 @@ def _superseded_below_successor(ann: list[dict], *,
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
-        ``_tortoise_fts_query`` (``sdk.py:47618`` and ``sdk.py:47677``, the
+        ``_tortoise_fts_query`` (``sdk.py:47748`` and ``sdk.py:47859``, the
         ``#13557`` routing arms) — not reached by any call site, and inert on
         today's data for the ``kind=`` reason, but they are the two pages of the
         SAME function this inventory would otherwise read as complete. The ended
