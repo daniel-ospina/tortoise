@@ -1176,3 +1176,75 @@ def test_a_name_never_resolves_ACROSS_families():
     rows.append({"id": "o2", "content": "NordicFreight", "entity_type": "object"})
     out = [r["id"] for r in _order(rows)]
     assert out.index("o2") < out.index("o1"), out
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The SUBJECT arm: same carrier, and it was never even DECORATED (#14853)
+# ─────────────────────────────────────────────────────────────────────────────
+# `_supersede_entity` writes `status='superseded'` + `supersededBy=<NAME>` on a
+# :Subject exactly as it does on an :Object (§4.2/§4.3), but the subject branch of
+# the entity fetch returned `id, name, subjectKind` and nothing else — so a
+# replaced Subject was served with NO status and NO successor, and the ordering
+# constraint had no carrier to resolve. MEASURED on the subject door before the
+# fix: "ColdPath Logistics" (superseded) at index 0 above its successor
+# "ColdPath Nordic" at index 1, with `status=None` on BOTH rows.
+
+SUBJECT_QUERY = "ColdPath Logistics partner"
+SUBJECT_STALE = "ColdPath Logistics"
+SUBJECT_SUCCESSOR = "ColdPath Nordic"
+
+
+def _build_subject_pair(sdk: TortoiseSDK) -> tuple[str, str]:
+    old = sdk._create_subject(SUBJECT_STALE)["id"]
+    new = sdk._create_subject(SUBJECT_SUCCESSOR)["id"]
+    res = sdk.supersede_knowledge(old, new)
+    assert res.get("superseded") is True, res
+    assert res.get("label") == "Subject", res
+    return old, new
+
+
+def test_the_replaced_subject_never_outranks_its_successor():
+    sdk = _sdk()
+    s, n = _build_subject_pair(sdk)
+
+    rows = sdk.search_knowledge(SUBJECT_QUERY, entity_type="subject", limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served, f"the replaced Subject must still be SERVED: {_page(rows)}"
+    assert n in served, f"its successor must be in the same page: {_page(rows)}"
+    assert served.index(n) < served.index(s), (
+        "a replaced Subject outranked the Subject that replaced it: " + _page(rows))
+
+
+def test_the_premise_a_replaced_subject_leads_without_the_constraint(_no_constraint):
+    sdk = _sdk()
+    s, n = _build_subject_pair(sdk)
+
+    rows = sdk.search_knowledge(SUBJECT_QUERY, entity_type="subject", limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(s) < served.index(n), (
+        "PREMISE BROKEN: the replaced Subject no longer wins on the retrieval "
+        "legs, so the invariant test measures nothing: " + _page(rows))
+
+
+def test_the_replaced_subject_SAYS_it_was_superseded_and_by_what():
+    """AX (#10183): a stale row must never be served silently — status plus name.
+
+    Before the decoration, BOTH rows on this page carried `status=None` and no
+    successor: a caller could not tell the replaced Subject from its replacement
+    even with the order right.
+    """
+    sdk = _sdk()
+    s, n = _build_subject_pair(sdk)
+
+    rows = sdk.search_knowledge(SUBJECT_QUERY, entity_type="subject", limit=8,
+                                include_retracted=True)
+    stale = next(r for r in rows if r["id"] == s)
+    successor = next(r for r in rows if r["id"] == n)
+    assert stale.get("status") == "superseded", stale
+    # The carrier is the successor's NAME, stored verbatim (§4.2/§4.3).
+    assert stale.get("superseded_by") == SUBJECT_SUCCESSOR, stale.get("superseded_by")
+    assert successor.get("status") == "live", successor
+    assert not successor.get("superseded_by"), successor

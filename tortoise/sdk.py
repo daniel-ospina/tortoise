@@ -49825,7 +49825,8 @@ class TortoiseSDK:
                     }
             elif entity_type == "subject":
                 rows = graph.query(
-                    "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, n.subjectKind",
+                    "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, "
+                    "n.subjectKind, n.status, n.supersededBy",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -49833,6 +49834,22 @@ class TortoiseSDK:
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        # #14853 (the last `#14721` door): the SAME epistemic
+                        # decoration the object arm above carries, and for the
+                        # same two reasons. `_supersede_entity` writes
+                        # `status='superseded'` + `supersededBy=<NAME>` on a
+                        # Subject too (§4.2/§4.3: the stored value is the
+                        # successor's NAME), so WITHOUT these two keys a replaced
+                        # Subject is served with `status=None` and no successor —
+                        # MEASURED before this: the complete view returned
+                        # "ColdPath Logistics" (superseded) above its successor
+                        # "ColdPath Nordic", and the hit said neither that it was
+                        # replaced nor by what (AX #10183). The status folds
+                        # through `live.status_as_reported` exactly as the object
+                        # arm does, so an absent stored status still reads `live`
+                        # rather than `""` (#9974 R1).
+                        "status": status_as_reported(row[3]),
+                        "superseded_by": row[4] or "",
                     }
             elif entity_type == "document":
                 rows = graph.query(
