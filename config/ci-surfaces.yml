@@ -157,6 +157,9 @@ version: 1
 # `manifest-integrity` drift the registration repairs) — the verb
 # packs ten shards at 793.9 s (a, b, c, d, e, g, h, i, j, k) and two shards at 794.0 s (f, l), so
 # `ceil(794.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
+# packs ten shards at 793.9 s (a, b, c, d, e, g, h, i, j, k) and two shards at 794.0 s (f, l), so
+# `ceil(794.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 794.0 = 2.0403) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
@@ -178,6 +181,13 @@ version: 1
 # `six at 793.7 / six at 793.8` — measured with `--emit-push-matrix` on both trees at this head —
 # the move is the ONE added file being packed into the lightest hull, and the worst shard sits on
 # the same 27 m watchdog either way.
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's POOL delta is ONE added `core`
+# registration — `tests/test_15170_record_tenant_count.py` — with nothing retired and an
+# EMPTY reverse difference (`set(fast_pool(main)) - set(fast_pool(head))`), and `durations`
+# is UNCHANGED (this registration carries no row, so the file takes the flat header default).
+# ⛔ THE TWO POOLS ARE NOT EQUAL, so this tree's emission is NOT `main`'s: the emission clause at
+# the head of this block is re-derived from THIS tree — the move is the ONE added file being packed
+# into the lightest hull, and the worst shard sits on the same 27 m watchdog either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
@@ -185,12 +195,17 @@ version: 1
 # includes" either. ONE bin move happens at this delta: this head's ONE added `core` registration
 # re-packs the greedy bins by +0.2 s, and the worst shard stays on the same 27 m
 # watchdog. ⛔ THIS CLAUSE
+# includes" either. ONE bin move happens at this delta, and it is THIS lane's: the ONE added `core`
+# registration re-packs the greedy bins by +0.2 s — worst 793.8 -> 794.0 — and the worst shard stays
+# on the same 27 m watchdog. ⛔ THIS CLAUSE
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins are
 # `origin/main`'s own EXCEPT for that ONE added `core` row, and `--emit-push-matrix` on both trees
 # is where the two splits are measured — not restated here. ⛔ THIS CLAUSE
+# `origin/main`'s own EXCEPT for the ONE `core` row this lane adds, which re-packs them by +0.2 s —
+# measured with `--emit-push-matrix` on this tree. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
 # `origin/main`, measured), so it moved no bin here — and the fold-era spelling of this clause
@@ -3800,6 +3815,7 @@ surfaces:
   # fakes, not the served surface.
   # Hermetic: a fake cursor/connection pair, no files at all; no DB, no
   # graph, no docker, no network, no model call, no provider key.
+  - test_15170_record_tenant_count.py
   - test_15170_record_tenant_count.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
