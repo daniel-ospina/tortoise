@@ -2159,15 +2159,32 @@ def test_every_tool_the_curation_code_names_is_on_the_registry():
 
     used = _first_arg_strings({"call_tool"}, CLI_SRC, CURATION_SRC)
     used |= _first_arg_strings({"_call"}, CLI_SRC)
-    # `IngestWriter.TOOL` is a class attribute, not a call argument.
-    used.add(C.IngestWriter.TOOL)
+    # ⛔ #14919/`#11609`: the writer no longer names a TOOL. Its destination is a
+    # REST route, not an MCP door — `tortoise_ingest` is outside the approved 27
+    # and is archived, so a name kept on the class would be a caller for a symbol
+    # that does not exist. The route's presence is asserted instead (below), and
+    # `tests/test_14919_rest_ingest.py` drives it.
+    assert not hasattr(C.IngestWriter, "TOOL"), (
+        "`IngestWriter` re-grew a TOOL attribute — its write goes to "
+        "`POST /v1/graphs/{graph_id}/ingest`, and an MCP name here would mean the "
+        "retired `tortoise_ingest` door has a caller again"
+    )
+    _cli = CLI_SRC.read_text(encoding="utf-8")
+    assert "C.IngestWriter(_live_write_bundle)" in _cli, (
+        "`tools/curate_graph.py` no longer injects the REST writer into "
+        "`IngestWriter` — re-read where the curation writes go"
+    )
+    _hosted = (REPO / "tortoise" / "hosted_api.py").read_text(encoding="utf-8")
+    assert '"/v1/graphs/{graph_id}/ingest"' in _hosted, (
+        "the REST ingest route `IngestWriter` now writes through is gone — restore "
+        "it or re-point the writer before archiving any door"
+    )
     # NON-VACUITY: the extraction must have found the real call sites, or this
     # test would pass over an empty set the moment a helper is renamed.
     # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; the census reads through the
     # approved container now (`mode="full_text"`, the SAME `_paginated_query`
     # accessor), so the dependency this pin tracks moved with it.
-    assert {"tortoise_search_knowledge", "tortoise_graph_overview",
-            "tortoise_ingest"} <= used, used
+    assert {"tortoise_search_knowledge", "tortoise_graph_overview"} <= used, used
     served = {t.name for t in TOOL_REGISTRY}
     assert used <= served, f"not on the served surface: {sorted(used - served)}"
 
@@ -2659,11 +2676,18 @@ def test_the_cli_hands_the_graph_rows_to_the_ledger_scope(monkeypatch, tmp_path)
         if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
-        if name == "tortoise_ingest":
-            wire.append(args["graph"])
-            return {"created": len(args["bundle"]["points"])}
         return {"result": []}
+
+    def write_bundle(target_graph, payload):
+        # ⛔ #14919: the WRITE is a REST route now, not a tool call, so it has its
+        # own seam (`_live_write_bundle`) and its own fake. Patching the reader's
+        # `_live_call_tool` would leave the real HTTP writer running — which the
+        # egress guard refuses, turning a ledger assertion into a network test.
+        wire.append(target_graph)
+        return {"created": len(payload["bundle"]["points"])}
+
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
+    monkeypatch.setattr(mod, "_live_write_bundle", write_bundle)
     base = ["plan", "--graph", "org_x_g_old", "--ledger", str(tmp_path / "l.jsonl"),
             "--out", str(tmp_path / "p.json"), "--no-verify-read", "--apply"]
     assert mod.main([*base, "--target", "org_x_g_new"]) == 0
@@ -2790,11 +2814,18 @@ def test_the_cli_refuses_a_target_spelling_the_graphs_surface_cannot_resolve(
         if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
-        if name == "tortoise_ingest":
-            wire.append(args["graph"])
-            return {"created": len(args["bundle"]["points"])}
         return {"result": []}
+
+    def write_bundle(target_graph, payload):
+        # ⛔ #14919: the WRITE is a REST route now, not a tool call, so it has its
+        # own seam (`_live_write_bundle`) and its own fake. Patching the reader's
+        # `_live_call_tool` would leave the real HTTP writer running — which the
+        # egress guard refuses, turning a ledger assertion into a network test.
+        wire.append(target_graph)
+        return {"created": len(payload["bundle"]["points"])}
+
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
+    monkeypatch.setattr(mod, "_live_write_bundle", write_bundle)
     base = ["plan", "--graph", "org_x_g_old", "--ledger", str(tmp_path / "l.jsonl"),
             "--out", str(tmp_path / "p.json"), "--no-verify-read", "--apply"]
     assert mod.main([*base, "--target", "org_x_g_new"]) == 0
