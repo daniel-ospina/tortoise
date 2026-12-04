@@ -7663,3 +7663,63 @@ class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
         # the exemption beyond what the door can produce; this row reds if `.upper()`
         # comes back, because then `"nand"` would be exempted.
         assert exempt("nand", "constraint:implicit:share_of_one_whole") is False
+
+
+class TestTheQuestionScopeShapeListIsTheShapeTheRowsCarry:
+    """⛔ THE DOCSTRING'S SHAPE LIST IS A CONTRACT (`#15108` review, cycle 2, P3).
+
+    `question_scope`'s docstring enumerates the keys a caller may rely on, and a caller
+    that builds rows to that description hands `_triage_one` whatever the description
+    names. The list has already lost two load-bearing fields once (`names`,
+    `token_seq` — the paragraph in the docstring records that measured failure), and it
+    had lost `kinds` too: `_rows_with_kinds` attaches `kinds` only for entities that
+    DECLARE a kind, `_triage_one` reads it as the declared-constraint gate's input, and a
+    `kinds`-less row is measured to make that gate "load, validate and NEVER FIRE".
+
+    These rows grade the LIST against the ROWS, so the next field added to the rows reds
+    here instead of drifting silently.
+    """
+
+    @staticmethod
+    def _batch(kind: str) -> dict:
+        return {
+            "points": [
+                {"content": "The acme licence is 20 seats.",
+                 "about_entities": ["acme licence"]},
+                {"content": "Twenty-five people need access.",
+                 "about_entities": ["acme licence"]},
+            ],
+            "events": [],
+            "entities": [{"name": "acme licence", "kind": kind}],
+        }
+
+    def test_every_key_a_scope_and_its_assertions_carry_is_named_in_the_docstring(
+            self) -> None:
+        from tortoise.connection_dispatch import question_scope
+
+        batch = self._batch("licence")
+        scopes = question_scope(batch, batch["entities"])
+        assert scopes, "the fixture must produce one scope"
+        keys = set(scopes[0]) | set(scopes[0]["assertions"][0])
+        doc = question_scope.__doc__ or ""
+        # ⛔ THE SHAPE LIST ITSELF, not the prose anywhere in the docstring: a key named
+        # only in a paragraph BELOW the list is exactly the state this row exists to
+        # catch (the list is what a caller builds rows to).
+        start = doc.index("Returns ``[")
+        shape = doc[start:doc.index("`` with only scopes")]
+        missing = sorted(k for k in keys if k not in shape)
+        assert not missing, (missing, "absent from the Returns shape list")
+
+    def test_kinds_is_present_only_when_the_entities_declare_one(self) -> None:
+        """`kinds` is CONDITIONAL — the docstring says so, and this pins the condition
+        rather than assuming every row carries the field."""
+        from tortoise.connection_dispatch import question_scope
+
+        declared = self._batch("licence")
+        rows = question_scope(declared, declared["entities"])[0]["assertions"]
+        assert all("kinds" in r for r in rows), rows
+        assert all(r["kinds"] == frozenset({"licence"}) for r in rows), rows
+
+        undeclared = self._batch("")
+        rows = question_scope(undeclared, undeclared["entities"])[0]["assertions"]
+        assert all("kinds" not in r for r in rows), rows
