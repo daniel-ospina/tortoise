@@ -4425,9 +4425,11 @@ CONTROL_PLANE_OAUTH_BACKLOG = 64
 #: their OWN: a burst of graph writes must never park a single auth slot (the
 #: #3498 review P1 isolation argument, applied to the data plane).
 #:
-#: Occupancy disclosure (the #3669-cycle-2 "not hidden" rule): each WRITE
-#: consumes TWO sequential submissions here (the quota count, then the SDK
-#: open); the REST ``/v1/events`` and ``/v1/dream`` handlers' SDK open also
+#: Occupancy disclosure (the #3669-cycle-2 "not hidden" rule): a WRITE consumes
+#: TWO here on most doors (the quota count, then the SDK open) and THREE where a
+#: named kind adds the ``#5475``/``#9572`` kind gate — see
+#: ``CONTROL_PLANE_GRAPH_BACKLOG``'s residual paragraph, which owns that number;
+#: the REST ``/v1/events`` and ``/v1/dream`` handlers' SDK open also
 #: submits here, and so does the org switcher's chunked graph LISTING (#3718:
 #: one submission per ``_GRAPH_LIST_OFFLOAD_CHUNK`` orgs, on the cached
 #: ``_registry_anchor()`` handle). That listing's Supabase mode is a PostgREST
@@ -4478,8 +4480,10 @@ CONTROL_PLANE_OAUTH_BACKLOG = 64
 #: named in the paragraphs above — the ``/v1/events`` and ``/v1/dream`` SDK
 #: opens, the org switcher's chunked graph LISTING, and the graph-bound
 #: ``_data_sdk`` control-plane ownership read. The consequences are stated
-#: rather than hidden: (1) a WRITE burst that fills the backlog (128) can now
-#: refuse a dashboard read, and (2) the THREE of the ORIGINAL six whose routes
+#: rather than hidden: (1) a WRITE burst that fills the backlog can now refuse a
+#: dashboard read — the depth lives in ``CONTROL_PLANE_GRAPH_BACKLOG`` and is
+#: deliberately NOT restated as a literal here, because it went stale the moment
+#: #10893 sized it, and (2) the THREE of the ORIGINAL six whose routes
 #: carry a ``#1591`` fail-soft arm — ``GET /v1/team``, ``GET /v1/sessions``,
 #: ``GET /v1/sessions/{id}`` — now fail CLOSED with the 503
 #: ``graph_unavailable`` body instead of that empty shape; ``GET /v1/points``,
@@ -4509,7 +4513,189 @@ CONTROL_PLANE_OAUTH_BACKLOG = 64
 #: ``tests/test_read_routes_loop_responsiveness.py``.
 CONTROL_PLANE_GRAPH_WORKER_NAME = "tortoise-graph"
 CONTROL_PLANE_GRAPH_WORKERS = 8
-CONTROL_PLANE_GRAPH_BACKLOG = 128
+
+#: #10893: the graph lane's bounded backlog is sized to the CALLER'S budget,
+#: not to a "generous" round number.
+#:
+#: What a backlog bounds is QUEUE WAIT, and this lane is the one place where
+#: the queue's clock is NOT the lane's own wait bound. ``graph_offload_timeout_s``
+#: is ~30 s (``probe_setup_timeout()`` + a margin) because it must cover a COLD
+#: projection open (#3773/#4055); a caller, however, waits under
+#: ``mcp_auth._TRANSPORT_WAIT_BOUND_S`` (10 s). A submission that has not STARTED
+#: when that budget expires can deliver nothing — the seam already names the
+#: state ("a submission queued and never run for its whole budget", see
+#: ``record_health_setup_clamp``) — and the transport answers it with a 504 whose
+#: body says "the work may still complete", which for work that never ran is a
+#: false statement. So on THIS lane the backlog is the only guard that can fire
+#: before the caller's own budget does.
+#:
+#: ⛔ The READ lane is NOT the same problem, but it is not exempt from the class
+#: either, and the reason is a SECOND sequential pool — not the pre-handler cost.
+#: Its bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) sits below the transport
+#: budget, but it starts at SUBMISSION (``run_control_plane_call`` takes the clock
+#: there, right after ``submit``), and the read leg is not the request's first
+#: submission: ``_data_sdk_offloaded(org, attach_projection=True)`` submits to
+#: THIS (graph) pool first — ``_graph_offload``, op ``data_sdk.attach`` — and its
+#: docstring says so in as many words ("the graph lane's SDK open + cold
+#: projection attach is a real WAIT this request owns"). So a read route's
+#: pre-submission cost is a GRAPH-POOL wait, and the depth below is the depth that
+#: wait queues behind. ⛔ TWO SEQUENTIAL WAITS is not a double count: the graph leg
+#: and the read leg are different pools with different bounds, and a read request
+#: pays both. Post-fix worst is therefore ``graph(8.0) + pre_submit_overhead(0.15)
+#: + read(8.0)`` ≈ 16.2 s — still outside the caller's 10 s budget, and NOT what
+#: this constant fixes.  ⛔ The 8.6-10.2 s figure quoted below is that graph-leg
+#: span measured on the 128-deep burst (queue plus event-loop parking);
+#: ``pre_submit_overhead`` is a different, smaller quantity (the pre-submission
+#: path cost as measured at the auth stack — a FLOOR, because a 401 refusal never
+#: enters a handler) and the two must not be spelled with one
+#: word. Bounding the READ lane's own backlog is the same class of fix and is
+#: deliberately NOT done here (it is a different lane, a different bound, and its
+#: own measurement) — this constant does not fix the read leg's total, only its
+#: first hop. And #4055's cold-setup re-arm re-awaits the read submission under a
+#: FRESH 8 s bound, so the worst case there is
+#: ``graph + pre_submit_overhead + drain + 16 s``. What makes the graph lane the
+#: one to fix FIRST is its BOUND, not its first hop: 30 s cannot fit inside the
+#: caller's 10 s budget behind ANY first hop, whereas the read lane's 8 s does fit
+#: the budget ON ITS OWN — its total misses because its first hop is a graph-pool
+#: submission, i.e. exactly the thing this constant bounds. ⛔ An earlier cut of
+#: this sentence compared ``8 < 10 - pre_submit_overhead`` as if the handler-side
+#: cost were a read route's whole pre-submission cost, which contradicts the
+#: sixteen-second total computed above; the two cannot both stand, and the total
+#: is the measured one. And the two call
+#: sites that DO pass a 10 s override (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still
+#: cannot win, because both bounds start at submission — AFTER the pre-submission
+#: path has already spent part of the budget. So the discriminating quantity is the BOUND
+#: VALUE against the budget that remains, not the clock alone (both lanes share
+#: that clock) and not the 30 s figure in isolation.
+#:
+#: Measured (#10893, 2026-12-03, deployed build e298af6a1c, 68,183-point graph).
+#: The lane's THROUGHPUT at its ceiling is what has to be divided out, and the
+#: number below is a deliberate derating of what the bursts implied rather than
+#: a fitted value: 30 simultaneous ``limit=100`` searches answered 30/30 in p50
+#: 5.27 s (implied ~5.7/s), and the 40-way arms implied ~5.2-5.4/s. Cross-window
+#: drift is real on a shared box — an at-rest ``limit=3`` read measured 0.60-0.78 s
+#: in one window and 1.28-1.57 s in another — so the backlog is sized against a
+#: 3/s floor, i.e. roughly HALVED against the ~5.2-5.7/s the bursts implied.
+#:
+#: At that floor the previous 128 admitted a queue of ~43 s plus service, i.e.
+#: four times the caller's budget: the documented intent ("fail fast ... instead
+#: of buffering without bound", see ``CONTROL_PLANE_BACKLOG``) could not fire
+#: before the caller had already lost. Both 40-way ``limit=100`` arms breached
+#: (p95 10.18 s with 2 `504` + 6 `429`, and p95 10.71 s with 8 `504`) and the
+#: tail of each was pure queue — the request's GRAPH-side ``pre_handler`` span
+#: (queue plus event-loop parking, NOT the pre-submission overhead the read-lane
+#: paragraph above names) was 8.6-10.2 s of a 10.3 s call against retrieval
+#: <= 0.92 s.
+#:
+#: 16 = 2 x workers, and the arithmetic is the point — but it has to be the RIGHT
+#: arithmetic. At the 3/s floor a submission's own SERVICE time is the saturation
+#: one, ``workers / 3`` = 2.67 s, not the 0.8 s a hot read costs at rest (two
+#: regimes; the rest figure understates the wait). The queue then drains in WAVES
+#: of ``workers``, not smoothly: the last admitted submission starts after
+#: ``ceil(backlog / workers)`` waves and is then served one more, so
+#: ``worst = (ceil(B/W) + 1) x W/drain``. ⛔ Measured against the real pool class,
+#: not fitted: with ``workers=8`` and a 0.2 s service time, ``B=17`` finished in
+#: 0.801 s (4 waves) while a linear ``B/drain + service`` predicts 0.625 s. The
+#: linear model is only exact when ``B`` is a multiple of ``W`` — which is why the
+#: earlier reading of this block said 22 was the ceiling and 19 admissible, and
+#: both were wrong: they were understatements of the same error.
+#: At the 3/s floor ``(ceil(B/8) + 1) x 2.67 <= 10`` holds only for ``B <= 16``,
+#: so **16 is the largest depth that fits at all**, and it lands at 8.0 s: 2 s of
+#: lane-level headroom, 17 would land at 10.67 s (over budget). The lower bound is
+#: one submission per worker (8, pinned by the sibling test, and measured: a
+#: backlog of 8 refuses none of an 8-way burst), so the derivation admits 8..16
+#: and 16 is taken as the LARGEST — the budget forces it, not a preference.
+#: ⛔ That 8.0 s is the LANE's share, not the caller's whole wait: the same
+#: request also pays its ``pre_submit_overhead`` (the 401 auth-stack control:
+#: 0.148 s measured p50 DURING the burst, 0.152 s at rest — a FLOOR on this path,
+#: since a 401 refusal never enters a handler; the larger figure is the one the pin
+#: charges, see ``_PER_REQUEST_OVERHEAD_S``) and its
+#: post-submission retrieval (<= 0.92 s
+#: measured), so ~9.1 s of the 10 s budget is
+#: spent and the true request-level headroom is ~0.9 s. Stated because the 2 s is
+#: the number the depth is being justified with.
+#:
+#: ⛔ THE RESIDUAL, stated because it is NOT covered: this bounds ONE submission,
+#: which is a read request's declared occupancy (#10602 pins exactly one graph
+#: submission per read). The WRITE doors submit 2-3 times per request —
+#: ``POST /v1/objects`` does ``_data_sdk_offloaded`` then
+#: ``_check_org_limit_off_loop`` then ``_graph_offload(op="...kind_gate")`` — so a
+#: write's queue cost is ``N x (ceil(backlog/workers) + 1) x workers/drain``
+#: (~24 s at N=3; the linear ``N x (backlog + workers)/drain`` happens to give the
+#: same number at THIS depth only because 16 is a multiple of the worker count, and
+#: understates it at any other depth — the same error this block corrects above),
+#: and the transport 504 can still fire mid-request for those doors. That is not
+#: fixed here (it would need a per-request budget across submissions, a different
+#: design) and must not be read as fixed by this constant.
+#:
+#: ⛔ THE COST OF BOUNDING DEPTH AT ALL, disclosed because a depth is a CONCURRENCY
+#: cap: ``workers + backlog`` submissions may be in flight, and the 25th is
+#: refused regardless of how cheap it is. In the unit a user feels, a dashboard
+#: Overview load is ~3 graph submissions (``/v1/team``, ``/v1/sessions``,
+#: ``/v1/points``), so **the 9th concurrent Overview load begins losing reads to a
+#: 503** — on work that costs 0.60-0.78 s at rest (the first of the two at-rest
+#: windows this block quotes). The
+#: alternative it replaces is stated
+#: PER REGIME, because one sentence cannot describe both: in the saturated arm the
+#: tail was already failing (2 `504` + 6 `429` of 40 in arm 1, 8 `504` in arm 2),
+#: while a burst that previously drained INSIDE the budget now loses its tail.
+#: ⛔ The quantity that decides a refusal is IN-FLIGHT CONCURRENCY (at most
+#: ``workers + backlog`` = 24), which is what makes this a concurrency cap rather
+#: than the cheap-burst edge an earlier cut described; which bursts REACH 24 in
+#: flight depends on arrival DENSITY as well as service time, so "unconditional
+#: on service time" would be false — and so would "REACH 24 in flight", which the
+#: 50 ms arm satisfies while refusing nothing; the criterion is WOULD EXCEED 24. Both sides are measured against the real pool
+#: class (``workers=8``, 40 submissions): pre-change (``B=128``) all 40 were
+#: admitted in every arm below, worst admitted wait 0.5 / 3.5 / 7.5 s at 0.1 /
+#: 0.7 / 1.5 s service — every one inside the 10 s budget. Post-change: strictly
+#: simultaneous arrivals admit 16 and refuse 24 (no worker has taken a slot yet);
+#: **1-10 ms** apart at 0.7-1.5 s service admit 24 and refuse 16. The bound is
+#: NOT the saturation window (the arrival rate meets the ~11.4/s drain only at
+#: ~87.5 ms): it is where a 40-arrival burst's concurrency would exceed 24, i.e.
+#: a gap of about ``service/40`` — 17.5 ms at 0.7 s, 37.5 ms at 1.5 s, measured.
+#: ⛔ BELOW that bound the burst ends before the first completion and the excess
+#: is refused — 24 admitted / 16 refused at 1-10 ms, and 16/24 when the arrivals
+#: are strictly simultaneous (no worker has taken a slot yet). PAST it a completion lands INSIDE the
+#: burst and frees slots, so FEWER are refused: 20 ms -> 28-29 admitted / 11-12
+#: refused, 40 ms -> 36/4, 50 ms -> 40/0 — and at 50 ms the queue is still FULL
+#: (16 deep, 24 in flight) while nothing is refused, because no arrival is left
+#: to be refused. ⛔ An earlier cut of this sentence said the burst "simply ENDS
+#: before the first completion" past the bound; that is the mechanism of the
+#: regime BELOW it and it was 180 degrees wrong (measured: at 20 ms/service 0.7 s
+#: the refusals stop at 688 ms and arrivals at 709-789 ms are ADMITTED, i.e. the
+#: burst outlives the ~700 ms first completion). The declared counts move by one
+#: with arrival jitter; the direction does not.
+#: At 0.2-0.3 s with 10 ms spacing admit 32 and refuse 8; and
+#: at 0.1 s with 10 ms spacing the queue drains between arrivals and all 40 are
+#: admitted. So the population this regresses is "any burst whose concurrency
+#: WOULD exceed 24 submissions in flight" — which
+#: includes the 1.5 s arm (the upper end of the at-rest windows this lane quotes,
+#: 1.28-1.57 s) but not a burst cheap AND sparse enough to drain between
+#: arrivals. That is why the post-deploy re-measure has to cover BOTH arms —
+#: the cheap burst and the high-service one — and why the PR body's re-measure
+#: list names both; a list naming only the cheap arm would leave the 1.5 s
+#: reading above unverified in production. Sizing the WAIT rather than the DEPTH
+#: is the better design and is NOT what this constant does.
+#:
+#: The cost is stated rather than hidden: past this depth the lane answers the
+#: graph 503 (``graph_unavailable``, retryable, and it now carries a
+#: ``Retry-After`` so the excess does not re-enter at once). At the arrival
+#: spacings the 40-way arm was reproduced with, 16 to 24 of the 40 are admitted
+#: and the rest are refused fast — 16/24 when strictly simultaneous, 24/16 at
+#: 1-10 ms apart. ⛔ the real arm's spacing was NOT measured, so its split is
+#: bounded by 16/24 … 40/0 rather than fixed at 24/16; the density paragraph
+#: above is where the variation lives. What
+#: the refused WOULD
+#: have done is an INFERENCE from the two windows, not a measurement of the
+#: counterfactual: in arm 2 eight of the forty ended in a transport 504, so about
+#: that many of the refused would have failed anyway; in arm 1 only two did, so
+#: there the refused tail would mostly have been slow successes (8-10 s). Neither
+#: reading is a prediction — the arm-to-arm spread is the reason both are stated.
+#: Refusing at admission is the same choice the READ lane makes, but see above:
+#: its 8 s bound starts at submission too, so it is the same class of weakness
+#: with a smaller constant, not an exemption. Pinned by
+#: ``tests/test_10893_graph_lane_backlog_inside_wait_budget.py``.
+CONTROL_PLANE_GRAPH_BACKLOG = 16
 
 #: #10602: a SIXTH pool — the READ path's own blocking round trip.
 #:

@@ -16,16 +16,22 @@ ontology:
   - requirement
   - architecture
   - customerProblem
+  # Promoted from pointKinds (#15147 S11; the pack-mapping item ONTOLOGY §5
+  # queued). These are STATES, not claims: a use case, a journey, a job and a
+  # value proposition are things the business HAS and moves through a
+  # lifecycle — never beliefs that carry EP confidence of their own. The
+  # promotion is a DECLARATION change; stored `pointKind: product-strategy:<k>`
+  # Points are not rewritten and remain readable (see LEGACY_KIND_ALIASES'
+  # #7848 precedent in `tortoise/pack_registry.py`).
+  - jobToBeDone
+  - useCase
+  - userJourney
+  - valueProposition
   subclassOf:
     feature: WorkItem
     requirement: WorkItem
     architecture: Document
     customerProblem: Problem
-  pointKinds:
-  - jobToBeDone
-  - useCase
-  - userJourney
-  - valueProposition
   documentKinds:
   - competitiveAnalysis
   - marketResearch

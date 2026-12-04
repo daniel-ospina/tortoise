@@ -108,23 +108,75 @@ row index k : a position in ``ann``; its successor's row index is ``s = where[su
               ⛔ never re-derived by a positional scan — that would restore the quadratic term
 ```
 
-⛔ **`edge`'s INITIALISATION is load-bearing, and so is the `None` gate on both mutations.** Exactly as
-the validated prototype (stated here in full, with its clamp and both gates — a `/tmp` path is not an
-authority a dispatched builder can read, since the child's `/tmp` did not contain it):
+⛔ **`edge`'s INITIALISATION is load-bearing, and so are the gates on both mutations.** The shipped
+form is stated here in full, WITH the real-valued fix the code review added — a `/tmp` path is not an
+authority a dispatched builder can read, and the pre-review form (`else: edge = page_limit - 1`, a
+FLOAT handed to `tag[edge]`) is the one that raised `TypeError: list indices must be integers or
+slices, not float`:
 
 ```text
-if page_limit is None or page_limit >= n:  edge = None   # no page is being cut
-elif page_limit <= 0:                     edge = -2      # nothing served: guard always fires
-else:                                     edge = page_limit - 1
+if page_limit is None:                 edge = None   # no page is being cut
+elif page_limit > n - 1:               edge = None   # the last row is served
+elif page_limit <= 0:                  edge = -2     # nothing served: guard always fires
+else:                                  edge = math.ceil(page_limit) - 1
+                                     # 0 < page_limit <= n-1, so edge is in [0, n-2]
 ```
+
+⛔ **THE ORDER OF THE ARMS IS THE FIX, not a style choice: both BOUNDS are compared natively,
+before anything is converted to a float.** Three value classes depend on it, and every earlier
+ordering of this block regressed one of them:
+
+- **`±inf`** — the shipped guard ANSWERED it (`inf >= n` served the whole page, `-inf <= 0` served
+  none). `math.ceil(inf)` raises `OverflowError`, so normalising before the bounds regresses two
+  reals in the hunk that exists to accept any real. `inf > n - 1` is `True` natively.
+- **any-magnitude `int`** — `10**400` is an ordinary `int` and the DECLARED type of
+  `rerank(page_limit=…)`, but it has no float value: `math.isinf()`, `math.isfinite()` and `float()`
+  convert through `PyFloat_AsDouble`, so an `isinf`-then-`ceil` ordering raises `OverflowError` here
+  while the PRE-#15113 body's `page_limit >= n` — an int↔int comparison — answered (measured at
+  `0e99134287d`, #15107's placement; `origin/main` after #15113 carries that `OverflowError`, and
+  closing it forward is this PR). ⛔ This is the same bug one
+  value class over, which is why `±inf` must NOT be special-cased: one arm covers both.
+  ⛔ **`math.ceil()` is NOT in that family** — it delegates to `int.__ceil__` and returns `10**400`
+  unchanged (measured, Python 3.12), so a `ceil`-only body does NOT raise on this value class: the
+  round-2 head passed the beyond-float-range pin, and only the `±inf` pin reded on it. Do not "harden"
+  `ceil` with a `float()` guard: that is precisely what reintroduces the `OverflowError`. The property
+  that matters here is ORDERING (bounds first), not which normaliser is used.
+- **a finite REAL** — `page_limit` may be a float from the IN-PROCESS route. Only after the bounds
+  is it safe to `ceil`, and `page_limit > n - 1` is exactly "the whole page is served": the shipped
+  guard compared a POSITION against the limit (`there >= page_limit`), so `2.5` means positions
+  `0..2` are served and `edge` is 2 — truncating would serve one row fewer.
+
+⛔ The INITIAL `edge` is in `[0, n - 2]`, never `n - 1` — that is what the `page_limit > n - 1` arm
+buys. ⛔ It does NOT follow that `n - 1` is unreachable during the walk: the pop-step
+(`edge = nxt[edge]`) produces it from `n - 2` on every page whose last row moves, and what keeps `-1`
+out of the two tag guards is the **in-loop correction block** (`if prv[edge] == s: edge = k / elif
+tag[s] < tag[edge]: edge = prv[edge]`), not this initialisation. Measured with a line tracer:
+`edge == n - 1` occurs on the BODY lines and **never** on the guard lines, and
+`edge == -1` never occurs. Deleting the correction block reds the random-pages
+differential; clamping the ADVANCE instead changes nothing (`28 passed`). So both mechanisms are
+load-bearing and neither is "structural" on its own — an earlier revision of this section claimed
+the clamp made `n - 1` unreachable, and a reader acting on that would delete the correction.
+
+`nan` is unordered — it satisfies neither bound and falls to `ceil`, which raises `ValueError`. The
+PRE-#15076 shipped body's single `there >= page_limit` guard falls through for `nan` and serves the
+whole page, identically to `page_limit=None` (measured — an accident of an unordered comparison),
+while the pre-#15113 body (#15107's placement) and this branch both refuse it (`TypeError` from
+`tag[nan]` there, `ValueError` from `math.ceil(nan)` here), as does `origin/main` after #15113, which
+carries the same `ceil`. It is deliberately given no meaning, and the refusal is PINNED
+(`test_an_unordered_page_limit_is_refused_rather_than_served`) — a stated deviation with no pin is how
+a decision reverts silently.
 
 Both edge mutations in steps 3–4 are gated `if edge is not None and edge != -2:` (the `-2` case is
 already `continue`d by step 2). ⛔ Skipping the clamp is not a simplification: with `page_limit == n`
-(equivalently `page_limit >= n`) `edge` starts at the LAST row and the pop-step advances it to `-1`,
-after which `tag[edge]` / `prv[edge]` silently alias the LAST array element — measured **3 248 order
-mismatches over 60 000 random pages forced to `page_limit == n`** (and on the mixed generator with the
-clamp removed: **1 541 mismatches + 1 329 `IndexError`s** at `page_limit = n+1`). With the clamp and the
-gate, the same pages plus 40 000 more give 0 mismatches and 0 `edge == -1` events.
+`edge` starts at the LAST row and the pop-step advances it to `-1`,
+after which `tag[edge]` / `prv[edge]` silently alias the LAST array element — measured on the PROTOTYPE
+**3 248 order mismatches over 60 000 random pages forced to `page_limit == n`** (and on the mixed
+generator with the clamp removed: **1 541 mismatches + 1 329 `IndexError`s** at `page_limit = n+1`).
+⛔ Those two figures are PROTOTYPE measurements: they are not re-derived by the committed `measure.py`,
+whose differential runs the final body (re-running the clamp-removal mutant on the committed generator
+instead gives a different magnitude and a different mismatch/`IndexError` split). The claim they support
+— the clamp is load-bearing — is independently pinned: removing it reds 3 committed tests. With the
+clamp and the gate, the same pages plus 40 000 more give 0 mismatches and 0 `edge == -1` events.
 
 Per placement of row `k` below successor `s`:
 
