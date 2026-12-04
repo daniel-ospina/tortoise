@@ -280,15 +280,12 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
         seen.append(rel_type)
         return real_read(self, op_id, claim_id, rel_type, **kwargs)
 
-    # #15223: forward the writer's keyword surface instead of restating it. #15151
-    # gave `_write_message` `raw=`/`scale=` (`ep.py:977-981`), and `_update_factor`
-    # passes them at the call site this pin watches (`ep.py:1322`; `:1464` is the
-    # N-ARY sibling's call, which this pin never reaches), so a spy frozen to
-    # #12067's five positional arguments raised TypeError before the assertion
-    # could run. The spy's claim — which `rel_type` reaches the storage edge — is
-    # unchanged by those kwargs; only the signature had drifted. `rel_type` stays
-    # EXPLICIT because it is the property under test; the remaining keywords are
-    # forwarded untouched.
+    # `**kwargs` on purpose: `_write_message` grew `raw=`/`scale=` for the
+    # #15151 non-persisting arm, and a spy with a CLOSED keyword set does not
+    # merely fail to observe the new argument — it raises TypeError inside the
+    # factor, so this pin reds on a signature change that is not its subject.
+    # `rel_type` stays EXPLICIT because it is the property under test; the
+    # remaining keywords are forwarded untouched.
     def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
         return real_write(self, op_id, claim_id, ma, mb, rel_type, **kwargs)
