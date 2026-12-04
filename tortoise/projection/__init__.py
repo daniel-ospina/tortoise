@@ -421,10 +421,8 @@ def _reinit_shared_server_state_after_fork() -> None:
 
 
 # POSIX only: Windows has no ``fork``, so there is nothing to reinitialise.
-_FORK_HOOK_REGISTERED = False
 if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
     os.register_at_fork(after_in_child=_reinit_shared_server_state_after_fork)
-    _FORK_HOOK_REGISTERED = True
 
 
 def _credential_digest(password: str | None) -> str:
