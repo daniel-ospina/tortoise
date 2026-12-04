@@ -243,6 +243,43 @@ def test_an_empty_record_without_residency_is_unjudged_not_healthy(armed):
         rtc.VERDICT_EMPTY_UNJUDGED
 
 
+# ── the UNJUDGED branch's two claims, as FUNCTIONS ───────────────────────────
+# ⛔ They are functions because a guard inlined in an assertion is UNFALSIFIABLE
+# when its own input never matches: rounds 10-13 each fixed the guard logic and
+# each left it deletable with the suite green, because the live render contains
+# neither an unnegated "the graph holds no node" nor a "node count" in the
+# leading clause. Callers below assert BOTH directions explicitly. This is the
+# same treatment `_tag_claim` gets, one function up.
+_NEGATION_BEFORE = re.compile(
+    r"(?:is not|isn't|does not mean|never)\b"
+    r"(?:(?!\b(?:but|yet|however|so|therefore|thus)\b)[^.;]){0,40}$")
+# A negation may also govern from AFTER the claim ("… cannot be concluded"), which
+# is why an adversative alone is not enough to condemn it (#15208 round 13).
+_NEGATION_AFTER = re.compile(r"\b(?:cannot|can't|could not|may not|is not something)\b")
+_NO_NODE_CLAIM = re.compile(r"the graph (?:holds|has|files) no (?:node|identity rows?)\b")
+_NODE_COUNT = re.compile(r"\bnode count")
+_FORBIDS = re.compile(r"\b(?:not|never|rather than|instead of)\b[^.;]{0,60}$")
+
+
+def _no_node_claims(text: str) -> list[str]:
+    """`the graph holds no node` claims that NOTHING in the sentence negates."""
+    return [m.group(0) for m in _NO_NODE_CLAIM.finditer(text)
+            if not (_NEGATION_BEFORE.search(text[:m.start()])
+                    or _NEGATION_AFTER.search(text[m.end():m.end() + 60]))]
+
+
+def _unforbidden_node_count_mentions(text: str) -> list[str]:
+    """`node count` mentions in *text* that are not FORBIDDEN where they stand.
+
+    A 60-character clause window, not 20: "not the graph's six-label node count"
+    is 23 chars and a forbidding gloss must pass (#15208 round 13). A prescriptive
+    "just take the graph's six-label node count" still has no forbidding word.
+    """
+    return [text[max(0, m.start() - 70):m.end() + 20]
+            for m in _NODE_COUNT.finditer(text)
+            if not _FORBIDS.search(text[:m.start()].lower())]
+
+
 def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     """`--graph-resident 0` must not be told that no residency was given.
 
@@ -274,17 +311,23 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # (#15208 review round 10). Only an UNNEGATED claim is graded.
     # The negation must GOVERN the claim (round 11 measured that a 40-char window
     # blessed "0 identity rows is not 0 nodes, yet the graph holds no node").
-    unnegated = [
-        m for m in re.finditer(
-            r"the graph (?:holds|has|files) no (?:node|identity rows?)\b", text)
-        if not re.search(
-                r"(?:is not|isn't|does not mean|never)\b"
-                r"(?:(?!\b(?:but|yet|however|so|therefore|thus)\b)[^.;]){0,40}$",
-                text[:m.start()])
-    ]
-    assert not unnegated, (
+    assert not _no_node_claims(text), (
         "0 identity rows is not 0 nodes; the branch may not claim the graph "
-        "holds no node", [m.group(0) for m in unnegated], text)
+        "holds no node", _no_node_claims(text), text)
+    # ⛔ …and the predicate is exercised in BOTH directions, on text shaped like
+    # its own inputs, so deleting or neutering it reds (rounds 10-13 each moved
+    # this logic and each left it deletable — measured, no live render contains a
+    # match at all):
+    assert not _no_node_claims(
+        "0 identity rows does not mean 0 nodes: the graph holds no node cannot "
+        "be read off it"), "a GOVERNING negation must spare the claim"
+    assert not _no_node_claims(
+        "a `:Tag` files no row, but the graph holds no node cannot be concluded"), (
+        "a negation AFTER the claim must spare it too — the adversative alone "
+        "is not a take-back (#15208 review round 13)")
+    assert _no_node_claims(
+        "0 identity rows is not 0 nodes, yet the graph holds no node"), (
+        "an UNNEGATED claim must be flagged — this is the round-11 defect")
     # …the LEADING clause must name what was actually supplied. `"identity-row
     # figure"` occurs again in the trailing caution, so asserting it anywhere let
     # "the graph's node count supplied is 0" — the defect this commit removes —
@@ -303,10 +346,15 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # calling the supplied figure a node count, and an honest gloss ("(an
     # identity-row count, not a node count)") does the opposite — it red a blanket
     # substring deny (#15208 review round 12).
-    for _m in re.finditer(r"\bnode count", lead):
-        assert re.search(r"\b(?:not|never|rather than|instead of)\b[^.;]{0,20}$",
-                         lead[:_m.start()]), (
-            "the leading clause may not call the supplied figure a node count", lead)
+    assert not _unforbidden_node_count_mentions(lead), (
+        "the leading clause may not call the supplied figure a node count", lead)
+    # …both directions, for the same reason as above:
+    assert not _unforbidden_node_count_mentions(
+        "the identity-row figure is 0 (an identity-row count, not a node count)"), (
+        "a forbidding gloss must pass")
+    assert _unforbidden_node_count_mentions(
+        "the graph's node count supplied is 0"), (
+        "an unqualified node count in the leading clause must be flagged")
     # …and the caution must state that the two zeroes differ, in either direction.
     # Either spelling of the same true statement: "0 identity rows is not 0
     # nodes" or "0 identity rows does not mean the graph holds no node". Pinning
@@ -355,17 +403,19 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
         "the hint must scope the node-count comparison to the six labels", hint)
     # …and it may not PRESCRIBE the operand it warns about, in any phrasing: the
     # round-7 defect returned green under the "for this tenant" deny above.
-    # …PER MENTION and negation-guarded, not a proximity deny. Two measured
-    # failures shaped this: an honest "… the six-label identity-row count, NOT a
-    # node count, to get RECORD-GAP" FORBIDS the operand and red the unguarded
-    # arm, while "… just take the graph's six-label node count, to get RECORD-GAP"
-    # PRESCRIBES it and slipped past a "re-run with …" window. So every mention of
-    # a node count in the hint must be negated where it stands.
-    for _m in re.finditer(r"\bnode count", hint.lower()):
-        assert re.search(r"\b(?:not|never|rather than|instead of)\b[^.;]{0,20}$",
-                         hint.lower()[:_m.start()]), (
-            "the hint may not tell the operator to SUPPLY a node count; every "
-            "mention must be a forbidding one ('not a six-label node count')", hint)
+    # …PER MENTION and clause-scoped: every "node count" in the hint must be
+    # FORBIDDEN where it stands. Two measured failures shaped this — an honest
+    # "… NOT a node count" red an unguarded proximity arm, while "… just take the
+    # graph's six-label node count" PRESCRIBED it through a "re-run with" window —
+    # and round 13 measured that a 20-char forbidding window rejects an honest
+    # "not the graph's six-label node count" (23 chars), which is why the helper's
+    # window is a 60-char CLAUSE.
+    assert not _unforbidden_node_count_mentions(hint), (
+        "the hint may not tell the operator to SUPPLY a node count; every "
+        "mention must be a forbidding one ('not a six-label node count')", hint)
+    assert _unforbidden_node_count_mentions(
+        "… or just take the graph's six-label node count, to get RECORD-GAP"), (
+        "a prescribing mention must be flagged — the round-11 defect")
 
 
 def test_rows_present_is_present_even_when_the_graph_is_empty():
