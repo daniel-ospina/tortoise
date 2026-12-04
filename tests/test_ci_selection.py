@@ -13515,13 +13515,32 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     either alone — which is why the acceptance directions below are part of the arm and not a note.
     """
     header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
-    # ⛔ FIRST: both families must READ the live block (#15163 round-3 review F5). A family bound to a
-    # retired spelling makes the arm return `None` for every input — green over the one block it
-    # exists to grade — and `None` is also the CLEAN verdict, so nothing else can catch it.
+    # ⛔ FIRST: the live block's delta must be READABLE BY SOME FAMILY (#15163 round-3 review F5). A
+    # matcher bound to a retired spelling makes the arm return `None` for every input — green over
+    # the one block it exists to grade — and `None` is also the CLEAN verdict, so nothing else can
+    # catch it.
+    #
+    # ⛔ "SOME FAMILY", NOT `_DELTA_CLAIM_RE` — that is `_DELTA_CLAIM_RE`'s OWN documented contract,
+    # one definition up: "A block may carry either family or neither; carrying BOTH is the defect."
+    # Requiring the DELTA family here REFUTED a truthfully zero-delta block, and the zero-only
+    # spelling is one this arm already accepts by fixture (the `gains no `core` registration` case
+    # near the end of this test asserts exactly that block is CLEAN). MEASURED on #15242's rebased
+    # head, where `set(fast_pool(head)) - set(fast_pool(main))` returns `[]` in BOTH directions —
+    # the row that change once queued (`tests/test_10893_shared_graph_connection.py`) had already
+    # MERGED to `main` with `#15214`, so the delta genuinely IS empty. This assertion alone red the
+    # required leg over prose the arm must accept, and the only ways past it were to write a
+    # non-empty delta that the manifest refutes, or to spell the empty one with a non-negated count
+    # the DELTA family happens to accept — which is the very hole its `gains NO` exclusion closes.
+    # The vacuity it exists to catch is a block whose claim NO family reads; that is what it now
+    # requires.
     _live_text = _unquoted_block(header)
-    assert _DELTA_CLAIM_RE.search(_live_text) is not None, (
-        "`_DELTA_CLAIM_RE` does not read this block's own delta sentence — the contradiction arm "
-        "can then never fire, which is the no-op-gate class this test exists to close")
+    assert (
+        _DELTA_CLAIM_RE.search(_live_text) is not None
+        or _zero_delta_claim(_live_text) is not None
+    ), (
+        "neither `_DELTA_CLAIM_RE` nor `_zero_delta_claim` reads this block's own delta sentence — "
+        "the contradiction arm can then never fire, which is the no-op-gate class this test exists "
+        "to close")
     residue = _zero_delta_contradiction(header)
     assert residue is None, (
         "the `fast_shards` block states BOTH that this tree's surface map and weights are "
@@ -13613,6 +13632,40 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     # a differing one, spelled `the surface map` rather than `surfaces`, and the `both hold` spelling
     # without the noun. Each is pinned here so the skip branch cannot be re-ordered or re-narrowed
     # without reding.
+    # ⛔ ONE BASE PER CASE, AND IT MUST CARRY THE DELTA FAMILY. The pins below grade the CHECKER,
+    # and part of them presuppose the block they run against STATES A DELTA —
+    # `_zero_delta_contradiction` is `None` BY DESIGN when it does not ("A block may carry either
+    # family or neither", `_DELTA_CLAIM_RE`'s own docstring). On a truthfully zero-delta head the
+    # LIVE block carries no delta at all — MEASURED on #15242's rebased head, where
+    # `set(fast_pool(head)) - set(fast_pool(main))` returns `[]` in BOTH directions because the row
+    # it once queued (`tests/test_10893_shared_graph_connection.py`) had already MERGED to `main`
+    # with `#15214` — so running these pins on the live block would assert a property it cannot
+    # have, and the only ways past that were to write a delta the manifest refutes or to spell the
+    # empty one with a non-negated count the DELTA family accepts (the very hole its `gains NO`
+    # exclusion closes).
+    #
+    # So the pins run on the live block WHEN it states a delta — keeping the ~66 KB joined-block
+    # scoping property the round-6/7 findings established — and otherwise on `_delta_base`, whose
+    # delta spelling is the block's own. Either way the base is asserted to carry the family, so
+    # the pins cannot go vacuous by base selection.
+    #
+    # ⛔ DECLARED RESIDUAL, WIDENED BY ONE CASE HERE AND NOT HIDDEN: with the live block allowed to
+    # carry the ZERO family alone, a lane that DOES have a delta but spells it in a form
+    # `_DELTA_CLAIM_RE` does not know — while ALSO writing a zero claim — passes assertion 1 and
+    # skips the live contradiction. That is the fail-open half of the same matcher, tracked as
+    # `#15169` (three fail-open escapes and one over-block, measured on `main`) and as `#15232`,
+    # with a fix already written on `fix/13989-arm-eviction` @ `a186477f1c`; this arm's job is the
+    # self-consistency check, not spelling coverage, and the pre-#15169 spelling set already could
+    # not see `gains a single` / `gains ONE new` / `compares EQUAL`. Stating the trade is the
+    # honest form: the alternative is the over-block that refused a true zero-delta block.
+    _live_delta = _DELTA_CLAIM_RE.search(_live_text)
+    _delta_base = header if _live_delta is not None else _emission_block_header(
+        "the pool gains ONE `core` registration over `origin/main` — this lane's\n"
+        "`tests/test_10893_shared_graph_connection.py` — and the reverse difference is EMPTY.\n"
+        "fast_shards: 11\n")
+    assert _DELTA_CLAIM_RE.search(_unquoted_block(_delta_base)) is not None, (
+        "the base the checker pins run against carries no delta-family spelling, so every pin "
+        "below asserts a firing that cannot happen — a base-selection hole, not a clean verdict")
     for injected in (
             "NOTE: `surfaces` compares IDENTICAL row for row to `main`'s.\n",
             "NOTE: this tree's delta against `main` is IDENTICAL row for row.\n",
@@ -13620,7 +13673,7 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             "`main`'s.\n",
             "NOTE: `tier1` and the surface map both hold the same keys.\n",
             "NOTE: the `durations` map and `tier1` both hold the same keys.\n"):
-        assert _zero_delta_contradiction(header + injected) is not None, (
+        assert _zero_delta_contradiction(_delta_base + injected) is not None, (
             f"a zero-delta claim injected beside the live delta sentence stays GREEN: "
             f"{injected!r}")
     # …and a claim ABOUT a collection this head really does leave identical is still accepted, so the
@@ -13642,7 +13695,7 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     # the pin would not bite. Measured (round 7): with `header + claim` the whole test passed on the
     # pre-fix graders; with the newline stripped it reds there and passes here. `rstrip` is what makes
     # this a pin rather than decoration.
-    _block_line = header.rstrip("\n")
+    _block_line = _delta_base.rstrip("\n")
     for true_in_block in (" `tier1` and `slow_files` are IDENTICAL row for row.",
                           " `durations_floors` compares IDENTICAL row for row to `main`'s.",
                           " `tier1` and `slow_files` both hold the same keys."):
