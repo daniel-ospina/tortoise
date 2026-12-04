@@ -254,7 +254,7 @@ version: 1
 # re-packs the greedy bins 6/6 -> 10/2, and the worst shard moves 793.8 -> 794.0 s (+0.2 s) while
 # staying on the same 27 m watchdog. ⛔ THIS CLAUSE states the delta as the SET DIFFERENCE
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
-# paragraph below, because a second statement of the same span is the splice this block polices.
+# paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins are
 # `origin/main`'s own EXCEPT for that ONE added `core` row, and `--emit-push-matrix` on both trees
@@ -327,6 +327,7 @@ version: 1
 # and the pool delta over `origin/main` at this head is ONE added `core` registration with an EMPTY
 # reverse difference, `['test_15170_record_tenant_count.py']` — `#15081`'s
 # and the pool delta over `origin/main` at this head is the one the head-delta paragraph below
+# and the pool delta over `origin/main` at this head is the one the head-delta paragraph above
 # measures, its reverse difference EMPTY: `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
