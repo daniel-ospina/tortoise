@@ -97,10 +97,10 @@ population: every tracked `tortoise/**/*.py` except `tortoise/test_*.py`
 door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\()")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
-1,665 occurrences of the door predicate across 115 files
-2,463 occurrences of the verb predicate across 156 files   (upper-bound shape, see below)
+1,666 occurrences of the door predicate across 115 files
+2,467 occurrences of the verb predicate across 156 files   (upper-bound shape, see below)
 
-1,665  regex door-pattern occurrences
+1,666  regex door-pattern occurrences
   −55  occurrences on a line carrying NO door call (comments and docstrings)
 = 1,611  occurrences on a line carrying a door CALL          [measured]
   − 0   of those, the AST did not record (residual)
@@ -113,14 +113,14 @@ The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:
 
-* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 328 files>` → **1,665** across **115** files: exactly the
+* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 328 files>` → **1,666** across **115** files: exactly the
 tool's number. A bare `rg … tortoise/` gives **1,671 / 116**, the 6 extra occurrences living in
-the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,665 / 115** on
+the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,666 / 115** on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
-* `rg -io '\b(MATCH|MERGE)\s*\(' <those 328 files>` → **2,449** across **155** files, while the tool
-reports 2,463 / 156. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
+* `rg -io '\b(MATCH|MERGE)\s*\(' <those 328 files>` → **2,453** across **155** files, while the tool
+reports 2,467 / 156. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
 string concatenation, which this paragraph claimed until now: all 14 CROSS-LINE matches (a line that
 ends on the verb whose next line opens the parenthesis) are a comment, docstring or wrapped Cypher
 example — **eleven** are wrapped English sentences / docstring prose (e.g. `oauth.py`'s “limits match” /
@@ -154,11 +154,11 @@ restated here: it moved once already, and `grep -oiE '\b(MATCH|MERGE)\s*\('` on 
 reading). They are
 a new instance of the upper-bound class this paragraph exists to name, enumerated by
 `rg -in '\b(MATCH|MERGE)\s*\('` on that one module.
-(A bare case-sensitive `rg` gives **2,141**, and `-i` without the exclusion **2,545** — ⛔ both over
+(A bare case-sensitive `rg` gives **2,145**, and `-i` without the exclusion **2,549** — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
 number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 328
-`.py` files the same two predicates read **2,138** and **2,449**; with `-t py` and the test-module
-exclusion dropped they read **2,140** and **2,452**. The 93-occurrence 2,452→2,545 gap is entirely
+`.py` files the same two predicates read **2,142** and **2,453**; with `-t py` and the test-module
+exclusion dropped they read **2,144** and **2,456**. The 93-occurrence 2,456→2,549 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 50,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 37, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
