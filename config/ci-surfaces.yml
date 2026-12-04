@@ -265,6 +265,14 @@ version: 1
 # this sentence named, is in BOTH pools at this head — it is `main`'s.) The three `core` rows an
 # earlier cut
 # LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
+# ⛔ THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS LANE'S. ⛔ An earlier cut opened this with
+# "THIS HEAD STANDS ON `origin/main`", and that word ROTTED inside one day: it was true when
+# written and FALSE by the next probe, because a rebase onto a base that then advanced by one
+# landing leaves the head a commit behind while the sentence still reads as satisfied — and
+# `git diff origin/main..HEAD` then shows that landing as REVERTED by this PR. The checkable form
+# is the operation `git merge-base --is-ancestor origin/main HEAD`, which must EXIT 0 at the head
+# this block describes (it does here, measured); the words are, at best, true at the moment of
+# writing. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
 # delta over `origin/main` is ONE added `core` registration — `set(fast_pool(head)) -
 # set(fast_pool(main))` returns `['test_10893_shared_graph_connection.py']`, and the reverse returns
 # `[]`. (`tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is

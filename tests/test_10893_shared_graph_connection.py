@@ -52,8 +52,24 @@ class _FakeClient:
         self.kwargs = kwargs
         self.closed = False
 
+    def select_graph(self, name):
+        """`FalkorProjection.__init__` takes `self.db.select_graph(graph_name)`.
+
+        A real client hands back a graph handle; the fake hands back a token
+        unique to the NAME, so an arm can assert the handle is per-projection
+        while the connection is not.
+        """
+        return _FakeGraph(name)
+
     def close(self):
         self.closed = True
+
+
+class _FakeGraph:
+    """The graph handle a `_FakeClient` hands out — one object per name."""
+
+    def __init__(self, name):
+        self.name = name
 
 
 @pytest.fixture()
@@ -96,6 +112,43 @@ def _projection(graph_name: str, *, endpoint=None):
         host=ep.host, port=ep.port, username=ep.username,
         password=ep.password, ssl=ep.ssl, graph_name=graph_name,
         skip_health_check=True, ensure_indexes=False)
+
+
+def test_the_REAL_init_builds_one_client_for_two_projections(fake_clients):
+    """THE WIRING, on a box with no server lane — the arm that cannot skip.
+
+    `test_one_client_is_built_for_many_projections` proves the mechanism on a
+    real endpoint, but it SKIPS wherever `TORTOISE_DB_URI` is not a `docker://`
+    lane, and so does every other arm that names the wiring. Measured: reverting
+    `FalkorProjection.__init__`'s host branch to the pre-change
+    `guarded_client(FalkorDB, ...)` (and `_db_shared = False`) left this file at
+    the SAME `8 passed, 7 skipped` — so on such a box nothing graded the change
+    at all, and the per-request transport it removes could come back green.
+
+    This arm enters through the REAL `__init__` with the construction seam faked
+    (`fake_clients`), so it runs everywhere and grades the one thing the change
+    does: TWO host projections on ONE endpoint build ONE client. It also pins
+    the other half of the claim — the graph HANDLE stays per-projection, so
+    nothing graph-shaped rode along with the shared connection.
+    """
+    first = proj_mod.FalkorProjection(
+        host="shared-conn-fake", port=6379, password="pw",
+        graph_name="test_shared_conn_wiring_one",
+        skip_health_check=True, ensure_indexes=False)
+    second = proj_mod.FalkorProjection(
+        host="shared-conn-fake", port=6379, password="pw",
+        graph_name="test_shared_conn_wiring_two",
+        skip_health_check=True, ensure_indexes=False)
+
+    assert len(fake_clients) == 1, (
+        f"two projections on ONE endpoint must build ONE client, built "
+        f"{len(fake_clients)} — a per-projection `guarded_client(...)` is the "
+        f"#10893 defect this file exists to keep out")
+    assert first.db is second.db, (
+        "the projections share the CACHE's client, not two equal-looking ones")
+    assert first.g is not second.g, (
+        "the graph handle must stay per-projection: only the CONNECTION is "
+        "process-wide, never the graph (#4661)")
 
 
 def test_one_client_is_built_for_many_projections(monkeypatch):

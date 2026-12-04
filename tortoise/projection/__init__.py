@@ -495,14 +495,18 @@ def shared_server_client(host, port, *, username=None, password=None,
     global _EXIT_HOOK_REGISTERED
     from falkordb import FalkorDB
 
-    #: ⛔ NOT `bounds`: the #3065 static scan (`tests/test_bounded_raw_clients_3065.py`)
-    #: recognises a bounded construction as a literal `socket_timeout=` or a `**`
-    #: spread whose source names `socket_kwargs`. This spread IS the resolver's
-    #: output, so naming the local for what it is keeps that scan reading the
-    #: site instead of having to be taught about this one.
-    socket_kwargs = _bounded_server_socket_kwargs()
+    #: ⛔ THE CONSTRUCTION BELOW SPREADS THE RESOLVER **CALL**, not a local. The
+    #: #3065 static scan (`tests/test_bounded_raw_clients_3065.py::
+    #: _carries_a_read_bound`) accepts a `**` spread by looking for
+    #: `socket_kwargs` in the SOURCE TEXT of the spread expression, so a bare
+    #: local whose name happens to contain it would satisfy the scan whatever
+    #: the local held (`{}`, or `{"socket_timeout": None}`) — a scan grading an
+    #: identifier instead of the resolver. Keeping the call inline puts the
+    #: resolver in the AST at the construction site, which is the shape the scan
+    #: was written for. The local below is for the CACHE KEY only.
+    resolved_socket_kwargs = _bounded_server_socket_kwargs()
     key = _shared_server_client_key(host, port, username, password, ssl,
-                                    socket_kwargs)
+                                    resolved_socket_kwargs)
     with _SHARED_SERVER_LOCK:
         client = _SHARED_SERVER_CLIENTS.get(key)
     if client is not None:
@@ -510,7 +514,7 @@ def shared_server_client(host, port, *, username=None, password=None,
 
     client = guarded_client(FalkorDB, host=host, port=port,
                             username=username, password=password,
-                            ssl=ssl, **socket_kwargs)
+                            ssl=ssl, **_bounded_server_socket_kwargs())
     with _SHARED_SERVER_LOCK:
         winner = _SHARED_SERVER_CLIENTS.get(key)
         if winner is not None:      # a concurrent miss published first
