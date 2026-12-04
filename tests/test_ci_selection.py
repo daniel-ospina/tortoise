@@ -13326,7 +13326,9 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # ⛔ THE THIRD BRANCH TOO (#15138 round 15, P3): round 14 hoisted `_QUALIFIED_NOUN` for the two
     # quantifier branches and left this one spelling `keys`, so "holds the same ENTRIES" was accepted
     # while "holds the same keys" was refused — the drift the hoist exists to prevent.
-    rf"|\b(?:hold|contain)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
+    # ⛔ `has|have` TOO (#15138 round 16, P2): "the `durations` map HAS the same keys as `main`'s" is
+    # the possessive spelling of the same claim and only `hold|contain` were read.
+    rf"|\b(?:hold|contain|has|have)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
     r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?'s"
     r"|\bcompares?\s+EQUAL\s+to\b"
     # ⛔ THE IDENTITY VERBS (#15138 round 13, P1): `equal`, `equals`, `agree`, `untouched`,
@@ -13420,8 +13422,19 @@ def _subject_before(text: str, pos: int, window: int = 140) -> str:
 #: prose about something else entirely ("The MINUTE is identical across the recent spellings"), which
 #: is why this family is not in `_ZERO_DELTA_CLAIM_RE`: every match must carry a GRAPH-LEVEL subject
 #: in its own clause.
+#: ⛔ ONE RULE OVER THE IDENTITY PREDICATE (#15138 round 16, P2): round 15 added only
+#: `identical|equal|alike` here, so the SAME live-block mutation (`NOT` deleted from the shipped
+#: sentence) was reachable one word away — "so the two maps are unchanged" asserted the retracted
+#: claim and the arm stayed green, and `unchanged`/`untouched` are the register this header's own
+#: retraction uses ("leaves the selector untouched"). Every adjective/participle that asserts
+#: sameness belongs to this family; the subject gate below keeps it off true prose about other things.
+#: ⛔ STATED RESIDUAL, not hidden: the ADD/REMOVE family ("no `durations` keys were ADDED") is a
+#: different predicate and is NOT read here — it asserts a delta by negation rather than identity, and
+#: folding it in needs its own polarity rule. A lane writing that sentence beside the block's stated
+#: delta would not be caught by this arm (measured 2026-12-04, round 16).
 _BARE_IDENTITY_RE = re.compile(
-    r"\b(?:is|are|was|were)\s+(?:the\s+)?(?:identical|equal|alike)\b", re.IGNORECASE)
+    r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?(?:identical|equal|alike|same|unchanged|"
+    r"untouched)\b", re.IGNORECASE)
 #: The subjects a bare identity copula must be ABOUT for it to be a claim about this tree.
 _GRAPH_SUBJECT_RE = re.compile(
     r"`?durations`?|`?durations_floors`?|`?tier1`?|`?fast_pool\(\)`?|\bpool\b|\bmaps?\b"
@@ -13640,6 +13653,12 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the two `durations` maps are identical, value by value. The pool gains TWO rows.",
         "the `durations` map here and `main`'s are equal. The pool gains TWO rows.",
         "the `durations` map holds the same entries as `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 16 (#15138): the SAME live-block mutation, one word further — `unchanged` is the
+        # register the header's own retraction uses ("leaves the selector untouched") — plus the
+        # possessive spelling of the same-keys branch.
+        "the `durations` map is unchanged. The pool gains TWO rows.",
+        "the `durations` map is untouched from `main`'s. The pool gains TWO rows.",
+        "the `durations` map has the same keys as `main`'s. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (

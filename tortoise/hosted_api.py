@@ -34036,10 +34036,39 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
             continue
         if graph_id == "default":
             if row.get("kind") == "default":
-                return row.get("namespace") or f"org_{org_id}"
+                return _openable_data_namespace(
+                    row.get("namespace") or f"org_{org_id}",
+                    org_id=org_id, graph_id=None)
         elif row.get("graph_id") == graph_id:
-            return row.get("namespace")
+            return _openable_data_namespace(
+                row.get("namespace"), org_id=org_id, graph_id=graph_id)
     return None
+
+
+def _openable_data_namespace(name: str | None, *, org_id: str,
+                             graph_id: str | None) -> str | None:
+    """``name`` if it is a locator this row may be OPENED as, else ``None`` (fail closed).
+
+    ⛔ THE PACK ENDPOINTS' OWN GUARD (#15138 round 16). `_data_graph_name` refuses an id-shaped or
+    foreign-id namespace for the DATA path, but this resolver handed `graphs.namespace` VERBATIM to
+    `_make_sdk(graph_name=…)` — the same constructor whose open-then-probe CREATES a graph it does
+    not hold (#11113). Measured before the fix: a row `{graph_id: g_…, namespace: g_…}` resolved to
+    `g_…`, so `GET`/`PUT /v1/graphs/{gid}/packs` opened (and the PUT wrote) a graph named by a
+    control-plane id while the data path answered the same row with 403 GRAPH_NOT_FOUND. One seam,
+    both endpoints, and `None` is what each caller already turns into a 404.
+    """
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+    if name is None:
+        return None
+    try:
+        return assert_tenant_locator(name, org_id=org_id, graph_id=graph_id,
+                                     where="_resolve_graph_data_namespace")
+    except GraphIdentityError as exc:
+        _logger.warning(
+            "graph row resolves an unopenable namespace (404 on this graph's pack "
+            "endpoints until the row is repaired): %s", exc)
+        return None
 
 
 def _pack_catalog_rows() -> tuple[dict[str, dict], bool]:

@@ -233,6 +233,43 @@ def test_the_rest_data_path_refuses_an_id_shaped_namespace():
         == f"org_{ORG}_{GID}"
 
 
+def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
+    """The SIXTH opener, and the one the PR's own promise covered but did not wire (#15138 round 16).
+
+    `graph_identity`'s docstring promises a row declaring its own id "cannot be created again", and
+    five seams keep it — but `_resolve_graph_data_namespace` returned `graphs.namespace` VERBATIM,
+    and both per-graph pack endpoints hand it to `_make_sdk(graph_name=…)`, the constructor whose
+    open-then-probe CREATES a graph it does not hold (#11113). Measured before the fix: a row
+    `{graph_id: g_…, namespace: g_…}` resolved to `g_…`, so `GET`/`PUT /v1/graphs/{gid}/packs`
+    opened (and the PUT wrote) a graph named by a control-plane id while the data path answered the
+    same row with 403 GRAPH_NOT_FOUND — the "the ACL governs a graph the writer does not" class this
+    PR exists to remove, one endpoint over.
+    """
+    import asyncio
+
+    import tortoise.hosted_api as ha
+
+    def _list(ns):
+        monkeypatch.setattr(ha, "_registry_graph_list",
+                            lambda org_id: [{"graph_id": GID, "kind": "custom",
+                                             "namespace": ns}], raising=False)
+
+    # an id-shaped namespace resolves to NOTHING — the callers already turn that into a 404
+    _list(GID)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) is None
+
+    # …and a LEGAL row still resolves, so the guard is not a blanket refusal
+    legal = f"org_{ORG}_{GID}"
+    _list(legal)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) == legal
+
+    # the DEFAULT branch has the same hole and the same guard (a promoted row carries a namespace)
+    monkeypatch.setattr(ha, "_registry_graph_list",
+                        lambda org_id: [{"graph_id": GID, "kind": "default",
+                                         "namespace": GID}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) is None
+
+
 def test_the_export_path_refuses_an_id_shaped_graph_name():
     """The EXPORT opener too — the seam this PR's own contract had missed (#15138 review F2).
 
