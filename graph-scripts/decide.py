@@ -14,12 +14,32 @@ MITIGATION SEMANTICS (TRUTH vs RELEVANCE):
     (#2315) — 0.50 = strongest sanctioned mitigation.
   - Never NAND an option/criterion point for bad fit — express fit on the operator.
 
+OPTIONS ARE ENTITIES, CRITERIA AND FINDINGS ARE CLAIMS (#15147, #14910):
+  - an option is any ENTITY playing that role. A candidate that does not exist
+    yet is created as a `draft` Object (kind: WorkItem by default — size picks
+    the kind, not the role); an option that already exists is named by `id` and
+    is never re-minted. There is NO `option` kind.
+  - criteria and findings are `statement` Points — they are claims, and the
+    criteria attach to the OPTIONS as IMPL/NAND operators (never to the decision:
+    ONTOLOGY §2, "the graph never says a decision was made because of these
+    reasons"). Evidence proper is the `:Source` behind a claim, not a kind.
+  - the decision is an EVENT (`eventKind: decision`) recording the menu and, when
+    the caller supplies one, the outcome.
+
 Input format (JSON):
 {
   "context": "my-decision",
-  "options": {"opt:a": "Option A desc", "opt:b": "Option B desc"},
-  "criteria": {"crit:1": "Criterion 1 desc"},
+  "options": {
+    "opt:a": "Option A desc",                        # minted as a draft WorkItem
+    "opt:b": {"text": "Option B", "kind": "Project"}, # size picks the kind
+    "opt:c": {"id": "<existing entity id>"}           # already exists: as-is
+  },
+  "criteria": {"crit:1": "Criterion 1 desc"},            # -> statement Point
+                                                          #    OR {"text": ..., "credibility": "high"}
   "findings": {"finding:1": "Finding 1 desc", "finding:2": "Finding 2 desc"},
+  "decision": {"startedAt": "2026-12-01T09:00:00Z",
+               "endedAt": "2026-12-03T17:00:00Z",
+               "outcome": "opt:a"},                   # or "none"; omit = open
   "edges": [
     ["crit:1", "IMPL", "opt:a"],
     ["crit:1", "NAND", "opt:b"],
@@ -57,6 +77,7 @@ import json
 import os
 
 
+
 def _load_input(args) -> dict:
     """Load decision data from --input file or inline JSON arguments."""
     if args.input:
@@ -80,9 +101,11 @@ def _load_input(args) -> dict:
     edges = json.loads(args.edges) if args.edges else []
     truth_edges = json.loads(args.truth_edges) if args.truth_edges else []
     relevance_edges = json.loads(args.relevance_edges) if args.relevance_edges else []
+    decision = json.loads(args.decision) if args.decision else None
 
     return {
         "context": args.context or "decide",
+        "decision": decision,
         "options": options,
         "criteria": criteria,
         "findings": findings,
@@ -110,10 +133,50 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from tortoise.decide_wiring import (  # noqa: E402
+    create_decision_nodes,
     damped_factor_ids,
     resolve_or_create_operator,
     select_damp_targets,
 )
+
+
+def _decision_event(sdk, ctx: str, props: dict) -> str:
+    """The decision Event for ``ctx`` — ONE per context, reused on a re-run.
+
+    Events are not content-addressed (a ULID per write), so a blind
+    ``_create_event`` would append a second decision record on every re-run —
+    breaking the idempotence the rest of this script guarantees (#6671) and, worse,
+    making "what did we decide" return N near-identical answers. The context label
+    is the identity: it is the caller's own name for the deliberation.
+
+    ⚠️ A re-run does NOT rewrite the existing record. A decision is revised by
+    writing a NEW decision event — never by editing what the old one recorded
+    (the design note §1.1, "what survives from #13100"). So a second run with a
+    different ``outcome`` reuses the record it finds and its props are left
+    alone; name the new deliberation differently if it is a new decision.
+    """
+    try:
+        events = sdk._get_events(eventKind="decision", limit=200) or []
+        for ev in events:
+            if ev.get("name") == ctx:
+                return ev["id"]
+        if len(events) >= 200:
+            # ⛔ THE BOUNDED LOOKUP, SAID OUT LOUD (#15147 review P3-6a).
+            # `_get_events` is `ORDER BY e.startedAt DESC LIMIT $lim`, so this
+            # identity check only sees the 200 most recent decision events. Past
+            # that the lookup MISSES and a second record is minted for the same
+            # context — the exact outcome this function exists to prevent — and
+            # silence is what makes it undiagnosable. A default run writes no
+            # `startedAt`, which a graph with many dated decisions can push out
+            # of the window entirely. Not raised to a hard failure: a new record
+            # is still better than no record.
+            print(f"  ⚠ the decision-identity lookup was TRUNCATED at 200 events "
+                  f"and did not find {ctx!r} — if it already exists this run "
+                  "files a SECOND record for the same context (a by-name read "
+                  "is not available at this head)")
+    except Exception as e:  # a read failure must not lose the write
+        print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
+    return sdk._create_event(ctx, "decision", **props)["id"]
 
 
 def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
@@ -140,24 +203,21 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     all_operator_ids: list[str] = []
     operator_rows: list[dict] = []
 
-    # ── Create all points ──
-    all_points: dict[str, str] = {}
-    for pid, content in {**options, **criteria, **findings}.items():
-        kind = (
-            "option" if pid.startswith(("opt:", "option:")) else
-            "criterion" if pid.startswith(("crit:", "criterion:")) else
-            "evidence"
-        )
-        try:
-            # #1643 (D3): `context=` was removed from create_point in #49 —
-            # passing it raised TypeError, every point soft-failed, and
-            # operator resolution fell back to stub nodes (#334 class).
-            # dedup=True keeps the write idempotent by content hash.
-            p = sdk._create_point(kind, content, dedup=True)
-            all_points[pid] = p["id"]
-            print(f"  ✓ {pid} → {p['id']}")
-        except Exception as e:
-            print(f"  ⚠ {pid}: {e}")
+    # ── Options are ENTITIES; criteria and findings are STATEMENT Points ──
+    #
+    # ⛔ THE SHAPE LIVES IN ONE PLACE (`tortoise.decide_wiring`), not here: this
+    # script and `tortoise decide` (`__main__._cmd_decide`) are the two doors to
+    # the same flow, and #9631 is the measured cost of a second hand-maintained
+    # copy (the CLI kept a per-run edge cache for months after the script was
+    # fixed). Both call `create_decision_nodes`.
+    #
+    # What it writes, and why it is not the old shape: an option is any ENTITY
+    # playing that role — a candidate that does not exist yet is a `draft`
+    # entity, an existing one is named by id; a criterion or a finding is a
+    # CLAIM, so it is a `statement` Point. Nothing here mints an `option`,
+    # `criterion` or `evidence` kind (`#14910`: those are roles, not kinds).
+    all_points, option_ids, option_status = create_decision_nodes(
+        sdk, options, criteria, findings, report=print)
 
     def _resolve(name: str) -> str:
         """Resolve a key or point ID to a graph point ID."""
@@ -271,18 +331,87 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         except Exception as e:
             print(f"  ⚠ relevance {src} --{op_type}--> {tgt}: {e}")
 
+    # ── The decision is an EVENT: the process, its menu, and its outcome ──
+    #
+    # A decision is a lifecycle-bearing Event (#15147 S2/S3 own the state model
+    # and refuse an illegal (endedAt, outcome, word) combination at the write
+    # door). This script writes the two things it can own: the MENU (which
+    # entities this decision weighed) and the OUTCOME when the caller supplies
+    # one. Two deliberate omissions, both stated rather than silent:
+    #
+    #   ⛔ NO `status` on the event. Since #13100 / S7 every door that imports
+    #      `_EVENT_LIFECYCLE_STATE_REFUSAL` (`live.py:847`) refuses a `status`
+    #      on an `:Event`; the refusal lifts with S2. Writing nothing is the
+    #      honest shape until then — the word is the model's once the door
+    #      admits it, not something a script should fake by omission either.
+    #   ⛔ NO participation ROLE (considered / selected / rejected). The role is
+    #      an attribute on the participation edge and the structural-edge lane
+    #      has no attribute carrier at this head (#15147 S4): `create_edge`
+    #      takes no property parameter and the journal descriptor carries none.
+    #      The MENU is still recorded — `aboutObject` is the model's own link
+    #      from a decision event to the objects it resolved (ONTOLOGY §2/§3.2)
+    #      — but "which did we reject" is unanswerable until the role lands, and
+    #      the run says so rather than implying the record is complete.
+    decision_id = None
+    decision_spec = data.get("decision")
+    if decision_spec is not False:
+        decision_spec = decision_spec or {}
+        extra: dict = {}
+        started = decision_spec.get("startedAt") or data.get("startedAt")
+        if started:
+            extra["startedAt"] = started
+        if "endedAt" in decision_spec:
+            extra["endedAt"] = decision_spec["endedAt"]
+        if "outcome" in decision_spec:
+            raw_outcome = decision_spec["outcome"]
+            # The outcome slot holds an option id or the literal `none` — an
+            # absent slot means "not concluded", so `None` is not a spelling of
+            # it and is passed through as the caller wrote it.
+            extra["outcome"] = (
+                all_points.get(str(raw_outcome), str(raw_outcome))
+                if raw_outcome is not None else None)
+        try:
+            decision_id = _decision_event(sdk, ctx, extra)
+            print(f"  ✓ decision event {ctx} → {decision_id}"
+                  + (f" (outcome {extra['outcome']})" if extra.get("outcome") else ""))
+        except Exception as e:
+            print(f"  ⚠ decision event {ctx}: {e}")
+            decision_id = None
+
+    if decision_id:
+        for pid, oid in option_ids.items():
+            try:
+                # `_create_edge` is idempotent (MERGE), so a re-run re-asserts
+                # the same menu without minting twins.
+                sdk._create_edge("aboutObject", decision_id, oid)
+            except Exception as e:
+                print(f"  ⚠ menu {ctx} → {pid}: {e}")
+        if option_ids:
+            print(f"  ✓ menu: {len(option_ids)} option(s) linked to the decision")
+        # `ℹ`, not `⚠`: a deliberately DISCLOSED model gap, not a soft-failed
+        # write — the smoke test's "no ⚠" assertion is about the #49 TypeError
+        # class (a write that silently did nothing), and this notice exists to
+        # stop exactly that being inferred.
+        print("  ℹ participation ROLES are not written — the role is a "
+              "participation-edge attribute and the structural-edge lane has no "
+              "attribute carrier yet (#15147 S4). 'What did we weigh' is "
+              "recorded; 'which did we reject' is not.")
+
     # ── Compute confidence per option ──
     result: dict = {"context": ctx, "operators": operator_rows,
                     "confidences": {}, "iterations": 0, "converged": None}
 
     def _option_confidences(ep: dict) -> dict[str, float]:
+        # Ranking reads the OPTION ENTITIES (#15147 S5). EP propagates across
+        # :Point/:Subject/:Object/:Event (#7813), so an Object option carries a
+        # posterior exactly as the old option Point did — this is the same read
+        # on the layer the model puts the candidate on.
         confs = ep.get("confidences") or {}
         out: dict[str, float] = {}
-        for pid, cid in all_points.items():
-            if pid.startswith(("opt:", "option:")):
-                mean = confs.get(cid, {}).get("mean")
-                if isinstance(mean, (int, float)):
-                    out[pid] = float(mean)
+        for pid, cid in option_ids.items():
+            mean = confs.get(cid, {}).get("mean")
+            if isinstance(mean, (int, float)):
+                out[pid] = float(mean)
         return out
 
     try:
@@ -332,6 +461,64 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     except Exception as e:
         print(f"\n⚠ compute_confidence: {e}")
 
+    # ── Why there is no ranking, when there is none ──
+    #
+    # Named rather than left to be guessed at, because the most likely cause is
+    # a fact about the MODEL and not a bug: a candidate that does not exist yet
+    # is a DRAFT entity (#15147's design note §2), and a draft is EP-INERT in the
+    # committed calculation — `_live_only` strips it, and an operator with a
+    # stripped endpoint is degenerate and skipped (the "1/2 inputs stripped" log
+    # line). Ranking a draft pool is the read-only SCENARIO's job (#15147 S8),
+    # which does not exist yet; borrowing the committed pass for it would write
+    # the drafts into the posterior and leak them into every later run — the
+    # design note §5, `ep.py`'s persisted messages.
+    #
+    # Placed HERE, after the EP block, on purpose: the factor retry above can
+    # raise (an uncalibrated foreign claim, a fail-closed calibration posture)
+    # and the outer handler swallows it, so a message inside the confidence
+    # branch is exactly the message a reader would not get.
+    if option_ids and not result.get("confidences"):
+        unranked = sorted(pid for pid in option_ids
+                          if pid not in (result.get("confidences") or {}))
+        # ⛔ THE CAUSE IS DERIVED, NEVER ASSUMED. Draft-inertness is one way to
+        # get here and a calibration refusal is another (and on a fresh graph it
+        # is the COMMON one), so asserting the draft explanation unconditionally
+        # would point a reader at the wrong thing — a false diagnosis is worse
+        # than none. Only options whose STORED status is `draft` are named as
+        # draft-inert; `unknown` is its own bucket, because a status this run
+        # could not read is not evidence about the cause either way (#15147
+        # review P3: an option named by id used to fall into `others` and be told
+        # "this is not a draft-inertness issue" whatever its real status was).
+        drafts = [pid for pid in unranked if option_status.get(pid) == "draft"]
+        unknown = [pid for pid in unranked
+                   if pid not in drafts
+                   and option_status.get(pid) in (None, "existing")]
+        others = [pid for pid in unranked
+                  if pid not in drafts and pid not in unknown]
+        print("\nℹ NO RANKING. Not converged, and not a ranking of zero.")
+        if drafts:
+            print("  • " + ", ".join(drafts) + " — a `draft` entity is EP-INERT "
+                  "in the COMMITTED calculation by design (#15147 design note "
+                  "§2/§5): `_live_only` strips it and the operator is skipped as "
+                  'degenerate. Declare {"status": "live"} for a candidate that IS '
+                  "an already-committed work item — ⚠️ that only takes effect when "
+                  "the entity is CREATED: an existing draft keeps its word, "
+                  "because an object write never rewrites `status` on a re-run "
+                  '(#1350\'s clobber guard), so promoting one is '
+                  "`update_point(id, status='live')` or a fresh entity. A pool "
+                  "that does not exist yet is ranked by the read-only scenario, "
+                  "which is not built yet (#15147 S8).")
+        if unknown:
+            print("  • " + ", ".join(unknown) + " — its STORED status could not be "
+                  "read, so this run will not guess a cause: see the EP refusal "
+                  "above, and check the entity's own status.")
+        if others:
+            print("  • " + ", ".join(others) + " — the stored status is not "
+                  "`draft`, so this is NOT draft-inertness: see the EP refusal "
+                  "above; the usual cause is an uncalibrated claim in the "
+                  "operator's reachable set (calibrate it, or "
+                  "calibrate_summary() for the full list).")
+
     # ── Verify structure ──
     try:
         struct = sdk._check_structure()
@@ -360,6 +547,9 @@ def main():
                    help='JSON dict of finding names to descriptions')
     p.add_argument("--context", "-c", type=str, default=None,
                    help="Domain context for the decision (default: 'decide')")
+    p.add_argument("--decision", type=str, default=None,
+                   help='JSON decision-event props, e.g. \'{"outcome":"opt:a"}\'; '
+                        '"false" suppresses the decision-event write')
     p.add_argument("--edges", type=str, default=None,
                    help='JSON list of [source, op_type, target] tuples')
     p.add_argument("--truth-edges", type=str, default=None,
