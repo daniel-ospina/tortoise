@@ -95,6 +95,10 @@ _BOUND_LIVES_ELSEWHERE = {
 #: back to this call and a second spelling would silently stop grading it.
 _BOUNDED_RESOLVER = "_bounded_server_socket_kwargs"
 
+#: The ONE module where a `def _bounded_server_socket_kwargs` IS the resolver rather
+#: than a shadow of it. Everywhere else the name must arrive by IMPORT.
+_RESOLVER_HOME = "tortoise/projection/__init__.py"
+
 def _socket_pair(kwargs: dict) -> dict:
     """The resolver's SOCKET half, so the pinned pairs below stay about the
     bound while the retry policy is pinned separately (#2969)."""
@@ -539,6 +543,79 @@ def _is_the_resolver_call(node: ast.AST) -> bool:
 _READ_ONLY_BOUNDS_CONSUMERS = {"_shared_server_client_key"}
 
 
+def _target_binds(target: ast.AST | None, name: str) -> bool:
+    """Does this assignment target bind ``name`` (including through a tuple/star) ?"""
+    if target is None:
+        return False
+    if isinstance(target, ast.Name):
+        return target.id == name
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_target_binds(elt, name) for elt in target.elts)
+    if isinstance(target, ast.Starred):
+        return _target_binds(target.value, name)
+    return False
+
+
+def _binds_the_resolver_without_an_import(tree: ast.AST, name: str) -> bool:
+    """Does ``tree`` bind ``name`` to anything that is NOT an import?
+
+    ⛔ THE NAME IS NOT THE SYMBOL (#10893 review cycle 3, MEASURED).
+    ``_is_the_resolver_call`` matches the CALL by identifier, so a shadow of the
+    name certifies whatever the shadow returns, and the construction site is
+    then reported BOUNDED with no read bound at all — the exact #3065 fail-open,
+    where ``recv()`` parks forever on a stalled server:
+
+        def _bounded_server_socket_kwargs(): return {}      # module-level shadow
+        def f():
+            socket_kwargs = _bounded_server_socket_kwargs()
+            guarded_client(F, host='h', **socket_kwargs)    # scan said BOUNDED
+
+    The same bypass works with the spread of the CALL rather than a local, and
+    with ``_bounded_server_socket_kwargs = lambda: {}`` — so the BINDING SITE
+    FAMILY is graded, not one spelling of it.
+
+    The legitimate binding at every production call site is an IMPORT
+    (``from tortoise.projection import _bounded_server_socket_kwargs``, spelled
+    function-locally), so an import is allowed and every other binding site
+    refuses: ``def``/``class``, assignment, annotation, aug-assign, walrus,
+    ``for``/``with``/``except`` target, and a parameter. The resolver's own
+    module is the one place a ``def`` of that name IS the resolver, and the
+    scans exclude it by path.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == name:
+                return True
+            params = [*node.args.posonlyargs, *node.args.args,
+                      *node.args.kwonlyargs, node.args.vararg, node.args.kwarg]
+            if any(param is not None and param.arg == name for param in params):
+                return True
+            continue
+        if isinstance(node, ast.ClassDef):
+            if node.name == name:
+                return True
+            continue
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            if any(_target_binds(target, name) for target in targets):
+                return True
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            if _target_binds(node.target, name):
+                return True
+        elif isinstance(node, ast.NamedExpr):
+            if _target_binds(node.target, name):
+                return True
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name == name:
+                return True
+        elif isinstance(node, ast.With):
+            if any(_target_binds(item.optional_vars, name)
+                   for item in node.items if item.optional_vars is not None):
+                return True
+    return False
+
+
 def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
                                       use_node: ast.AST) -> bool:
     """Is ``name``, in ``scope``, assigned EXACTLY ONCE from the resolver and
@@ -653,7 +730,9 @@ def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.A
     return ast.Module(body=[], type_ignores=[])
 
 
-def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None) -> bool:
+def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
+                          module: ast.AST | None = None,
+                          resolver_home: bool = False) -> bool:
     """A bound is present as ``socket_timeout=…`` or as a ``**`` spread of the
     shared resolver (``**_bounded_server_socket_kwargs()``).
 
@@ -669,12 +748,25 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None) -> bool:
     ``_resolves_to_the_bounded_resolver``. ``scope`` defaults to ``None``, which
     makes a bare name a REFUSAL; every caller in this file passes the enclosing
     function so the resolution is real rather than assumed.
+
+    ⛔ AND THE RESOLVER'S NAME MUST NOT BE SHADOWED IN ``module`` (review
+    cycle 3, MEASURED). Checked HERE, once, so it covers BOTH spread shapes: a
+    shadowed resolver certifies ``{}`` whether the site spreads the call
+    directly (``**_bounded_server_socket_kwargs()``) or a local built from it.
+    See ``_binds_the_resolver_without_an_import``. ``resolver_home`` marks the
+    one module where that name's ``def`` IS the resolver; ``module=None`` (the
+    synthetic fixtures) skips the check, and both systemic scans pass the tree.
     """
+    shadowed = (not resolver_home and module is not None
+                and _binds_the_resolver_without_an_import(
+                    module, _BOUNDED_RESOLVER))
     for kw in node.keywords:
         if kw.arg == "socket_timeout":
             return not (isinstance(kw.value, ast.Constant)
                         and kw.value.value is None)
         if kw.arg is None:
+            if shadowed:
+                return False
             if _is_the_resolver_call(kw.value):
                 return True
             if (isinstance(kw.value, ast.Name)
@@ -714,7 +806,9 @@ def test_every_product_client_is_constructed_with_a_read_bound():
             if not isinstance(node, ast.Call) or not _constructs_a_client(node, aliases):
                 continue
             found[rel] = found.get(rel, 0) + 1
-            if (not _carries_a_read_bound(node, _enclosing_function(node, parents))
+            if (not _carries_a_read_bound(
+                    node, _enclosing_function(node, parents), tree,
+                    rel == _RESOLVER_HOME)
                     and rel not in _BOUND_LIVES_ELSEWHERE):
                 offenders.append(f"{rel}:{node.lineno}")
 
@@ -877,7 +971,7 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         for parent in ast.walk(tree):
             for child in ast.iter_child_nodes(parent):
                 parents[child] = parent
-        return _carries_a_read_bound(call, _enclosing_function(call, parents))
+        return _carries_a_read_bound(call, _enclosing_function(call, parents), tree)
 
     assert _bound_in(
         "def f():\n"
@@ -961,6 +1055,57 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
             f"{src}"
             "    guarded_client(F, host='h', **socket_kwargs)\n"), \
             f"the name is {why}, so its bounds are unproven and must be refused"
+
+    # ⛔ A SHADOWED RESOLVER NAME (review cycle 3, MEASURED). `_is_the_resolver_call` matches the
+    # CALL by identifier, so a `def` of the same name certifies `{}` — module-level or
+    # function-local, and through the DIRECT spread as well as through a local built from it.
+    assert not _bound_in(
+        "def _bounded_server_socket_kwargs():\n"
+        "    return {}\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a MODULE-LEVEL `def` shadowing the resolver is refused — the name is not the "
+         "symbol, and `return {}` is the #3065 fail-open wearing the resolver's spelling")
+    assert not _bound_in(
+        "def _bounded_server_socket_kwargs():\n"
+        "    return {}\n"
+        "def f():\n"
+        "    guarded_client(F, host='h', **_bounded_server_socket_kwargs())\n"), \
+        ("the same shadow through the DIRECT call is refused too — the check sits before "
+         "both spread shapes, so neither short-circuits past it")
+    assert not _bound_in(
+        "_bounded_server_socket_kwargs = lambda: {}\n"
+        "def f():\n"
+        "    guarded_client(F, host='h', **_bounded_server_socket_kwargs())\n"), \
+        ("an ASSIGNED shadow is refused, not only a `def` — the binding-site family is "
+         "graded, so a lambda or a partial is the same bypass")
+    # …and the two LEGITIMATE bindings still pass, so the rule cannot be satisfied by
+    # refusing every mention: the import every production call site uses, and the resolver's own
+    # module, where the `def` IS the resolver.
+    assert _bound_in(
+        "def f():\n"
+        "    from tortoise.projection import _bounded_server_socket_kwargs\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("the IMPORTED resolver still passes — a function-local import is the binding at "
+         "every production call site")
+    _home_tree = ast.parse(
+        "def _bounded_server_socket_kwargs():\n"
+        "    return {}\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n")
+    _home_call = _spread_of(_home_tree)
+    _home_parents: dict[ast.AST, ast.AST] = {}
+    for _parent in ast.walk(_home_tree):
+        for _child in ast.iter_child_nodes(_parent):
+            _home_parents[_child] = _parent
+    assert _carries_a_read_bound(
+        _home_call, _enclosing_function(_home_call, _home_parents),
+        _home_tree, True), \
+        ("the resolver's OWN module still passes — there the `def` IS the resolver, which "
+         "is why the scan excludes that path rather than the shape")
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
@@ -1086,7 +1231,8 @@ def test_every_tool_surface_client_is_constructed_with_a_read_bound():
                     continue
                 found[rel] = found.get(rel, 0) + 1
                 if (not _carries_a_read_bound(
-                        node, _enclosing_function(node, parents))
+                        node, _enclosing_function(node, parents), tree,
+                        rel == _RESOLVER_HOME)
                         and rel not in _BOUND_LIVES_ELSEWHERE):
                     offenders.append(f"{rel}:{node.lineno}")
 
