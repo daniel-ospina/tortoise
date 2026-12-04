@@ -142,6 +142,7 @@ two mechanisms must not hold the same name — `tools/archive_surface.py` enforc
 """
 from __future__ import annotations
 
+import ast
 import html
 import inspect
 import re
@@ -420,11 +421,12 @@ NO_CONTAINER_YET = {
     # ⛔ WHY THE CONVERSION IS NOT A ONE-LINE DELEGATION — measured in #11609 lane P17, which
     # is why the reason is recorded as FOUR separate facts instead of "move the caller":
     #   (1) `write_knowledge_batch` and `tortoise_ingest` share an IMPLEMENTATION but not a
-    #       TRANSPORT. `TortoiseSDK.__init__` takes `db_path` / `TORTOISE_DB_URI` and nothing
-    #       endpoint-shaped, so the approved SDK method is a LIBRARY call over a DATABASE; the
-    #       caller (`tools/curate_graph.py`) reaches a REMOTE deployment over the MCP wire and
-    #       holds no database handle. "Same implementation, forwarded verbatim" is true and
-    #       does not make it a drop-in replacement.
+    #       TRANSPORT. `TortoiseSDK.__init__` takes `db_path` (and reads `TORTOISE_DB_URI`,
+    #       which may be a remote `rediss://` — see the disclosure on reason 1 below) and no
+    #       HTTP/MCP endpoint PARAMETER, so the approved SDK method needs a DATABASE HANDLE
+    #       in the calling process; the caller (`tools/curate_graph.py`) reaches a REMOTE
+    #       deployment over the MCP wire and holds none. "Same implementation, forwarded
+    #       verbatim" is true and does not make it a drop-in replacement.
     #   (2) The caller still names the tool, in the product package (`IngestWriter.TOOL`), and
     #       the CLI injects the MCP adapter — so the door has a LIVE caller by construction.
     #   (3) No REST route carries the structured bundle, so archiving removes the only path.
@@ -454,8 +456,9 @@ NO_CONTAINER_YET = {
     # ⛔ The precondition is MEASURED, not asserted — by
     # `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, not by this comment:
     # `IngestWriter` (`tortoise/curation.py`) writes through `tools/curate_graph.py`'s
-    # `_live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, the approved SDK
-    # row (`write_knowledge_batch`) runs SERVER-SIDE only (the SDK has NO endpoint), and no
+    # `_live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, no HTTP route
+    # serves the approved SDK row (`write_knowledge_batch` needs a DATABASE HANDLE — the SDK
+    # exposes no endpoint; `/v1/batches` is document capture), and no
     # REST route carries the structured bundle (`/v1/batches` is document capture). The
     # remaining work is a REST ingest route whose tenant filing is DELIBERATE, recorded on
     # #14919.
@@ -1295,11 +1298,30 @@ class _StubControlPlane:
     def __init__(self, default_id: str = "g_0123456789abcdef") -> None:
         self.default_id = default_id
 
-    def query(self, table, select=None, filters=None, **_kw):
+    def query(self, table, *, select=None, filters=None):
+        # ⛔ THE REAL SIGNATURE, not a tolerant copy (#11609 lane P17 review). This was
+        # `def query(self, table, select=None, filters=None, **_kw)` — positional-tolerant and
+        # it swallowed any unknown keyword — while the client it stands in for is
+        # `def query(self, table: str, *, select=…, filters=…)` and raises on an unmodelled
+        # kwarg. Measured consequence: renaming `graph_metadata`'s `select=` to `columns=`
+        # left this leg GREEN over a call the real client would fail, and so did dropping the
+        # row's `status='active'` filter — a regression `graph_metadata`'s own comment calls
+        # load-bearing. Both are reds now: the signature is the client's, and the contract is
+        # asserted rather than merely consumed.
         where = {k: v for k, _op, v in (filters or [])}
         if table == "organizations":
             rows = [{"id": where.get("id", "o"), "graph_name": "org_o"}]
         elif table == "graphs" and where.get("kind") == "default":
+            assert "id" in (select or ()), (
+                "`graph_metadata` no longer SELECTs `id` on the default-graph row. With the "
+                "real client the row would carry no `id`, so `stable_id` would be `None` — "
+                "a per-graph route would have no id to file under, which is this leg's own "
+                "subject. Re-derive reason 4")
+            assert ("status", "eq", "active") in (filters or ()), (
+                "`graph_metadata` no longer filters the default-graph row to "
+                "`status='active'`. Its own comment records why that is load-bearing: a "
+                "tombstoned row is not the default graph, so `stable_id` could name a "
+                "`status='deleted'` id that the record FK accepts")
             rows = [{"recording": None, "name": "Default",
                      "id": self.default_id, "namespace": "org_o"}]
         else:
@@ -1327,6 +1349,20 @@ def _resolve_default_row() -> dict:
     rows = graph_metadata(_StubControlPlane(), "o")
     assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
     return resolve_graph_target("o", "default", rows=rows)
+
+
+def _called_attributes(src: str) -> set[str]:
+    """Every attribute name that `src` actually CALLS (`x.foo(...)` → `"foo"`).
+
+    ⛔ A whole-file substring test cannot tell a call from a mention, and this repo names its
+    destinations in comments and docstrings constantly (#11609 lane P17 review). Grading the
+    PARSE means prose cannot red a leg and a real call cannot hide from one.
+    """
+    return {
+        node.func.attr
+        for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
 
 
 class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
@@ -1442,14 +1478,23 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
             # This one is semantic and is the real claim: no route in this module reaches
             # the approved method or the engine's `_ingest` at all.
-            assert "write_knowledge_batch" not in src, (
-                f"`{module}` calls the approved `write_knowledge_batch` — the REST ingest "
-                "destination this door is held for now EXISTS. Re-measure and archive")
-            # ⛔ RECEIVER-AGNOSTIC on purpose: the literal `"sdk._ingest("` this replaces
-            # was bound to the name `sdk`, so `_data_sdk(req)._ingest(…)`, `graph._ingest(…)`
-            # or `engine._ingest(…)` all evaded it while the leg stayed green. Nothing in
-            # either module calls `._ingest(` today, so widening the pattern costs no red.
-            assert not re.search(r"\._ingest\(", src), (
+            # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review). This was
+            # `assert "write_knowledge_batch" not in src`, a whole-file SUBSTRING test: any
+            # comment or docstring naming the destination — which this repo writes constantly
+            # — redded the leg with a message saying the module now *calls* it, so the leg
+            # published a false claim about a route that did not exist. Parsing the module for
+            # CALLS fixes both halves: prose cannot red it, and a real call cannot avoid it.
+            called = _called_attributes(src)
+            assert "write_knowledge_batch" not in called, (
+                f"`{module}` calls the approved `write_knowledge_batch`. That may clear ONE "
+                "of the four reasons this door is held for (reason 3) — ⛔ NOT the blocker as "
+                "a whole: re-measure reasons 1, 2 and 4, and note that a live caller still "
+                "reads this door. Archiving on this red alone removes the only path it has")
+            # ⛔ No route in either module reaches the engine's `_ingest` at all. Also graded
+            # on the CALL, for the same reason — and receiver-agnostically, because the
+            # literal `"sdk._ingest("` this replaces was bound to the name `sdk`, so
+            # `_data_sdk(req)._ingest(…)`, `graph._ingest(…)` or `engine._ingest(…)` evaded it.
+            assert "_ingest" not in called, (
                 f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
                 "structured bundle exists that is not a named REST ingest route. Read it "
                 "before concluding the door still needs to exist")
@@ -1489,9 +1534,9 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
 
         # ⛔ THE HANDOFF ITSELF, not two hand-written dicts standing in for it (#11609 lane
         # P17 review). The literals this replaced read back their own input — the same defect
-        # this class records 170 lines above — so a change to the row's `org_id` was ungraded
-        # while the leg stayed green. Feeding the PRODUCTION row exercises the handoff a
-        # per-graph route would actually make.
+        # this leg's own round-2 note records above — so a change to the row's `org_id` was
+        # ungraded while the leg stayed green. Feeding the PRODUCTION row exercises the
+        # handoff a per-graph route would actually make.
         assert default_row.get("org_id") == "o", (
             "`graph_metadata` no longer carries `org_id` on the default row — a per-graph "
             "route could not name its tenant even with the row in hand")
