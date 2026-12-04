@@ -120,10 +120,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ABOVE every row here. ⛔ `#14943`'s `+129` net (`196` added / `67` removed) is ALREADY in
     # the base this table was cut against (`f0753381ca` is an ancestor of the base), so it is
     # NOT a second rotation to add — `38201` → `38240` is the `+39` ALONE (measured at base and
-    # head for every row). The live addresses
-    # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260`, re-derived by CONTENT at
-    # this head. The document and this table moved TOGETHER. Each pinned fragment was grepped in
-    # `tortoise/sdk.py` and the pin re-anchored on the line that carries it — never by arithmetic.
+    # head for every row). The addresses that ROTATION produced were
+    # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260` — that head's, not this
+    # one's: all seven have moved since (the `#15117` `+13` among the moves), so the LIVE values are
+    # the rows below and never this list. The document and this table moved TOGETHER. Each pinned
+    # fragment was grepped in `tortoise/sdk.py` and the pin re-anchored on the line that carries it —
+    # never by arithmetic.
     # ⛔ EVERY `sdk.py` ROW BELOW MOVED +1 AT #14592, together and for ONE cause: that
     # branch's `_get_entity` label-set hunk adds one line above these addresses, so the
     # whole rotation is +1 and a per-row re-point would be nine chances to leave one
@@ -177,7 +179,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⚠️ AND THE SECOND HALF GETS ITS OWN ROW. Two cites in one sentence is how the `:38024` defect
     # survived: one number graded, its neighbour read by nothing. Here the document ALSO names the two
     # lines separately (the clearest prose for a reader), and each half is pinned on its own line so a
-    # later re-point of `:1381` alone reds on the row that grades it, not on a neighbour's.
+    # later re-point of `:1400` alone reds on the row that grades it, not on a neighbour's.
     (_SUBSTRATE, '`:1400`', _LIVE, 1400, ":data:`KIND_PROPERTIES` for the scope and for what a ``:Document``/"),
     # ⛔ The same parenthesis makes a NEGATIVE claim about two `sdk.py` addresses ("neither naming
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
@@ -202,15 +204,18 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
     # ⛔ THEN +29 AT #14796 ROUND 8: +22 for F1's two `SearchResult` fields and their `to_dict()`
     # emit, then +7 for that round's comment corrections in the same two blocks — this table and
-    # §1 of the brief must move TOGETHER, and both name `2981`/`2823`/`5110`/`5029` here.
-    # ⛔ AND +3 AT THE REBASE ONTO `0802c9836af`: main's inserts at `search_engine.py:5` and `:2426`
-    # sit above every row below, so all four moved again by CONTENT (`2978`→`2981`, `2820`→`2823`,
-    # `5107`→`5110`, `5026`→`5029`), and the brief's `:3190-3199` Cypher span is now `:3193-3202`.
-    # The `+29` above is the record of the intermediate tree, not a description of this one.
+    # §1 of the brief must move TOGETHER, and both name `2978`/`2820`/`5107`/`5026` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2981", _SE, 2981, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
     (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, 5110, "for rank, (pid, _score) in enumerate(ranked)"),
     (_M3_BRIEF, "`search_engine.py:5029`", _SE, 5029, "def rrf_fusion("),
+    # ⛔ AND THE ROW'S CYPHER RANGE WAS GRADED BY NOTHING (#15142 review round 3, P2). The `the leg`
+    # row states TWO addresses — `run_fts_query` at `:2981` and "Cypher at `:3193-3202`" — and only
+    # the first had a row above. `#15136`'s `search_engine.py` hunks moved both, so the range was
+    # re-pointed here and read by nothing: the same "one number graded, its neighbour read by
+    # nothing" shape this file's `:38024` note describes. Pinned on the range's FIRST line, which is
+    # the `CALL` the row itself quotes, so the next insert above it reds instead of shipping.
+    (_M3_BRIEF, "`:3193-3202`", _SE, 3193, "CALL db.idx.fulltext.queryNodes("),
     # ⛔ The brief's §6.2 pair was cited as `:247`/`:268` — BOTH point EARLIER, into §3 (which spans
     # `:222`-`:271`: the `jsonb` cost bullet, then a walk-seeds bullet's §1.5 headroom tail; §6.1
     # opens at `:294`, §6.2 at `:306`) — while the
@@ -231,12 +236,29 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # that IS the filter, so the next offset-only edit reds instead of shipping.
     # ⛔ AND +4 AGAIN AT #14721, for the same single cause as the four `_M3_BRIEF` rows above.
     (_EVIDENCE, "search_engine.py:3174-3189", _SE, 3174, "if label in _STATUS_FILTERED_LABELS"),
+    # ⛔ AND THE ROW'S SECOND NUMBER WAS GRADED BY NOTHING (#15142 review round 2, P2). The sentence
+    # above states two addresses — the range, and `_STATUS_FILTERED_LABELS`'s own declaration at
+    # `:148` — and only the range had a row. `#15136`'s first hunk is `@@ -5,6 +5,7 @@`, ONE line
+    # (`import contextlib`) at the top of the file, so everything below it (including this declaration,
+    # which sits far above
+    # the `+3` block) moved `+1` on its own, and the `:148` was left pointing at the COMMENT TAIL
+    # `#: added HERE too, or its terminal nodes stay search-visible.` MEASURED at this head:
+    # `grep -n '_STATUS_FILTERED_LABELS: tuple' tortoise/search_engine.py` -> `149:`.
+    (_EVIDENCE, "`_STATUS_FILTERED_LABELS`, `:149`", _SE, 149, "_STATUS_FILTERED_LABELS: tuple"),
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address
     # (`entity_verdict.py:43`) besides the pinned `sdk.py:22127`; the neighbour was unpinned, so a
     # rotation of `entity_verdict.py` under that cite would have moved it silently.
     (_INDEX, "`entity_verdict.py:43`", _EV, 43, "writing `dedup_reviewed='link'` is worse than inert"),
+    # ⛔ AND THIS PR'S OWN `#2684` RE-POINT WAS GRADED BY NOTHING (#15142 review round 3, P2). The
+    # `#2684 (Slice B)` row re-points the value-free refusal `extractor_v2.py:6022-6023` ->
+    # `:6049-6050`, and no row named either number, so the next insert above `extractor_v2.py:6049`
+    # would have re-staled the cite with nothing red — the exact class this table exists to close,
+    # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
+    # on the refusal statement the row quotes, re-derived by CONTENT at this head.
+    (_INDEX, "`extractor_v2.py:6049-6050`", "tortoise/extractor_v2.py", 6049,
+     "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
     # mechanical re-cut keyed on the constants (how this file's audit rows were removed on
     # 2026-11-23) drops them from a handful of rows to `0` while the documents still carry the
@@ -249,13 +271,20 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
     # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
-    # this branch's base (`8cc534c11bdb`), and `28907` both at the base this branch is cut from
-    # (`origin/main` `f0753381ca09`) and at this head — the move is `#14943`'s `+196/-67` on `sdk.py`,
-    # and this branch touches no `sdk.py` line. So it was stale on that base already, and following the
-    # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
-    # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
-    # this head's it is the `_belief_timeline` comment about an id-less stub. Same file, a function the
-    # cite's own sentence is not about.
+    # this branch's base (`8cc534c11bdb`), and `:28935` on `origin/main` (`0802c9836af8`), `:28969`
+    # at this head (this branch inserts 34 lines at `sdk.py:14262`) —
+    # the move is `#14943`'s `+196/-67` on `sdk.py`, and this branch touches no `sdk.py` line. So it
+    # was stale on that base already, and following the index chain landed inside `_belief_timeline`
+    # at every head measured here: at `8cc534c11bdb`'s `:28635` that line is `# CORRECTS chain so the
+    # timeline keeps the outdated belief (#1080)`, and at `origin/main`'s head `:28635` is the
+    # ROUTE-THEN-REFUSE comment (`# ... -[:aboutObject]->(o:Object) WHERE o.name = $topic OR`), `:28669`
+    # here, while the `_belief_timeline`
+    # comment about an id-less stub is the one at `:28697`. Same file, a function the cite's own
+    # sentence is not about. ⛔ This block's own `28907` claim was FALSE ON `main` (#15142 review
+    # round 3, P2) — `:28907` there is `{id, name, existing_id, existing_name, label, kind, method,
+    # similarity,` (`:28941` here), a signature continuation, and the unique `dedup_reviewed IS NULL`
+    # line is `:28969`
+    # — so the sentence contradicted the row five lines below it until this cut.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
     (_EV, '`sdk.py:28969`', _SDK, 28969, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
@@ -296,6 +325,25 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "def _live_call_tool(name: str"),
     (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:35959`", _SDK, 35959,
      "def write_knowledge_batch(self, bundle: dict"),
+    # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
+    # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
+    # measured here — `def list_knowledge(` is `:31422` at this head (`:31388` on `origin/main`,
+    # i.e. before this branch's 34-line `_whole_limit` insert at `sdk.py:14262`), so the cite was
+    # ~1083 lines wrong before `#15117` existed and
+    # no pin read it (`#15142` review round 1, P2). Pinned by content so the next re-point reds
+    # instead of shipping.
+    (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31422`)", _SDK, 31422,
+     'def list_knowledge(self, kind: str = "claim", *,'),
+    # ⛔ AND THE PAIR `#15142` RE-POINTED IN §5 HAD NO PIN EITHER (`#15142` review round 2, P2):
+    # the `mcp_server.py:4548`/`:4656` pair was re-pointed to `:4549`/`:4657` in the document AND in
+    # its second copy (`tests/test_substrate_map.py`), and NOTHING graded it — the exact
+    # "re-point nobody grades ships green" shape this file exists for, and the same commit added a
+    # row for `list_knowledge` for that reason. Each token below occurs exactly once in the
+    # document, so the uniqueness arm accepts them.
+    (_SUBSTRATE, 'mcp_server.py:4549', "tortoise/mcp_server.py", 4549,
+     '# prop named "error" must not suppress the onboarding observation.'),
+    (_SUBSTRATE, '`:4657`', "tortoise/mcp_server.py", 4657,
+     'D10 retires :Document —'),
 )
 
 
@@ -414,8 +462,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
-    assert len(_PINS) == 33, (
-        f"_PINS carries {len(_PINS)} rows, not 33 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 39, (
+        f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
