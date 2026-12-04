@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15147-finish-A-1796394068-p3712424-bd723b97",
+  "_sha": "e14b1c5a18fa4d9f0e8e24fd67646de055032e10",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15147-finish-A.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15147-event-lifecycle"
+    },
+    {
+      "kind": "sha",
+      "value": "5d49b7c7a2a17461c068fad4dde846b58daffd5d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15147-event-lifecycle"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 193,
+  "ended_at": 1796394261,
+  "exit_code": 0,
+  "heartbeat_at": 1796394261,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-finish-A-1796394068-p3712424-bd723b97",
+  "lease_until": 1796430861,
+  "pid": 3712424,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796394068,
+  "state": "DONE",
+  "tag": "15147-finish-A",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-event-lifecycle"
+}
