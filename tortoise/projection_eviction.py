@@ -437,7 +437,16 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     may be ``None``; passing the object straight through reaches
     ``float(org_used_mb)`` and raises ``TypeError``) or the door's meter;
     ``org_target_mb`` is the target it wants the org under — the CAP for headroom,
-    or ``refuse_at`` for the bare minimum that stops the refusal. Handing in
+    or a figure **strictly BELOW ``refuse_at``** for the bare minimum that
+    actually admits. ⛔ **NOT ``refuse_at`` ITSELF (review round 10, P1).** The
+    gate admits only while ``used < refuse_at``, and this function returns the
+    figure that lands the org exactly ON its target — so passing the stop as the
+    target returns a figure that sheds the graph's coldest nodes and is refused
+    on arrival: eviction with no admission at the end of it, which is the outcome
+    the paragraph above exists to prevent. **The stop is a BOUNDARY, never a
+    target**; the measurement tool publishes that boundary figure as
+    ``per_graph_target_at_stop_boundary_mb`` beside the boolean saying whether it
+    admits, precisely because a caller will otherwise take it for one. Handing in
     ``(allowance, refuse_at)`` in the reading's place makes the excess NEGATIVE,
     which returns the graph's whole size, which passes an empty pass off as a
     success.

@@ -252,6 +252,15 @@ before an arm can be justified.
     null` is a diagnosis rather than a hole);
   * **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
     signal could not key).
+* **The stop is a BOUNDARY, never a target** (review round 10). `shed_target_mb`
+  returns the figure that lands the org exactly ON its target, and the gate admits
+  only while `used < refuse_at` — so a caller who passes `refuse_at` as the target
+  sheds the graph's coldest nodes and is REFUSED on arrival. The function's own
+  docstring said the opposite ("the bare minimum that stops the refusal"), which is
+  the sentence a `#13103` implementer reads first; it now says a figure strictly
+  below the stop and names the stop as a boundary. This is the same claim rounds 8
+  and 9 corrected in this document and in `stage_c_units`, in the one place it was
+  still wrong.
 * **The read-only promise covers the FIRST QUERY too, not only the OPENER**
   (review round 8). The flag pair below makes `FalkorProjection.__init__`
   write-free, and that was measured at the OPEN — which is not where the next
