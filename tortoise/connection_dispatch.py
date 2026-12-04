@@ -1768,6 +1768,10 @@ def question_scope(embed_list: Mapping,
     Returns ``[{subject, assertions: [{index, section, content, tokens, names,
     source_ref, kinds, token_seq, answer}]}]`` with only scopes holding at least TWO assertions (a one-
     assertion scope cannot contradict anything). Sorted, so the plan is reproducible.
+    ⛔ ``kinds`` IS CONDITIONAL, unlike the rest: :func:`_rows_with_kinds` sets it only when
+    the batch's entities declare a kind, so a caller must read it as optional
+    (``a.get("kinds") or frozenset()``, which is what :func:`_triage_one` does) — requiring it
+    would lose the arm for every caller that names its constraints directly.
 
     ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
     round 4, finding 2). An earlier spelling of this line listed four keys and omitted

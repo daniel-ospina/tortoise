@@ -12067,12 +12067,12 @@ _INDEX_ROW_ANCHORS: tuple[_IndexRowAnchor, ...] = (
     # document, so mutating THIS clause (`opens `:28598`` -> `:28597`) left `485 passed`
     # (MEASURED, round 3). The bare `is `:28635` at THIS head` had no reader at all.
     (
-        "the `_list_dedup_candidates` signature the row says opens `:28922`",
+        "the `_list_dedup_candidates` signature the row says opens `:28926`",
         r"`_list_dedup_candidates` opens `:(?P<n>\d+)`",
         "def _list_dedup_candidates(",
     ),
     (
-        "the `limit:` continuation line the row says is `:28923`",
+        "the `limit:` continuation line the row says is `:28927`",
         r"\(`:(?P<n>\d+)` is its `limit:` line\)",
         # ⛔ A TWO-LINE FRAGMENT, not the bare continuation: `limit: int = 50) ->
         # list[dict]:` also occurs at `:28235` (`def _belief_timeline(...)`), so as a single
@@ -12082,7 +12082,7 @@ _INDEX_ROW_ANCHORS: tuple[_IndexRowAnchor, ...] = (
         ("limit: int = 50) -> list[dict]:", '"""Review queue for dedup candidates'),
     ),
     (
-        "the filter`s ONLY-occurrence cite the row says is `:28959` at THIS head",
+        "the filter`s ONLY-occurrence cite the row says is `:28963` at THIS head",
         r"`dedup_reviewed IS NULL` is `:(?P<n>\d+)` at THIS head",
         "dedup_reviewed IS NULL",
     ),
@@ -12131,9 +12131,9 @@ _INDEX_ROW_ANCHOR_LABELS = frozenset({
     "the `_logger.warning(` line named beside the stale pair",
     "the `docs/00_index.md` capstone row's meta-fold `stats` cite",
     "the `docs/00_index.md` `#12296` row's dedup-filter cite",
-    "the `_list_dedup_candidates` signature the row says opens `:28922`",
-    "the `limit:` continuation line the row says is `:28923`",
-    "the filter`s ONLY-occurrence cite the row says is `:28959` at THIS head",
+    "the `_list_dedup_candidates` signature the row says opens `:28926`",
+    "the `limit:` continuation line the row says is `:28927`",
+    "the filter`s ONLY-occurrence cite the row says is `:28963` at THIS head",
     "the `sdk.py:147` `#14381` insert",
     "the `org_info` span's START",
     "the `org_info` span's END",
