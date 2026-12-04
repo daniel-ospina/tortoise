@@ -1,0 +1,48 @@
+# Dependabot — grouped updates only.
+#
+# WHY THIS FILE EXISTS (#15305): without it Dependabot ran CONFIGLESS and opened one
+# PR per (ecosystem x directory x advisory), so a single bump family arrived as three
+# PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
+# all 3.4.6 -> 3.4.10. The three were independent, so a partially-merged batch could
+# leave `fastmcp` and `fastmcp-slim` on DIFFERENT versions — and the two are pinned in
+# LOCKSTEP on purpose (client/pyproject.toml: "pin matches tortoise-graph's
+# fastmcp==3.4.6 — protocol/API lockstep between client and server").
+#
+# TWO ECOSYSTEMS IS CORRECT, NOT DUPLICATION:
+#   * root `/` — `uv`. The single dependency source is pyproject.toml -> uv.lock
+#     (requirements.txt is GENERATED from uv.lock by `uv export --frozen`, and its own
+#     header says never to hand-edit a pin). It is deliberately NOT listed as `pip`:
+#     a pip entry at `/` would open PRs against that generated file and duplicate the
+#     uv entry — the same class of noise this file removes.
+#   * `/client` — `pip`. A separate distribution (`tortoise-client`, own pyproject, own
+#     build via client/build_client.sh, published to PyPI, verified by
+#     `client/verify_client.sh`). It is not a uv workspace member and does not appear
+#     in the root uv.lock, so the root `uv` entry cannot update it.
+#
+# `groups:` collapse the MCP-server family into ONE PR per ecosystem. `patterns` are
+# matched per ecosystem, so the group catches `fastmcp`, `fastmcp-slim`, and any
+# `mcp`-prefixed sibling (e.g. `mcp`) the moment one is declared directly.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # One grouped PR per ecosystem; a low ceiling so duplicates cannot pile up.
+    open-pull-requests-limit: 3
+    groups:
+      mcp-server-stack:
+        patterns:
+          - "fastmcp*"
+          - "mcp*"
+
+  - package-ecosystem: "pip"
+    directory: "/client"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      mcp-server-stack:
+        patterns:
+          - "fastmcp*"
+          - "mcp*"
