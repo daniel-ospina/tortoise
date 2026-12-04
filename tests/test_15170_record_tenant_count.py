@@ -259,8 +259,13 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
     # that scoped FIRST still satisfied it. The claim is an ORDER between three
     # events, so it is asserted as one (#15176 review P2).
     stmts = [s for s, _ in armed["conn"].statements]
+    #: The SAME predicate the bound pin below uses, not a literal `"count(*)"`:
+    #: a respelled raw count (`COUNT(*)`, `count(1)`) does not contain that
+    #: literal, so it rode past this claim — measured on #15271: an unscoped
+    #: `SELECT COUNT(*)` inserted AFTER `scope_connection()` left the suite
+    #: green, while the lowercase spelling reddened it (#15271 review).
     raw_counts = [i for i, s in enumerate(stmts)
-                  if "count(*)" in s and "WHERE org_id = %s" not in s]
+                  if _COUNTS_SQL(s) and "WHERE org_id = %s" not in s]
     scoped_counts = [i for i, s in enumerate(stmts)
                      if "WHERE org_id = %s AND graph_id = %s" in s]
     guc = [i for i, s in enumerate(stmts) if "app.current_org_id" in s]
