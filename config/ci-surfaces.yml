@@ -576,9 +576,13 @@ version: 1
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — this lane's ONE added `core` row takes the
 # split from `six at 793.7 / six at 793.8` to `ten at 793.9 / two at 794.0` — and the re-derived sentence above states it. ⛔ THE `2.0` BESIDE THE ADDED
-# ROWS is stated beside them and GRADED BY NO PIN: `_row_claims` does read the files (they are named in the graded clause), but
-# `_carry_row_claims` is blind to the row's own weight, so that figure is
-# GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
+# ROWS is stated beside them and GRADED BY NO PIN: `_row_claims` does read the files (they are named
+# in the graded clause), but `_carry_row_claims` reads only a CARRY-SHAPED claim (`… carry an
+# explicit `2.0` `durations` row`) and this header spells none — measured at this head, its
+# `positive` map is EMPTY — so the `2.0` AS SPELLED HERE is GRADED-OR-ABSENT's failing half on that
+# arm: stated, and read by nothing. ⛔ And the arm is NOT weight-blind: a carry-shaped restatement
+# WOULD be graded (a stated `2.0` beside a row moved to `3.1` reds `_carry_row_claim_violations`), so
+# nothing here says weights are ungraded — only that this seat's spelling reaches no grader; and what `#15125`'s
 # landing changed is `surfaces`, by those three `core` registrations only (`surfaces` at this head
 # are `main`'s PLUS this lane's ONE added `core` registration, measured) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
