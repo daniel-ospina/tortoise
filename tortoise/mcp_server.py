@@ -1484,7 +1484,7 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
 
     The source of truth is the registry entry's own retry-safety declaration:
     ``ToolDefinition.idempotent`` (#4122), read through the derived
-    ``entry.annotations.idempotentHint`` (``annotations_for_risk`` returns the
+    ``entry.annotations.idempotent_hint`` (``annotations_for_risk`` returns the
     declared value when the entry sets one, else the tier's default — ``write``
     defaults to ``False``). It already exists and is already maintained per
     tool: ``tortoise_create_point`` declares ``idempotent=True`` (content-hash
@@ -1503,7 +1503,7 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     entry = get_tool_by_name().get(name)
     if entry is None:
         return False
-    if not entry.annotations.idempotentHint:
+    if not entry.annotations.idempotent_hint:
         return False
     # The declaration says the OPERATION converges; the ARGUMENTS decide whether
     # this CALL does. Both must hold.
