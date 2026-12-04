@@ -669,27 +669,28 @@ def _isolate_process_env():
             os.environ[k] = v
 
 
-@pytest.fixture(autouse=True)
-def _isolate_shared_graph_connections():
-    """⛔ THE #10893 SHARED GRAPH CONNECTION MUST NOT CROSS TESTS.
-
-    `tortoise.projection` caches ONE graph client (and pool) per endpoint for
-    the life of the process, which is the point of the fix. In a test process
-    that makes the cache a piece of state every test in the shard shares: a
-    test that counts pools, asserts a socket identity, or closes `proj.db`
-    directly would become order-dependent, and one test's leftover client would
-    silently serve the next test's endpoint.
-
-    Reset per test, exactly like the coalescing gate above (`#10893`'s other
-    process-global). Imported lazily: `tortoise.projection` is heavy, and a
-    module-scope import here would also reorder the suite's own import graph.
-    """
-    yield
-    try:
-        from tortoise.projection import reset_shared_server_clients
-    except Exception:                     # pragma: no cover - import shape only
-        return
-    reset_shared_server_clients()
+# ⛔ NO process-global reset for `#10893`'s shared graph connection here, and the
+# reason is MEASURED rather than assumed. A per-test autouse
+# `reset_shared_server_clients()` was added in review cycle 4 (on the theory that
+# a process-global cache is state every test in a shard shares) and REMOVED here:
+# with it, a full fast shard run (`python-ci.yml` shard `a`, 110 files) failed FOUR
+# tests — a DIFFERENT fourth one on each run (`test_6110_key_identity`'s key-index
+# seek, then `test_w4_why_enrichment`'s bounded batch read) — while base
+# `82abff163863` failed only the three that are base-owned. Disabling this fixture
+# made the same run fail exactly those three again:
+#
+#     with the fixture   : 4 failed (…+ a different extra each run), 4711 passed
+#     without it         : 3 failed (all base-owned),                  4712 passed
+#
+# Closing a client the cache published, from a teardown that runs after EVERY
+# test, hands an occasional later test a handle something else still holds. The
+# cross-file contamination the fixture was meant to prevent did not materialise in
+# that run, and a flake is a worse failure mode than the hypothetical it guarded.
+#
+# WHAT ISOLATES THE CACHE INSTEAD: the tests that need a clean one reset it
+# themselves (`tests/test_10893_shared_graph_connection.py`'s own autouse fixture,
+# and `tests/test_13722_projection_open_round_trips.py`'s explicit reset before it
+# measures a stamped pool), which is where the requirement actually exists.
 
 
 @pytest.fixture(autouse=True)
