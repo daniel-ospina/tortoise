@@ -1542,6 +1542,57 @@ def test_a_probe_that_RAISED_is_not_published_as_record_held(monkeypatch):
         "a pass that removed something must never read as an instrument failure")
 
 
+def test_an_unusable_figure_is_refused_and_a_failed_QUOTA_CHECK_is_not_a_refusal(
+        monkeypatch, tmp_path, capsys):
+    """⛔ TWO WAYS A BAD ALLOWANCE USED TO ESCAPE THE EXIT-CODE CONTRACT.
+
+    (review round 12, P2-1) `--cap-mb` went straight into the gate as an allowance,
+    so `-20`, `nan` or `inf` reached `allowance_gate`'s FAIL-CLOSED arm —
+    `QuotaCheckError`, a SIBLING of the `QuotaExceededError` stage B caught — and
+    left `main` as a traceback: exit 1, which is not in this tool's closed
+    vocabulary (0 measured · 2 usage or refusal · 3 could not measure), with no
+    report written, and only after the graph had been reset and swept under
+    `--execute`.
+
+    Both halves are pinned here: the INPUT is refused as usage (exit 2, before
+    anything dials), and — for every other way the gate's check can fail — the arm
+    publishes `admitted: None`, never `False` (nothing was refused) and never a
+    traceback.
+    """
+    import tortoise.projection as projection_module
+    from tortoise.quota import QuotaCheckError
+
+    tool = _tool()
+    opened: list[dict] = []
+    monkeypatch.setattr(projection_module, "FalkorProjection",
+                        lambda **kw: opened.append(kw) or _FakeProj())
+
+    for bad in ("-20", "nan", "inf", "0"):
+        code = tool.main(["--graph", "sha13989a", "--org", "o",
+                          "--cap-mb", bad, "--points", "4", "--hubs", "0",
+                          "--sources", "0", "--port", "16393"])
+        assert code == 2, f"--cap-mb {bad} answered {code}, not 2 (usage)"
+        assert "cannot be one" in capsys.readouterr().err
+    assert opened == [], (
+        "a refused figure still OPENED the projection — the guard must fire before "
+        f"anything dials: {opened}")
+
+    # …and the OTHER failure mode: the gate's check itself failing. Patched at its
+    # own seam so the arm sees the sibling exception rather than the refusal.
+    def boom(*_a, **_k):
+        raise QuotaCheckError("allowance unreadable")
+
+    monkeypatch.setattr("tortoise.allowance_gate.enforce_allowances", boom)
+    out = tool.stage_b_reread(org_recorded_mb=23.0, sweep_live_mb=23.0,
+                              now_live_mb=23.0, after_live_mb=17.0, cap_mb=20.0,
+                              org_id="o")
+    for label in ("today_reader", "delta_refresh"):
+        arm = out[label]
+        assert arm["admitted"] is None, (
+            f"{label} published a REFUSAL for a check that never answered: {arm}")
+        assert "fail-closed" in arm["error"], arm
+
+
 def test_a_store_that_refuses_the_second_open_or_the_fixture_answers_3(
         monkeypatch, tmp_path, capsys):
     """⛔ THE SECOND OPEN AND THE FIXTURE ARE INSIDE THE EXIT-CODE CONTRACT.

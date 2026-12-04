@@ -88,6 +88,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -744,7 +745,7 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
     from unittest.mock import patch
 
     from tortoise import allowance_gate
-    from tortoise.quota import QuotaExceededError
+    from tortoise.quota import QuotaCheckError, QuotaExceededError
 
     figure = float(org_recorded_mb)
     gauge = {
@@ -790,6 +791,20 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
             except QuotaExceededError as exc:
                 outcomes[label] = {"admitted": False, "meter_mb": meter_mb,
                                    "error": str(exc)[:240]}
+            except QuotaCheckError as exc:
+                # ⛔ A CHECK THAT FAILED IS NOT A REFUSAL (review round 12, P2-1).
+                # `QuotaCheckError` is the gate's FAIL-CLOSED arm ("quota counting/
+                # config failed — never pass"), a SIBLING of `QuotaExceededError`,
+                # not a subclass. Catching only the latter let a bad allowance (an
+                # unvalidated `--cap-mb` of `-20`, or `nan`) escape `main` as a
+                # traceback — exit 1, outside this tool's closed vocabulary (0
+                # measured · 2 usage or refusal · 3 could not measure) and with no
+                # report written, after the graph had already been reset and swept
+                # under `--execute`. `admitted: None` is the honest value: nothing
+                # was refused, the gate could not be asked.
+                outcomes[label] = {"admitted": None, "meter_mb": meter_mb,
+                                   "error": f"quota check failed (fail-closed): "
+                                            f"{str(exc)[:220]}"}
 
     _arm("today_reader", figure)
     _arm("delta_refresh", derived)
@@ -1372,6 +1387,20 @@ def main(argv: list[str] | None = None) -> int:
             f"(or export ${PORT_ENV}).",
             file=sys.stderr)
         return 2
+
+    # ⛔ A FIGURE THAT CANNOT BE A FIGURE IS A USAGE ERROR, not a traceback later
+    # (review round 12, P2-1). `--cap-mb` reaches the gate as an allowance, and
+    # `nan`/`inf`/a negative reach `QuotaCheckError` — the gate's fail-closed arm —
+    # which used to escape `main` as exit 1 with no report. Refused here, before
+    # anything dials, so the tool's closed vocabulary holds for every input.
+    for flag, value, strict in (("--cap-mb", args.cap_mb, True),
+                                ("--retired-mb", args.retired_mb, False),
+                                ("--shed-mb", args.shed_mb, False)):
+        if not math.isfinite(value) or (value <= 0 if strict else value < 0):
+            print(f"refusing {flag} {value!r} — it must be a finite "
+                  f"{'positive' if strict else 'non-negative'} number of MB; a "
+                  f"figure that cannot be one is not a measurement", file=sys.stderr)
+            return 2
 
     if protected_name(args.graph) and args.mean_it != args.graph:
         print(f"refusing to address {args.graph!r} — it is a protected graph name "

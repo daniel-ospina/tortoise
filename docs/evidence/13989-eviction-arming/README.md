@@ -76,12 +76,21 @@ the real post-sweep flow
 `unresolvable` on `proj` — so the field cannot be a constant. The non-vacuity
 conclusion therefore rests on those tests, not on this run.
 
-⚠️ **`_HANDLE_GUARD_ENFORCES` is `False` today** (measure mode), so the delete
-through `proj.g` is counted and logged, not refused. When §17.1 PART 2 flips it,
-an undeclared `DETACH DELETE` at `proj.g` will **raise**
-(`DirectCacheWriteRefused`) — the eviction executor writes the cache directly
-with no declared lane. An arm-shaped fix must therefore route through
-`proj.db.select_graph(...)` or declare a lane. ⛔ **Not by copying
+⚠️ **The handle-level guard does NOT refuse today** (`#9124` part 2), so the delete
+through `proj.g` is COUNTED AND LOGGED, not refused. ⛔ **Check that state through
+the census, not by grepping a constant: round 12 measured that
+`_HANDLE_GUARD_ENFORCES` — the name this paragraph used, and the name the projection
+docstrings still use in prose — is DEFINED NOWHERE in `tortoise/`**
+(`grep -rn '_HANDLE_GUARD_ENFORCES *=' tortoise/` is empty), so an implementer
+following it establishes nothing. The two checkable facts are
+`tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the census that
+today records the violation and logs it — and
+`tortoise/projection/__init__.py:4349` `DirectCacheWriteRefused`, the exception the
+statement door raises once it is armed. An undeclared `DETACH DELETE` at `proj.g` is
+that violation: the eviction executor writes the cache directly with no declared
+lane. So an arm-shaped fix must route through `proj.db.select_graph(...)`, or
+declare a lane — and it is the CENSUS, not a constant, that tells you whether the
+guard is armed at your head. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client
 (`_connection()` in `tools/cache_eviction_census.py:228-232`, returning
