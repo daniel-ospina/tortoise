@@ -585,6 +585,46 @@ def _binds_through_an_import(tree: ast.AST, name: str) -> bool:
     return False
 
 
+def _nested_mutation_exists(scope: ast.AST, name: str) -> bool:
+    """Is ``name`` MUTATED inside a nested scope of ``scope``?
+
+    ⛔ ``_own_scope_nodes`` SKIPS NESTED SCOPES, SO A NESTED WRITE IS INVISIBLE (review cycle 6,
+    MEASURED). Skipping is right for STORES — a nested scope binds its own names, which is why the
+    census is scoped — but a nested function can MUTATE the dict it closes over, and the same skip
+    hid that too:
+
+        socket_kwargs = _bounded_server_socket_kwargs()
+        def _strip():
+            socket_kwargs.pop('socket_timeout', None)   # a nested write, invisible
+        _strip()
+        guarded_client(F, host='h', **socket_kwargs)    # scan said BOUNDED
+
+    Measured ACCEPTED before this arm existed, in four forms (a nested ``def``, a nested lambda body,
+    a nested default argument, and the module-scope-helper spelling that is the most plausible of
+    them). Only the SINKS are refused — attribute access (``.pop``/``.clear``/``.update``), a
+    subscript, and a nested rebinding — so a nested READ (``return dict(socket_kwargs)``, or a
+    ``**`` spread) still passes and this does not become a blanket refusal of nested scopes.
+    """
+    own_ids = {id(node) for node in _own_scope_nodes(scope)}
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(scope):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    for node in ast.walk(scope):
+        if id(node) in own_ids:
+            continue
+        if not (isinstance(node, ast.Name) and node.id == name):
+            continue
+        if not isinstance(node.ctx, ast.Load):
+            return True                     # a nested rebinding or `del`
+        parent = parents.get(node)
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return True                     # x.pop / x.clear / x.update
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            return True                     # x['k'] = ... / del x['k']
+    return False
+
+
 def _binds_through_a_pattern(tree: ast.AST, name: str) -> bool:
     """Does a `match` pattern in ``tree`` bind ``name``?
 
@@ -860,6 +900,11 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     # absent from `mentions` and `len(stores) == 1` still holds while the pattern's own `{}` reaches
     # the constructor. Same family as the `for`/`with`/`except` targets above, refused the same way.
     if _binds_through_a_pattern(scope, name):
+        return False
+    # ⛔ AND A NESTED WRITE IS THE FOURTH (review cycle 6, MEASURED): the own-scope census that stops
+    # a nested STORE proving this scope also hides a nested MUTATION of the dict we do read. See
+    # `_nested_mutation_exists` — only sinks refuse, so a nested read still passes.
+    if _nested_mutation_exists(scope, name):
         return False
     # ⛔ AN IMPORT ALIAS IS THE THIRD BINDING THIS WALK CANNOT SEE (review cycle 5, MEASURED):
     # `from imphelper import EMPTY as socket_kwargs` and `import empty as socket_kwargs` bind through
@@ -1607,6 +1652,68 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         "    socket_kwargs = _bounded_server_socket_kwargs()\n"
         "    guarded_client(F, host='h', **socket_kwargs)\n"), \
         "an unrelated import is not a rebinding of the spread's name"
+
+    # ⛔ A NESTED WRITE IS A MUTATION THE OWN-SCOPE CENSUS CANNOT SEE (review cycle 6, MEASURED).
+    # `_own_scope_nodes` skips nested scopes so a nested STORE cannot prove this scope — the same
+    # skip hid a nested MUTATION of the very dict this scope passes to the constructor.
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def _strip():\n"
+        "        socket_kwargs.pop('socket_timeout', None)\n"
+        "    _strip()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a nested `def` that pops the bound is refused — the closing scope reads the SAME "
+         "dict, so a nested sink is a mutation of what the constructor receives")
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    _s = lambda: socket_kwargs.clear()\n"
+        "    _s()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "the same mutation inside a nested LAMBDA body is refused"
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def _d():\n"
+        "        del socket_kwargs['socket_timeout']\n"
+        "    _d()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a nested SUBSCRIPT delete is refused — the `del` targets the Name through the Subscript"
+    assert not _bound_in(
+        "_TCP = _bounded_server_socket_kwargs()\n"
+        "def _poison():\n"
+        "    _TCP.pop('socket_timeout', None)\n"
+        "_poison()\n"
+        "guarded_client(F, host='h', **_TCP)\n"), \
+        ("the module-scope-helper spelling is refused too — the most plausible of the four, and "
+         "the one a reviewer reproduced end-to-end through the live scan")
+    # …and a nested READ is still a read, so this is not a blanket refusal of nested scopes.
+    assert _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def _peek():\n"
+        "        return dict(socket_kwargs)\n"
+        "    _peek()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a nested READ that copies the dict still passes — only sinks refuse, so a helper that "
+         "inspects the bounds is not collateral damage")
+
+    # ⛔ A `global` REBINDING, the arm that had NO fixture (review cycle 6, MEASURED): removing the
+    # `global`/`nonlocal` refusal left this whole test GREEN, yet it is load-bearing — without it
+    # this shape is ACCEPTED and the constructor receives `{}`.
+    assert not _bound_in(
+        "socket_kwargs = {}\n"
+        "def f():\n"
+        "    global socket_kwargs\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def poison():\n"
+        "        global socket_kwargs\n"
+        "        socket_kwargs = {}\n"
+        "    poison()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a `global` rebinding from a nested scope is refused — the construction's local is "
+         "reassigned to `{}` after it was resolved, and this arm is the only thing refusing it")
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
