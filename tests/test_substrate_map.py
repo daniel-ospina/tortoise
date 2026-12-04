@@ -2143,16 +2143,24 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     same addresses), #12015's edge-vector prose — three lines in
     that same `hosted_backup.py` bound plus one in `tortoise/cache_projection.py`
     (another file the population had not previously reached) — and **#11928**'s
-    three lines in `tortoise/live.py:1371,1381` and
+    three lines in `tortoise/live.py:1390` and `:1400` and
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4657`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38311` and `_file_human_approval`'s `:38353`
+    docstring at `tortoise/sdk.py:38315` and `_file_human_approval`'s `:38357`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4549` is the `# prop named "error"` comment, the prose is at `:4657`;
-    the two `:Document` docstring lines are `:38311` / `:38353`), the eighth, whose `Args:` block for
+    the two `:Document` docstring lines are `:38315` / `:38357` — ⛔ and these four
+    addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
+    copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
+    and nineteen lines off, because a previous round added only `#15076`'s `+34` to
+    the numbers the document carried and missed `#15136`'s `+4` `sdk.py` insert (and
+    never re-derived the `live.py` pair at all).
+    `test_the_move_lists_own_document_cites_name_the_lines_that_carry_it` pins all
+    four by content, so this copy can no longer rot silently while the document's
+    copy stays graded), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
@@ -2352,6 +2360,66 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
         "`entity_reads.py` and the `(:Document:Source)` shape `hosted_api.py` names) — "
         "the exclusion argument needs re-measuring (§5), never the assertion widening"
     )
+
+
+#: The four `:Document` lines §5's move list names, as `(file, line, fragment)`.
+#:
+#: The move-list docstring above is §5's hand-maintained SECOND COPY — its own words —
+#: and, unlike the document's copy, no row graded it. That is how it shipped citing
+#: `sdk.py:38311`/`:38353` (both `Args:` lines, four lines above the `:Document` ones)
+#: and `live.py:1371,1381` (nineteen lines above), while `test_12184_shifted_cites`
+#: was green over the document's correct `:38315`/`:38357`/`:1390`/`:1400`. Pinned BY
+#: CONTENT, the way that table grades the document's copy: the number is a claim about
+#: a line, so what is checked is the line.
+_MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str], ...] = (
+    ("tortoise/sdk.py", 38315, "``:Document`` node)."),
+    ("tortoise/sdk.py", 38357, "``:Document`` node)."),
+    ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through"),
+    ("tortoise/live.py", 1400, "for what a ``:Document``/"),
+)
+
+
+def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> None:
+    """Fails if the move list above names a line that does not carry `:Document`.
+
+    Reachable — and it WAS the shipped state at `#15109`: the move list cited
+    `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
+    `record_decision` and `_file_human_approval` (the `:Document` lines are four
+    below, at `:38315` and `:38357`), and `tortoise/live.py:1371,1381`, which are
+    `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and an unrelated `#:` comment (the
+    two `:Document` lines are `:1390` and `:1400`). Every suite was green: the
+    document's copy is graded by `test_12184_shifted_cites`, this file's copy by
+    nothing, and this very docstring's own text says the two "must state the same
+    addresses".
+
+    A reader re-examining the no-regex-check decision follows these pointers as the
+    evidence for the population it counts, so a wrong one sends them to prose that
+    does not mention the label at all — the `#14063` class, in the copy nobody read.
+    Re-derive by CONTENT (grep the fragment, re-anchor on the line that carries it),
+    never by adding a constant to the old number: that arithmetic is what produced
+    the four-line miss (this copy took `#15076`'s `+34` but not `#15136`'s `+4`).
+    """
+    docstring = test_the_document_label_prose_count_is_the_LINE_count.__doc__ or ""
+    assert "eighth" in docstring, (
+        "§5's move-list docstring is gone or was rewritten — this pin reads it; "
+        "re-state the move list rather than deleting it"
+    )
+    for path, line, fragment in _MOVE_LIST_DOCUMENT_CITES:
+        assert f":{line}" in docstring, (
+            f"the move list no longer states `{path}:{line}` — re-state the address "
+            "rather than dropping it, or move this table in the same commit"
+        )
+        text = (REPO / path).read_text(encoding="utf-8").splitlines()
+        assert line <= len(text), (
+            f"the move list cites `{path}:{line}`, but that file has only "
+            f"{len(text)} lines"
+        )
+        assert fragment in text[line - 1], (
+            f"the move list cites `{path}:{line}` for {fragment!r}, but that line is "
+            f"{text[line - 1].strip()[:90]!r} — re-measure the pointer by CONTENT and "
+            "fix BOTH copies (§5 and this docstring), never add a constant to the "
+            "old number"
+        )
 
 
 #: The prefixes a second population has been measured in FRONT of the pinned span while the
