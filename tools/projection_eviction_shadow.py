@@ -1164,6 +1164,32 @@ def count_nodes(proj: Any) -> int | None:
 PORT_ENV = "TORTOISE_TEST_DOCKER_PORT"
 FALLBACK_PORT = 16393
 
+#: Where a resolved port came from. ⛔ ``"fallback"`` is a GUESS — nothing named it,
+#: so this run has no evidence the graph behind it is ours — and a guess must never
+#: authorise a MUTATION. Measuring on it is allowed (a box that really does serve
+#: 16393 is a legitimate target for a read); resetting it is refused in `main`.
+PORT_SOURCE_FLAG = "flag"
+PORT_SOURCE_ENV = "env"
+PORT_SOURCE_FALLBACK = "fallback"
+
+
+def resolved_port(explicit: int | None) -> tuple[int, str]:
+    """``(port, source)`` for the run — ``source`` is one of the three above.
+
+    ⛔ THE SOURCE IS PART OF THE ANSWER, not decoration: ``--execute``
+    ``GRAPH.DELETE``s and repopulates whatever answers on the resolved port, so
+    "I was told this port" and "I guessed this port" must not be the same value.
+    `tools/test_lane.py::pick_port` hands out the first FREE port in
+    16390–16499, so the fallback can be a SIBLING lane's live container: reading
+    it publishes another lane's numbers, and resetting it destroys that lane's
+    graph.
+    """
+    if explicit is not None:
+        return explicit, PORT_SOURCE_FLAG
+    if (os.environ.get(PORT_ENV) or "").strip():
+        return default_port(), PORT_SOURCE_ENV
+    return FALLBACK_PORT, PORT_SOURCE_FALLBACK
+
 
 def default_port() -> int:
     """The port to measure when the caller names none.
@@ -1247,10 +1273,31 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.port is None:
         try:
-            args.port = default_port()
+            args.port, port_source = resolved_port(None)
         except ValueError as exc:
             print(f"refusing to guess the port: {exc}", file=sys.stderr)
             return 2
+    else:
+        port_source = PORT_SOURCE_FLAG
+
+    # ⛔ A GUESSED PORT MUST NOT AUTHORISE A WRITE. The fallback is this tool's own
+    # historical literal, and `test_lane.py::pick_port` publishes lanes on the same
+    # 16390–16499 range, so `--execute` there can `GRAPH.DELETE` a SIBLING lane's
+    # graph and publish its figures as this one's. Read-only measurement on the
+    # fallback stays legal (a box that really serves it is a real target); the
+    # MUTATING mode requires a port something named — the env `test_lane.py` exports
+    # or an explicit flag. Fail closed, and say which.
+    if args.execute and port_source == PORT_SOURCE_FALLBACK:
+        print(
+            f"refusing --execute on the fallback port {args.port}: nothing named "
+            f"it (${PORT_ENV} is unset and --port was not given), so this run "
+            f"cannot tell this lane's graph from a sibling lane's — and "
+            f"--execute DELETEs and rebuilds the graph it is pointed at. Start "
+            f"the lane's own container and pass its port: "
+            f"`uv run python tools/test_lane.py uri`, then --port <that port> "
+            f"(or export ${PORT_ENV}).",
+            file=sys.stderr)
+        return 2
 
     if protected_name(args.graph) and args.mean_it != args.graph:
         print(f"refusing to address {args.graph!r} — it is a protected graph name "
@@ -1370,6 +1417,10 @@ def main(argv: list[str] | None = None) -> int:
     report: dict[str, Any] = {
         "measured_at": datetime.now(UTC).isoformat(),
         "graph": args.graph, "org": args.org,
+        # WHICH port this measured, and how it was known — so a figure can be
+        # audited on the axis that decides whether it is OURS. `"fallback"` can
+        # only ever appear on a read-only run (a mutating one is refused above).
+        "port": args.port, "port_source": port_source,
         # What the graph HOLDS (read back) beside what the fixture was asked to
         # create — a failed/partial reset shows up as a gap between them instead
         # of being announced as the planned number. `nodes_planned` is 0 without

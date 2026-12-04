@@ -95,10 +95,15 @@ version: 1
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
-# `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive: it ADDS ONE registration
+# `durations` row, so the header default applies). ⛔ `main`'S RECORD, NOT THIS LANE'S: the sentence
+# that stood here stated "this PR's own delta" as ONE added registration
 # (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
-# member) and RETIRES NOTHING. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# member) and RETIRES NOTHING. That is TRUE of the lane that wrote it (#15136) and FALSE on this
+# tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
+# can measure attributes it to this change. THIS lane's delta is stated ONCE — in the fold paragraph below
+# (`tests/test_13989_eviction_arming.py`, reverse difference EMPTY), which is the clause the guard
+# reads; this sentence is re-scoped rather than deleted so the block keeps its record of what
+# `main` claimed and why it does not describe this head. ⛔ The `#14916` pair this sentence used to state as this PR's own —
 # `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
 # `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
 # are in NEITHER, so no set difference on this tree can name either, and the graded clause below

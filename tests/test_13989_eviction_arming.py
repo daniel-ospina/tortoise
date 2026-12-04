@@ -1181,6 +1181,65 @@ def test_the_port_default_is_the_LANES_OWN_not_a_hard_coded_number(monkeypatch):
     assert seen[-1] == 16499, seen
 
 
+def test_execute_on_a_GUESSED_port_is_refused(monkeypatch):
+    """⛔ A GUESSED PORT MUST NOT AUTHORISE A WRITE (review round 9, P3-2).
+
+    `default_port()` falls back to the tool's own historical literal `16393` when
+    nothing names a port, and `tools/test_lane.py::pick_port` publishes lanes on
+    the same 16390–16499 range. Its own docstring already says what that means —
+    "a wrong default does not fail; it measures — and, with `--execute`, rewrites —
+    a SIBLING lane's graph" — while the code let the guess through to
+    `GRAPH.DELETE`. Read-only measurement on the fallback stays legal (a box that
+    really serves it is a real target); MUTATING mode requires a port something
+    named.
+
+    Driven in BOTH directions so the arm cannot be a constant: a run that supplies
+    the port (env, the way `test_lane.py` exports it) must NOT be refused, or the
+    guard would block the documented path.
+    """
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    seen: list[object] = []
+
+    def _boom(**kwargs):
+        seen.append(kwargs.get("port"))
+        raise RuntimeError("no server on this port")
+
+    monkeypatch.setattr(projection_module, "FalkorProjection", _boom)
+    monkeypatch.delenv(tool.PORT_ENV, raising=False)
+
+    # The guess: refused BEFORE the projection is even opened, so nothing on that
+    # port is touched — assert that directly rather than trusting the exit code.
+    assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",
+                      "--execute", "--i-mean-it", "sha13989a"]) == 2
+    assert seen == [], (
+        "the refused run still OPENED the projection — the guard must fire before "
+        f"anything dials the guessed port: {seen}")
+
+    # …and a port something NAMED is not refused: the documented path (`test_lane.py`
+    # exports this env) must reach the dial, or the guard breaks the workflow.
+    monkeypatch.setenv(tool.PORT_ENV, "16390")
+    assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",
+                      "--execute", "--i-mean-it", "sha13989a"]) == 3
+    assert seen == [16390], seen
+
+    # The explicit flag counts too, with the env unset — that is the shape the
+    # evidence README documents.
+    monkeypatch.delenv(tool.PORT_ENV, raising=False)
+    assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",
+                      "--execute", "--i-mean-it", "sha13989a",
+                      "--port", "16411"]) == 3
+    assert seen == [16390, 16411], seen
+
+    # ⚠️ A READ on the guessed port is still allowed — refusing it would break the
+    # legit "this box serves 16393" case the fallback exists for. (It exits 3 here
+    # because the fake raises, not 2.)
+    assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",
+                      "--i-mean-it", "sha13989a"]) == 3
+    assert seen[-1] == tool.FALLBACK_PORT, seen
+
+
 # ── 7. the OPEN is a write too (review round 5, P1-1) ──────────────────────
 #
 # `--execute` gated the tool's OWN statements. It did not gate the CONSTRUCTOR's:

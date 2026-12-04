@@ -12,9 +12,15 @@ uri="$(uv run python tools/test_lane.py uri)" || exit 1   # start a lane contain
 eval "$uri"            # exports TORTOISE_TEST_DOCKER_PORT = THIS lane's port
 # ⛔ NAME THE PORT. `test_lane.py` publishes the lane's container on the first FREE
 # port in 16390–16499, so it is almost never 16393 — a run that leaves `--port`
-# unset measures whatever answers on the default, and this command carries
-# `--execute`, which DELETEs and rebuilds that graph. $TORTOISE_TEST_DOCKER_PORT is
-# the port the line above just started for you.
+# unset measures whatever answers on the default. ⛔ `--execute` on a port NOTHING
+# named (`$TORTOISE_TEST_DOCKER_PORT` unset and no `--port`) is a usage REFUSAL
+# (exit 2) rather than a reset, because that default is a guess and it DELETEs and
+# rebuilds the graph it is pointed at — a sibling lane's container can be behind
+# it. The refusal is pinned by
+# `tests/test_13989_eviction_arming.py::test_execute_on_a_GUESSED_port_is_refused`;
+# a READ-ONLY run on the default is still allowed, and every report now carries the
+# `port` and `port_source` (`flag`/`env`/`fallback`) it actually dialled.
+# $TORTOISE_TEST_DOCKER_PORT is the port the line above just started for you.
 # ⛔ the exact inputs that produced measurement.json — `--growth-points` is what
 # makes stage B's 4 MB understatement: it is the bytes the graph gains between
 # the sweep and the refusal.
