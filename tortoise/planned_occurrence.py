@@ -228,9 +228,9 @@ def plan_kinds() -> frozenset[str]:
 
     ⛔ THIS HAS NO PRODUCT CALLER at this head (measured): the operator-promotion
     gate uses :func:`is_plan_kind` (`sdk.py`'s `_promote_incident_operators`), and
-    no product code calls this function — `git grep -n plan_kinds` returns the
-    definition plus the two asserting lines in
-    `test_13100_planned_occurrences`'s
+    no product code calls this function — `git grep -n plan_kinds` returns this
+    definition (its own docstring included, since the sentence quotes the command),
+    the two asserting lines in `test_13100_planned_occurrences`'s
     `test_the_plan_kind_shares_no_noun_with_the_event_kind`, and nothing else. Kept
     as the single reader-facing spelling list so that a
     future Q5 consumer cannot re-spell it. Named by FUNCTION, not by line: the line
@@ -392,10 +392,15 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # measured, a write of `pipelineStageKey=Lying('venture:deal')` reads back
         # as an exact `str` — the store flattens a subclass on write, so no
         # round-trip carries one. That is precisely why this cannot be pinned by a
-        # stored row and why the pin passes the value DIRECTLY. The route is an
-        # in-process caller: this resolver is on the operator-promotion path and
-        # on the Q5 read, and both take the key from their caller rather than from
-        # a round trip. Say which variable answered, because they answer OPPOSITE
+        # stored row and why the pin passes the value DIRECTLY. The resolver itself
+        # never round-trips: it takes the key as a PARAMETER, which is exactly why
+        # a directly-passed subclass can reach it. On both of its real call paths
+        # the key arrives as a graph COLUMN — the promotion gate selects
+        # `s.pipelineStageKey` in its own Cypher, and the Q5 read selects
+        # `p.pipelineStageKey` — so there the door has already flattened it and
+        # this guard is inert. It is load-bearing for the caller that passes a
+        # VALUE, which is what the pin does. Say which variable answered, because
+        # they answer OPPOSITE
         # ways: with a ``Lying('venture:deal')``, ``_same_kind`` answers **True**,
         # so the ``not`` here makes ``bound_elsewhere`` **False** — the liar IS
         # adopted as this pipeline's key. Normalised, ``_same_kind`` answers False
@@ -1138,10 +1143,13 @@ def _resolve_plan(sdk, plan_ref: str) -> tuple[str, dict]:
             f"with `create_plan` (kind {PLAN_PIPELINE_KEY!r}), or update its "
             f"objectKind to {PLAN_PIPELINE_KEY!r} before recording the "
             f"occurrence. Nothing has been written.")
-    # ⛔ A NON-STRING `status` NEVER REACHES THE PREDICATE. The store keeps what a
-    # caller wrote — `update_knowledge(<id>, status=[…])` is accepted — and
-    # `is_terminal_status` does `(status or "") in TERMINAL_EXCLUDED_STATUSES`,
-    # which raises `TypeError: unhashable type` for a list. That is an unnamed
+    # ⛔ A NON-STRING `status` NEVER REACHES THE PREDICATE. `is_terminal_status`
+    # does `(status or "") in TERMINAL_EXCLUDED_STATUSES`, which raises
+    # `TypeError: unhashable type` for a list. ⚠️ The WRITE DOOR refuses such a
+    # write — measured, `update_knowledge(<id>, status=['a','b'])` answers "a
+    # status must be a plain string, and list is not one" — so that is NOT the
+    # route, and citing it was wrong. A LEGACY or raw-Cypher row is, which is the
+    # one thing a read-side normaliser cannot rule out. That is an unnamed
     # 500-class with no remedy, on a plan the REST of the system reads as live
     # (the Cypher arm compares against strings, so no list can equal a status
     # word), so the shape is normalised to "no word" here — the same rule
