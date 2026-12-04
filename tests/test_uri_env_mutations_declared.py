@@ -134,6 +134,30 @@ def _scan_key(path: Path) -> str:
 # one declared regex. The regexes are site-CLASS patterns (robust to line
 # drift); the lane intent is documented per entry.
 DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
+    # #14919: the two TestClient FIXTURES force the embedded lane — the delenv IS the
+    # fixture, not a workaround. ⚠️ CORRECTED (#15164 review round 1, P2): an earlier
+    # spelling of this entry credited the sites to "two cases assert the route refuses
+    # WITHOUT a database (`503` no-container, and the credential-scope refusal)" — that
+    # describes cases this file does not contain (`grep -c 503
+    # tests/test_14919_rest_ingest.py` is 0, and no case uses a scoped credential). The
+    # real subject is these two fixtures, `sb` (`:109`) and `reg` (`:136`): `sb` builds a
+    # fake control plane over a TEMP embedded graph and `reg` exercises the registry
+    # lane, and neither may resolve an ambient URI — a redirect would fold either run
+    # onto the shared server graph and the tenant-binding assertions would grade
+    # somebody else's data. `monkeypatch`-scoped, so no lane state leaks.
+    "test_14919_rest_ingest.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+
+    # #13989: the eviction-arming measurement's two shim cases build a service with
+    # NO database reachable so the arming decision is isolated from lane state —
+    # an ambient URI would let the shard resolve a server graph and the arming
+    # assertion would grade whatever the shared lane held. DELIBERATE_EMBEDDED_LANE
+    # intent, `monkeypatch`-scoped. Declared here because the file landed without
+    # the declaration and this guard redded on `main` once the file was censused.
+    "test_13989_eviction_arming.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #12855: the stored-rows rewrite drives `main` against a TEMP embedded DB and
     # a TEMP journal — a URI redirect would fold the run onto the shared server
     # graph and the tool would rewrite somebody else's data. The delenv IS the

@@ -2147,11 +2147,11 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4657`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4667`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38435` and `_file_human_approval`'s `:38477`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4549` is the `# prop named "error"` comment, the prose is at `:4657`;
+    re-measured: `mcp_server.py:4559` is the `# prop named "error"` comment, the prose is at `:4667`;
     the two `:Document` docstring lines are `:38435` / `:38477` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
@@ -2425,8 +2425,9 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     Reachable — and it WAS the shipped state at `#15109`: the move list cited
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
     `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
-    are four below; that pair read `:38315` / `:38357` there and reads `:38395` /
-    `:38437` at this head, so this head's `Args:` lines are `:38391` / `:38433`), and
+    are four below; that pair read `:38315` / `:38357` there and the ``:Document`` lines
+    read `:38435` / `:38477` at this head, so this head's `Args:` lines are `:38431` /
+    `:38473`), and
     `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
     that does not name the label (the two `:Document` lines are `:1390` and `:1400`).

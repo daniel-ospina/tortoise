@@ -4197,6 +4197,13 @@ _APP_BODY_CAP_EXEMPT_REGEXES = (
     # Handler-capped larger surfaces.
     re.compile(r"^/v1/sessions/commit/?$"),           # _COMMIT_SESSION_MAX_BYTES (8 MiB)
     re.compile(r"^/v1/packs/manifests/?$"),           # MANIFEST_WIRE_CAP_BYTES (~388 KiB)
+    # #14919: a curated bundle of ~100 points does not fit the 256 KiB
+    # small-surface default, and the path is parameterised (`{graph_id}`), which
+    # the middleware's EXACT `path_caps` table cannot express. The handler owns
+    # the larger streaming cap (`_ingest_wire_cap`, resolved from
+    # `TORTOISE_BATCH_MAX_INLINE_BYTES` at call time) — exempting here is what
+    # keeps that bound reachable instead of a dead setting.
+    re.compile(r"^/v1/graphs/[^/]+/ingest/?$"),
     re.compile(r"^/webhooks/stripe/?$"),              # _STRIPE_WEBHOOK_MAX_BYTES (1 MiB)
     re.compile(r"^/v1/organizations/[^/]+/import/?$"),  # _IMPORT_MAX_BYTES (64 MiB)
 )
@@ -35121,6 +35128,535 @@ async def delete_graph(graph_id: str, org_id: str,
     return Response(status_code=204)
 
 
+# ── #14919: POST /v1/graphs/{graph_id}/ingest — the structured bundle ─────
+#
+# WHY THIS ROUTE EXISTS. `tortoise_ingest` was the last MCP door outside the
+# owner-approved 27 whose only product caller lived OUTSIDE the server:
+# `tools/curate_graph.py::_live_call_tool` reached it over the MCP wire. #11609's
+# 2026-11-12 ruling removes everything outside the 27, and its precondition was
+# measured in lane P17 (PR #15149): the door may only drop once its caller has a
+# destination. This route IS that destination (owner-authored #14919, option 1).
+#
+# WHAT IT PRESERVES — measured against `TortoiseSDK.write_knowledge_batch`, which
+# ⛔ is the SAME call the ARCHIVED `tortoise_ingest` door made (its body was
+# `_safe(_quota_gated(_get_org_sdk()._ingest, …))`). #14919 archived it once this route
+# gave its caller a destination — `archive/mcp-tools/b13-last-door/`:
+#   · BULK GRANULARITY — one coherent pass per call, and the SDK's aggregated
+#     `{granularity, batch_id, created, deduped, ids, nudges, warnings}` envelope
+#     crosses the wire verbatim (`granularity="granular"` is forwarded too, and
+#     adds its per-item `results`).
+#   · CONTENT-HASH DEDUP — inside `_ingest`, untouched: points fold by
+#     `(content_hash, kind)`, sources merge by url, Subject/Object
+#     resolve-or-mint by name, operator connections dedup by input set. The route
+#     normalises NOTHING in the bundle — a re-shaped payload is exactly where a
+#     caller's hash identity would drift.
+#   · PHASE-1 ATOMICITY (all-or-nothing VALIDATION) — `_validate_bundle` collects
+#     every violation with ZERO mutation before the first write.
+#   ⛔ IT IS NOT A DATABASE TRANSACTION, and this route does not claim one.
+#     `_ingest` writes nodes then connections, so a PHASE-2 failure is a PARTIAL
+#     COMMIT — answered here as 409 `INGEST_PARTIAL_COMMIT` carrying the batch_id,
+#     never as a clean 4xx (the SDK's own contract: "the agent audits the partial
+#     commit"). An all-or-nothing claim over a non-transactional writer would be
+#     the false-PASS this repo's own doctrine forbids.
+#   · QUOTA + METERING — the pre-write `points` gate, the post-write write-op
+#     record, AND the #308 R1 weighted `point_create` event. Three, not two: the
+#     MCP wrapper (`_quota_gated`) applied all three (its `abuse_weight` lambda
+#     counted the created points precisely for a bulk door like this one), so a
+#     route that recorded only the first two would let a bulk REST ingest bypass
+#     the R1 velocity rule the door fed. See the call site for the measurement.
+#
+# THE TENANT CONTRACT (#9188 / #14919 reason 4 — the P0 item). A per-graph write
+# must file the Postgres record under the SAME `(org_id, graph_id)` it wrote. Four
+# rules make that true and testable:
+#   1. NO TENANT IS READ FROM THE BODY. The org is the CREDENTIAL's; the graph is
+#      the PATH's, resolved ORG-SCOPED (OWASP API1:2023 — every endpoint that acts
+#      on an object id must authorise that object against the caller; the corpus
+#      of a request is never an authorisation input).
+#   2. A GRAPH-BOUND CREDENTIAL ANSWERS ONLY FOR ITS OWN GRAPH. A path naming any
+#      other graph — including a sibling in the same org — is 404, never a widened
+#      write (the `_assert_graph_owned` direction `_data_sdk` already enforces).
+#   3. THE `"default"` SENTINEL NEVER REACHES THE RECORD. `graph_metadata` mints
+#      the literal `"default"` in the `graph_id` field (its real id rides
+#      `stable_id`) and `record_tenant_for`'s sentinel refusal guards
+#      `default_graph_id` ONLY — so `record_tenant_for({"org_id": "o",
+#      "graph_id": "default"}, …)` returns `("o", "default")`, a pair the record's
+#      FK cannot satisfy. This route resolves the path to the row's REAL id first
+#      and refuses if it cannot.
+#   4. THE PAIR IS ONE READ. The id and the namespace come from the SAME resolved
+#      row, so a promotion committing between the two cannot file rows under a
+#      graph whose namespace was not opened (#10452's torn-pair lesson).
+# The resolution is then handed to `_data_sdk`'s GRAPH-BOUND branch — the ONE
+# tenancy resolver, so `_assert_graph_owned` and `record_tenant_for` stay the only
+# owners of ownership and of the record tenant. Nothing here re-implements them.
+
+
+def _ingest_wire_cap() -> tuple[int, str]:
+    """The ingest body cap + its refusal copy, resolved from ONE place.
+
+    A bundle of 100 curated points is legal curation output and does not fit the
+    256 KiB small-surface default, so this route carries its own cap — the #2032
+    "handler-capped larger surface" pattern (see
+    `_APP_BODY_CAP_EXEMPT_REGEXES`). It reuses `_batch_cap_bytes()` rather than
+    minting a second knob: both are inline bodies of a batch-shaped write, and two
+    env names for one concept is how an operator raises the wrong one.
+
+    Resolved at CALL time, not registration (the #14415 lesson): a static copy
+    made the env setting unreachable, and a static detail text told an org with a
+    raised cap that its body exceeded the old one.
+    """
+    cap = _batch_cap_bytes()
+    shown = (f"{cap // 1024} KiB" if cap < 1024 * 1024
+             else f"{cap // (1024 * 1024)} MiB")
+    return cap, (
+        "ingest request body exceeds the size cap "
+        f"({shown} — raise TORTOISE_BATCH_MAX_INLINE_BYTES, or "
+        "split the bundle into smaller POSTs; the target-side content-hash dedup "
+        "absorbs a re-send)"
+    )
+
+
+class GraphIngest(BaseModel):
+    """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
+
+    The SAME three fields the archived `tortoise_ingest` door took: `bundle` is the
+    structured `{points, entities, sources, connections}` payload `_ingest`
+    documents, `granularity` is `bulk`/`granular`, and `promotion_policy` is
+    `gated`/`auto`.
+
+    ⛔ ONE THING DOES MOVE, and it is named rather than glossed: the door took the
+    target as a BODY field (`graph`), this route takes it as the PATH segment. The
+    accepted SPELLINGS are the door's — id, `stable_id`, namespace, unique name, and
+    the `default` sentinel (see `_ingest_target_row`) — so the caller moves its
+    `--target` value into the URL and nothing else about it changes.
+
+    ⛔ `extra="forbid"` is load-bearing on THIS route: a caller that sends
+    `{"graph": …}` or `{"org_id": …}` — the shape the MCP door took or the tenant
+    a caller might try to name — must be REFUSED, not silently ignored. The
+    target is the path and the tenant is the credential; a body field that looks
+    like either is a wrong intent, and a 422 with a fixable third part is the only
+    honest answer.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    bundle: dict
+    granularity: str = "bulk"
+    promotion_policy: str = "gated"
+
+
+async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
+    """The target graph's `{id, namespace, kind}` row, scope-limited to `org_id`.
+
+    ⛔ THE REF SPELLINGS ARE THE DOOR'S, NOT A NEW SET. The MCP door resolves its
+    `graph` argument through `mcp_auth.resolve_graph_target`, which accepts the
+    row **id**, its `stable_id` (#10025 identity), its **namespace**, and a **unique
+    name** — and `tools/curate_graph.py --target` documents all of them. A route that
+    accepted only an id would make the caller's migration a `--target` semantics
+    change on top of a transport change, so the SAME refs resolve here, in the SAME
+    precedence order (id always wins over a name; a name resolves only when it is
+    unique):
+
+    ONE read returning id AND namespace: see rule 4 in the block above. It goes through
+    `_registry_graph_list` (`list_memory_graphs`), NOT a raw Cypher/control-plane query of
+    its own: that seam already answers BOTH modes in registry-shaped rows, and
+    `_resolve_graph_data_namespace` reads it for the same reason — a second resolution path
+    is a second answer about one graph. It is also what keeps this route off the #12901
+    privatisation ratchet: `tools/sdk_privatise.py --check` counts untyped
+    `.query(`/`.update(`/`.delete(` receivers and there is no pin to re-cut, so a route that
+    minted its own `cp.query(...)` / `sdk._get_registry().query(...)` here would red that
+    gate on every PR forever. The three such calls this row originally carried did exactly
+    that (measured: +3 in this module, +7 with the test file).
+
+    ⛔ THE ID IS `stable_id` FIRST, NOT `graph_id`. In the Supabase lane the DEFAULT row's
+    `graph_id` IS the historical literal `"default"` (deliberately: the delete guard, the
+    backup sweep and the dashboard compare it literally) and `stable_id` is the row id —
+    "the only field a caller may file record rows under" (`supabase_control.graph_metadata`).
+    Filing under `graph_id` here put the sentinel into the record tenant and this route's
+    own "the sentinel is not an ID" guard then refused every default-graph ingest with a
+    409 that said the org had no default row — measured, two tests red. Registry rows carry
+    no `stable_id`, and there `graph_id` IS the node id, so the fallback is the registry
+    answer rather than a guess.
+
+    THE PRECEDENCE ORDER, as the code below actually applies it:
+      1. the row's `graph_id` — exact; the storage/registry id.
+      2. its `stable_id`   — #10025's identity field (the ONLY id a derived default has).
+      3. its `namespace`   — the storage spelling `GET /v1/graphs` returns.
+      4. the `"default"` sentinel — resolved by KIND, and BEFORE any name match.
+      5. its `name`        — case-insensitive, and only when exactly ONE graph matches.
+
+    ⛔ ONE ARM DIVERGES FROM THE DOOR ON PURPOSE — AND AN EARLIER SPELLING OF THIS
+    PARAGRAPH CLAIMED THE WHOLE LADDER WAS "the door's", WHICH WAS FALSE (#15164 review
+    round 3, P2). The door (`mcp_auth.resolve_graph_target`) has NO kind arm: `default`
+    resolves there only as a `graph_id`. Here step 4 comes BEFORE the name arm, so a graph
+    literally NAMED `default` cannot hijack a caller who asked for the organization's
+    default graph — which is what asking for `default` means. The old spelling listed the
+    name arm as step 4 and the sentinel as step 5, i.e. the REVERSE of the code, so a
+    graph uniquely named `default` read as reachable by name and in fact was not; a silent
+    pick is a wrong-graph write the caller cannot detect, which is the exact class the
+    ambiguity refusal below exists to prevent. Pinned by
+    `test_a_graph_named_default_does_not_hijack_the_sentinel_request`.
+    """
+    wanted = (graph_ref or "").strip()
+    if not wanted:
+        return None
+    try:
+        rows = await asyncio.to_thread(_registry_graph_list, org_id)
+    except Exception as _exc:
+        _raise_503_if_cp_outage(_exc)
+        raise
+    # ⛔ THE FILTER IS `mcp_auth._active`, NOT A SECOND SPELLING OF IT. It owns the two
+    # rules a `graph` argument must obey — the row is ACTIVE
+    # (`(status or "active") == "active"`, which an archived or soft-deleted registry node
+    # fails) and it does not DECLARE another workspace (`org_id in (None, org_id)`, so a
+    # future reader change cannot turn this resolution into the IDOR that rule exists to
+    # deny). Re-spelling it here as `status != "deleted"` admitted archived/pending rows
+    # and trusted the reader's org scoping, which is the drift `_active`'s own docstring
+    # names (#15164 review round 2, P2). Imported rather than copied: one rule, one
+    # implementation.
+    from tortoise.mcp_auth import _active
+
+    candidates = _active(rows, org_id)
+
+    def _row(r: dict) -> dict:
+        # `stable_id` first: see the docstring. A registry row carries no
+        # `stable_id`, and there `graph_id` IS the node id — not a guess.
+        return {"id": r.get("stable_id") or r.get("graph_id"),
+                "namespace": r.get("namespace"),
+                "kind": r.get("kind")}
+
+    # 1/2. An id always wins over a name, and BOTH id spellings are ids.
+    for key in ("graph_id", "stable_id"):
+        for r in candidates:
+            if r.get(key) and wanted == r[key]:
+                return _row(r)
+    # 3. the storage namespace.
+    for r in candidates:
+        if r.get("namespace") and wanted == r["namespace"]:
+            return _row(r)
+    # 5. the published sentinel resolves by KIND, in both lanes.
+    if wanted == "default":
+        for r in candidates:
+            if r.get("kind") == "default":
+                return _row(r)
+        return None
+    # 4. a name — only when UNIQUE. Two matches is a refusal, never a guess: a
+    #    silent pick is a wrong-graph write the caller cannot detect.
+    folded = wanted.casefold()
+    by_name = [r for r in candidates if (r.get("name") or "").casefold() == folded]
+    if len(by_name) == 1:
+        return _row(by_name[0])
+    if len(by_name) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_AMBIGUOUS",
+                "message": (f"the graph name {wanted!r} matches {len(by_name)} graphs "
+                            "in this organization, so choosing one would be a "
+                            "wrong-graph write"),
+                "candidates": [_row(r)["id"] for r in by_name],
+                "fix": ("re-submit with the graph's id, its stable_id or its "
+                        "namespace — GET /v1/graphs lists all three for every "
+                        "graph this credential can write"),
+            })
+    return None
+
+
+async def _resolve_ingest_target(org_id: str, graph_id: str,
+                                 key_ctx: dict) -> tuple[str, str]:
+    """`(real_graph_id, graph_namespace)` for a per-graph ingest, or a refusal.
+
+    Returns only a pair that is BOTH org-scoped and caller-held; every refusal
+    carries the third part `docs/ax/ax-principles.md` rule 2 requires.
+    """
+    row = await _ingest_target_row(org_id, graph_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error_code": "GRAPH_NOT_FOUND",
+                "message": (f"no active graph {graph_id!r} in this organization "
+                            "that this credential may write"),
+                "fix": ("GET /v1/graphs lists the ids this credential can write; "
+                        "re-submit with one of them, or with `default` for the "
+                        "organization's current default graph"),
+            })
+    real_id = row.get("id")
+    if not (isinstance(real_id, str) and real_id) or real_id == "default":
+        # ⛔ THE SENTINEL IS NOT AN ID (rule 3). Filing under it produces a record
+        # row the `(org_id, graph_id) -> public.graphs` FK cannot satisfy, so the
+        # refusal is BEFORE the write rather than a `write_failed` after it.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_UNRESOLVED",
+                "message": (f"graph {graph_id!r} resolved to {real_id!r}, which is "
+                            "not a stable graph id — refusing rather than filing "
+                            "record rows under a tenant the record cannot hold"),
+                "fix": ("run `POST /v1/graphs/{id}/promote` once to mint the "
+                        "default graph row, then retry; if it persists, report it "
+                        "— an org whose default has no row cannot record writes"),
+            })
+    bound = key_ctx.get("graph_id")
+    if bound and real_id != bound:
+        # ⛔ RULE 2: a graph-bound credential is answered by ITS graph or not at
+        # all. Falling through would widen it onto a sibling graph the key was
+        # never minted for — the cross-graph class `_assert_graph_owned` exists
+        # to deny.
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error_code": "GRAPH_NOT_FOUND",
+                "message": ("this credential is bound to a different graph, so "
+                            f"{graph_id!r} is not a graph it may write"),
+                "fix": ("use a key bound to this graph, or an org-wide key; the "
+                        "graph id this key may write is on GET /v1/graphs"),
+            })
+    namespace = (key_ctx.get("graph_namespace") if bound else None) \
+        or row.get("namespace")
+    if not namespace:
+        # ⛔ NO FALLBACK. An earlier cut filled a namespace-less row from
+        # `_default_graph_name`, with a comment claiming parity with that helper's
+        # org-wide branch — but the value is handed to `_data_sdk`'s GRAPH-BOUND
+        # branch, and `_assert_graph_owned` compares it to the row's own namespace,
+        # which is EMPTY here: a guaranteed 403 GRAPH_MISMATCH whose copy tells the
+        # caller their credential drifted and to mint a fresh key, which cannot help
+        # (#15164 review). The honest answer is the missing row field, before the
+        # write.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_UNRESOLVED",
+                "message": (f"graph {graph_id!r} has no storage namespace on its "
+                            "row, so there is no graph to open and no tenant the "
+                            "record can hold"),
+                "fix": ("create the graph again (POST /v1/graphs) — the row must "
+                        "carry a namespace before any write can target it; a "
+                        "default graph that has none is an org-state defect, "
+                        "report it rather than retrying"),
+            })
+    if bound and row.get("namespace") and row["namespace"] != namespace:
+        # Parity with `_assert_graph_owned`'s GRAPH_MISMATCH: a credential whose
+        # namespace drifted from its row must fail closed, never open a shifted
+        # graph. `_data_sdk` re-checks this; refusing here names the cause.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "GRAPH_MISMATCH",
+                "message": ("this credential's namespace no longer matches the "
+                            "graph row it is bound to"),
+                "fix": ("mint a fresh key for this graph (POST /v1/team/keys) — a "
+                        "bound key whose graph moved is dead, not demoted"),
+            })
+    return real_id, namespace
+
+
+@app.post("/v1/graphs/{graph_id}/ingest")
+async def ingest_graph_bundle(graph_id: str, request: Request,
+                              org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
+    """#14919 — write a structured bundle into ONE named graph.
+
+    The REST destination for the curated-bundle writer, so `tortoise_ingest` can
+    be archived without removing a shipped CLI's only call path. Body =
+    `{bundle, granularity, promotion_policy}`; the same write, granularity, dedup
+    and validation contract as `TortoiseSDK.write_knowledge_batch` (see the block
+    above for exactly what is and is NOT preserved — it is not a transaction).
+
+    AUTH is the data plane's, not the management plane's: a `graphs:write` key or a
+    session, via `get_current_org_session_ungated` — the same dependency
+    `/v1/points` uses, because this is the same kind of write. The ORG comes from
+    the credential and the GRAPH from the path; neither is accepted from the body,
+    and a graph-bound key can only ever name its own graph.
+
+    Response matrix: no/invalid credential → 401; key lacking `graphs:write` → 403
+    INSUFFICIENT_SCOPE; unknown / foreign / not-held graph → 404 GRAPH_NOT_FOUND;
+    credential namespace drift → 403 GRAPH_MISMATCH; body over the wire cap → 413;
+    malformed or out-of-vocabulary body → 422 with the failing field and a fix;
+    Phase-1 bundle violations → 422 ERR_BUNDLE_INVALID listing ALL of them;
+    quota gate → 402; ok graph that resolved to the `"default"` SENTINEL rather than a
+    stable id → 409 INGEST_TARGET_UNRESOLVED (the record's `(org_id, graph_id)` FK
+    cannot hold the sentinel — `POST /v1/graphs/{id}/promote` mints the row; #15164
+    review finding 3); Phase-2 partial commit → 409 INGEST_PARTIAL_COMMIT with the
+    `batch_id`; a shape refusal the writer raised as a bare `ValueError` → 422
+    INGEST_REFUSED carrying `audit_required`.
+
+    ⛔ THREE 409s, NOT TWO, AND THEY ARE NOT INTERCHANGEABLE. The third is
+    INGEST_TARGET_AMBIGUOUS (the path named something that matches more than one row a
+    client could mean), which a caller must branch on separately from the other two:
+    INGEST_TARGET_UNRESOLVED wrote NOTHING (re-submitting is pointless until the target
+    is promoted), INGEST_TARGET_AMBIGUOUS wrote NOTHING and needs a disambiguating id,
+    and INGEST_PARTIAL_COMMIT wrote PART of the bundle (the caller audits it and re-sends
+    only the remainder). ⛔ AND A 422 IS NOT PROOF THAT NOTHING WROTE: Phase 1 is
+    deliberately not exhaustive — `sdk.py:32211-32215` says an ENTITY item's
+    caller-supplied `id`, or a belief prop the sanitizer refuses, "passes Phase 1 and
+    raises in step 3 with the earlier items committed" — which is why INGEST_REFUSED
+    carries `audit_required` rather than a "just re-submit" fix.
+    success → 200 with the SDK's own envelope.
+    """
+    _require_scope(org, "graphs:write", "ingest")
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    # ── the body: capped BEFORE parse, then validated with the model above ──
+    cap, cap_detail = _ingest_wire_cap()
+    raw = await _read_capped_body(request, cap, cap_detail)
+    try:
+        body = GraphIngest.model_validate(_json.loads(raw or b"{}"))
+    except ValidationError as exc:
+        # ⛔ NEVER echo str(ValidationError): pydantic v2 embeds the input VALUE
+        # (and its docs URL) in the message, which on this route is caller
+        # content. Name the field and what to send instead.
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_INGEST_BODY",
+                "message": (f"the ingest body is not valid ({', '.join(fields) or 'body'})"),
+                "fix": ("send {\"bundle\": {...}, \"granularity\": \"bulk\", "
+                        "\"promotion_policy\": \"gated\"} — the graph is the URL "
+                        "path, the tenant is the credential, and no other field is "
+                        "accepted"),
+            }) from None
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_INGEST_BODY",
+                "message": "the ingest body is not valid JSON",
+                "fix": "send a JSON object of the form {\"bundle\": {...}, "
+                       "\"granularity\": \"bulk\", \"promotion_policy\": \"gated\"}",
+            }) from None
+
+    from tortoise.sdk import INGEST_GRANULARITIES, INGEST_PROMOTION_POLICIES
+    if body.granularity not in INGEST_GRANULARITIES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_GRANULARITY",
+                "message": (f"granularity must be one of "
+                            f"{list(INGEST_GRANULARITIES)}, got {body.granularity!r}"),
+                "fix": ("use \"bulk\" for one coherent pass (the default), or "
+                        "\"granular\" for per-item results"),
+            })
+    if body.promotion_policy not in INGEST_PROMOTION_POLICIES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_PROMOTION_POLICY",
+                "message": (f"promotion_policy must be one of "
+                            f"{list(INGEST_PROMOTION_POLICIES)}, got "
+                            f"{body.promotion_policy!r}"),
+                "fix": ("use \"auto\" for a curated write that should arrive live, "
+                        "or \"gated\" to keep points draft (the default)"),
+            })
+
+    # ── the tenant: org-scoped, target-named, and handed to the ONE resolver ──
+    real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
+    # A graph-bound credential shape for `_data_sdk`'s GRAPH-BOUND branch. It is
+    # built from values BOTH derived from this org's own row or the credential, so
+    # no caller input reaches it: `_assert_graph_owned` re-checks the pair and
+    # `_bind_record_tenant` files the record under `(org_id, real_id)` — the real
+    # id, never the sentinel.
+    target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    sdk = await _data_sdk_offloaded(target_org)
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+
+    from tortoise.exceptions import BundleValidationError, Phase2Error
+
+    def _write() -> dict:
+        return sdk.write_knowledge_batch(
+            body.bundle, body.granularity,
+            promotion_policy=body.promotion_policy,
+        )
+
+    try:
+        result = await _graph_offload(_write, op="ingest_write")
+    except BundleValidationError as exc:
+        # Phase 1: NOTHING was written, so this is a clean 422 listing every
+        # violation — the caller fixes the whole bundle in one pass.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "ERR_BUNDLE_INVALID",
+                "message": (f"the bundle failed validation in {len(exc.violations)} "
+                            "place(s); nothing was written"),
+                "violations": exc.violations,
+                "fix": ("correct every entry above and re-submit — validation runs "
+                        "before any write, so a re-send cannot duplicate rows"),
+            }) from None
+    except Phase2Error as exc:
+        # Phase 2: the bundle was PARTIALLY applied. Say so, with the batch_id and
+        # the action that converges: re-send (dedup absorbs what landed).
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_PARTIAL_COMMIT",
+                "message": (f"the bundle was partially applied: {str(exc)[:300]}"),
+                "batch_id": getattr(exc, "batch_id", None),
+                "fix": ("re-submitting the SAME bundle is absorbed for POINTS "
+                        "(content-hash dedup) and SOURCES (url) — ⛔ BUT NOT FOR "
+                        "`document`/`event` ENTITY ITEMS: those are APPEND-ONLY occurrence "
+                        "records, so a re-ingest mints a new occurrence with a new id and "
+                        "thus a new operator (`docs/INGEST_CONTRACT.md`). `subject`/`object` "
+                        "entity items do merge — they resolve-or-mint BY NAME — so the "
+                        "exception is the occurrence pair, not the whole entity section. "
+                        "Read the batch_id's rows and re-send only the remainder"),
+            }) from None
+    except ValueError as exc:
+        # ⛔ A VALUE ERROR IS NOT PROOF THAT NOTHING WAS WRITTEN (#8755). Phase 1 is
+        # deliberately not exhaustive: `sdk.py:32211-32215` states that an ENTITY
+        # item's caller-supplied `id`, or a belief prop the sanitizer refuses,
+        # "passes Phase 1 and raises in step 3 with the earlier items committed".
+        # So this arm keeps 422 — a bundle-SHAPE refusal is the common case and the
+        # right code for it — but it must NOT tell the caller to just re-submit:
+        # that is the false atomicity claim this door's own block forbids, and on
+        # the `document`/`event` entity leg a blind re-send mints duplicate rows.
+        # `audit_required` is the disclosure that makes the 422 honest.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INGEST_REFUSED",
+                "message": str(exc)[:400],
+                "audit_required": True,
+                "fix": ("audit the graph (and the target's batch rows) BEFORE re-sending: "
+                        "this refusal is raised on bundle SHAPE, and the writer can raise "
+                        "it AFTER earlier items committed (#8755), so a blind re-send can "
+                        "duplicate `document`/`event` occurrence records. Correct the field "
+                        "the message names, then verify what landed; see "
+                        "docs/INGEST_CONTRACT.md"),
+            }) from None
+
+    created = (result or {}).get("created") or {}
+    points_created = int(created.get("points") or 0)
+    try:
+        _record_write_op(org, nodes_written=points_created)
+    except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
+        _alert_unmetered("ingest_write_op", org_id, e)
+    # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
+    # event per call — `_quota_gated(... abuse_weight=lambda r, a, k: int(((r or
+    # {}).get("created") or {}).get("points") or 0))` — so dropping it here
+    # would be a capability loss the archiving rests on not having. The REST
+    # siblings for the same class of write do the same (`/v1/points`,
+    # `_abuse_record_points(request, org, 1)`, and the capture path, weighted by
+    # conversation length); `record_point_create` itself no-ops under
+    # `abuse_disabled()` and for `n <= 0`, so the dedup-only re-send records
+    # nothing and this stays best-effort on the write path.
+    await _abuse_record_points(request, org, points_created)
+    await _async_audit(
+        request, org_id, "graph_ingest",
+        resource_type="graph", resource_id=real_id,
+        detail={"batch_id": (result or {}).get("batch_id"),
+                "created": created,
+                "deduped": (result or {}).get("deduped")},
+    )
+    # The target echoes the REAL id and namespace — a caller can verify, from the
+    # response alone, that the write landed where it asked and that the record
+    # tenant is the pair the FK holds (never the displayed sentinel).
+    return {**(result or {}), "target_graph_id": real_id,
+            "target_namespace": namespace}
+
+
 # ── #2304 trash surface (delete = quarantine → restore within grace) ───────
 # Owner Option C: a deleted custom graph sits in the org's TRASH for a
 # disclosed recovery window (default _TRASH_GRACE_DAYS — the purge grace), then is
@@ -56075,7 +56611,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 218 tracked files (499 distinct
+# ABSOLUTE line number from 218 tracked files (500 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

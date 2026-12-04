@@ -11,7 +11,12 @@ at its node cap and is the only copy of that tenant's data — see #11469,
 #10175 and the ruling recorded there).
 
 Env:
-    TORTOISE_MCP_URL / TORTOISE_MCP_API_KEY   the MCP endpoint + credential
+    TORTOISE_MCP_URL / TORTOISE_MCP_API_KEY   the endpoint + credential. The READS
+                                             go over the MCP at `/mcp`; the
+                                             WRITES POST to
+                                             `POST /v1/graphs/{graph}/ingest` on
+                                             the same deployment, with the same
+                                             credential (#14919).
     TORTOISE_CURATE_OFF=1                     disarm every write
 """
 
@@ -1140,6 +1145,100 @@ def _live_call_tool(name: str, args: dict[str, Any] | None = None) -> Any:
         raise C.CurationRefused(str(exc)) from exc
 
 
+#: How long ONE bundle POST may take. Deliberately not the 10 s transport wait
+#: budget: that number is a READ user-patience bound (`mcp_auth`
+#: `_TRANSPORT_WAIT_BOUND_S`, the #3834 owner ruling) — an expensive read the agent
+#: can retry — while this is a WRITE whose server side runs the kernel over up to
+#: `IngestWriter`'s 100-item batch. Too short a bound here is not "fail fast", it is
+#: a refusal AFTER the write may have landed.
+_INGEST_WRITE_TIMEOUT_S = 120.0
+
+
+def _rest_base(url: str) -> str:
+    """The REST base for the deployment the MCP client is configured for.
+
+    `tortoise.mcp_client.resolve_connection()` yields the MCP endpoint
+    (`…/mcp/`, or the built-in localhost default), and the ingest route lives on
+    the SAME deployment beside it — so one credential and one host setting keep
+    serving both halves of the run, and there is no second `TORTOISE_*_URL` to
+    drift out of sync with the first.
+    """
+    base = (url or "").strip().rstrip("/")
+    if base.endswith("/mcp"):
+        base = base[: -len("/mcp")]
+    return base.rstrip("/")
+
+
+def _rest_refusal(resp: Any) -> str:
+    """One line from a non-2xx ingest response, carrying the server's own fix.
+
+    The route answers refusals as `{"detail": {"error_code", "message", "fix"}}`
+    (`docs/ax/ax-principles.md` rule 2), so the operator gets what failed AND what
+    to do; a body that is not that shape falls back to its text. The cap is 400
+    chars for the message and 300 for the fix — a refusal longer than that is a
+    traceback, not a sentence.
+    """
+    status = getattr(resp, "status_code", "?")
+    try:
+        detail = (resp.json() or {}).get("detail")
+    except Exception:
+        detail = None
+    if isinstance(detail, dict):
+        msg = str(detail.get("message") or detail.get("error_code") or "")[:400]
+        fix = str(detail.get("fix") or "")[:300]
+        code = detail.get("error_code")
+        parts = [f"target refused the batch (HTTP {status}"
+                 + (f" {code}" if code else "") + ")"]
+        if msg:
+            parts.append(msg)
+        if fix:
+            parts.append(f"fix: {fix}")
+        return " — ".join(parts)
+    if isinstance(detail, str) and detail.strip():
+        return f"target refused the batch (HTTP {status}) — {detail[:400]}"
+    return f"target refused the batch (HTTP {status})"
+
+
+def _live_write_bundle(target_graph: str, payload: Mapping[str, Any]) -> Any:
+    """POST one curated bundle to `POST /v1/graphs/{graph_id}/ingest` (#14919).
+
+    The writer's transport. It replaces `tortoise_ingest` — the MCP door #11609's
+    2026-11-12 ruling removes — with the destination #14919 names, and keeps this
+    file's refusal seam: a designed refusal raises `CurationRefused` (which
+    `IngestWriter._call_one` re-raises carrying `written_keys`), so a mid-run
+    failure still reports the batches that already landed rather than zero.
+    A transport fault is NOT turned into a refusal here: `_call_one`'s generic arm
+    reports it as `target call failed: <type>`, which is the same distinction the
+    MCP seam made between a refusal and a crash.
+    """
+    import httpx
+
+    from tortoise import mcp_client
+
+    conn = mcp_client.resolve_connection()
+    if not conn.key:
+        # The refusal's third part names every source the resolver read — the
+        # same shape `mcp_client`'s own no-credential error uses, so an operator
+        # sees one answer for the whole run instead of two.
+        raise C.CurationRefused(
+            "no credential is configured for the ingest route — set "
+            "TORTOISE_API_KEY (or TORTOISE_MCP_API_KEY), or write one with "
+            "`tortoise init --api-key`")
+    from urllib.parse import quote
+
+    url = (f"{_rest_base(conn.url)}/v1/graphs/"
+           f"{quote(str(target_graph), safe='')}/ingest")
+    resp = httpx.post(
+        url,
+        json=dict(payload),
+        headers={"Authorization": f"Bearer {conn.key}"},
+        timeout=_INGEST_WRITE_TIMEOUT_S,
+    )
+    if resp.status_code >= 400:
+        raise C.CurationRefused(_rest_refusal(resp))
+    return resp.json()
+
+
 def _is_refusal_envelope(text: str) -> bool:
     """True when a client error's message IS one of the surface's refusals.
 
@@ -1768,7 +1867,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     try:
         result = C.run_plan(
             plan,
-            writer=C.IngestWriter(_live_call_tool),
+            writer=C.IngestWriter(_live_write_bundle),
             ledger=C.Ledger(
                 args.ledger or os.path.expanduser("~/.tortoise/curate-11469-ledger.jsonl"),
                 target=args.target,

@@ -233,7 +233,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # redded nothing: its anchors above are token-pinned on `:38320`/`opening :38301`, never on
     # the `:Document` word. The `mcp_server.py` retirement prose cannot move at all
     # (`mcp_server.py` is byte-identical base→head) and was still one low. One row each.
-    (_SUBSTRATE, '`:Document` retirement prose is at `:4657`', _MCP, 4657, "D10 retires :Document"),
+    (_SUBSTRATE, '`:Document` retirement prose is at `:4667`', _MCP, 4667, "D10 retires :Document"),
     # ⛔ RESTORED BY THE `origin/main` `8b19a388` MERGE, re-derived by content at the merged tree.
     # The conflict resolution re-pointed the DOCUMENT's figures and left these rows pointing at the
     # numbers it had just replaced, so the resolution pass dropped them as "gone" — which is exactly
@@ -379,11 +379,20 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:1098`), and the `sdk.py:35847` cite beside them had already been re-pointed once by a review
     # round WITHOUT a pin, so nothing would red on the next rotation — the exact class this file
     # exists to catch. Re-derived BY CONTENT at this head.
-    (_BLOCKERS, "`tools/curate_graph.py:1771`", "tools/curate_graph.py", 1771,
-     "writer=C.IngestWriter(_live_call_tool),"),
-    (_BLOCKERS, "(`:1098` → `tortoise.mcp_client.call_tool`)", "tools/curate_graph.py", 1098,
-     "def _live_call_tool(name: str"),
-    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:36079`", _SDK, 36079,
+    # ⛔ RE-DERIVED IN #14919, because the paragraph these rows pinned was REWRITTEN by the
+    # change that cleared it: the retention record became the CLEARED record, and the caller
+    # it described moved from the MCP door (`_live_call_tool` → `tortoise.mcp_client`) onto
+    # the REST route. Deleting the rows would have been the one move this file forbids — a
+    # re-pointed cite must keep a content pin — so all three were re-derived BY CONTENT at
+    # this head. ⛔ The `sdk.py` address is main's `#15158` fold (`+80`), re-derived BY
+    # CONTENT here rather than by adding the constant: `36079` is where the fragment lives — `main`'s
+    # `#15108` moved it off the `36039` this lane first pinned, so the number here follows the
+    # def, not a constant.
+    (_BLOCKERS, "`tools/curate_graph.py:1870`", "tools/curate_graph.py", 1870,
+     "writer=C.IngestWriter(_live_write_bundle),"),
+    (_BLOCKERS, "`tools/curate_graph.py:1202`", "tools/curate_graph.py", 1202,
+     "def _live_write_bundle("),
+    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`\n   (`sdk.py:36079`)", _SDK, 36079,
      "def write_knowledge_batch(self, bundle: dict"),
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
@@ -395,14 +404,22 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31462`)", _SDK, 31462,
      'def list_knowledge(self, kind: str = "claim", *,'),
     # ⛔ AND THE PAIR `#15142` RE-POINTED IN §5 HAD NO PIN EITHER (`#15142` review round 2, P2):
-    # the `mcp_server.py:4548`/`:4656` pair was re-pointed to `:4549`/`:4657` in the document AND in
+    # the `mcp_server.py:4549`/`:4657` pair was re-pointed to `:4548`/`:4656` in the document AND in
     # its second copy (`tests/test_substrate_map.py`), and NOTHING graded it — the exact
     # "re-point nobody grades ships green" shape this file exists for, and the same commit added a
     # row for `list_knowledge` for that reason. Each token below occurs exactly once in the
     # document, so the uniqueness arm accepts them.
-    (_SUBSTRATE, 'mcp_server.py:4549', "tortoise/mcp_server.py", 4549,
+    # ⛔ AND IT MOVED AGAIN at `#14919` (`c4578a88f9`): the archive's RESTORE DEPENDENCIES
+    # (`INGEST_GRANULARITIES`, `INGEST_PROMOTION_POLICIES`, `_first_non_draft_status`, imported at
+    # the top of `mcp_server.py` so the frozen b13-last-door handler still resolves) added eleven
+    # lines above both anchors, so the pair is `:4559`/`:4667`. Re-derived BY CONTENT
+    # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
+    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
+    # why THIS row is edited together with the document: the token is what the uniqueness arm
+    # matches, so re-pointing the document alone reds here (`0x, not 1x`).
+    (_SUBSTRATE, 'mcp_server.py:4559', "tortoise/mcp_server.py", 4559,
      '# prop named "error" must not suppress the onboarding observation.'),
-    (_SUBSTRATE, '`:4657`', "tortoise/mcp_server.py", 4657,
+    (_SUBSTRATE, '`:4667`', "tortoise/mcp_server.py", 4667,
      'D10 retires :Document —'),
 )
 
