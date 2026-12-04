@@ -850,13 +850,16 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 #
 # ⛔ AND IT ROTTED A SECOND TIME BEFORE THIS ARM LANDED, which is why the repair is graded rather
 # than re-anchored and forgotten: between `f4e40147fc` and `origin/main` `c5679bfdd7` — eleven
-# commits, none touching this comment — `tortoise/sdk.py` gained 42 lines (`#15214`'s
-# one-connection-per-process rewrite, `#15108`/`#15119`'s door changes) and
-# `tortoise/projection/__init__.py` gained 318. Re-measured BY CONTENT at `c5679bfdd7`, all nine
-# `sdk.py` cites had moved +40 and the `projection/__init__.py` cite +293, while
-# `navigation.py:111` and `ep.py:825`/`:839` were still right. A lane that repaired the numbers at
-# `f4e40147fc` and stopped would have shipped thirteen cites correct for exactly as long as it took
-# `main` to take one more insert.
+# commits, none touching this comment — `tortoise/sdk.py` changed 42 lines (41 added, 1 removed;
+# net `+40`, 64868 → 64908) under `#15214`'s one-connection-per-process rewrite and
+# `#15108`/`#15119`'s door changes, and `tortoise/projection/__init__.py` changed 318 (310 added,
+# 8 removed; net `+302`, 24149 → 24451). ⛔ The 42 and 318 are `--stat`'s CHANGED-line totals, not
+# net gains — read as net they would contradict the deltas that follow, and the net is not even the
+# cite's delta (the one `projection/__init__.py` cite moved `+293`, not `+302`). Re-measured BY
+# CONTENT at `c5679bfdd7`, all nine `sdk.py` cites had moved `+40` and the `projection/__init__.py`
+# cite `+293`, while `navigation.py:111` and `ep.py:825`/`:839` were still right. A lane that
+# repaired the numbers at `f4e40147fc` and stopped would have shipped thirteen cites correct for
+# exactly as long as it took `main` to take one more insert.
 #
 # ⛔ WHY THESE ARMS GRADE STRUCTURE AND NOT THE NUMBER — the same call this file's header records
 # for the document loop it cut. A `(file, line, verbatim fragment)` table over
@@ -939,8 +942,9 @@ _ENTITY_READS_BLOCK_END = "The unit is ENTRY-POINT HELPERS"
 #: order of each tuple is NOT what the arm grades — `wanted = set(lines)` discards it, so this
 #: declaration carries MEMBERSHIP only (`sdk.py`'s `_provenance` rows, `ep.py`'s `_read_node`
 #: rows). The ``actual != sorted(actual)`` clause grades the TABLE's own order, which is where an
-#: out-of-order edit is caught; a role swap made in the PROSE is caught by the phrase map
-#: (`_ENTITY_READS_SUB_LOCI`) below, not by this tuple.
+#: out-of-order edit is caught; a role swap between the two phrases `_ENTITY_READS_SUB_LOCI`
+#: declares is caught by that map below (any OTHER in-prose sub-cite swap is ungraded — see the
+#: residual above), not by this tuple.
 _ENTITY_READS_ORDERED: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("tortoise/sdk.py", (38734, 38766, 38770, 38807)),  # `_provenance`: def < same-entity < Subject < delegation
     ("tortoise/ep.py", (825, 839)),  # `_read_node`: def < its `self.g.query`
