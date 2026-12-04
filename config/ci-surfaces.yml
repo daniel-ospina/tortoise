@@ -629,7 +629,10 @@ version: 1
 # first-parent history carries self-merges there is no sound mechanical reading of “the fold this
 # head carries”, so the RULE survives and the label is re-pointed by hand on each fold — a residual
 # named on the artifact, which is the convention this block uses BELOW for the row-exemption class.
-# ⛔ EVERY file named above EXISTS on `main` — the claim is that none is a file this change ADDS,
+# ⛔ EVERY file named above EXISTS on `main` — meaning THE ONES THE DERIVATION LIST BELOW NAMES, not
+# every name in this block: the four `#14916` retired suites named further up are absent from `tests/`
+# at BOTH revisions and are named EXACTLY because they are retired. The claim over that list is that
+# none is a file this change ADDS,
 # and NOT that none is touched. The two are different, and the earlier wording collapsed them: the
 # proof it used was that an EXISTING file can be edited in the same diff, which is why the bare "is
 # `main`'s at this head" had to go. No example is named, because the example is exactly what rots:
