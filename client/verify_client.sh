@@ -105,6 +105,20 @@ assert c.__file__.startswith(os.environ['VENV']), f'not from venv wheel: {c.__fi
 print('OK  import tortoise_client ->', c.__version__)
 "
 
+echo "== Gate 1b: the declared transport can DRIVE the driver (#15310) =="
+# Gate 1 above proves `import tortoise.mcp_client` works, and that import touches
+# NO part of the fastmcp client surface (mcp_client imports fastmcp lazily). So a
+# `fastmcp-slim[client]` bump could move the transport to another HTTPX generation
+# while every leg stayed green: 3.4.6 -> 4.2.6 did exactly that (the driver's auth
+# object was an `httpx` v0 `Auth`, the new transport builds `httpx2` clients, and
+# every MCP call raised `TypeError: Invalid "auth" argument`). This gate drives
+# the real transport — see client/verify_client_transport.py for what each arm
+# proves and why it cannot pass on a broken driver.
+#
+# Run from $NEUTRAL: the script is `-I`-isolated and scrubs its own directory from
+# sys.path, so `tortoise` resolves to the installed WHEEL, never to client/tortoise.
+VENV="$VENV" "$VENV/bin/python" -I "$SCRIPT_DIR/verify_client_transport.py"
+
 echo "== Gate 2: engine modules must NOT import =="
 for mod in tortoise.sdk tortoise.projection; do
     if "$VENV/bin/python" -I -c "import $mod" 2>/dev/null; then

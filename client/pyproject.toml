@@ -43,13 +43,21 @@ classifiers = [
 # StreamableHttpTransport) WITHOUT the server extra (uvicorn/websockets/cyclopts)
 # and WITHOUT fastapi/numpy/scipy/falkordb. The pin MUST equal tortoise-graph's
 # `fastmcp` pin (root pyproject, `dependencies`) — protocol/API lockstep between
-# client and server, so the two move together in one Dependabot batch and NEVER
-# one alone: a client pinned to a different protocol major than the server it
-# talks to is the failure this exact pin exists to prevent. The version literal
-# lives ONCE, in the requirement below — do not restate it here, where no
-# dependency tool ever updates it (the comment used to name 3.4.6 and survived
-# the 4.2.6 bump, #15310). httpx is declared directly (transport floor,
-# mirroring the server's own httpx>=0.27 floor — #310/#494).
+# client and server, so the two move in ONE batch and NEVER one alone: a client
+# pinned to a different protocol major than the server it talks to is the failure
+# this exact pin exists to prevent. That coupling is REVIEW-enforced, not
+# automated: `.github/dependabot.yml` opens one PR per ecosystem and a `groups`
+# rule cannot span package managers, so #15307 tracks making it structural
+# (`multi-ecosystem-groups`). Do not read this line as a guarantee that a bump
+# arrives paired — read it as the rule a reviewer applies to a lone bump.
+# The version literal lives ONCE, in the requirement below — do not restate it
+# here, where no dependency tool ever updates it (the comment used to name 3.4.6
+# and survived the 4.2.6 bump, #15310). `httpx` (v0) is declared directly for
+# the BRIDGE (`tortoise/mcp_bridge.py` builds `httpx.Client` for its
+# stdio→HTTP forwarding) — NOT as a transport floor: the transport library is
+# whatever `fastmcp-slim[client]` ships (httpx v0 under 3.x, httpx2 under 4.x),
+# which is why `mcp_client.py`'s auth provider is a plain CALLABLE and imports
+# neither library (#15310).
 dependencies = [
     "fastmcp-slim[client]==4.2.6",
     "httpx>=0.27",

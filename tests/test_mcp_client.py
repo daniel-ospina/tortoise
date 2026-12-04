@@ -307,6 +307,24 @@ def client_env(monkeypatch, daemon_url):
     monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
 
 
+def _httpx_generations():
+    """Every httpx generation installed here (v0 `httpx`, and `httpx2` when present).
+
+    This suite runs in the ENGINE env, which carries whichever library the ROOT
+    `fastmcp` pin builds on; the client dist carries the other one. Reading both
+    when available is what makes the auth-contract assertion about the contract
+    rather than about the one library this box happens to have (#15310).
+    """
+    modules = [httpx]
+    try:
+        import httpx2
+    except ImportError:
+        return modules
+    if httpx2 is not httpx:  # a box that ships httpx2 AS httpx installed one library
+        modules.append(httpx2)
+    return modules
+
+
 class TestStatus:
     def test_status_ok_with_tools(self, client_env):
         from tortoise.mcp_client import status
@@ -788,6 +806,65 @@ class TestCredentialResolution:
         assert not mcp_client._same_endpoint("http://h/mcp", "https://h/mcp")
         assert not mcp_client._same_endpoint("http://h/mcp", "http://other/mcp")
         assert not mcp_client._same_endpoint("http://h/a", "http://h/b")
+
+    def test_the_auth_object_is_accepted_by_either_httpx_generation(self):
+        """The provider must not be bound to ONE transport library's `Auth` base (#15310).
+
+        The transport library is chosen by the `fastmcp` pin, not by this module:
+        fastmcp 3.x's `mcp` builds an `httpx` v0 client, fastmcp 4.x's builds an
+        `httpx2` one — and the two `Auth` bases are DISTINCT classes. Each
+        library's `_build_auth` accepts an instance of ITS OWN base and wraps a
+        CALLABLE in its own `FunctionAuth`, so inheriting from either base makes
+        the object unusable under the other generation. Measured at the 4.2.6
+        bump: every MCP call raised `TypeError: Invalid "auth" argument` before a
+        request left the process, and nothing on the PR's CI could see it.
+
+        The contract asserted is the version-INDEPENDENT one: the provider is
+        callable, and every httpx generation installed here accepts it and
+        normalises it to that library's own `Auth`.
+        """
+        from tortoise import mcp_client
+
+        provider = mcp_client._BearerProvider("http://127.0.0.1:9/mcp")
+        assert callable(provider), (
+            "the provider is not callable, so a transport built on the OTHER httpx "
+            "generation rejects it at connection time (#15310)"
+        )
+
+        for module in _httpx_generations():
+            client = module.AsyncClient(auth=provider)
+            assert isinstance(client._auth, module.Auth), (
+                f"{module.__name__} did not accept the provider as auth: "
+                f"{type(client._auth)} — a second httpx generation would raise "
+                "`TypeError: Invalid \"auth\" argument` on every call (#15310)"
+            )
+
+    def test_the_callable_contract_does_what_the_auth_flow_does(
+        self, isolated_home, monkeypatch,
+    ):
+        """`__call__` is what a `FunctionAuth` invokes — it must apply the credential.
+
+        The callable is only the SHAPE both httpx generations accept (#15310); the
+        behaviour still has to be the per-request resolution this module owns. A
+        `__call__` that merely returned the request would satisfy the type check
+        and silently stop authenticating — the failure the type check exists to
+        prevent, in the other direction.
+        """
+        from tortoise import mcp_client
+
+        url = "http://127.0.0.1:9/mcp"
+        monkeypatch.setenv("TORTOISE_MCP_URL", url)
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_callable")
+        provider = mcp_client._BearerProvider(url)
+
+        request = httpx.Request("POST", url)
+        returned = provider(request)
+
+        assert returned is request, "the auth callable must return the request"
+        assert request.headers["authorization"] == "Bearer tt_callable", (
+            "the auth callable did not apply the resolved credential")
+        assert provider.sent is not None and provider.sent.key == "tt_callable", (
+            "the provenance a refusal is classified from was not recorded")
 
     def test_get_client_raises_the_named_refusal(
         self, refusing_daemon, isolated_home, monkeypatch,

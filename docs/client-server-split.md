@@ -112,19 +112,25 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
-  by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
-  string; §8a)
+  by a per-request auth provider — never `BearerAuth`, which CAPTURES the
+  string; §8a). That provider is a plain **callable**, not an `httpx.Auth`
+  subclass: the transport library is chosen by the pin (httpx v0 under
+  fastmcp 3.x, httpx2 under 4.x), the two `Auth` bases are distinct classes, and
+  a callable is the one auth shape both accept (#15310). All of this is
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin MUST equal the server's `fastmcp` pin
   — protocol/API lockstep, so the two move together, never one alone (the
   literal is declared once, in each dist's `pyproject.toml`; §5).
-- `httpx>=0.27` is declared directly (transport floor — mirrors the server's
-  own floor, #310/#494).
+- `httpx>=0.27` is declared directly for the BRIDGE
+  (`tortoise/mcp_bridge.py` builds `httpx.Client` for its stdio→HTTP
+  forwarding) — not as a transport floor: the transport's HTTP library comes
+  from `fastmcp-slim[client]` itself.
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
   falkordb / falkordblite / numpy / scipy / fastapi (enforced by
   `client/verify_client.sh`, wired into CI).
 - websockets/uvicorn are intentionally NOT declared: the streamable-HTTP
-  client transport runs over httpx; websockets/uvicorn belong to the
+  client transport runs over whichever HTTPX library `fastmcp-slim[client]`
+  ships (httpx v0 under 3.x, httpx2 under 4.x); websockets/uvicorn belong to the
   server/SSE surface.
 
 ## 5. Version coupling
@@ -138,15 +144,24 @@ pattern).** Both dists carry the same version number at release
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
 - Both dists pin the same protocol dependency — `tortoise-graph`'s `fastmcp`
-  and the client's `fastmcp-slim[client]` — to the **same version**, the
-  strongest mechanical coupling: the two move in one Dependabot batch, never
-  one alone (a client pinned to a different protocol major than the server it
-  talks to is the failure this rule exists to prevent). The version literal
-  lives once, in each dist's `pyproject.toml`; #15307 tracks making the
-  coupling structural (`multi-ecosystem-groups`) instead of reviewer-enforced.
+  and the client's `fastmcp-slim[client]` — to the **same version**: a client
+  pinned to a different protocol major than the server it talks to is the failure
+  this rule exists to prevent, so the two MUST move in one batch and never one
+  alone. ⛔ That lockstep is **reviewed, not automated**: a Dependabot `groups`
+  rule cannot span package managers, so `.github/dependabot.yml` opens one PR per
+  ecosystem and a lone bump can arrive on its own (this PR's own pair,
+  #15310 + #15311, is that shape). Read the rule as the check a reviewer applies
+  to a lone bump, not as a mechanical guarantee. The version literal lives once,
+  in each dist's `pyproject.toml`; #15307 tracks making the coupling structural
+  (`multi-ecosystem-groups`) instead of reviewer-enforced.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server); coupling is documented + enforced by CI drift checks.
+  server). **No CI leg reads either pin today** (measured for #15307: nothing
+  under `tests/`, `tools/`, `scripts/` or `.github/` reads
+  `client/pyproject.toml`; the `/client` legs build, whitelist and drive the
+  wheel, and none compares a pin), so the coupling is documented + reviewed —
+  and a bump that changes what the transport can accept is caught only by
+  `client/verify_client.sh` Gate 1b, which drives the real transport (#15310).
 - **Co-installation hazard (PR #1313 conf 78):** both dists install a
   top-level `tortoise` package. Installing `tortoise-client` AND
   `tortoise-graph` in the SAME environment overwrites files and breaks the

@@ -53,8 +53,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
-
 from tortoise.status_vocabulary import STATUS_UNCONFIGURED
 
 _logger = logging.getLogger(__name__)
@@ -810,8 +808,8 @@ def _not_carried(
     )
 
 
-class _BearerProvider(httpx.Auth):
-    """An httpx auth provider that resolves the credential on EVERY request.
+class _BearerProvider:
+    """A per-request credential provider that resolves on EVERY request.
 
     fastmcp's `BearerAuth(token: str)` captures the string once — that is the
     captured-credential shape #10605 measures. This provider is attached
@@ -824,6 +822,19 @@ class _BearerProvider(httpx.Auth):
     is fixed at construction, so a credential that now resolves to a DIFFERENT
     host is not this request's credential — it is withheld (never handed to a
     host the environment chose) and reported by name on the failure path.
+
+    ⛔ IT DELIBERATELY SUBCLASSES NEITHER `httpx.Auth` NOR `httpx2.Auth` (#15310).
+    The transport library is chosen by the `fastmcp` pin, not by this module:
+    fastmcp 3.x's `mcp` builds an `httpx` v0 `AsyncClient`, fastmcp 4.x's `mcp`
+    builds an `httpx2` one (`mcp/shared/_httpx_utils.py::create_mcp_http_client`),
+    and the two `Auth` bases are DISTINCT classes — so an `Auth` instance of
+    either generation is rejected by the other (`TypeError: Invalid "auth"
+    argument`, httpx 0.28.1 / httpx2 2.18.0 `_client.py::_build_auth`). A plain
+    CALLABLE is the one documented shape BOTH accept (`httpx2` docs, "Custom
+    authentication schemes": "A callable, accepting a request and returning an
+    authenticated request instance"), and each library wraps it in its own
+    `FunctionAuth`. Measured at the 4.2.6 bump: as an `httpx.Auth` subclass this
+    object made EVERY MCP call raise before a request left the process.
     """
 
     def __init__(self, url: str) -> None:
@@ -841,6 +852,19 @@ class _BearerProvider(httpx.Auth):
         elif connection.key:  # a blank resolution is absent, never `Bearer ` + nothing
             request.headers["Authorization"] = f"Bearer {connection.key}"
         yield request
+
+    def __call__(self, request):
+        """The auth contract shared by httpx and httpx2 (see the class docstring).
+
+        Both libraries wrap a callable in their own `FunctionAuth`, whose
+        `auth_flow` is `yield self._func(request)` — so this must RETURN the
+        request. It drives `self.auth_flow` (looked up on the INSTANCE, not the
+        class) so a subclass override (mcp_selfcheck's `_FixedBearer`) and a
+        monkeypatched `provider.auth_flow` keep taking effect.
+        """
+        for forwarded in self.auth_flow(request):
+            request = forwarded
+        return request
 
 
 def _same_endpoint(a: str, b: str) -> bool:
@@ -948,12 +972,19 @@ def _client(provider: _BearerProvider):
     """
     from fastmcp.client import Client
     from fastmcp.client.transports.http import StreamableHttpTransport
+    from mcp.types import Implementation
 
+    # ⛔ `client_info` is an `Implementation`, NOT a dict of the same fields
+    # (#15310). Both fastmcp 3.x and 4.x type it `mcp.types.Implementation`, but
+    # only mcp 1.x tolerated a dict; mcp 2.3.0 calls `client_info.model_dump()`,
+    # so a dict raised `'dict' object has no attribute 'model_dump'` on EVERY
+    # call the moment the client extra moved to 4.2.6. Measured on the bump:
+    # with the auth object fixed, the dist still failed 100% of calls here.
     transport = StreamableHttpTransport(url=provider.url)
     raw = Client(
         transport,
         auth=provider,
-        client_info={"name": "tortoise-mcp-client", "version": "0.1.0"},
+        client_info=Implementation(name="tortoise-mcp-client", version="0.1.0"),
         auto_initialize=True,
     )
     return _GuardedClient(raw, provider)
