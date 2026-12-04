@@ -1082,7 +1082,15 @@ def _same_kind(a: object, b: object) -> bool:
     prefix = "core:"
     for prefixed, bare in ((a, b), (b, a)):
         if prefixed.startswith(prefix) and bare and ":" not in bare:
-            if prefixed[len(prefix):] != bare:
+            # ⛔ THE EQUALITY IS CASE-FOLDED TOO, not just the membership below.
+            # Folding only the membership left the alias False for the MIXED pair
+            # ``('WorkItem', 'core:workitem')`` — the registry casing on the bare
+            # side against a lowercase connector key — which is exactly the
+            # situation this docstring motivates the fold with. It widens
+            # nothing: the pair still has to name a member of
+            # ``CORE_ALIASED_KINDS``, so ``tranche``/``investment``/``contract``
+            # stay refused under every casing (a pack kind is never a member).
+            if prefixed[len(prefix):].lower() != bare.lower():
                 return False
             return _is_core_kind_name(bare)
     return False

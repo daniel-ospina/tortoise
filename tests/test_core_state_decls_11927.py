@@ -628,15 +628,25 @@ class TestCoreKindBinding:
             for spelling in {kind, kind.lower()}:
                 assert _same_kind(spelling, f"core:{spelling}") is True, spelling
                 assert _same_kind(f"core:{spelling}", spelling) is True, spelling
+                # ⛔ THE MIXED-CASE PAIR, both directions. Folding only the
+                # membership left the EQUALITY case-sensitive, so the registry
+                # casing on the bare side against the lowercase connector key —
+                # `('WorkItem', 'core:workitem')`, the very pair the fold exists
+                # for — still answered False while this test stayed green.
+                assert _same_kind(spelling, f"core:{spelling.lower()}") is True, spelling
+                assert _same_kind(spelling.lower(), f"core:{spelling}") is True, spelling
         # The vocabulary a row is actually stored with: the extractor mints
         # ``workitem``, and the connector pipeline key is ``core:workitem``.
         assert _same_kind("workitem", "core:workitem") is True
         assert _same_kind("core:workitem", "workitem") is True
         # Pack kinds: a bare spelling is a stored form of the PACK kind, so the
-        # core spelling of the same name is a DIFFERENT kind.
+        # core spelling of the same name is a DIFFERENT kind — under EVERY casing,
+        # which is what the case-fold must NOT widen.
         for kind in ("tranche", "investment", "contract"):
-            assert _same_kind(kind, f"core:{kind}") is False, kind
-            assert _same_kind(f"core:{kind}", kind) is False, kind
+            for spelling in {kind, kind.title(), kind.upper()}:
+                for other in {spelling, spelling.lower()}:
+                    assert _same_kind(other, f"core:{spelling}") is False, spelling
+                    assert _same_kind(f"core:{other}", spelling) is False, spelling
 
     def test_a_core_kind_binds_under_the_core_spelling_with_no_declaration(
             self, shipped_empty_decl_table):
