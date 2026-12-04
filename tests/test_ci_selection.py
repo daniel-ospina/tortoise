@@ -13262,10 +13262,24 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
+#: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
+#: `64b80cef57`): the block states its delta as "the pool gains ONE `core` registration over
+#: `origin/main`", which matched NONE of the three alternatives below — so `_zero_delta_contradiction`
+#: returned `None` with a zero-delta claim INJECTED into the live block
+#: (`…compare EQUAL to `main`'s, zero differing` → None), i.e. this arm could not red over the very
+#: sentence the block ships. A matcher that recognises a spelling the block no longer uses is a
+#: no-op gate, and it stays a no-op until the LIVE spelling is the one it reads.
 _DELTA_CLAIM_RE = re.compile(
     r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
     r"|returns\s+exactly\s+ONE\s+entry"
-    r"|the\s+row\s+this\s+lane\s+registers", re.IGNORECASE)
+    r"|the\s+row\s+this\s+lane\s+registers"
+    # the fold paragraph: "the pool gains ONE `core` registration over `origin/main`" — the count is
+    # spelled as a word, and the noun may be bare or in backticks. ⛔ THE NEGATED COUNT IS EXCLUDED:
+    # "the pool gains NO `core` registration" is a ZERO-delta sentence, and matching it here made the
+    # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
+    # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
+    # omits the `gains …` clause, so it could not have caught this).
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration", re.IGNORECASE)
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13281,7 +13295,14 @@ def _zero_delta_contradiction(header: str) -> str | None:
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
-    return text[max(0, zero.start() - 60): delta.end() + 60]
+    # ⛔ THE WINDOW SPANS BOTH CLAIMS IN EITHER ORDER. Slicing from ``zero.start()`` to
+    # ``delta.end()`` returned the EMPTY STRING whenever the delta spelling PRECEDED the zero one
+    # and the two sat more than 120 characters apart — and ``""`` is falsy, so a consumer writing
+    # ``if _zero_delta_contradiction(...)`` reads the contradiction as ABSENT: the same no-op-gate
+    # class this arm exists to close, one line over (measured 2026-12-04).
+    lo = max(0, min(zero.start(), delta.start()) - 60)
+    hi = max(zero.end(), delta.end()) + 60
+    return text[lo:hi]
 
 
 def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
@@ -13324,13 +13345,49 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     assert _zero_delta_contradiction(_emission_block_header(pre_fix)) is not None, (
         "the contradiction checker does not read the SHIPPED pre-fix block, so it is grading "
         "something other than this class — a recurrence would ship GREEN")
-    # …and NEITHER family alone is refused, which is what stops the arm being solved by deleting the
-    # block's delta sentence (a true reading) instead of its zero-delta one. The zero-only direction
-    # is a real tree: a lane that registers nothing has a genuinely identical map.
+    # ⛔ AND IT MUST READ THIS TREE'S OWN SECTION OF THAT CLASS — the FOLD paragraph's spelling,
+    # which none of the three alternatives above matched (measured 2026-12-04 at `64b80cef57`: the
+    # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH
+    # families). Driven in both directions, like the pre-fix fixture: the pair must be REFUSED …
+    live_spelling = (
+        "the pool gains ONE `core` registration over `origin/main` — this lane's "
+        "`tests/test_13989_eviction_arming.py` — and the reverse difference is EMPTY, and every "
+        "surface list compares EQUAL to `main`'s, zero differing.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(_emission_block_header(live_spelling)) is not None, (
+        "the checker does not read the FOLD paragraph's delta spelling (`the pool gains ONE "
+        "`core` registration`), so injecting a zero-delta claim beside it stays GREEN — the "
+        "no-op gate this widening exists to close (#5373 class): a matcher bound to a spelling "
+        "the block no longer uses grades nothing")
+    # ⛔ AND THE RESIDUE IS NON-EMPTY WHEN THE DELTA SPELLING COMES FIRST — the window used to run
+    # from `zero.start()` to `delta.end()`, which is the EMPTY STRING once the two sit more than
+    # 120 characters apart in that order, and `""` is falsy: a consumer writing
+    # `if _zero_delta_contradiction(...)` would read the contradiction as absent (measured
+    # 2026-12-04, the same no-op-gate class one line over).
+    far_apart = (
+        "the pool gains ONE `core` registration over `origin/main`. "
+        + " ".join(["filler"] * 40)
+        + " every surface list compares EQUAL to `main`'s, zero differing.\nfast_shards: 11\n"
+    )
+    residue = _zero_delta_contradiction(_emission_block_header(far_apart))
+    assert residue, (
+        "the contradiction window returned a FALSY residue for a block stating both families "
+        "with the delta first — the window must span BOTH claims in EITHER order")
+    assert "EQUA" in residue.upper()[:200] or "gains ONE" in residue, residue
+    # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
+    # satisfied by reding on the block's own delta sentence.
     for accepted in (
         "This lane registers one `core` row, which puts ONE more file in `fast_pool()`.\nfast_shards: 11\n",
+        live_spelling.replace(
+            ", and every surface list compares EQUAL to `main`'s, zero differing", ""),
         "On this tree the pool and the parse compare EQUAL to `main`'s, value by value, zero "
         "differing.\nfast_shards: 11\n",
+        # ⛔ A NEGATED count is a ZERO-delta sentence, not a delta one: matching it as a delta made
+        # the widening red self-consistent TRUE prose — the spelling a lane that registers nothing
+        # would naturally write (measured 2026-12-04; the fixture above omits the `gains …` clause,
+        # so it could not have caught this).
+        "the pool gains no `core` registration over `origin/main` — every surface list compares "
+        "EQUAL to `main`'s, value by value, zero differing.\nfast_shards: 11\n",
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",

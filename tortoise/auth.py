@@ -15,6 +15,7 @@ import logging
 import os
 import secrets
 import threading as _threading
+import time
 
 _logger = logging.getLogger(__name__)
 
@@ -180,3 +181,170 @@ def lookup_hash(key: str) -> str:
     """
     _warn_dev_pepper_once()
     return hashlib.sha256(_PEPPER_BYTES + key.encode()).hexdigest()
+
+
+# ── #10893: the last_used_at bump is COALESCED, not paid per request ────────
+#
+# Every successful authentication writes ``api_keys.last_used_at`` (#685 —
+# write-through, so NULL-first rotation can tell a live credential from a
+# never-used one, #1854). That write is best-effort BY CONTRACT: its own helper
+# swallows transport errors and says "a telemetry write must NEVER gate
+# authentication" (``supabase_control.update_last_used``).
+#
+# ⛔ It gated the request anyway, two ways, and neither is visible from the
+# helper's contract:
+#
+# * the REST lane ``await``ed the offload (``hosted_api._get_current_org_supabase``)
+#   — the coroutine resumes only when the worker's PATCH has RETURNED, so the
+#   request paid one full control-plane round trip for telemetry on the way to
+#   its handler;
+# * the registry lanes (``hosted_api``'s registry fallback, ``mcp_auth``'s
+#   ``OrgResolutionMiddleware``) ran it SYNCHRONOUSLY on the event loop — a
+#   whole round trip with the loop stopped.
+#
+# Measured on production 2026-12-04 (build ``074b916f7b00``): the control-plane
+# round trip was **145–722 ms** (``/health``'s own ``db.latency_ms``; a prior
+# lane measured 2.6–3.1 ms on the same code), so that single telemetry write was
+# a fifth to a half second of EVERY authenticated request — and an authenticated
+# route that reads no graph at all (``/v1/team/keys``, 4.65–10.6 s) was SLOWER
+# than one that reads the tenant graph (``/v1/points?limit=1``, 5.9 s), which is
+# what made the per-request preamble, not retrieval, the dominant term.
+#
+# The fix is a coalescing window, not a semantic change: the write stays
+# write-through (it still happens on use, in the request that crosses the
+# window), and a credential in continuous use still carries a
+# ``last_used_at`` no older than the window.
+#
+# ⛔ THE WINDOW IS RELEASED WHEN THE WRITE FAILS — WHICH BUYS LATENCY, NOT
+# CORRECTNESS. Be precise about the bound: a suppressed admission does NOT
+# refresh the stamp, so with no release at all a failed bump costs AT MOST ONE
+# WINDOW of extra staleness — ``last_used_at`` is never frozen and never
+# unbounded (an earlier draft of this comment claimed otherwise; it was wrong,
+# caught in review). What the release buys is that the retry happens on the NEXT
+# request instead of up to a window later, which matters because a refused
+# telemetry submission is an expected condition here (``hosted_api._cp_offload``
+# backlog refusals): without it a busy credential would drift by a window at a
+# time, and the window is the whole margin #1854's rotation has.
+LAST_USED_COALESCE_S = 60.0
+#: ``key_id -> monotonic seconds of the last bump this process ADMITTED``.
+#: Bounded: a long-lived process with churning keys must not grow this without
+#: limit, and the map is only a throttle, so the eviction policy is "forget the
+#: oldest" — a forgotten key bumps again on its next request, which is the
+#: benign direction.
+_LAST_USED_SEEN: dict[str, float] = {}
+_LAST_USED_LOCK = _threading.Lock()
+#: ⛔ ONE REFUSAL IS ONE LINE, NOT ONE PER REQUEST. ``last_used_coalesce_s()``
+#: runs on EVERY authenticated request, so an operator typo in
+#: ``TORTOISE_LAST_USED_COALESCE_S`` would otherwise emit a WARNING — and its
+#: handler I/O — once per request, forever, on the very path this change exists
+#: to make cheap. Same convention as ``embed_seam._warn_refusal``. Keyed on the
+#: RAW VALUE, so a DIFFERENT bad value warns again (the same one does not, until
+#: the process restarts or a reset clears it); the parse itself stays uncached,
+#: so a corrected value takes effect on the very next read.
+_LAST_USED_ENV_WARNED: set[str] = set()
+#: At most this many key ids remembered. 4096 keys × ~40 B ≈ 160 KB, well above
+#: any deployment's live-credential count and small enough to bound a runaway.
+LAST_USED_MAX_KEYS = 4096
+
+
+def last_used_coalesce_s() -> float:
+    """The window, resolved at CALL time from ``TORTOISE_LAST_USED_COALESCE_S``.
+
+    ⛔ RESOLVED AT CALL TIME, AND PARSED TOLERANTLY. A bare ``float(os.environ[...])``
+    at import time turns an operator typo into an IMPORT-TIME crash of the whole
+    app (``hosted_api`` imports this module at module level, so a
+    ``TORTOISE_LAST_USED_COALESCE_S=60s`` would take the service down over a
+    telemetry knob) — and it accepts ``inf``, which would suppress every bump
+    for the life of the process. Non-finite and negative values are refused
+    outright (the ``embed_seam._env_float`` convention); a malformed value falls
+    back to the default rather than failing anything. ``0`` is legal and means
+    "never coalesce" — the pre-#10893 behaviour, as an opt-in.
+    """
+    raw = os.environ.get("TORTOISE_LAST_USED_COALESCE_S")
+    if raw is None or not str(raw).strip():
+        return LAST_USED_COALESCE_S
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        _warn_env_once(raw, "is not a number")
+        return LAST_USED_COALESCE_S
+    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+        _warn_env_once(raw, "is not a finite non-negative number")
+        return LAST_USED_COALESCE_S
+    return value
+
+
+def _warn_env_once(raw: str, why: str) -> None:
+    """One line per bad value, not one per request (see _LAST_USED_ENV_WARNED)."""
+    with _LAST_USED_LOCK:
+        if raw in _LAST_USED_ENV_WARNED:
+            return
+        _LAST_USED_ENV_WARNED.add(raw)
+    _logger.warning(
+        "TORTOISE_LAST_USED_COALESCE_S=%r %s — using %.0fs",
+        raw, why, LAST_USED_COALESCE_S)
+
+
+def last_used_due(key_id: str | None) -> bool:
+    """True when THIS request should bump ``last_used_at`` for ``key_id``.
+
+    Marks the key as admitted when it returns True, so concurrent requests for
+    the same credential collapse to the first one — the rest pay a dict lookup
+    and nothing else (no offload submission, no thread hop, no round trip).
+
+    ⛔ THE MARK IS AN ADMISSION, NOT A COMPLETION. A caller whose write does not
+    land SHOULD call :func:`release_last_used` so the next request retries
+    immediately; if it does not, the damage is bounded — one window of extra
+    staleness — because a suppressed admission never refreshes the stamp.
+
+    ⛔ A THROTTLE, NEVER A DECISION: it cannot grant access, and returning
+    False skips only a telemetry write whose value the window bounds — never a
+    read the request needs. The one clock is ``time.monotonic`` (the throttle
+    compares stamps, so a wall clock that can step backwards must never reach
+    it): a stepped-back comparison would read as "recently used" and suppress a
+    live credential indefinitely.
+    """
+    if not key_id:
+        return False
+    stamp = time.monotonic()
+    window = last_used_coalesce_s()
+    with _LAST_USED_LOCK:
+        previous = _LAST_USED_SEEN.get(key_id)
+        if window > 0 and previous is not None and (stamp - previous) < window:
+            return False
+        if previous is None and len(_LAST_USED_SEEN) >= LAST_USED_MAX_KEYS:
+            # Forget the oldest stamp — a throttle's eviction, never an
+            # eviction of state anything else reads.
+            oldest = min(_LAST_USED_SEEN, key=_LAST_USED_SEEN.__getitem__)
+            _LAST_USED_SEEN.pop(oldest, None)
+        _LAST_USED_SEEN[key_id] = stamp
+        return True
+
+
+def release_last_used(key_id: str | None) -> None:
+    """Un-mark ``key_id`` because its bump did NOT land.
+
+    The retry half of :func:`last_used_due`. Called from the write's completion
+    handler when the submission was refused, the worker raised, or its write
+    reported that it did not land — so the next request for that credential tries again instead of
+    sitting out a window in which nothing was written. Bounded in what it can
+    cost: releasing early can only cause one extra attempt, never a loop
+    (a re-admission always re-stamps).
+    """
+    if not key_id:
+        return
+    with _LAST_USED_LOCK:
+        _LAST_USED_SEEN.pop(key_id, None)
+
+
+def reset_last_used_gate() -> None:
+    """Clear the coalescing window AND the env-warning latch.
+
+    Tests and process-level resets only. The latch is a third process-global
+    this module owns, and leaving it out would make "did a bad env value warn?"
+    order-dependent across tests — the same class ``_LAST_USED_SEEN`` is reset
+    for.
+    """
+    with _LAST_USED_LOCK:
+        _LAST_USED_SEEN.clear()
+        _LAST_USED_ENV_WARNED.clear()

@@ -5014,8 +5014,13 @@ def tortoise_suggest_entry_points(query: str, limit: int = 5,
 
     Uses hybrid search (tortoise_fts_query) for semantic entity resolution.
     Falls back to string match (CONTAINS) if hybrid search unavailable.
-    Returns [{id, name, kind, confidence}] in the read's own (relevance) order;
-    the ``suggest_entry_points`` FALLBACK sorts the match by confidence DESC.
+    Returns [{id, name, kind, confidence}] in the read's own order — the search
+    door applies the supersede order to its served page (``#14853``), so a
+    replaced claim never leads its successor; the ``suggest_entry_points``
+    FALLBACK sorts the match by confidence DESC and applies the same constraint
+    after that sort. The response contract stays the four keys: the carrier is an
+    internal input to the ordering, not a served field (read
+    ``tortoise_search`` for the epistemic state).
     """
     # An empty query is NOT a resolution request. `search_knowledge(mode=
     # 'entry_points')` REFUSES the empty string (it is a text-driven read), but this
