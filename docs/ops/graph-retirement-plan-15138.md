@@ -52,7 +52,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1666,1705`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
-| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5 item 3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
+| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
@@ -76,12 +76,15 @@ confirmed, and the class is worse than the custom-graph case it named:
   (`ensure_default_graph_row`, `supabase_control.py:4677`; its docstring makes the row's
   namespace "the org's storage key" and reads `graph_name` from `organizations` when not
   passed). So the owner-measured pair — default row → `team_3326…` — says
-  `organizations.graph_name = team_3326…`.
+  `organizations.graph_name = team_3326…` (measured for the ROW; the `graph_name` value
+  behind it is read from that same in-app table, not read from this box — §8 states that
+  residual).
 - The org-wide **write** path does not read that value: `_data_graph_name`
   (`hosted_api.py:1705`) answers `_graph_name_for_namespace(org_id)` = **`org_3326…`** for any
   org that has not promoted (`_default_graph_name` → `None`, `#10180`).
 
-⇒ **The sweep dumps 36 MB and meters 36 MB, while the tenant's writes — 86 MB — land in a
+⇒ **The sweep's default entry dumps 36 MB and the meter's total omits the 86 MB, while the
+tenant's writes — 86 MB — land in a
 namespace neither of them names.** This is the "backup of nothing" class, live, on the
 largest namespace the tenant has. It is a **durability** finding, so it outranks the tidy-up,
 and it makes two steps of §4 mandatory rather than tidy: step 0 must dump `org_{ORG}`
@@ -217,7 +220,7 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 This is `set_graph_recording` (`supabase_control.py:5283`): it sets the per-graph
 `session_recording` override (#2115), so **session-CAPTURE writes stop while reads keep
 working — and nothing else stops.** It **stops** one gate, the capture handler
-(`hosted_api._session_recording_allowed`, `hosted_api.py:43619`); the column is also *read
+(`hosted_api._session_recording_allowed`, `hosted_api.py:43515`); the column is also *read
 back* by `graph_metadata` (`supabase_control.py:4494`), `GET /v1/graphs`
 (`hosted_api.py:35633`) and the SDK's graph list (`sdk.py:52612`), and none of those gates a
 write. A direct write verb (`tortoise_create_point`, an ingest, a diary write) still lands
@@ -239,14 +242,15 @@ pre-freeze copy, is the artifact Step 0's gate names and the one the tombstone r
 
 Set the org's default pointer and the `kind='default'` row's `namespace` to
 `org_{ORG}` — the string `_data_graph_name` already opens, so **no read or write path
-changes behaviour**; the change is that the meter, the sweep and the ACL stop naming
-`team_{ORG}` and start naming the graph the data is actually in (§1.1).
+changes behaviour**; the change is that the meter and the sweep stop naming
+`team_{ORG}` and start naming the graph the data is actually in (§1.1). ⛔ The ACL is the
+fourth leg and it does **not** follow yet — see the verify below.
 
 ⛔ **This step has no product verb, and that is stated rather than papered over.** No
 surface writes a default row's `namespace`: `GraphPatch` accepts only `name` and `recording`
 (`hosted_api.py:33633`, `extra="forbid"`), `set_graph_name`'s docstring says the namespace is
 *"NEVER touched by a rename"* (`supabase_control.py:5152`), and `_provision_graph` derives
-every minted namespace as `org_{org_id}_{gid}` (`hosted_api.py:32996`) — so nothing produces
+every minted namespace as `org_{org_id}_{gid}` (`hosted_api.py:32995`) — so nothing produces
 the bare `org_{ORG}` a mint creates no row for. So the change is an operator
 control-plane edit, applied with the four-way verification below as its gate.
 
@@ -260,12 +264,17 @@ and moves both the `kind='default'` row and `organizations.graph_name` in one tr
 **Do this before any sweep's output is trusted as the gate** — until it lands, `run_backup_sweep`
 backs up the residue and misses the data, and the storage meter under-reports the tenant.
 
-**Verify (all four must name `org_{ORG}`):** `backup_sweep._sweep_graph_list(cp, ORG)`,
-`graph_metadata(cp, ORG)`'s default row, `acl_graph_users._graph_namespace(...)`, and
-`hosted_api._data_graph_name(org)`. This is exactly the agreement PR `#15141`'s test
-asserts; it is the runbook check for the live instance. Then confirm the sweep's own
-artifact names `org_{ORG}` — a green four-way agreement and a dump of the old name would
-still be a backup of nothing.
+**Verify — three legs today, and the fourth named as a residual:** `backup_sweep._sweep_graph_list(cp, ORG)`,
+`graph_metadata(cp, ORG)`'s default row and `hosted_api._data_graph_name(org)` must all name
+`org_{ORG}`. ⛔ **The ACL leg cannot pass at this head**, and a 3-of-4 must not be read as
+agreement: `acl_graph_users._graph_namespace(org_id, graph_id)` (`acl_graph_users.py:231`)
+takes no declared-namespace argument and always answers `org_{org}_{gid}`, so
+`_reconcile_acl_users_sync` mints an ACL user over a namespace that holds no data. The seam
+that fixes it is the **open** PR `#15141`'s `declared=` argument; until that lands, record
+this as a known divergence — do not open the four-way agreement on paper and then verify it
+away. This is the agreement `#15141`'s test asserts; it is the runbook check for the live
+instance. Then confirm the sweep's own artifact names `org_{ORG}` — a green agreement and a
+dump of the old name is still a backup of nothing.
 
 ### Step 3 — RE-HOME the fleet credential
 
@@ -340,8 +349,9 @@ derives from that graph id, and that is an operator question, not a retry.
 
 1. ⛔ **`GRAPH.DELETE` on a namespace whose row is active.** That is the incident: the row
    stays a rebuild target and the graph returns. Tombstone first, always.
-2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (row 1 today; row 2 only once step 2
-   has moved the default off it). There is nothing to
+2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (row 1 today; row 2 only in the window
+   before step 2, after which its row is demoted to `kind='custom'` and the tombstone path
+   is open on it). There is nothing to
    tombstone, so nothing verifies, and nothing prevents a rebuild. A namespace with no row
    is **adopted or archived**, never dropped.
 3. ⛔ **Tombstoning the default row.** The product refuses it (`403`), and by construction:
@@ -349,7 +359,8 @@ derives from that graph id, and that is an operator question, not a retry.
    can repair (`default_graph_id_for` filters `status='active'`; `trash_graphs` lists
    `kind='custom'` only; `restore_graph` refuses `kind='default'`). So `team_{org_id}`
    (row 2) **cannot be retired by this path while the default row points at it** — step 2
-   moves the pointer off it first, and what remains is §5.4's problem.
+   moves the pointer off it first, DEMOTING that row to `kind='custom'` rather than removing
+   it, and what remains is §5.4's problem.
 4. ⛔ **Retiring anything while the record's per-graph coverage is unmeasured and the dump
    is unverified.** `#15170`. A graph retired today is a graph whose rebuild is whatever the
    record happens to hold for that tenant — all of it, most of it, or none of it at
@@ -360,13 +371,24 @@ derives from that graph id, and that is an operator question, not a retry.
 
 ### 5.4 The residual this plan does NOT close
 
-A namespace with **no row** can never be retired by the tombstone path — rows 1 and 2 are
-both in that shape, and row 2 is the one to watch: after step 2 repoints the default, no
-surface declares `team_{ORG}` at all, and there is still no verb that tombstones a
-namespace rather than a row. Until one exists, the only safe disposition is
-**dump + freeze + an operator decision recorded on `#15138`**, never a drop. Naming this
-is deliberately part of the plan: it is the difference between "we retired it" and "we
-deleted it and the row was never there to stop it coming back".
+A namespace with **no row** can never be retired by the tombstone path, and row 1 is in that
+shape today. **Row 2 is not, and the earlier drafts of this section said it was — here is the
+correction.** After step 2, `promote_default_graph` **demotes** the previous default rather
+than removing it (`supabase/migrations/20261102000001_graphs_promote_default.sql:298-309`:
+`SET kind = 'custom'`, `status` untouched), and `promote_default_graph`'s own docstring says
+so: *"The demoted row keeps its own namespace, so no data moves and the old graph stays
+addressable as a custom graph."* So `team_{ORG}` still has a live `custom` row after step 2,
+and a tombstone **is** available on it.
+
+⛔ **What actually keeps the bytes is the purge's ownership guard, not a missing row.**
+`_purge_tombstone` accepts only `org_{tid}_{gid}` or `team_{tid}_{gid}`
+(`backup_sweep.py:4018-4021`), so a **bare org-level** namespace trips it: the namespace is
+RETAINED, the row is stamped `purged_residual`, and Step 5 calls that *"an operator question,
+not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone → purge, a defined
+path that knowingly keeps the bytes**; erasing them needs an operator decision recorded on
+`#15138`, never a hand drop. Naming this is deliberately part of the plan: it is the
+difference between "we retired it" and "we deleted it and no row was there to stop it coming
+back".
 
 ---
 

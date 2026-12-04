@@ -111,11 +111,11 @@ the **arithmetic and the windows**: the three intermediate readings' console out
 `readings.json` states, and it is why only the last row carries sub-minute precision. Each
 of the three intermediate readings is the **console output of its own invocation** of
 `probes/census_via_hosted.py` (the probe reports **one** `structure` reading per run), and
-the instant beside it is the minute-resolution mark the operator recorded for that run — the
-run's own sub-minute stamp is not recoverable, because that run's output was not kept. Each
-run's report DID carry that stamp: the probe sets `measured_at` once per run, before the
-first request (`probes/census_via_hosted.py:168`), and prints the whole report once at the
-end. What the file adds is those marks and the arithmetic, not a second measurement.
+the instant beside it is the minute-resolution mark the operator recorded for that run, whose
+own sub-minute stamp was lost with the output. Each run's report DID carry that stamp: the
+probe sets `measured_at` once per run, before the first request
+(`probes/census_via_hosted.py:168`), and prints the whole report once at the end. What the
+file adds is those marks and the arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
 probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
@@ -173,7 +173,9 @@ already drives (`--db --org --graph`; `--journal` adds the journal leg) and whic
 drives for a count. ⛔ The verdict is THAT tool's, and
 it landed on `main` as PR `#15176` (`c6d6ac1`): its `--graph-resident N` returns `RECORD-GAP`
 (exit 3) when the graph holds rows for the tenant and the record holds none,
-`RECORD-PRESENT` when both do, `RECORD-NOT-ARMED` (exit 4) for no DSN. ⛔ `record-reconcile`
+`RECORD-PRESENT` when both do, `RECORD-NOT-ARMED` (exit 4) for no DSN, and
+`EMPTY-SCOPE-UNJUDGED` (exit 5) when the record is empty and no residency reading was given
+— its own code on purpose, so an unjudged empty scope is never reported as either verdict. ⛔ `record-reconcile`
 does **not** take `--graph-resident` (its flags are
 `--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
 `divergence observed`, not `RECORD-GAP`. A tenant at `RECORD-GAP` loses **everything**, and
