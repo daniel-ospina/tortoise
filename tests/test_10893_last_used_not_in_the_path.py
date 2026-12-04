@@ -29,14 +29,16 @@ from tortoise import auth as auth_mod
 
 @pytest.fixture(autouse=True)
 def _fresh_gate(monkeypatch):
-    """A clean window AND a pinned one.
+    """A clean window, and the SHIPPED one.
 
-    ⛔ PINNED, not merely cleared: ``last_used_coalesce_s()`` is read from the
-    environment, so without this the gate tests change meaning under
-    ``TORTOISE_LAST_USED_COALESCE_S=0`` — the escape hatch this very file
-    exercises — and pass or fail for a reason unrelated to the code.
+    ⛔ THE ENV IS CLEARED, THE CONSTANT IS NOT OVERRIDDEN. Clearing removes the
+    one thing that could make these tests environment-dependent (the
+    ``TORTOISE_LAST_USED_COALESCE_S=0`` escape hatch this file itself
+    exercises), while leaving ``LAST_USED_COALESCE_S`` at its shipped value so
+    every assertion is against what production actually runs. Pinning the
+    constant here would have made the tests pass against a default of 0.0 — a
+    silent, fully green revert of the whole fix (#10893 review cycle 7).
     """
-    monkeypatch.setattr(auth_mod, "LAST_USED_COALESCE_S", 60.0)
     monkeypatch.delenv("TORTOISE_LAST_USED_COALESCE_S", raising=False)
     auth_mod.reset_last_used_gate()
     yield
