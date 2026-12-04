@@ -17104,10 +17104,10 @@ def _hero_video_rules(
             # speak about it.
             _structural_prelude = _css_strings_blanked(prelude)
             # ⛔ AN UNBALANCED PRELUDE IS NOT A SELECTOR, WITH OR WITHOUT A `!`
-            # (#15049 review 34, P1, MEASURED). `_bang_is_fatal` can only speak
-            # about a prelude it is asked about, and it returns early when there
-            # is no raw `!` — so `#video:fullscreen)` and
-            # `#video:fullscreen, foo(` were CREDITED while Chrome drops both
+            # (#15049 review 34, P1, MEASURED). This gate exists because the
+            # bang arm USED to return early when there was no raw `!` — so
+            # `#video:fullscreen)` and `#video:fullscreen, foo(` were CREDITED
+            # while Chrome drops both
             # (`cssRules` empty), certifying `contain` over a live inline `cover`.
             # Escaped parens are not parens, so `[data-x=\(]` stays credited.
             if not _blocks_balanced(_structural_prelude):
@@ -17780,25 +17780,55 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 # and (pre-existing) `# \!x`, `. \!x`, `| \!x` are all
                 # `cssRules` n=0 — a sigil or an operator with nothing to attach
                 # to starts no ident, and §8.1 then kills the whole rule. What
-                # DOES end a compound is an ident code point, `]`, `)`, `*`, `&`,
-                # or a member separator `,`/`(`.
+                # DOES end a compound is an IDENT TOKEN, `]`, `)`, `*`, `&`, or a
+                # member separator `,`/`(`.
+                # ⛔ AND AN ESCAPED SPACE IS NOT WHITESPACE (#15049 review 42,
+                # P3, MEASURED): `\ \!x` is ONE ident (`" !x"`) and Chrome keeps
+                # the rule, so the skip must test escapeness and an escaped space
+                # counts as an ident continuation.
                 had_space = False
+                escaped_space = False
                 while cursor >= 0 and structural[cursor] in " \t\n\r\f":
+                    if not _is_unescaped_at(structural, cursor):
+                        escaped_space = True
+                        break
                     cursor -= 1
                     had_space = True
                 previous = structural[cursor:cursor + 1]
-                continues_ident = bool(previous) and (
-                    previous.isalnum() or previous in "-_")
+                # ⛔ "ENDS AN IDENT" MEANS ENDS AN IDENT *TOKEN* (#15049 review 42,
+                # P2, MEASURED). A run of ident CODE POINTS is not enough: `0`,
+                # `1a`, `.0a` and a bare `-` are a NUMBER or a DELIM, not an
+                # ident, so an escape after them is dangling and Chrome drops the
+                # rule (`0 \!x`, `- \!x`, `.0a \!x` are all n=0) while a
+                # `previous.isalnum()` test credited them. The run must START the
+                # way an ident starts (§4.3.9).
+                continues_ident = escaped_space
+                if cursor >= 0 and (structural[cursor].isalnum()
+                                    or structural[cursor] in "-_"):
+                    run_start = cursor
+                    while (run_start >= 0
+                           and (structural[run_start].isalnum()
+                                or structural[run_start] in "-_")):
+                        run_start -= 1
+                    run = structural[run_start + 1:cursor + 1]
+                    first = run[0]
+                    second = run[1:2]
+                    continues_ident = (
+                        first.isalpha() or first == "_" or not first.isascii()
+                        or (first == "-" and bool(second) and (
+                            second.isalpha() or second in "-_"
+                            or not second.isascii())))
                 # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 reviews 39,
-                # 40, 41, headless Chrome `cssRules`):
+                # 40, 41, 42, headless Chrome `cssRules`):
                 #   no space   start of prelude, `,` `(` `#` `.` `|`
-                #   space      ident end, `]` `)` `*` `&` `,` `(`
+                #   space      an ident TOKEN end, `]` `)` `*` `&` `,` `(`
                 #   both       a `>`/`+`/`~` that FOLLOWS A COMPOUND
                 # and NOT `:` (a pseudo-class NAME, so `:\!x` is the unknown
                 # pseudo `!x`), NOT `&` without a space (a nesting selector
                 # cannot be followed by a type selector), NOT a leading
-                # combinator, and NOT an operator or sigil separated by
-                # whitespace. Each of those is Chrome `n=0`.
+                # combinator, NOT an operator or sigil separated by whitespace,
+                # and NOT a number or a bare `-` (not an ident end). Each of
+                # those is Chrome `n=0`.
                 if previous and previous in ">+~":
                     cursor_before = cursor - 1
                     while (cursor_before >= 0
@@ -19734,7 +19764,20 @@ class TestHeroVideoFullscreenLetterboxes:
                  "|\\!x", True),
                 ("#video:fullscreen, ", "[data-x] \\!x", True),   # descendant
                 ("#video:fullscreen, ", "* \\!x", True),
-                ("#video:fullscreen, ", ":is(.a) \\!x", True)):
+                ("#video:fullscreen, ", ":is(.a) \\!x", True),
+                # ⛔ AND "ENDS AN IDENT" MEANS AN IDENT *TOKEN* (#15049 review 42,
+                # P2): a run of ident CODE POINTS is not enough — `0`, `1a`, `.0a`
+                # and a bare `-` are a NUMBER or a DELIM, so Chrome DROPS those
+                # rules while a `previous.isalnum()` test credited them.
+                ("#video:fullscreen, ", "0 \\!x", False),
+                ("#video:fullscreen, ", "- \\!x", False),
+                ("#video:fullscreen, ", ".0a \\!x", False),
+                ("#video:fullscreen, ", ".a0 \\!x", True),
+                ("#video:fullscreen, ", "-a \\!x", True),
+                # ⛔ AND AN ESCAPED SPACE IS AN IDENT CODE POINT, not whitespace
+                # (#15049 review 42, P3): `\ \\!x` is ONE ident, Chrome keeps the
+                # rule, and skipping it as a combinator REFUSED a valid page.
+                ("#video:fullscreen, ", "\\ \\!x", True)):
             _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
             _got = _fullscreen_object_fit_declarations(_sheet)
             if _expect_credit:
