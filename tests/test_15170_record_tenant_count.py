@@ -62,6 +62,14 @@ class _Cursor:
 
     def execute(self, sql: str, params=None):
         self._conn.statements.append((sql, params))
+        #: The handle's mode AT THIS STATEMENT, not at the end of `measure()`.
+        #: A transaction-local `set_config` covers the statements that run
+        #: while the handle is non-autocommit, so a tool that flipped the mode
+        #: for the census and restored it before returning would defeat the
+        #: bound and still leave the handle `autocommit is False` afterwards.
+        self._conn.autocommit_seen.append(self._conn.autocommit)
+        #: …and whether the transaction the bound lives in was still open then.
+        self._conn.transaction_ends_before.append(self._conn.transaction_ends)
 
     def fetchone(self):
         sql, _params = self._conn.statements[-1]
@@ -96,7 +104,32 @@ class _Conn:
         #: deployment shape the `#15176` P1 finding is about.
         self.scoped_by_table = dict(scoped_by_table or {})
         self.rolled_back = 0
+        #: Every transaction END this handle saw, of EITHER kind (`rollback` or
+        #: `commit`) — the counter the census's bound pin reads per statement.
+        self.transaction_ends = 0
         self.closed = 0
+        #: `set_config(..., true)` bounds THIS transaction, so it covers a
+        #: statement only while the handle is not autocommit. Nothing in the
+        #: tool may flip it; asserting the property per statement (and not only
+        #: the SQL spelling, nor only the flag at exit) is what makes a
+        #: `conn.autocommit = True` on the measurement path go red instead of
+        #: silently unbounding the twelve unscoped counts before
+        #: `scope_connection()`'s read-back refuses the scoped half (#15196
+        #: review cycle 3).
+        self.autocommit = False
+        #: One entry per executed statement — see `_Cursor.execute`.
+        self.autocommit_seen: list[bool] = []
+        #: `transaction_ends` AS OF each executed statement — see `_Cursor.execute`.
+        #: Non-autocommit is only half of what `set_config(..., true)` needs: the
+        #: setting dies with its transaction, so a `rollback()` OR a `commit()`
+        #: between the bound and the counts leaves every statement
+        #: non-autocommit and every one of them UNBOUNDED (`record_writer.py:1678-1681`
+        #: states the same rule for the tenant GUC). A pin that read only the mode
+        #: stayed green over both mutants (measured on #15206: moving `measure()`'s
+        #: single tail `rollback()` to just after the `statement_timeout`
+        #: set_config left all 35 tests green, and so did inserting a `commit()`
+        #: there), so the transaction's SURVIVAL is pinned per statement too.
+        self.transaction_ends_before: list[int] = []
 
     def scoped_for(self, sql: str) -> int:
         """The scoped count for the table this statement names."""
@@ -110,6 +143,16 @@ class _Conn:
 
     def rollback(self) -> None:
         self.rolled_back += 1
+        self.transaction_ends += 1
+
+    def commit(self) -> None:
+        #: The OTHER transaction end. `record_writer`'s pooled handle forwards
+        #: `commit` to the live connection (`record_writer.py:1543-1544`), so a
+        #: `commit()` placed between the bound and the counts kills the
+        #: transaction-local `set_config` exactly as a `rollback()` does — and a
+        #: counter that only counted rollbacks could not see it (measured on
+        #: #15206: inserting `conn.commit()` there left all 35 tests green).
+        self.transaction_ends += 1
 
     def close(self) -> None:
         self.closed += 1
@@ -122,13 +165,27 @@ def armed(monkeypatch):
 
     monkeypatch.setattr(record_writer, "record_dsn",
                         lambda *a, **k: "postgresql://app@db.example:5432/rec")
-    holder: dict[str, _Conn] = {}
+    #: `conns` exists from the start (empty), so a run that opened NO connection
+    #: makes `assert conns` in `test_each_census_statement_is_bounded` report its
+    #: own message instead of raising `KeyError` on an absent key (#15206 review).
+    holder: dict = {"conns": []}
 
     def _connect(dsn, *, connect_timeout=None):
         holder["conn"] = _Conn(scoped_rows=holder.get("scoped_rows", 0),
                                raw_rows=holder.get("raw_rows", 0),
                                scoped_by_table=holder.get("scoped_by_table"),
                                bypassing=holder.get("bypassing", False))
+        #: EVERY handle, not only the newest: the Finding 1 pin reads
+        #: `autocommit_seen` per handle, so a census that opened a SECOND handle
+        #: and ran its twelve unscoped counts there would have those statements
+        #: invisible to an assertion scoped to `holder["conn"]` alone — measured
+        #: as a passing mutant (`raw` census on its own `autocommit = True`
+        #: handle) in the #15206 review — in the shape where the second handle is
+        #: opened BEFORE the primary, so `holder["conn"]` still ends on the
+        #: bounded one; measured that way, this test's own assertions were GREEN on
+        #: the pre-pin base (189d8831) and only the fold reddens them, which is the
+        #: whole point of folding. Folding over all of them closes it.
+        holder["conns"].append(holder["conn"])
         return holder["conn"]
 
     monkeypatch.setattr(record_writer, "_default_connect", _connect)
@@ -759,21 +816,104 @@ def test_each_census_statement_is_bounded(armed):
     statement (#15176 review P2).
     """
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
-    stmts = armed["conn"].statements
-    timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
-                if "statement_timeout" in sql]
-    assert timeouts, "no statement_timeout was set"
-    assert min(i for i, _s, _p in timeouts) < next(
-        i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
-        "the bound must be installed BEFORE the first scan, or it bounds nothing")
-    # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
-    # POOLED and `close()` returns it, so a session-level SET hands this run's
-    # 30 s bound to the next borrower (#15176 review P3).
-    for _i, sql, params in timeouts:
-        assert sql.rstrip().endswith("true)"), (
-            "the bound must be transaction-local; a session-level SET leaks "
-            f"onto the next pooled borrower: {sql!r}")
-        assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+    # ⛔ The handle set FIRST, before any `armed["conn"]` subscript: `conns` is
+    # seeded empty by the fixture, so a run that opened no connection reports
+    # THIS message instead of dying on `KeyError: 'conn'` two lines later (#15206
+    # review — the guard was unreachable while the appending call created the key).
+    conns = armed["conns"]
+    assert conns, "the census opened no connection — this assertion would be vacuous"
+    # ⛔ The bound is checked on EVERY handle that counted, not on `armed["conn"]`
+    # alone: a handle opened earlier and made to run an unbounded `count(*)` would
+    # be invisible to a check that reads only the newest one — measured on #15206
+    # (a second handle opened FIRST, issuing an unscoped `count(*)` with no
+    # `set_config` on it, left all 35 tests green). A handle that issued no count
+    # needs no bound: a census may take a second handle for a non-census read.
+    counting = [h for h in conns if any("count(*)" in s for s, _p in h.statements)]
+    assert counting, "no handle issued a count — the bound assertions would be vacuous"
+    bound_at: dict[int, int] = {}
+    for h in counting:
+        stmts = h.statements
+        timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
+                    if "statement_timeout" in sql]
+        assert timeouts, (
+            "no statement_timeout was set on a handle that counted — an unbounded "
+            f"handle is exactly the #15176 defect: {stmts[:2]!r}")
+        assert min(i for i, _s, _p in timeouts) < next(
+            i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
+            "the bound must be installed BEFORE the first scan, or it bounds nothing")
+        # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
+        # POOLED and `close()` returns it, so a session-level SET hands this run's
+        # 30 s bound to the next borrower (#15176 review P3).
+        for _i, sql, params in timeouts:
+            assert sql.rstrip().endswith("true)"), (
+                "the bound must be transaction-local; a session-level SET leaks "
+                f"onto the next pooled borrower: {sql!r}")
+            assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+        #: The transaction end-count AS OF the bound — the baseline the pin below
+        #: compares against. An end BEFORE the bound is harmless and must stay
+        #: green (verified: a `commit()` right after connect reddened a
+        #: compare-against-zero pin with a cause that was not true of that run).
+        bound_at[id(h)] = h.transaction_ends_before[min(i for i, _s, _p in timeouts)]
+    # …and the PRECONDITION that makes `true` cover the census: on an autocommit
+    # handle it bounds NOTHING (its own implicit transaction ends with the
+    # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
+    # and `_apply_tenant_scope`'s docstring state the same rule), so the twelve
+    # UNSCOPED counts (the `raw = {...}` comprehension runs them before the
+    # scope is installed) run
+    # unbounded and the scoped half
+    # is then refused by the GUC read-back
+    # (`record_projection._apply_tenant_scope`). Pinning the SQL spelling alone
+    # left `conn.autocommit = True` on the measurement path green (measured,
+    # #15196 review cycle 3), and pinning only the flag AT EXIT is half a pin:
+    # a tool that set it for the census and restored it before returning still
+    # passes. So the property is asserted over EVERY statement the run issued —
+    # and over EVERY HANDLE it issued them on. The fold is load-bearing, measured
+    # at the commit that introduced it (`18e4d5ed`): with a stray
+    # `autocommit = True` handle opened FIRST (so `holder["conn"]` still ends on
+    # the bounded one) the pin reddens, and reverting the fold to
+    # `conns = [armed["conn"]]` turns it green again — the pre-fold pin cannot
+    # see the stray handle at all.
+    seen = [mode for c in conns for mode in c.autocommit_seen]
+    assert seen, (
+        "the census issued no statements, or the fake recorded no per-statement "
+        "samples — either way this assertion would be vacuous")
+    assert not any(seen), (
+        "every census statement must run on a NON-autocommit handle: on an "
+        "autocommit one, `set_config(..., true)` bounds NOTHING — its own implicit "
+        "transaction ends with the statement — so the unscoped counts run unbounded")
+    assert all(c.autocommit is False for c in conns), (
+        "the measurement must not leave (or put) a handle in autocommit mode")
+    # ⛔ …and the transaction the bound lives in must still be OPEN when the counts
+    # run. `set_config(..., true)` dies with its transaction, so a `rollback()` OR
+    # a `commit()` placed between the bound and the census leaves every statement
+    # on a NON-autocommit handle and every one of them unbounded — a false PASS the
+    # mode pin alone cannot see. Both ends were measured green over on this PR
+    # before this pin existed: moving `measure()`'s single tail `rollback()` up to
+    # just after the `statement_timeout` set_config (35 passed), and inserting a
+    # `commit()` there (35 passed). `transaction_ends` counts BOTH kinds — a
+    # rollback-only counter would have left `commit()` unseeable, which is what the
+    # #15206 review caught in the first cut of this block — so "no transaction end
+    # before this statement" is one integer per statement rather than a guess about
+    # the tool's control flow. The one legitimate end is the RELEASE after the last
+    # count, which no statement sees.
+    ends = [n for c in conns for n in c.transaction_ends_before]
+    assert len(ends) == len(seen), (
+        "one transaction-end sample per statement — the two lists must stay in "
+        "step, or the pin below has nothing to compare")
+    # …compared AGAINST THE BOUND, not against zero: only an end at or after the
+    # `set_config` discards the setting, and a pin that refused a transaction end
+    # BEFORE it would over-block a legitimate defensive release at connect time.
+    for h in counting:
+        start = next(i for i, (s, _p) in enumerate(h.statements)
+                     if "statement_timeout" in s)
+        base = bound_at[id(h)]
+        assert all(n == base for n in h.transaction_ends_before[start:]), (
+            "no census statement may run after a transaction end that FOLLOWS the "
+            "bound: the `true` in `set_config(..., true)` is bounded BY THE "
+            "TRANSACTION, so a ROLLBACK or a COMMIT between the bound and the "
+            "counts unbounds every statement that follows it — even though the "
+            "handle is still non-autocommit: "
+            f"{h.transaction_ends_before[start:]!r} vs bound at {base}")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
     # above compares the default constant with itself, so a tool that ignored
     # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
@@ -971,14 +1111,29 @@ def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
     assert "data rows, data tables counted: 0" in text, text
     assert "all data tables" not in text, (
         "a one-table census may not claim it counted every data table", text)
+    # ⛔ An UNCOUNTED table must be reported as absent, never as a zero: printing
+    # the figure here as `0` would be the "not-measured filed as a zero" collapse
+    # this tool exists to prevent. ⚠️ The spelling is the renderer's LIVE one —
+    # `identity rows:` on `_render`'s `counts` line. An earlier cut of this
+    # assertion pinned `node rows`, a label the tool no longer emits at all, so it
+    # passed over ANY implementation, one that printed the zero included (measured
+    # on this rebase: that string occurs nowhere in `tools/record_tenant_count.py`).
+    assert "identity rows:" not in text, (
+        "`node_identity` was not in the census; the figure must be omitted, "
+        "not printed as 0", text)
 
-    # …and the full census still says so.
+    # …and the full census still says so — and DOES print the figure, which is what
+    # keeps the assertion above from passing over a renderer that never emits the
+    # label at all (the vacuity it was just repaired from).
     armed["scoped_by_table"] = {"node_identity": 1, "point": 1}
     rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
               graph_resident=1)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
     assert "data rows, all data tables: 2" in text, text
+    assert "identity rows: 1" in text, (
+        "the counted census must PRINT the identity-row figure — otherwise the "
+        "omission asserted above is vacuous", text)
 
 
 def test_a_tool_only_diff_selects_this_pin():
