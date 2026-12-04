@@ -294,8 +294,8 @@ version: 1
 # ⛔ THE HEAD-DELTA IS STATED WITH THE REVISION IT WAS READ AGAINST, because the two readings below
 # are both true and only their BASES tell them apart. Against `origin/main` `189d8831`, the tip this
 # resolution takes, BOTH directions are `[]`: no added registration and no added `durations` key,
-# because the data region below `fast_shards:` IS that tree's. Against `adab217981017`, the parent of
-# this branch's last content commit, the forward difference is TWO members —
+# because the data region below `fast_shards:` IS that tree's. Against `adab217981017`, the
+# `origin/main` tip this lane started from, the forward difference is TWO members —
 # `tests/test_14919_rest_ingest.py` (`#15164`) and `tests/test_15144_filing_discipline.py`
 # (`#15144`), both of which `main` landed while this PR sat — and the backward direction is `[]`
 # there too. Neither reading is carried: each
