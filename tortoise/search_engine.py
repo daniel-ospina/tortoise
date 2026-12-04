@@ -5,6 +5,7 @@ Phase 0 (#7748): Foundation — FalkorDB indexes, RRF fusion, degradation chain,
 """
 from __future__ import annotations  # noqa: I001
 
+import contextlib
 import logging
 import math
 import os
@@ -2426,8 +2427,10 @@ MECHANISM_PGVECTOR = "pgvector"
 #: (``sdk._record_vector_searcher(timeout_ms=…)`` → ``record_vector.searcher``).
 #: They are not independent: the record leg used to inherit
 #: ``record_serve.RECORD_STATEMENT_TIMEOUT_MS`` (15 s) while the graph branches
-#: got this, and the fused read JOINS its workers, so a leg on a different budget
-#: is a leg the cap cannot bound.
+#: got this, and the fused read used to JOIN its workers on the way out (#10893
+#: removed that join for the legs it abandons), so a leg on a different budget
+#: was a leg the cap could not bound — and is still a leg whose own store work
+#: outlives the read, holding a door slot the read has stopped waiting for.
 VECTOR_LEG_BUDGET_MS = 500
 
 
@@ -5203,6 +5206,142 @@ def rrf_fusion(
 
 # ── Degradation chain ────────────────────────────────────────────────────────
 
+@contextlib.contextmanager
+def _leg_executor(max_workers: int, futures: dict):
+    """A retrieval-leg executor that does NOT join a worker this call already
+    declined to wait for (#10893).
+
+    ⛔ THE DEFECT THIS EXISTS FOR. The collector abandons a leg at the read's
+    deadline and calls ``cancel()`` — but ``cancel()`` cannot stop a thread that
+    has already started. The plain ``with ThreadPoolExecutor(...)`` then runs
+    ``__exit__`` → ``shutdown(wait=True)``, which JOINS that worker: the caller
+    waits out the very tail it just declined, and the rows it waited for are
+    discarded. Measured on the hosted graph: legs of 1.37–1.56 s against a
+    500 ms read, so the caller paid ~3× its own budget and got no retrieval for
+    it. :func:`degradation_chain`'s own docstring already promised this could
+    not happen ("a still-running worker is never joined past the deadline").
+
+    ⛔ WHAT THIS DOES *NOT* CHANGE. The cap still bounds the WAIT
+    (``as_completed(timeout=…)``), and collection is still #6851's: a leg that
+    finished by the post-deadline rescan is COLLECTED and recorded ``ok``; only
+    a leg still running then is marked ``timeout`` and dropped. One thing
+    changes — a dropped leg is not then WAITED FOR.
+
+    ``wait`` is computed from the futures themselves, never from a flag the
+    collector could forget to set: when every future is done the join is free
+    and the normal path is unchanged; ``shutdown(wait=False)`` happens exactly
+    when a worker is still running, which is exactly the case this call has
+    abandoned.
+
+    ⛔ WHAT AN ABANDONED WORKER ACTUALLY DOES — stated honestly, because the
+    obvious safety argument here is FALSE. It is NOT true that the graph handle
+    outlives every request: the hosted search route builds a FRESH SDK per call
+    (``hosted_api.py``, ``_data_sdk_offloaded(org, attach_projection=True)``)
+    and closes it in a ``finally`` (``sdk.close()`` → ``self._proj.close()``),
+    so an abandoned worker's remaining round trip can be cut short by the
+    caller's own teardown.
+
+    That is INERT, and deliberately so:
+
+    * the rows such a worker produces are DISCARDED EITHER WAY — this whole
+      path exists because the read declined them, so a query that is
+      interrupted, or that fails with "I/O operation on closed file", cannot
+      reach the caller's result;
+    * its outcome is RETRIEVED by the done-callback below, which is what makes
+      an abandoned leg OBSERVABLE: it reports at debug instead of vanishing.
+      ⚠️ That is all it does — on CPython ≥3.12 ``concurrent.futures.Future``
+      has no ``__del__`` and the stdlib has no "never retrieved" path (that one
+      is *asyncio*'s), and ``Future.exception()`` clears no traceback, so this
+      callback is DEFENSIVE rather than load-bearing. Stated plainly so nobody
+      reads it as a correctness fix, and pinned so it cannot rot;
+    * the resource it can hold is a pool slot / a little server work until its
+      round trip ends — the same posture the graph offload seam already takes
+      for a bound miss (``hosted_api.py:12425``: *"a bound miss ABANDONED the
+      worker, which keeps holding its pool slot"*).
+
+    ⚠️ DECLARED RESIDUAL: these are non-daemon ``ThreadPoolExecutor`` threads,
+    and ``concurrent.futures`` joins them at interpreter exit. Pre-change the
+    request thread had already waited them out, so a SIGTERM found none; now a
+    graceful shutdown can wait out **one straggler per leg still running at the
+    deadline — up to three**, since the pool is ``max_workers=3`` and all three
+    legs (fts, vector, structural) are submitted together and can all be
+    outstanding when ``as_completed`` raises. ``hosted_api.py`` records this
+    class for the offload pools (*"ThreadPoolExecutor workers can delay
+    interpreter exit by up to ~85 s"*).
+
+    ⚠️ SECOND DECLARED RESIDUAL: an abandoned leg's remaining store reads still
+    run, and the ``graph_ops`` metering counter is a mutable object shared by
+    reference (``graph_ops.bind_metering_context``), so a straggler's increments
+    can land AFTER ``degradation_chain`` returns — a graph-op total captured
+    around the read is therefore not exactly reproducible. Pre-change the join
+    happened to make it deterministic; that determinism was a side effect of
+    paying the latency, not a guarantee.
+    """
+    import concurrent.futures
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        yield executor
+    finally:
+        # A started future cannot be cancelled (cancel() is a no-op once the
+        # worker is running), so `done()` is the honest test of "a worker is
+        # still going". An empty or complete set takes the ordinary join.
+        wait = all(f.done() for f in futures)
+        if not wait:
+            # Nobody will read these futures again. Attach a consumer to the
+            # ones still RUNNING — a done future needs none (and would invoke
+            # the callback inline right here) — so a straggler that outlives
+            # the caller's handle is reported rather than silently dropped.
+            for future in futures:
+                if not future.done():
+                    future.add_done_callback(_discard_abandoned_leg_outcome)
+        executor.shutdown(wait=wait)
+
+
+def _seal_uncollected(futures: dict, results: dict, timed_out: set) -> None:
+    """Collect what finished, seal what did not — the ONE post-deadline rescan
+    (#6851, #8450) used by BOTH failure arms of :func:`degradation_chain`.
+
+    A done future is COLLECTED and its rows kept; a still-running one is added
+    to ``timed_out`` and cancelled (``cancel()`` cannot stop a started worker,
+    and #10893's ``_leg_executor`` declines to join it). One home, because the
+    ``as_completed`` deadline arm and the collector-failure arm must not drift:
+    #8450's rule is that a leg is never silently ABSENT from the trace, and a
+    leg this function does not seal disappears from it.
+    """
+    for f in list(futures):
+        strategy_name = futures[f]
+        if strategy_name in results:
+            continue
+        if f.done():
+            try:
+                strategy_results = f.result(timeout=0)
+                if strategy_results:
+                    results[strategy_name] = strategy_results
+            except Exception as e:  # a leg's failure is not the read's
+                logger.warning("Strategy execution failed: %s — degraded", e)
+        else:
+            timed_out.add(strategy_name)
+            f.cancel()
+
+
+def _discard_abandoned_leg_outcome(future) -> None:
+    """Retrieve an abandoned leg's outcome so it is REPORTED (#10893).
+
+    Non-blocking by construction: the callback only runs once the worker has
+    already finished. ⚠️ Defensive, not load-bearing — on CPython ≥3.12 a
+    ``concurrent.futures`` future has no ``__del__`` and cannot log an
+    unretrieved exception, so deleting this would change no *behaviour*, only
+    the debug line. It is kept (and pinned) because an abandoned leg is
+    otherwise invisible.
+    """
+    if future.cancelled():
+        return
+    exc = future.exception()
+    if exc is not None:
+        logger.debug("abandoned retrieval leg ended after the read moved on: %s", exc)
+
+
 def degradation_chain(
     graph,
     query: str | None,
@@ -5268,7 +5407,8 @@ def degradation_chain(
     record into their own PRIVATE list (a cancelled-but-running worker can
     never append to the shared trace after the merge); the merge reads only
     ``future.done()`` futures via ``result(timeout=0)`` so it is
-    non-blocking — a still-running worker is never joined past the deadline;
+    non-blocking — a still-running worker is never joined past the deadline
+    (#10893: the executor is :func:`_leg_executor`, which declines that join);
     on ``TimeoutError`` it is discarded and self-recorded as
     ``reason="timeout", ran=True, degraded=True`` (never absent). Default
     None = no trace (byte-identical behavior).
@@ -5334,7 +5474,7 @@ def degradation_chain(
         for _name in ("fts", "vector", "structural"):
             private[_name] = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+    with _leg_executor(3, futures) as executor:
         # Submit all enabled strategies in parallel
         runner_timeout = int(elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
         # R3 (#1542) D4: the per-strategy private list is passed ONLY when
@@ -5454,29 +5594,30 @@ def degradation_chain(
             # a join — so a worker still running here is not waited for, and
             # its late private-list entries are discarded (timed_out skip
             # below). Note cancel() cannot stop a thread that has already
-            # started, so a cancelled worker runs to completion regardless:
-            # the ThreadPoolExecutor.__exit__ join below is what actually
-            # bounds this call's wall-clock duration. The caller therefore
-            # pays a straggler's own latency, never the cap.
-            for f in list(futures):
-                strategy_name = futures[f]
-                if strategy_name in results:
-                    continue
-                if f.done():
-                    try:
-                        strategy_results = f.result(timeout=0)
-                        if strategy_results:
-                            results[strategy_name] = strategy_results
-                    except Exception as e:
-                        logger.warning("Strategy execution failed: %s — degraded", e)
-                else:
-                    timed_out.add(strategy_name)
-                    f.cancel()
+            # started, so a cancelled worker runs to completion regardless —
+            # and #10893 is what that used to cost the caller: a plain
+            # ``ThreadPoolExecutor.__exit__`` joins every worker, so the read
+            # paid a straggler's own latency and threw its rows away. The
+            # executor for this block is :func:`_leg_executor`, which declines
+            # that join for exactly the futures still running here. The cap
+            # therefore bounds the READ's wall clock and not merely its
+            # patience (#11691's own rule, one level up: the fallback is
+            # bounded by the read rather than by itself).
+            _seal_uncollected(futures, results, timed_out)
         except Exception as e:
             # #8450: now the LAST RESORT only — a leg that raises is absorbed
             # per-future above, so reaching here means the COLLECTOR itself
             # failed (e.g. ``as_completed``), which does bound the whole call.
+            # ⛔ #10893: the SAME rescan runs here. It used to be the
+            # ``__exit__`` join that incidentally guaranteed every leg had
+            # finished by this point, so a leg left running was silently
+            # ABSENT from the trace — and then absent from ``floored_legs``,
+            # which the search surface reads as a leg FAILURE (the #4028
+            # TF-IDF leak). Without the join that absence is reachable, so this
+            # arm seals its own unfinished legs as ``timeout`` instead: #8450's
+            # "never absent" rule now holds on both arms.
             logger.warning("Strategy execution failed: %s — degraded", e)
+            _seal_uncollected(futures, results, timed_out)
 
         # R3 (#1542) D4: merge the private lists in FIXED order (fts, vector,
         # structural) — as_completed yields in COMPLETION order, so the merge
@@ -5499,6 +5640,30 @@ def degradation_chain(
     # leg as a leg FAILURE and answering from the TF-IDF fallback (which
     # returns hits for any query — the very leak being fixed). Read from the
     # per-strategy PRIVATE traces, never the caller's shared list.
+    #
+    # ⛔ #10893: A LEG STILL RUNNING HERE WAS NEVER OBSERVED, so its private
+    # trace is not a verdict. That is why ``unseen_legs`` was briefly a guard
+    # and is now GONE: both failure arms seal every not-done future into
+    # ``timed_out`` (:func:`_seal_uncollected`), so ``unseen_legs`` was always a
+    # SUBSET of ``timed_out`` and could never change this loop — an inert guard
+    # whose comment claimed it caught something.
+    #
+    # What THIS skip does (pre-existing, unchanged): a leg that appended
+    # ``BELOW_RELEVANCE_FLOOR`` privately and was then DISCARDED must not be
+    # reported floored — a discarded leg is not a verdict.
+    #
+    # What it does NOT do, contrary to an earlier draft of this comment: it does
+    # not keep the search surface off the #4028 TF-IDF fallback. A sealed leg is
+    # ABSENT from ``floored_legs`` exactly as an unsealed one is, and the search
+    # surface fires the fallback on absence (``sdk``: ``if "vector" in
+    # _floored_legs`` → answer; otherwise fallback). Telling "unknown" from "not
+    # floored" would need a third channel this function does not have.
+    #
+    # The seal's actual value is #8450's TRACE entry: a sealed leg is recorded
+    # ``reason="timeout"``, which is not one of ``_ANSWERED_REASONS``, so
+    # ``truncation.lost_leg_owners`` counts it LOST and the read is not published
+    # as ``exact``. Absence could never prove that ("Key ABSENCE cannot prove
+    # that", ``truncation.py``), which is the harm the seal closes.
     if floored_legs is not None:
         for strategy_name in ("fts", "vector", "structural"):
             if strategy_name in timed_out:
@@ -6975,12 +7140,14 @@ class _ReadWave:
         would add up to ``_DECORATION_TIMEOUT_MS`` to a read that has already
         failed. Members that have not started are cancelled.
 
-        ⛔ This is deliberately NOT how ``degradation_chain`` behaves: that
-        function's ``with ThreadPoolExecutor(...)`` JOINS its workers on exit
-        (its own comment says the join "is what actually bounds this call's
-        wall-clock duration"). The two differ because their failure paths
-        differ: a leg wave's straggler is part of the answer being assembled,
-        while these five reads have already been abandoned here.
+        ⛔ This WAS deliberately different from ``degradation_chain``, which
+        used to JOIN its workers on exit through the executor's ``__exit__``.
+        Since #10893 that function declines the join for exactly the futures it
+        has abandoned, so both now share one rule: a caller that abandons a read
+        does not pay for it. The two still differ in their failure paths: a leg
+        wave's straggler is part of the answer being assembled, while these five
+        reads have already been abandoned here — which is why this one also
+        passes ``cancel_futures=True``.
         """
         pool = self._pool
         self._pool = None
