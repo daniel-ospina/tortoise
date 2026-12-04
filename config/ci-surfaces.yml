@@ -204,28 +204,21 @@ version: 1
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
 # (`#14916`) — this change retires nothing.
 #
-# The emission figures are re-derived on THIS tree with the verb rather than carried, and the
-# SENTENCE THAT STATES THEM is the one above — once, as the guards require. This tree carries
-# `main`'s rows PLUS `#15144`'s OWN added `sdk` row (`tests/test_15144_filing_discipline.py`,
-# 2.0 s) AND the two registrations this repair added for `#10893`'s
-# `tests/test_10893_last_used_not_in_the_path.py` (`main` landed the file with none, so the
-# required leg was red there), so no parent's copy describes it: a parent's re-derivation is
-# REPLACED by this tree's, never spliced in beside it (`merge=union`, #5373 — the splice is what
-# `test_the_fast_shards_header_block_states_no_span_twice` reds), and the greedy packer's pairs
-# re-pair without moving the worst shard off the same 27 m watchdog.
-# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
-# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `six at 792.7 / six at 792.8`, and `origin/main`'s own copy emits the SAME figures —
-# measured with `--emit-push-matrix` on both trees, which is what an empty set difference implies.
-# ⛔ AND THE WHOLE DATA REGION BELOW `fast_shards:` IS `main`'S, verb for verb: this change adds
-# no row, retires no row, re-weights no row and rewrites no row's note, so the ONLY difference
-# between this file and `main`'s is this comment block. The case count this row used to stale
-# (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
-# landings named below before this head was cut, which is why nothing here needs to touch it.
-# `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
-# `core` registrations that landing added re-packed the greedy bins by +0.5 s without moving the worst shard
-# off 27 m — the headroom ratio was 2.05 there against 2.04 here (measured with
-# `--emit-push-matrix` on all three trees).
+# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the graded sentence above is the ONLY
+# place this block states the emission. The figures are re-derived on THIS tree with the verb
+# rather than carried: this tree carries `main`'s rows PLUS `#15144`'s own added `sdk` row
+# (`tests/test_15144_filing_discipline.py`, 2.0 s) AND the two `#10893` registrations this repair
+# added (`tests/test_10893_last_used_not_in_the_path.py`, `api` + `core`), so `main`'s clause is
+# REPLACED by this tree's re-derivation, never spliced in beside it (`merge=union`, #5373 — that
+# splice is what `test_the_fast_shards_header_block_states_no_span_twice` reds).
+# ⛔ THE DATA ROWS BELOW `fast_shards:` ARE NOT `main`'S ALONE on this head: beside `#15144`'s own
+# `sdk` row, `main` landed `tests/test_10893_last_used_not_in_the_path.py` with NO registration at
+# all (`caab9a0d6b`, #15167), so the required `manifest-integrity` leg was red on `main`; this
+# repair adds that file's `api` and `core` rows and its `durations` row. Every OTHER data row is
+# `main`'s, verb for verb. ⛔ The pre-`#15125` base's emission (`5ab9f09aece`) is deliberately not
+# restated as figures here — three `core` registrations that landing added re-packed the greedy
+# bins without moving the worst shard off 27 m, and a historical figure quoted beside a live one is
+# how this block went stale, which is the class the guard above reds.
 # ⛔ NEITHER FOLD LINEAGE'S SPELLING HAS TO BE RECONCILED HERE (`origin/main`'s copy MATCHES verb for
 # verb, and is what the sentence above re-derived against), and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
