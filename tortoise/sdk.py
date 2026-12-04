@@ -11659,20 +11659,30 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
     """#15138: the capture receipt's additive ``filing`` block. ALWAYS returns.
 
     ONE implementation for both lanes and for every early return, so the block
-    cannot mean different things depending on which branch built it. Three
-    cases are NOT measurements and say so by name rather than reporting a zero:
+    cannot mean different things depending on which branch built it.
 
-    * a replay / keyless capture ran no extraction → ``not_applicable``;
-    * a capture whose claims ALL folded onto existing nodes (dedup) minted
-      nothing new → ``not_applicable`` with the fold count, because reporting
-      that as ``unmeasurable`` would put ordinary folding in the same bucket as
-      a broken provenance stamp (review P2-3);
-    * nothing extracted at all → ``empty``, which is a real reading.
+    The block DECLINES to measure on two distinguishable classes, and the whole
+    point of the split is that they are not the same bucket:
 
-    ...and ONE case IS a measurement failure: a claim the extractor marked
-    ``new`` that came back WITH NO ID is a broken provenance stamp, so it is
-    ``unmeasurable`` — reporting it as ``not_applicable`` would file the exact
-    regression this block exists to surface under "nothing to measure".
+    ``not_applicable`` — no measurement was ATTEMPTED, because there was
+    nothing new to look at:
+      * a replay / keyless capture ran no extraction;
+      * every extracted claim folded onto an existing node (dedup) — the fold
+        count is reported, since calling ordinary folding ``unmeasurable``
+        would put it in the same bucket as a broken provenance stamp.
+
+    ``unmeasurable`` — a measurement was attempted (or should have been) and
+    could NOT produce counts. Reporting any of these as a clean zero would hide
+    the regression the block exists to surface:
+      * a claim the extractor marked ``new`` came back WITH NO ID (a broken
+        provenance stamp) — nothing can be looked up, so the shape is unknown,
+        not absent;
+      * ``measure()`` found none of the ids in the graph (the store disagrees
+        with the write receipt);
+      * a count raised (``count failed: …``, a store problem);
+      * the measure raised here (``measurement failed: …``).
+
+    ``empty`` is the one real reading of nothing: nothing was extracted at all.
 
     ⛔ Never raises: the caller is a receipt writer whose contract is fail-soft.
     """

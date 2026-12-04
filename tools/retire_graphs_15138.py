@@ -105,6 +105,12 @@ GRAPHS: dict[str, dict[str, Any]] = {
         "row": "default → demoted to custom by step 2",
         "fate": "residue; tombstone only AFTER declare; purge retains the bare "
                 "namespace as purged_residual (plan §5.4)",
+        # ⛔ `team_{org}`'s namespace does not derive from a gid, so the purge's
+        # ownership guard RETAINS it — plan §5.4 and this row's own `fate`
+        # predict that outcome for THIS graph and no other. Without it the stage
+        # that erased the bytes could never be recorded for the one graph the
+        # plan expects to leave residue (the "unrecordable stage" class).
+        "expect_residual": True,
         "retirable": True,
     },
     "live-v4": {
@@ -228,6 +234,19 @@ def write_ledger(graph: str, data: dict[str, Any]) -> Path:
 #: SKIPS a tombstone inside it — so a 2xx means "nothing was erased", and
 #: recording it would attest a step that did not happen.
 PURGE_GRACE_DAYS = 7
+
+#: The fields the purge predicate READS. Printed wherever the tool asks for the
+#: row, because a refusal that names two of seven fields makes the operator
+#: believe the observation was partial when it was the message.
+_PURGED_ROW_SHAPE = {
+    "id": "<the graph's id>",
+    "org_id": "<the tenant>",
+    "kind": "custom",
+    "status": "deleted",
+    "deleted_at": "<ISO-8601>",
+    "purged_at": "<ISO-8601>",
+    "purged_residual": False,
+}
 
 
 def _parse_ts(value: Any) -> float | None:
@@ -405,10 +424,11 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
             done.get("purged", {}).get("row_observed"))
         if not isinstance(row, dict):
             return False, (
-                "purged needs the ROW as observed AFTER the purge "
-                "(`row_observed`: purged_at, purged_residual). A 2xx from the "
-                "endpoint means the store-wide run was ACCEPTED — not that this "
-                "graph's bytes are gone.")
+                "purged needs the ROW as observed AFTER the purge — the whole "
+                "row, not the two fields that look relevant: "
+                f"`{json.dumps(_PURGED_ROW_SHAPE)}`. A 2xx from the endpoint "
+                "means the store-wide run was ACCEPTED — not that this graph's "
+                "bytes are gone.")
         bad = _purge_predicate_failures(row, graph,
                                         done.get("tombstoned", {})
                                         .get("row_observed") or {}, now=now)
@@ -483,10 +503,16 @@ def _purge_predicate_failures(row: dict[str, Any], graph: str,
             if purged_ts > (now if now is not None else _time.time()) + 300:
                 bad.append(f"purged_at={row.get('purged_at')!r} is in the "
                            f"future — not an observation")
-    if row.get("purged_residual") not in (None, False):
-        bad.append(f"purged_residual={row.get('purged_residual')!r}: the "
-                   f"ownership guard RETAINED the namespace because it no "
-                   f"longer derives from this graph id")
+    residual = row.get("purged_residual")
+    if residual not in (None, False):
+        if GRAPHS[graph].get("expect_residual"):
+            pass  # predicted for THIS graph by the plan (§5.4) — recorded as is
+        else:
+            bad.append(f"purged_residual={residual!r}: the ownership guard "
+                       f"RETAINED the namespace because it no longer derives "
+                       f"from this graph id. Only {graph!r} is expected to "
+                       f"retain a namespace (plan §5.4); for this graph it is "
+                       f"an operator question")
     # identity, when the row carries one: a row observed for a DIFFERENT graph
     # is the same false PASS with extra steps.
     want_id = GRAPHS[graph]["graph_id"]
@@ -500,9 +526,15 @@ def _purge_predicate_failures(row: dict[str, Any], graph: str,
     # and it must be the SAME tombstone this graph was verified on
     if tombstone_row.get("id") and row.get("id") \
             and tombstone_row["id"] != row["id"]:
-        bad.append("the row's id is not the id recorded at tombstone_verified — "
+        bad.append("the row's id is not the id recorded on `tombstoned` — "
                    "this is a different graph's row")
     return bad
+
+
+def _copy_flag(field: str) -> str:
+    """`copied_out_to` → the argparse destination of its flag."""
+    return {"copied_out_to": "copied_out_to",
+            "dumped_copy_path": "dumped_copy_path"}.get(field, field)
 
 
 def plan_text() -> str:
@@ -611,8 +643,9 @@ def _execute_stage(graph: str, stage: str, ledger: dict[str, Any], *,
     else:
         print("\nnow OBSERVE the row and record it:\n"
               f"  retire_graphs_15138.py record --graph {graph} \\\n"
-              f"      --stage purged --row '<the row as JSON>' "
-              f"--evidence '<purged_at + purged_residual>'")
+              f"      --stage purged --row '<the WHOLE row as JSON: "
+              f"{', '.join(_PURGED_ROW_SHAPE)}>' --evidence '<what you "
+              f"observed>'")
     return 0
 
 
@@ -654,6 +687,9 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--copied-out-to", default=None,
                     help="where the verified dump now lives OUTSIDE the "
                          "product's backup pool (required before purge)")
+    sp.add_argument("--dumped-copy-path", default=None,
+                    help="the same, recorded on tombstone_verified (the purge "
+                         "gate accepts either)")
     sp.add_argument("--row", default=None,
                     help="JSON of the row as observed (required for "
                          "tombstone_verified)")
@@ -689,15 +725,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"⛔ refusal: {why}", file=sys.stderr)
             return 2
         rec: dict[str, Any] = {"evidence": args.evidence}
+        # '' CLEARS the field (see the refusal below); only a non-empty path
+        # is written.
         if args.copied_out_to:
             rec["copied_out_to"] = args.copied_out_to
+        if getattr(args, "dumped_copy_path", None):
+            rec["dumped_copy_path"] = args.dumped_copy_path
         prev = ledger.get("stages", {}).get(args.stage, {})
         # ⛔ Re-recording a stage to update its EVIDENCE must not silently
         # delete the observations the gates rest on. `copied_out_to` is one of
         # them: dropping it made the purge refuse "no copy-out" over a copy
         # that exists, and the obvious operator remedy is hand-editing the
         # ledger — the bypass this tool exists to prevent.
-        for field in ("row_observed", "copied_out_to"):
+        for field in ("row_observed", "copied_out_to", "dumped_copy_path"):
             if field in rec:
                 continue
             if field == "row_observed":
@@ -708,17 +748,18 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"note: no --row given — keeping the row_observed "
                           f"already on {graph}:{args.stage}", file=sys.stderr)
             elif isinstance(prev.get(field), str) and prev[field] and \
-                    args.copied_out_to is None:
+                    getattr(args, _copy_flag(field), None) is None:
                 # ⛔ REFUSED, not carried forward. Carry-forward here would be
                 # the fail-OPEN version of the bug just fixed: a `dumped_verified`
                 # re-recorded after a RE-TAKEN dump would keep the path of the
                 # copy of the OLD one, and the purge would read it as evidence
                 # that the current dump is safe outside the pool.
-                print(f"⛔ {graph}:{args.stage} already records a copied_out_to "
+                flag = "--" + _copy_flag(field).replace("_", "-")
+                print(f"⛔ {graph}:{args.stage} already records a {field} "
                       f"({prev[field]!r}) and this call would silently keep it. "
-                      f"Re-supply --copied-out-to <path> to confirm the copy "
-                      f"still corresponds to the dump you verified, or "
-                      f"--copied-out-to '' to clear it.", file=sys.stderr)
+                      f"Re-supply {flag} <path> to confirm the copy still "
+                      f"corresponds to the dump you verified, or {flag} '' to "
+                      f"clear it.", file=sys.stderr)
                 return 2
         ledger.setdefault("stages", {})[args.stage] = rec
         path = write_ledger(graph, ledger)

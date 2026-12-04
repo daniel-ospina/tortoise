@@ -217,9 +217,10 @@ OLD_TS = "2026-01-01T00:00:00Z"        # far outside the 7-day window
 PURGED_TS = "2026-01-09T00:00:00Z"     # 8 days later: the window has elapsed
 
 
-def _purged_row(*, purged_at: str = PURGED_TS, **over) -> dict:
+def _purged_row(*, purged_at: str = PURGED_TS, graph: str = "acl-verify",
+                **over) -> dict:
     """A `graph_metadata` row as it looks AFTER a real purge."""
-    row = {"id": rg.GRAPHS["acl-verify"]["graph_id"],
+    row = {"id": rg.GRAPHS[graph]["graph_id"],
            "org_id": rg.TENANT,
            "kind": "custom", "status": "deleted", "deleted_at": OLD_TS,
            "purged_at": purged_at, "purged_residual": False}
@@ -304,7 +305,12 @@ def test_recording_purged_requires_an_observed_row():
                       acknowledge_store_wide=True, recording=True,
                       now=1796400000.0)
     assert ok is False
-    assert "row_observed" in why
+    assert "purged needs the ROW" in why
+    # And the message must name EVERY field the predicate reads — an operator
+    # told two of seven concludes the observation was partial when it was the
+    # message that was (review cycle 4, P2-4).
+    for field in rg._PURGED_ROW_SHAPE:
+        assert field in why, field
 
 
 def test_recording_purged_accepts_a_stamped_row():
@@ -631,3 +637,71 @@ def test_a_short_grace_purge_is_still_recordable():
     ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
                       acknowledge_store_wide=True, recording=True, row=row)
     assert ok is True, why
+
+
+# ── the purge predicate, clause by clause (cycle-4 P2-3) ───────────────
+# Deleting `kind`/`status` from `_purge_predicate_failures` left the suite green,
+# so an ACTIVE (restored) row could be recorded as purged again. Each clause gets
+# its own case, and each case fails if ONLY that clause is removed.
+
+@pytest.mark.parametrize("over,needle", [
+    ({"kind": "default"}, "kind="),
+    ({"status": "active"}, "status="),
+    ({"deleted_at": None}, "deleted_at is empty"),
+    ({"deleted_at": "last week"}, "deleted_at="),
+    ({"purged_at": None}, "purged_at is empty"),
+    ({"purged_at": "yes"}, "purged_at="),
+    ({"purged_at": "2099-01-01T00:00:00Z"}, "future"),
+    ({"id": "g_someone_else"}, "id="),
+    ({"org_id": "9999"}, "org_id="),
+    ({"purged_residual": True}, "purged_residual="),
+    ({"purged_residual": "true"}, "purged_residual="),
+])
+def test_every_purge_predicate_clause_fires_alone(over, needle):
+    bad = rg._purge_predicate_failures(_purged_row(**over), "acl-verify",
+                                       {}, now=1796400000.0)
+    assert bad, f"no refusal for {over}"
+    assert any(needle in b for b in bad), (over, bad)
+
+
+def test_the_purge_predicate_accepts_a_clean_row():
+    assert rg._purge_predicate_failures(_purged_row(), "acl-verify", {},
+                                        now=1796400000.0) == []
+
+
+def test_the_recorded_tombstone_id_must_match_the_purged_row():
+    """A row that is a purged tombstone of a DIFFERENT incarnation of the same
+    namespace is still not this graph's purge."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    led = rg.read_ledger("acl-verify")
+    led["stages"]["tombstoned"]["row_observed"]["id"] = "g_the_old_one"
+    rg.write_ledger("acl-verify", led)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True,
+                      row=_purged_row(), now=1796400000.0)
+    assert ok is False
+    assert "different graph's row" in why
+
+
+def test_team_may_record_the_residual_purge_the_plan_predicts():
+    """⛔ `team_{org}`'s namespace does not derive from a gid, so the purge's
+    ownership guard RETAINS it — the plan (§5.4) and this row's own `fate`
+    predict that. Refusing every residual made the stage that erased the bytes
+    unrecordable for the one graph the plan expects to leave residue."""
+    assert rg.GRAPHS["team"]["expect_residual"] is True
+    _seed_tombstone("team", deleted_at=OLD_TS, copy_out=True)
+    ok, why = rg.gate("team", "purged", rg.read_ledger("team"),
+                      acknowledge_store_wide=True, recording=True,
+                      row=_purged_row(graph="team", purged_residual=True),
+                      now=1796400000.0)
+    assert ok is True, why
+
+
+def test_no_other_graph_may_claim_a_residual_purge():
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True,
+                      row=_purged_row(purged_residual=True),
+                      now=1796400000.0)
+    assert ok is False
+    assert "operator question" in why
