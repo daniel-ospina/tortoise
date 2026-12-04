@@ -432,16 +432,27 @@ NO_CONTAINER_YET = {
     #       verbatim" is true and does not make it a drop-in replacement.
     #   (2) The caller still names the tool, in the product package (`IngestWriter.TOOL`), and
     #       the CLI injects the MCP adapter — so the door has a LIVE caller by construction.
-    #   (3) No REST route carries the structured bundle, so archiving removes the only path.
+    #   (3) ⛔ RESOLVED BY #14919 / PR #15164, and RECORDED rather than deleted: "No REST
+    #       route carries the structured bundle" was TRUE when this reason was written and
+    #       is FALSE on this tree — `POST /v1/graphs/{graph_id}/ingest` (`hosted_api.py`)
+    #       takes the same `{bundle, granularity, promotion_policy}` triple and performs that
+    #       same `write_knowledge_batch` call. The reason no longer holds, so the door now
+    #       rests on reason 2 (the caller) alone.
     #   (4) And the replacement is not merely unbuilt — a per-graph write route must file the
     #       Postgres record under the SAME `(org_id, graph_id)` it wrote (#9188), while
     #       `record_tenant_for` reads the CREDENTIAL, not the target. The obvious rewrite
     #       (hand it the resolved row) is WRONG for the default graph: `graph_metadata` MINTS
     #       the `"default"` SENTINEL in the `graph_id` field and `resolve_graph_target` merely
     #       CARRIES it, while `record_tenant_for`'s sentinel refusal guards `default_graph_id`
-    #       ONLY. So the route is a DESIGN, not a wrapper.
+    #       ONLY. So the route is a DESIGN, not a wrapper. ⛔ THE DESIGN IS NOW BUILT (#14919 /
+    #       PR #15164): `_resolve_ingest_target` refuses the sentinel as an id (409) and files
+    #       the record under `stable_id`, pinned by two cases in
+    #       `tests/test_14919_rest_ingest.py`. Reason 4 is therefore satisfied by the route
+    #       that exists, not by a route still to be written.
     # Each of the four is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so a
-    # reason reds when it stops holding instead of surviving as prose.
+    # reason reds when it stops holding instead of surviving as prose. ⛔ REASONS 3 AND 4 HAVE
+    # NOW STOPPED HOLDING (PR #15164) — their legs are re-pointed at the route that cleared
+    # them, so the door's remaining blocker is measured as ONE reason (the caller), not four.
     #
     # ⛔ `tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12, and it left by the
     # ARCHIVE mechanism rather than a pointer — its destination
@@ -459,16 +470,16 @@ NO_CONTAINER_YET = {
     # ⛔ The precondition is MEASURED, not asserted — by
     # `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, not by this comment:
     # `IngestWriter` (`tortoise/curation.py`) writes through `tools/curate_graph.py`'s
-    # `_live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, no HTTP route
-    # serves the approved SDK row (`write_knowledge_batch` needs a DATABASE HANDLE — the SDK
-    # exposes no endpoint; `/v1/batches` is document capture), and no
-    # REST route carries the structured bundle (`/v1/batches` is document capture). The
-    # remaining work is a REST ingest route whose tenant filing is DELIBERATE, recorded on
-    # #14919.
+    # `_live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, and
+    # `write_knowledge_batch` needs a DATABASE HANDLE — the SDK exposes no endpoint.
+    # ⛔ THE ROUTE HALF IS NO LONGER OPEN: `POST /v1/graphs/{graph_id}/ingest` exists on this
+    # tree (#14919 / PR #15164) and files the record tenant deliberately, so the remaining
+    # work is moving `IngestWriter` onto it — the next batch on #14919, not a route to build.
     "tortoise_ingest": "write_knowledge_batch is a library call over a DATABASE and the "
     "caller holds no database handle; it writes over the MCP wire from "
-    "outside the server, and the REST replacement needs its own tenant "
-    "filing (#14919)",
+    "outside the server. The REST bundle route now EXISTS (#14919 / PR "
+    "#15164) and files the tenant deliberately — move the caller onto it "
+    "(#14919)",
 }
 
 

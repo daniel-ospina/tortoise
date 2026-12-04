@@ -3450,7 +3450,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.write_knowledge_batch.
-  dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
+  dependency: 'reached by no registered MCP tool; caller categories: other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
