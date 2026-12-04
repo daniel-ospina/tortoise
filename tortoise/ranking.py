@@ -975,7 +975,8 @@ def _superseded_below_successor(ann: list[dict], *,
     # ⛔ NO SEPARATE ALLOWLIST GUARD — and the SPELLING is what matters, so both
     # were measured instead of reasoned about (2026-12-04):
     #   * `if family is not None and family not in (object, subject): continue`
-    #     is REDUNDANT: 41/41 green with it added, because the key already gives
+    #     is REDUNDANT: 42/42 green with it added (this file's size at this head;
+    #     41/41 before its own blank-only test), because the key already gives
     #     every family its own namespace;
     #   * `if family not in (object, subject): continue` (no `None` exemption)
     #     DISABLES THE ARM ON THE DOOR IT EXISTS FOR: 5 red, the object-door
