@@ -241,7 +241,8 @@ is now the tool's own `shape_matrix` at this tree (`--json`), and the same readi
 (21/11), `ddl` **17**, `traversal` **3**, `fulltext` **2**, `unresolved` **103** — which sums to
 **1,335** = `sites`, as a shape table must. The same re-cut moved the `partial` count in the prose
 below (`321` → **324**), §1's population line (`317` → **318**, the tool's own `py_files`) and §4's
-two `589` references (→ **594**, the `candidate:SQL-shaped` verdict). Every one of them is a
+two `589` references (→ **597** at this head; **594** was that re-cut's reading, and the walk's own cut
+moved them once more — the `candidate:SQL-shaped` verdict). Every one of them is a
 PREVIOUS-base figure that no pin covers, because the pins are scalars in §0 rather than the prose
 that explains them: `--check` was GREEN at this head while all five were stale, so a reader who
 trusts the green alone is reading the older tree (#14625 review).
