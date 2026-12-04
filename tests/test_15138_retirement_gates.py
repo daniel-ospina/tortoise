@@ -874,3 +874,18 @@ def test_a_row_reserved_for_a_stage_that_reads_none_is_refused(capsys):
                   "--evidence", "frozen", "--row", '{"note": "nobody reads this"}'])
     assert rc == 2
     assert "no gate reads it" in capsys.readouterr().err
+
+
+def test_a_peer_graph_with_conflicting_copies_blocks_the_store_wide_purge():
+    """The store-wide purge erases a PEER's dump too, so a peer whose two
+    copy-out fields disagree has no provable copy — fail-closed, like a peer
+    with none."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    _seed_tombstone("live-v5", deleted_at=OLD_TS, copy_out=True)
+    led = rg.read_ledger("live-v5")
+    led["stages"]["tombstone_verified"]["dumped_copy_path"] = "/archive/OTHER.dump"
+    rg.write_ledger("live-v5", led)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is False
+    assert "live-v5" in why

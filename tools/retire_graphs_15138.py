@@ -249,6 +249,34 @@ _PURGED_ROW_SHAPE = {
 }
 
 
+def _copy_out_path(done: dict[str, Any]) -> str | None:
+    """The copy-out this graph records, from either stage that carries one."""
+    return (done.get("tombstone_verified", {}).get("dumped_copy_path")
+            or done.get("dumped_verified", {}).get("copied_out_to"))
+
+
+def _copy_out_conflict(done: dict[str, Any]) -> str | None:
+    """Two DIFFERENT copy-out paths on one graph — ambiguity, not evidence.
+
+    The gate accepts either field, so both being set to different paths means
+    one of them is stale, and which one is not a gate's guess to make. It is
+    refutable in one step (re-assert one path), so refusing is cheap.
+    """
+    copies = {
+        "tombstone_verified.dumped_copy_path":
+            done.get("tombstone_verified", {}).get("dumped_copy_path"),
+        "dumped_verified.copied_out_to":
+            done.get("dumped_verified", {}).get("copied_out_to"),
+    }
+    if len({v for v in copies.values() if v}) <= 1:
+        return None
+    return ("two DIFFERENT copy-out paths are recorded — "
+            f"{'; '.join(f'{k}={v!r}' for k, v in copies.items())} — so one of "
+            "them is stale and the gate cannot tell which. Re-record the stage "
+            "that is wrong (an evidence-only re-record will not silently keep "
+            "the other), then run this again.")
+
+
 def _parse_ts(value: Any) -> float | None:
     """ISO-8601 → epoch seconds, or None when it cannot be read."""
     if not isinstance(value, str) or not value.strip():
@@ -327,24 +355,14 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
     # The gate accepts EITHER field, so both being set to DIFFERENT paths is
     # ambiguity rather than evidence: one of them is stale, and which one is not
     # something a gate may guess.
-    copies = {
-        "tombstone_verified.dumped_copy_path":
-            done.get("tombstone_verified", {}).get("dumped_copy_path"),
-        "dumped_verified.copied_out_to":
-            done.get("dumped_verified", {}).get("copied_out_to"),
-    }
-    distinct = {v for v in copies.values() if v}
-    if len(distinct) > 1:
-        return False, (
-            "two DIFFERENT copy-out paths are recorded — "
-            f"{'; '.join(f'{k}={v!r}' for k, v in copies.items())} — so one of "
-            "them is stale and the gate cannot tell which. Re-record the stage "
-            "that is wrong (an evidence-only re-record will not silently keep "
-            "the other), then run this again.")
+    # Unconditional: a mutually contradictory pair of copy-out paths is a
+    # whole-ledger inconsistency, not a purge-only precondition — the record
+    # that CREATES it must be the one that refuses.
+    conflict = _copy_out_conflict(done)
+    if conflict:
+        return False, conflict
 
-    if stage == "purged" and not (
-            copies["tombstone_verified.dumped_copy_path"]
-            or copies["dumped_verified.copied_out_to"]):
+    if stage == "purged" and not _copy_out_path(done):
         return False, (
                 "purge requires the verified dump to be COPIED OUT of the "
                 "product's backup pool first (`backups/{ORG}/{GID}/…` is "
@@ -375,10 +393,8 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
             peer = read_ledger(g).get("stages", {})
             if "tombstoned" not in peer:
                 continue
-            if (peer.get("tombstone_verified", {}).get("dumped_copy_path")
-                    or peer.get("dumped_verified", {}).get("copied_out_to")):
-                continue
-            unprotected.append(g)
+            if _copy_out_conflict(peer) or not _copy_out_path(peer):
+                unprotected.append(g)
         if unprotected:
             return False, (
                 f"purge would erase the dumps of {', '.join(unprotected)} too, "
