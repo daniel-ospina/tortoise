@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -83,6 +84,22 @@ def rest_client(monkeypatch, supabase_fake):
             yield tc, supabase_fake
 
 
+
+def _drain_last_used(timeout_s: float = 5.0):
+    """#10893: settle the detached telemetry writes before asserting on them.
+
+    ``hosted_api`` schedules the ``last_used_at`` bump and does not await it, so
+    a boundary test must wait for the SCHEDULING, not for a response. Bounded:
+    an unsettled write is a real failure of this change, and the bound is task
+    latency, not a network budget.
+    """
+    from tortoise import hosted_api as _ha
+
+    deadline = time.monotonic() + timeout_s
+    while _ha._DETACHED_TELEMETRY and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 # ── REST flip ───────────────────────────────────────────────────────────────
 
 class TestRestAuthFlip:
@@ -96,12 +113,23 @@ class TestRestAuthFlip:
         assert "keys" in r.json()
 
     def test_last_used_at_write_through(self, rest_client):
-        """#685: successful auth writes api_keys.last_used_at (best-effort)."""
+        """#685: successful auth writes api_keys.last_used_at (best-effort).
+
+        ⛔ #10893: the write is DETACHED — scheduled, never awaited by the
+        request — so the property to assert is "it LANDS", not "it landed before
+        the response". Asserting the latter would pin the very behaviour the
+        change removes (and raced it: the old assertion read the row one line
+        after the response, which the detached task is not obliged to have
+        beaten). The bound below is loop/task scheduling, not a network budget.
+        """
         tc, fake = rest_client
         fake.seed("api_keys", [_key_row()])
         r = tc.get("/v1/team/keys", headers={"Authorization": f"Bearer {TOKEN}"})
         assert r.status_code == 200
-        assert fake.tables["api_keys"][0]["last_used_at"] is not None
+        _drain_last_used()
+        assert fake.tables["api_keys"][0]["last_used_at"] is not None, (
+            "the detached last_used_at write never landed — a dropped bump is "
+            "the #1854 class (a live credential that reads as never-used)")
 
     def test_revoked_key_401(self, rest_client):
         """P1-2: api_keys.revoked_at rejects on REST."""
