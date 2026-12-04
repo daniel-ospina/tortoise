@@ -32,6 +32,7 @@ Run (embedded carve-out)::
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import tempfile
@@ -98,20 +99,25 @@ def _object_status(sdk: TortoiseSDK, name: str):
     return rows[0][0] if rows else None
 
 
-@pytest.fixture
-def declared_goal():
-    """Install a core ``goal`` declaration for one test, then put it back.
+@contextlib.contextmanager
+def _core_decl_table(table: dict):
+    """Install ``table`` as the core declaration table for one block, then put
+    the previous one back.
 
-    The table is process-global and the registry CACHES its compiled index, so
-    both are reset on the way out — a leaked declaration would make every later
-    test see a ``goal`` kind that owns its state.
+    ONE home for the save/restore: the table is process-global and the registry
+    CACHES its compiled index, so both are reset on the way out — a leaked
+    declaration would make every later test see a ``goal`` kind that owns its
+    state. Written once rather than per-fixture because
+    ``tools/sdk_privatise.py --check`` ratchets the number of untyped
+    ``.update(`` receivers in this tree: a second copy of this block RAISED that
+    count and reddened `surface-guard`, which is a red no pin can re-cut.
     """
     from tortoise.domain_loader import _get_registry
 
     reg = _get_registry()
     saved = dict(CORE_KIND_STATE_DECLS)
     CORE_KIND_STATE_DECLS.clear()
-    CORE_KIND_STATE_DECLS.update({"goal": GOAL_DECL})
+    CORE_KIND_STATE_DECLS.update(table)
     if reg is not None:
         reg._status_fold_index = None
     try:
@@ -121,6 +127,13 @@ def declared_goal():
         CORE_KIND_STATE_DECLS.update(saved)
         if reg is not None:
             reg._status_fold_index = None
+
+
+@pytest.fixture
+def declared_goal():
+    """Install a core ``goal`` declaration for one test, then put it back."""
+    with _core_decl_table({"goal": GOAL_DECL}) as reg:
+        yield reg
 
 
 @pytest.fixture
@@ -132,20 +145,8 @@ def shipped_empty_decl_table():
     question"). Every test that needs the table empty must say so, because it is
     process-global and another test may have installed a declaration.
     """
-    from tortoise.domain_loader import _get_registry
-
-    reg = _get_registry()
-    saved = dict(CORE_KIND_STATE_DECLS)
-    CORE_KIND_STATE_DECLS.clear()
-    if reg is not None:
-        reg._status_fold_index = None
-    try:
+    with _core_decl_table({}) as reg:
         yield reg
-    finally:
-        CORE_KIND_STATE_DECLS.clear()
-        CORE_KIND_STATE_DECLS.update(saved)
-        if reg is not None:
-            reg._status_fold_index = None
 
 
 # ── 1. A fold may never write a lifecycle ending (#11927) ────────────────
@@ -652,12 +653,33 @@ class TestCoreKindBinding:
     def test_a_pack_kind_is_not_bindable_under_a_core_spelling(
             self, shipped_empty_decl_table):
         """The bound's other half, end to end: the alias must not let
-        ``core:tranche`` bind a venture ``tranche`` Object, or that Object's
-        declared folds go silently inert (``cross-pipeline``)."""
+        ``core:tranche`` bind a ``tranche`` Object, or that Object's declared
+        folds go silently inert (``cross-pipeline``).
+
+        ⛔ THE OBJECT IS STORED WITH THE **BARE** SPELLING, and that is what makes
+        this a pin rather than decoration. A bare spelling is a FIRST-CLASS
+        stored form of a pack kind (``status_folds`` registers
+        ``venture:tranche`` AND ``tranche``), and it is exactly the vector the
+        alias can reach: ``_same_kind('tranche', 'core:tranche')`` is the pair
+        the bound decides.
+
+        The NAMESPACED form (``venture:tranche`` vs ``core:tranche``) was already
+        refused on ``main`` by the pre-existing ``':‘ not in bare`` guard, so
+        pinning only that spelling pins nothing this diff can break: it stays
+        green under every mutation of the bound. Measured — under an unbounded
+        alias this test reports ``DID NOT RAISE``; the namespaced variant stayed
+        green. Both spellings are asserted below, for that reason.
+        """
         from tortoise.pipeline import advance_stage
 
         sdk = _fresh_sdk()
         try:
+            # BARE stored spelling — the aliasable vector.
+            sdk.create_entity("object", "T8", objectKind="tranche")
+            with pytest.raises(ValueError, match="does not apply to"):
+                advance_stage(sdk, "T8", "core:tranche", "active",
+                              declared=GOAL_PIPELINE)
+            # NAMESPACED stored spelling — already safe, kept as the second half.
             sdk.create_entity("object", "T9", objectKind="venture:tranche")
             with pytest.raises(ValueError, match="does not apply to"):
                 advance_stage(sdk, "T9", "core:tranche", "active",
