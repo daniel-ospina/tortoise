@@ -1396,8 +1396,11 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # Re-grepped per row at the final tree rather than nudged; the lesson is that a comment
     # rewrite above a pin rotates every pin under it just as surely as a code change does. ⛔ This table and §1 must move TOGETHER: rotating one alone reds
     # this suite (measured — it did, and the review caught it), which is the whole point of the pin.
-    ("tortoise/search_engine.py", 2978, "def run_fts_query(",
-     "`tortoise/search_engine.py:2978`"),
+    # ⛔ AND `#15136` (`7fb3b0a913`) moved ALL FOUR AGAIN — its `search_engine.py` hunk sits above
+    # every one of them — and re-derived none, so this suite was RED on `main` at that head while
+    # §1 had already been moved. Re-grepped per row at this head, per the rule above.
+    ("tortoise/search_engine.py", 2981, "def run_fts_query(",
+     "`tortoise/search_engine.py:2981`"),
     # #11609 Phase 2 (PR #12951) repaired two comments inside this file, which
     # moves the two LATE rows and only them: the FTS call +1 and the rank loop
     # +2. Re-derived against the live file after the forward-merge, not nudged
@@ -1406,13 +1409,13 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # below are the only place this block may state one — the historical
     # numbers in the rows ABOVE are the record of a drift, not a locator to
     # trust.
-    ("tortoise/search_engine.py", 3190, "CALL db.idx.fulltext.queryNodes",
-     "`:3190-3199`"),
-    ("tortoise/search_engine.py", 2820, "def recency_tie_clause(",
-     "`search_engine.py:2820`"),
-    ("tortoise/search_engine.py", 5107,
+    ("tortoise/search_engine.py", 3193, "CALL db.idx.fulltext.queryNodes",
+     "`:3193-3202`"),
+    ("tortoise/search_engine.py", 2823, "def recency_tie_clause(",
+     "`search_engine.py:2823`"),
+    ("tortoise/search_engine.py", 5110,
      "for rank, (pid, _score) in enumerate(ranked):",
-     "`tortoise/search_engine.py:5107`"),
+     "`tortoise/search_engine.py:5110`"),
     # The three `projection/__init__.py` rows were stale on `main` too (both the
     # brief and this pin still named the pre-#13290 lines), and this branch's own
     # seam work moves them a further +23. Re-derived against the live file, so

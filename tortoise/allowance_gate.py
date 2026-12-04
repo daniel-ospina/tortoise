@@ -1776,9 +1776,17 @@ def _finite_used(reading: MeterReading, dim: AllowanceDimension,
 
 
 #: The hook a door supplies so an over-budget projection can make room instead of
-#: refusing (#13989). It is handed the dimension, the org that is over, and the
-#: two figures the gate compared, and it returns True when it MEASURED the store
-#: back under the stop. False (or a raise) leaves today's enforcement untouched.
+#: refusing (#13989). It is handed the dimension, the org that is over, its
+#: CONFIGURED ``allowance`` and the ``refuse_at`` the gate derived from it, and it
+#: returns True when it MEASURED the store back under the stop. False (or a raise)
+#: leaves today's enforcement untouched.
+#:
+#: ⛔ THE GATE'S READING IS DELIBERATELY NOT HANDED OVER (`used` is only logged).
+#: The hook is a MUTATION, and the gate re-reads the meter itself so a hook's word
+#: can never authorise a write. A hook that needs the figure must therefore read it
+#: the way the gate does (``_graph_storage_mb(org_id)``); treating the two numbers
+#: it IS given as (used, target) computes a negative excess and turns an empty pass
+#: into a claimed success (measured — the `#13989` review's P1).
 MakeRoom = Callable[[AllowanceDimension, str, float, float], bool]
 
 
