@@ -28,6 +28,12 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+#: A `count(*)` in ANY spelling (`COUNT(*)`, `count (*)`, `count( * )`). The
+#: bound/transaction pins decide which handles NEEDED a bound from this match, so
+#: a literal lowercase substring let a differently-spelled count ride on an
+#: unbound handle with every assertion green (#15206 review cycle 4).
+_COUNTS_SQL = re.compile(r"count\s*\(\s*\*", re.IGNORECASE).search
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
@@ -822,24 +828,36 @@ def test_each_census_statement_is_bounded(armed):
     # review — the guard was unreachable while the appending call created the key).
     conns = armed["conns"]
     assert conns, "the census opened no connection — this assertion would be vacuous"
-    # ⛔ The bound is checked on EVERY handle that counted, not on `armed["conn"]`
-    # alone: a handle opened earlier and made to run an unbounded `count(*)` would
-    # be invisible to a check that reads only the newest one — measured on #15206
-    # (a second handle opened FIRST, issuing an unscoped `count(*)` with no
-    # `set_config` on it, left all 35 tests green). A handle that issued no count
-    # needs no bound: a census may take a second handle for a non-census read.
-    counting = [h for h in conns if any("count(*)" in s for s, _p in h.statements)]
+    #: The bound is checked on EVERY handle that COUNTED, not on `armed["conn"]`
+    #: alone: a handle opened earlier and made to run an unbounded `count(*)` would
+    #: be invisible to a check that reads only the newest one — measured on #15206
+    #: (a second handle opened FIRST, issuing an unscoped `count(*)` with no
+    #: `set_config` on it, left all 35 tests green). A handle that issued no count
+    #: needs no bound: a census may take a second handle for a non-census read, and
+    #: the mode/end folds below are scoped to `counting` for the same reason —
+    #: requiring a health-check `SELECT 1` handle to be non-autocommit would be a
+    #: block on a shape this file has no opinion about (#15206 review cycle 4).
+    #: The match is spelling-tolerant: a literal `"count(*)"` substring let an
+    #: uppercase `COUNT(*)` on a stray handle ride unseen (measured, same cycle).
+    counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
     bound_at: dict[int, int] = {}
     for h in counting:
         stmts = h.statements
+        # ⛔ BEFORE the sample lists are indexed: if a future edit drops one of the
+        # two per-statement appends, the diagnostic that fires must be THIS one,
+        # not an `IndexError` from the loop below (#15206 review cycle 4).
+        assert len(h.transaction_ends_before) == len(h.autocommit_seen), (
+            "one transaction-end sample per statement — the two lists must stay "
+            f"in step, or the pins below have nothing to compare: "
+            f"{len(h.transaction_ends_before)} vs {len(h.autocommit_seen)}")
         timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
                     if "statement_timeout" in sql]
         assert timeouts, (
             "no statement_timeout was set on a handle that counted — an unbounded "
             f"handle is exactly the #15176 defect: {stmts[:2]!r}")
         assert min(i for i, _s, _p in timeouts) < next(
-            i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
+            i for i, (s, _p) in enumerate(stmts) if _COUNTS_SQL(s)), (
             "the bound must be installed BEFORE the first scan, or it bounds nothing")
         # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
         # POOLED and `close()` returns it, so a session-level SET hands this run's
@@ -873,7 +891,7 @@ def test_each_census_statement_is_bounded(armed):
     # the bounded one) the pin reddens, and reverting the fold to
     # `conns = [armed["conn"]]` turns it green again — the pre-fold pin cannot
     # see the stray handle at all.
-    seen = [mode for c in conns for mode in c.autocommit_seen]
+    seen = [mode for c in counting for mode in c.autocommit_seen]
     assert seen, (
         "the census issued no statements, or the fake recorded no per-statement "
         "samples — either way this assertion would be vacuous")
@@ -881,8 +899,8 @@ def test_each_census_statement_is_bounded(armed):
         "every census statement must run on a NON-autocommit handle: on an "
         "autocommit one, `set_config(..., true)` bounds NOTHING — its own implicit "
         "transaction ends with the statement — so the unscoped counts run unbounded")
-    assert all(c.autocommit is False for c in conns), (
-        "the measurement must not leave (or put) a handle in autocommit mode")
+    assert all(c.autocommit is False for c in counting), (
+        "the measurement must not leave (or put) a counting handle in autocommit mode")
     # ⛔ …and the transaction the bound lives in must still be OPEN when the counts
     # run. `set_config(..., true)` dies with its transaction, so a `rollback()` OR
     # a `commit()` placed between the bound and the census leaves every statement
@@ -896,10 +914,6 @@ def test_each_census_statement_is_bounded(armed):
     # before this statement" is one integer per statement rather than a guess about
     # the tool's control flow. The one legitimate end is the RELEASE after the last
     # count, which no statement sees.
-    ends = [n for c in conns for n in c.transaction_ends_before]
-    assert len(ends) == len(seen), (
-        "one transaction-end sample per statement — the two lists must stay in "
-        "step, or the pin below has nothing to compare")
     # …compared AGAINST THE BOUND, not against zero: only an end at or after the
     # `set_config` discards the setting, and a pin that refused a transaction end
     # BEFORE it would over-block a legitimate defensive release at connect time.
