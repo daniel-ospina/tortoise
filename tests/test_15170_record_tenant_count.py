@@ -853,11 +853,36 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # …and the operator-facing surfaces name the axis, so the warning cannot be
     # fired against the wrong operand without the reader being told.
     help_text = rtc._build_parser().format_help()
-    assert "SIX RECORDED LABELS" in help_text, (
+    # ⚠️ `format_help()` WRAPS, so a multi-word phrase can straddle a newline and
+    # a substring assertion on the raw text is a false-block machine (measured:
+    # `not guarantee label` failed here while the help does say it, broken across
+    # `label`\n`order`). Every phrase check below runs on the unwrapped form.
+    flat_help = " ".join(help_text.split())
+    assert "SIX RECORDED LABELS" in flat_help, (
         "`--graph-resident`'s help must name the six-label scope; an "
         "all-labels count is a different operand and fires a false warning")
     for label in labels:
-        assert label in help_text, (label, help_text)
+        assert label in flat_help, (label, help_text)
+    # ⛔ AND THE OPERAND IS NOT "nodes carrying one of those labels" — the axis
+    # alone is not enough, because the two stores disagree about which node gets
+    # a row. Pinned here because it is the half a reader ACTS on: an earlier cut
+    # of this help prescribed `labels(n)[0]`, which the review falsified in two
+    # ways — a `:Document` IS counted (projected as a `Source` row,
+    # `record_projection.py:1821-1826`) while its first label is `'Document'`,
+    # and the engine does not guarantee label order (`hosted_api.py:16405-16419`).
+    # Measured in a scratch copy: deleting these sentences left 30 passed.
+    assert "node_key" in flat_help, (
+        "the help must state the (label, key) keying that makes the operand a "
+        "per-(label,key) count rather than a node count", help_text)
+    assert ":Tag" in flat_help and "NONE" in flat_help, (
+        "the help must name a label that contributes no identity row", help_text)
+    assert ":Document" in flat_help and "Source" in flat_help, (
+        "the help must say a `:Document` DOES get a row, under `Source`; the "
+        "earlier cut claimed the opposite and the record's own projection "
+        "contradicts it", help_text)
+    assert "labels(n)[0]" in flat_help and "not guarantee label order" in flat_help, (
+        "the help must warn that a first-label keyed operand is not this "
+        "operand, or the operator will build the wrong figure", help_text)
 
     rendered = rtc._render({
         "verdict": rtc.VERDICT_PRESENT, "org_id": ORG, "graph_id": GRAPH,
@@ -871,6 +896,14 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         assert label in rendered, (
             "the warning must name the axis it compared on, or the operator "
             f"cannot tell a short record from a mis-supplied operand: {label}")
+    # ⛔ The warning may not repeat the falsified claim. `:Document` DOES get an
+    # identity row (under `Source`), so a message saying it has none sends an
+    # operator arming an eviction to exclude nodes the record counts.
+    assert ":Document" in rendered and "Source" in rendered, (
+        "the warning must say a `:Document` IS counted, under `Source`", rendered)
+    assert "node_key" in rendered, (
+        "the warning must name the (label, key) keying that makes this a row "
+        "count, not a node count", rendered)
 
 
 def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
@@ -901,8 +934,13 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
     # review). That is a false statement about the invocation, on the path an
     # operator runs by default, in the tool whose thesis is "never turn a
     # not-measured into a zero".
-    # (`armed` accumulates statements across calls in one test, so the
-    # "no set_config ran" check below has to sit BETWEEN the two runs.)
+    # ⛔ `_connect` assigns a FRESH `_Conn` on every call, so `armed["conn"]` is
+    # only the MOST RECENT connection's statement list — it does not accumulate.
+    # That is why the "no set_config ran" check below has to be read before the
+    # next `_run` REPLACES the connection, and why a check placed after it would
+    # be reading a different connection entirely (review round 2, P3: an earlier
+    # comment said the list accumulated, which is false and would make a later
+    # arm read the wrong run).
 
     # …and the bound really was not installed by the unbounded run above.
     assert not [s for s, _p in armed["conn"].statements

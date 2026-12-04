@@ -136,10 +136,15 @@ exit 3
 ```
 
 `--graph-resident 1` is the count the CALLER takes from the graph, over the six labels `node_identity`
-indexes and counting each node ONCE (see `README.md` §5 for the query). ⛔ Not "the graph's node
-count": an all-labels count over-states this reading (a `:Tag` or `:Document` node has no identity
-row, so the shortfall warning fires on a COMPLETE record) and a per-label sum of the six also
-over-states it, once per multi-label node. Without it the same empty record is
+indexes (see `README.md` §5 for what that figure can and cannot be). ⛔ Not "the graph's node
+count": an all-labels count over-states this reading, because the record's identity rows exist only
+for those six (`:Tag` has none at all — `record_projection.py:5578-5581`). ⛔ And not a
+tidy per-label sum either, nor `labels(n)[0]`: `node_identity` is keyed
+`(org_id, graph_id, node_label, node_key)`, so its rows are one per (label, key) the PROJECTION
+filed — a `:Document` gets one under `Source` (`record_projection.py:1821-1826`), a node carrying two
+of the six gets two, and label ORDER is not guaranteed by the engine (`hosted_api.py:16405-16419`).
+So the flag is a **FLOOR** operand, which is exactly what the warning calls it. Without it the same
+empty record is
 `EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
 
 ## What this proves, and what it does not

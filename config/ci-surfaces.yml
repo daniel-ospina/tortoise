@@ -181,6 +181,17 @@ version: 1
 # `six at 793.7 / six at 793.8` — measured with `--emit-push-matrix` on both trees at this head —
 # the move is the ONE added file being packed into the lightest hull, and the worst shard sits on
 # the same 27 m watchdog either way.
+# `set(fast_pool(head)) - set(fast_pool(origin/main))`, THIS head's POOL delta is ONE added `core`
+# registration — `tests/test_15170_record_tenant_count.py` — with nothing retired and an
+# EMPTY reverse difference, and `durations` differs by exactly that ONE key. ⛔ THE TWO POOLS ARE NOT
+# EQUAL, so this tree's emission is NOT `main`'s: the emission clause at the head of this block is
+# re-derived from THIS tree, while `origin/main`'s own copy emits six shards at 793.7 s and six at
+# 793.8 s — measured with `--emit-push-matrix` on both trees — the move is the ONE added file being
+# packed into the lightest hull, and the worst shard sits on the same 27 m watchdog either way.
+# ⛔ EVERY EARLIER SPELLING OF THIS CLAUSE IS SUPERSEDED: it said one added `ep` registration
+# (`tests/test_15147_ep_scenario.py`, `#15126`'s tree, never here), and before that `ten at 792.9 /
+# two at 793.0` for `origin/main` — neither is a figure this tree or its base produces. Measured
+# here, now: base `six at 793.7 / six at 793.8`, head `ten at 793.9 / two at 794.0`.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
@@ -239,6 +250,10 @@ version: 1
 # `[]`. (`tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is
 # in BOTH pools at this head — it is `main`'s.) The three `core` rows an earlier cut
 # of this sentence credited to this lane (`tests/test_14984_certified_census.py`,
+# `lane`'s record, not this head's: measured here, the delta is ONE added `core` row
+# — `['test_15170_record_tenant_count.py']`, reverse `[]` — and the passages that call it an `ep`
+# row describe `#15126`'s tree, where `test_15147_ep_scenario.py` was new. The three `core` rows an earlier cut
+# of this sentence credited to a lane (`tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py`, `tests/test_core_state_decls_11927.py`) are `main`'s: `#15125`
 # (`e297d88745`) registered the `#15097`/`#11927` pair itself, so by the time this fold ran there was
 # no registration left for this lane to add. That the required `manifest-integrity` was red through a
@@ -594,6 +609,9 @@ version: 1
 # `durations` on this tree is `main`'s, MEASURED and stated once in the head-delta paragraph above;
 # `tests/test_15147_ep_scenario.py`'s row is in BOTH maps, so it is not this lane's — and that
 # reading REPLACES an earlier claim that five rows
+# `durations` on this tree differs from `origin/main`'s by EXACTLY ONE key — this head's
+# `tests/test_15170_record_tenant_count.py` row, added with its registration; no key removed and no existing
+# value changed (measured) — and that one-row reading REPLACES an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
@@ -613,6 +631,17 @@ version: 1
 # stayed at 27 m across all of them, which is why the watchdog moved for none.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — this head's ONE added `core` row takes
 # the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence above states it.
+# ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# ⛔ THE EMISSION LAST MOVED at `#13989`'s landing (`e525e5995d`, `#15135`), which added
+# `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
+# `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
+# it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
+# `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
+# the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
+# ⛔ At THIS head the emission moves ONCE from `origin/main`'s — this head's ONE added `core` row
+# takes the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence above states
+# it. ⚠️ The earlier spellings of this clause (`792.9 / 793.0` for the base, an `ep` row for the
+# delta) describe `#15126`'s tree, not this one; both are superseded and neither is measurable here.
 # ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
@@ -17257,6 +17286,11 @@ durations:
   # THIS tree ten at 793.9 s / two at 794.0 s — the +0.2 s move is #15198's ONE added `core`
   # registration (`test_15170_record_tenant_count.py`) being packed, not these rows. Measured with
   # `--emit-push-matrix`, not assumed.
+  # tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
+  # that includes either file. ⚠️ The two rows this note writes sit at the implicit default weight,
+  # so they move no bin; what moved the emission is this head's own added `core` registration
+  # (`tests/test_15170_record_tenant_count.py`). Measured with `--emit-push-matrix`, not assumed:
+  # `origin/main` emits `six at 793.7 / six at 793.8`, this head `ten at 793.9 / two at 794.0`.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
   # (`TortoiseSDK(str(tmp_path / "one_walk.db"))`, one redislite `redis-server` spawn per case) and

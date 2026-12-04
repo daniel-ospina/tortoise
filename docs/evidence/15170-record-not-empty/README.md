@@ -319,30 +319,36 @@ instrument that returns zero by design"** — §2/§5.
 
 ⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
 fetched here anonymously; `docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record",
-and the record's connecting role is documented under `## Secrets Matrix` at `docs/infra-runbook.md:5800`
-("The record's connecting role").
+and the record's connecting role is documented under `### The record's connecting role`
+(`docs/infra-runbook.md:5800`) — ⛔ not `## Secrets Matrix`, which is the table of secret NAMES at
+`:4743`. Step 1 there (`:5827`) grants the role `LOGIN` (`ALTER ROLE … LOGIN` at `:5844`), which the
+migrations deliberately do not do.
 
 ### The signal, run
 
 ```bash
 # `--graph-resident` is supplied BY THE CALLER: the tool counts the RECORD and has no
-# graph handle, by design (one instrument, one store). Take the tenant's node count from
-# its graph — and count the SAME labels `node_identity` records, not just Points:
-#   GRAPH.QUERY <graph> "MATCH (n) WHERE labels(n)[0] IN
-#     ['Point','Event','Subject','Object','Source','Session'] RETURN count(n)"
-# ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: `node_identity` holds one row for
-# each of those six labels (its CHECK, `supabase/migrations/20261012000001_record_event_stream.sql:55`),
+# graph handle, by design (one instrument, one store). Take it from the graph's node
+# counts over the SAME six labels `node_identity` indexes, not just Points:
+#   Point, Event, Subject, Object, Source, Session
+# ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: those six are the labels the record
+# indexes (its CHECK, `supabase/migrations/20261012000001_record_event_stream.sql:55`),
 # so a Point-only residency is satisfied while Event/Session/Source rows are missing — the
 # shortfall warning goes silent — and a tenant with no Point at all yields `0`, which reads
 # as "the graph is empty too". `:GraphEvent` is absent from `node_identity` by design
 # (`tortoise/event_record.py:38`), so a label-agnostic `MATCH (n)` over-counts instead.
-# ⛔ AND THE FORM MATTERS, NOT ONLY THE LABEL SET: `labels(n)[0] IN (…)` counts each node
-# ONCE, which is what `node_identity` does. A per-label SUM — six separate
-# `MATCH (n:Point) count(n)` calls added up — counts a multi-label node once per label
-# (`(n:Point:Object)` is a real stored shape, `tests/test_sdk.py:504-507`), so it
-# OVER-states the population and fires the shortfall warning on a COMPLETE record.
-# `tortoise/cache_eviction.py:956-980` states the same rule for the same reason and
-# names `sum(resident_counts().values())` as the mistake to avoid.
+# ⛔ AND THERE IS NO EXACT CYPHER FOR IT, which is why none is prescribed. `node_identity`
+# is keyed `(org_id, graph_id, node_label, node_key)`, so it holds one row per (label, key)
+# the PROJECTION FILED: a `:Tag` node has NO row (no `tag` table in `NODE_TABLES`), a
+# `:Document` DOES have one — under `Source` (`record_projection.py:1821-1826`) — and a
+# node carrying two of the six contributes TWO rows (`(n:Point:Object)` is a real shape,
+# `tests/test_sdk.py:504-507`). So neither `labels(n)[0] IN (…)` nor a per-label SUM is
+# the same operand: the first silently drops a bare `:Document` node the record counts,
+# and label ORDER is not guaranteed by the engine (this repo removed a position-keyed
+# rule for that reason — `hosted_api.py:16405-16419`, #14593); the second double-counts
+# multi-label nodes and `cache_eviction.py:956-980` names `sum(resident_counts().values())`
+# as the mistake to avoid. Take the figure from the projection's own rule if you have it;
+# otherwise treat `--graph-resident` as a FLOOR, which is what the warning calls it.
 # ⛔ `<graph>` there is a STAND-IN for the graph's name, not shell syntax: inside
 # `$( )` a `<` is a REDIRECT, so a pasted `$(<…>)` fails with "no such file" rather
 # than looking anything up.
