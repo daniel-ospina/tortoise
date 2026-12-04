@@ -111,6 +111,18 @@ version: 1
 # sides so `fast_pool()` cannot hold them. None of the five moves this delta, for two different
 # reasons — so crediting any of those rows to this PR would attribute a pool
 # move that happened on `main`. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# `durations` row, so the header default applies). ⛔ `main`'S RECORD, NOT THIS LANE'S: the sentence
+# that stood here stated "this PR's own delta" as ONE added registration
+# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
+# member) and RETIRES NOTHING. That is TRUE of the lane that wrote it (#15136) and FALSE on this
+# tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
+# can measure attributes it to this change. THE LANE THAT WROTE THAT SENTENCE (#13989, `main`'s
+# record) stated its own delta ONCE — in the fold paragraph below
+# (`tests/test_13989_eviction_arming.py`, reverse difference EMPTY), which is the clause the guard
+# reads; THIS head's delta is stated in the rebase paragraph below it
+# (`tests/test_14919_rest_ingest.py`, `api`, reverse difference EMPTY). This sentence is re-scoped
+# rather than deleted so the block keeps its record of what
+# `main` claimed and why it does not describe this head. ⛔ The `#14916` pair this sentence used to state as this PR's own —
 # `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
 # `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
 # are in NEITHER, so no set difference on this tree can name either, and the graded clause below
@@ -250,6 +262,15 @@ version: 1
 # delta measured here is EMPTY in both directions. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
+# ⛔ THIS HEAD IS A REBASE ONTO `origin/main` (#15164) WHOSE `merge=union` FOLD SPLICED THE BLOCK.
+# The sentences above are `main`'S RECORD, NOT THIS LANE'S. Measured on this REBASED tree rather
+# than inherited, from the SET DIFFERENCE: the pool gains ONE `api` registration over
+# `origin/main` — this lane's `tests/test_14919_rest_ingest.py`, the pins for the
+# `POST /v1/graphs/{graph_id}/ingest` route (#14919) — and the reverse difference is EMPTY.
+# (`tests/test_13989_eviction_arming.py`, which `main`'s spelling of this sentence named as ITS OWN
+# lane's delta, is `main`'s: it sits in BOTH pools here, so no set difference on this tree can name
+# it — and neither can
+# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py`.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` (`#14984` / `#15097` /
 # `#11927` merged them with no registration at all, so the required `manifest-integrity` was red on
