@@ -17,10 +17,10 @@ module-private helpers (`_tag_between`, `_relabel_tags`) and one module constant
 **Behaviour:** unchanged order. **Cost:** `O(1)` per placement (`O(n²/64)` only on fan-in, where a
 relabel re-spaces the list).
 **Tests:** `tests/test_14721_superseded_never_outranks.py` (already registered on `ep`, already
-hermetic) grew 15 → **28** cases — the rebase absorbed the pins main landed in #15112/#15113 and
-#15140's two followed (beyond-float-range, unordered-refusal); no new file, so no registration home
-is needed. The float-`limit` DOOR pins live in `tests/test_recall_state.py` (also already registered,
-also already embedded-lane), so no new file there either.
+hermetic) grew 15 → **28** cases — the rebase absorbed the pins main landed in `#15112`/`#15113`,
+and `#15140`'s two followed (beyond-float-range, unordered-refusal); no new file, so no registration
+home is needed. The float-`limit` DOOR pins live in `tests/test_recall_state.py` (also already
+registered, also already embedded-lane), so no new file there either.
 **Evidence script:** `docs/evidence/15076-placement-cost/measure.py` — re-runs every claim below.
 
 ---
