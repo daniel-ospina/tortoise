@@ -20143,10 +20143,15 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"names; `:{_fn}(` is {'in' if _expected else 'not in'} it.")
             # ⛔ WHAT REDS THIS IS A HAND-WRITTEN COPY, NOT A RE-COMPILATION.
             # `re.compile` caches by `(pattern, flags)` and returns THIS object,
-            # so compiling the same pattern again passes — which is why the
-            # guard is identity and not equality. A differently-spelled
-            # equivalent literal (`r":(?:where|is)\("`) is a different object
-            # and is the drift this refuses (#15049 review 36, FINDINGS 3).
+            # so compiling the same pattern again returns THIS object and
+            # passes — which is why the guard compares object IDENTITY.
+            # (What the assert refuses is EQUALITY OF PATTERN TEXT — a
+            # hand-written copy, never the shared object.)
+            # A differently-spelled NEAR-EQUIVALENT literal is a different
+            # object and is the drift this refuses — `r":(?:where|is)\("`
+            # drops `matches`/`not`/`has` and `IGNORECASE`, so it is narrower,
+            # NOT equivalent, which is exactly the silent drift at issue
+            # (#15049 review 36, FINDINGS 3).
             assert _FORGIVING_SELECTOR_ARG_RE is _FORGIVING_SELECTOR_FN_RE, (
                 "the crediting arm must consume the SAME predicate object the "
                 "`!` arm does — a hand-written copy of the pattern (a differently "
