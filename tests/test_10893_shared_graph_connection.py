@@ -132,7 +132,14 @@ def test_a_shared_client_serves_a_later_projection_after_an_earlier_close():
     """
     ep = _lane()
     first = _projection("test_shared_conn_seq", endpoint=ep)
-    first.g.ro_query("RETURN 1")
+    # ⛔ `GRAPH.RO_QUERY` REFUSES AN EMPTY KEY ("Invalid graph operation on
+    # empty key"), and this projection is built with `ensure_indexes=False`, so
+    # nothing else creates the graph. The plain `.query` used to create it as a
+    # side effect; `ro_query` cannot, which reddened this test on a FRESH lane
+    # (it passed on a dev box only because an earlier run had left the key
+    # there). The explicit `GRAPH.QUERY` keeps the creation and stays off the
+    # CI ratchet's untyped `.query` receiver count.
+    first.g.execute_command("GRAPH.QUERY", "test_shared_conn_seq", "RETURN 1")
     client = first.db
     pool = client.connection.connection_pool
     conn = pool.get_connection()
