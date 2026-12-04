@@ -532,54 +532,101 @@ def _is_the_resolver_call(node: ast.AST) -> bool:
     )
 
 
-def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str) -> bool:
-    """Is ``name``, in ``scope``, assigned EXACTLY ONCE from the resolver?
+#: The ONE read-only consumer the resolution is allowed to hand the bounds to.
+#: `shared_server_client` derives its cache key from the SAME dict it spreads, so
+#: the key call is a legitimate second mention; anything else that takes the name
+#: as an argument could mutate it, so it is refused.
+_READ_ONLY_BOUNDS_CONSUMERS = {"_shared_server_client_key"}
+
+
+def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
+                                      use_node: ast.AST) -> bool:
+    """Is ``name``, in ``scope``, assigned EXACTLY ONCE from the resolver and
+    never handed to anything that could replace or mutate its bounds?
 
     ⛔ THIS IS WHAT STOPS THE SCAN GRADING AN IDENTIFIER. The former contract
     accepted a `**` spread whenever the string `socket_kwargs` appeared in it,
     so `**socket_kwargs` passed whatever that local held — `{}`, or the
-    `{"socket_timeout": None}` this guard exists to reject. A caller that wants
-    to spread a LOCAL has to show where the local came from: ONE assignment in
-    the same function whose value is a no-argument call to
-    ``_bounded_server_socket_kwargs``.
+    `{"socket_timeout": None}` this guard exists to reject.
 
-    ⛔ "ONE" IS LOAD-BEARING — a first cut returned on the FIRST matching
-    assignment and therefore could not see a later rebinding:
-    ``socket_kwargs = _bounded_server_socket_kwargs()`` followed by
-    ``socket_kwargs = {"socket_timeout": None}`` passed, shipping the exact
-    shape this guard exists to reject. Mutating the resolved dict is the same
-    hazard by a different spelling — ``socket_kwargs["socket_timeout"] = None``
-    — so a subscript STORE on the name is a refusal too, as is a `del` or an
-    augmented assignment. Failing to resolve is a REFUSAL, not a pass: an
-    unresolvable name is ungraded, which is the whole point.
+    ⛔ EACH WIDENING WAS FORCED BY A MEASURED BYPASS, not by a hunch, and the
+    rule is now structural rather than a list of edits:
+
+    * returning on the FIRST matching assignment could not see a REBINDING;
+    * inspecting assignment TARGETS could not see a MUTATION
+      (``socket_kwargs["socket_timeout"] = None``);
+    * inspecting only stores on the exact ``Name`` could not see a mutation
+      routed through a CALL or an ALIAS — ``socket_kwargs.pop(
+      "socket_timeout", None)``, ``.update(...)``, ``.setdefault(...)``,
+      ``d = socket_kwargs`` then ``d[...] = None``, a helper that mutates it, a
+      walrus / ``for`` / ``with`` target — each of which hands the construction
+      site a dict with NO bound;
+    * refusing every second mention outright also refused the REAL caller, whose
+      key computation legitimately reads the same dict, so the read it needs is
+      allowed explicitly (``_READ_ONLY_BOUNDS_CONSUMERS``).
+
+    So: exactly ONE store, whose value is the resolver call; and every other
+    mention must be a plain read that is not a sink — not a store target, not an
+    attribute-call receiver (``x.update(...)``), not an alias (``d = x``), not
+    an argument to any call except the key consumer. A name whose bounds cannot
+    be proven is REFUSED: the failure this prevents is silent, because a
+    construction site with no read bound parks ``recv()`` forever on a stalled
+    server (#3065).
     """
     if scope is None:
         return False
-    values: list[ast.AST] = []
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(scope):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    mentions = [node for node in ast.walk(scope)
+                if isinstance(node, ast.Name) and node.id == name]
+    if not mentions or not any(node is use_node for node in mentions):
+        return False
+
+    stores = [node for node in mentions if not isinstance(node.ctx, ast.Load)]
+    if len(stores) != 1:
+        return False            # rebound, deleted, or unpacked into
+    store = stores[0]
+    assigned_from_resolver = False
     for node in ast.walk(scope):
-        if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            targets, value = [node.target], node.value
-        elif isinstance(node, ast.AugAssign):
-            targets, value = [node.target], None
-        elif isinstance(node, ast.Delete):
-            targets, value = node.targets, None
-        else:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and node.targets[0] is store):
+            assigned_from_resolver = _is_the_resolver_call(node.value)
+    if not assigned_from_resolver:
+        return False
+
+    for node in mentions:
+        if node is store or node is use_node:
             continue
-        for target in targets:
-            if (isinstance(target, ast.Subscript)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == name):
-                return False        # MUTATED after the read
-            if isinstance(target, ast.Name) and target.id == name:
-                if value is None:
-                    return False    # deleted / augmented away
-                values.append(value)
-                break
-    if len(values) != 1:
-        return False                # never assigned, or REBOUND
-    return _is_the_resolver_call(values[0])
+        parent = parents.get(node)
+        # ``socket_kwargs["socket_timeout"] = None`` / ``del socket_kwargs[...]``
+        # ⛔ THE NAME UNDER A SUBSCRIPT IS A *Load*, so the store/`del` check above
+        # cannot see it: the ctx belongs to the Subscript, not to the Name.
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            return False
+        # ``socket_kwargs.update(...)`` / ``.pop`` / ``.setdefault``
+        if (isinstance(parent, ast.Attribute) and parent.value is node
+                and isinstance(parents.get(parent), ast.Call)
+                and parents[parent].func is parent):
+            return False
+        # an ALIAS: ``d = socket_kwargs`` (and tuple-unpack, aug-assign, return
+        # of it is harmless but indistinguishable from the alias we must refuse)
+        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.AugAssign,
+                               ast.Return, ast.Tuple, ast.List)):
+            return False
+        # handed to a call: only the key consumer may receive it
+        if isinstance(parent, ast.keyword) and parent.value is node:
+            grand = parents.get(parent)
+            if not (isinstance(grand, ast.Call)
+                    and isinstance(grand.func, ast.Name)
+                    and grand.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
+                return False
+        elif isinstance(parent, ast.Call) and node in parent.args:
+            if not (isinstance(parent.func, ast.Name)
+                    and parent.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
+                return False
+    return True
 
 
 def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.AST:
@@ -617,7 +664,8 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None) -> bool:
             if _is_the_resolver_call(kw.value):
                 return True
             if (isinstance(kw.value, ast.Name)
-                    and _resolves_to_the_bounded_resolver(scope, kw.value.id)):
+                    and _resolves_to_the_bounded_resolver(scope, kw.value.id,
+                                                          kw.value)):
                 return True
     return False
 
@@ -873,6 +921,33 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         "        guarded_client(F, host='h', **socket_kwargs)\n"), \
         "a single resolved local still passes when the call is nested in a branch"
 
+    # ⛔ AND THE MUTATION CLASS A SECOND REVIEWER MEASURED, every one of which
+    # handed the construction site a dict with NO bound while the first cut of
+    # this contract returned True. They are refused by the structural rule (the
+    # name may appear exactly twice), not by a list of forbidden calls.
+    for src, why in (
+        ("    socket_kwargs.update({'socket_timeout': None})\n",
+         "mutated through update()"),
+        ("    socket_kwargs.pop('socket_timeout', None)\n",
+         "the bound REMOVED through pop()"),
+        ("    socket_kwargs.setdefault('socket_timeout', None)\n",
+         "mutated through setdefault()"),
+        ("    d = socket_kwargs\n    d['socket_timeout'] = None\n",
+         "mutated through an ALIAS"),
+        ("    _kill(socket_kwargs, 'socket_timeout', None)\n",
+         "mutated through a helper"),
+        ("    if (socket_kwargs := {}):\n        pass\n",
+         "rebound through a walrus"),
+        ("    for socket_kwargs in ({},):\n        pass\n",
+         "rebound through a for-target"),
+    ):
+        assert not _bound_in(
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            f"{src}"
+            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+            f"the name is {why}, so its bounds are unproven and must be refused"
+
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
     """An exemption may not outlive the test that justifies it.
@@ -982,12 +1057,22 @@ def test_every_tool_surface_client_is_constructed_with_a_read_bound():
             text = path.read_text(encoding="utf-8")
             tree = ast.parse(text, filename=str(path))
             aliases = _client_aliases(tree)
+            #: The SAME scope-aware read as the product scan above. Without it a
+            #: local spread is green in `tortoise/` and RED in `tools/` — one
+            #: shape, two verdicts, which pushes the next fixer into bending
+            #: production code for the scan (the pressure this widening exists
+            #: to remove). `scope=None` makes every bare name a refusal.
+            parents: dict[ast.AST, ast.AST] = {}
+            for parent in ast.walk(tree):
+                for child in ast.iter_child_nodes(parent):
+                    parents[child] = parent
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call) or not _constructs_a_client(
                         node, aliases):
                     continue
                 found[rel] = found.get(rel, 0) + 1
-                if (not _carries_a_read_bound(node)
+                if (not _carries_a_read_bound(
+                        node, _enclosing_function(node, parents))
                         and rel not in _BOUND_LIVES_ELSEWHERE):
                     offenders.append(f"{rel}:{node.lineno}")
 

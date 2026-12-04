@@ -574,16 +574,69 @@ def test_a_forked_child_gets_its_own_lock_and_no_inherited_clients(fake_clients)
         parent_lock.release()
 
 
-def test_the_fork_hook_is_registered_on_this_platform():
-    """The hook must be WIRED at import, not merely defined (POSIX only).
+def test_a_REAL_fork_gives_the_child_a_usable_lock(fake_clients):
+    """⛔ THE WIRING, GRADED BY ACTUALLY FORKING — nothing weaker works.
 
-    ⛔ `callable(...)` does NOT grade this: it is true with the registration
-    deleted, so an earlier cut of this arm passed on a no-op. A reviewer
-    measured exactly that — removing the `os.register_at_fork(...)` call left it
-    green. The registration sets `_FORK_HOOK_REGISTERED`, so the assertion below
-    fails when the wiring is removed and when the hook is renamed out from under
-    it.
+    Two earlier cuts of this arm were false PASSes, both measured by a reviewer:
+    `callable(hook)` is true with the registration deleted, and a
+    `_FORK_HOOK_REGISTERED` flag is set by its OWN statement inside the same
+    `if`, so deleting only the `os.register_at_fork(...)` line leaves the flag
+    True. Neither can observe a fork, and CPython exposes no reader for the
+    registered hooks — so the arm FORKS.
+
+    The lock is held across the fork, which is the state that deadlocks a child
+    whose hook is missing. The child acquires it with a timeout and reports via
+    its exit code; a missing registration makes it time out and exit non-zero.
+    `os._exit` in the child is deliberate: no pytest teardown, no double-report.
     """
+    import os
+    import sys
+
+    if not hasattr(os, "fork"):                 # pragma: no cover - platform
+        pytest.skip("no fork on this platform")
+
+    proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    # Hold the lock across the fork — the exact state the hook exists to fix.
+    proj_mod._SHARED_SERVER_LOCK.acquire()
+    try:
+        pid = os.fork()
+        if pid == 0:                             # CHILD
+            try:
+                ok = proj_mod._SHARED_SERVER_LOCK.acquire(timeout=5.0)
+                if ok:
+                    proj_mod._SHARED_SERVER_LOCK.release()
+                os._exit(0 if ok else 1)
+            except BaseException:                # pragma: no cover - fatal in child
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(status)
+    finally:
+        proj_mod._SHARED_SERVER_LOCK.release()
+
+    assert code == 0, (
+        "the forked child could not acquire the lock (exit {c}) — the "
+        "`after_in_child` hook is NOT REGISTERED, so the child inherited the "
+        "parent's HELD lock with no thread left to release it, and its first "
+        "host-lane projection would block forever".format(c=code))
+
+    # The map must be emptied in the child, and the parent's client left ALONE.
+    # A second fork reports those two facts the same way.
+    pid = os.fork()
+    if pid == 0:                                 # CHILD
+        try:
+            empty = proj_mod._SHARED_SERVER_CLIENTS == {}
+            os._exit(0 if empty else 1)
+        except BaseException:                    # pragma: no cover
+            os._exit(2)
+    _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    assert code == 0, (
+        "the forked child still holds the PARENT's cached clients — those are "
+        "the parent's pooled sockets and the child must not reuse them")
+
+
+def test_the_fork_hook_is_importable_and_registered_where_the_platform_allows():
+    """A rename would silently drop the import-time registration."""
     import os
 
     if not hasattr(os, "register_at_fork"):
@@ -591,6 +644,7 @@ def test_the_fork_hook_is_registered_on_this_platform():
     assert callable(proj_mod._reinit_shared_server_state_after_fork), (
         "the after_in_child hook is not importable — it is registered at import "
         "time, so a rename here silently drops the registration")
-    assert proj_mod._FORK_HOOK_REGISTERED is True, (
-        "the hook is DEFINED but never REGISTERED — a forked child would keep "
-        "the parent's lock and its pooled clients")
+    assert proj_mod._reinit_shared_server_state_after_fork.__module__ == (
+        proj_mod.__name__), (
+        "the hook is not the module's own function — registration would be a "
+        "no-op for this module's state")
