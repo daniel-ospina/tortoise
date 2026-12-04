@@ -10057,7 +10057,8 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         shapes. `$(echo case in)` is the shape the gate exists for — the `in` promotes the
         frame to `pattern` and the substitution's own `)` is then read as a pattern
         terminator. Measured: with the gate in place the extent is bash's for all four; with
-        `_cmd` removed this row reddens on the third.
+        `_cmd` removed this row reddens on the `  : ${x:-$(echo case in)}` line — the FOURTH of
+        the loop below, the third of the bash examples above.
         """
         for _line in ("  : ${x:-$(echo case)}",
                       '  : ${x:-$(grep -c case "$f")}',
@@ -10655,12 +10656,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
 
             : ${x:-$(case q in $((case))) echo } ;; esac)}
 
-        comes back **38 against bash's 48** (`40 vs 50` on the `|y` spelling), leaving the tail
-        ` ;; esac)}` readable as CODE — the under-blank direction, which can synthesise a closer
-        the guard does not have. Mechanism, measured: the `$((` branch skips the pair WITHOUT
-        touching `_cmd`, so a reserved word inside the arithmetic stays an operand; the sibling
-        path sets `_cmd = True`, opens a case frame bash never opens, and the fifth `)` then
-        terminates the substitution early.
+        comes back **`None`** — a REFUSAL: round 12's `_pat_sub` guard catches the frame first,
+        so deleting this branch alone fails CLOSED. The under-blank it prevents is visible only
+        with that guard ALSO disabled, and then it is **38 against bash's 48** (`40 vs 50` on
+        the `|y` spelling), with the tail ` ;; esac)}` readable as CODE — the fail-OPEN direction,
+        which can synthesise a closer the guard does not have. Mechanism, measured: the `$((`
+        branch skips the pair WITHOUT touching `_cmd`, so a reserved word inside the arithmetic
+        stays an operand; the sibling path sets `_cmd = True`, opens a case frame bash never
+        opens, and the fifth `)` then terminates the substitution early.
 
         ⛔ THAT BRANCH SHIPPED WITH NO ROW (`185 passed` with it disabled — measured in review
         round 10), which is what let an earlier form of this docstring claim a counterfactual
@@ -10687,7 +10690,9 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                       # so that branch was ungraded). WITH it, `$((case))` in pattern position
                       # keeps bash's extent; without it `_cmd` becomes True inside the
                       # arithmetic and the reserved word opens a case frame bash never opens,
-                      # cutting the extent at the fifth `)` (38 against bash's 48).
+                      # so the shape is REFUSED by round 12's `_pat_sub` guard (and, with that
+                      # guard ALSO disabled, the extent is cut at the fifth `)` — 38 against
+                      # bash's 48).
                       "  : ${x:-$(case q in $((case))) echo } ;; esac)}",
                       "  : ${x:-$(case q in $((case))|y) echo } ;; esac)}",
                       "  : ${x:-$(case esac in $((case))|y) echo } ;; esac)}"):
