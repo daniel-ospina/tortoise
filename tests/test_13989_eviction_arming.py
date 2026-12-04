@@ -1044,6 +1044,101 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
     assert evidence["absent_from_graph"] == len(keys), evidence
     assert evidence["evicted_by_this_run"] is None, (
         "a read-only run published an eviction count")
+    assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
+
+
+def test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published():
+    """⛔ A CAPPED PROBE IS NOT A DELETION COUNT (review round 13, P3).
+
+    `_evicted_coordinates` reads one key per Cypher and is bounded at `limit=200`,
+    so on the artifact's own 2,000-node sweep this field would publish **200** while
+    the executor's `removed` — printed in the same JSON — publishes **2,000**: two
+    figures under one name, the smaller one a ceiling nobody declared. The field now
+    carries the executor's own figure, and the ceiling is published beside it.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+    evidence = out["evidence"]
+    assert evidence["evicted_main_pass"] == out["report"]["removed"], evidence
+    # ⛔ THE NON-VACUITY ARM DELETES TOO (review round 17, P3): it runs a second
+    # `make_room(dry_run=False)`, so `report.removed` alone understates the run by
+    # that arm's count. The published total is the sum, and both addends are
+    # published, so the arithmetic is checkable rather than asserted.
+    assert evidence["evicted_by_this_run"] == (
+        evidence["evicted_main_pass"] + (out["non_vacuity"].get("removed") or 0)), (
+        "the eviction figure must be the run's own deletions, both passes: "
+        f"{evidence} vs non_vacuity.removed={out['non_vacuity'].get('removed')}")
+    assert evidence["evicted_by_this_run"] >= evidence["evicted_main_pass"], evidence
+
+
+def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypatch):
+    """⛔ THE DISCRIMINATING ARM (review round 18, P3): 3 keys cannot prove a cap.
+
+    The arm above runs a 3-key fold under a 200-key probe limit, where the probe's
+    count and the executor's are BOTH 3 — so it would stay green for the defect it
+    names (`len(gone)`), which is what the reviewer caught. This arm makes the two
+    numbers differ: the executor reports **2,000** removals while the bounded probe
+    finds **2** absent keys, so a `len(gone)` implementation reads 2 and this one 2,000.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    non_vacuity_orig = tool._non_vacuity
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            return types.SimpleNamespace(
+                removed=2000, considered=2000, reason=None, errors=[],
+                as_dict=lambda: {"removed": 2000, "considered": 2000})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        # The bounded probe found 2 absent keys out of a 2,000-key population.
+        monkeypatch.setattr(
+            tool, "_evicted_coordinates", lambda *_a, **_k: ([("Point", "p000"),
+                                                              ("Point", "p001")], 2000))
+        monkeypatch.setattr(tool, "_non_vacuity", lambda *_a, **_k: {
+            "checked": 0, "held": 0, "cause": "no-evicted-candidate"})
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+        tool._non_vacuity = non_vacuity_orig
+    evidence = out["evidence"]
+    assert evidence["absent_from_graph"] == 2, evidence
+    assert evidence["evicted_by_this_run"] == 2000, (
+        "the field must read the EXECUTOR's count; `len(gone)` would publish the "
+        f"bounded probe's 2: {evidence}")
+    assert evidence["evicted_by_this_run"] != evidence["absent_from_graph"], evidence
+    assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
 def test_the_units_stage_DERIVES_the_stop_from_the_gates_band(monkeypatch):
