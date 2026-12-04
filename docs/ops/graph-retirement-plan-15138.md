@@ -32,13 +32,43 @@ for every graph, and a graph retired today is a graph that cannot be rebuilt.
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1661,1700`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,557 Points / 2,604 operators**, and **growing while measured** (+47 Points in 3 min); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+243 Points in 6 min); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | 0 in the issue's table; **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 Two rows are **not** in this table because they are not graphs: the bare
 `g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
 namespace, and no code mints an id as a name (PR `#15141`, §"two namespaces and one id").
+
+### 1.1 The backup sweep and the meter address the WRONG namespace — confirmed, not assumed
+
+`#15138` asked this to be **confirmed**: *"The backup sweep enumerates the same names — so it
+may be dumping `org_…_g_311d79…` (empty) rather than the graph holding the data."* It is
+confirmed, and the class is worse than the custom-graph case it named:
+
+- `backup_sweep.org_graph_name` (`backup_sweep.py:1245`) returns
+  **`organizations.graph_name` verbatim**, and `_sweep_graph_list` walks that plus the active
+  `graphs` rows. The meter (`_record_org_storage`) walks the same list.
+- The default row's `namespace` **is** `organizations.graph_name`
+  (`ensure_default_graph_row`, `supabase_control.py:4668`; its docstring makes the row's
+  namespace "the org's storage key" and reads `graph_name` from `organizations` when not
+  passed). So the owner-measured pair — default row → `team_3326…` — says
+  `organizations.graph_name = team_3326…`.
+- The org-wide **write** path does not read that value: `_data_graph_name`
+  (`hosted_api.py:1700`) answers `_graph_name_for_namespace(org_id)` = **`org_3326…`** for any
+  org that has not promoted (`_default_graph_name` → `None`, `#10180`).
+
+⇒ **The sweep dumps 36 MB and meters 36 MB, while the tenant's writes — 86 MB — land in a
+namespace neither of them names.** This is the "backup of nothing" class, live, on the
+largest namespace the tenant has. It is a **durability** finding, so it outranks the tidy-up,
+and it makes two steps of §4 mandatory rather than tidy: step 0 must dump `org_{ORG}`
+**explicitly** (the sweep will not include it until step 2 lands), and step 2 is what stops
+the two sides diverging again.
+
+⚠️ PR `#15141` does **not** close this: it makes `org_graph_name` / `_sweep_graph_list`
+*validate* the name they resolve (id-shaped → fail closed). It does not change **which** name
+they resolve, and it should not — "read the org's declared storage key" is the right rule once
+the key is correct.
 
 ---
 
@@ -105,6 +135,11 @@ Order is the safety property; each step's verification is the next step's precon
 #   the backup sweep is the product path: run_backup_sweep(registry, db, storage, org_ids=[ORG])
 # verify: the R2 key exists AND its manifest lists the graph's namespace
 #         backups/{ORG}/{GID}/… and the manifest's graph_name == the namespace
+#
+# ⛔ AND `org_{ORG}` BY NAME, SEPARATELY: §1.1 — the sweep enumerates
+#    organizations.graph_name (= team_{ORG}) plus the active `graphs` rows, so the
+#    86 MB namespace the tenant actually writes to is NOT in its list until step 2 lands.
+#    A dump that follows the sweep alone backs up 36 MB of residue and none of the data.
 ```
 
 **Gate:** with `#15170` open, a dump is the **only** copy. ⛔ No graph advances past this
@@ -120,8 +155,8 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 ```
 
 This is `set_graph_recording` (`supabase_control.py:5274`) — writes stop reaching the
-graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew +47 Points in
-three minutes *while being measured*; a dump of a moving graph cannot be verified, and a
+graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew +243 Points in
+six minutes *while being measured*; a dump of a moving graph cannot be verified, and a
 retirement whose projection is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
@@ -130,14 +165,19 @@ readings five minutes apart.
 ### Step 2 — DECLARE the canonical namespace (one org, no data moved)
 
 Set the org's default pointer and the `kind='default'` row's `namespace` to
-`org_{ORG}` — the string `_data_graph_name` already opens, so **no write path changes
-behaviour**; the change is that the meter, the sweep and the ACL now name the graph the
-data is actually in.
+`org_{ORG}` — the string `_data_graph_name` already opens, so **no read or write path
+changes behaviour**; the change is that the meter, the sweep and the ACL stop naming
+`team_{ORG}` and start naming the graph the data is actually in (§1.1).
+
+**Do this before step 0's sweep is trusted again** — until it lands, `run_backup_sweep`
+backs up the residue and misses the data, and the storage meter under-reports the tenant.
 
 **Verify (all four must name `org_{ORG}`):** `backup_sweep._sweep_graph_list(cp, ORG)`,
 `graph_metadata(cp, ORG)`'s default row, `acl_graph_users._graph_namespace(...)`, and
 `hosted_api._data_graph_name(org)`. This is exactly the agreement PR `#15141`'s test
-asserts; it is the runbook check for the live instance.
+asserts; it is the runbook check for the live instance. Then confirm the sweep's own
+artifact names `org_{ORG}` — a green four-way agreement and a dump of the old name would
+still be a backup of nothing.
 
 ### Step 3 — RE-HOME the fleet credential
 

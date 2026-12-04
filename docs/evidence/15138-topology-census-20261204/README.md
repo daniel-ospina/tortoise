@@ -130,3 +130,11 @@ retirement can complete.**
    because it appears in the MCP listing; a namespace that appears in neither that list
    nor the control plane is still invisible from here. `tools/graph_topology_census.py`
    on a box with the control plane remains the way to close that.
+4. **The backup sweep and the meter address the residue, not the data.**
+   `backup_sweep.org_graph_name` returns `organizations.graph_name` verbatim
+   (`backup_sweep.py:1245`) and the default row's namespace **is** that value
+   (`ensure_default_graph_row`, `supabase_control.py:4668`) — so both name
+   `team_3326…` (36 MB) while the org-wide write path opens `org_3326…` (86 MB,
+   `_data_graph_name` → `_graph_name_for_namespace`, `hosted_api.py:1700`). That is
+   `#15138`'s "backup that names the wrong namespace is a backup of nothing",
+   **confirmed** rather than assumed — and it is a durability finding, not a tidy-up.
