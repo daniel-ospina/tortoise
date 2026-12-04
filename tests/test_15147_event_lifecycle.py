@@ -475,6 +475,36 @@ class TestTheStateOpDoor:
             "live", _DECIDED_AT, "opt-z")
 
 
+class TestTheStoredHalvesCost:
+    def test_a_re_record_that_declares_no_state_does_not_read_the_node(self, sdk):
+        """The read is gated on a DECLARED lifecycle key, and both sides matter.
+
+        Without the gate every `EventRecorded` write would judge the stored
+        triple, so re-recording a LEGACY illegal row — `_upsert_event` MERGEs, and
+        ingest re-runs over ids that already exist — would be refused while
+        changing no state at all. Pinned on the OUTCOME: the row the call did not
+        touch must still be there afterwards.
+        """
+        from tortoise.api import EventAPI
+        from tortoise.log import EventLog
+
+        eid = _decision(sdk, status="live")
+        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
+                             status="live")
+        # A row no live door can mint today, written under the guard's nose —
+        # the shape every deployment that ran an earlier head still carries.
+        sdk._get_proj().g.query(
+            "MATCH (e:Event {eventId:$e}) SET e.status = 'deprecated'",
+            params={"e": eid})
+        api = EventAPI(
+            EventLog(os.path.join(sdk._test_root, "reingest.jsonl")),
+            initiated_by="user", projection=sdk._get_proj())
+        api.emit_belief("EventRecorded", id=eid, eventKind="decision",
+                        content="re-ingested", startedAt=_DECIDED_AT)
+        row = _event_props(sdk, eid)
+        assert (row["status"], row["outcome"]) == ("deprecated", "opt-a"), row
+
+
 class TestTheStoredHalf:
     def test_a_delta_without_the_word_is_judged_against_the_stored_word(self, sdk):
         """#15179 review: the update door's stored read omitted `status`.

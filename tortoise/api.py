@@ -1520,17 +1520,34 @@ class EventAPI:
         before a write is the atomicity rule the guards beside this one state.
         """
         from .decision_lifecycle import stored_event_lifecycle
+        from .live import declares_event_state_key
 
-        _id = record_map.get("id")
-        if _id is None:
-            _id = record_map.get("eventId")
-        try:
-            _stored = stored_event_lifecycle(
-                getattr(self.projection, "g", None), _id)
-        except OSError:
-            if not degrade_read:
-                raise
-            _stored = None
+        # ⛔ READ ONLY WHEN THE RECORD DECLARES LIFECYCLE STATE, and the gate is
+        # load-bearing in BOTH directions:
+        #   • a record that declares none of `status`/`endedAt`/`outcome` cannot
+        #     move the row, so the merge cannot refuse anything a declared-only
+        #     judgement would accept — and skipping the read there keeps a
+        #     RE-RECORD of a legacy illegal row (ingest re-runs `_upsert_event` on
+        #     ids that already exist) from failing on a state no call is changing.
+        #     That is the over-block class the guards beside this one record;
+        #   • a record that declares one of them and omits `eventKind` — the
+        #     `EntityMutated` restatus shape, which never carries the kind — MUST
+        #     read, because the stored node is the only place the kind exists.
+        # It is also what keeps this off the hot path: a plain `EventRecorded`
+        # write reads no node at all, which is why the arm-level comment in
+        # `emit_belief` can still say the graph is read once per record.
+        _stored = None
+        if declares_event_state_key(props):
+            _id = record_map.get("id")
+            if _id is None:
+                _id = record_map.get("eventId")
+            try:
+                _stored = stored_event_lifecycle(
+                    getattr(self.projection, "g", None), _id)
+            except OSError:
+                if not degrade_read:
+                    raise
+                _stored = None
         refuse_event_lifecycle_state(
             props, door=door, event_kind=record_map.get("eventKind"),
             stored=_stored)
