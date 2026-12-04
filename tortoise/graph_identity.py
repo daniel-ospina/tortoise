@@ -43,8 +43,8 @@ guard below makes it unopenable so it cannot be created again.
 ⛔ **VOCABULARY IS LOAD-BEARING, so read the failure before "fixing" it:** an
 `org_{org_id}_backup` name is NOT a per-graph namespace (its tail is not
 `g_…`), and it is NOT id-shaped. It is a plane-derived name no resolver here
-mints; `validate` refuses it as a namespace *this tenant's graph may be opened
-under*, but `is_graph_id_shaped` is false — those are two different refusals and
+mints; `accepts_as_namespace` refuses it as a namespace *this tenant's graph may
+be opened under*, but `is_graph_id_shaped` is false — two different refusals, and
 collapsing them would let this module start policing every self-host graph name.
 """
 from __future__ import annotations

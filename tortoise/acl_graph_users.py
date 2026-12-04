@@ -737,7 +737,16 @@ def credential_for_graph(org_id: str, graph_id: str) -> dict | None:
     """C5 seam — the app-layer resolution reads {username, password, graph}
     server-side from the registry node (the per-graph key never carries the
     FalkorDB password). Returns None when unprovisioned/storage-absent
-    (C5 reads absence fail-closed)."""
+    (C5 reads absence fail-closed).
+
+    ⛔ The `graph` this answers must be the name the ACL USER is scoped to, which
+    since #15138 is the row's own `namespace` (`_graph_namespace(..., declared=…)`)
+    — not the derivation. It used to derive unconditionally, so on a stored
+    pre-#3543 `team_{org_id}_{gid}` row it would hand out a credential for a graph
+    the mint no longer governs. Latent rather than live (no caller today), but a
+    seam that answers a different name from the one its own module scopes is the
+    exact disagreement this PR removes, so it is fixed rather than noted.
+    """
     try:
         from tortoise.supabase_control import is_supabase_enabled
         if is_supabase_enabled():
@@ -746,12 +755,16 @@ def credential_for_graph(org_id: str, graph_id: str) -> dict | None:
         sdk = _make_sdk(namespace="registry")
         rows = sdk._get_registry().query(
             "MATCH (g:Graph {id:$gid, org_id:$tid}) "
-            "RETURN g.acl_user, g.acl_pass",
+            "RETURN g.acl_user, g.acl_pass, g.namespace",
             params={"gid": graph_id, "tid": org_id},
         ).result_set
         if not rows or not rows[0][0]:
             return None
+        # A node without a `namespace` property answers null here, which the
+        # resolver treats as "nothing declared" and falls back to the derivation —
+        # the pre-#15138 behaviour, never worse.
+        declared = rows[0][2] if len(rows[0]) > 2 else None
         return {"username": rows[0][0], "password": rows[0][1],
-                "graph": _graph_namespace(org_id, graph_id)}
+                "graph": _graph_namespace(org_id, graph_id, declared=declared)}
     except Exception:
         return None

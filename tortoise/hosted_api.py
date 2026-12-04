@@ -51775,18 +51775,33 @@ def _reconcile_acl_users_sync() -> dict:
         except Exception as e:
             results[org_id] = {"status": "error", "error": str(e)}
             continue
-        ok = absent_by_design = denied = absent = defaults = 0
+        ok = absent_by_design = denied = absent = defaults = row_defects = 0
         absent_reasons: dict[str, int] = {}
+        row_defect_reasons: dict[str, int] = {}
         errors: list[str] = []
         for row in graphs:
             if row.get("_invalid"):
+                # #15138: a row defect is a REFUSAL, and a refusal reported as
+                # `status: reconciled` with `errors: []` is invisible to the DR
+                # operator who just ran this step. Before this PR the arm was
+                # reachable only for a row missing id/namespace; `_sweep_graph_list`
+                # now also marks a row `_invalid` when its namespace is id-shaped or
+                # embeds ANOTHER graph's id — a class of ACTIVE custom graphs this
+                # rebuild never attempts. Counted and named, never silently skipped
+                # (no wrong graph is governed, so it is a reporting defect, not a
+                # fail-open).
+                row_defects += 1
+                reason = str(row.get("_invalid_reason")
+                             or "invalid Graph row — cannot provision its ACL user")
+                row_defect_reasons[reason] = row_defect_reasons.get(reason, 0) + 1
                 continue
             if row["kind"] == "default":
                 # The default graph's ACL protection rides the ORG-scoped
                 # tenant ACL (its namespace is the org namespace —
                 # org_{name}/{graph_name}); per-graph ACL users only exist
                 # for CUSTOM graphs (namespace org_{tid}_{gid}, the pattern
-                # acl_graph_users._graph_namespace derives).
+                # acl_graph_users._graph_namespace derives WHEN the row declares
+                # nothing — a declared `graphs.namespace` wins, #15138).
                 defaults += 1
                 continue
             try:
@@ -51824,6 +51839,8 @@ def _reconcile_acl_users_sync() -> dict:
                             "absent": absent,
                             "absent_reasons": absent_reasons,
                             "default_skipped": defaults,
+                            "row_defect_skipped": row_defects,
+                            "row_defect_reasons": row_defect_reasons,
                             "errors": errors}
     return {"status": "reconciled", "organizations": len(results), "results": results}
 
