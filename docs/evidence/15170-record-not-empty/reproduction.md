@@ -7,7 +7,7 @@ the one thing that is not: the migration ships the role `NOLOGIN` and provisioni
 an operator act — disclosed as (4) below, because a reader replaying this on a migrations-only
 database hits `FATAL: role … is not permitted to log in` before the artifact appears.
 
-⚠️ **Four elisions, disclosed so this reads as a transcript rather than as a command you can paste**
+⚠️ **Five elisions, disclosed so this reads as a transcript rather than as a command you can paste**
 (#15176 review P2):
 
 1. **Redactions.** `org_aaa…` and the DSN's password are elided with `…`; the tool echoes `--org-id`
@@ -26,8 +26,8 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    `g_<random hex>` for orgs carrying a `graph_name`), so a reader replaying this on a fresh database
    must create the `organizations` and `graphs` rows **first**. The repo's own posture test seeds both
    for the same reason (`supabase/tests/20261022000001_record_tenancy_posture.sql:58,62`).
-3. **The command prefix in §5 is abbreviated**, and it is the one elision here that is not a
-   redaction or a prerequisite: `$ … tools/record_tenant_count.py …` stands for the same
+3. **The command prefix in §5 is abbreviated**, and it is the one elision here that changes the
+   INVOCATION rather than the output: `$ … tools/record_tenant_count.py …` stands for the same
    `TORTOISE_RECORD_DSN=… uv run python` prefix §4 spells in full (`…` is the DSN password, item 1).
    It is abbreviated because §5 is about the verdict, not the invocation — §4 is where the
    invocation is the subject.
@@ -50,6 +50,14 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    `FATAL: role "tortoise_record_app" is not permitted to log in`. The tables, constraints, role and
    policies above really are the shipped ones; the CREDENTIAL is not, and cannot be, since a password
    in a migration is a credential in git (#15170 post-merge review, P2).
+5. **§5's per-table census rows are omitted.** `_render` appends one
+   `<table> scoped=… raw=…` line (the render pads the columns) for EVERY counted table on every
+   verdict except `RECORD-NOT-ARMED` (`tools/record_tenant_count.py:700-703`), so §5's real output
+   carries twelve of them between the `scoped rows:` summary and `exit 3` — all `0`, since the two
+   `DELETE`s above empty the only two tables that held a row. They are quoted in full in §4 and
+   dropped here because §5 is about the verdict, not the census. ⛔ Nothing else is dropped from
+   either block: item 1 covers the redactions, items 2 and 4 the prerequisites, item 3 the
+   invocation's prefix, and this item the one output omission (#15208 review, P1).
 
 ```sql
 postgres=# select policyname, cmd, qual from pg_policies where tablename='point';
