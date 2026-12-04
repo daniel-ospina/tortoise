@@ -156,9 +156,24 @@ def _decision_event(sdk, ctx: str, props: dict) -> str:
     alone; name the new deliberation differently if it is a new decision.
     """
     try:
-        for ev in sdk._get_events(eventKind="decision", limit=200) or []:
+        events = sdk._get_events(eventKind="decision", limit=200) or []
+        for ev in events:
             if ev.get("name") == ctx:
                 return ev["id"]
+        if len(events) >= 200:
+            # ⛔ THE BOUNDED LOOKUP, SAID OUT LOUD (#15147 review P3-6a).
+            # `_get_events` is `ORDER BY e.startedAt DESC LIMIT $lim`, so this
+            # identity check only sees the 200 most recent decision events. Past
+            # that the lookup MISSES and a second record is minted for the same
+            # context — the exact outcome this function exists to prevent — and
+            # silence is what makes it undiagnosable. A default run writes no
+            # `startedAt`, which a graph with many dated decisions can push out
+            # of the window entirely. Not raised to a hard failure: a new record
+            # is still better than no record.
+            print(f"  ⚠ the decision-identity lookup was TRUNCATED at 200 events "
+                  f"and did not find {ctx!r} — if it already exists this run "
+                  "files a SECOND record for the same context (a by-name read "
+                  "is not available at this head)")
     except Exception as e:  # a read failure must not lose the write
         print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
     return sdk._create_event(ctx, "decision", **props)["id"]

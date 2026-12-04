@@ -193,7 +193,7 @@ KNOWN_STALE_TOOL_NAMES = {
     #
     # ⛔ #15147 S5 SHRANK this row by one, and the ratchet is behaving as designed
     # ("the map shrinks by default"): the skill was re-cut from upstream
-    # (`tortoise-skills-and-integrations@f81bd97`) to stop teaching
+    # (`tortoise-skills-and-integrations@1b30a666094f`, the commit `config/served-skills-upstream.yml` pins) to stop teaching
     # `option`/`criterion`/`evidence` as Point kinds — options are entities and
     # criteria/findings are `statement` Points — and the rewritten text no longer
     # names an operator verb at all, so `tortoise_create_operator` left the file,

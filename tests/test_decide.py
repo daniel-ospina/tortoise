@@ -1657,3 +1657,132 @@ class TestIssue9631SharedWiringRulesAreStatedOnce:
         assert "LABEL" in out and "UNLABELLED" in out, (
             "the twin was filed silently — the caller cannot tell the existing "
             f"labelled bridge was not reused: {out}")
+
+
+class TestDecisionNodesAreNotRoleKinds:
+    """#15147 S5 / #14910 — no decide door mints `option` / `criterion` / `evidence`.
+
+    ⛔ WHY THIS TEST EXISTS, measured. The S5 rewrite (`tortoise/decide_wiring.py`
+    → options are `:Object`s, criteria and findings are `statement` Points) is the
+    one behaviour change #14910 exists to force, and until this test it had **no
+    assertion at all**: the diff added zero `def test_` functions to this file,
+    only fixture adaptations. The mutation that proves the gap — restore the
+    pre-fix minting inside `create_decision_nodes`:
+
+        sdk._create_point("option" if pid.startswith("opt:") else "criterion", …)
+
+    — leaves **every row of the ranking suite green**, because those kinds are
+    still REGISTERED (`sdk.register_kind`, deliberately retired in S6) and
+    decision-part Points are born LIVE (#2199), so they rank exactly as the
+    `status: "live"` fixtures do.
+
+    So the regression is invisible to CI, and it is the most likely one to
+    recur — the old write is still LEGAL at this head. These assertions red
+    under that mutant: nothing the writer files may carry a role word as a
+    `pointKind`, and the shapes must be the model's (an option is an `:Object`,
+    a criterion/finding is a `statement`).
+    """
+
+    def _kinds_by_id(self, sdk, ids):
+        rows = sdk._get_proj().g.query(
+            "MATCH (n) WHERE n.id IN $ids "
+            "RETURN n.id, n.pointKind, n.objectKind",
+            params={"ids": list(ids)},
+        ).result_set
+        return {row[0]: (row[1], row[2]) for row in rows}
+
+    def test_create_decision_nodes_mints_no_role_kind(self, sdk):
+        from tortoise.decide_wiring import (
+            DEFAULT_OPTION_KIND,
+            DEFAULT_OPTION_STATUS,
+            create_decision_nodes,
+        )
+
+        id_by_key, option_ids, statuses = create_decision_nodes(
+            sdk,
+            # a plain string: the caller names no kind, so the default applies
+            options={"opt:a": "Option A",
+                     # a declared one, existing rather than draft
+                     "opt:b": {"text": "Option B", "kind": "Project",
+                               "status": "live"}},
+            criteria={"crit:1": "Criterion 1"},
+            findings={"finding:1": "Finding 1"},
+        )
+
+        assert set(option_ids) == {"opt:a", "opt:b"}, (id_by_key, option_ids)
+        assert statuses["opt:a"] == DEFAULT_OPTION_STATUS == "draft", statuses
+        assert statuses["opt:b"] == "live", statuses
+
+        kinds = self._kinds_by_id(sdk, id_by_key.values())
+        assert set(kinds) == set(id_by_key.values()), (kinds, id_by_key)
+
+        # (a) no node carries a ROLE as a kind — the assertion the mutant reds
+        for key, node_id in id_by_key.items():
+            point_kind, _object_kind = kinds[node_id]
+            assert point_kind not in {"option", "criterion", "evidence"}, (
+                f"{key} was filed as a {point_kind!r} Point — #14910 says these "
+                "are ROLES, never kinds, and this is the shape the retired "
+                "decide doors used to write")
+
+        # (b) and the shapes the model gives them
+        assert kinds[id_by_key["opt:a"]][1] == DEFAULT_OPTION_KIND == "WorkItem", (
+            "an option is an ENTITY; the undeclared-kind default is the core "
+            f"WorkItem: {kinds[id_by_key['opt:a']]}")
+        assert kinds[id_by_key["opt:b"]][1] == "Project", kinds[id_by_key["opt:b"]]
+        for key in ("crit:1", "finding:1"):
+            point_kind, object_kind = kinds[id_by_key[key]]
+            assert (point_kind, object_kind) == ("statement", None), (
+                f"{key} is a CLAIM, so it is a statement Point — got "
+                f"pointKind={point_kind!r} objectKind={object_kind!r}")
+
+    def test_an_existing_option_is_named_not_re_minted(self, sdk):
+        """The other half of the model: an existing option is whatever it already is."""
+        from tortoise.decide_wiring import create_decision_nodes
+
+        existing = sdk.create_entity(
+            "object", "Already a roadmap item", objectKind="Project",
+            status="live")["node"]
+
+        id_by_key, option_ids, statuses = create_decision_nodes(
+            sdk, options={"opt:a": {"id": existing["id"]}},
+            criteria={}, findings={},
+        )
+
+        assert option_ids == {"opt:a": existing["id"]}, option_ids
+        assert statuses["opt:a"] == "existing", statuses
+        kinds = self._kinds_by_id(sdk, [existing["id"]])
+        # Not re-labelled, not re-minted: one node, its own kind, its own word.
+        assert kinds[existing["id"]] == (None, "Project"), kinds
+
+    def test_statuses_are_the_STORED_word_not_the_requested_one(self, sdk):
+        """#15147 review P3-6b — a re-run cannot promote by asking.
+
+        An entity's object write MERGEs by id and its ON MATCH lane never
+        rewrites `status` (the #1350 clobber guard, `projection/entities.py`),
+        so declaring `{"status": "live"}` over an existing `draft` LEAVES it a
+        draft. Recording the REQUESTED word made the empty-ranking diagnosis
+        print *"This is not a draft-inertness issue"* while it was exactly that
+        — so the writer now reports what the graph HOLDS, and this row reds if
+        it goes back to reporting what the caller asked for.
+        """
+        from tortoise.decide_wiring import create_decision_nodes
+
+        # First run: a draft, the model's default for a not-yet-real candidate.
+        _, ids_first, statuses_first = create_decision_nodes(
+            sdk, options={"opt:a": "Option A"}, criteria={}, findings={})
+        assert statuses_first["opt:a"] == "draft", statuses_first
+
+        # Second run: the SAME text (so the same node, by object identity) with a
+        # declaration that it is live now.
+        _, ids_second, statuses_second = create_decision_nodes(
+            sdk, options={"opt:a": {"text": "Option A", "status": "live"}},
+            criteria={}, findings={})
+        assert ids_second["opt:a"] == ids_first["opt:a"], (
+            "a re-run minted a second node instead of merging onto the first")
+        assert statuses_second["opt:a"] == "draft", (
+            "the writer reported the REQUESTED word while the graph still holds "
+            f"'draft' — the caller's cause-derivation would then be false: "
+            f"{statuses_second}")
+        # …and the stored node agrees with what was reported.
+        kinds = self._kinds_by_id(sdk, [ids_second["opt:a"]])
+        assert kinds[ids_second["opt:a"]][1] == "WorkItem", kinds

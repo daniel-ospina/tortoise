@@ -91,9 +91,11 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
     ``id_by_key`` maps EVERY input key (options and claims) to its graph id, so
     the edge resolver in either caller is unchanged; ``option_ids`` is the
     option subset — the ranking population and the menu; ``statuses`` is what
-    each option's lifecycle word IS (``"existing"`` for one named by id, whose
-    word this function did not set), so a caller that has to explain an empty
-    ranking can name the real cause instead of guessing one.
+    each option's lifecycle word **IS IN THE GRAPH** (``"existing"`` for one
+    named by id, whose word this function did not set) — the STORED word, not
+    the requested one, because an object write never rewrites `status` on a
+    re-run — so a caller that has to explain an empty ranking can name the real
+    cause instead of guessing one.
 
     ``report`` is an optional ``callable(str)`` for the caller's own progress
     line — the two doors print differently and that is not this module's
@@ -125,8 +127,27 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
             node = sdk.create_entity(
                 "object", text, objectKind=kind, status=status)["node"]
             option_ids[pid] = id_by_key[pid] = node["id"]
-            statuses[pid] = status
-            say(f"  ✓ {pid} → {node['id']} ({kind}, {status})")
+            # ⛔ THE STORED WORD, never the requested one. An entity's object
+            # write MERGEs on the node id and its ON MATCH lane deliberately
+            # never rewrites `status` (the clobber guard,
+            # `projection/entities.py` — *"status ON CREATE only — ON MATCH never
+            # touches it (a re-mention cannot reset superseded→live)"*). So a
+            # re-run that declares `{"status": "live"}` over an existing `draft`
+            # LEAVES IT draft, and recording the requested word here made the
+            # caller's empty-ranking diagnosis print *"This is not a
+            # draft-inertness issue"* while it was exactly that (#15147 review
+            # P3-6b — a false diagnosis is worse than none, which is that
+            # caller's own standard). The returned node already carries the
+            # stored word; measured, not assumed: a re-run returns
+            # `node["status"] == "draft"`.
+            stored = node.get("status") or status
+            statuses[pid] = stored
+            if stored != status:
+                say(f"  ✓ {pid} → {node['id']} ({kind}, still {stored} — "
+                    f"already existed; requested {status} is NOT applied in "
+                    "place, #1350's clobber guard)")
+            else:
+                say(f"  ✓ {pid} → {node['id']} ({kind}, {stored})")
         except Exception as e:  # one bad option must not lose the others
             say(f"  ⚠ {pid}: {e}")
 

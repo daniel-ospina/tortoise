@@ -57,6 +57,17 @@ def test_domain_kinds_bucket_scoped():
     assert "feature" in kinds
     assert "WorkItem" in kinds           # core canonical object kind
     assert "statement" not in kinds      # bucket-scoped, no cross-bucket bleed
+    # ⛔ #15147 review P3-7.1: the pre-fix line here pinned bucket-scoping FOR THE
+    # KIND BEING PROMOTED (`assert "useCase" not in kinds` was a POINT-bucket
+    # statement about `useCase`); replacing it with `"statement"` kept the
+    # bucket-scoping claim but moved it onto a kind the promotion cannot affect,
+    # so the pin for the four promoted kinds was lost exactly when it started
+    # mattering. Pinned here, in the bucket-scoped test, as the pair the
+    # promotion actually makes true.
+    for promoted in ("useCase", "jobToBeDone", "userJourney", "valueProposition"):
+        assert promoted in kinds, (promoted, kinds)
+        assert not kind_is_known(promoted, "pointKind"), (
+            f"{promoted} is back in the POINT bucket — the promotion reverted")
 
 
 def test_domain_kinds_unknown_domain_falls_back_to_core():
