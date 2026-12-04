@@ -314,9 +314,13 @@ before an arm can be justified.
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
-  * **`evidence` — one RENAME and one new field** (round 9): `evicted` is gone
+  * **`evidence` — ONE RENAME, and the fields that replace it** (rounds 9 and 13):
+    `evicted` is gone
     (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
     replace it), so the recorded `evicted` field has no successor by that name.
+    Round 13 moved the second field from the bounded probe's `len(gone)` to the
+    EXECUTOR's own `removed`, with `evicted_probe_limit` published beside it — a
+    200-key sample and a 2,000-node sweep are not the same figure under one name.
     ⛔ THE RECORDED VALUES ARE NAMED HERE, because they ARE in the artifact: a
     reader diffing must not read their absence under the new name as their loss.
     The artifact carries `evicted` **200** on
