@@ -26,7 +26,8 @@ tool: PR `#15141`.
 ## 1. The classification — per graph, four facts and a fate
 
 "Reproducible from the record" is the column everything else turns on. **The answer is
-still `no`, for every graph — but not because the record is empty.** `#15170` **corrected
+`no` for every graph measured to hold data — and `not established` for the one whose only
+datum is `0` — but not because the record is empty.** `#15170` **corrected
 its own 0-row reading** on 2026-12-04T04:12:41Z: that count was an *unscoped* read through
 the tenancy boundary (the `app.current_org_id` GUC is set only by the record doors, so a
 row-level `USING` predicate reads an unset GUC as "no rows" — silently, by design), while
@@ -56,7 +57,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes between those two readings, 04:01Z → 04:07:52Z); the graph the MCP credential in use from this box is bound to (`tt_e7dbea6`; `tk_f397e3f` and `tt_a889230` are bound here too, and `tk_eb30094` is bound to `live-v5`, row 4) | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The fleet's live memory: the only row **observed growing while measured**, which is why losing it is the loss nobody can reconstruct — though the delete is not irreversible *only* here (row 1 holds data too, and `live-v5` is writable by a live key though its content is unmeasured). |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators from a `section="structure"` → `total` call reported in `#15138` comment `7395722046` (2026-12-03T23:34:17Z) as made from this box (its NODE count was not measured), ⛔ **but which graph that call read is NOT established**: phase 1 credited it to `tk_eb30094`, whose `last_used_at` is **2026-11-17**, 16 days earlier (`census.json` `declared_keys`; the bump is a best-effort write, so a lost one leaves an old stamp), and the same comment's own transcript shows its caller *refused* re-targeting to `live-v5` — while a second comment (`7400896004`) calls the same figures an **in-app** reading (§8). **This PR's probe could not re-read `live-v5` at all**: the credential the probe used is bound to `live-v4` and `#9340` refuses re-targeting (§8) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but no reading recorded here establishes what it holds, so it cannot be called "empty" — the verified dump is what settles it. |
-| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0` **in-app** (comment `7400896004`); the issue **body**'s table has no `acl-verify` row (its one `0.0 MB` is row 4's namespace), and the in-app census gives this namespace `0.0 MB` bytes too (§8). **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
+| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0` **in-app** (comment `7400896004`); the issue **body**'s table has no `acl-verify` row (its one `0.0 MB` is row 4's namespace), and the in-app census gives this namespace `0.0 MB` bytes too (§8). **not measurable from this box** | **not established** (its only datum is `0`) | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 One row is **not** in this table because it is not a graph: the bare
 `g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
@@ -325,7 +326,7 @@ pre-step-2 row stays under the old id. ⛔ **The promotion DOES carry one thing,
 says so on its next bullet**: the org's `:OnboardingState` node and its completed-step edges are
 org-level state stored in the DEFAULT graph, so `hosted_api.promote_graph` carries them into the
 promoted namespace (`hosted_api._carry_onboarding_state` → `onboarding.copy_org_state`) and reports
-`onboarding_state: {migrated: true, reason: "copied", from, to, steps}`. The docstring's *"nothing is
+`onboarding_state: {migrated: true, reason: "copied", from, to, steps}`. The docstring's *"Nothing is
 copied, moved or replayed"* is scoped to **captures in flight at the switch** — the bullet after it is
 this carry. What does not move is TENANT data: the demoted graph keeps its own copy and no Point
 changes graph.
@@ -365,7 +366,7 @@ that fixes it is the **open** PR `#15141`'s `declared=` argument; until that lan
 this as a known divergence — do not open the four-way agreement on paper and then verify it
 away. It is the runbook check for the live instance.
 
-⛔ **A fourth leg the three above cannot see: cut the new default row over on the RECORD
+⛔ **A cut none of the legs above can see: cut the new default row over on the RECORD
 lane, and verify it with the CURSOR, not with `/health`.** The record cursor is provisioned
 by the creation doors (`record_writer.provision_graph_record`, reached from
 `_provision_graph`, `ensure_default_graph_row` and the two `kind='default'` mint arms) — **a
