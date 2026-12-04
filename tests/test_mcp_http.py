@@ -41,9 +41,9 @@ def _scans_as(src: str, patterns) -> bool:
     return any(re.search(rf"\._?{re.escape(p[1:])}", src) for p in patterns)
 
 
-def _mcp_post(tc, payload):
+def _mcp_post(tc, payload, headers=None):
     """POST an MCP JSON-RPC request; return parsed JSON (handles SSE framing)."""
-    r = tc.post("/mcp", json=payload)
+    r = tc.post("/mcp", json=payload, headers=headers or {})
     return r, _parse_sse_json(r)
 
 
@@ -2762,12 +2762,20 @@ class TestToolCallAdmissionBoundary:
         request-agnostic producer, so the module comment says so instead of
         claiming the parameter case is the only one.
 
-        The wire form asserted below is the SDK's, not ours. An upstream release
-        that reports this arm correctly must not redden this repo, so the exact
-        code/message/data form is pinned only while it holds: the test xfails
-        (with the reason) at runtime rather than failing. A change of SHAPE --
-        the arm no longer answering with an error at all -- still fails, and
-        that is deliberate: it would invalidate the claim in mcp_server.
+        The wire form was the SDK's, not ours, and an upstream release that
+        reported this arm correctly was never allowed to redden this repo — which
+        is why the v1 form pinned ``xfail`` rather than ``fail``.
+
+        ⛔ IT IS NOW UNMEASURED, AND IT FAILS LOUDLY RATHER THAN PASSING QUIETLY.
+        v2 redesigned the class this was driven through: `ServerSession` takes
+        `(request_outbound: DispatchContext, connection: Connection)` and has no
+        `incoming_messages` stream to close, so the arm cannot be provoked the way
+        the v1 implementation exposed it. The claim stands in `mcp_server`; only
+        its instrument is gone (tortoise#15318 tracks re-deriving it against the v2
+        dispatcher). A guard that silently reports green when its precondition
+        changes is the same "inert enforcer" shape this whole PR is about, so the
+        non-skip branch FAILS: the day the seam reappears, this reds and says to
+        re-derive the arm instead of quietly measuring nothing.
         """
         import logging
 
@@ -2783,33 +2791,29 @@ class TestToolCallAdmissionBoundary:
         # The request-side guard sees nothing wrong: the envelope is valid.
         assert _tools_call_rejection(raw) is None, raw
 
-        # ⛔ THE MEASUREMENT IS UNAVAILABLE ON MCP SDK v2, and the skip is keyed on
-        # that fact rather than assumed — the day v2 grows the equivalent seam, this
-        # stops skipping and the arm is measured again instead of quietly staying
-        # dark. v2 redesigned the class this was driven through: it takes
-        # `(request_outbound: DispatchContext, connection: Connection)` and has no
-        # `incoming_messages` stream to close, so the "anything escaping
-        # `_handle_incoming`" arm cannot be provoked the way the v1 implementation
-        # exposed it. The CLAIM is unchanged and still stated in `mcp_server`; only
-        # its instrument is gone (tortoise#15318 tracks re-deriving it against the v2
-        # dispatcher).
-        if not hasattr(ServerSession, "incoming_messages"):
-            pytest.skip(
-                "MCP SDK v2 removed the stream-based ServerSession this arm was "
-                "measured through (no `incoming_messages`) — re-derive against the "
-                "v2 dispatcher, tortoise#15318")
+        if hasattr(ServerSession, "incoming_messages"):
+            pytest.fail(
+                "`ServerSession.incoming_messages` is back — re-derive this arm "
+                "(tortoise#15318) before deleting this fail. As written the test "
+                "measures NOTHING below, and passing here would report the second "
+                "producer of #3656's -32602 as verified.")
+        pytest.skip(
+            "unmeasured on MCP SDK v2: the stream-based ServerSession this arm was "
+            "driven through is gone (no `incoming_messages`) — re-derive against the "
+            "v2 dispatcher, tortoise#15318")
 
     def test_issue_request_envelope_is_accepted(self):
         """#3656's request is well-formed, so no request-side guard can be the
         source of the reported ``-32602``.
 
-        Asserted against BOTH the guard and a real SDK session, which is what
-        makes it evidence rather than a restatement. No HTTP call: the verbatim
-        payload names a point-creating tool, and dispatching it would drag the
-        embedder into a boundary test.
+        Asserted against BOTH the guard and the SDK's own admission function,
+        which is what makes it evidence rather than a restatement. No HTTP call:
+        the verbatim payload names a point-creating tool, and dispatching it
+        would drag the embedder into a boundary test.
         """
         from tortoise.mcp_server import _tools_call_rejection
         assert _tools_call_rejection(self.ISSUE_REQUEST) is None
+        assert self._sdk_session_verdict(self.ISSUE_REQUEST) is None
         assert self._sdk_session_verdict(self.ISSUE_REQUEST) is None
 
     def test_a_hidden_tool_is_not_an_admission_error(
@@ -3021,8 +3025,7 @@ class TestToolCallAdmissionBoundary:
         many shapes at the wire level, including the naive
         "widen the validator" fix for #3656.
         """
-        from mcp.types import (client_request_adapter,
-                               jsonrpc_message_adapter)
+        from mcp.types import client_request_adapter, jsonrpc_message_adapter
 
         def sdk_rejects(raw) -> bool:
             try:
@@ -3169,6 +3172,54 @@ class TestToolCallAdmissionBoundary:
             r = tc.post("/mcp", content=payload, headers=headers)
             assert r.status_code == expected_status, r.text
             assert "params.name" not in r.text, r.text
+
+    @pytest.mark.parametrize("accept", [
+        "application/json, text/event-stream",
+        # RFC 7231 wildcards and case/parameter normalisation: the SDK's own
+        # `check_accept_headers` honours these (`.split(";")[0].strip().lower()
+        # per part`, `*/*`, `application/*`, `text/*`), so a POST carrying them IS
+        # dispatched and the guard MUST speak. `*/*` is what several real clients
+        # send; under the pre-fix transcription the guard returned False for every
+        # one of these, the middleware was skipped, and the SDK answered #3656's
+        # opaque `-32602` / `data: ""` — the feature off, silently, for those
+        # callers. Measured before the fix: these three shapes named nothing.
+        "*/*",
+        "application/*, text/*",
+        "APPLICATION/JSON, TEXT/EVENT-STREAM",
+        "application/json;q=0.9, text/event-stream;q=0.8",
+    ])
+    def test_a_wildcard_accept_is_still_dispatched_and_named(
+            self, tmp_path, monkeypatch, accept):
+        """The guard's Accept gate must equal the SDK's, wildcards included.
+
+        Two assertions, and the second is the one the regression needed: the
+        guard's own verdict for these headers must agree with the SDK's
+        `check_accept_headers`, and the wire must carry the NAMED reason rather
+        than the opaque signature.
+        """
+        from types import SimpleNamespace
+
+        from mcp.server.streamable_http import check_accept_headers
+
+        from tortoise.mcp_server import _transport_would_dispatch_jsonrpc_post
+
+        headers = {"content-type": "application/json",
+                   "content-length": "42", "accept": accept}
+        assert _transport_would_dispatch_jsonrpc_post("/mcp", "/mcp", headers) is True
+        # ... and the SDK itself agrees the header is acceptable, so the assert
+        # above is not merely this module agreeing with itself.
+        assert all(check_accept_headers(SimpleNamespace(headers=headers))), accept
+
+        tc = self._client(tmp_path, monkeypatch, name=f"accept-{abs(hash(accept)) % 9999}")
+        with tc:
+            r, body = _mcp_post(
+                tc,
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"arguments": {}}},
+                headers={"Accept": accept})
+            assert r.status_code == 200, r.text
+            assert body["error"]["code"] == -32602, body
+            assert "params.name" in body["error"]["message"], body
 
     def test_a_path_the_transport_does_not_route_stays_a_404(self, tmp_path,
                                                              monkeypatch):
