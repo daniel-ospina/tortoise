@@ -1416,3 +1416,52 @@ def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
         "the protected-graph refusal is the text an operator reads before "
         "pointing this tool at PRODUCTION, so it must carry the mint promise "
         "too: " + refusal)
+
+
+def test_a_tool_only_diff_selects_this_pin():
+    """`tools/` is a flat `NON_PYTHON_PREFIXES` entry, so a diff that touches ONLY the
+    instrument drops to the docs-only early return and selects NO surface.
+
+    Measured before the `CORE_ALSO` entry (PR #15135 review round 8):
+    `--changed-files tools/projection_eviction_shadow.py --event pull_request` →
+    `surfaces: []`, `full: false`, with THIS suite absent from `test_files` — so a PR
+    that changed only the tool ran none of the pins above: the `--execute` write gate,
+    the port default, the `skip_health_check`/`ensure_indexes` PAIR and the
+    failed-reading guards, which are exactly the defects rounds 4-6 fixed.
+    """
+    from tools import ci_selection
+
+    manifest = ci_selection.load_manifest()
+    selection = ci_selection.select(
+        ["tools/projection_eviction_shadow.py"], "pull_request", manifest)
+    assert "core" in (selection.get("surfaces") or []), selection.get("surfaces")
+    files = selection.get("test_files")
+    if files == "ALL":
+        return
+    assert "test_13989_eviction_arming.py" in files, (
+        "a diff to the instrument no longer selects its own pins — the `CORE_ALSO` "
+        "entry was dropped or the tool-prefix behaviour changed")
+
+
+def test_a_MIXED_batch_reports_the_RECORD_gates_answer_not_unresolvable():
+    """A batch carrying BOTH an unreadable id and a record-held node.
+
+    Review round 8, P3: `_held_cause` tested `"unresolvable"` first, so a mixed
+    batch published `unresolvable` and discarded the record gate's own answer —
+    the only one this arm exists to publish. The record clause now wins.
+    """
+    tool = _tool()
+
+    class _Mixed:
+        removed = 0
+        errors = ("2 held (the record cannot serve them); 1 unresolvable "
+                  "(no id could be read)",)
+
+    assert tool._held_cause(_Mixed()) == "record-held"
+
+    class _OnlyUnresolvable:
+        removed = 0
+        errors = ("1 unresolvable (no id could be read)",)
+
+    assert tool._held_cause(_OnlyUnresolvable()) == "unresolvable", (
+        "the record clause must not swallow a batch that has no record-held node")

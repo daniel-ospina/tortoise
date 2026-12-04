@@ -537,14 +537,22 @@ def _held_cause(report: Any) -> str:
     """
     if getattr(report, "removed", 0):
         return "removed"
-    text = " ".join(getattr(report, "errors", ()) or ()).lower()
-    if "unresolvable" in text:
-        return "unresolvable"
-    if "the record cannot serve" in text:
+    text = " ".join(str(line) for line in (getattr(report, "errors", ()) or ()))
+    lowered = text.lower()
+    # ⛔ THE RECORD GATE IS CHECKED FIRST, and the order is the finding (review round
+    # 8, P3): a batch can carry BOTH an unreadable id and a record-held node, and the
+    # old order answered `unresolvable` — discarding the record gate's own answer,
+    # which is the one this arm exists to publish. "unresolvable" says nothing about
+    # the record; "the record cannot serve them" says everything about it, so when
+    # both are present the record clause wins and the mixed batch is visible in
+    # ``held`` beside it (that count is the executor's own, never `still_resident`).
+    if "the record cannot serve" in lowered:
         return "record-held"
-    if "pinned" in text:
+    if "unresolvable" in lowered:
+        return "unresolvable"
+    if "pinned" in lowered:
         return "pinned"
-    if "leased" in text:
+    if "leased" in lowered:
         return "leased"
     return "unknown"
 
