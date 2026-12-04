@@ -638,11 +638,12 @@ version: 1
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
 # ⛔ THE CHAIN BEHIND THIS HEAD'S SPLIT, newest first, each step bound to the landing that took it:
-# `#15144` (`4926b9f369f51`) registered `tests/test_15144_filing_discipline.py` (`sdk`, with its
-# own default `durations` row) and took the split from `ten at 794.8 / two at 794.7` to
+# `#15144`'s landing (`4926b9f369f51`, `#15163`) registered the
+# `tests/test_15144_filing_discipline.py` row in `durations` (`sdk`, at the default weight) and
+# took the split from `ten at 794.8 / two at 794.7` to
 # `ten at 795.2 / two at 795.3`, which is what this block's graded clause states; before it
-# `#15164` (`6524b41a38c0a`) registered `tests/test_14919_rest_ingest.py` (`api`, with its own
-# `durations` row) and took the split from `ten at 794.1 / two at 794.0` to
+# `#15164` (`6524b41a38c0a`) registered the `tests/test_14919_rest_ingest.py` row in
+# `durations` (`api`) and took the split from `ten at 794.1 / two at 794.0` to
 # `ten at 794.8 / two at 794.7`; before it
 # `#15214` (`adab217981017`) registered `tests/test_10893_shared_graph_connection.py` (`core`, no
 # `durations` row) and took it from `ten at 793.9 / two at 794.0` to `ten at 794.1 / two at 794.0`;
@@ -681,12 +682,12 @@ version: 1
 # landing (`ea5ba926f28a`, which added `tests/test_15170_record_tenant_count.py` on `core` with no
 # `durations` row); the `793.9 / 794.0` -> `794.1 / 794.0` step is `#15214`'s (`adab217981017`,
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
-# (`6524b41a38c0a`) then took it to `794.8 / 794.7`, adding `tests/test_14919_rest_ingest.py` on
-# `api` with its own `durations` row; and `#15144` (`4926b9f369f51`) took it on to `795.2 / 795.3`,
-# adding `tests/test_15144_filing_discipline.py` on `sdk`. Both this head and
+# (`6524b41a38c0a`) then took it to `794.8 / 794.7`, adding the `tests/test_14919_rest_ingest.py`
+# row in `durations` (`api`); and `#15144`'s landing (`4926b9f369f51`, `#15163`) took it on to
+# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. Both this head and
 # `origin/main` emit the same `795.2 / 795.3` partition — the re-derived sentence above states that
 # once.
-# ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
