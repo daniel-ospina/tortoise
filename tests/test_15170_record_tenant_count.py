@@ -70,22 +70,56 @@ _SET_CONFIG_SQL = re.compile(r"\bset_config\s*\(", re.IGNORECASE).search
 
 
 def _bound_kind(sql: str, params) -> str | None:
-    """`"local"`, `"session"` or None — how this statement installs the bound."""
+    """`"local"`, `"session"`, `"clear"` or None — this statement's effect."""
     text = sql.lower()
     values = [str(v) for v in (params or ())]
+    stripped = text.strip().rstrip(";").rstrip()
+    if stripped.startswith("reset"):
+        #: `RESET statement_timeout` RESTORES the role default (0 on the app
+        #: role), so it REMOVES the bound. A model that only tracked installs
+        #: kept `local_bound = True` after a reset and reported 24 unbounded
+        #: counts as covered (#15276 review cycle 3).
+        return "clear" if ("statement_timeout" in text
+                           or stripped.startswith("reset all")) else None
     if _SET_CONFIG_SQL(sql) is not None:
         names = [v.lower() for v in values]
         if "statement_timeout" not in text and "statement_timeout" not in names:
             return None
-        if len(values) > 2:                      # set_config(name, value, local)
-            local = values[2].lower() in ("true", "t", "1", "on")
-        else:                                    # literal `true)` in the SQL
-            local = "true)" in text.replace(" ", "")
+        #: Locality is the THIRD ARGUMENT, and it may be a literal (`true)`) or a
+        #: BIND: `set_config('statement_timeout', %s, %s)` with `("30000", True)`
+        #: is legal for `set_config(text, text, boolean)` and transaction-local.
+        #: Counting binds instead of reading the argument refused that shape with
+        #: a false "session-level" cause (#15276 review cycle 3).
+        if stripped.endswith("%s)") and values:
+            local = values[-1].lower() in ("true", "t", "1", "on", "yes")
+        else:
+            local = stripped.replace(" ", "").endswith("true)")
         return "local" if local else "session"
-    stripped = text.lstrip()
-    if stripped.startswith("set "):
-        return "local" if stripped.startswith("set local ") else "session"
+    if stripped.startswith("set"):
+        return "local" if stripped.startswith("set local") else "session"
     return None
+
+
+_BARE_TABLE_SQL = re.compile(r"\b(?:from|join)\s+\"?([a-z_][a-z0-9_]*)\"?", re.IGNORECASE)
+
+
+def _reads_record_table(sql: str) -> bool:
+    """Does this statement read a record table — qualified OR bare?
+
+    The qualified matcher cannot see a read made unqualified by
+    `SET search_path TO public` (`SELECT … FROM point`), which is the same table
+    and the same unbounded scan. The fallback matches a bare `FROM <name>` /
+    `JOIN <name>` against the census's own table names, so it cannot misfire on
+    the tenant prologue's `pg_roles`/`pg_class`/`pg_namespace`; measured, it
+    reddens a stray `SELECT SUM(1) FROM point` and leaves the tool green
+    (#15276 review cycle 3 — the earlier "declared residual" claimed this
+    fallback would misfire; it does not). It does NOT feed `_tables_named`,
+    which counts what the census EMITS and must count each table once.
+    """
+    if _TABLE_READ_SQL.search(sql) is not None:
+        return True
+    names = rtc._tables()
+    return any(m.group(1).lower() in names for m in _BARE_TABLE_SQL.finditer(sql))
 
 
 def _assert_every_record_read_is_bounded(conns: list) -> None:
@@ -110,7 +144,7 @@ def _assert_every_record_read_is_bounded(conns: list) -> None:
             f"must stay in step: {len(h.bounded_seen)} vs "
             f"{len(h.local_seen)} vs {len(h.statements)}")
         for i, (sql, _p) in enumerate(h.statements):
-            if _TABLE_READ_SQL.search(sql) is None:
+            if not _reads_record_table(sql):
                 continue
             reads += 1
             assert h.bounded_seen[i], (
@@ -119,10 +153,19 @@ def _assert_every_record_read_is_bounded(conns: list) -> None:
                 "transaction-local `set_config`, and a `rollback()`/`commit()` "
                 f"ends it): {sql!r}")
             assert h.local_seen[i], (
-                "a record-table read was covered only by a SESSION-level bound: "
-                "it holds for this handle but the handle is POOLED, so the "
-                "setting leaks to the next borrower — use "
-                f"`set_config(..., true)`: {sql!r}")
+                "a record-table read ran while a SESSION-level statement timeout "
+                "was installed: the value may cover this read, but the handle is "
+                "POOLED and the setting leaks to the next borrower — only "
+                f"`set_config(..., true)` is admissible: {sql!r}")
+        #: ⛔ …and no handle may be LEFT with a session-level timeout installed:
+        #: its harm is the LEAK, not the coverage, so a pin that only grades
+        #: reads cannot see it. Measured: a session-level bound set after the
+        #: last count shipped green (#15276 review cycle 3).
+        assert not h.session_bound, (
+            "a handle was left with a SESSION-level statement timeout installed: "
+            "a pooled handle carries it to the next borrower — "
+            "`set_config(..., true)` is the only admissible form "
+            "(`record_writer.py:1675`)")
     assert reads, "no record-table read was issued — this pin would be vacuous"
 
 
@@ -269,7 +312,10 @@ class _Conn:
         kind = _bound_kind(sql, params)
         if kind is None:
             return
-        if kind == "session":
+        if kind == "clear":
+            self.local_bound = False
+            self.session_bound = False
+        elif kind == "session":
             self.session_bound = True
         elif self.autocommit:
             #: Discarded with this statement's own implicit transaction.
@@ -1020,10 +1066,10 @@ def test_each_census_statement_is_bounded(armed):
     #: health check) needs no bound and stays blessed — opened BEFORE the census
     #: handle, since several assertions below read the fixture's newest handle,
     #: `armed["conn"]`.
-    #: Declared residual: a read made unqualified under `SET search_path TO public`
-    #: (`SELECT SUM(1) FROM point`) names no schema, so the table matcher cannot
-    #: see it. The tool never does this; a `search_path` fallback would misfire on
-    #: the fake's own unqualified SQL.
+    #: A read made unqualified by `SET search_path TO public` (`SELECT … FROM
+    #: point`) is covered as well, through `_reads_record_table`'s name-keyed
+    #: fallback — measured: it misfires on nothing (the tenant prologue's
+    #: unqualified tables are `pg_roles`/`pg_class`/`pg_namespace`).
     _assert_every_record_read_is_bounded(conns)
     counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
