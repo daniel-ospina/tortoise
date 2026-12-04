@@ -394,8 +394,9 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # round-trip carries one. That is precisely why this cannot be pinned by a
         # stored row and why the pin passes the value DIRECTLY. The resolver itself
         # never round-trips: it takes the key as a PARAMETER, which is exactly why
-        # a directly-passed subclass can reach it. On both of its real call paths
-        # the key arrives as a graph COLUMN — the promotion gate selects
+        # a directly-passed subclass can reach it. On EVERY real call path the key
+        # arrives as a graph COLUMN — the four writers read it through
+        # `pipeline.current_stage` / `_resolve_plan`, the promotion gate selects
         # `s.pipelineStageKey` in its own Cypher, and the Q5 read selects
         # `p.pipelineStageKey` — so there the door has already flattened it and
         # this guard is inert. It is load-bearing for the caller that passes a
