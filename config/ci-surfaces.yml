@@ -370,11 +370,15 @@ version: 1
 # two at 793.0` — measured with `--emit-push-matrix` on both trees, and the +1.0 s move is what
 # they read `ten at 793.9 / two at 794.0`, while `origin/main`'s own copy emits `six at 793.7 /
 # six at 793.8` — measured with `--emit-push-matrix` on both trees (`82abff1` and this head), and
-# the +0.2 s worst-shard move with a 6/6 -> 10/2 repack is what
-# this lane's ONE added `ep` row re-packs. ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S
-# EXCEPT for this lane's OWN two rows: ONE `ep` registration (`tests/test_15147_ep_scenario.py`)
-# and ONE `durations` row for it; nothing is retired, no existing weight is re-cut and no `main`
-# row's note is rewritten. The case count this row used to stale
+# the +0.2 s worst-shard move with a 6/6 -> 10/2 repack is what this head's ONE added `core`
+# REGISTRATION (`tests/test_15170_record_tenant_count.py`) re-packs. ⛔ THE DATA REGION BELOW
+# `fast_shards:` IS `main`'S PLUS that ONE row; nothing is retired, no existing weight is re-cut and
+# nothing is added to `durations`. The `ep` registration and its `10.0` row named by an earlier cut
+# of this sentence are `main`'s (`#15204` landed them) and sit in BOTH pools here, so they are not
+# this head's delta. ⚠️ The notes above `main`'s `test_15097_one_walk.py` /
+# `test_core_state_decls_11927.py` rows WERE edited by `#15209` (a footnote about the emission move),
+# so "no `main` row's note is rewritten" was true of the cut that wrote it and is not true now.
+# The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
@@ -426,6 +430,9 @@ version: 1
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
 # it is measured as EMPTY in both directions, because the one row this lane had queued is `main`'s
 # own `#15198` landing. (The "three added
+# it is measured as ONE added `core` registration with an EMPTY reverse difference. (The "three added
+# it is measured as ONE added `core` REGISTRATION (`tests/test_15170_record_tenant_count.py`) with an
+# EMPTY reverse difference and no `durations` key moved. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -474,6 +481,14 @@ version: 1
 # said the maps were "IDENTICAL row for row, zero keys differing", and a later one said they
 # differed by those two rows; BOTH were readings of OTHER heads, which is why the figures live in
 # the one graded place and this clause does not restate them.
+# fold's reading. ⛔ At THIS head the pool gains ONE row — `tests/test_15170_record_tenant_count.py`
+# (`core`, ONE pool member, NO `durations` row of its own, so it takes the header default) — with an
+# EMPTY reverse difference; the two `durations` maps are IDENTICAL row for row (measured at `#15209`:
+# 0 keys added, 0 removed, 0 changed). ⛔ TWO EARLIER CUTS OF THIS SENTENCE ARE BOTH WRONG HERE and
+# neither is carried: "the pool gains NO row at all" (the forward difference is non-empty) and "this
+# PR's ONLY contribution is the two `durations` rows `test_15097_one_walk.py` /
+# `test_core_state_decls_11927.py`" (those rows and their registrations are `main`'s — `#15125` — and
+# this head adds no `durations` key at all).
 # `tests/test_11609_p12_query_destination.py` and
 # fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
