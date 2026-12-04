@@ -55,7 +55,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The fleet's live memory: the only row **observed growing while measured**, which is why losing it is the loss nobody can reconstruct — though the delete is not irreversible *only* here (rows 1 and 4 hold data too, and `live-v5` is writable by a live key). |
-| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators as measured inside the app on 2026-12-03 (`structure`→`total`; its NODE count was not measured there); **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but it holds data, so it is not "empty". |
+| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators, measured **from this box** on 2026-12-03 through the `live-v5`-bound key (`tk_eb30094`, MCP `section="structure"` → `total`; its NODE count was not measured); **this PR's probe could not re-read it** (that key is bound to `live-v4` and `#9340` refuses re-targeting) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 One row is **not** in this table because it is not a graph: the bare
@@ -264,8 +264,9 @@ faithful copy**. ⛔ No graph is **TOMBSTONED** (or purged) on a copy taken whil
 still writes to it — "the sweep ran" is not verification; the artifact and
 the namespace it claims are. So the dump that satisfies this gate is the one re-taken once no
 writer remains: after Step 1's freeze **and** Step 3's credential cut (below) wherever a live
-key is still bound to the graph, or after step 1's Verify alone for §5.4's row 2, which no live
-key writes — never the pre-freeze copy above. §6's first row is the same statement — the copy
+key is still bound to the graph, or after step 1's Verify alone for a graph no live key is bound to
+(§5.4: `team_{ORG}` today, and `acl-verify-20261027`) — never the pre-freeze copy above. §6's first
+row is the same statement — the copy
 taken here is what lets the declare and the re-home proceed, and step 1's Verify is why the cut
 sits in that chain.
 
@@ -296,12 +297,13 @@ is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
 readings five minutes apart. ⛔ **This check is what the freeze is graded on, and it moves no
-step:** the verified dump is taken after step 3 cuts every remaining writer, with §5.4's one
-exception (§5.4's row 2 — the bare `team_{ORG}`, whose copy is verified after the freeze
-because no live key writes it), so a `total` that still moves is the evidence the cut was
+step:** the verified dump is taken after step 3 cuts every remaining writer, with §5.4's carve-out
+(a graph no live key is bound to — the bare `team_{ORG}`, and `acl-verify-20261027` — whose copy is
+verified after the freeze), so a `total` that still moves is the evidence the cut was
 needed, never a licence to call a moving copy verified. That re-taken dump, not the pre-freeze
 copy, is the artifact Step 0's gate names and the one the tombstone rests on — post-cut for
-every graph that still has a live key bound to it, and post-freeze for §5.4's row 2.
+every graph that still has a live key bound to it, and post-freeze for the graphs no live key is
+bound to (§5.4).
 
 ### Step 2 — DECLARE the canonical namespace (one org, no tenant data moved)
 
@@ -366,8 +368,11 @@ lane, and verify it with the CURSOR, not with `/health`.** The record cursor is 
 by the creation doors (`record_writer.provision_graph_record`, reached from
 `_provision_graph`, `ensure_default_graph_row` and the two `kind='default'` mint arms) — **a
 raw operator `graphs` row-write is not one of them**, so the promoted row is born UNCUT: no
-`record_cursor` row, every record it writes refused `cursor_not_active`, fail-soft, and
-nothing reds (`record_writer.py:3546-3562`).
+`record_cursor` row, and every record it writes is refused `cursor_not_active`
+(`record_writer.py:2861-2867`). `write_live_record` is fail-soft by contract, so that refusal is a
+COUNTER and a WARNING and never an exception (`record_writer.py:2972`) — which is why `/health`
+folds `record.ok: false` over it (`hosted_api._record_health`) — but the counter cannot point at
+THIS row, which is the whole reason for the verify below.
 
 ⛔ **Neither of the population verbs reaches a born-uncut row, so the order is seed → arm:**
 `arm` raises on a row that does not exist (its mode is `absent`, not `seeded` —
@@ -544,12 +549,13 @@ and a tombstone **is** available on it.
 (`backup_sweep.py:4019-4026`), so a **bare org-level** namespace trips it: the namespace is
 RETAINED, the row is stamped `purged_residual`, and Step 5 calls that *"an operator question,
 not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone → purge, a defined
-path that knowingly keeps the bytes** — and it is the ONE row whose dump may precede step 2,
-which §4's gate allows only because the gate bars a tombstone on a copy taken while something
-still writes: `census.json`'s `declared_keys` bind every live key to `live-v4` or `live-v5`, so
-**no live key is bound to `team_{ORG}` at all** — that binding, not step 1's freeze, is the ground
-(the freeze stops only the capture handler, §4 Step 1) — and its copy is taken and verified
-then rather than after a credential cut there is no key to make. Erasing it needs an
+path that knowingly keeps the bytes** — and it is the row whose **path** the pre-step-2 dump belongs
+to. The permission itself is general, and §4's gate grants it only because the gate bars a tombstone
+on a copy taken while something still writes: `census.json`'s `declared_keys` bind every live key to
+`live-v4` or `live-v5`, so **no live key is bound to `team_{ORG}` at all** — and none to
+`acl-verify-20261027` either — that binding, not step 1's freeze, is the ground (the freeze stops
+only the capture handler, §4 Step 1), and each such copy is taken and verified then rather than
+after a credential cut there is no key to make. Erasing it needs an
 operator decision recorded on `#15138`, never a hand drop. Naming this is deliberately part of
 the plan: it is the difference between "we retired it" and "we deleted it and no row was there
 to stop it coming back".
@@ -561,7 +567,7 @@ to stop it coming back".
 | gate | blocks | owner |
 |---|---|---|
 | `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare and re-home may proceed on the **pre-freeze insurance copy**; **tombstone and purge may not** — they wait on a dump re-taken and verified on a graph nothing writes to (the next row is that gate). A rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
-| A **verified dump** per graph | steps 4 and 5 for that graph (step 5 is one store-wide call) — and reaching it needs step 3's credential cut first, because step 1's Verify cannot pass on a graph a write verb still reaches (§5.4's row 2 is the stated exception: no live key writes `team_{ORG}`, so its copy is verified right after the freeze) | operator (**step 1's Verify**, on the re-taken dump — after step 3, or right after the freeze for §5.4's row 2 — the step 0 copy is insurance, not the gate's artifact) |
+| A **verified dump** per graph | steps 4 and 5 for that graph (step 5 is one store-wide call) — and reaching it needs step 3's credential cut first, because step 1's Verify cannot pass on a graph a write verb still reaches (§5.4: a graph no live key is bound to — `team_{ORG}`, `acl-verify-20261027` — is verified right after the freeze) | operator (**step 1's Verify**, on the re-taken dump — after step 3, or right after the freeze for those graphs (§5.4) — the step 0 copy is insurance, not the gate's artifact) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
 
@@ -601,9 +607,11 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   That the default row's namespace is the **pre-#3543** `team_{org_id}` is therefore an
   inference from the owner-measured table plus `moved_default_namespace`'s documented
   legacy arm — confirm it in the same read that runs step 2's verification.
-- **Rows 4 and 5 hold counts measured inside the app on 2026-12-03**, not from this box
-  (`#9340` refuses re-targeting). They are labelled as such; a caller that needs a live
-  number needs the census tool on a box with the control plane.
+- **Row 4 was measured from this box on 2026-12-03** through the `live-v5`-bound key; row 5's
+  `0.0 MB` is the **in-app** figure and was never a node count. What `#9340` blocks is this PR's
+  probe **re-reading** row 4: its credential is bound to `live-v4` and cannot be re-targeted. A
+  caller that needs a fresh number for either row needs a key bound to that graph, or the census
+  tool on a box with the control plane.
 - **The byte figures are the owner's**; this box can read node counts and nothing about
   memory. `0.0 MB` in the issue's table for a graph whose in-app reading is 7,388 **Points**
   is still an open measurement question (phase 1 §"What I could NOT establish"), and the
