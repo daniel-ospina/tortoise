@@ -1451,10 +1451,10 @@ def epistemic_labels_of(graph, ids) -> list[str]:
     majority of EP reads) costs ONE query, not four.
 
     Resolution is FIRST-WINS in ``EPISTEMIC_LABELS`` order (Point first — the
-    hot path) and MULTI-LABEL AWARE: a ``:Point:Object`` node
-    (``update_point``'s promote arm mints one) resolves as ``Point`` and is
-    still matched by a ``(n:Point)``-anchored query, so keeping either of its
-    labels is correct. Only labels that actually resolved one of ``ids`` are
+    hot path) and MULTI-LABEL AWARE: a ``:Point:Object`` node (the shape
+    ``update_point`` probes; no production path mints it) resolves as ``Point``
+    and is still matched by a ``(n:Point)``-anchored query, so keeping either of
+    its labels is correct. Only labels that actually resolved one of ``ids`` are
     returned, and the scan stops as soon as every id is accounted for.
 
     Returns at least ``EPISTEMIC_LABELS[0]`` so a caller's anchored query still
@@ -1495,9 +1495,9 @@ def epistemic_sweep(graph, template: str, params: dict | None = None, *,
     this hop.
 
     DEDUPE CONTRACT: rows are PER LABEL, so a multi-labelled node
-    (``:Point:Object`` — ``update_point``'s promote arm mints one) can be
-    returned more than once. Key the result by node id, or dedupe — a
-    list-shaped consumer that does neither will double-count.
+    (``:Point:Object``, the shape ``update_point`` probes and no production path
+    mints) can be returned more than once. Key the result by node id, or dedupe —
+    a list-shaped consumer that does neither will double-count.
     """
     params = params or {}
     if ids is None:
