@@ -288,48 +288,93 @@ def test_an_inert_extracted_from_on_a_non_document_still_advises(tmp_path):
 
 
 def test_no_source_is_advised_where_the_remedy_works(tmp_path):
-    """An advisory's remedy must be applicable, or the note is noise (P1).
+    """The advisory's OWN remedy must be APPLICABLE, and the GRAPH must show it.
 
-    ⚠️ #15144 REWROTE this test rather than deleting it, because the premise it
-    encoded stopped being true in a way that STRENGTHENS the property it checks.
-    It used to assert the negative: `no_source` fires only on a document,
-    "because `extractedFrom` is the only source this door can materialize" — so
-    a subject/object/event got no advisory at all, and an unsourced entity write
-    was silently unsourced (§S6's gap, unreported).
+    ⚠️ #15144 REWROTE this test rather than deleting it; #15163 review F7 rewrote
+    it AGAIN, because the #15144 version could not fail. It asserted only that
+    `"no_source" not in codes` after passing `source={'url': …}` — and for a
+    `subject` the advisory was suppressed *on the presence of the spec*, so
+    `codes` was `[]` whatever the writer did. MEASURED at the #15163 head: the
+    subject arm returned `provenance.gap: source_unwired` with `advisories: null`
+    and the graph held **no `:Source` node at all**, and the test was green.
 
-    `create_entity` now accepts `source={'url': …}` inline and wires the :Source
-    itself on every type, so the remedy is REAL everywhere — and the property
-    this test exists for is now checked directly: apply the remedy the advisory
-    names and the condition MUST disappear, on every type.
+    So this test now APPLIES the remedy the advisory itself names and asserts the
+    RESULT IN THE GRAPH, per type:
+
+      * `inline_source` — the same write with `source={'url': …}` must mint the
+        `:Source` and wire a traversable edge to the node;
+      * `references_chain` — the model has no `Source -> Subject` predicate
+        (`references` is `Source -> Event | Object | Source`, ONTOLOGY §3.4), so
+        the remedy must name the Event hop, and APPLYING IT must produce the
+        whole chain `(Source)-[:references]->(Event)<-[:performs]-(Subject)`.
+
+    MUTATION THAT MUST RED (measured): revert `_no_source_advisory`'s per-type
+    remedy, or `_wire_inline_source`'s Subject branch, or the advisory
+    suppression back to `{} if _source_spec or _source_gap` — the subject arm
+    then reports a remedy it cannot honour, or none at all, and the graph
+    assertions below fail.
     """
     sdk = _sdk(tmp_path)
+    proj = sdk._get_proj()
     seen: set[str] = set()
     for index, (t, extra) in enumerate((
             ("document", {"documentKind": "note"}),
             ("subject", {}),
             ("object", {}),
             ("event", {"eventKind": "note"}))):
-        first = sdk.create_entity(type=t, name=f"Unsourced {t} {index}", **extra)
+        name = f"Unsourced {t} {index}"
+        first = sdk.create_entity(type=t, name=name, **extra)
         adv = (first.get("advisories") or [{}])[0]
         assert adv.get("code") == "no_source", (
             f"type={t}: an unsourced write is a provenance gap on EVERY type — "
             "the door can now fix it, so staying silent would hide it")
-        # The third part is structured, not prose to parse.
-        assert adv.get("remedy", {}).get("kind") == "inline_source"
-        assert "url" in adv["remedy"]["shape"]
+        remedy = adv.get("remedy") or {}
         seen.add(t)
+        url = f"https://example.com/{t}-{index}"
 
-        # APPLY the named remedy: the condition must go away.
-        sourced = sdk.create_entity(
-            type=t, name=f"Sourced {t} {index}", **extra,
-            source={"url": f"https://example.com/{t}-{index}"})
-        codes = [a.get("code") for a in (sourced.get("advisories") or [])]
-        assert "no_source" not in codes, (
-            f"type={t}: the remedy the advisory names must remove the condition "
-            "it reports")
+        if remedy.get("kind") == "inline_source":
+            # The remedy the sentence names: one argument on the same write.
+            assert "url" in remedy.get("shape", {}), remedy
+            sourced = sdk.create_entity(
+                type=t, name=f"Sourced {t} {index}", **extra,
+                source={"url": url})
+            assert _source_count(proj, url) == 1, (
+                f"type={t}: the named remedy minted no :Source")
+            nid = (sourced.get("node") or {}).get("id") \
+                or (sourced.get("node") or {}).get("eventId")
+            label = {"document": "Source", "object": "Object",
+                     "event": "Event"}[t]
+            key = "eventId" if t == "event" else "id"
+            walked = _scalar(
+                proj,
+                f"MATCH (s:Source {{url:$u}})-[r:references]->(n:{label} "
+                f"{{{key}:$i}}) RETURN count(r)", u=url, i=nid)
+            assert walked == 1, (
+                f"type={t}: the :Source was minted but nothing can walk from "
+                "the node up to it — the remedy did not close the gap")
+        else:
+            # ⛔ A type `references` cannot reach: the remedy must be the chain
+            # the MODEL allows, and applying it must produce that chain.
+            assert remedy.get("kind") == "references_chain", (
+                f"type={t}: the advisory names a remedy kind this door cannot "
+                f"honour ({remedy.get('kind')!r}) — measured: the write returns "
+                "a `source_unwired` gap instead")
+            assert remedy.get("shape", {}).get("type") == "event", remedy
+            sdk.create_entity(
+                type="event", name=f"{t} via event {index}", eventKind="note",
+                subject=name, source={"url": url})
+            assert _source_count(proj, url) == 1, (
+                "the chain remedy minted no :Source")
+            chain = _scalar(
+                proj,
+                "MATCH (su:Subject {name:$n})-[:performs]->(e:Event)"
+                "<-[:references]-(s:Source {url:$u}) RETURN count(s)",
+                n=name, u=url)
+            assert chain == 1, (
+                f"type={t}: applying the advertised chain remedy did not make "
+                "the subject's source traversable")
 
     assert seen == {"document", "subject", "object", "event"}
-
 
 
 def test_a_non_string_source_ref_is_refused_pre_write(tmp_path):
