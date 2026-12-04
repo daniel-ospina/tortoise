@@ -2996,7 +2996,14 @@ class TortoiseEP:
                 participants here: a draft with no belief of its own starts
                 from the uniform :math:`Beta(1,1)`, which is the honest prior
                 for "a candidate nobody has supported yet".
-            max_iter: outer-iteration cap (default: this engine's).
+            max_iter: outer-iteration cap (default: this engine's). Must be
+                >= 1: a zero-or-negative cap would run no iteration, so every
+                number returned would be the committed belief restated as a
+                scenario posterior, and the arm refuses that rather than label
+                a prior it never computed (see ``Raises``). NOTE the deliberate
+                asymmetry with ``run()``, which accepts ``0`` silently: ``run()``
+                writes back approximations of the same values, whereas this arm
+                PUBLISHES them as its answer.
             tol: convergence threshold (default: this engine's).
             seed: seed for the factor-order shuffle. The arm uses a LOCAL
                 :class:`random.Random`, never the module-global stream — an
@@ -3044,6 +3051,9 @@ class TortoiseEP:
         Determinism: two calls with the same committed graph, scope, seed and
         limits return equal results. No aggregate/roll-up number is produced
         (#11934): ranking is the caller's read over the per-node values.
+
+        Raises:
+            ValueError: ``max_iter`` (or this engine's default) is below 1.
         """
         interior = list(dict.fromkeys(scope))
         # Resolve the limits ONCE, before either exit, so the empty-scope basis
@@ -3335,8 +3345,18 @@ class TortoiseEP:
             self._clear_caches()
 
         ep_after = self._graph_ep_version()
+        # A TOTAL, type-distinguishing encoding. `sorted()` alone raised
+        # `TypeError: '<' not supported between instances of 'int' and 'str'` on a
+        # scope carrying a non-str id — which is reachable, because a caller
+        # composing `scope` from partially-populated records gets `None`/ints,
+        # and the `unresolved` channel is documented to REPORT such ids rather
+        # than refuse them. `repr` under a type tag also keeps `1` and `"1"`
+        # distinct, which a bare `map(str, …)` would merge back into the very
+        # cache-key collision this change closed.
         scope_key = hashlib.sha256(
-            "\n".join(sorted(requested_scope)).encode("utf-8")
+            "\n".join(sorted(
+                f"{type(cid).__name__}:{cid!r}" for cid in requested_scope
+            )).encode("utf-8")
         ).hexdigest()[:16]
         return {
             "scope": [cid for cid in interior if cid in nodes],

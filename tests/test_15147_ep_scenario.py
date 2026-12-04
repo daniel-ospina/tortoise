@@ -1084,3 +1084,31 @@ def test_a_zero_iteration_cap_is_refused_not_answered_with_priors(sdk_factory):
         assert ep.scenario([ids["mid"]], max_iter=1)["iterations"] >= 1
     finally:
         sdk.close()
+
+
+def test_a_non_string_scope_id_is_reported_not_a_typeerror(sdk_factory):
+    """The key is derived from the REQUESTED scope, which can hold non-str ids.
+
+    Hashing that scope with a bare `sorted()` raised
+    `TypeError: '<' not supported between instances of 'int' and 'str'` — and did
+    it AFTER the whole solve, since the key is computed after the `finally`. The
+    `unresolved` channel is documented to REPORT such ids, so composing `scope`
+    from partially-populated records (`[n.get("id") for n in rows]`) must yield a
+    report, not a traceback. `1` and `"1"` must also stay distinct in the key —
+    a bare `map(str, …)` would re-merge them into the collision the key fix
+    closed.
+    """
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        odd = ep.scenario([ids["mid"], 12345, None])
+        assert odd["scope"] == [ids["mid"]]
+        assert odd["unresolved"] == [12345, None]
+        assert odd["basis"]["scope_key"]
+        # Distinct ids must not collapse to one key.
+        assert (ep.scenario([ids["mid"], 1])["basis"]["scope_key"]
+                != ep.scenario([ids["mid"], "1"])["basis"]["scope_key"])
+        # ...and the same request is still stable.
+        assert (ep.scenario([ids["mid"], 12345, None])["basis"]["scope_key"]
+                == odd["basis"]["scope_key"])
+    finally:
+        sdk.close()
