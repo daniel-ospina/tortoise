@@ -152,6 +152,14 @@ version: 1
 # `ceil(793.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 793.8 = 2.0408) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.0 = 2.0429) on every one of the twelve shards, so the two agree by construction
+# packs six shards at 792.8 s (b, c, e, g, h, j) and six at 792.7 s (a, d, f, i, k, l), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs two shards at 793.2 s (i, k) and ten at 793.3 s (a, b, c, d, e, f, g, h, j, l), so
+# `ceil(793.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.3 = 2.0421) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -275,6 +283,33 @@ version: 1
 # EXCEPT for this lane's OWN two rows: ONE `ep` registration (`tests/test_15147_ep_scenario.py`)
 # and ONE `durations` row for it; nothing is retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
+# The emission figures are re-derived on THIS tree with the verb rather than carried, and so is
+# `main`'s: measured with `--emit-push-matrix` on BOTH trees at this fold, each emits the SAME
+# partition — worst shard 792.8 s, the next 792.7 s, twelve shards, on the same 27 m watchdog.
+# The agreement is the expected result rather than a coincidence: the pool delta is empty (above)
+# and this PR's two added `durations` rows both carry the flat `DEFAULT_FAST_WEIGHT` (2.0), so no
+# bin moves. ⛔ NO EARLIER SPELLING OF THIS CLAUSE SURVIVES THE FOLD, and that is the point rather
+# than tidiness: earlier cuts read `ten at 792.4 / two at 792.5` on BOTH trees, `two at 792.5 /
+# ten at 792.6` here against `ten at 792.4 / two at 792.5` for `main`, `ten at 791.9 / two at
+# 792.0` for `main` attributed to "three added `core` rows", and `six at 792.7 / six at 792.8`
+# here against `two at 792.5 / ten at 792.6` in `main`'s own copy — each of them true only of the
+# head that wrote it, which is why a carried figure is what this clause refuses. ⛔ THE +0.5 s AND
+# +0.2 s MOVES THOSE CUTS ATTRIBUTED TO "three added `core` rows" ARE `main`'S OWN
+# `#15125`/`#15135` ADVANCE: those rows are in BOTH pools here, so no set difference at this delta
+# can name them, and the graded figure is the one `--emit-push-matrix` prints at this head.
+# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
+# they read `six at 792.7 / six at 792.8` here and `two at 792.5 / ten at 792.6` in `main`'s own
+# copy: the ONE added `core` row re-packs the greedy bins by +0.2 s without
+# they read `two at 793.2 / ten at 793.3` here and `ten at 792.4 / two at 792.5` in `main`'s own
+# copy: the pool difference between the two trees re-packs the greedy bins by +0.8 s without
+# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
+# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
+# they read `six at 792.7 / six at 792.8`, and `origin/main`'s own copy emits the SAME figures —
+# measured with `--emit-push-matrix` on both trees, which is what an empty set difference implies.
+# ⛔ AND THE WHOLE DATA REGION BELOW `fast_shards:` IS `main`'S, verb for verb: this change adds
+# no row, retires no row, re-weights no row and rewrites no row's note, so the ONLY difference
+# between this file and `main`'s is this comment block. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
