@@ -13,8 +13,9 @@ aboutObjects: "#15138, #15170, #13989, #13082, PR #15141, docs/evidence/15138-to
 # `#15138` — retire a tenant graph by TOMBSTONE
 
 **Status:** the decision and the order. ⛔ **Nothing in this document has been
-executed**: no graph was frozen, tombstoned, dropped or deleted. Every step below is
-blocked by a gate named in §6, and the first two gates are open today.
+executed**: no graph was frozen, tombstoned, dropped or deleted. Every step below is gated
+by §6 — and the gate is not uniform: **tombstone and purge** are what it blocks, while
+**freeze, declare and the re-home** may proceed on the pre-freeze insurance copy (Step 0).
 
 Measurement behind it: `docs/evidence/15138-topology-census-20261204/` (what was
 measured, with the refusal text for everything that could not be). Resolver and census
@@ -527,6 +528,11 @@ and a tombstone **is** available on it.
 (`backup_sweep.py:4019-4026`), so a **bare org-level** namespace trips it: the namespace is
 RETAINED, the row is stamped `purged_residual`, and Step 5 calls that *"an operator question,
 not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone → purge, a defined
+path that knowingly keeps the bytes** — and it is the ONE row whose dump may precede step 2,
+which §4's gate allows only because the gate bars a tombstone on a copy taken while something
+still writes: `census.json`'s `declared_keys` bind every live key to `live-v4` or `live-v5`, so
+`team_{ORG}` has no writer left once step 1's freeze lands, and its copy is taken and verified
+then rather than after a credential cut there is no key to make.
 path that knowingly keeps the bytes**; erasing them needs an operator decision recorded on
 `#15138`, never a hand drop. Naming this is deliberately part of the plan: it is the
 difference between "we retired it" and "we deleted it and no row was there to stop it coming
