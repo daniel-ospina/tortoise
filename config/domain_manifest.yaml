@@ -76,9 +76,11 @@ domains:
     # The object arm must carry the promoted kinds or a `useCase` OBJECT matches
     # neither arm (the half-promotion #15147 S11 exists to remove; `requirement` was
     # added to that arm for the same reason in #7848).
-    # ⛔ WHO READS THIS, EXACTLY — measured three times, twice wrongly, so here is
-    # the fact rather than a claim. NO NON-TEST CODE constructs a `DomainRouter`
-    # (repo-wide: only `memory_orchestrator.py` itself). A TEST does load this
+    # ⛔ WHO READS THIS, EXACTLY — measured four times, three times wrongly, so
+    # here is the fact rather than a claim. NO NON-TEST CODE constructs a
+    # `DomainRouter`, with ONE exception: the module-level `crossDomainQuery` in
+    # `memory_orchestrator.py` itself (which is also the path the test drives).
+    # A TEST does load this
     # file from disk: `tests/test_memory_orchestrator.py::test_module_level_cross_
     # domain_query` calls the module-level `crossDomainQuery`, which builds
     # `DomainRouter()` with no args → `load_manifest()` at the default path — and
@@ -87,9 +89,13 @@ domains:
     # db, so a wrong arm stays green. So: read by a test, exercised in CI,
     # unasserted, and with no production caller in-tree. Without the object arm a
     # post-promotion `useCase` Object matches neither arm and the query returns
-    # nothing. BOTH spellings of each kind are listed
-    # because `migrate_kinds` rewrites the bare one to the namespaced form — the
-    # same reason `product-strategy:requirement` has been here since #7848.
+    # nothing. BOTH spellings of each kind are listed IN THE OBJECT ARM because
+    # `migrate_kinds` rewrites the bare one to the namespaced form — the same
+    # reason `product-strategy:requirement` has been here since #7848.
+    # ⚠️ The POINT arm still lists the bare legacy spellings only (including
+    # `requirement`, which is no longer a valid point kind): those entries exist
+    # to FIND pre-promotion stored rows, and adding namespaced point spellings
+    # would assert that shape still exists.
     cypher_template: >-
       MATCH (p)
       WHERE (p:Point OR p:Object)

@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -433,6 +434,23 @@ class TestGetChainStatus:
         gate_keys = ("gate0_jtbds", "gate1_use_cases", "gate2_user_journeys",
                      "gate3_workflows", "gate4_requirements")
         assert status["gate_total"] == sum(status[k] for k in gate_keys)
+        # ⛔ AND IT MUST BE ABLE TO FAIL (#15147 review cycle 3, P3). The line
+        # above compares the property to the SUM OF ITS OWN INPUTS — the
+        # implementation computes exactly that sum — so no mutation of the
+        # counters could ever red it. This plants one node per gate kind, as the
+        # shapes the model gives them now (an Object for a promoted state kind),
+        # and asserts the total independently of the dict it came from.
+        sdk.create_entity("object", "A job", objectKind="jobToBeDone", status="live")
+        sdk.create_entity("object", "A use case", objectKind="useCase", status="live")
+        sdk.create_entity("object", "A journey", objectKind="userJourney", status="live")
+        sdk.create_entity("object", "A workflow", objectKind="workflow", status="live")
+        sdk.create_entity("object", "A requirement", objectKind="requirement", status="live")
+        counted = sdk._summarize_structure()
+        assert counted["gate_total"] == 5, (
+            f"five planted state kinds should subtotal 5: {counted}")
+        for key in gate_keys:
+            assert counted[key] == 1, (
+                f"{key} should count the one node planted for it: {counted}")
 
     def test_promoted_object_kinds_are_counted_by_the_gates(self, sdk):
         """#15147 post-merge review P2-2 — a Promoted kind is an OBJECT now.
@@ -459,15 +477,52 @@ class TestGetChainStatus:
         # rewrites a bare kind to its namespaced form, so the counter must expand
         # the spelling the way the repo's other read filters do. Measured before
         # the fix: only `product-strategy:requirement` present → gate4 == 0.
-        ns = TortoiseSDK(namespace=f"{sdk._namespace}_ns")  # fresh, bare-kind-free graph
-        ns.create_entity("object", "Namespaced use case",
-                         objectKind="product-strategy:useCase", status="live")
-        ns.create_entity("object", "Namespaced requirement",
-                         objectKind="product-strategy:requirement", status="live")
-        ns_status = ns._summarize_structure()
-        assert ns_status["gate1_use_cases"] >= 1, (
-            f"the namespaced spelling migrate_kinds writes is not counted: {ns_status}")
-        assert ns_status["gate4_requirements"] >= 1, ns_status
+        #
+        # ⛔ AND THE SUB-SDK IS A REAL SANDBOX (#15147 review, cycle 3): the
+        # fixture's SDK is constructed from a `db_path` and has NO namespace, so
+        # `namespace=f"{sdk._namespace}_ns"` built the literal name `None_ns` and
+        # — with no `db_path` of its own — bound a DIFFERENT store (the user's
+        # real one on an embedded box). Own temp db_path, own unique namespace,
+        # closed afterwards: the shape `tests/test_decide.py`'s fixture uses.
+        ns_dir = tempfile.mkdtemp(prefix="tortoise_gate_ns_")
+        ns = TortoiseSDK(namespace=f"gate_ns_{uuid.uuid4().hex[:8]}",
+                         db_path=os.path.join(ns_dir, "ns.db"))
+        try:
+            ns.create_entity("object", "Namespaced use case",
+                             objectKind="product-strategy:useCase", status="live")
+            ns.create_entity("object", "Namespaced requirement",
+                             objectKind="product-strategy:requirement", status="live")
+            ns_status = ns._summarize_structure()
+            assert ns_status["gate1_use_cases"] >= 1, (
+                f"the namespaced spelling migrate_kinds writes is not counted: {ns_status}")
+            assert ns_status["gate4_requirements"] >= 1, ns_status
+        finally:
+            ns.close()
+            shutil.rmtree(ns_dir, ignore_errors=True)
+
+    def test_a_Point_Object_node_is_counted_once(self, sdk):
+        """`:Point:Object` is a PRODUCTION shape — the legs must be disjoint.
+
+        `sdk.update_point` promotes a legacy point with `SET n:Object`, so one
+        node can carry both labels and both kind properties. Counting the labels
+        in two legs sums it twice: measured before the `NOT n:Point` guard, one
+        dual-labelled `workflow` node made `gate3_workflows == 2` while `total`
+        said 1. `ep.py` states the rule for the same reason.
+        """
+        created = _make_point(sdk, kind="workflow")
+        proj = sdk._get_proj()
+        proj.g.query(
+            "MATCH (n:Point {id:$id}) SET n:Object SET n.objectKind = 'workflow'",
+            params={"id": created["id"]})
+        assert proj.g.query(
+            "MATCH (n {id:$id}) RETURN labels(n)",
+            params={"id": created["id"]}).result_set[0][0] == ["Point", "Object"]
+
+        status = sdk._summarize_structure()
+        assert status["gate3_workflows"] == 1, (
+            f"one dual-labelled node counted {status['gate3_workflows']} times "
+            f"(the legs are not disjoint): {status}")
+        assert status["total"] == 1, status
 
 
 # ── file_jtbd ────────────────────────────────────────────────────────

@@ -31959,13 +31959,24 @@ class TortoiseSDK:
                 "RETURN count(n)",
                 params={"ks": spellings},
             ).result_set[0][0]
+            # ⛔ THE LEGS MUST BE DISJOINT: `AND NOT n:Point` excludes the
+            # `:Point:Object` node, which is a REAL production shape
+            # (`sdk.update_point` promotes a legacy point by `SET n:Object`, and
+            # probes `MATCH (n:Point:Object {id:$id})`). Without this the two legs
+            # count that one node twice — measured: one dual-labelled `workflow`
+            # node gave `gate3_workflows == 2` while `total` (Point-only) said 1,
+            # on the very surface this change exists to make honest. The rule is
+            # already written in the tree, for the same reason:
+            # `ep.py` — *"a node can carry BOTH `:Point` and `:Object` … so
+            # SUMMING per-label counts would count it twice"*. Measured: with
+            # `NOT n:Point`, that node counts once (in the Point leg) and the leg
+            # stays a labelled scan.
             # No `not_operator` on this leg: an operator is a `:Point`, so the
-            # predicate is vacuous over `:Object` (it would only add a property
-            # read per node). States it so the asymmetry is not read as an
-            # oversight.
+            # predicate is vacuous over a non-`:Point` `:Object` (it would only
+            # add a property read per node).
             object_leg = proj.g.query(
                 "MATCH (n:Object) "
-                "WHERE n.objectKind IN $ks "
+                "WHERE n.objectKind IN $ks AND NOT n:Point "
                 "RETURN count(n)",
                 params={"ks": spellings},
             ).result_set[0][0]
