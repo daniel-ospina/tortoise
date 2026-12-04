@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796394168,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-predicate-fix2-1796394168-p3725668-324c0d17",
+  "lease_until": 1796430768,
+  "pid": 3725668,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796394168,
+  "state": "RUNNING",
+  "tag": "15147-predicate-fix2",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-predicate"
+}
