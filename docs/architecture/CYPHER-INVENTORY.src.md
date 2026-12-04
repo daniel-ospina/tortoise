@@ -226,27 +226,33 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 
 | shape | total | roles |
 |---|---|---|
-| `plain` | **882** | read=595, write=287 |
+| `plain` | **884** | read=597, write=287 |
 | `adjacency` | **294** | read=193, write=101 |
 | `ep` | **32** | read=21, write=11 |
 | `ddl` | **17** | ddl=17 |
 | `traversal` | **3** | read=3 |
 | `fulltext` | **2** | read=2 |
-| `unresolved` | **105** | unresolved=105 |
+| `unresolved` | **103** | unresolved=103 |
 
-⛔ **RE-CUT AT THIS HEAD: §3's `plain` row read `875` / `read=589` at an EARLIER base, which made the
-table sum to 1,327 against that base's `sites` pin (`1,332`).** Every row above
-is now the tool's own `shape_matrix` at this tree (`--json`), and the same reading the 25 pins carry:
-`plain` **882** (`read` **595** + `write` **287**), `adjacency` **294** (193/101), `ep` **32**
-(21/11), `ddl` **17**, `traversal` **3**, `fulltext` **2**, `unresolved` **105** — which sums to
-**1,335** = `sites`, as a shape table must. The same re-cut moved the `partial` count in the prose
-below (`321` → **324**), §1's population line (`317` → **318**, the tool's own `py_files`) and §4's
-two `589` references (→ **594**, the `candidate:SQL-shaped` verdict). Every one of them is a
-PREVIOUS-base figure that no pin covers, because the pins are scalars in §0 rather than the prose
-that explains them: `--check` was GREEN at this head while all five were stale, so a reader who
-trusts the green alone is reading the older tree (#14625 review).
+⛔ **RE-CUT AT THIS HEAD, because the row had drifted TWICE: it read `875` / `read=589`
+at an earlier base (a table summing to 1,327 against that base's `sites` pin of `1,332`),
+and it then still read `882` / `read=595` with `unresolved` **105** while §0, the 25
+anchors and this branch's own narrative had already been re-cut to `884` / `597` / `103`
+by `#15117`'s two re-classifications, which this branch carries. Every row above is now
+the tool's own `shape_matrix` at this tree (`--json`), and the same reading the 25 pins
+carry: `plain` **884** (`read` **597** + `write` **287**), `adjacency` **294** (193/101),
+`ep` **32** (21/11), `ddl` **17**, `traversal` **3**, `fulltext` **2**, `unresolved`
+**103** — which sums to **1,335** = `sites`, as a shape table must. The `partial` count
+in the prose below is re-cut with it (`327` → **330**), because it is the same run's
+`partial` and that re-classification is what moved it. ⛔ The figures an EARLIER re-cut of
+this paragraph recorded belong to THAT base and stay as history: `partial` `321` → **324**,
+§1's population line `317` → **318**, and §4's two `589` references → **594**. Every one
+of them is a PREVIOUS-base figure that no pin covers, because the pins are scalars in §0
+rather than the prose that explains them: `--check` printed `25 pinned counts match`
+while §3 published all of them stale, so a reader who trusts the green alone is reading
+the older tree (#14625 review, the `#14624` class).
 
-**What the unresolved bucket is.** 105 sites hand a door a statement built where no static reader
+**What the unresolved bucket is.** 103 sites hand a door a statement built where no static reader
 can follow: a **parameter** (`def _count(proj, query: str)` in `tortoise/audit.py:247`), a
 **call-built** string (`proj.g.query(cypher, …)` where `cypher` is an argument), a helper's return
 value, or — since `#13098` review P1 — a `CALL` whose procedure NAME the text cannot prove
@@ -257,7 +263,7 @@ migration candidates: `tortoise/projection/__init__.py` loops over `("db.idx.ful
 as a `plain` READ — the one direction a verdict flips. Both of its un-folded spellings classify
 `ddl`, which is what showed the loss was in the folding and not in the DDL arm. They are not
 "probably fine" — they are exactly the sites a flip would have to re-derive by
-hand, so they are counted and named rather than classified by guesswork. 327 further sites
+hand, so they are counted and named rather than classified by guesswork. 330 further sites
 are **partial**: the literal half carries the shape (e.g.
 `"MATCH (op:Point)-[:" + safe_rel + "]->(t)"` is an adjacency read) and the digest shows `{}`/`???`
 where the folded part was.
