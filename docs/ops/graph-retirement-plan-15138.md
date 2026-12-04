@@ -380,13 +380,15 @@ and moves both the `kind='default'` row and `organizations.graph_name` in one tr
 
 ⛔ **THIS STEP IS ONE-WAY, and it is stated here rather than left to be discovered later.** The
 row step 2 demotes carries the **bare `team_{ORG}`** namespace, and the promote's own guard refuses
-that spelling: `supabase/migrations/20261102000001_graphs_promote_default.sql:288-296` accepts only
+that spelling: `supabase/migrations/20261102000001_graphs_promote_default.sql:287-296` accepts only
 `NULL`, a bare `org_{org_id}`, `org_{org_id}_…` or `team_{org_id}_…`, and **raises** otherwise —
 `hosted_api.promote_graph`'s docstring says the same (*"Anything else (a bare `team_{org_id}` …) is
 refused"*). So after this step **no product verb can promote that row back**, and the only
-disposition left for it is §5.4's tombstone → purge. The pre-step-2 dump is therefore the last copy
-that row will ever have; take it, and do not treat this step as reversible because the pointer move
-is one SQL statement.
+disposition left for it is §5.4's tombstone → purge. So the pre-step-2 dump is the last copy the
+**default-entry** path will make for that namespace — ⚠️ **not** the last copy of the row: the demoted
+row is still dumped and counted as a `custom` row (the paragraph above), so the only thing that stops
+here is the `default` entry's own copy. Take this one anyway, and do not treat this step as reversible
+because the pointer move is one SQL statement.
 
 **Do this before any sweep's output is trusted as the gate** — until it lands, `run_backup_sweep`
 backs up the residue and misses the data, and the storage meter under-reports the tenant.
