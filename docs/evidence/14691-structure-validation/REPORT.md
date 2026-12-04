@@ -1402,13 +1402,12 @@ here rather than carried). Re-derived on THIS tree by content, never summed from
 `MATCH (s:Subject {id:$sid})-[:ownedBy]->(e)` → `63788`; the last body line
 (`for row in r.result_set]`) → `63795`. The METHOD SPAN is `63699`..`63795` — 97 lines inclusive,
 UNCHANGED (`ast`: `lineno`/`end_lineno`): the move relocates the address, it does not widen the
-method. `63659` → `63699` is `+40`. The every-LIVE-citation re-point was applied to the sites below —
-and ⛔ NOT to the §4 D6 table row (`:368`), which the fifteenth entry DOES list and which this move
-left at `63659-63755`, the previous address; the seventeenth entry re-points it. That staleness is
-recorded rather than tidied, because a ledger entry that quietly inherits a stale site is the defect
-this ledger exists to name. Re-pointed here: the generated `out/t6-score.json` (re-pinned in the producer AND in its output — ⚠️ NOT re-scored: `score_t6.py` reads the live graph,
-which a documentation fold does not have, so `code_path` is a STATIC LITERAL and the output's diff is
-`git diff --numstat -- out/t6-score.json` → `1 1`), §3/A2's prose (`:221`), §7's corroboration statement (`:465`), `VERIFICATION-independent.md`
+method. `63659` → `63699` is `+40`. The every-LIVE-citation re-point was applied to the same sites
+the fifteenth entry lists: the generated `out/t6-score.json` (re-pinned in the producer AND in its
+output — ⚠️ NOT re-scored: `score_t6.py` reads the live graph, which a documentation fold does not
+have, so `code_path` is a STATIC LITERAL and the output's diff is
+`git diff --numstat -- out/t6-score.json` → `1 1`), §3/A2's prose (`:221`), the §4 D6 table row
+(`:368`), §7's corroboration statement (`:465`), `VERIFICATION-independent.md`
 (`:51`) and the two further live statements at `:875` and `:1004`. The fifteen earlier references
 above remain records of the site they were written at.
 
@@ -1422,12 +1421,13 @@ summed from the ledger: `grep -n 'def _get_owned_entities' tortoise/sdk.py` → 
 declared-orientation arm `MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)` → `64840`; the reverse arm
 `MATCH (s:Subject {id:$sid})-[:ownedBy]->(e)` → `64844`; the last body line (`for row in r.result_set]`)
 → `64851`. The METHOD SPAN is `64755`..`64851` — 97 lines inclusive, UNCHANGED, and the block is
-byte-identical to `63699..63795` (`diff` of the two ranges is empty), so the move relocates the address
+byte-identical to `63699..63795` **AT `33a6e2739a79`'s OWN TREE** (`diff` of the two ranges there is
+empty — ⛔ the identity is a fact about THAT tree, not about this head: the site has since moved again,
+and the live pin below is the one this head carries), so the move relocates the address
 and does not widen the method. `63699` → `64755` is `+1056`. The every-LIVE-citation re-point was
-applied to the same sites the sixteenth entry lists — §3/A2's prose (`:221`), §7's corroboration
-statement (`:465`), `VERIFICATION-independent.md` (`:51`) and the two
-further live statements at `:875` and `:1004` — PLUS the §4 D6 table row (`:368`), which the
-sixteenth move left stale and this one re-points, and the `code_path` literal in the producer
+applied to the same sites the sixteenth entry lists: §3/A2's prose (`:221`), the §4 D6 table row
+(`:368`), §7's corroboration statement (`:465`), `VERIFICATION-independent.md` (`:51`) and the two
+further live statements at `:875` and `:1004` — plus the `code_path` literal in the producer
 `score_t6.py` and its generated `out/t6-score.json`. ⚠️ THE JSON WAS NOT RE-SCORED, and the reason is
 stated rather than papered over: `score_t6.py` reads the live graph, which this documentation fold does
 not have. `code_path` is a STATIC LITERAL in the producer and not a measurement, so the re-pin is
