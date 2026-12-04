@@ -686,9 +686,10 @@ version: 1
 # `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. Both this head and
 # `origin/main` emit the same `795.2 / 795.3` partition — the re-derived sentence above states that
 # once.
-# ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
-# ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
-# `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
+# ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED ROWS either: `_row_claims` does read them (the
+# files are named in the graded clause), but `_carry_row_claims` reads a weight only in its OWN
+# spelling — the `carry`-run form the `tests/test_14371_offline_embed_json.py` sentence below uses —
+# and no added row here is stated in that form, so a seconds figure beside one would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
 # landing changed is `surfaces`, by those three `core` registrations only — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the
