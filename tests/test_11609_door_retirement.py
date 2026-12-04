@@ -1802,31 +1802,40 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "in-process is the conversion that clears it. Re-measure reasons 1, 3 and 4"
         )
 
-    def test_no_rest_route_carries_a_structured_bundle(self):
-        """Reason 3 — there is no REST destination, so archiving removes the only path."""
+    def test_the_rest_bundle_route_that_cleared_reason_three_is_the_named_one(self):
+        """Reason 3 — CLEARED by #14919 / PR #15164, re-measured rather than deleted.
+
+        The leg used to assert that NO module under `tortoise/` served an `ingest` route.
+        That was reason 3 ("no REST destination, so archiving removes the only path") as a
+        measurement, and it went RED on this tree for the right reason: `POST
+        /v1/graphs/{graph_id}/ingest` now exists.
+
+        ⛔ A CLEARED REASON IS NOT A DELETED GATE. The door is still held — on reason 2, the
+        caller — so deleting the leg would leave nothing grading the surface that cleared
+        reason 3. This version measures the SAME population and grades the new state:
+        EXACTLY ONE bundle route exists, it is the #14919 one, and its handler performs the
+        approved write. A SECOND, undeclared ingest route — the shape a future lane would
+        add while this door is still held — reds here.
+        """
         from pathlib import Path
 
         root = Path(__file__).resolve().parent.parent / "tortoise"
-        # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review).
-        # This was a literal `("hosted_api.py", "selfhost_api.py")` — a subset of the modules
-        # that declare write routes. `tortoise/selfhost.py` mounts its own `FastAPI()` app, so
-        # a bundle route added THERE was graded by nothing (measured: all four legs stayed
-        # green). The scan is now recursive and receiver-agnostic, and both halves are pinned
-        # so a NEW module reds here instead of escaping.
+        # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review) —
+        # unchanged: a new route-bearing module is ungraded until it is listed here.
         modules, dynamic = _route_modules(root)
         assert modules == ("hosted_api.py", "selfhost_api.py"), (
             f"the route-bearing module population moved: {modules}. This leg grades every "
             "module that declares a post/put/patch route, so a new one is ungraded until it "
-            "is listed here — re-measure reason 3 against it before archiving the door"
+            "is listed here — re-measure reason 3 against it"
         )
         assert dynamic == ("tool_registry.py",), (
             f"dynamic route registration moved: {dynamic}. `add_api_route`/`add_route` with a "
             "NON-literal path cannot be graded by this leg, so those modules are pinned here "
             "rather than skipped silently — re-measure reason 3 against the new one"
         )
-        # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
-        # `selfhost_api.py` mounts on a `router` (measured — an `@app.`-only pattern matched
-        # ZERO of its 9 route decorators and made this leg a green that graded nothing).
+        # ⛔ BOTH decorator families, for the reason the original legs state: `hosted_api.py`
+        # mounts on `app`, `selfhost_api.py` on a `router`.
+        ingest_routes: dict[str, list[str]] = {}
         for module in modules:
             src = (root / module).read_text()
             routes, non_literal = _route_paths(src)
@@ -1834,8 +1843,6 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 f"no post/put/patch route was parsed out of `{module}` — this leg would grade "
                 "nothing, which is worse than not having it"
             )
-            # ⛔ A LITERAL-PATH SUBSET IS NOT A COMPLETE READ: a route written
-            # `@app.post(PATH_CONST)` has no literal path, so it would be silently ungraded.
             assert not non_literal, (
                 f"`{module}` has post/put/patch decorator(s) with no literal path "
                 f"({non_literal}) — this leg cannot read them, so a new route could look "
@@ -1843,26 +1850,39 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 "constant"
             )
             hits = sorted(r for r in routes if "ingest" in r.lower())
-            assert not hits, (
-                f"`{module}` now serves {hits}. That is a REST route for the structured "
-                "bundle, which may clear ONE of the four reasons this door is held for "
-                "(reason 3) — ⛔ NOT the blocker as a whole: reason 4 (the route must file "
-                "its record under the SAME tenant it wrote) is still a DESIGN (#9188, "
-                "#14919). Re-measure reasons 1, 2 and 4 before archiving; archiving on "
-                "this red alone would move the writer under a wrong-tenant write"
-            )
-            # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
-            # The semantic legs below are the real claim — and they run over their OWN
-            # population (every module that names either seam), NOT over `modules`.
+            if hits:
+                ingest_routes[module] = hits
+        assert ingest_routes == {"hosted_api.py": ["/v1/graphs/{graph_id}/ingest"]}, (
+            "the bundle-ingest route population moved: "
+            f"{ingest_routes}. Reason 3 is CLEARED by exactly ONE route, `POST "
+            "/v1/graphs/{graph_id}/ingest` in `hosted_api.py` (#14919 / PR #15164), which "
+            "files its record tenant deliberately (reason 4). A second ingest route — or this "
+            "one moving/being renamed — changes what the held door's remaining reason (2, the "
+            "caller) is being held against. Re-measure all four before archiving"
+        )
+        # The route is the REASON-3 CLEARING EVIDENCE only because its handler performs the
+        # approved write. Graded as a CALL (`_called_attributes`), so prose naming the method
+        # cannot green it and a real call cannot avoid it.
+        handler_calls = _called_attributes((root / "hosted_api.py").read_text())
+        assert "write_knowledge_batch" in handler_calls, (
+            "`hosted_api.py` no longer CALLS the approved `write_knowledge_batch` — if the "
+            "ingest route writes some other way, reason 3 is NOT cleared by it and this "
+            "table's remaining-reason claim is wrong. Re-measure reasons 2 and 4"
+        )
 
-    def test_no_module_but_the_declaration_calls_the_structured_bundle_write(self):
-        """Reason 3, semantic half — graded over EVERY module, not only route-bearing ones.
+    def test_the_only_module_calling_the_structured_bundle_write_is_the_ingest_route(self):
+        """Reason 3, semantic half — CLEARED, and re-graded against the route that cleared it.
 
-        ⛔ This lived inside the route loop, so it inherited that loop's population — which
-        excluded `tortoise/selfhost.py`, a module that mounts its own `FastAPI()` app but
-        declared only `@app.get` routes. A `write_knowledge_batch` call added there left every
-        leg green (#11609 lane P17 review, measured). The gate here is the TOKEN, so a call
-        cannot be missing from the population the way it can be missing from a typed list.
+        The leg used to assert that NO module under `tortoise/` CALLED the approved
+        `write_knowledge_batch` (or the engine's `_ingest`), i.e. that the structured bundle
+        had no in-process wire path. `tests/test_14919_rest_ingest.py`'s route is exactly such
+        a path, so the assertion went red on this tree.
+
+        ⛔ THE GATE IS KEPT AND NARROWED, not deleted: the ONE module allowed to call the
+        approved write is `hosted_api.py`, and it is allowed BECAUSE it serves the ingest
+        route that cleared reason 3. A second module reaching the write reds with the original
+        message — that is the shape a half-finished conversion takes (a helper, a selfhost
+        route, a script), and it is the state in which archiving this door would be wrong.
         """
         from pathlib import Path
 
@@ -1880,28 +1900,37 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "no module under `tortoise/` names either seam — this leg would grade nothing, "
             "which is worse than not having it"
         )
+        # ⛔ THE ALLOWLIST IS ONE MODULE, and its justification is the route, not a preference:
+        # the route-name leg above has already pinned that the only bundle route is #14919's.
+        INGEST_ROUTE_MODULE = "hosted_api.py"
         for module, src in _call_population(root):
-            # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review). This was
-            # `assert "write_knowledge_batch" not in src`, a whole-file SUBSTRING test: any
-            # comment or docstring naming the destination — which this repo writes constantly
-            # — redded the leg with a message saying the module now *calls* it, so the leg
-            # published a false claim about a route that did not exist. Parsing the module for
-            # CALLS fixes both halves: prose cannot red it, and a real call cannot avoid it.
+            # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review): prose naming the
+            # destination must not red the leg, and a real call must not avoid it.
             called = _called_attributes(src)
-            assert "write_knowledge_batch" not in called, (
-                f"`{module}` calls the approved `write_knowledge_batch`. That may clear ONE "
-                "of the four reasons this door is held for (reason 3) — ⛔ NOT the blocker as "
-                "a whole: re-measure reasons 1, 2 and 4, and note that a live caller still "
-                "reads this door. Archiving on this red alone removes the only path it has"
+            hits = [
+                name for name in ("write_knowledge_batch", "_ingest")
+                if name in called
+            ]
+            if not hits:
+                continue
+            assert module == INGEST_ROUTE_MODULE, (
+                f"`{module}` calls {hits} — the approved structured-bundle write, outside "
+                f"`{INGEST_ROUTE_MODULE}`. Reason 3 was cleared by ONE named route "
+                "(`POST /v1/graphs/{graph_id}/ingest`, #14919 / PR #15164); a second caller "
+                "is a different wire path for the same bundle, and this door is still held "
+                "on reason 2 (the caller). Re-measure all four before archiving — archiving "
+                "on a second half-built path moves the writer under a wrong-tenant write"
             )
-            # ⛔ Also graded on the CALL, receiver-agnostically: the literal `"sdk._ingest("`
-            # this replaces was bound to the name `sdk`, so `_data_sdk(req)._ingest(…)`,
-            # `graph._ingest(…)` or `engine._ingest(…)` evaded it.
-            assert "_ingest" not in called, (
-                f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
-                "structured bundle exists that is not a named REST ingest route. Read it "
-                "before concluding the door still needs to exist"
-            )
+        # ⛔ AND THE ALLOWED MODULE MUST NOT CALL `_ingest` DIRECTLY: it must go through the
+        # approved `write_knowledge_batch` row, which is what makes it a REST replacement for
+        # the door rather than a second engine back door.
+        direct = _called_attributes((root / INGEST_ROUTE_MODULE).read_text())
+        assert "_ingest" not in direct, (
+            f"`{INGEST_ROUTE_MODULE}` calls the engine's `_ingest` directly — the ingest "
+            "route must perform the APPROVED `write_knowledge_batch` write (row 13), which "
+            "is the whole reason it stands in for `tortoise_ingest`. Read it before "
+            "concluding the door still needs to exist"
+        )
 
     def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
         """Reason 4 — and the one that makes the REST route a DESIGN, not a wrapper.
