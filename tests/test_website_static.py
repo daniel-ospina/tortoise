@@ -19471,30 +19471,36 @@ class TestHeroVideoFullscreenLetterboxes:
     * ⚠️ A DIGIT-FINAL COMPOUND (`h1`, `.a0`) IS CREDITED and a DIMENSION (`1a`)
       is refused — the ident-TOKEN test decides, not the last character. A
       compound that is ITSELF invalid for grammar reasons this reader does not
-      model (`.0a >\!x`, a class name starting with a digit) is REFUSED only
+      model (`.0a >\\!x`, a class name starting with a digit) is REFUSED only
       when the invalid component is the LAST one: the token-start guard reads
-      ONE character, so `*a1#b0 >\!x`, `.0a.b1 >\!x` and `a1..b2 >\!x` are
+      ONE character, so `*a1#b0 >\\!x`, `.0a.b1 >\\!x` and `a1..b2 >\\!x` are
       Chrome n=0 and still CREDITED. ⛔ AND THE RULE RUNS ON THE COMBINATOR PATH
       ONLY — on the DESCENDANT path even the last-component case is credited
-      (`*a1 \!x`, `[data-x]a1 \!x`, `:is(.x)a1 \!x`, `[a]b \!x`, all n=0).
+      (`*a1 \\!x`, `[data-x]a1 \\!x`, `:is(.x)a1 \\!x`, `[a]b \\!x`, all n=0).
       ⛔ AND `:`/`&` ARE ALLOWED AS COMPOUND STARTS ON PURPOSE: refusing them
-      would over-block `#video:fullscreen >\!x` and `:hover >\!x` (n=1), so the
+      would over-block `#video:fullscreen >\\!x` and `:hover >\\!x` (n=1), so the
       price is that an UNSUPPORTED pseudo-class (`:abc`, `:a1`) or a nesting
-      selector followed by a type (`&a1`) is n=0 and credited. Every family in
-      this bullet is a FALSE PASS, PRE-EXISTING and identical at base, and all
-      of it is #15156 — so "every residual here is a refusal" (the text this
-      bullet replaced) is NOT true. `::before \!x` is a further false PASS from
+      selector followed by a type (`&a1`) is n=0 and credited. ⛔ THOSE THREE
+      FAMILIES ARE FALSE PASSES, PRE-EXISTING and identical at base — but NOT
+      everything in this bullet is: `.0a >\\!x` itself is CORRECTLY REFUSED
+      (the fix this PR makes), so read the bullet as two halves, not one. Only
+      the false-PASS half is #15156. `::before \\!x` is a further false PASS from
       a different root (pseudo-element placement), declared there too.
     * ⚠️ AN ESCAPED SPACE BEFORE A COMBINATOR IS REFUSED although Chrome KEEPS
-      the rule: `\ >\!x` and `-\ >\!x` are n=1, and the run walk stops at the
+      the rule: `\\ >\\!x` and `-\\ >\\!x` are n=1, and the run walk stops at the
       escaped space, so the escape is judged dangling. The DESCENDANT form is
-      credited correctly (`\ \!x`, `-\ \!x` are n=1 and CREDITED), so this is
-      confined to the combinator look-back. ⛔ AND THE SAME ASYMMETRY HITS THE
-      `-` ESCAPE ON THE DESCENDANT PATH: `-\31 \!x` is n=1 and REFUSED while
-      `-\a \!x` is credited, because the descendant run walk excludes `\` and
-      sees only a trailing letter — the combinator branch implements §4.3.9's
-      `-`+escape clause and that one does not. Both are REFUSALS, never a false
-      PASS.
+      credited correctly (`\\ \\!x`, `-\\ \\!x` are n=1 and CREDITED), so that
+      half is confined to the combinator look-back. ⛔ AND THE `-`/`\\` FAMILY IS
+      WIDER THAN ONE SHAPE ON THE DESCENDANT PATH: that walk's character set
+      has NO `\\`, so the run is cut AT the backslash and `run[0]` is the
+      ESCAPED CODE POINT's first character rather than the ident's start — a
+      letter passes (`-\\a \\!x`, Chrome n=1, CREDITED) while a digit does not
+      (`-\\31 \\!x`, `-\\4a \\!x`, `\\61 \\!x`, `\\# \\!x` — all Chrome n=1, all
+      REFUSED; several are newly refused relative to `origin/main`, which
+      CREDITED them). The combinator branch treats `\\` as an ident start
+      (`\\61 >\\!x` is CREDITED), which is why the two paths disagree. Every
+      member is a REFUSAL, never a false PASS, and the family is enumerated in
+      #15156 rather than here.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
