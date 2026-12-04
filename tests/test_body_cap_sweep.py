@@ -712,6 +712,9 @@ class TestMiddlewareScopeIsExact:
         "/v1/packs/manifests": "upload_pack_manifest",
         "/webhooks/stripe": "webhooks_stripe",
         "/v1/organizations/{org_id}/import": "_read_import_body",
+        # #14919: the REST ingest route reads its body through the handler-side
+        # cap, so the middleware must not pre-read (and buffer) it first.
+        "/v1/graphs/{graph_id}/ingest": "ingest_graph_bundle",
     }
 
     #: Path families exempt wholesale because the mounted sub-app still owns

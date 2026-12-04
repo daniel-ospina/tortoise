@@ -11,6 +11,13 @@ What each test FAILS ON:
 * **the write contract** — the route performs the SAME write the door did:
   `TortoiseSDK.write_knowledge_batch` → `_ingest`, with bulk granularity and
   content-hash dedup. A re-send folds instead of duplicating.
+* **the R1 abuse record** — the door's `_quota_gated` did three things, not two:
+  quota pre-gate, write-op increment, AND a WEIGHTED `EVENT_POINT_CREATE` per
+  call (`abuse_weight=lambda r, a, k: int(((r or {}).get("created") or
+  {}).get("points") or 0))`). A route that meters the write and forgets the
+  abuse weight is a silent capability loss exactly of the kind #14919's
+  acceptance forbids, and no sibling comparison catches it (`/v1/points` records
+  `1`, the capture path weights by conversation length).
 * **the tenant rule (P0)** — a per-graph write files the record under the SAME
   `(org_id, graph_id)` it wrote, resolved from the TARGET and scope-limited to the
   caller's org. ⛔ The naive version of this is silently wrong: `graph_metadata`
@@ -200,6 +207,53 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
     assert again.status_code == 200, again.text
     assert again.json()["created"]["points"] == 0, again.json()["created"]
     assert again.json()["deduped"]["points"] == 1, again.json()["deduped"]
+
+
+def test_the_route_records_the_r1_point_create_the_door_did(sb, monkeypatch):
+    """The archived door recorded a WEIGHTED `point_create` event; so must this.
+
+    `tortoise_ingest` wrapped `_ingest` in
+    `_quota_gated(..., abuse_weight=lambda r, a, k: int(((r or {}).get("created") or {}).get("points") or 0))`,
+    so besides the quota pre-gate and the write-op increment it recorded an
+    `EVENT_POINT_CREATE` of weight = the Points CREATED. #14919's acceptance is
+    "the door drops with no capability loss", so a route that meters the write
+    and forgets the abuse weight is a silent capability loss — and one no
+    comparison with its REST siblings catches, because they each weight
+    differently (`/v1/points` records `1` per call, the capture path weights by
+    conversation length).
+
+    The weight is the CREATED count, not the bundle size: the door's own callable
+    reads `result["created"]["points"]`, so a dedup-only re-send records zero.
+    Asserted rather than assumed — `record_point_create` no-ops on `n <= 0`, so a
+    route that passed the bundle size instead would over-count every re-send and
+    still look right on the first call.
+
+    Falsified: delete the `_abuse_record_points` call from the handler and `seen`
+    is `[]`.
+    """
+    tc, _fake = sb
+    seen: list[int] = []
+
+    async def _spy(_request, _org, n):
+        seen.append(n)
+
+    monkeypatch.setattr(ha, "_abuse_record_points", _spy)
+    _as(_credential())
+    content = "a statement that must count toward the org R1 window"
+    first = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                    json={"bundle": _bundle(content), "promotion_policy": "auto"})
+    assert first.status_code == 200, first.text
+    assert first.json()["created"]["points"] == 1, first.json()["created"]
+    assert seen == [1], (
+        f"the door's R1 point_create event was not recorded by the route: {seen!r}")
+
+    again = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                    json={"bundle": _bundle(content), "promotion_policy": "auto"})
+    assert again.status_code == 200, again.text
+    assert again.json()["created"]["points"] == 0, again.json()["created"]
+    assert seen == [1, 0], (
+        f"the recorded weight must be the CREATED count, not the bundle size — "
+        f"a dedup-only re-send weights 0: {seen!r}")
 
 
 def test_the_default_graph_is_addressed_by_the_sentinel_the_list_publishes(sb):
