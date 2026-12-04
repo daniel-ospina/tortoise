@@ -863,11 +863,19 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     # `  : ${x:-$(case q in $(((1+2)))) echo } ;; esac)}` (len 49,
                     # `bash -n -c` rc 0): 49 == len WITH this guard, 39 without it — the
                     # guard is what the row `test_an_arithmetic_pattern_inside_a_case_keeps
-                    # _the_extent` grades, and removing it reds that row AND
-                    # `test_the_unmodelled_nested_case_in_a_pattern_substitution_refuses`
-                    # — measured, **2 failed** (#15098 review round 9, P2: an earlier form of
-                    # this sentence claimed "that row and nothing else", which under-reported
-                    # the guard's grading coverage by one row).
+                    # _the_extent` grades, and removing it reds THAT row and nothing else —
+                    # measured at this head: `1 failed, 184 passed`. ⛔ It read "**2 failed**"
+                    # until round 13, and that spelling was TRUE when written (round 9:
+                    # `2 failed, 183 passed` on `12dda80b`, the arithmetic row plus
+                    # `test_the_unmodelled_nested_case_in_a_pattern_substitution_refuses`) —
+                    # round 12's explicit `_pat_sub` refusal now catches that row
+                    # INDEPENDENTLY of this guard, so it no longer tracks it. The parenthetical
+                    # that used to sit here called "that row and nothing else" an under-report;
+                    # at this head it is the accurate reading (#15098 review round 13, P2 —
+                    # MEASURED: the same mutant on both heads, `2 failed` then, `1 failed` now).
+                    # ⛔ DISABLING THE WHOLE GUARD (`if False and …`) is a DIFFERENT mutant and
+                    # reads `2 failed` (this row plus `…pattern_group…`) — not the one this
+                    # sentence names.
                     # The review that found this measured 14/663 mismatches over a corpus of
                     # `bash -n`-clean `${x:-$(case …)}` lines, every one this spelling.
                     #
