@@ -18,6 +18,16 @@ postgres=# select rolname, rolbypassrls, rolsuper from pg_roles
 
 ## 1. A row exists — as the owner
 
+⚠️ **Prerequisite, labelled rather than elided:** both inserts below are FK-bound to tenant rows this
+instance had already created — `node_identity.org_id` → `public.organizations(id)`, and
+`point.(org_id, graph_id)` → `public.graphs(org_id, id)`
+(`supabase/migrations/20261012000001_record_event_stream.sql:53`, `:70`;
+`20261012000003_record_epistemic.sql:183`). No migration seeds a `graphs` row for a hand-picked
+`g_<hex>`: `20261028000001_graphs_default_row_stable_id.sql:133-146` inserts only `g_<random hex>` for
+orgs carrying a `graph_name`. A reader replaying this on a fresh scratch database must create the
+`organizations` and `graphs` rows **first**, or step 1 fails with `23503` (`insert or update on table
+"point" violates foreign key constraint`).
+
 ```sql
 postgres=# insert into public.node_identity (org_id, graph_id, node_label, node_key)
            values ('org_aaa…','g_2b7e4c9d1a6f8035','Point','p_1');

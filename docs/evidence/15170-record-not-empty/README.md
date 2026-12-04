@@ -151,8 +151,10 @@ SELECT count(DISTINCT graph_id) FROM public.point;
 COMMIT;
 ```
 
-or, preferably, use a door that already does this — `python -m tortoise record-reconcile --journal
-<path>` (read door) or `tools/record_runner.py status`. ⛔ **Do not "fix" the read side into an error:**
+or, preferably, use a door that already does this — `python -m tortoise record-reconcile --db <falkordb
+URI> --org <org_id> --graph <graph_id>` (read door; all three are REQUIRED arguments — `--journal` is an
+additional optional leg, not the command) or `tools/record_runner.py status`. ⛔ **Do not "fix" the read
+side into an error:**
 the policies are pinned precisely so that changing this signature is a red test, not a surprise at
 cutover (`20261025000001_record_tenancy_role_and_guc.sql`, item 4, final sentence).
 
@@ -286,7 +288,9 @@ instrument that returns zero by design"** — §2/§5.
 ---
 
 ⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
-fetched here anonymously; `docs/infra-runbook.md` §9 owns the operator procedure.
+fetched here anonymously; `docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record",
+and the record's connecting role is documented under `## Secrets Matrix` at `docs/infra-runbook.md:5800`
+("The record's connecting role").
 
 ### The signal, run
 

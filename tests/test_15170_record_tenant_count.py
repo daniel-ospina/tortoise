@@ -274,6 +274,26 @@ def test_a_half_tenant_is_usage_error_not_an_unscoped_count(armed):
     assert "conn" not in armed, "a refused half must not open a connection"
 
 
+def test_a_negative_residency_is_a_usage_error(armed):
+    """`-5` must not become an honest-looking non-verdict (#15176 review, P3).
+
+    Without the type check, a negative count flows into `verdict_for` as "the
+    graph has no rows" and is reported `EMPTY-SCOPE-UNJUDGED`/exit 0 — a nonsense
+    residency filed as an honest non-verdict, in a tool whose thesis is "never
+    turn a not-measured into a zero".
+    """
+    import pytest
+
+    with pytest.raises(SystemExit) as exc:
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--graph-resident", "-5"])
+    assert exc.value.code == rtc.EXIT_USAGE
+    assert "conn" not in armed, "a refused residency must not open a connection"
+    # 0 stays legal: an empty graph is a coherent pair, not a usage error.
+    assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                     "--graph-resident", "0"]) == rtc.EXIT_OK
+
+
 def test_scope_connection_is_the_only_scoper():
     """Source-level: the predicate must not be re-implemented in the tool.
 

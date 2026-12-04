@@ -62,7 +62,8 @@ Exit codes
        tables have none
     4  the record is NOT ARMED (no `TORTOISE_RECORD_DSN`) — a named state, and
        emphatically not a zero
-    2  usage: a tenant half was empty, or the DSN is malformed
+    2  usage: a tenant half was empty, `--graph-resident` was negative, or the
+       DSN is malformed
     1  the record could not be read (connect, posture refusal, statement error)
 
 ⛔ Never report exit 0 from this tool as "the record is healthy" without reading
@@ -109,6 +110,29 @@ EXIT_GAP = 3
 EXIT_NOT_ARMED = 4
 
 
+def _non_negative_int(text: str) -> int:
+    """`--graph-resident` is a COUNT of nodes: a negative value is a usage error.
+
+    \u26d4 Not clamped, not ignored (`#15176` review, P3). `type=int` alone accepted
+    `-5`, which then flowed into `verdict_for` as "the graph has no rows" and was
+    reported `EMPTY-SCOPE-UNJUDGED`/exit 0 \u2014 a nonsense residency printed as an
+    honest non-verdict, in a tool whose whole thesis is "never turn a
+    not-measured into a zero". A usage error is the only honest answer to a
+    residency that cannot describe a graph.
+    """
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not an integer") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(
+            f"{value} is not a node count \u2014 a graph cannot hold a negative "
+            "number of nodes, and accepting it would file a nonsense residency "
+            "as an honest non-verdict")
+    return value
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="record_tenant_count",
@@ -124,7 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "replace, so there is no 'all orgs' mode.")
     p.add_argument("--graph-id", required=True,
                    help="the tenant graph_id (`public.graphs.id`, `g_<hex>`)")
-    p.add_argument("--graph-resident", type=int, default=None,
+    p.add_argument("--graph-resident", type=_non_negative_int, default=None,
                    metavar="N",
                    help="how many nodes the GRAPH holds for this tenant. "
                         "Supplying it turns the count into a verdict "
