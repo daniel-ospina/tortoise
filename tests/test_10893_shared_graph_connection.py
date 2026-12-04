@@ -1,0 +1,362 @@
+"""#10893: the hosted read path reuses ONE graph CONNECTION per endpoint.
+
+THE DEFECT, MEASURED. `hosted_api._data_sdk` builds a fresh `TortoiseSDK` per
+request, so every request built its own graph client and paid a full transport
+setup: on the `rediss://` lane that is `ssl.create_default_context()` ->
+`load_default_certs()` (a re-parse of the whole system CA bundle — 297 files in
+the deployed image, measured at 14 ms p50 / 92 ms p95 per call at a 0.2-cpu
+quota and 93 ms p50 / 186 ms p95 at 0.125, which brackets a Fly `shared` 2x
+machine) followed by a TCP connect, a TLS handshake and the `Is_Sentinel` INFO.
+The deployed box's own loop-block sampler caught exactly that stack on the
+single event loop at `loop_age_s: 5.436` (`/health` ->
+`loop_blocks.last.frames`, 2026-12-04T03:14:47Z) — every concurrent request
+waits behind it, which is the shape of the 6 s read #10893 reports.
+
+WHAT IS PINNED HERE, AND WHAT DELIBERATELY IS NOT. These tests assert the
+TRANSPORT SHARING (how many clients are built for N projections, and what may
+and may not be shared), never a wall clock: a latency margin is not a
+mechanism. The end-to-end before/after over a real `rediss://` lane is the
+measurement record on the PR, not a unit test — a loopback lane cannot
+reproduce a 297-file CA parse.
+
+⛔ THE THREE THINGS THAT MUST STAY UNSHARED, because each is a way this fix
+could corrupt data rather than merely fail:
+
+* the GRAPH — a shared client must not make two tenants share a graph handle;
+* the CREDENTIAL — a pool is authenticated at connect time, so two passwords
+  must never meet on one entry;
+* the SOCKET BOUND — a client built under another lane's `socket_timeout` would
+  silently apply someone else's budget (#2969's property).
+"""
+import pytest
+
+from tortoise import projection as proj_mod
+
+_URI_ERRORS = ("docker://", "redis://", "rediss://")
+
+
+@pytest.fixture(autouse=True)
+def _clean_shared_clients():
+    """A process-global cache must not leak across tests."""
+    proj_mod.reset_shared_server_clients()
+    yield
+    proj_mod.reset_shared_server_clients()
+
+
+class _FakeClient:
+    """A client that builds nothing and connects to nothing."""
+
+    def __init__(self, host, port, **kwargs):
+        self.host = host
+        self.port = port
+        self.kwargs = kwargs
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture()
+def fake_clients(monkeypatch):
+    """Replace the construction seam: these pins are about the CACHE, not a store.
+
+    A real `guarded_client` probes the server (`MODULE LIST`) inside its
+    constructor — that probe IS the per-request connect this change removes —
+    so a cache-identity test must not depend on a reachable graph store.
+    """
+    built = []
+
+    def factory(base, *args, **kwargs):
+        client = _FakeClient(*args, **kwargs)
+        built.append(client)
+        return client
+
+    monkeypatch.setattr(proj_mod, "guarded_client", factory)
+    return built
+
+
+def _lane():
+    """The server lane the suite was started with, or skip.
+
+    These pins need a HOST-lane projection, which is what the hosted data plane
+    uses; the default pytest lane supplies `TORTOISE_DB_URI` (epic #1647 P4),
+    so this is available in CI and skipped only where no server lane exists.
+    """
+    import os
+
+    uri = os.environ.get("TORTOISE_DB_URI") or ""
+    if not uri.startswith(_URI_ERRORS):
+        pytest.skip("needs a docker:// TORTOISE_DB_URI server lane")
+    return proj_mod.resolve_db_endpoint(uri, "test_shared_conn_probe")
+
+
+def _projection(graph_name: str, *, endpoint=None):
+    ep = endpoint or _lane()
+    return proj_mod.FalkorProjection(
+        host=ep.host, port=ep.port, username=ep.username,
+        password=ep.password, ssl=ep.ssl, graph_name=graph_name,
+        skip_health_check=True, ensure_indexes=False)
+
+
+def test_one_client_is_built_for_many_projections(monkeypatch):
+    """THE MECHANISM. N projections on one endpoint build ONE graph client."""
+    ep = _lane()
+    built = []
+    real = proj_mod.guarded_client
+
+    def counting(*args, **kwargs):
+        client = real(*args, **kwargs)
+        built.append(client)
+        return client
+
+    monkeypatch.setattr(proj_mod, "guarded_client", counting)
+    projections = [_projection(f"test_shared_conn_many_{i}", endpoint=ep)
+                   for i in range(5)]
+    assert len(built) == 1, (
+        f"one endpoint must build ONE connection, built {len(built)} — a "
+        f"per-request client is the #10893 defect")
+    assert len({id(p.db) for p in projections}) == 1
+    # …and the projections really are DISTINCT objects on that one client
+    assert len({id(p) for p in projections}) == 5
+
+
+def test_a_shared_client_serves_a_later_projection_after_an_earlier_close():
+    """The second request must not have to rebuild the transport.
+
+    CAUSAL, not a wall clock: the SOCKET OBJECT identity across the pair. If
+    `close()` reached the shared pool it would `disconnect()`, every live
+    connection's `_sock` would be None, and the next checkout would have to
+    build a NEW socket — which is precisely the per-request transport setup
+    this change removes. So the assertion is that the pool still holds the very
+    same socket after a projection on it was closed.
+    """
+    ep = _lane()
+    first = _projection("test_shared_conn_seq", endpoint=ep)
+    first.g.query("RETURN 1")
+    client = first.db
+    pool = client.connection.connection_pool
+    conn = pool.get_connection()
+    socket_before = conn._sock
+    pool.release(conn)
+    assert socket_before is not None
+
+    first.close()
+
+    second = _projection("test_shared_conn_seq", endpoint=ep)
+    assert second.db is client, "the same client must serve the second request"
+    conn2 = pool.get_connection()
+    try:
+        assert conn2._sock is socket_before, (
+            "closing a projection disconnected the shared pool: the next "
+            "request rebuilt the transport (#10893)")
+    finally:
+        pool.release(conn2)
+
+
+def test_each_projection_still_selects_its_own_graph():
+    """Sharing the CONNECTION must not share the GRAPH.
+
+    The cache key deliberately omits the graph name, so the tenancy isolation
+    has to be carried by the per-projection `select_graph(graph_name)`.
+    """
+    ep = _lane()
+    a = _projection("test_shared_graph_alpha", endpoint=ep)
+    b = _projection("test_shared_graph_beta", endpoint=ep)
+    assert a.db is b.db, "the connection is shared"
+    assert a.g.name == "test_shared_graph_alpha"
+    assert b.g.name == "test_shared_graph_beta"
+    assert a.g is not b.g
+
+
+def test_closing_a_projection_leaves_the_shared_pool_open(monkeypatch):
+    """A per-request close must NOT disconnect a pool other requests are using.
+
+    `close()` is a pool `disconnect()`. If it ran on a shared client, every
+    in-flight request's socket would be dropped and the next request would
+    rebuild the transport — the defect, one request later.
+    """
+    ep = _lane()
+    closes = []
+    a = _projection("test_shared_close_probe", endpoint=ep)
+    monkeypatch.setattr(a.db, "close", lambda *args, **kw: closes.append(1))
+    b = _projection("test_shared_close_probe", endpoint=ep)
+    a.close()
+    assert closes == [], "a shared connection must not be closed by a projection"
+    # …while the OTHER half of close() still runs: the projection is inert.
+    assert a._closed is True
+    assert b._closed is False
+
+
+def test_a_client_the_projection_owns_is_still_closed(monkeypatch):
+    """The skip is CONDITIONAL — an own-client projection still closes it.
+
+    Without this, 'never close the db' would pass the test above and leak the
+    embedded lane's redislite daemon.
+    """
+    from tortoise.monitoring import metrics  # noqa: F401  (import sanity)
+    ep = _lane()
+    closes = []
+    p = _projection("test_shared_close_control", endpoint=ep)
+    p._db_shared = False            # the embedded / own-client shape
+    monkeypatch.setattr(p.db, "close", lambda *args, **kw: closes.append(1))
+    p.close()
+    assert closes == [1]
+
+
+def test_an_over_cap_projection_closes_its_own_client(monkeypatch):
+    """END-TO-END ownership: an uncached client is the projection's to close.
+
+    Pins the rule at the seam the previous test pins at the cache: with the cap
+    at 0 nothing is published, so `close()` must still disconnect. A host branch
+    that marked itself shared unconditionally left this green-only-by-luck (the
+    close simply never ran) and leaked the pool until GC.
+    """
+    ep = _lane()
+    monkeypatch.setattr(proj_mod, "_SHARED_SERVER_CLIENTS_CAP", 0)
+    closes = []
+    p = _projection("test_shared_conn_over_cap", endpoint=ep)
+    assert getattr(p, "_db_shared", False) is False, (
+        "an uncached client must not be marked shared")
+    monkeypatch.setattr(p.db, "close", lambda *args, **kw: closes.append(1))
+    p.close()
+    assert closes == [1], "an uncached client must be closed by its projection"
+
+
+def test_a_different_credential_never_shares_a_connection(fake_clients):
+    """A pool is authenticated at connect time — two passwords must not meet.
+
+    The dangerous direction: with the password out of the key, the second
+    tenant's queries would run on a connection opened with the FIRST's
+    credential.
+    """
+    one = proj_mod.shared_server_client("graph.example", 6379,
+                                        username="u", password="one", ssl=True)
+    two = proj_mod.shared_server_client("graph.example", 6379,
+                                        username="u", password="two", ssl=True)
+    assert one is not two
+    assert proj_mod.shared_server_client(
+        "graph.example", 6379, username="u", password="one", ssl=True) is one
+
+
+def test_a_different_socket_bound_never_shares_a_connection(monkeypatch, fake_clients):
+    """A different read bound is a different connection (#2969's property)."""
+    monkeypatch.setenv("TORTOISE_DB_SOCKET_TIMEOUT", "10")
+    short = proj_mod.shared_server_client("graph.example", 6379, ssl=True)
+    monkeypatch.setenv("TORTOISE_DB_SOCKET_TIMEOUT", "120")
+    long = proj_mod.shared_server_client("graph.example", 6379, ssl=True)
+    assert short is not long
+
+
+def test_the_retry_policy_does_not_split_the_key(monkeypatch):
+    """Regression pin: the key must not embed a live object's ADDRESS.
+
+    The first shape of this fix keyed on `str()` of the `Retry` object, whose
+    default repr embeds its memory address — so every call produced a fresh
+    key, the cache missed every time, and the measured transport count stayed
+    at 1.00/request. A wall-clock test cannot see that; this one does.
+    """
+    monkeypatch.setenv("TORTOISE_DB_SOCKET_TIMEOUT", "10")
+    a = proj_mod._shared_server_client_key("graph.example", 6379, "u", "p", True)
+    b = proj_mod._shared_server_client_key("graph.example", 6379, "u", "p", True)
+    assert a == b
+
+
+def test_the_cache_key_carries_no_plaintext_credential():
+    """The password reaches the key as a digest, never as itself."""
+    key = proj_mod._shared_server_client_key("h", 1, "u", "hunter2", True)
+    assert "hunter2" not in repr(key)
+
+
+def test_the_cache_cap_falls_back_to_a_fresh_client_instead_of_evicting(monkeypatch, fake_clients):
+    """Past the cap behaviour is the OLD one — never an eviction.
+
+    Evicting would disconnect a pool that in-flight requests are using, so the
+    over-cap direction degrades to 'no sharing': what shipped before.
+    """
+    monkeypatch.setattr(proj_mod, "_SHARED_SERVER_CLIENTS_CAP", 1)
+    first = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    assert proj_mod.shared_server_client("graph.example", 6379,
+                                         ssl=False) is first
+    over_cap = proj_mod.shared_server_client("graph.example", 6380, ssl=False)
+    assert over_cap is not first
+    # ⛔ THE PIN THIS TEST EXISTS FOR: past the cap nothing is PUBLISHED — a
+    # second call for the over-cap endpoint builds ANOTHER client. (Deleting the
+    # cap guard entirely left the first cut of this test green: every assertion
+    # above holds for a cached 6380 too, which is the vacuous shape.)
+    assert proj_mod.shared_server_client("graph.example", 6380,
+                                         ssl=False) is not over_cap
+    assert len(proj_mod._SHARED_SERVER_CLIENTS) == 1
+    # the cached entry survives: an over-cap endpoint never displaces a live one
+    assert proj_mod.shared_server_client("graph.example", 6379,
+                                         ssl=False) is first
+
+
+def test_two_endpoints_construct_CONCURRENTLY_never_serialised(monkeypatch):
+    """The lock must not be held across the vendor constructor (P1, cycle 1).
+
+    `guarded_client(...)` -> `FalkorDB.__init__` -> `Is_Sentinel` ->
+    `conn.info(section="server")` is a REAL round trip bounded by
+    `socket_timeout` (10 s by default, 120 s on the eval lane). Holding the
+    cache lock across it serialises every host-lane construction in the process
+    behind ONE slow endpoint — including constructions for a DIFFERENT one.
+
+    CAUSAL, not a wall clock: a two-party BARRIER inside the fake constructor.
+    If the two threads can be inside the constructor at the same time the
+    barrier releases them; if the lock is held across it, the second thread can
+    never arrive and the barrier breaks.
+    """
+    import threading
+
+    barrier = threading.Barrier(2, timeout=5.0)
+    breaches = []
+
+    def factory(base, *args, **kwargs):
+        try:
+            barrier.wait()
+        except threading.BrokenBarrierError:
+            breaches.append(1)
+        return _FakeClient(*args, **kwargs)
+
+    monkeypatch.setattr(proj_mod, "guarded_client", factory)
+    errors = []
+
+    def call(port):
+        try:
+            proj_mod.shared_server_client("graph.example", port, ssl=False)
+        except Exception as exc:               # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=call, args=(6379,)),
+               threading.Thread(target=call, args=(6380,))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert not errors, errors
+    assert breaches == [], (
+        "a construction for one endpoint blocked a construction for another: "
+        "the cache lock is held across the vendor constructor")
+
+
+def test_an_uncached_client_is_not_marked_shared(monkeypatch, fake_clients):
+    """Ownership follows the CACHE, not the code path.
+
+    An over-cap client has no exit hook holding it, so it must keep the
+    pre-change `close()`; marking it shared skipped that close and leaked the
+    pool until GC.
+    """
+    monkeypatch.setattr(proj_mod, "_SHARED_SERVER_CLIENTS_CAP", 0)
+    uncached = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    assert getattr(uncached, proj_mod._SHARED_CLIENT_MARKER, False) is False
+    monkeypatch.setattr(proj_mod, "_SHARED_SERVER_CLIENTS_CAP", 16)
+    cached = proj_mod.shared_server_client("graph.example", 6380, ssl=False)
+    assert getattr(cached, proj_mod._SHARED_CLIENT_MARKER, False) is True
+
+
+def test_reset_closes_what_it_forgets(fake_clients):
+    """The test seam disconnects, so a swapped store really gets a new client."""
+    client = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
+    proj_mod.reset_shared_server_clients()
+    assert client.closed is True, "reset must disconnect what it forgets"
+    assert proj_mod.shared_server_client("graph.example", 6379,
+                                         ssl=False) is not client
