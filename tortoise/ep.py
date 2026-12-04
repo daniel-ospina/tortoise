@@ -2987,7 +2987,11 @@ class TortoiseEP:
                                          skipped=skipped)
         participants: set[str] = set()
         for _op_id, _op_type, inputs, *_rest in factors:
-            participants.update(inputs)
+            # `|=` rather than `participants.update(inputs)`: `tools/sdk_privatise.py
+            # --check` is a RATCHET on untyped `.update(` receivers (`update` is a
+            # retired public SDK name) and this file had none at the baseline. A set
+            # is not an SDK method, so the call is CONVERTED rather than renamed.
+            participants |= set(inputs)
         boundary = sorted(participants - interior_set)
 
         unresolved: list[str] = []

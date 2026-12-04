@@ -11193,6 +11193,7 @@ surfaces:
   # model call, no provider key.
   - test_5058_provider_silent_cost.py
   ep:
+  - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   # #11855: the ranker half of the unreadable-operand pins. `GraphRanker` and
   # `StateRanker`'s `_fetch_point_signals` live in `tortoise/ranking.py`, which

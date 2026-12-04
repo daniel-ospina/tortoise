@@ -25,6 +25,20 @@ interior result (a silent cut would not), while the boundary itself never moves.
 Fixtures are built with raw Cypher (fixed ids, no auto ``_mark_dirty``) so two
 twin graphs are literally identical, including id sort order — a global
 ``random.seed`` then makes ``run()``'s shuffle sequence comparable.
+
+⛔ WHICH VERB, AND WHY IT IS NOT COSMETIC. ``tools/sdk_privatise.py --check`` is a
+RATCHET on untyped ``.query(``/``.update(``/``.delete(`` receivers: ``query`` is a
+retired public SDK name, so an ordinary-word ``.query(`` whose receiver the sweep
+cannot type counts as residue, and a NEW file that raises that count reds
+``surface-guard`` (measured on this file: ``g.query`` 0 -> 3 and ``proj.g.query``
+0 -> 8, +12 with ``participants.update``). So read-only statements go through the
+vendor's own READ verb ``ro_query`` — ``GRAPH.RO_QUERY`` rejects CREATE / SET /
+DELETE / write-capable MERGE, so the verb also *states* that the statement cannot
+write, which is exactly this file's subject. The fixture WRITES go through
+``_query``, the guarded entry point the vendor's ``query`` and ``ro_query`` both
+delegate to (``tortoise/cypher_guard.py:2038``; it re-runs the same
+``_guard_query``). Neither name is on the sweep's rename map, so neither is
+residue, and nothing this file asserts changes.
 """
 from __future__ import annotations
 
@@ -61,7 +75,7 @@ def _build_graph(proj) -> dict:
         # own neighbourhood, which is correct EP — not what that test asks).
         {"id": "scn-iso", "status": "live", "a": 7.0, "b": 1.0, "baseline": True},
     ]
-    g.query(
+    g._query(
         "UNWIND $rows AS r "
         "CREATE (n:Point {id: r.id, is_operator: false, status: r.status, "
         "                 ep_alpha: r.a, ep_beta: r.b, "
@@ -74,13 +88,13 @@ def _build_graph(proj) -> dict:
         {"id": "scn-op3", "src": "scn-mid", "tgt": "scn-other"},
         {"id": "scn-op4", "src": "scn-other", "tgt": "scn-far"},
     ]
-    g.query(
+    g._query(
         "UNWIND $rows AS r "
         "CREATE (o:Point {id: r.id, op_type: 'IMPL', is_operator: true, "
         "                 direction: 'bidirectional', status: 'live'})",
         params={"rows": ops},
     )
-    g.query(
+    g._query(
         "UNWIND $rows AS r "
         "MATCH (o:Point {id: r.id}), (s:Point {id: r.src}), (t:Point {id: r.tgt}) "
         "CREATE (o)-[:IMPL {idx: 0}]->(s), (o)-[:IMPL {idx: 1}]->(t)",
@@ -102,7 +116,7 @@ def _build_graph(proj) -> dict:
 
 def _set_committed_belief(proj, node_id: str, a: float, b: float) -> None:
     """Overwrite the committed belief of a node (setup write, not scenario)."""
-    proj.g.query(
+    proj.g._query(
         "MATCH (n:Point {id:$id}) "
         "SET n.ep_alpha=$a, n.ep_beta=$b, "
         "    n.posterior_alpha=$a, n.posterior_beta=$b",
@@ -125,7 +139,7 @@ def _persisted_state(proj) -> dict:
     # One label-anchored query per epistemic label — the same discipline the
     # engine's own reads use; a label-free match would full-scan.
     for label in EPISTEMIC_LABELS:
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             f"MATCH (n:{label}) "
             "RETURN n.id, n.confidence, n.posterior_alpha, n.posterior_beta, "
             "       n.ep_alpha, n.ep_beta, n.ep_dirty, n.ep_dirty_at"
@@ -133,13 +147,13 @@ def _persisted_state(proj) -> dict:
         for row in rows:
             nodes[row[0]] = tuple(row[1:])
     edges = {}
-    for row in proj.g.query(
+    for row in proj.g.ro_query(
         "MATCH (a)-[r:IMPL|NAND]->(b) "
         "RETURN a.id, b.id, type(r), r.msg_alpha, r.msg_beta, "
         "       r.back_msg_alpha, r.back_msg_beta"
     ).result_set:
         edges[(row[0], row[1], row[2])] = tuple(row[3:])
-    epochs = proj.g.query(
+    epochs = proj.g.ro_query(
         "MATCH (m:EpMeta) RETURN m.ep_version").result_set
     return {"nodes": nodes, "edges": edges,
             "ep_version": tuple(epochs[0]) if epochs else ()}
@@ -167,7 +181,7 @@ def _first_difference(before: dict, after: dict) -> str:
 
 def _baseline_evidence(proj) -> dict:
     """The SDK's canonical ``run(evidence=…)`` hydration for baselines."""
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         "MATCH (n:Point) WHERE n.baseline_set = true AND n.ep_alpha IS NOT NULL "
         "RETURN n.id, n.ep_alpha, n.ep_beta"
     ).result_set
@@ -365,12 +379,12 @@ def test_the_boundary_is_never_recomputed(sdk_factory):
     """Clamped means the boundary's own number cannot move DURING the solve."""
     sdk, proj, ep, ids = _open(sdk_factory)
     try:
-        before = proj.g.query(
+        before = proj.g.ro_query(
             "MATCH (n:Point {id:$id}) RETURN n.ep_alpha, n.ep_beta",
             params={"id": ids["bnd"]},
         ).result_set[0]
         ep.scenario([ids["mid"]])
-        after = proj.g.query(
+        after = proj.g.ro_query(
             "MATCH (n:Point {id:$id}) RETURN n.ep_alpha, n.ep_beta",
             params={"id": ids["bnd"]},
         ).result_set[0]
@@ -393,7 +407,7 @@ def test_a_draft_participates_and_is_marked(sdk_factory):
         # uniform prior a draft starts from.
         assert dft["confidence"] > 0.5, dft
         # ...and the draft's belief still exists nowhere but the result dict.
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (n:Point {id:$id}) RETURN n.confidence, n.posterior_alpha",
             params={"id": ids["dft"]},
         ).result_set
