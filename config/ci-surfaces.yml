@@ -225,19 +225,19 @@ version: 1
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
 # (`#14916`) — this change retires nothing.
 #
-# The emission figures are re-derived on THIS tree with the verb rather than carried: they read
-# `ten at 792.4 / two at 792.5` here, and `main`'s own copy at THIS base states the SAME
-# `ten at 792.4 / two at 792.5` — measured with `--emit-push-matrix` on both trees. The agreement is
-# the expected result rather than a coincidence: the pool delta is empty (above) and this PR's two
-# added `durations` rows both carry the flat `DEFAULT_FAST_WEIGHT` (2.0), so no bin moves and the
-# worst shard stays on 27 m. ⛔ AN EARLIER CUT OF THIS SENTENCE WAS FALSE HERE — it read
-# `ten at 791.9 / two at 792.0` for `main` and attributed a +0.5 s move to "three added `core` rows";
-# that was true on the PRE-fold head, where those rows were still this lane's, and false from the
-# moment `#15125` put them on `main` (they re-packed `main`'s bins too).
-# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: the pool difference between the two trees re-packs the greedy bins by +0.1 to +0.2 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# The emission figures are re-derived on THIS tree with the verb rather than carried, and so is
+# `main`'s: measured with `--emit-push-matrix` on BOTH trees, each emits the SAME `ten at 792.6 /
+# two at 792.5` over twelve shards, worst shard on the same 27 m. The agreement is the expected
+# result rather than a coincidence: the pool delta is empty (above) and this PR's two added
+# `durations` rows both carry the flat `DEFAULT_FAST_WEIGHT` (2.0), so no bin moves. ⛔ NEITHER
+# parent's spelling of this clause survives the fold, and that is the point rather than tidiness:
+# one read `ten at 792.4 / two at 792.5` on BOTH trees, the other read `two at 792.5 / ten at
+# 792.6` here against `ten at 792.4 / two at 792.5` for `main`, and both pairs are stale now — the
+# graded figure is the one `--emit-push-matrix` prints at this head, not either copy's.
+# ⛔ AN EARLIER CUT OF THIS SENTENCE WAS FALSE HERE — it read `ten at 791.9 / two at 792.0` for
+# `main` and attributed a +0.5 s move to "three added `core` rows"; that was true on the PRE-fold
+# head, where those rows were still this lane's, and false from the moment `#15125` put them on
+# `main` (they re-packed `main`'s bins too).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -280,8 +280,6 @@ version: 1
 # pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above, where it is
 # measured EMPTY IN BOTH DIRECTIONS. (The "three added `core` rows, reverse difference empty" this
 # parenthetical carried was true only on the pre-`#15125` head.) A second statement of the same span is how this
-# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (ONE added
-# `core` registration, reverse difference empty binding). A second statement of the same span is how this
 # block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
 # class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
@@ -494,8 +492,6 @@ version: 1
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
 # with an EMPTY reverse difference; at THIS head the same set difference returns EMPTY IN BOTH
 # DIRECTIONS, stated once in the fold paragraph above — ⛔ measured on this tree, and it is neither
-# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `core`
-# row and an empty reverse difference, stated once above — ⛔ measured, and it is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
