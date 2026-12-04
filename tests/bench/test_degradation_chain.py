@@ -509,6 +509,11 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
     """
     release = threading.Event()
     started = threading.Event()
+    #: The private trace the read handed the gated leg. Probed on the TEST
+    #: thread, never asserted inside the worker: an exception raised there is
+    #: swallowed by the per-future handler ("a leg's failure is not the read's")
+    #: and could never red this test.
+    got_private: dict = {}
 
     def gated_vector(graph, query_vec, limit=20, timeout_ms=DEFAULT_CAP_MS,
                      is_embedded=True, entity_type="point",
@@ -519,10 +524,10 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
         # loop runs. That is what makes the ``floored_legs`` assertion below a
         # pin rather than dead weight: with the ``timed_out`` skip removed, the
         # loop reads this entry and reports the leg floored.
-        assert leg_trace is not None, (
-            "the read is not tracing private leg entries — harness fault")
-        leg_trace.append({"leg": "vector", "ran": True, "degraded": False,
-                          "reason": BELOW_RELEVANCE_FLOOR, "count": 0})
+        got_private["vector"] = leg_trace
+        if leg_trace is not None:
+            leg_trace.append({"leg": "vector", "ran": True, "degraded": False,
+                              "reason": BELOW_RELEVANCE_FLOOR, "count": 0})
         started.set()
         assert release.wait(timeout=_GATE_GUARD_S), (
             "the vector gate was never opened — the harness is at fault")
@@ -557,6 +562,9 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
         # …and a leg the collector DISCARDED as ``timed_out`` is not a floor
         # verdict, however its private trace reads: RED when the floor loop's
         # ``timed_out`` skip is removed (see the docstring).
+        assert got_private.get("vector"), (
+            "the read handed the leg no private trace — the floor pin below "
+            "would be vacuous, so this refuses instead of passing")
         assert "vector" not in floored, floored
         # The leg that HAD finished is still collected.
         assert "structural" in results, results
