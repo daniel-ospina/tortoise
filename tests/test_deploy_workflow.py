@@ -11868,6 +11868,17 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # (python-ci.yml), so the shards run this assertion rather than skipping it.
 _PARITY_LOCK_CHECK_CMD = ("uv", "lock", "--check")
 _PARITY_EXPORT_CMD = ("uv", "export", "--frozen", "--no-dev", "--no-editable")
+# The gate PINS the uv that generated `uv.lock` (#493: a uv patch bump can flag
+# the lock stale under `--check`), while the `test` job installs uv UNPINNED —
+# so "the CLI disagrees with the lock" and "the lock is stale" are two different
+# failures and a message that only prescribes `uv lock` sends the next lane to
+# re-lock every package on an unrelated PR. The pin is READ from the workflow so
+# a disagreement can be named rather than assumed away. ⚠️ The key must be the
+# `version:` LINE — `python-version:` sits in the same step and a loose
+# `version:` search reads it as the pin (measured: it returned '3.12').
+_GATE_UV_PIN = re.compile(
+    r"astral-sh/setup-uv[\s\S]{0,400}?\n[ \t]+version:[ \t]*'([^']+)'"
+)
 # The gate's own normalisation, restated so the premise assertion can GRADE it:
 # if this stops appearing in the workflow, the comparison below is no longer the
 # gate's comparison and must be re-pointed rather than left green.
@@ -11965,14 +11976,16 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
             )
 
     def _rest(text: str) -> dict[str | None, tuple[str, ...]]:
-        """Gate-visible non-pin lines, grouped under the package they annotate.
+        """Gate-visible non-pin lines, grouped under the pin LINE they annotate.
 
-        The grouping is why an ATTRIBUTION MOVE is visible: a global multiset of
-        `# via` lines is blind to two packages swapping their dependents (the
-        counts are identical), yet that is a lock EDGE change with identical
-        versions and hashes — precisely the false green this half exists to
-        close. Within a package the lines are sorted, so their order still does
-        not matter.
+        Keyed by the whole pin line (name AND version/marker), not by the bare
+        name: `uv`'s universal resolution can emit one package once per
+        environment marker, and a name-keyed group merges the variants' `# via`
+        lines into one sorted list, so two VARIANTS swapping their dependents
+        keeps the multiset identical and reads as no change — the same false
+        green one level down from the package-level swap, and the gate's
+        `diff -u` reds on it. Within a pin line the lines are sorted, so their
+        order still does not matter.
         """
         grouped: dict[str | None, list[str]] = {}
         current: str | None = None
@@ -11980,10 +11993,10 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
             if line.startswith("--hash="):
                 continue  # graded by the pin comparison above
             if "==" in line:
-                current = line.partition("==")[0].strip()
+                current = line  # the whole pin line: name + version/marker
                 continue  # graded by the pin comparison above
             grouped.setdefault(current, []).append(line)
-        return {name: tuple(sorted(lines)) for name, lines in grouped.items()}
+        return {owner: tuple(sorted(lines)) for owner, lines in grouped.items()}
 
     committed_rest = _rest(committed)
     expected_rest = _rest(expected)
@@ -12033,6 +12046,29 @@ def _run_parity_cmd(
     return proc
 
 
+def _gate_uv_pin(workflow: str) -> str | None:
+    """The uv version `deploy-hosted.yml` pins for its parity gate (#493), if readable."""
+    match = _GATE_UV_PIN.search(workflow)
+    return match.group(1) if match else None
+
+
+def test_gate_uv_pin_reads_the_uv_version_not_the_python_version() -> None:
+    """The pin is the `version:` line, never the `python-version:` beside it.
+
+    Both keys live in the same `astral-sh/setup-uv` step; a search for
+    `version:` alone reads `python-version: '3.12'` and reports a uv "pin" of
+    3.12 — which would then be printed in the failure diagnostic as fact.
+    """
+    snippet = (
+        "      - uses: astral-sh/setup-uv@v7\n"
+        "        with:\n"
+        "          python-version: '3.12'\n"
+        "          version: '0.12.3'\n"
+    )
+    assert _gate_uv_pin(snippet) == "0.12.3"
+    assert _gate_uv_pin("      - uses: actions/checkout@v4\n") is None
+
+
 def test_requirements_txt_is_the_export_of_uv_lock() -> None:
     """Both halves of the deploy parity gate, exercised before the merge."""
     # Premise: the workflow still runs the commands this test replicates, with the
@@ -12062,11 +12098,26 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
         )
 
     uv_version = _uv_version()
+    local_uv = uv_version.split()[1] if uv_version.startswith("uv ") else ""
+    gate_uv_pin = _gate_uv_pin(workflow)
+    if gate_uv_pin is None:
+        pin_note = (
+            " ⚠️ The uv pin on deploy-hosted.yml's `astral-sh/setup-uv` step could "
+            "not be read, so a CLI disagreement cannot be ruled out here."
+        )
+    elif local_uv != gate_uv_pin:
+        pin_note = (
+            f" ⚠️ BUT FIRST: this run used {uv_version} while deploy-hosted.yml "
+            f"pins {gate_uv_pin} — a uv CLI disagreement is NOT a stale lock "
+            f"(#493); re-measure with {gate_uv_pin} before re-locking."
+        )
+    else:
+        pin_note = ""
     _run_parity_cmd(
         _PARITY_LOCK_CHECK_CMD,
         "uv lock --check",
         "uv.lock is stale against pyproject.toml — re-lock it (`uv lock`) and carry "
-        "the resulting uv.lock in this change.",
+        "the resulting uv.lock in this change." + pin_note,
         uv_version,
     )
     export = _run_parity_cmd(
@@ -12119,6 +12170,18 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "lines` joins the continuation and trims, none of which changes what "
             "pip installs, and the pinned gate still diffs it",
             id="continuation-style-is-tolerated",
+        ),
+        pytest.param(
+            'aaa==1.0.0 ; python_version < "3.11"\n    # via dep-a\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    # via dep-b\n',
+            'aaa==1.0.0 ; python_version < "3.11"\n    # via dep-b\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    # via dep-a\n',
+            "under aaa==1.0.0 ; python_version <",
+            "two VARIANTS of one duplicate name swapping their dependents: a "
+            "name-keyed grouping merges both variants' `# via` lines into one "
+            "sorted list, so the multiset is unchanged — the same false green as "
+            "the package-level swap, one level down (the gate reds on it)",
+            id="dupname-attribution-swap-between-variants",
         ),
         pytest.param(
             "aaa==1.0.0\n",
