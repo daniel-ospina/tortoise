@@ -143,10 +143,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ABOVE every row here. ⛔ `#14943`'s `+129` net (`196` added / `67` removed) is ALREADY in
     # the base this table was cut against (`f0753381ca` is an ancestor of the base), so it is
     # NOT a second rotation to add — `38201` → `38240` is the `+39` ALONE (measured at base and
-    # head for every row). The live addresses
-    # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260`, re-derived by CONTENT at
-    # this head. The document and this table moved TOGETHER. Each pinned fragment was grepped in
-    # `tortoise/sdk.py` and the pin re-anchored on the line that carries it — never by arithmetic.
+    # head for every row). The addresses that ROTATION produced were
+    # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260` — that head's, not this
+    # one's: all seven have moved since (the `#15117` `+13` among the moves), so the LIVE values are
+    # the rows below and never this list. The document and this table moved TOGETHER. Each pinned
+    # fragment was grepped in `tortoise/sdk.py` and the pin re-anchored on the line that carries it —
+    # never by arithmetic.
     # ⛔ EVERY `sdk.py` ROW BELOW MOVED +1 AT #14592, together and for ONE cause: that
     # branch's `_get_entity` label-set hunk adds one line above these addresses, so the
     # whole rotation is +1 and a per-row re-point would be nine chances to leave one
@@ -192,7 +194,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⚠️ AND THE SECOND HALF GETS ITS OWN ROW. Two cites in one sentence is how the `:38024` defect
     # survived: one number graded, its neighbour read by nothing. Here the document ALSO names the two
     # lines separately (the clearest prose for a reader), and each half is pinned on its own line so a
-    # later re-point of `:1381` alone reds on the row that grades it, not on a neighbour's.
+    # later re-point of `:1400` alone reds on the row that grades it, not on a neighbour's.
     (_SUBSTRATE, '`:1400`', _LIVE, 1400, ":data:`KIND_PROPERTIES` for the scope and for what a ``:Document``/"),
     # ⛔ The same parenthesis makes a NEGATIVE claim about two `sdk.py` addresses ("neither naming
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
@@ -256,6 +258,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # (`entity_verdict.py:43`) besides the pinned `sdk.py:22127`; the neighbour was unpinned, so a
     # rotation of `entity_verdict.py` under that cite would have moved it silently.
     (_INDEX, "`entity_verdict.py:43`", _EV, 43, "writing `dedup_reviewed='link'` is worse than inert"),
+    # ⛔ AND THIS PR'S OWN `#2684` RE-POINT WAS GRADED BY NOTHING (#15142 review round 3, P2). The
+    # `#2684 (Slice B)` row re-points the value-free refusal `extractor_v2.py:6022-6023` ->
+    # `:6049-6050`, and no row named either number, so the next insert above `extractor_v2.py:6049`
+    # would have re-staled the cite with nothing red — the exact class this table exists to close,
+    # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
+    # on the refusal statement the row quotes, re-derived by CONTENT at this head.
+    (_INDEX, "`extractor_v2.py:6049-6050`", "tortoise/extractor_v2.py", 6049,
+     "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
     # mechanical re-cut keyed on the constants (how this file's audit rows were removed on
     # 2026-11-23) drops them from a handful of rows to `0` while the documents still carry the
@@ -319,6 +329,24 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "def _live_call_tool(name: str"),
     (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:35965`", _SDK, 35965,
      "def write_knowledge_batch(self, bundle: dict"),
+    # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
+    # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
+    # measured here — `#15142` re-pointed it to `:31388`, which IS `def list_knowledge(` at that
+    # head, and THIS tree carries it one band further: the `+40` this PR inserts into `sdk.py`
+    # puts the def at `:31428` (`grep -n 'def list_knowledge(self, kind: str = "claim", *,'`),
+    # so the row is pinned there. Pinned by content so the next re-point reds instead of shipping.
+    (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31428`)", _SDK, 31428,
+     'def list_knowledge(self, kind: str = "claim", *,'),
+    # ⛔ AND THE PAIR `#15142` RE-POINTED IN §5 HAD NO PIN EITHER (`#15142` review round 2, P2):
+    # the `mcp_server.py:4548`/`:4656` pair was re-pointed to `:4549`/`:4657` in the document AND in
+    # its second copy (`tests/test_substrate_map.py`), and NOTHING graded it — the exact
+    # "re-point nobody grades ships green" shape this file exists for, and the same commit added a
+    # row for `list_knowledge` for that reason. Each token below occurs exactly once in the
+    # document, so the uniqueness arm accepts them.
+    (_SUBSTRATE, 'mcp_server.py:4549', "tortoise/mcp_server.py", 4549,
+     '# prop named "error" must not suppress the onboarding observation.'),
+    (_SUBSTRATE, '`:4657`', "tortoise/mcp_server.py", 4657,
+     'D10 retires :Document —'),
 )
 
 
@@ -442,8 +470,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # paragraph — `:Document` after the `:Source` line, and the `mcp_server.py` retirement
     # prose (a file the base never touched). Each now has a row, so the next merge reds instead
     # of shipping a figure that its own neighbours refute.
-    assert len(_PINS) == 35, (
-        f"_PINS carries {len(_PINS)} rows, not 35 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 39, (
+        f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 

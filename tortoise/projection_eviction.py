@@ -49,6 +49,7 @@ no second `DETACH DELETE` in this file and there must never be one.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -396,6 +397,112 @@ class MakeRoomReport:
             "errors": list(self.errors),
             "ok": self.ok,
         }
+
+
+def shed_target_mb(graph_mb: float | None, org_used_mb: float,
+                   org_target_mb: float) -> float | None:
+    """The graph's own target so the ORG's figure reaches *org_target_mb*.
+
+    ⛔ THIS FUNCTION IS THE UNIT BRIDGE, and it exists because the two halves of
+    the eviction seam are denominated differently (found in review, `#13989`):
+
+    * the GATE compares a **per-ORG** sum (`allowance_gate._graph_storage_mb` →
+      the metering ledger's gauge, `backup_sweep::_record_org_storage` folds every
+      graph of the org with `combine_graph_storage_readings`);
+    * the EVIDENCE act is **per-GRAPH** (`make_room`'s ``target_mb`` is compared
+      against ``measure_projection_storage(proj)``, one graph).
+
+    Passing the org allowance straight in as a graph target is therefore not a
+    near-miss, it is a category error in BOTH directions: on a multi-graph org it
+    over-evicts (each graph is pushed under the whole org's budget) and it never
+    admits the write unless every graph is evicted at once — while on the
+    production shape `#13989` measured (one data-rich live graph plus a retired
+    one) it sweeps everything it is allowed to and still refuses, because the
+    bytes it can reach are smaller than the org's excess.
+
+    Returns the graph's own target in MB — ⛔ NOT the amount to shed, which is
+    ``graph_mb - target`` — or ``None`` when **this graph cannot bring the org
+    under the target on its own**: the caller must then NOT sweep it. Deleting a
+    graph's coldest nodes to reach a figure the graph cannot reach is eviction
+    with no admission at the end of it: the cost of the policy with none of its
+    benefit, on a write door, one node at a time.
+
+    ⛔ **WHERE THE FIGURES COME FROM, because the hook is NOT handed ``used``.**
+    `allowance_gate.MakeRoom` receives ``(dimension, org_id, allowance,
+    refuse_at)`` — the gate's *configured* figures — and deliberately not its
+    reading: the hook is a mutation, and the gate re-reads the meter itself so a
+    hook's word can never authorise a write. A caller therefore has to RE-READ the
+    org figure to call this correctly, with the gate's own reader
+    (``allowance_gate._graph_storage_mb(org_id)``, whose **`.used`** is the MB
+    figure this function wants — it returns a ``MeterReading``, NOT a number.
+    ⛔ IT CAN HAND BACK THREE THINGS AND A CALLER MUST HANDLE ALL THREE: a
+    ``MeterReading``; the ``ABSENT`` sentinel, which is **not** a
+    ``MeterReading`` and carries no ``.used`` at all (reading it raises
+    ``AttributeError``), for a window that was never measured; or it ``raise``s
+    ``MeterUnavailable`` on a store fault. It never returns ``None`` despite the
+    ``MeterReading | None`` annotation, but do not rely on that — the annotation
+    is the declared contract. Passing the object straight through reaches
+    ``float(org_used_mb)`` and raises ``TypeError``) or the door's meter;
+    ``org_target_mb`` is the target it wants the org under — the CAP for headroom,
+    or a figure **strictly BELOW ``refuse_at``** for the bare minimum that
+    actually admits. ⛔ **NOT ``refuse_at`` ITSELF (review round 10, P1).** The
+    gate admits only while ``used < refuse_at``, and this function returns the
+    figure that lands the org exactly ON its target — so passing the stop as the
+    target returns a figure that sheds the graph's coldest nodes and is refused
+    on arrival: eviction with no admission at the end of it, which is the outcome
+    the paragraph above exists to prevent. **The stop is a BOUNDARY, never a
+    target**; the measurement tool publishes that boundary figure as
+    ``per_graph_target_at_stop_boundary_mb`` beside the boolean saying whether it
+    admits, precisely because a caller will otherwise take it for one. Handing in
+    ``(allowance, refuse_at)`` in the reading's place makes the excess NEGATIVE,
+    which returns the graph's whole size, which passes an empty pass off as a
+    success.
+    """
+    if org_target_mb is None or org_used_mb is None:
+        raise ProjectionPolicyError(
+            "shed_target_mb needs the gate's own figures (used and target); a "
+            "missing one is not zero")
+    target = float(org_target_mb)
+    used = float(org_used_mb)
+    if target < 0 or used < 0:
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a negative figure (used={used!r} "
+            f"target={target!r}")
+    # ⛔ A NON-FINITE FIGURE IS REFUSED LIKE A NEGATIVE ONE (review round 12, P3).
+    # It used to pass straight through: `excess = nan - target` is `nan`, every
+    # comparison against it is False, and the function returned `nan` — which is
+    # not the `None` a caller must stop on and not a number a caller can compare.
+    # The consequence is not cosmetic: `make_room` admits on `total_mb <=
+    # target_mb`, which is False against a `nan` target, so a non-dry pass sweeps
+    # to its pass bound and reports "still over target". Reachability is closed
+    # today by the readers this function's docstring names
+    # (`allowance_gate._graph_storage_mb` raises `MeterUnavailable` on a
+    # non-finite reading), so this is a guard on the ARITHMETIC, not a live
+    # defect — and a `nan` size is refused below for the same reason.
+    if not (math.isfinite(target) and math.isfinite(used)):
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a non-finite figure (used={used!r} "
+            f"target={target!r})")
+    if graph_mb is None:
+        # An unmeasured graph cannot be given a share of an org excess: a 0.0
+        # would say "this graph holds nothing", i.e. invent the measurement
+        # `make_room` refuses to invent.
+        return None
+    size = float(graph_mb)
+    if not math.isfinite(size):
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a non-finite graph size ({graph_mb!r})")
+    if size < 0:
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a negative graph size ({graph_mb!r})")
+    excess = used - target
+    if excess <= 0:
+        # The org is already at or under its target. Nothing to shed; a caller
+        # that evicts here is evicting for a budget nobody exceeded.
+        return size
+    if excess >= size:
+        return None
+    return size - excess
 
 
 #: The default per-pass batch. Small on purpose: this runs on a WRITE door, and a

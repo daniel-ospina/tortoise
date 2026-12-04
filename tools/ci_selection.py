@@ -1833,6 +1833,27 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # selected. Pinned by
              # tests/test_sdk_privatise_sweep.py::test_a_tool_only_diff_selects_this_suite.
              "tools/sdk_privatise.py",
+             # #13989 / PR #15135 review (round 8): the projection-eviction SHADOW
+             # instrument, `tools/projection_eviction_shadow.py`. Same silent-drop class
+             # as the rows above, and MEASURED before this entry:
+             # `--changed-files tools/projection_eviction_shadow.py --event pull_request`
+             # -> `surfaces: []`, `full: false`, with
+             # `test_13989_eviction_arming.py` ABSENT from the selected set — so a PR that
+             # changed ONLY this tool ran none of the ~1,300 lines of pins written for it:
+             # the `--execute` write gate, the port default, the `skip_health_check`/
+             # `ensure_indexes` flag PAIR and the failed-reading guards, i.e. exactly the
+             # defects review rounds 4-6 fixed. `tools/` is a flat `NON_PYTHON_PREFIXES`
+             # member, so `_keep_changed()` drops a tool-only path and `changed == []` takes
+             # the docs-only early return.
+             # ⛔ The suite's own registration comment says "every subject it reads ... is a
+             # `core`-selecting path" and names five of them — the tool itself is the sixth
+             # subject, and it was the only one with no row. `core`, not `eval`: the pins
+             # live in `tests/test_13989_eviction_arming.py`, registered `core` in
+             # config/ci-surfaces.yml, so an `eval` row would select a surface in which they
+             # do not run. With the entry: `surfaces=['core']` and the suite is selected.
+             # Pinned by
+             # tests/test_13989_eviction_arming.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/projection_eviction_shadow.py",
              # #9607: `tortoise/quadrature.py` is registered in `onboarding` (its
              # /docs formula guard lives there), and a SOURCE_PATTERNS match
              # REPLACES the `core` fallback (#2938) — so without this entry the
