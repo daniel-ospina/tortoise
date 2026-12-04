@@ -338,19 +338,35 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         dry_run=not execute,
     )
     after = measure()
+    # ⛔ A FAILED READING IS NOT 0 MB (review round 3, P2-1).
+    # `graph_storage._failed_reading` reports `total_mb=0.0, ok=False`, and
+    # `(before.total_mb or 0) - (after.total_mb or 0)` published a FABRICATED
+    # `freed_mb` — the figure the headline "a truthful eviction freed N MB" rests
+    # on. The first reading in `main` was already guarded; this one was not, in
+    # either direction. `None` propagates "not measured" instead of a 0.0 that
+    # every derived figure would divide into a verdict.
+    before_unmeasured = _unmeasured_reason(before)
+    after_unmeasured = _unmeasured_reason(after)
     # What actually left: ask the GRAPH, not the report. `_evicted_coordinates`
     # re-runs the policy's own order and keeps the keys the graph no longer holds,
     # so "the coldest left" is a measurement rather than a restatement of the plan.
     from tortoise import record_serve
 
-    gone = _evicted_coordinates(proj, folded)
+    gone, searched = _evicted_coordinates(proj, folded)
     evicted_readable: dict[str, Any] = {
+        # ⛔ THE DENOMINATOR THAT EXISTS (review round 3, P3-B). `checked` counted
+        # RECORD PROBES, which happen only for keys the graph no longer holds — so
+        # it was `evicted` by construction, and a partial sweep published
+        # "checked 3 / evicted 3" as if three were the searched population.
+        # `searched_ranked_candidates` is the population the graph probe really
+        # visited; `checked_record_rows` names the thing it counts.
+        "searched_ranked_candidates": searched,
         "evicted": len(gone),
-        "checked": 0,
+        "checked_record_rows": 0,
         "missing_from_record": 0,
     }
     for label, key in gone:
-        evicted_readable["checked"] += 1
+        evicted_readable["checked_record_rows"] += 1
         row = record_serve.read_node(
             record, org_id=org_id, graph_id=graph_id, label=label, key=key)
         if row is None:
@@ -365,9 +381,13 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
     return {
         "handle": type(target_handle).__name__,
         "execute": execute,
-        "before_mb": before.total_mb,
-        "after_mb": after.total_mb,
-        "freed_mb": round((before.total_mb or 0) - (after.total_mb or 0), 3),
+        "before_mb": None if before_unmeasured else before.total_mb,
+        "after_mb": None if after_unmeasured else after.total_mb,
+        "freed_mb": (None if (before_unmeasured or after_unmeasured)
+                     else round(float(before.total_mb) - float(after.total_mb), 3)),
+        # WHICH reading failed, so `freed_mb: null` is a diagnosis and not a hole.
+        "unmeasured": {k: v for k, v in (("before", before_unmeasured),
+                                         ("after", after_unmeasured)) if v} or None,
         "report": report.as_dict(),
         "evidence": evicted_readable,
         "non_vacuity": held,
@@ -453,8 +473,16 @@ def _coldest_still_resident(proj: Any, folded: Any) -> tuple[str, str | None]:
 
 
 def _evicted_coordinates(proj: Any, folded: Any,
-                         *, limit: int = 200) -> list[tuple[str, str]]:
+                         *, limit: int = 200
+                         ) -> tuple[list[tuple[str, str]], int]:
     """Ranked coordinates the graph no longer holds, searched coldest-first.
+
+    Returns the GONE keys **and the DENOMINATOR** — how many ranked candidates the
+    graph probe actually visited. ⛔ The denominator is not bookkeeping: the only
+    keys a caller can count are the ones that came back gone, so without this a
+    partial sweep publishes `evicted 3 / checked 3` and a reader infers a searched
+    population of three when the population was
+    `min(limit, len(rank(folded)))`.
 
     Bounded by *limit*: this is a per-key Cypher read, and a fixture of thousands
     of nodes must not turn one measurement into thousands of round trips. The
@@ -464,15 +492,17 @@ def _evicted_coordinates(proj: Any, folded: Any,
     from tortoise.projection_eviction import graph_label, key_prop_for, rank
 
     gone: list[tuple[str, str]] = []
+    searched = 0
     for item in rank(folded)[:limit]:
         label = graph_label(item.label)
         prop = key_prop_for(item.label)
+        searched += 1
         rows = proj.g.query(
             f"MATCH (n:{label}) WHERE n.{prop} = $k RETURN n LIMIT 1",
             {"k": item.key}).result_set
         if not rows:
             gone.append((label, item.key))
-    return gone
+    return gone, searched
 
 
 def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
@@ -554,14 +584,29 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
 
     _arm("today_reader", figure)
     _arm("delta_refresh", derived)
+    # ⛔ THE STRING STATES WHAT THE ARMS MEASURED, NOT WHAT THE ARMS ARE FOR
+    # (review round 3, P2-2). It used to assert the gate "accepts a delta-refreshed"
+    # figure unconditionally — while the same call recorded
+    # `delta_refresh.admitted: false` (64 MB against a 30 MB stop). The sentence
+    # exists so the table cannot be read as a stronger claim than the data, so it
+    # must be composed FROM the data: each arm's verdict is emitted beside its own
+    # `admitted` flag, and a test builds the expected token from that flag so the
+    # two cannot disagree again.
+    verdicts = "".join(
+        f"{label}="
+        + ("ADMITS" if outcomes[label].get("admitted") else "REFUSES")
+        + f" ({round(float(outcomes[label]['meter_mb']), 3)} MB); "
+        for label in ("today_reader", "delta_refresh"))
     outcomes["mechanism"] = (
         "both arms REPLACE tortoise.metering.get_graph_storage_reading with a "
         "fixed gauge (unittest.mock.patch) and re-run the gate. `meter_mb` is the "
         "figure the arm was GIVEN, not a reading of a live meter: what is measured "
-        "is the gate's ARITHMETIC on that figure (it refuses a figure it was just "
-        "handed, and it accepts a delta-refreshed one), never what a real "
-        "eviction left behind. Reading a real gauge needs a backup sweep to have "
-        "written one, which no lane-local run can produce.")
+        "is the gate's ARITHMETIC on that figure — what it does with each figure, "
+        "never what a real eviction left behind (reading a real gauge needs a "
+        f"backup sweep to have written one). MEASURED HERE: {verdicts}"
+        f"the delta figure ({round(derived, 3)} MB) understates the true org "
+        f"figure by {round(growth, 3)} MB, the bytes the graph gained between the "
+        f"sweep and the refusal.")
     outcomes["delta_refresh"].update({
         "recorded_after": derived,
         "true_org_now_mb": round(figure + growth - freed, 3),
@@ -599,10 +644,16 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     such a figure exists exactly when the retired bytes alone sit strictly under
     the stop — which is what ``reachable_at_stop`` reports.
     """
+    from tortoise import allowance_gate
     from tortoise.projection_eviction import shed_target_mb
 
     org_mb = live_mb + retired_mb
-    stop = cap_mb * 1.5  # CapBand(warn_at=1.0, refuse_at=1.5) — the gate's own band
+    # ⛔ DERIVED FROM THE GATE, never restated (review round 3, P3-A). A local
+    # `* 1.5` is a copy of `allowance_gate.HARD_STOP_MULTIPLE`
+    # (CapBand(warn_at=1.0, refuse_at=HARD_STOP_MULTIPLE)), and a copy cannot
+    # follow a band change — stage C would go on measuring a stop that no longer
+    # exists, and the test beside it pinned the copy rather than the gate.
+    stop = cap_mb * allowance_gate.HARD_STOP_MULTIPLE
     at_cap = shed_target_mb(live_mb, org_mb, cap_mb)
     at_stop = shed_target_mb(live_mb, org_mb, stop)
     # The org figure the boundary target lands on — the stop itself, whenever the
@@ -753,6 +804,35 @@ def _reading(proj: Any) -> Any:
     from tortoise.graph_storage import measure_projection_storage
 
     return measure_projection_storage(proj)
+
+
+def _unmeasured_reason(reading: Any) -> str | None:
+    """Why *reading* cannot be published as a figure, or ``None`` when it can.
+
+    ⛔ A BROKEN METER IS NOT A 0 MB GRAPH (review round 3, P2-1).
+    `graph_storage._failed_reading` returns a TOTAL, ZERO-VALUED reading
+    (``total_mb=0.0, ok=False``), so `reading.total_mb or 0.0` — or any
+    `max(0.0, x - y)` built on it — turns a failed `GRAPH.MEMORY USAGE` into a
+    measurement: a fabricated `freed_mb`, a `live_graph_mb: 0` that makes "the
+    live graph alone cannot bring the org under the CAP or the STOP" look
+    measured, and a `target_mb = 0.0` that a MUTATING pass would sweep toward.
+    The ``ok`` flag is the only thing that distinguishes the two, so every
+    reading a published figure comes from is checked through here.
+    """
+    if getattr(reading, "ok", False):
+        return None
+    return str(getattr(reading, "error", None) or "no reading")[:300]
+
+
+def _publish(report: dict[str, Any], out: str | None) -> None:
+    """Write the report, so a run that could not measure still leaves evidence."""
+    blob = json.dumps(report, indent=2, sort_keys=True, default=str)
+    if out:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(blob + "\n")
+        print(f"wrote {out}")
+    else:
+        print(blob)
 
 
 # ── entry point ────────────────────────────────────────────────────────────
@@ -913,8 +993,22 @@ def main(argv: list[str] | None = None) -> int:
                     start=args.points)
         grown = _reading(proj)
         report["growth_points"] = args.growth_points
-        report["live_graph_grown_mb"] = grown.total_mb
-        grown_mb = grown.total_mb or 0.0
+        grown_unmeasured = _unmeasured_reason(grown)
+        report["live_graph_grown_mb"] = (None if grown_unmeasured
+                                         else grown.total_mb)
+        if grown_unmeasured:
+            # ⛔ NO NUMERIC TARGET FOR A MUTATING PASS. Every stage below takes
+            # `target_mb=max(0.0, grown_mb - shed_mb)`; with `grown_mb = 0.0` that
+            # is a target of ZERO, and with `--execute` stage A sweeps up to
+            # `batch × max_passes` nodes toward it. A failed reading must never
+            # become a figure a mutating pass acts on, so nothing runs.
+            report["could_not_measure"] = (
+                f"the growth storage reading failed ({grown_unmeasured}); every "
+                f"stage below derives its figures from it — no stage ran and no "
+                f"mutating pass was given a target")
+            _publish(report, args.out)
+            return 3
+        grown_mb = float(grown.total_mb)
 
         # D FIRST, and the order is load-bearing: the shadow pass must see the
         # fixture as BUILT. Run after A, its coldest `batch` candidates are the
@@ -944,29 +1038,38 @@ def main(argv: list[str] | None = None) -> int:
             target_mb=max(0.0, grown_mb - args.shed_mb),
             execute=args.execute, handle=proj.g)
         after_a = _reading(proj)
-        report["live_graph_after_mb"] = after_a.total_mb
+        after_unmeasured = _unmeasured_reason(after_a)
+        report["live_graph_after_mb"] = (None if after_unmeasured
+                                         else after_a.total_mb)
+        if after_unmeasured:
+            # ⛔ B AND C ARE DERIVED FROM THIS FIGURE, so a failed reading is not
+            # published as `live_graph_after_mb: 0` with a `freed_mb` and a
+            # "cannot bring the org under the CAP or the STOP" note computed over
+            # it. The pass already ran on a target derived from a VALID growth
+            # reading; this reading only measures its effect, so nothing mutating
+            # depended on it — and the run is not a verdict.
+            report["could_not_measure"] = (
+                f"the post-pass storage reading failed ({after_unmeasured}); "
+                f"stages B and C are derived from it and are NOT reported, "
+                f"because a failed reading is not a 0 MB graph")
+            _publish(report, args.out)
+            return 3
+        after_mb = float(after_a.total_mb)
         # B: the re-read, against the gauge recorded BEFORE the growth and the pass.
         report["stages"]["B_reread"] = stage_b_reread(
             org_id=args.org, cap_mb=args.cap_mb,
             org_recorded_mb=live_mb + args.retired_mb,
             sweep_live_mb=live_mb,
             now_live_mb=grown_mb,
-            after_live_mb=after_a.total_mb or 0.0)
+            after_live_mb=after_mb)
         # C: the units, on the graph as it stands after the pass.
         report["stages"]["C_units"] = stage_c_units(
-            after_a.total_mb or 0.0, cap_mb=args.cap_mb,
-            retired_mb=args.retired_mb)
+            after_mb, cap_mb=args.cap_mb, retired_mb=args.retired_mb)
 
     finally:
         proj.close()
 
-    blob = json.dumps(report, indent=2, sort_keys=True, default=str)
-    if args.out:
-        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(blob + "\n")
-        print(f"wrote {args.out}")
-    else:
-        print(blob)
+    _publish(report, args.out)
     return 0
 
 
