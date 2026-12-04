@@ -185,15 +185,19 @@ def test_graph_backlog_admits_a_burst_of_one_submission_per_worker():
 
     # ⛔ AND THE BLAST RADIUS IS PINNED HERE, because it is a COST and a cost that
     # lives only in prose drifts silently. Measured against the REAL pool class
-    # (``workers=8``, 40 submissions, arrivals 0-10 ms apart): the lane admits at
-    # most ``workers + backlog`` = 24 in flight (16 when the arrivals are strictly
-    # simultaneous, because no worker has taken a slot yet) and refuses the rest
-    # at EVERY service time tried — 0.1, 0.7 and 1.5 s — where the pre-#10893
-    # depth admitted all 40 with a worst wait of 0.5 / 3.5 / 7.5 s, all inside
-    # the 10 s budget. So the refusal is UNCONDITIONAL on cost, not the
-    # cheap-burst edge the constant's docstring used to describe it as; this
-    # number is what the post-deploy re-measure has to re-derive, and a depth
-    # change that widens it has to move the prose beside the constant too.
+    # (``workers=8``, 40 submissions): the lane admits at most ``workers +
+    # backlog`` = 24 IN FLIGHT (16 when the arrivals are strictly simultaneous,
+    # because no worker has taken a slot yet), and the excess is refused whatever
+    # it would have cost. Which bursts REACH 24 in flight depends on arrival
+    # density AND service time — >= 1 ms apart at 0.7-1.5 s service refuse 16 of
+    # 40, at 0.2-0.3 s with 10 ms spacing refuse 8, and at 0.1 s with 10 ms
+    # spacing the queue drains between arrivals so all 40 are admitted — while
+    # the pre-#10893 depth admitted all 40 in EVERY arm with a worst wait of
+    # 0.5 / 3.5 / 7.5 s, all inside the 10 s budget. So this is a CONCURRENCY
+    # cap, not the cheap-burst edge the constant's docstring used to describe it
+    # as, and it is density-relative rather than unconditional on service time.
+    # This number is what the post-deploy re-measure has to re-derive, and a
+    # depth change that widens it has to move the prose beside the constant too.
     assert (monitoring.CONTROL_PLANE_GRAPH_WORKERS
             + monitoring.CONTROL_PLANE_GRAPH_BACKLOG) == 24, (
         f"the lane's in-flight ceiling is now "

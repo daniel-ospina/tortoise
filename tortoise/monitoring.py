@@ -4616,17 +4616,23 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: 503** — on work that costs 0.63-0.79 s. The alternative it replaces is stated
 #: PER REGIME, because one sentence cannot describe both: in the saturated arm the
 #: tail was already failing (2 `504` + 6 `429` of 40 in arm 1, 8 `504` in arm 2),
-#: while a burst that previously drained INSIDE the budget now loses its tail, and
-#: that is NOT confined to the cheap regime — the refusal is unconditional on
-#: service time. Measured against the real pool class (``workers=8``, 40
-#: submissions, arrivals 0-10 ms apart): the lane admits 16 (strictly
-#: simultaneous) to 24 (spread) and refuses the rest at EVERY service time tried
-#: — 0.1, 0.7 and 1.5 s per submission — where pre-change all 40 succeeded with a
-#: worst admitted wait of 0.5 s, 3.5 s and 7.5 s respectively, all inside the 10 s
-#: budget. So the population this regresses is "every burst above
-#: ``workers + backlog``", not only the cheap one; the 1.5 s arm is the one to
-#: watch, because it is the upper end of the at-rest windows this lane quotes
-#: (1.28-1.57 s). That is why the post-deploy re-measure has to cover BOTH arms —
+#: while a burst that previously drained INSIDE the budget now loses its tail.
+#: ⛔ The quantity that decides a refusal is IN-FLIGHT CONCURRENCY (at most
+#: ``workers + backlog`` = 24), which is what makes this a concurrency cap rather
+#: than the cheap-burst edge an earlier cut described; which bursts REACH 24 in
+#: flight depends on arrival DENSITY as well as service time, so "unconditional
+#: on service time" would be false. Both sides are measured against the real pool
+#: class (``workers=8``, 40 submissions): pre-change (``B=128``) all 40 were
+#: admitted in every arm below, worst admitted wait 0.5 / 3.5 / 7.5 s at 0.1 /
+#: 0.7 / 1.5 s service — every one inside the 10 s budget. Post-change: strictly
+#: simultaneous arrivals admit 16 and refuse 24 (no worker has taken a slot yet);
+#: >= 1 ms apart at 0.7-1.5 s service admit 24 and refuse 16; at 0.2-0.3 s with
+#: 10 ms spacing admit 32 and refuse 8; and at 0.1 s with 10 ms spacing the queue
+#: drains between arrivals and all 40 are admitted. So the population this
+#: regresses is "any burst that holds more than 24 submissions in flight" — which
+#: includes the 1.5 s arm (the upper end of the at-rest windows this lane quotes,
+#: 1.28-1.57 s) but not a burst cheap AND sparse enough to drain between
+#: arrivals. That is why the post-deploy re-measure has to cover BOTH arms —
 #: the cheap burst and the high-service one — and why the PR body's re-measure
 #: list names both; a list naming only the cheap arm would leave the 1.5 s
 #: reading above unverified in production. Sizing the WAIT rather than the DEPTH
