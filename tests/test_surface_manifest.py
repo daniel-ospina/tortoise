@@ -5682,15 +5682,10 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # 2026-11-12 applies: an off-surface name is REMOVED, not forwarded. The mechanism is
     # the ARCHIVE (`tools/archive_surface.py`), which takes the row out of the advertised
     # set outright with no shim arriving, so each lands as exactly −1 with no `+ n` term and
-    # no SDK movement. `tortoise_ingest` is the third door and is still live HERE — its
-    # precondition (`curation.IngestWriter` calls it) is cleared in #14919's own commit.
-    # ⛔ #14919: 28 -> 27, the approved target reached. `tortoise_ingest` was the LAST door
-    # off the target and it left by the same ARCHIVE mechanism as the two above — but only
-    # after its destination was BUILT rather than found: `POST /v1/graphs/{graph_id}/ingest`
-    # and its only caller (`tools/curate_graph.py`) moved onto it in the same change. So the
-    # term is again exactly −1 with no `+ n`, and it is the last term this chain will have:
-    # 28 − 1 = the approved 27.
-    assert live["mcp"] == manifest["counts"]["tools"] == 27
+    # no SDK movement. `tortoise_ingest` is the third door and is still live here (its
+    # precondition — `curation.IngestWriter` calls it — is cleared in its own commit), which
+    # is why this pin is 28 and not the approved 27.
+    assert live["mcp"] == manifest["counts"]["tools"] == 28
     # #4282 Phase 2.2 (#10053): 149 -> 150, the three approved-but-absent names now
     # having a `def` (+3) less `main`'s two retirements in #10012 (`graph_count` →
     # `_graph_count`, `org_list` deleted) (−2). The manifest pin records the same
@@ -5750,70 +5745,37 @@ def test_the_sdk_count_the_sequencing_list_types_is_the_measured_one():
     assert int(typed[0]) == live["sdk"] == _manifest()["counts"]["sdk_public_methods"]
 
 
-def test_the_compliance_check_is_GREEN_at_the_reached_target(capsys):
-    """#4185's premise CLOSED in #14919: the live surface now IS the approved target.
+def test_the_compliance_check_is_RED_on_todays_gap(capsys):
+    """#4185's whole point: the live surface does NOT match the approved target.
 
-    This is the RED form's arithmetic, flipped and kept whole: the owner's ruling is still the
-    invariant (read from the docs, not restated), the live numbers are still MEASURED, and the
-    per-leg deltas are still asserted — so the test pins the REACHED state rather than merely
-    "not red". `(27, 40)` is also pinned explicitly: if the surface drifts in EITHER direction,
-    this reds with the numbers in hand instead of leaving the target to the tool's own output.
-
-    ⛔ Two arms are deliberately NOT carried over, and their absence is the point:
-    nothing here asserts a nonzero exit, and nothing here asserts `OVER TARGET` — because the
-    real surface no longer produces either. That is a coverage LOSS, not a simplification, so
-    the label a reader acts on is re-graded against a STUB one test below
-    (`test_an_OVER_target_surface_is_still_labelled_OVER`). A convergence that closes a gate
-    and quietly stops grading the verdict arm is how a false PASS gets in later.
+    Asserts the REAL numbers and the deltas, not just a non-zero exit — a check that
+    reds without naming the gap is the wall of noise this replaces.
     """
     tc = _load_target_check()
     live = tc.live_surface()
     targets = tc.read_targets()
+    # The owner's ruling is the invariant; the live numbers are MEASURED, not restated, so
+    # the migration that closes the gap only needs this test's premise updated, not its
+    # arithmetic (#4185 review finding).
     assert (targets["mcp"], targets["sdk"]) == (27, 40), (
         "#3540 ruling B added the consolidated source-management tool: 26 -> 27")
-    # ⛔ The gap has CLOSED (#14919 archived the last off-target door), so this is now an
-    # equality on the REAL instrument rather than an inequality pinning a RED. It still
-    # reds on drift in either direction, which is what keeps the migration from silently
-    # reopening.
-    assert (live["mcp"], live["sdk_declared"]) == (27, 40), (
-        f"the live surface is {live['mcp']} MCP / {live['sdk_declared']} SDK, not the "
-        "approved 27 / 40 — the target was reached in #14919, so a move away from it is "
-        "either a surface change that needs Daniel's approval, or a drift this pins")
-    rc = tc.main(["surface-target-check.py"])
-    out = capsys.readouterr().out
-    assert rc == 0, out
-    assert f"{targets['mcp']} MCP tools / {targets['sdk']} SDK methods" in out, out
-    assert f"{live['mcp']} MCP tools / {live['sdk_declared']} SDK methods" in out, out
-    assert f"Δ {live['mcp'] - targets['mcp']:+d}" in out, out
-    assert f"Δ {live['sdk_declared'] - targets['sdk']:+d}" in out, out
-    assert "OVER TARGET" not in out, out
-    assert "UNDER TARGET" not in out, out
-    assert "OK — the live surface matches the owner-approved target." in out, out
-    # …and the exit code is the tool's COMPLIANCE verdict, not a report: a check that went
-    # nonzero here would be the false RED that stalls a correct surface.
-    assert rc == 0
-
-
-def test_an_OVER_target_surface_is_still_labelled_OVER(monkeypatch, capsys):
-    """The `OVER TARGET` arm, re-graded against a stub after the real surface converged.
-
-    ⛔ This test exists BECAUSE of the flip above. Until #14919 the real surface was one tool
-    over the target, so `test_the_compliance_check_is_*` graded the label for free; reaching
-    27 removed that case, and a verdict label with no case behind it is a line nobody has
-    executed. The stub is the seam (`live_surface`), so the arm is graded without touching
-    the registry.
-    """
-    tc = _load_target_check()
-    monkeypatch.setattr(
-        tc,
-        "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=28, sdk=40),
+    assert (live["mcp"], live["sdk_declared"]) != (27, 40), (
+        "the gap has closed — update this test's premise (it exists to pin the RED)"
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
     assert rc == 1, out
-    assert "OVER TARGET" in out and "UNDER TARGET" not in out, out
-    assert "Δ +1" in out, out
+    assert f"{targets['mcp']} MCP tools / {targets['sdk']} SDK methods" in out, out
+    # The SDK leg's printed count is the DECLARED-resolving axis (#11609): 40 of 40 — GREEN
+    # on that leg, while the MCP leg keeps this run RED. Both are asserted, because a
+    # compliance check that went green here would be the false PASS the #10034 fix guards.
+    assert f"{live['mcp']} MCP tools / {live['sdk_declared']} SDK methods" in out, out
+    assert live["sdk_declared"] == targets["sdk"], (
+        "the SDK leg is no longer the RED one — if it regressed, this test hides it"
+    )
+    assert f"Δ {live['mcp'] - targets['mcp']:+d}" in out, out
+    assert f"Δ {live['sdk_declared'] - targets['sdk']:+d}" in out, out
+    assert "OVER TARGET" in out, out
 
 
 def _live_stub(mcp: int, sdk: int) -> dict:

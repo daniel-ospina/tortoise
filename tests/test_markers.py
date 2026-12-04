@@ -82,20 +82,6 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # tmp_path-bound (`TORTOISE_DB_PATH` per test), so the shared-graph hazard is
     # closed by the redirect's per-path derivation, not by a rename.
     "test_14592_read_parity.py": {"registry": "prod-coupled"},
-    # #14919: `test_the_route_works_in_the_registry_lane_without_a_record_tenant`
-    # builds a REAL embedded registry (`ha._make_sdk(namespace="registry")`) because
-    # self-host has no `public.graphs` row for the ingest route to file under — the
-    # behaviour under test IS which tenant the route binds (None), and the graph it
-    # writes is the one `hosted_api._make_sdk(namespace="registry")` resolves. The
-    # literal IS the namespace PROD code resolves, so a `test_*` rename would seed a
-    # graph the resolver never reads and the route would 404 before the write it
-    # measures — the `prod-coupled` class exactly like the #14593 row above. The
-    # graph id is minted per run and the DB is `tmp_path`-bound, so the shared-graph
-    # hazard is closed by the redirect's per-path derivation, not by a rename.
-    # MEASURED: without this row the literal reds
-    # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (a)` shard
-    # (`test_14919_rest_ingest.py:531: namespace='registry'`).
-    "test_14919_rest_ingest.py": {"registry": "prod-coupled"},
     # #10015 row 28: the account-read fixtures build a REAL embedded registry
     # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour
     # under test is `quota.resolve_org_limits`' REGISTRY resolution — the

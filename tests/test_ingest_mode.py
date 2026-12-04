@@ -14,10 +14,9 @@ Covers E2E-5 assertions 1-7:
      across G1/G2 (content-derived key, §4.2).
   2. Bulk: aggregated counts, NO results key. Granular: per-item results
      present. Response shape = the only fork.
-  3. granularity="anything-else" raises on the SDK naming the valid values, and
-     the shipped surface (now `POST /v1/graphs/{graph_id}/ingest`, since #14919
-     ARCHIVED the MCP door) refuses it with 422 naming the same vocabulary —
-     that half lives in `tests/test_14919_rest_ingest.py`.
+  3. granularity="anything-else" raises on SDK AND returns {error, code:
+     ERR_INVALID} via MCP tortoise_ingest (both surfaces) — message content
+     names the valid values (cycle-21 pin).
   4. Repeat with promotion_policy="auto" on both — still isomorphic
      (policy independent of granularity).
   5. Granular invalid-item semantics: a bundle with one invalid item via
@@ -53,7 +52,6 @@ db_path). Runnable with:
 """
 from __future__ import annotations
 
-import contextlib
 import copy
 import json
 import os
@@ -404,20 +402,22 @@ class TestInvalidModeValue:
             assert "granularity" in msg
             assert "bulk" in msg and "granular" in msg
 
-    # ⛔ THE TWO MCP-ENVELOPE TESTS THAT STOOD HERE ARE DELETED (#14919), and the
-    # coverage MOVED rather than went away. They asserted the door's own `_SafeError`
-    # envelope (`code: -32003`) for an out-of-vocabulary `granularity` /
-    # `promotion_policy`. The door is ARCHIVED, and the shipped surface for that option
-    # vocabulary is now the REST route, where the same two refusals are pinned by
-    # `tests/test_14919_rest_ingest.py::test_an_out_of_vocabulary_option_names_the_vocabulary`
-    # — parametrized over both fields, asserting `422` + the `error_code` + a `fix` that
-    # names the valid values. Deleting rather than converting is deliberate: a conversion
-    # here would need the Supabase harness this file does not use, and the route's own
-    # legs already cover exactly these two sentences.
-    #
-    # What is NOT covered by that move, and is why the class still exists: the SDK-side
-    # refusal above (`test_sdk_invalid_granularity_raises_naming_valid_values`), which is
-    # the layer the route delegates to.
+    def test_mcp_invalid_granularity_err_invalid(self):
+        import tortoise.mcp_server as mcp_mod
+        res = mcp_mod.tortoise_ingest(bundle={"points": []}, granularity="atomic")
+        assert res["code"] == mcp_mod.ERR_INVALID == -32003
+        assert "granularity" in res["error"]
+        assert "bulk" in res["error"] and "granular" in res["error"]
+
+    def test_mcp_invalid_promotion_policy_err_invalid(self):
+        # cycle-21 message-content pin: promotion_policy typos (the other
+        # most common first-time typo) name the valid values too.
+        import tortoise.mcp_server as mcp_mod
+        res = mcp_mod.tortoise_ingest(bundle={"points": []},
+                                      promotion_policy="atomic")
+        assert res["code"] == mcp_mod.ERR_INVALID == -32003
+        assert "promotion_policy" in res["error"]
+        assert "gated" in res["error"] and "auto" in res["error"]
 
 
 # ── E2E-5 assertion 5: granular invalid-item semantics ──────────────
@@ -462,46 +462,41 @@ class TestGranularInvalidItem:
         assert any("does not exist" in m for m in msgs_gran)
         assert any("SUPPORTS" in m for m in msgs_gran)
 
-    def test_failure_shape_raises_with_no_results(self):
-        # The failure shape is the bulk shape — violations, NO results — and it is now a
-        # raised `BundleValidationError` rather than the door's `_SafeError` envelope.
-        # ⛔ CONVERTED OFF THE ARCHIVED DOOR (#14919): the ingest implementation, which
-        # the REST route (`POST /v1/graphs/{graph_id}/ingest`) also calls. The door's body
-        # was a thin guard wrapper over this method, so the CONTRACT asserted below —
-        # whole-bundle Phase-1 validation in `granular` mode too, with every violation and
-        # nothing mutated — is the same statement it always was. The route's HTTP rendering
-        # of it (422 `ERR_BUNDLE_INVALID` listing every violation) is pinned in
-        # `tests/test_14919_rest_ingest.py::test_a_phase_one_violation_writes_nothing_and_lists_every_violation`.
-        from tortoise.exceptions import BundleValidationError
-
+    def test_mcp_failure_shape_no_results_key(self):
+        # MCP surface: the failure response is the bulk failure shape —
+        # {error, code: ERR_BUNDLE_INVALID, violations}, NO results key.
+        import tortoise.mcp_server as mcp_mod  # noqa: I001
+        from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
+                                       _transport_mode)
+        from tortoise.sdk import TortoiseSDK  # noqa: F401
+        _transport_mode.set("stdio")
+        _current_org_id.set(None)
+        _current_org_limits.set(None)
         db = _fresh_sdk()
+        _orig_get_team_sdk = mcp_mod._get_org_sdk
+        mcp_mod._get_org_sdk = lambda: db
         try:
-            with pytest.raises(BundleValidationError) as exc:
-                db.write_knowledge_batch(
-                    json.loads(json.dumps(self.INVALID_BUNDLE)), "granular")
+            res = mcp_mod.tortoise_ingest(
+                bundle=json.loads(json.dumps(self.INVALID_BUNDLE)),
+                granularity="granular")
         finally:
+            _transport_mode.set(None)
+            _current_org_id.set(None)
+            _current_org_limits.set(None)
+            mcp_mod._get_org_sdk = _orig_get_team_sdk
             db.close()
-        assert exc.value.violations, "the refusal must carry the per-item violations"
-        # The failure shape is the BULK shape: no per-item results, because Phase 1 is
-        # mode-invariant (§5.2) and nothing was written.
-        assert not hasattr(exc.value, "results")
+        assert res["code"] == mcp_mod.ERR_BUNDLE_INVALID == -32008
+        assert "violations" in res and res["violations"]  # noqa: RUF019
+        assert "results" not in res
 
 
-# ── Granular key-for-key leg (§5.5 route matrix) ────────────────────
+# ── Granular key-for-key leg (§5.5 route matrix, through MCP layer) ─
 
 class TestGranularResultsKeyForKey:
     """Granular results[].result key-for-key per the §5.5 route matrix,
-    exercised through the ingest IMPLEMENTATION (`write_knowledge_batch`)
-    on a temp SDK.
-
-    ⛔ IT RAN THROUGH THE MCP DOOR UNTIL #14919, which ARCHIVED
-    `tortoise_ingest` once the REST route `POST /v1/graphs/{graph_id}/ingest`
-    carried the same call. The door's body was a thin guard wrapper over this
-    exact method, so the per-route key sets asserted below are unchanged
-    statements — they are about the SDK's connection routing, not about the
-    transport that reached it. The REST surface's own legs (body cap, tenant
-    filing, 409 partial commit, 422 vocabulary) are pinned in
-    `tests/test_14919_rest_ingest.py`.
+    exercised THROUGH the MCP layer (in-process tortoise_ingest with a
+    temp SDK, §7 leg-policy precedent: test_mcp_server.py runs _safe/tools
+    directly in stdio mode).
 
     operator route = {"operator_id", "deduped"} (shipped ``sdk.py::TortoiseSDK.ingest``)
     relation route = {"relation", "from", "to", "deduped"} (shipped sdk.py)
@@ -514,28 +509,38 @@ class TestGranularResultsKeyForKey:
       plan's 4-key pin omits the shipped `created` key).
     """
 
-    @contextlib.contextmanager
-    def _sdk(self):
-        """A temp SDK, closed on exit.
-
-        ⛔ The MCP plumbing this used to set up (`_transport_mode` = "stdio",
-        `_current_org_id`/`_current_org_limits` cleared, `mcp_mod._get_org_sdk`
-        patched) existed only to make the DOOR skip team context. Calling the SDK
-        directly needs none of it — an embedded `TortoiseSDK(db_path)` has no team
-        context to skip — which is a second reason the conversion is faithful rather
-        than a rewrite: every one of those assignments was scaffolding for a
-        transport that no longer exists.
-        """
+    def _mcp_sdk(self):
+        """A temp SDK wired into the in-process MCP layer (stdio transport,
+        no team context — quota skipped). Returns (db, cleanup)."""
+        import tortoise.mcp_server as mcp_mod  # noqa: I001
+        from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
+                                       _transport_mode)
+        _transport_mode.set("stdio")
+        _current_org_id.set(None)
+        _current_org_limits.set(None)
         db = _fresh_sdk()
-        try:
-            yield db
-        finally:
+        _orig_get_team_sdk = mcp_mod._get_org_sdk
+        mcp_mod._get_org_sdk = lambda: db
+
+        def cleanup():
+            _transport_mode.set(None)
+            _current_org_id.set(None)
+            _current_org_limits.set(None)
+            mcp_mod._get_org_sdk = _orig_get_team_sdk
             db.close()
 
-    def _ingest(self, db, bundle, **kw):
-        return db.write_knowledge_batch(
-            bundle, kw.pop("granularity", "bulk"),
-            promotion_policy=kw.pop("promotion_policy", "gated"), **kw)
+        return db, cleanup
+
+    def _mcp_ingest_on(self, db, bundle, **kw):
+        import tortoise.mcp_server as mcp_mod
+        return mcp_mod.tortoise_ingest(bundle=bundle, **kw)
+
+    def _mcp_ingest(self, bundle, **kw):
+        db, cleanup = self._mcp_sdk()
+        try:
+            return self._mcp_ingest_on(db, bundle, **kw)
+        finally:
+            cleanup()
 
     def test_operator_route_result_key_for_key(self):
         bundle = {
@@ -550,9 +555,9 @@ class TestGranularResultsKeyForKey:
                  "mitigation": {"reason": "x", "strength": 0.6}},
             ],
         }
-        with self._sdk() as db:
-            res = self._ingest(db, bundle, granularity="granular",
+        res = self._mcp_ingest(bundle, granularity="granular",
                                promotion_policy="gated")
+        assert "error" not in res, res
         conn_results = [r for r in res["results"]
                         if r["section"] == "connections"]
         assert len(conn_results) == 1
@@ -579,14 +584,16 @@ class TestGranularResultsKeyForKey:
             ],
         }
         # re-submission against the SAME graph → deduped hit
-        with self._sdk() as db:
-            # the first pass is the write; only the SECOND is asserted on (its dedup),
-            # so the first result is deliberately not bound (ruff F841 caught the binding
-            # when #14919 emptied this arm's earlier use of it).
-            self._ingest(db, bundle, granularity="granular",
-                         promotion_policy="gated")
-            second = self._ingest(db, bundle, granularity="granular",
-                                  promotion_policy="gated")
+        db, cleanup = self._mcp_sdk()
+        try:
+            first = self._mcp_ingest_on(db, bundle, granularity="granular",
+                                        promotion_policy="gated")
+            assert "error" not in first, first
+            second = self._mcp_ingest_on(db, bundle, granularity="granular",
+                                         promotion_policy="gated")
+        finally:
+            cleanup()
+        assert "error" not in second, second
         conn_results = [r for r in second["results"]
                         if r["section"] == "connections"]
         result = conn_results[0]["result"]
@@ -612,9 +619,9 @@ class TestGranularResultsKeyForKey:
                  "relation": "references"},
             ],
         }
-        with self._sdk() as db:
-            res = self._ingest(db, bundle, granularity="granular",
+        res = self._mcp_ingest(bundle, granularity="granular",
                                promotion_policy="gated")
+        assert "error" not in res, res
         conn_results = [r for r in res["results"]
                         if r["section"] == "connections"]
         assert len(conn_results) == 2

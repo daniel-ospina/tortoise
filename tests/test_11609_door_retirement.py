@@ -49,11 +49,10 @@ those are what this file measures:
 
 ⛔ AND THE HALF THAT IS A RECORDED DECISION, NOT A CHOICE THIS FILE MAKES
 -----------------------------------------------------------------------
-Seventeen live names were absent from the approved 27-target after lane P6, and **NONE is
-live at this head**: the rest left in the batch that made each recorded reason untrue —
-lane P12 ARCHIVED two (`tortoise_query`, `tortoise_org_create`), and **#14919 archived the
-last one** (`tortoise_ingest`) after building the REST ingest route its caller needed. The
-live surface is now the owner's target exactly: **27 MCP tools / 40 SDK methods**.
+Seventeen live names were absent from the approved 27-target after lane P6; **ONE is
+STILL LIVE at this head** (`tortoise_ingest`), the rest having left in the batch that made
+each recorded reason untrue — and lane P12 ARCHIVED the last two (`tortoise_query`,
+`tortoise_org_create`).
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
 THAT UNBLOCKS IT, not silently:
@@ -386,21 +385,17 @@ PROTECTED = {
     # restore them without first removing those arms.
 }
 
-#: The table that held doors whose recorded destination was not a live MCP door, so there
-#: was no container to answer through. ⛔ BOTH TABLES ARE NOW EMPTY, and EMPTY AS A
-#: MEASURED RESULT (#14919, 2026-12-04): the last name here — `tortoise_ingest` — left
-#: because the destination the ruling wanted was BUILT (`POST /v1/graphs/{graph_id}/ingest`),
-#: its only product caller MOVED onto it, and the door was then ARCHIVED (removed, not
-#: forwarded). What replaced that name's four measurements is
-#: `TestTheDroppedDoorsDestinationIsMeasured` below: the route must exist, must call the
-#: approved `write_knowledge_batch`, the writer must name no tool, the tenant must be
-#: resolved from the target rather than the credential's sentinel, and the archive row must
-#: be readable.
-#:
-#: What the split bought while it held rows is worth keeping stated: it turned the
-#: registry's prose enumeration into a checked POPULATION
-#: (`len(PROTECTED) + len(NO_CONTAINER_YET) == 1` then 0), so a live door dropped from
-#: either table redd here instead of surviving as a comment.
+#: The ONE remaining name of the registry block that is live, off the 27-target, and held
+#: for a reason with no PROPERTY to assert — its recorded destination is not a live MCP
+#: door, so there is no container to answer through. What CAN be measured is its four
+#: reasons (`TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below) and its liveness (pinned
+#: per name by `TestProtectedDoorsStayLive`). ⛔ Kept as a separate table rather than folded
+#: into
+#: `PROTECTED`, because `PROTECTED`'s contract is a retaining artefact this file READS BACK
+#: from the code; a name here has none, and pretending otherwise would make the table's
+#: own docstring false. What the split buys: `len(PROTECTED) + len(NO_CONTAINER_YET) == 1`
+#: turns the registry's prose enumeration into a checked POPULATION, so a live door dropped
+#: from either table reds here instead of surviving as a comment.
 NO_CONTAINER_YET = {
     # ⛔ `tortoise_delete_point` / `tortoise_delete_entity` USED to sit here (held by
     # ``delete_knowledge not live``) and left in #11609 lane P6: the owner's #9660 ruling
@@ -415,24 +410,16 @@ NO_CONTAINER_YET = {
     # since #4282 — so "no container row yet" was already false). Each left in the change
     # that made its reason false, which is the whole contract of `PROTECTED`.
     #
-    # ⛔ `tortoise_ingest` LEFT THIS TABLE IN #14919 (2026-12-04) — the LAST name in it,
-    # and it left the hard way: an ARCHIVE, after its replacement was BUILT. The history is
-    # kept because it is the reason the replacement is shaped as it is:
-    #   · `write_knowledge_batch` and `tortoise_ingest` share an IMPLEMENTATION but not a
-    #     TRANSPORT: the approved SDK method needs a DATABASE HANDLE in the calling process,
-    #     while `tools/curate_graph.py` runs on the operator's machine and holds none. That
-    #     is why the destination had to be an HTTP route rather than a re-pointed caller.
-    #   · The door had a LIVE product caller (`IngestWriter.TOOL`), so archiving first would
-    #     have failed a shipped CLI MID-RUN — a partially-migrated graph reported as a
-    #     refusal. The caller moved first, in the same PR.
-    #   · A per-graph write route must file the Postgres record under the SAME
-    #     `(org_id, graph_id)` it wrote (#9188), while `record_tenant_for` reads the
-    #     CREDENTIAL, not the target — and `graph_metadata` MINTS a `"default"` SENTINEL that
-    #     `record_tenant_for`'s sentinel refusal does NOT catch in the `graph_id` field. So
-    #     the route resolves the target to its REAL id before filing.
-    # Lane P17 measured all of it (PR #15149); #14919 built the destination, moved the
-    # caller, and archived the door. `TestTheDroppedDoorsDestinationIsMeasured` below is the
-    # flipped form of that measurement, so the REPLACEMENT is what is now pinned.
+    # The ONE below is the residue, and it is not retirable without its precondition:
+    #   · `tortoise_org_create` / `tortoise_query` BOTH LEFT in #11609 lane P12 — see the
+    #     block at the end of this comment; each was archived, not forwarded.
+    #   · `tortoise_ingest` — `write_knowledge_batch` exists only on the SDK (so no MCP
+    #     pointer can name it), and the MCP door has a LIVE product caller:
+    #     `tortoise/curation.py`'s `IngestWriter` (`TOOL = "tortoise_ingest"`) writes through
+    #     it against a hosted deployment. Archiving the door breaks that writer, so it is a
+    #     separate batch that converts the caller first. ⛔ Not a "blocked forever": the
+    #     owner's 2026-11-12 ruling removes everything outside the target, and this is the
+    #     named precondition for doing it.
     #
     # ⛔ WHY THE CONVERSION IS NOT A ONE-LINE DELEGATION — measured in #11609 lane P17, which
     # is why the reason is recorded as FOUR separate facts instead of "move the caller":
@@ -445,38 +432,16 @@ NO_CONTAINER_YET = {
     #       verbatim" is true and does not make it a drop-in replacement.
     #   (2) The caller still names the tool, in the product package (`IngestWriter.TOOL`), and
     #       the CLI injects the MCP adapter — so the door has a LIVE caller by construction.
-    #   (3) ⛔ RESOLVED BY #14919 / PR #15164, and RECORDED rather than deleted: "No REST
-    #       route carries the structured bundle" was TRUE when this reason was written and
-    #       is FALSE on this tree — `POST /v1/graphs/{graph_id}/ingest` (`hosted_api.py`)
-    #       takes the same `{bundle, granularity, promotion_policy}` triple and performs that
-    #       same `write_knowledge_batch` call. The reason no longer holds, so the door now
-    #       rests on reason 2 (the caller) alone.
+    #   (3) No REST route carries the structured bundle, so archiving removes the only path.
     #   (4) And the replacement is not merely unbuilt — a per-graph write route must file the
     #       Postgres record under the SAME `(org_id, graph_id)` it wrote (#9188), while
     #       `record_tenant_for` reads the CREDENTIAL, not the target. The obvious rewrite
     #       (hand it the resolved row) is WRONG for the default graph: `graph_metadata` MINTS
     #       the `"default"` SENTINEL in the `graph_id` field and `resolve_graph_target` merely
     #       CARRIES it, while `record_tenant_for`'s sentinel refusal guards `default_graph_id`
-    #       ONLY. So the route is a DESIGN, not a wrapper. ⛔ THE DESIGN IS NOW BUILT (#14919 /
-    #       PR #15164): `_resolve_ingest_target` refuses the sentinel as an id (409) and files
-    #       the record under `stable_id`. ⚠️ CORRECTED (#15164 review round 1, P2): this
-    #       sentence used to say that refusal is "pinned by two cases in
-    #       `tests/test_14919_rest_ingest.py`" — it is NOT. The two cases it named
-    #       (`test_the_naive_row_tenant_is_the_footgun…`, `test_the_record_tenant_is_the_target_
-    #       graphs_real_id`) pin the FOOTGUN and the HAPPY PATH, and the only
-    #       `INGEST_TARGET_UNRESOLVED` assertion (`tests/test_14919_rest_ingest.py:569`) covers
-    #       the NAMESPACE-less arm, which shares the error code. The sentinel arm
-    #       (`hosted_api.py`, `real_id == "default"`) is therefore stated as DESIGN, not as
-    #       coverage: reaching it needs a default row whose registry `id` IS the sentinel, which
-    #       the seeded fake does not produce. Deleting the sentinel guard would leave the suite
-    #       green today. Reason 4 is still satisfied by the route that exists — by its DESIGN,
-    #       which is what this leg measures — not by a route still to be written.
-    # Each of the four is a TEST in `TestTheClearedDoorsReasonsAreMeasured` below, so a reason
-    # reds when it stops holding instead of surviving as prose. ⛔ ALL FOUR HAVE NOW CLEARED
-    # (#14919 / PR #15164): reasons 3 and 4 were re-pointed at the route that cleared them,
-    # reason 2 (the caller) moved onto that route — its leg is deleted and its measurement
-    # lives in `TestTheDroppedDoorsDestinationIsMeasured` — and reason 1 is kept because it is
-    # the property the replacement INHERITED, not a blocker that persisted.
+    #       ONLY. So the route is a DESIGN, not a wrapper.
+    # Each of the four is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so a
+    # reason reds when it stops holding instead of surviving as prose.
     #
     # ⛔ `tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12, and it left by the
     # ARCHIVE mechanism rather than a pointer — its destination
@@ -491,11 +456,19 @@ NO_CONTAINER_YET = {
     # the same batch, pinned at the destination by
     # `tests/test_11609_p12_query_destination.py`. It sits here for one line of history
     # only — the table it left is EMPTY, see the `PROTECTED` block above.
-    #
-    # ⛔ AND `tortoise_ingest` LEFT IN #14919, the third and LAST name of the batch. Its
-    # destination is an HTTP route (`POST /v1/graphs/{graph_id}/ingest`), not an MCP door,
-    # so `PROTECTED` could never have held it; the route exists, the caller posts to it, and
-    # the door is ARCHIVED at `archive/mcp-tools/b13-last-door/`.
+    # ⛔ The precondition is MEASURED, not asserted — by
+    # `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, not by this comment:
+    # `IngestWriter` (`tortoise/curation.py`) writes through `tools/curate_graph.py`'s
+    # `_live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, no HTTP route
+    # serves the approved SDK row (`write_knowledge_batch` needs a DATABASE HANDLE — the SDK
+    # exposes no endpoint; `/v1/batches` is document capture), and no
+    # REST route carries the structured bundle (`/v1/batches` is document capture). The
+    # remaining work is a REST ingest route whose tenant filing is DELIBERATE, recorded on
+    # #14919.
+    "tortoise_ingest": "write_knowledge_batch is a library call over a DATABASE and the "
+    "caller holds no database handle; it writes over the MCP wire from "
+    "outside the server, and the REST replacement needs its own tenant "
+    "filing (#14919)",
 }
 
 
@@ -769,8 +742,8 @@ class TestEveryPointerResolvesInOneHop:
         `len(TOOL_REGISTRY) == 42` pin ever existed, so 42 is not a surface this chain may
         claim as advertised.
         """
-        assert len(TOOL_REGISTRY) == 27, (
-            f"live surface is {len(TOOL_REGISTRY)}, not 27 — every wave removes doors "
+        assert len(TOOL_REGISTRY) == 28, (
+            f"live surface is {len(TOOL_REGISTRY)}, not 28 — every wave removes doors "
             "into arms on a container that already existed, and #11609 lane P7 registered "
             "the FOUR approved target names that had no entry, so the chain is "
             "44 − 4 (P6's two pairs) = 40, then 40 + 4 (P7's registrations) − 5 "
@@ -783,9 +756,8 @@ class TestEveryPointerResolvesInOneHop:
             "advertised surface without a container, which is the difference between "
             "this batch and every forward retirement above) = 29, then 29 − 1 (P12's "
             "ARCHIVE of `tortoise_query`, after the role its pointers named moved to "
-            "`tortoise_search_knowledge`'s mode arms) = 28, then 28 − 1 (#14919's "
-            "ARCHIVE of `tortoise_ingest`, after the REST ingest route it needed was "
-            "built and its only caller moved onto it) = 27 — the owner's target, reached")
+            "`tortoise_search_knowledge`'s mode arms) = 28"
+        )
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
@@ -1146,10 +1118,9 @@ class TestProtectedDoorsStayLive:
     category) by lane P11 in the change that applied `_row_section_envelope` at the
     container boundaries, and the LAST TWO by lane P12, which ARCHIVED `tortoise_query`
     (the paged destination) and `tortoise_org_create` (no MCP destination at all)
-    — so `25 − 2 − 2 − 2 − 2 − 5 − 9 − 2 = 1`, and then #14919 ARCHIVED that last ONE
-    (`tortoise_ingest`, the `NO_CONTAINER_YET` residue) once the REST ingest route was
-    built and its only caller moved onto it — so the population at this head is ZERO and
-    NONE of it carries a retaining PROPERTY (`PROTECTED` is empty). Every name in the two tables is read back from the
+    — so `25 − 2 − 2 − 2 − 2 − 5 − 9 − 2 = 1`, and the population at this head is ONE
+    (`tortoise_ingest`, held by `NO_CONTAINER_YET`) and NONE of it carries a retaining
+    PROPERTY (`PROTECTED` is empty). Every name in the two tables is read back from the
     code below — none is a name that only appears in a table, which is the weaker
     treatment this class reserves for `NO_CONTAINER_YET` (#13052 review F3):
 
@@ -1185,12 +1156,11 @@ class TestProtectedDoorsStayLive:
         which prove the reason false AT the container instead of trusting the table's
         silence.
 
-    ⛔ BOTH TABLES ARE EMPTY AT THIS HEAD (#14919), so there is nothing left to pin here
-    per name — and that is the ONE state this class must state rather than silently
-    collect zero cases for. What replaced the last name's four reasons is
-    `TestTheDroppedDoorsDestinationIsMeasured`: the route, the caller move, the tenant rule
-    and the archive row. The two tables together are what made the enumeration checkable as
-    a POPULATION (1 of 1, then 0 of 0); neither alone ever was.
+    The ONE remaining name (`NO_CONTAINER_YET`) has no live container at all, so the only
+    thing to measure HERE is "still live, still not retired" — pinned below for it too. Its
+    four reasons are measured in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted`. The two
+    tables together are what make the enumeration checkable as a POPULATION; neither alone
+    is 1 of 1.
     """
 
     def test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap(self):
@@ -1199,20 +1169,22 @@ class TestProtectedDoorsStayLive:
             f"PROTECTED holds {sorted(PROTECTED)}: the registry block names NO door with a "
             "retaining property at this head (P11 emptied the envelope category, P12 the "
             "paged-destination one). A door gaining one belongs in the batch that changed "
-            "the code, not wherever a green run lands")
-        assert not NO_CONTAINER_YET, (
-            f"NO_CONTAINER_YET holds {sorted(NO_CONTAINER_YET)}: the table is EMPTY at "
-            "this head as a measured result — `tortoise_ingest` left it in #14919, after "
-            "the REST ingest route `POST /v1/graphs/{graph_id}/ingest` was built and its "
-            "only caller moved onto it. A name here again means a door whose destination "
-            "is not a live MCP door, and it needs its own measured reason")
+            "the code, not wherever a green run lands"
+        )
+        assert len(NO_CONTAINER_YET) == 1, (
+            f"NO_CONTAINER_YET holds {sorted(NO_CONTAINER_YET)}: one name is held because "
+            "its destination is not a live MCP door (`tortoise_ingest` — SDK-only "
+            "destination, live hosted caller). A container landing, or an archive batch "
+            "moving its caller, moves it"
+        )
         both = set(PROTECTED) & set(NO_CONTAINER_YET)
         assert not both, f"a door is in both tables, which is a contradiction: {both}"
         population = set(PROTECTED) | set(NO_CONTAINER_YET)
-        assert not population, (
-            f"the two tables cover {sorted(population)} — both are EMPTY at this head, "
-            "because the last live name off the 27-target was ARCHIVED in #14919. A name "
-            "reappearing here is a door with NO recorded reason to stay live")
+        assert len(population) == 1, (
+            f"the two tables cover {sorted(population)}, not the ONE live name off the "
+            "27-target that the registry block enumerates — a live door dropped from both "
+            "is a door with NO recorded reason to stay live"
+        )
         missing = sorted(n for n in population if n not in live)
         assert not missing, (
             f"these are named as protected but are no longer live: {missing} — if they "
@@ -1231,15 +1203,15 @@ class TestProtectedDoorsStayLive:
     # the name, and a failure could not say WHICH door, or why, in its own message. Verified
     # at the head that closed this: `PROTECTED` is empty and the parametrization collects
     # `[tortoise_ingest]`.
-    # ⛔ THE PER-NAME PARAMETRIZATION IS DELETED (#14919), not left collecting zero
-    # cases. It was added in #11609 lane P17 precisely because `sorted(PROTECTED)` was
-    # empty and the leg therefore graded nothing — the #13052 false-green shape. Now BOTH
-    # tables are empty, so keeping it would restore exactly that shape one level up. The
-    # precedent is the `list envelope` category above: a door-side parametrization over an
-    # emptied set is DELETED, and the property it stood for is asserted at the replacement
-    # (`TestTheDroppedDoorsDestinationIsMeasured` — the route exists, calls the approved
-    # method, the writer names no tool, the tenant is target-named, the archive is
-    # readable).
+    @pytest.mark.parametrize("name", sorted(set(PROTECTED) | set(NO_CONTAINER_YET)))
+    def test_the_door_is_live_and_not_retired(self, name):
+        reason = PROTECTED.get(name) or NO_CONTAINER_YET[name]
+        assert name in _live(), (
+            f"{name} is not advertised. If you retired it, you reversed a recorded "
+            f"decision ({reason}) — reopen that decision instead; the batch that "
+            "unblocks it updates this table in the same change"
+        )
+        assert name not in RETIRED_USE_INSTEAD, name
 
     # ⛔ THE `list envelope` CATEGORY IS EMPTY AS OF #11609 LANE P11, so there is no
     # door left to parametrize here. That is deliberate and it is NOT a lost assertion:
@@ -1653,35 +1625,28 @@ def _route_paths(src: str) -> tuple[list[str], list[str]]:
     return paths, non_literal
 
 
-class TestTheClearedDoorsReasonsAreMeasured:
-    """The reasons `tortoise_ingest` was held for, each measured — cleared or standing.
+class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
+    """`NO_CONTAINER_YET`'s reason, as a MEASUREMENT rather than prose (#11609 lane P17).
 
-    `NO_CONTAINER_YET` held this door on a precondition, and #11609 lane P17 turned that
-    precondition into four measurements (PR #15149) so the hold was falsifiable instead of
-    remembered. `#14919` then cleared every one of them, so this class is the HISTORIED
-    form: a reason that CLEARS is re-pointed at what cleared it, because deleting the gate
-    would leave the surface that cleared it ungraded, and a reason that STILL STANDS is
-    kept as the property the replacement inherited.
+    The table above states that its precondition "is MEASURED, not asserted". Until this
+    class existed, that sentence was itself an assertion — and the batch this lane was
+    briefed to do (`move the writer onto TortoiseSDK.write_knowledge_batch`, then archive)
+    rested on it, so the measurement was re-derived from scratch instead of read.
 
-    Where each reason went:
-
-    * (1) the approved SDK method is a LIBRARY CALL over a database handle — STANDS, and it
-      is why the destination is a ROUTE rather than the approved spelling. Also why
-      `tools/curate_graph.py` must not grow a database handle;
-    * (2) the caller named the door — CLEARED BY THIS BATCH. `IngestWriter` takes a
-      `write(target_graph, payload)` callable and names no tool at all, so the leg that
-      asserted the caller here is DELETED (it would now assert a falsehood) and its
-      replacement is measured in `TestTheDroppedDoorsDestinationIsMeasured` below;
-    * (3) no REST route carried the structured bundle — CLEARED, and the two legs are KEPT
-      and NARROWED rather than deleted: the named route must exist and `hosted_api.py` must
-      be the ONE module reaching the approved write;
-    * (4) the tenant cannot be named for an explicit target — the footgun STANDS (it is why
-      the route resolves the target to the row's REAL id before filing, #9188), so the leg
-      is kept as written.
+    Each test measures ONE independent reason `tortoise_ingest` cannot be archived on this
+    tree, and each reds when its reason is DISTURBED. ⛔ Two caveats, both measured: reasons 1
+    and 3 also red on changes that leave the reason INTACT (any new constructor parameter;
+    a route decorator without a literal path) — the deliberately cheap direction, because a
+    false red costs one read and a false green holds a door by memory. And a red does NOT
+    mean the door is retirable: a red on reason 1 or 3 MAY mean a conversion route opened,
+    while a red on reason 4 can equally mean the footgun changed for the WORSE (its own
+    `stable_id` arm says so). Re-measure the others before archiving. Only reason 2 (the
+    caller) is a red whose clearing makes the door archiveable, because it is the caller
+    that has to move.
 
     Why a reason must be able to fail: a prose precondition is a claim about a tree nobody
-    re-reads, and this programme's history is retirements that happened only after someone
-    made the recorded reason FALSE.
+    re-reads. This programme's history is retirements that happened only after someone made
+    the recorded reason FALSE; a reason that cannot fail is a door held by memory.
     """
 
     def test_the_approved_sdk_method_is_a_library_call_over_a_database(self):
@@ -1751,40 +1716,106 @@ class TestTheClearedDoorsReasonsAreMeasured:
             "may be false. Re-measure reasons 2, 3 and 4 before archiving the door"
         )
 
-    def test_the_rest_bundle_route_that_cleared_reason_three_is_the_named_one(self):
-        """Reason 3 — CLEARED by #14919 / PR #15164, re-measured rather than deleted.
+    def test_the_curation_writer_still_reaches_the_wire_through_the_tool(self):
+        """Reason 2 — the one production caller names the tool, so the door has a caller."""
+        from pathlib import Path
 
-        The leg used to assert that NO module under `tortoise/` served an `ingest` route.
-        That was reason 3 ("no REST destination, so archiving removes the only path") as a
-        measurement, and it went RED on this tree for the right reason: `POST
-        /v1/graphs/{graph_id}/ingest` now exists.
+        from tortoise import curation
 
-        ⛔ A CLEARED REASON IS NOT A DELETED GATE. The door is still held — on reason 2, the
-        caller — so deleting the leg would leave nothing grading the surface that cleared
-        reason 3. This version measures the SAME population and grades the new state:
-        EXACTLY ONE bundle route exists, it is the #14919 one, and its handler performs the
-        approved write. A SECOND, undeclared ingest route — the shape a future lane would
-        add while this door is still held — reds here.
-        """
+        assert curation.IngestWriter.TOOL == "tortoise_ingest", (
+            "`IngestWriter` no longer names `tortoise_ingest` (it is "
+            f"{getattr(curation.IngestWriter, 'TOOL', None)!r}). If the writer moved onto "
+            "the SDK, the door's blocker is FALSE — archive it in this batch"
+        )
+        cli = (Path(__file__).resolve().parent.parent / "tools" / "curate_graph.py").read_text()
+        # ⛔ THE WIRING AND THE WIRE (#11609 lane P17 review). The first version of this
+        # check graded only the NAME and the INJECTION — and dropped the substring check on
+        # `mcp_client.call_tool(...)` that preceded it, so a transport swap inside
+        # `_live_call_tool` (the exact conversion that clears reason 2) left all four legs
+        # GREEN. Measured: replacing its body with an in-process SDK call passed. The wire hop
+        # is graded below, inside `_live_call_tool`'s own body.
+        tree = ast.parse(cli)
+        assert any(
+            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "_live_call_tool"
+            for n in ast.walk(tree)
+        ), (
+            "`tools/curate_graph.py` no longer defines `_live_call_tool` — re-read where the "
+            "curation writes go before archiving the door"
+        )
+        wired = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "IngestWriter"
+        ]
+        assert len(wired) == 1, (
+            f"`tools/curate_graph.py` constructs `IngestWriter` {len(wired)} time(s). This "
+            "leg grades the ONE production caller, and its verdict must not depend on which "
+            "construction the AST walk reaches first — re-measure reason 2 per call site"
+        )
+        # ⛔ ARGUMENT **OR** KEYWORD, and through a keyword's VALUE: `wired[0].args` alone
+        # missed `IngestWriter(call_tool=_live_call_tool)` — semantically identical, since
+        # `IngestWriter.__init__(self, call_tool, *, …)` accepts it — and graded the leg red
+        # on a spelling. The cardinality assertion above is what makes `wired[0]` safe.
+        call = wired[0]
+        injected = [
+            n.id
+            for n in list(call.args) + [k.value for k in call.keywords]
+            if isinstance(n, ast.Name)
+        ]
+        assert "_live_call_tool" in injected, (
+            "`tools/curate_graph.py` no longer injects `_live_call_tool` into `IngestWriter`. "
+            "If the CLI now writes through the SDK in-process, reason 2 is FALSE — that is "
+            "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door"
+        )
+        # ⛔ THE LAST HOP: the name and the injection can both survive a TRANSPORT SWAP, so the
+        # WIRE call is graded inside `_live_call_tool`'s own body (#11609 lane P17 review).
+        live = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name == "_live_call_tool"
+        )
+        assert any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "call_tool"
+            and isinstance(n.func.value, ast.Name)
+            and n.func.value.id == "mcp_client"
+            for n in ast.walk(live)
+        ), (
+            "`_live_call_tool` no longer reaches the surface through "
+            "`mcp_client.call_tool(...)`. The name and the injection survive a transport "
+            "swap, so reason 2 has to be read at the WIRE: a CLI writing through the SDK "
+            "in-process is the conversion that clears it. Re-measure reasons 1, 3 and 4"
+        )
+
+    def test_no_rest_route_carries_a_structured_bundle(self):
+        """Reason 3 — there is no REST destination, so archiving removes the only path."""
         from pathlib import Path
 
         root = Path(__file__).resolve().parent.parent / "tortoise"
-        # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review) —
-        # unchanged: a new route-bearing module is ungraded until it is listed here.
+        # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review).
+        # This was a literal `("hosted_api.py", "selfhost_api.py")` — a subset of the modules
+        # that declare write routes. `tortoise/selfhost.py` mounts its own `FastAPI()` app, so
+        # a bundle route added THERE was graded by nothing (measured: all four legs stayed
+        # green). The scan is now recursive and receiver-agnostic, and both halves are pinned
+        # so a NEW module reds here instead of escaping.
         modules, dynamic = _route_modules(root)
         assert modules == ("hosted_api.py", "selfhost_api.py"), (
             f"the route-bearing module population moved: {modules}. This leg grades every "
             "module that declares a post/put/patch route, so a new one is ungraded until it "
-            "is listed here — re-measure reason 3 against it"
+            "is listed here — re-measure reason 3 against it before archiving the door"
         )
         assert dynamic == ("tool_registry.py",), (
             f"dynamic route registration moved: {dynamic}. `add_api_route`/`add_route` with a "
             "NON-literal path cannot be graded by this leg, so those modules are pinned here "
             "rather than skipped silently — re-measure reason 3 against the new one"
         )
-        # ⛔ BOTH decorator families, for the reason the original legs state: `hosted_api.py`
-        # mounts on `app`, `selfhost_api.py` on a `router`.
-        ingest_routes: dict[str, list[str]] = {}
+        # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
+        # `selfhost_api.py` mounts on a `router` (measured — an `@app.`-only pattern matched
+        # ZERO of its 9 route decorators and made this leg a green that graded nothing).
         for module in modules:
             src = (root / module).read_text()
             routes, non_literal = _route_paths(src)
@@ -1792,6 +1823,8 @@ class TestTheClearedDoorsReasonsAreMeasured:
                 f"no post/put/patch route was parsed out of `{module}` — this leg would grade "
                 "nothing, which is worse than not having it"
             )
+            # ⛔ A LITERAL-PATH SUBSET IS NOT A COMPLETE READ: a route written
+            # `@app.post(PATH_CONST)` has no literal path, so it would be silently ungraded.
             assert not non_literal, (
                 f"`{module}` has post/put/patch decorator(s) with no literal path "
                 f"({non_literal}) — this leg cannot read them, so a new route could look "
@@ -1799,39 +1832,26 @@ class TestTheClearedDoorsReasonsAreMeasured:
                 "constant"
             )
             hits = sorted(r for r in routes if "ingest" in r.lower())
-            if hits:
-                ingest_routes[module] = hits
-        assert ingest_routes == {"hosted_api.py": ["/v1/graphs/{graph_id}/ingest"]}, (
-            "the bundle-ingest route population moved: "
-            f"{ingest_routes}. Reason 3 is CLEARED by exactly ONE route, `POST "
-            "/v1/graphs/{graph_id}/ingest` in `hosted_api.py` (#14919 / PR #15164), which "
-            "files its record tenant deliberately (reason 4). A second ingest route — or this "
-            "one moving/being renamed — changes what the held door's remaining reason (2, the "
-            "caller) is being held against. Re-measure all four before archiving"
-        )
-        # The route is the REASON-3 CLEARING EVIDENCE only because its handler performs the
-        # approved write. Graded as a CALL (`_called_attributes`), so prose naming the method
-        # cannot green it and a real call cannot avoid it.
-        handler_calls = _called_attributes((root / "hosted_api.py").read_text())
-        assert "write_knowledge_batch" in handler_calls, (
-            "`hosted_api.py` no longer CALLS the approved `write_knowledge_batch` — if the "
-            "ingest route writes some other way, reason 3 is NOT cleared by it and this "
-            "table's remaining-reason claim is wrong. Re-measure reasons 2 and 4"
-        )
+            assert not hits, (
+                f"`{module}` now serves {hits}. That is a REST route for the structured "
+                "bundle, which may clear ONE of the four reasons this door is held for "
+                "(reason 3) — ⛔ NOT the blocker as a whole: reason 4 (the route must file "
+                "its record under the SAME tenant it wrote) is still a DESIGN (#9188, "
+                "#14919). Re-measure reasons 1, 2 and 4 before archiving; archiving on "
+                "this red alone would move the writer under a wrong-tenant write"
+            )
+            # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
+            # The semantic legs below are the real claim — and they run over their OWN
+            # population (every module that names either seam), NOT over `modules`.
 
-    def test_the_only_module_calling_the_structured_bundle_write_is_the_ingest_route(self):
-        """Reason 3, semantic half — CLEARED, and re-graded against the route that cleared it.
+    def test_no_module_but_the_declaration_calls_the_structured_bundle_write(self):
+        """Reason 3, semantic half — graded over EVERY module, not only route-bearing ones.
 
-        The leg used to assert that NO module under `tortoise/` CALLED the approved
-        `write_knowledge_batch` (or the engine's `_ingest`), i.e. that the structured bundle
-        had no in-process wire path. `tests/test_14919_rest_ingest.py`'s route is exactly such
-        a path, so the assertion went red on this tree.
-
-        ⛔ THE GATE IS KEPT AND NARROWED, not deleted: the ONE module allowed to call the
-        approved write is `hosted_api.py`, and it is allowed BECAUSE it serves the ingest
-        route that cleared reason 3. A second module reaching the write reds with the original
-        message — that is the shape a half-finished conversion takes (a helper, a selfhost
-        route, a script), and it is the state in which archiving this door would be wrong.
+        ⛔ This lived inside the route loop, so it inherited that loop's population — which
+        excluded `tortoise/selfhost.py`, a module that mounts its own `FastAPI()` app but
+        declared only `@app.get` routes. A `write_knowledge_batch` call added there left every
+        leg green (#11609 lane P17 review, measured). The gate here is the TOKEN, so a call
+        cannot be missing from the population the way it can be missing from a typed list.
         """
         from pathlib import Path
 
@@ -1849,68 +1869,28 @@ class TestTheClearedDoorsReasonsAreMeasured:
             "no module under `tortoise/` names either seam — this leg would grade nothing, "
             "which is worse than not having it"
         )
-        # ⛔ THE ALLOWLIST IS ONE MODULE, and its justification is the route, not a preference:
-        # the route-name leg above has already pinned that the only bundle route is #14919's.
-        INGEST_ROUTE_MODULE = "hosted_api.py"
         for module, src in _call_population(root):
-            # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review): prose naming the
-            # destination must not red the leg, and a real call must not avoid it.
+            # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review). This was
+            # `assert "write_knowledge_batch" not in src`, a whole-file SUBSTRING test: any
+            # comment or docstring naming the destination — which this repo writes constantly
+            # — redded the leg with a message saying the module now *calls* it, so the leg
+            # published a false claim about a route that did not exist. Parsing the module for
+            # CALLS fixes both halves: prose cannot red it, and a real call cannot avoid it.
             called = _called_attributes(src)
-            hits = [
-                name for name in ("write_knowledge_batch", "_ingest")
-                if name in called
-            ]
-            if not hits:
-                continue
-            assert module == INGEST_ROUTE_MODULE, (
-                f"`{module}` calls {hits} — the approved structured-bundle write, outside "
-                f"`{INGEST_ROUTE_MODULE}`. Reason 3 was cleared by ONE named route "
-                "(`POST /v1/graphs/{graph_id}/ingest`, #14919 / PR #15164); a second caller "
-                "is a different wire path for the same bundle, and this door is still held "
-                "on reason 2 (the caller). Re-measure all four before archiving — archiving "
-                "on a second half-built path moves the writer under a wrong-tenant write"
+            assert "write_knowledge_batch" not in called, (
+                f"`{module}` calls the approved `write_knowledge_batch`. That may clear ONE "
+                "of the four reasons this door is held for (reason 3) — ⛔ NOT the blocker as "
+                "a whole: re-measure reasons 1, 2 and 4, and note that a live caller still "
+                "reads this door. Archiving on this red alone removes the only path it has"
             )
-        # ⛔ AND THE ALLOWED MODULE MUST NOT CALL `_ingest` DIRECTLY: it must go through the
-        # approved `write_knowledge_batch` row, which is what makes it a REST replacement for
-        # the door rather than a second engine back door.
-        direct = _called_attributes((root / INGEST_ROUTE_MODULE).read_text())
-        assert "_ingest" not in direct, (
-            f"`{INGEST_ROUTE_MODULE}` calls the engine's `_ingest` directly — the ingest "
-            "route must perform the APPROVED `write_knowledge_batch` write (row 13), which "
-            "is the whole reason it stands in for `tortoise_ingest`. Read it before "
-            "concluding the door still needs to exist"
-        )
-        # ⛔ AND “THE MODULE” IS NOT THE CALLSITE (#15164 review round 1, P2). The allowlist
-        # above is per-MODULE, so a SECOND bundle route added to `hosted_api.py` — say
-        # `POST /v1/graphs/{id}/bundle` calling `write_knowledge_batch` — would pass every
-        # assertion written so far: the route-name leg only inspects paths containing
-        # "ingest", and this leg only compares the module name. Reason 3's whole claim is that
-        # ONE NAMED route carries the write, so the leg grades the ENCLOSING function of every
-        # seam call in the allowed module rather than the module itself.
-        import ast as _ast
-
-        seam_calls: dict[str, set[str]] = {}
-
-        def _walk(node, stack):
-            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                stack = [*stack, node.name]
-            if isinstance(node, _ast.Call):
-                func = node.func
-                called_name = getattr(func, "attr", None) or getattr(func, "id", None)
-                if called_name in ("write_knowledge_batch", "_ingest") and stack:
-                    seam_calls.setdefault(stack[0], set()).add(called_name)
-            for child in _ast.iter_child_nodes(node):
-                _walk(child, stack)
-
-        _walk(_ast.parse((root / INGEST_ROUTE_MODULE).read_text()), [])
-        assert seam_calls == {"ingest_graph_bundle": {"write_knowledge_batch"}}, (
-            "the structured-bundle seam is called from more than the ONE named route: "
-            f"{seam_calls}. Reason 3 was cleared by `POST /v1/graphs/{{graph_id}}/ingest` and "
-            "nothing else; a second FUNCTION in the allowed module is a second wire path for "
-            "the same bundle, and the module-level allowlist above cannot see it because it "
-            "grades the file rather than the callsite. Re-measure all four reasons before "
-            "archiving"
-        )
+            # ⛔ Also graded on the CALL, receiver-agnostically: the literal `"sdk._ingest("`
+            # this replaces was bound to the name `sdk`, so `_data_sdk(req)._ingest(…)`,
+            # `graph._ingest(…)` or `engine._ingest(…)` evaded it.
+            assert "_ingest" not in called, (
+                f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
+                "structured bundle exists that is not a named REST ingest route. Read it "
+                "before concluding the door still needs to exist"
+            )
 
     def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
         """Reason 4 — and the one that makes the REST route a DESIGN, not a wrapper.
@@ -1981,279 +1961,6 @@ class TestTheClearedDoorsReasonsAreMeasured:
             "the sentinel is refused in the `default_graph_id` arm — that is NOT the arm "
             "a per-graph route would be using"
         )
-
-
-class _ContractViolation(BaseException):
-    """A stub-contract break that production's `except Exception` handlers must NOT eat.
-
-    ⛔ Raised as `BaseException` on purpose (#11609 lane P17 review): `graph_metadata` wraps
-    its default-row query in `try: … except Exception:`, so an `AssertionError` raised from
-    inside the stub was CAUGHT and discarded — the leg then failed later with a message
-    blaming `stable_id`, naming the wrong cause and hiding the real one.
-    """
-
-
-class _StubControlPlane:
-    """Enough of the control-plane client for `graph_metadata`, and no more.
-
-    `graph_metadata` issues three statements: the org's `graph_name`, the org's
-    `kind='default'` graph row, and its `kind='custom'` graph rows (with `order=`). All three
-    are served here, so this measures the production row builder with no database and does
-    NOT silently fall through the builder's degrade path — this leg runs green through the
-    real path, not through `except Exception`.
-    """
-
-    def __init__(self, default_id: str = "g_0123456789abcdef") -> None:
-        self.default_id = default_id
-
-    def query(self, table, *, select=None, filters=None, order=None):
-        # ⛔ THE REAL SIGNATURE, not a tolerant copy (#11609 lane P17 review). This was
-        # `def query(self, table, select=None, filters=None, **_kw)` — positional-tolerant and
-        # it swallowed any unknown keyword — while the client it stands in for is
-        # `def query(self, table: str, *, select=…, filters=…, order=…)`. Two production
-        # regressions graded GREEN under the tolerant copy: renaming `graph_metadata`'s
-        # `select=` to `columns=` (a TypeError on the real client), and dropping the row's
-        # `status='active'` filter, which `graph_metadata`'s own comment calls load-bearing.
-        where = {k: v for k, _op, v in (filters or [])}
-        if table == "organizations":
-            rows = [{"id": where.get("id", "o"), "graph_name": "org_o"}]
-        elif table == "graphs" and where.get("kind") == "default":
-            if "id" not in (select or ()):
-                raise _ContractViolation(
-                    "`graph_metadata` no longer SELECTs `id` on the default-graph row. With "
-                    "the real client the row would carry no `id`, so `stable_id` would be "
-                    "`None` — a per-graph route would have no id to file under, which is "
-                    "this leg's own subject. Re-derive reason 4")
-            if ("status", "eq", "active") not in (filters or ()):
-                raise _ContractViolation(
-                    "`graph_metadata` no longer filters the default-graph row to "
-                    "`status='active'`. Its own comment records why that is load-bearing: a "
-                    "tombstoned row is not the default graph, so `stable_id` could name a "
-                    "`status='deleted'` id that the record FK accepts")
-            rows = [{"recording": None, "name": "Default",
-                     "id": self.default_id, "namespace": "org_o"}]
-        else:
-            # the `kind='custom'` read, and anything else: this org has no custom graphs.
-            return []
-        # ⛔ PROJECT THROUGH `select`, like the real client does (#11609 lane P17 review).
-        # Returning every key regardless of the requested columns hid the failure this leg
-        # exists to catch: if `graph_metadata`'s graphs SELECT dropped `id`, the REAL client
-        # would hand back a row with no `id`, `stable_id` would be `None`, and a stub that
-        # ignores `select` would still supply one — a green over a dead reason.
-        if not select:
-            return rows
-        return [{k: v for k, v in rows[0].items() if k in select}]
-
-
-def _resolve_default_row() -> dict:
-    """The default graph's row as PRODUCTION builds and resolves it (no database).
-
-    ⛔ The sentinel is minted by `graph_metadata` and merely CARRIED by
-    `resolve_graph_target` (whose id arm is `if ref == row.get("graph_id"): return row`).
-    Asserting on a hand-written row therefore proves nothing — it reads back its own input.
-    """
-    from tortoise.mcp_auth import resolve_graph_target
-    from tortoise.supabase_control import graph_metadata
-
-    rows = graph_metadata(_StubControlPlane(), "o")
-    assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
-    return resolve_graph_target("o", "default", rows=rows)
-
-
-def _called_attributes(src: str) -> set[str]:
-    """Attribute names that `src` directly calls as `x.foo(...)` → `"foo"`.
-
-    ⛔ A whole-file substring test cannot tell a call from a mention, and this repo names its
-    destinations in comments and docstrings constantly (#11609 lane P17 review). Grading the
-    PARSE means prose cannot red a leg.
-
-    ⛔ SCOPE, stated because the first version of this docstring overclaimed: this grades a
-    DIRECT call (`x.foo(...)`). It does not see `getattr(x, "foo")()` or a method stashed in
-    a local (`f = x.foo; f(...)`) — both spell the name as an attribute READ, and grading a
-    read would red every comment-free mention of the destination in an F-string too. The
-    shapes named are rare enough to be reviewed rather than graded; the claim is narrowed to
-    what is measured instead of asserting a completeness this cannot deliver.
-    """
-    return {
-        node.func.attr
-        for node in ast.walk(ast.parse(src))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    }
-
-
-def _route_paths(src: str) -> tuple[list[str], list[str]]:
-    """`(literal_paths, non_literal_decorators)` for post/put/patch route decorators.
-
-    ⛔ PARSED, NOT MATCHED (#11609 lane P17 review). The regex this replaces read the SOURCE
-    TEXT, so a COMMENT containing `@app.post("/v1/ingest")` redded the leg with a message
-    claiming the module now serves that route, and a docstring containing
-    `@app.post(PATH_CONST)` inflated the decorator count and false-redded the completeness
-    guard. Both families are graded here (`@app.` and `@router.`), because `hosted_api.py`
-    mounts on `app` while `selfhost_api.py` mounts on a `router`.
-    """
-    paths: list[str] = []
-    non_literal: list[str] = []
-    for node in ast.walk(ast.parse(src)):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for dec in node.decorator_list:
-            if not (isinstance(dec, ast.Call)
-                    and isinstance(dec.func, ast.Attribute)
-                    and dec.func.attr in {"post", "put", "patch"}):
-                continue
-            first = dec.args[0] if dec.args else None
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                paths.append(first.value)
-            else:
-                non_literal.append(f"{node.name}@{dec.lineno}")
-    return paths, non_literal
-
-
-class TestTheDroppedDoorsDestinationIsMeasured:
-    """#14919 — the door is GONE, and what replaced it is measured rather than asserted.
-
-    `NO_CONTAINER_YET` used to hold `tortoise_ingest` with a precondition ("move the
-    caller first"). Lane P17 turned that precondition into four measurements
-    (PR #15149), which is what made the door's hold falsifiable instead of
-    remembered. #14919 then CLEARED it: the destination the owner's ruling wanted —
-    a REST ingest route — was built, the caller moved onto it, and the door was
-    ARCHIVED (removed, not forwarded).
-
-    This class is the FLIPPED form of that measurement, and it is flipped rather than
-    deleted for the reason the table above gives: a reason that cannot fail is a door
-    held by memory, and a DESTINATION that is not measured is a removal nobody can
-    check. Each leg reds when the replacement stops being what it claims.
-
-    ⛔ What each leg does NOT claim: the route is an HTTP door, so none of this makes a
-    NAME resolve on the MCP surface — the archived tool is absent from `TOOL_REGISTRY`
-    by construction, which is the point of the archive (owner ruling 2026-11-12:
-    everything outside the 27 is removed, not forwarded).
-    """
-
-    def test_the_route_carries_the_bundle_and_calls_the_approved_method(self):
-        """Flipped reason 3 — the negative two legs, now positive.
-
-        Before #14919 this asserted that NO route carries a structured bundle and no
-        module calls `write_knowledge_batch`. Both were true, and both were the
-        blocker. Now the route must EXIST, and it must reach the approved method —
-        a route that reimplemented ingest would give the surface two writes for one
-        operation, which is the drift `write_knowledge_batch`'s own docstring forbids.
-        """
-        from pathlib import Path
-
-        root = Path(__file__).resolve().parent.parent / "tortoise"
-        for module in ("hosted_api.py", "selfhost_api.py"):
-            src = (root / module).read_text()
-            routes, non_literal = _route_paths(src)
-            assert routes, (
-                f"no post/put/patch route was parsed out of `{module}` — this leg would "
-                "grade nothing, which is worse than not having it")
-            assert not non_literal, (
-                f"`{module}` has post/put/patch decorator(s) with no literal path "
-                f"({non_literal}) — this leg cannot read them, so the ingest route could "
-                "look absent. Give the route a literal path, or extend this leg")
-        hosted = (root / "hosted_api.py").read_text()
-        hits = sorted(r for r in _route_paths(hosted)[0] if "ingest" in r.lower())
-        assert "/v1/graphs/{graph_id}/ingest" in hits, (
-            f"the REST ingest route is gone (routes containing 'ingest': {hits}). "
-            "`tools/curate_graph.py` POSTs there; without it the writer has no "
-            "destination and #14919's archive would be a capability loss")
-        assert "write_knowledge_batch" in _called_attributes(hosted), (
-            "the ingest route no longer CALLS the approved `write_knowledge_batch`. If "
-            "it grew a second implementation, the surface has two writes for one "
-            "operation — re-derive the destination before trusting this route")
-
-    def test_the_writer_names_no_tool_and_injects_the_route(self):
-        """Flipped reason 2 — the caller moved, and it names no MCP symbol at all.
-
-        The write is an HTTP POST, so a `TOOL` name on the writer would be a caller
-        for a symbol the archive removed. The wiring is graded as WIRING (the same
-        AST read the held-door formulation used), not as a substring.
-        """
-        import ast
-        from pathlib import Path
-
-        from tortoise import curation
-
-        assert not hasattr(curation.IngestWriter, "TOOL"), (
-            "`IngestWriter` re-grew a TOOL attribute — its write goes to "
-            "`POST /v1/graphs/{graph_id}/ingest`, not to an MCP door")
-        cli_src = (Path(__file__).resolve().parent.parent
-                   / "tools" / "curate_graph.py").read_text()
-        tree = ast.parse(cli_src)
-        wired = [n for n in ast.walk(tree)
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                 and n.func.attr == "IngestWriter"]
-        assert wired, "`tools/curate_graph.py` no longer constructs an `IngestWriter`"
-        assert any(isinstance(a, ast.Name) and a.id == "_live_write_bundle"
-                   for a in wired[0].args), (
-            "`tools/curate_graph.py` no longer injects `_live_write_bundle` into "
-            "`IngestWriter` — the writer's destination is the REST ingest route")
-        posts = [n for n in ast.walk(tree)
-                 if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                 and "/v1/graphs/" in n.value and "/ingest" in n.value]
-        assert posts, (
-            "`tools/curate_graph.py` no longer builds an ingest URL — it may be posting "
-            "somewhere else, which would make the archived door's destination wrong")
-
-    def test_the_tenant_is_named_from_the_target_and_never_the_sentinel(self):
-        """Flipped reason 4 — the P0 rule the replacement had to satisfy.
-
-        The footgun is asserted FIRST and is still true: `graph_metadata` mints the
-        literal `"default"` in the `graph_id` field and `record_tenant_for`'s sentinel
-        refusal guards `default_graph_id` ONLY, so the raw row yields
-        `("o", "default")` — a pair the record's FK cannot satisfy. That is why the
-        route resolves the path to the row's REAL id before filing, and this leg
-        pins the resolver's existence and its shape. The end-to-end proof (a real
-        write whose SDK carries `(org, real id)`, and a foreign graph refused before
-        any write) is `tests/test_14919_rest_ingest.py`.
-        """
-        from pathlib import Path
-
-        from tortoise.record_writer import record_tenant_for
-
-        default_row = _resolve_default_row()
-        assert default_row.get("graph_id") == "default"
-        assert default_row.get("stable_id") == "g_0123456789abcdef"
-        assert record_tenant_for(default_row, control_plane_ids=True) == ("o", "default"), (
-            "`record_tenant_for` no longer binds the production default row to the "
-            "SENTINEL — if the sentinel is refused everywhere, the resolver below may "
-            "be simplified, but not before")
-
-        hosted = (Path(__file__).resolve().parent.parent
-                  / "tortoise" / "hosted_api.py").read_text()
-        assert "async def _resolve_ingest_target(" in hosted, (
-            "the ingest route's tenant resolver is gone — without it a per-graph route "
-            "files rows under the sentinel or under a graph it did not write (#9188)")
-        assert '_default_graph_name' in hosted and '"default"' in hosted, (
-            "the resolver no longer special-cases the sentinel — re-derive the tenant "
-            "rule before trusting the route")
-
-    def test_the_door_is_archived_records_are_readable(self):
-        """The removal is RECOVERABLE, and the archive is where that is checked.
-
-        An archived symbol is gone from the product AND frozen in `archive/`, so a
-        future "why can't I call this / what did it do?" has an answer. `check` is
-        the gate; this leg names the row so a missing entry cannot hide behind it.
-        """
-        import json
-        from pathlib import Path
-
-        root = Path(__file__).resolve().parent.parent
-        manifest = json.loads((root / "archive" / "MANIFEST.json").read_text())
-        rows = [e for e in manifest["entries"]
-                if e.get("kind") == "mcp-tool" and e.get("symbol") == "tortoise_ingest"]
-        assert rows, "`tortoise_ingest` is not in archive/MANIFEST.json"
-        row = rows[0]
-        assert row.get("file") and (root / row["file"]).is_file(), row
-        assert "14919" in row.get("reason", "") or "14919" in row.get("batch", ""), (
-            "the archive row does not record #14919 — the reason a name left is the "
-            f"thing a future reader needs: {row.get('reason')!r}")
-        from tortoise.tool_registry import TOOL_REGISTRY
-        assert "tortoise_ingest" not in {e.name for e in TOOL_REGISTRY}, (
-            "the archived door is BACK on the registry — an archive must not be a slow "
-            "leak back onto the surface")
-
 
 
 class TestEveryReaderNamesTheLiveListingDoor:

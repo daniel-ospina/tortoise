@@ -292,15 +292,10 @@ def test_n2_mcp_tools_list_serves_no_ask_tool(monkeypatch):
     #   `index_sources_from_directory`, `mine_knowledge_from_directory`,
     #   `refresh_confidence`), so **25 = 28 - 3**. The third door P12 left standing
     #   (`tortoise_ingest`) is in both populations and does not move this number.
-    #   ⛔ #14919 archived that third door, and it WAS `http_policy=True` — so unlike
-    #   `tortoise_org_create` this is a straight -1 on the advertised listing, not a
-    #   move in the exclusion term: 25 -> **24 = 27 - 3**, with the same three
-    #   exclusions. Re-measured from the registry at this head (`TOOL_REGISTRY` 27 live
-    #   entries, `_get_http_allowed()` 24 advertised).
-    # Anything BELOW 24 is unexplained shrinkage and this arm reds on it; lowering the
+    # Anything BELOW 25 is unexplained shrinkage and this arm reds on it; lowering the
     # floor again needs the same kind of recorded reason, never a green run.
 
-    assert len(names) >= 24, f"default surface shrank to {len(names)}"
+    assert len(names) >= 25, f"default surface shrank to {len(names)}"
     # The floor is a proxy for the real invariant, and a proxy cannot tell a
     # recorded consolidation from a silent drop. Pin the invariant itself: the
     # default HTTP listing serves EXACTLY the registry's `http_policy` population

@@ -1076,6 +1076,46 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         http_policy=False,
         sdk_method="_ingest_corpus",
     ),
+    ToolDefinition(
+        name="tortoise_ingest",
+        id="surface.ingest",
+        description="Heterogeneous bulk write (epic #888 W4) — one call writes points + "
+                    "entities + sources + connections coherently (nodes first, then "
+                    "connections). Connections carrying 'operator' (IMPL/NAND) create "
+                    "operator Points per the reification rule (v3.5 §8); connections "
+                    "carrying 'relation' stay plain structural edges. Local refs address "
+                    "bundle items. Endpoint typing (#7925): connections on BOTH routes "
+                    "— operator-routed (reify:true / mitigation / part-whole) and "
+                    "direct-edge (plain IMPL/NAND) — accept the four epistemic endpoints "
+                    "Point/Subject/Object/Event (by node id; Sources, operator-shaped "
+                    "Points or entity items, and eventId-only Events stay violations). "
+                    "granularity='bulk' (default) returns aggregated counts; "
+                    "granularity='granular' returns per-item results. promotion_policy='gated' "
+                    "(default) keeps points draft and never promotes connections (operator "
+                    "path: promote_source=False via #780); under gated ANY effective "
+                    "status other than 'draft' on a point item is REJECTED (INGEST_CONTRACT "
+                    "row 9 — case variants, nested props={...}, and terminal statuses "
+                    "included) — use promotion_policy='auto' or promote after ingest via "
+                    "update_point(status='live'). promotion_policy='auto' preserves the #131 "
+                    "promote-on-wire lifecycle (null-status sources only — an explicit draft "
+                    "is never retro-promoted, #1088; terminal sources are never resurrected; "
+                    "deduped connections never retro-promote). NOT declared "
+                    "idempotent: points dedup by content hash + kind, sources by url "
+                    "and operators by input set, but the entities leg is append-only "
+                    "for document/event — a repeat can write a second Source.",
+        risk="write",
+        # ⛔ NOT idempotent — and this is a corrected declaration, not a tier
+        # default (#10849 review). `ingest` looked convergent on three separate
+        # readings and each was falsified: its `entities` leg is append-only for
+        # document/event, a bundle may arrive as a JSON string parsed AFTER the
+        # MCP seam, and a bundle's points splat `props` FLAT beside `kind`, so a
+        # caller can pass `is_operator` outside `props` and defeat the fold. The
+        # bundle's key space is open-ended, so no finite predicate can prove it
+        # — a repeat is not safe to advertise.
+        idempotent=False,
+        http_policy=True,
+        sdk_method="_ingest",
+    ),
     # ── Taxonomy ──────────────────────────────────────────────────
     ToolDefinition(
         name="tortoise_taxonomy",
@@ -2615,6 +2655,7 @@ GROUP_BY_NAME: dict[str, str] = {
     "tortoise_update_entity": "graph", "tortoise_delete_entity": "graph",
     "tortoise_list_sources": "sources", "tortoise_create_source": "sources",
     "tortoise_create_document": "sources", "tortoise_ingest_corpus": "sources",
+    "tortoise_ingest": "graph",
     # sessions
     "tortoise_session_context": "sessions", "tortoise_get_session": "sessions",
     "tortoise_index_sessions": "sessions", "tortoise_search_sessions": "sessions",

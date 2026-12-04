@@ -1235,33 +1235,24 @@ def _ingest_refused(res: Any) -> str | None:
 
 
 class IngestWriter:
-    """``PlanWriter`` over the hosted REST ingest route (#888 W4, #14919).
+    """``PlanWriter`` over the hosted ``tortoise_ingest`` tool (#888 W4).
 
-    The write is the SAME one the retired ``tortoise_ingest`` door made — the
-    door's body was ``_safe(_quota_gated(_get_org_sdk()._ingest, ...))`` — so the
-    dedup it relies on is unchanged and lives in the target: points fold by
-    (content hash + kind), Sources merge by url, and a repeated batch is absorbed
-    rather than duplicated. It is written with ``promotion_policy='auto'``
-    because a curated row should arrive live, and ``granularity='bulk'`` to keep
-    one call per batch.
-
-    TRANSPORT-AGNOSTIC ON PURPOSE. ``write`` is any callable taking
-    ``(target_graph, payload)`` and returning the target's result — the CLI
-    injects the REST call (#14919's ``POST /v1/graphs/{graph_id}/ingest``), and
-    tests inject a stub. ⛔ There is NO tool name on this class any more: the MCP
-    door it used to name is archived (#11609's 2026-11-12 ruling removes
-    everything outside the approved 27), and a name kept here would be a caller
-    for a symbol that no longer exists.
+    ``ingest`` dedups points by (content hash + kind) and merges Sources by url,
+    so a repeated write folds instead of duplicating. It is called with
+    ``promotion_policy='auto'`` because a curated row should arrive live, and
+    ``granularity='bulk'`` to keep one call per batch.
     """
+
+    TOOL = "tortoise_ingest"
 
     def __init__(
         self,
-        write: Callable[[str, Mapping[str, Any]], Any],
+        call_tool: Callable[[str, Mapping[str, Any]], Any],
         *,
         batch_size: int = 100,
         armed: Callable[[], bool] = lambda: not off_switch_active(),
     ):
-        self._call = write
+        self._call = call_tool
         self._batch = max(1, batch_size)
         self._armed = armed
 
@@ -1300,7 +1291,8 @@ class IngestWriter:
     def _call_one(self, target_graph: str, section: str, batch: Sequence[Mapping[str, Any]],
                   written: list[str]) -> Any:
         try:
-            raw = self._call(target_graph, {
+            raw = self._call(self.TOOL, {
+                "graph": target_graph,
                 "promotion_policy": "auto",
                 "granularity": "bulk",
                 # `migrationKey` travels on a POINT because the target KEEPS it —
@@ -1359,7 +1351,7 @@ def _ledger_row(
     matched here first), so a name-spelled target can never SKIP; `run_plan`'s
     disjoint-scope check turns a mismatched pair into a loud refusal instead. The cost
     is a re-SEND when one graph was already recorded under another spelling (either
-    order; target-side content-hash dedup absorbs it, and the ingest write is not
+    order; target-side content-hash dedup absorbs it, and `tortoise_ingest` is not
     declared idempotent). None of it is reachable on the SHIPPED surface, which
     exposes namespaces and no names — see `MCPReader.graphs()`.
     Measured 2026-11-08 (round-38 P2): with the shipped `graphs` shape losing
@@ -1424,7 +1416,7 @@ def ledger_scope(
     several scopes: ``--target org_x_g_new`` on day one and ``--target g_new`` on day
     two read as two different targets, so every row was re-sent and the half of
     idempotency that "skips a migrated key before it reaches the wire" was gone (the
-    guarantee then rested entirely on target-side dedup, and the ingest write is
+    guarantee then rested entirely on target-side dedup, and ``tortoise_ingest`` is
     explicitly NOT declared idempotent).
 
     The recorded key is the resolved ROW's own ``graph_id`` (else ``stable_id``, else

@@ -323,18 +323,7 @@ WEIGHT_BEARING_METHODS: frozenset[str] = frozenset({
     # `mcp_server.py` were re-pointed to the private spelling, so the declaration follows
     # the ATTRIBUTE THE CODE CALLS — the same rule the `_checkpoint` row below states.
     "_create_point", "_create_operator", "_mitigate_operator", "write_question",
-    "record_decision", "_diary_write",
-    # ⛔ `_ingest` LEFT THIS SET IN #14919, for the same reason it left
-    # `DECLARED_WRITE_SURFACE_MAP` (see that row): the door was ARCHIVED, so
-    # `mcp_server.py` has no `_quota_gated(..., abuse_weight=)` site left for it and
-    # this set is the declaration that grades THOSE sites —
-    # `test_point_creating_wrap_sites_have_weights` asserts the weighted set equals
-    # this one, so a name with no site reds. The R1 weight did NOT go away: the REST
-    # route that replaced the door records it itself
-    # (`tortoise/hosted_api.py`: `points_created = int(created.get("points") or 0)`
-    # then `await _abuse_record_points(request, org, points_created)`), which
-    # `test_abuse_integration.py::test_weight_arithmetic_pins` pins. A route is not a
-    # `_quota_gated` wrap site, so it has no business in either declaration.
+    "record_decision", "_diary_write", "_ingest",
     # #11609 lane C retires the PUBLIC `checkpoint` method; its still-served door
     # wraps the SDK's private seam, and the weight is unchanged (the `filed`
     # count), so the weight class follows the name the wrap site actually calls.
@@ -466,15 +455,7 @@ DECLARED_WRITE_SURFACE_MAP: dict[str, str] = {
     # key literal "link_entities" repeated`). The second copy's unique rationale is
     # folded into this comment; the second `("link_entities", …)` pair is deleted.
     "link_entities": "tortoise_link_entities",
-    # ⛔ `"_ingest": "tortoise_ingest"` LEFT THIS MAP IN #14919. The door was ARCHIVED,
-    # so the SDK method has no `_quota_gated` wrap site left in `mcp_server.py` — and a
-    # stale entry here reds the inverse arm ("declared write methods with no wrap site").
-    # The write itself did not go away: it is served by
-    # `POST /v1/graphs/{graph_id}/ingest` in `tortoise/hosted_api.py`, whose quota gate is
-    # the route's own `_check_org_limit_off_loop` pre-gate plus the post-write metering,
-    # NOT `_quota_gated`. This map exists to check MCP wrap sites, so a route-served
-    # method has no business in it — adding a "route:" convention here would make this
-    # gate grade two different mechanisms with one arm.
+    "_ingest": "tortoise_ingest",
     "_index_directory": "tortoise_index_files",  # retired method, seam-wrapping door
     # #11609 lane C's containers: each wraps its own SDK operation, so each is a
     # declared write surface of its own (the forward arm would otherwise report them

@@ -139,15 +139,6 @@ def test_read_only_key_write_denied_everywhere(spine_env):
                                   "conversation": [{"role": "user",
                                                     "content": "hi"}]}),
         ("post", "/v1/dream", None),
-        # #14919: the structured-bundle write door. `_require_scope(org,
-        # "graphs:write", "ingest")` is its FIRST statement and the only thing
-        # between a `graphs:read` key and this write — and until this row existed,
-        # deleting that line reddened NOTHING in the tree (measured: the spine
-        # enumerated only points / sessions / dream). The body is deliberately
-        # minimal: the scope gate runs BEFORE the cap and the model, so a 403 here
-        # is the scope decision and not a shape refusal.
-        ("post", f"/v1/graphs/{g['graph_id']}/ingest",
-         {"bundle": {"points": []}, "promotion_policy": "auto"}),
     ]:
         r = getattr(tc, method)(path, headers=h, json=body)
         assert r.status_code in (400, 403, 404), (path, r.status_code)

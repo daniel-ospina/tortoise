@@ -176,11 +176,8 @@ class TestTheRiskAxis:
         # took it 111 -> 110 AND the reading half 56 -> 55. The reading half moves for the
         # first time in this chain, which is exactly why both halves are stated: a
         # retirement MOVES a row between halves, an ARCHIVE REMOVES one.
-        # ⛔ #14919: 110 -> 109 — `tortoise_ingest` (tier `write`) ARCHIVED, so it leaves the
-        # SERVED census and the WRITING half; the READING half is untouched at 55. Same
-        # arithmetic as the two archives above, third time.
         assert len(reading) == 55, sorted(reading)
-        assert len(served()) == 109, sorted(e.name for e in served())
+        assert len(served()) == 110, sorted(e.name for e in served())
 
     def test_the_destructive_set_is_pinned_by_name(self):
         """`destructive` means "removes or overwrites user-authored state".
@@ -292,12 +289,7 @@ class TestTheRiskAxis:
             "tortoise_diary_write",
             "tortoise_file_decision", "tortoise_file_human_approval",
             "tortoise_get_source_reliability",
-            # ⛔ `tortoise_ingest` LEFT this set in #14919 — ARCHIVED, not reclassified.
-            # Its tier is preserved in the archive row
-            # (`archive/mcp-tools/b13-last-door/tortoise_ingest.py`, `risk="write"`), so
-            # the classification is still readable; what is gone is the SURFACE row. The
-            # destination (`POST /v1/graphs/{graph_id}/ingest`) is a route, not a tiered
-            # tool — its write permission is the route's own `graphs:write` dependency.
+            "tortoise_ingest",
             "tortoise_onboarding_github_index",
             "tortoise_session_capture",
 
@@ -469,18 +461,14 @@ class TestHintsCannotDrift:
             # float: 0.65087406 -> 0.65087345 at +1 h -> 0.65043060 at +30 d. Same
             # property that keeps `compute_confidence` non-idempotent.
             ("tortoise_get_source_reliability", False),
-            # ⛔ `tortoise_ingest` LEFT this set in #14919 (ARCHIVED), and the MEASUREMENT
-            # that put it here is kept because the REPLACEMENT inherits the property: three
-            # readings each looked convergent and each was falsified — its entities leg is
-            # append-only for document/event, a bundle may arrive as a JSON string parsed
-            # after the seam, and a bundle's points splat `props` FLAT beside `kind` (so
-            # `is_operator` defeats the fold from outside `props`). The bundle's key space
-            # is open-ended → no finite predicate proves it (#10849 reviews). That is why
-            # `POST /v1/graphs/{graph_id}/ingest` does NOT advertise retry-safety: it
-            # de-dups on the content hash, and a failure between its two write phases
-            # answers `409 INGEST_PARTIAL_COMMIT` with the `batch_id` to resume from
-            # (`tests/test_14919_rest_ingest.py` pins both halves). A pin here would name a
-            # tool `served()` cannot resolve and assert nothing.
+            # ⛔ `tortoise_ingest` is pinned FALSE below, not omitted — three readings each looked
+            # convergent and each was falsified: its entities leg is append-only
+            # for document/event, a bundle may arrive as a JSON string parsed
+            # after the MCP seam, and a bundle's points splat `props` FLAT beside
+            # `kind` (so `is_operator` defeats the fold from outside `props`).
+            # The bundle's key space is open-ended → no finite predicate proves
+            # it (#10849 reviews).
+            ("tortoise_ingest", False),
             # ⛔ `onboarding_demo_create` is NOT pinned here, and its absence is
             # deliberate rather than an omission: its SEED is sentinel-gated but its
             # onboarding RECEIPT CAS-writes on every call (#10849 review), so it was
@@ -555,11 +543,7 @@ class TestHintsCannotDrift:
         # `read`, so it left the READING half (see `test_every_tier_is_enumerated`) and is
         # absent from this census — this number is unchanged by it, and saying so is the
         # point: an archive removes a row from exactly one half.
-        # ⛔ #14919: 55 -> 54 — `tortoise_ingest` (`write`) ARCHIVED. Stated separately from
-        # the pin above because these are two different populations (this one is the
-        # WRITING half of `served()`, that one is read+maintenance); the archive is the
-        # only event that moves both, and only ever by one.
-        assert len(expected) == 54, sorted(expected)  # census, hard-coded
+        assert len(expected) == 55, sorted(expected)  # census, hard-coded
 
 
 class TestTheMitigationWriteIsNeverAdvertisedAsRepeatable:
