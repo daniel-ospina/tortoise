@@ -1003,3 +1003,84 @@ def test_a_direction_minus_operator_moves_neither_end(sdk_factory):
             assert res["nodes"][cid]["confidence"] == pytest.approx(0.9), res["nodes"]
     finally:
         sdk.close()
+
+def test_the_scope_key_identifies_the_call_not_the_computed_subset(sdk_factory):
+    """Two calls asking different questions must not share a cache key.
+
+    `scope_key` is what a reuse cache keys on (`basis` contract). Deriving it
+    from the COMPUTED subset meant `scenario([mid])` and
+    `scenario([mid, <superseded>])` hashed identically — the second call's extra
+    id was filtered out before hashing — so a cache would serve the first call's
+    answer, `non_participating: []` included, to a caller asking about an ended
+    claim.
+    """
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        proj.g._query(
+            "CREATE (n:Point {id:'scn-ended', is_operator:false, "
+            "                 status:'superseded', ep_alpha:4.0, ep_beta:1.0, "
+            "                 baseline_set:false})"
+        )
+        plain = ep.scenario([ids["mid"]])
+        widened = ep.scenario([ids["mid"], "scn-ended"])
+        # The premise: the two calls really do differ in their reported scope.
+        assert widened["non_participating"] == ["scn-ended"]
+        assert plain["non_participating"] == []
+        # ...so they must not share a key.
+        assert plain["basis"]["scope_key"] != widened["basis"]["scope_key"]
+
+        # And an id that names nothing is just as much part of the question.
+        ghost = ep.scenario([ids["mid"], "no-such-id"])
+        assert ghost["unresolved"] == ["no-such-id"]
+        assert ghost["basis"]["scope_key"] != plain["basis"]["scope_key"]
+        # Two genuinely identical requests still agree (the key is usable).
+        assert (ep.scenario([ids["mid"]])["basis"]["scope_key"]
+                == plain["basis"]["scope_key"])
+    finally:
+        sdk.close()
+
+
+def test_the_three_scope_channels_partition_the_request(sdk_factory):
+    """`scope` + `non_participating` + `unresolved` account for every id asked.
+
+    The docstring says so, and a caller wiring the served surface needs the
+    middle channel: without it a resolved-but-uncomputable id vanishes from
+    `scope` with nothing naming the loss.
+    """
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        proj.g._query(
+            "CREATE (n:Point {id:'scn-ended', is_operator:false, "
+            "                 status:'superseded', ep_alpha:4.0, ep_beta:1.0, "
+            "                 baseline_set:false})"
+        )
+        result = ep.scenario([ids["mid"], ids["op1"], "scn-ended", "ghost"])
+        assert result["scope"] == [ids["mid"]]
+        assert set(result["non_participating"]) == {ids["op1"], "scn-ended"}
+        assert result["unresolved"] == ["ghost"]
+        # The partition covers the request exactly, with nothing counted twice.
+        assert (set(result["scope"]) | set(result["non_participating"])
+                | set(result["unresolved"])) == {
+                    ids["mid"], ids["op1"], "scn-ended", "ghost"}
+    finally:
+        sdk.close()
+
+
+def test_a_zero_iteration_cap_is_refused_not_answered_with_priors(sdk_factory):
+    """`max_iter < 1` runs no iteration, so any number returned would be a prior.
+
+    MEASURED before the guard: `scenario([mid], max_iter=0)` reported
+    `iterations: 0, converged: False` and still published `mid` from
+    `_node_cache` — the committed belief — stamped `basis: "scenario"`. That is
+    the same defect class as the fabricated non-participant posterior: a number
+    the arm did not derive, presented as its answer.
+    """
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        for cap in (0, -3):
+            with pytest.raises(ValueError, match="max_iter must be >= 1"):
+                ep.scenario([ids["mid"]], max_iter=cap)
+        # The guard does not disturb a legitimate cap.
+        assert ep.scenario([ids["mid"]], max_iter=1)["iterations"] >= 1
+    finally:
+        sdk.close()

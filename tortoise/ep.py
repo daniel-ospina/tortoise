@@ -2995,8 +2995,10 @@ class TortoiseEP:
                 A fixed default keeps a scenario reproducible from its record.
 
         Returns:
-            A result dict: ``scope`` (the ids that resolved to a node),
-            ``nodes`` (per-id ``confidence``/``alpha``/``beta``/``effective_n``,
+            A result dict: ``scope`` (the requested ids this call ANSWERED
+            FOR — every id that both resolved and is a claim the arm may
+            compute), ``nodes`` (per-id
+            ``confidence``/``alpha``/``beta``/``effective_n``,
             plus ``draft`` and a per-node ``basis`` marker so a what-if number
             can never be read as a stored belief when a caller flattens it),
             ``iterations``, ``converged``, ``truncated`` (always False — the
@@ -3009,8 +3011,23 @@ class TortoiseEP:
             limits of that epoch. A reuse cache must cover the model's shape too;
             see the section comment above for the measurement).
 
-            ``unresolved`` lists scope ids that name no epistemic node; they
-            are reported rather than silently dropped.
+            Two channels report the requested ids that are NOT in ``scope``,
+            so neither is silently dropped and ``scope`` is never read as "all
+            the ids I asked about":
+
+            * ``unresolved`` — the id names no epistemic node.
+            * ``non_participating`` — the id names a node this arm may not
+              compute: an operator-shaped node (``is_operator: true``, #9269) or
+              a claim ENDED on either axis (terminal status / ``outdated`` /
+              the position axis, #2422/#13034). ``run()`` ignores exactly these
+              ids, so computing one here would attribute to this arm a number it
+              did not derive.
+
+            ``basis["scope_key"]`` is derived from the REQUESTED scope, not
+            from the computed subset: two calls that ask different questions must
+            not share a cache key merely because the difference was filtered out,
+            or a reuse cache would serve one call's answer — including its
+            ``non_participating``/``unresolved`` lists — to the other.
 
         Determinism: two calls with the same committed graph, scope, seed and
         limits return equal results. No aggregate/roll-up number is produced
@@ -3025,6 +3042,20 @@ class TortoiseEP:
         # indistinguishable in the very fields a reuse cache keys on.)
         run_max_iter = self.max_iter if max_iter is None else max_iter
         run_tol = self.tol if tol is None else tol
+        # A cap below 1 runs NO iteration, so every in-scope number would be the
+        # committed belief re-published as a scenario posterior — the arm would
+        # label a prior it never computed, which is the same defect class this
+        # arm refuses for non-participants. `run()` shares the unvalidated
+        # parameter, but it WRITES BACK approximations of the same values where
+        # this arm PUBLISHES them as its answer; refusing here is contained to
+        # the new surface and cannot make the two arms disagree on valid input.
+        if run_max_iter < 1:
+            raise ValueError(
+                "scenario(): max_iter must be >= 1, got "
+                f"{run_max_iter!r}. A zero-or-negative cap runs no iteration, "
+                "so every returned number would be the committed belief "
+                "restated as a scenario posterior."
+            )
         if not interior:
             ep_before = self._graph_ep_version()
             ep_after = self._graph_ep_version()
@@ -3073,6 +3104,11 @@ class TortoiseEP:
         import hashlib  # local: this module's import surface stays unchanged
 
         ep_before = self._graph_ep_version()
+        # The scope the CALLER asked about, before participation filtering. The
+        # cache key is derived from this rather than from the computed subset, so
+        # two calls asking different questions cannot share a key merely because
+        # the difference was filtered out of `interior`.
+        requested_scope = list(interior)
         # ── PARTICIPATION FIRST (#9269 / #2422) ─────────────────────────────
         # `run()` never makes this decision for a caller-named id: it derives its
         # working set from `_affected_claims`, whose operator-mediated and
@@ -3288,7 +3324,7 @@ class TortoiseEP:
 
         ep_after = self._graph_ep_version()
         scope_key = hashlib.sha256(
-            "\n".join(sorted(interior)).encode("utf-8")
+            "\n".join(sorted(requested_scope)).encode("utf-8")
         ).hexdigest()[:16]
         return {
             "scope": [cid for cid in interior if cid in nodes],
