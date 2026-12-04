@@ -204,9 +204,9 @@ def lookup_hash(key: str) -> str:
 #
 # Measured on production (2026-12-04): the control-plane round trip was
 # **145–722 ms** while the host was saturated (``/health``'s own
-# ``db.latency_ms``; a prior lane measured 2.6–3.1 ms on the same code). That
-# single telemetry write was therefore a fifth to a half second of every
-# authenticated request in that window.
+# ``db.latency_ms``; a prior lane measured 2.6–3.1 ms on the same code), so that
+# single telemetry write was 0.15–0.72 s of every authenticated request in that
+# window.
 #
 # ⛔ AND THE CONCLUSION DRAWN FROM IT WAS WRONG, WHICH IS WHY IT IS RECORDED HERE
 # RATHER THAN QUIETLY DELETED. An earlier cut of this comment argued that an
@@ -219,8 +219,12 @@ def lookup_hash(key: str) -> str:
 # what those sampled figures described was a SATURATED HOST, not a steady-state
 # ratio, and retrieval is the larger term when the host is healthy. The fix
 # below is still right on its own terms (a telemetry write must not gate
-# authentication); what it is NOT is the 40 % of a request the earlier cut
-# claimed. Its saving is bounded by ONE control-plane round trip.
+# authentication); what it is NOT is the dominant term of a request the earlier
+# cut took it for. Its saving is bounded by ONE control-plane round trip — on a
+# healthy host the 2.8–135.7 ms range above, not the "a fifth to a half second"
+# the earlier cut read into that saturated window (0.2–0.5 s, quoted against the
+# 145–722 ms it actually measured: a rounding, and the reason this paragraph no
+# longer repeats it as if the window had produced it).
 #
 # The fix is a coalescing window, not a semantic change: the write stays
 # write-through (it still happens on use, in the request that crosses the
@@ -256,6 +260,8 @@ def _now() -> float:
     module only.
     """
     return time.monotonic()
+
+
 #: ``key_id -> monotonic seconds of the last bump this process ADMITTED``.
 #: Bounded: a long-lived process with churning keys must not grow this without
 #: limit, and the map is only a throttle, so the eviction policy is "forget the

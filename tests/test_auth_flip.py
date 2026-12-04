@@ -801,6 +801,16 @@ class TestMcpAuthFlip:
         raise from anywhere else in the block hits the ``except`` arm. Both are
         driven here, and the property asserted is the observable one — the
         credential is admitted AGAIN immediately, i.e. the window was released.
+
+        ⛔ NON-VACUITY IS ASSERTED, NOT INHERITED (#10893 review cycle 9, P2).
+        ``key_id not in _LAST_USED_SEEN`` is ALSO true when the key was never
+        marked, so with the telemetry block disabled entirely
+        (``if False and last_used_due(key_id)``) this test passed — measured:
+        both params green, only the sibling
+        ``test_mcp_supabase_resolution_writes_last_used_at`` red. The fake
+        therefore asserts the window is ARMED when it is called (the block only
+        runs once the gate has marked the key) and records the calls, so
+        "armed, then released" is the thing measured rather than "never armed".
         """
         import tortoise.auth as auth_mod
         import tortoise.supabase_control as sc
@@ -808,11 +818,24 @@ class TestMcpAuthFlip:
         auth_mod.reset_last_used_gate()
         supabase_fake.seed("api_keys", [_key_row()])
         _enable_supabase(monkeypatch, supabase_fake)
+        calls: list[str] = []
+
+        def _assert_armed(key_id):
+            assert key_id in auth_mod._LAST_USED_SEEN, (
+                "update_last_used ran without the coalescing window armed for "
+                f"{key_id!r} — this witness could not then tell a RELEASE from "
+                "a key that was never marked, so it would pass with the whole "
+                "telemetry block disabled")
+            calls.append(key_id)
+
         if outcome == "refused":
-            monkeypatch.setattr(sc, "update_last_used",
-                               lambda cp, key_id: False)
+            def _refused(cp, key_id):
+                _assert_armed(key_id)
+                return False
+            monkeypatch.setattr(sc, "update_last_used", _refused)
         else:
             def _boom(cp, key_id):
+                _assert_armed(key_id)
                 raise RuntimeError("control plane unreachable")
             monkeypatch.setattr(sc, "update_last_used", _boom)
 
@@ -827,6 +850,10 @@ class TestMcpAuthFlip:
                 f"must never gate auth: {r.text}")
 
         key_id = supabase_fake.tables["api_keys"][0]["id"]
+        assert calls == [key_id], (
+            f"expected exactly one armed telemetry attempt for {key_id!r}, got "
+            f"{calls!r} — the write path did not run, so this witness would "
+            "pass vacuously")
         assert key_id not in auth_mod._LAST_USED_SEEN, (
             f"a {outcome} telemetry write left {key_id!r} marked as bumped, so "
             "the next resolution sits out a whole window in which nothing was "

@@ -6,7 +6,8 @@ authentication"), and it gated every authenticated request anyway —
 
 * the REST Supabase lane ``await``-ed the offload, so the request resumed only
   after the worker's PATCH had RETURNED (one control-plane round trip per
-  request; 145–722 ms measured on production 2026-12-04);
+  request; 145–722 ms measured on production 2026-12-04 *while that host was
+  saturated* — re-measured on its replacement, 2.8–135.7 ms);
 * the registry/MCP lanes called it SYNCHRONOUSLY on the event loop, stopping
   the loop for that round trip.
 
@@ -67,6 +68,34 @@ def test_first_touch_is_due_and_the_next_is_not(monkeypatch):
     assert auth_mod.last_used_due("key-a") is True
     clock["t"] += 0.5
     assert auth_mod.last_used_due("key-a") is False
+
+
+def test_the_seam_itself_delegates_to_the_monotonic_clock(monkeypatch):
+    """``_now`` is a SEAM, not a clock of its own: its entire job is to return
+    ``time.monotonic()`` through a name ``auth`` can patch.
+
+    ⛔ PINNED BECAUSE IT WAS UNWITNESSED (#10893 review cycle 9, P2). Every gate
+    test above patches ``auth._now`` ITSELF, so swapping the body for
+    ``time.time()`` — a wall clock that can step backwards, which
+    ``last_used_due``'s own contract forbids — redded NOTHING (measured). The
+    delegation is the contract, so it gets its own witness.
+
+    ``auth.time`` is replaced on the MODULE, not patched globally, so this test
+    freezes no real clock (the hazard ``_now`` exists to remove).
+    """
+    class _FakeTime:
+        @staticmethod
+        def monotonic():
+            return 4321.0
+
+        @staticmethod
+        def time():
+            return 99.0
+
+    monkeypatch.setattr(auth_mod, "time", _FakeTime())
+    assert auth_mod._now() == 4321.0, (
+        "_now must return time.monotonic(); a wall clock (or a constant) here "
+        "would let a backwards step suppress a live credential")
 
 
 def test_the_window_reopens(monkeypatch):
@@ -386,7 +415,9 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
     async def _run():
         # ⛔ ``_telemetry_logger``, not ``_logger``: the detached writer logs on
         # the "tortoise.api" channel and must NOT rebind the module's own
-        # "tortoise.hosted_api" logger (that would move 269 call sites).
+        # "tortoise.hosted_api" logger (that would move every call site in the
+        # file to a different namespace — the count is deliberately not quoted,
+        # because it rots within a day).
         monkeypatch.setattr(
             ha._telemetry_logger, "warning",
             lambda fmt, *a, **k: logged.append(fmt % a if a else fmt))

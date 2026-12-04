@@ -10557,8 +10557,13 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # best-effort and the pool is not the auth one, but the AWAIT made the
         # request resume only after the worker's PATCH had RETURNED — so every
         # authenticated request paid one full control-plane round trip for
-        # telemetry before its handler ran (145–722 ms on production
-        # 2026-12-04, on the ``/v1/points?limit=1`` path this issue is about).
+        # telemetry before its handler ran. ⛔ SIZE IT HONESTLY: the 145–722 ms
+        # measured on production 2026-12-04 was a SATURATED host (``auth``'s
+        # rationale re-measured 2.8–135.7 ms once the host was replaced, and the
+        # ``/v1/points?limit=1`` path this issue is about came out SLOWER than
+        # the graph-free route there — 471 ms against 293 ms — so retrieval, not
+        # this preamble, is the larger term on a healthy host). The cost of the
+        # write is one round trip, not a fixed share of the request.
         # The write is now SCHEDULED, never awaited, and coalesced per key by
         # ``auth.last_used_due``, so the common request pays a dict lookup and
         # the write still lands (on the request that crosses the window).
