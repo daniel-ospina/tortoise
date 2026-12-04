@@ -156,6 +156,21 @@ def _set_committed_belief(proj, node_id: str, a: float, b: float) -> None:
     )
 
 
+def _set_committed_posterior(proj, node_id: str, a: float, b: float) -> None:
+    """Overwrite ONLY ``posterior_*``, leaving ``ep_*`` (the immutable prior).
+
+    ⛔ This is the ONLY shape in which a posterior-first clamp and a
+    prior-first clamp differ, and therefore the only shape that can catch a
+    clamp read from the wrong pair. `_set_committed_belief` writes both pairs
+    together, so on its fixtures both readings give the same number.
+    """
+    proj.g._query(
+        "MATCH (n:Point {id:$id}) "
+        "SET n.posterior_alpha=$a, n.posterior_beta=$b",
+        params={"id": node_id, "a": a, "b": b},
+    )
+
+
 # ── Differential capture ─────────────────────────────────────────
 
 
@@ -249,7 +264,17 @@ def test_a_scenario_writes_no_persisted_state(sdk_factory):
 
 
 def test_a_scenario_emits_no_journal_record(sdk_factory):
-    """The arm's own emitter is what proves this, so point one at it."""
+    """No journal record — the OUTCOME, pinned against a future emit path.
+
+    ⚠️ The mechanism is STRUCTURAL, not the emitter's absence: `_load_cache`
+    always creates `_node_cache`/`_msg_cache`/`_back_cache`, and
+    `_write_node`/`_write_message`/`_write_back_message` return from their cache
+    branch BEFORE any emit, while `_flush_cache` is never called by this arm. So
+    a scenario journals nothing even when handed an emitter (measured: forcing
+    the sibling to inherit the caller's emitter still passes this test). The test
+    therefore does not prove `emit=None`; it pins the end-to-end property, so a
+    future change that adds an emit path ahead of the cache branch reds here.
+    """
     sdk, proj, _unused, ids = _open(sdk_factory)
     recorded: list = []
     ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
@@ -457,7 +482,13 @@ def test_moving_the_boundary_belief_moves_the_interior_result(sdk_factory):
 
 
 def test_the_boundary_is_never_recomputed(sdk_factory):
-    """Clamped means the boundary's own number cannot move DURING the solve."""
+    """Clamped means the boundary's own number cannot move DURING the solve.
+
+    ⚠️ On its own this test cannot distinguish a CLAMPED boundary from a
+    DROPPED one: it re-reads `scn-bnd` from the graph, which the no-writes test
+    already guarantees for every node. `test_the_clamp_reads_the_POSTERIOR_not_
+    the_immutable_prior` below is the one that fails if the clamp is removed.
+    """
     sdk, proj, ep, ids = _open(sdk_factory)
     try:
         before = proj.g.ro_query(
@@ -470,6 +501,44 @@ def test_the_boundary_is_never_recomputed(sdk_factory):
             params={"id": ids["bnd"]},
         ).result_set[0]
         assert tuple(before) == tuple(after)
+    finally:
+        sdk.close()
+
+
+def test_the_clamp_reads_the_POSTERIOR_not_the_immutable_prior(sdk_factory):
+    """The clamp is posterior-first, and THIS is the shape where that differs.
+
+    `_read_committed_beliefs` reads `coalesce(posterior_alpha, ep_alpha, 1.0)`,
+    which is only observable when the two pairs disagree. Every other boundary
+    test writes them together, so removing the clamp entirely left every one of
+    them green (measured: `_read_committed_beliefs -> {}` still produced the same
+    interior number, because `_load_cache` had already hydrated the same pair).
+
+    `scn-bnd` is `baseline_set`, so its `ep_*` pair is an IMMUTABLE prior that
+    `run()` never moves, while `posterior_*` is the committed posterior the clamp
+    must prefer. Moving ONLY the posterior, then re-running the same scenario,
+    is therefore a direct read of which pair the clamp used.
+    """
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        # Posterior says LOW (1,9) while the immutable prior still says HIGH (9,1).
+        _set_committed_posterior(proj, ids["bnd"], 1.0, 9.0)
+        low = ep.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
+        # Same graph; the posterior now agrees with the prior. Nothing else moves.
+        _set_committed_posterior(proj, ids["bnd"], 9.0, 1.0)
+        high = ep.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
+        assert high > low, (
+            "the interior did not follow the boundary's committed POSTERIOR — a "
+            "prior-first clamp, or no clamp at all, gives the same number twice: "
+            f"low={low!r} high={high!r}")
+        # The scenario wrote neither pair of the boundary it clamped.
+        row = proj.g.ro_query(
+            "MATCH (n:Point {id:$id}) "
+            "RETURN n.ep_alpha, n.ep_beta, n.posterior_alpha, n.posterior_beta",
+            params={"id": ids["bnd"]},
+        ).result_set[0]
+        assert (float(row[0]), float(row[1])) == (9.0, 1.0)
+        assert (float(row[2]), float(row[3])) == (9.0, 1.0)
     finally:
         sdk.close()
 
@@ -513,6 +582,46 @@ def test_constructor_evidence_survives_a_scope_that_also_holds_a_baseline(
             "constructor map never reached the calculation "
             f"({a['alpha']!r} == {b['alpha']!r}) while run() honours it")
         assert b["draft"] is False
+    finally:
+        sdk.close()
+
+
+# ── 4c. On a key collision the CONSTRUCTOR prior wins, per _hydrate_evidence ──
+
+
+def test_constructor_evidence_beats_a_baseline_on_a_key_collision(sdk_factory):
+    """The SDK's canonical hydration lets a CONSTRUCTOR prior beat a baseline.
+
+    Authority is the code, not either reading of `run()`: `_hydrate_evidence`
+    (sdk.py:42557-42560) loads the graph's `baseline_set=true` rows with
+    `if pid not in self._evidence`, so a persisted baseline only fills claims the
+    CONSTRUCTOR did not already name. The scenario merge must use that same
+    precedence, or one engine reports two numbers for one belief.
+
+    ⚠️ A review round argued the opposite from `run_evidence.update(evidence)`.
+    That is true of an EXPLICIT call-level `evidence=` argument and false of the
+    canonical path, and the scenario arm mirrors the canonical path. This test is
+    the written falsifier for that reading, so the question is not re-litigated a
+    third time.
+    """
+    sdk, proj, _unused, ids = _open(sdk_factory)
+    try:
+        # `scn-bnd` is baseline_set at (9,1). Give an engine a CONTRADICTING
+        # constructor prior on the SAME claim, and put that claim in the scope so
+        # the collision is reachable at all.
+        baseline_only = TortoiseEP(proj, damping=0.5, n_quad=12,
+                                   max_iter=50, tol=1e-6)
+        contradicted = TortoiseEP(proj, damping=0.5, n_quad=12,
+                                  max_iter=50, tol=1e-6,
+                                  evidence={ids["bnd"]: (40.0, 1.0)})
+        scope = [ids["bnd"], ids["mid"]]
+        a = baseline_only.scenario(scope)["nodes"][ids["mid"]]["alpha"]
+        b = contradicted.scenario(scope)["nodes"][ids["mid"]]["alpha"]
+        assert a != pytest.approx(b, abs=1e-9), (
+            "the committed baseline OVERRODE constructor evidence on a key "
+            "collision, but `_hydrate_evidence` only fills claims the "
+            "constructor did not already name — so the arm disagrees with the "
+            f"SDK's canonical path: baseline_only={a!r} contradicted={b!r}")
     finally:
         sdk.close()
 
@@ -599,10 +708,15 @@ def test_an_empty_scope_is_a_no_op(sdk_factory):
     sdk, proj, ep, _ids = _open(sdk_factory)
     try:
         before = _persisted_state(proj)
-        result = ep.scenario([])
+        result = ep.scenario([], max_iter=3, tol=0.5)
         assert result["nodes"] == {}
         assert result["iterations"] == 0
         assert result["truncated"] is False
+        # ⛔ The basis reports the limits the caller PASSED, not the engine's
+        # defaults: it is the key an S9 reuse cache is built from, and the
+        # non-empty path already reports the resolved arguments.
+        assert result["basis"]["max_iter"] == 3, result["basis"]
+        assert result["basis"]["tol"] == pytest.approx(0.5), result["basis"]
         _assert_untouched(before, _persisted_state(proj))
     finally:
         sdk.close()

@@ -2891,6 +2891,19 @@ class TortoiseEP:
     # sufficiency, and carries the two limits it can (`max_iter`, `tol`) — the
     # model-shape stamp is the cache's own design decision, tracked on the S9
     # surface rather than invented here.
+    #
+    # ⛔ AND A SECOND GAP, measured: an ordinary `run()` DOES NOT ADVANCE THE
+    # EPOCH. This module never writes `:EpMeta.ep_version` — it only reads it
+    # (`_graph_ep_version`, `_flush_cache`'s stale-run guard) — and the SDK's
+    # recompute path (`_compute_confidence` -> `ep.run`) never calls `_mark_dirty`.
+    # So a cache keyed on the epoch is stale after the single most common EP
+    # action, a recompute. Measured on this tree with `:EpMeta.ep_version = 41`:
+    # `scenario([bnd, mid])` -> `sdk._compute_confidence(anchors=["mid"],
+    # max_hops=2)` (13 iterations, persisted) -> `scenario([bnd, mid])` gave
+    # 0.6501600052419853 -> 0.6502049379194884 with the epoch still 41 and every
+    # field of the documented key identical. `invalidates_on` must therefore name
+    # only what the epoch actually tracks (the SDK writes that call `_mark_dirty`),
+    # which is why it no longer claims to catch run()'s own posteriors.
 
     #: The boundary discipline `scenario()` applies, reported in its basis.
     SCENARIO_BOUNDARY_MODE = "clamped-committed-marginal"
@@ -2908,11 +2921,12 @@ class TortoiseEP:
     #: Reported because a reuse cache that keys on the epoch alone is stale on the
     #: second family; the measurement is in the section comment above.
     SCENARIO_INVALIDATES_ON = (
-        "writes that dirty EP: posteriors and edge messages persisted by a run, "
-        "and the SDK writes that advance :EpMeta.ep_version through _mark_dirty"
+        "the SDK writes that advance :EpMeta.ep_version through _mark_dirty — "
+        "i.e. changes to the MODEL's stored facts about a node ("
+        "create/update/delete of a Point, operator or edge)"
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
-        "MODEL-SHAPE writes that change what this calculation reads without "
+        "(a) MODEL-SHAPE writes that change what this calculation reads without "
         "dirtying EP — measured: an operator direction revise and a draft->live "
         "promotion both move the result at an unchanged ep_version, with no "
         ":EpMeta node and no ep_dirty row. A reuse cache keyed on the epoch alone "
@@ -3112,15 +3126,19 @@ class TortoiseEP:
                 for cid in self._immutable_priors
                 if cid in interior_set and cid in self._node_cache
             }
-            # #330: CONSTRUCTOR evidence applies on EVERY pass. `run()` merges
-            # `dict(self._evidence)` into `run_evidence` and hands it to every
-            # `_update_claim_posterior`; the sibling carries this engine's map
-            # (`scenario()` passes it in), so the same priors apply here. It
-            # WINS over the baseline value for the same claim, exactly as
-            # `run_evidence` does. Without this the one engine returned TWO
-            # numbers for one belief — `run()` honouring the prior and
-            # `scenario()` ignoring it — and this arm has no `evidence=` knob to
-            # work around it.
+            # #330: CONSTRUCTOR evidence applies on EVERY pass, and it OUTRANKS a
+            # persisted baseline for the same claim. That precedence is not
+            # inferred from `run()`'s `run_evidence.update(evidence)` — an
+            # EXPLICIT call-level `evidence=` argument does override, by design —
+            # it is read from the SDK's CANONICAL hydration, which is what this
+            # arm mirrors: `_hydrate_evidence` (sdk.py:42557-42560) loads the
+            # graph's `baseline_set=true` rows with `if pid not in self._evidence`,
+            # so the persisted baseline only fills claims the CONSTRUCTOR did not
+            # already name. Hence baseline FIRST and constructor SECOND below.
+            # ⛔ A review round claimed the opposite and cited
+            # `run_evidence.update(evidence)` for it; that is true of an explicit
+            # call argument and false of the canonical path, and adopting it would
+            # have made one engine report two numbers for one belief.
             # ⛔ A `{**a, **b}` merge, NOT `a.update(b)`: `tools/sdk_privatise.py
             # --check` is a ratchet on untyped `.update(` receivers and this file
             # had none at the baseline.
