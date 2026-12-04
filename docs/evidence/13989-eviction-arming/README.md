@@ -286,12 +286,22 @@ before an arm can be justified.
   each bullet names the fields it contributes:
   * **`non_vacuity` on the graph-handle arm — seven fields:** `cause` and `errors`
     (the arm now names WHY it removed nothing, instead of a bare
-    `0 node(s) removed`. ⛔ THE VOCABULARY IS NOT ENUMERATED HERE: it is
-    `_held_cause`'s, read out of the executor's own verdict line, with
-    `record-unreadable` added by `_non_vacuity_cause` when the probe RAISED — that
-    is the one value `record_probe_errors` below exists to make distinguishable
-    from `record-held`, so a list that omits it would name the two causes a reader
-    is here to tell apart. ⛔ `not-run-read-only` IS NOT THIS ARM'S ALONE: ANY
+    `0 node(s) removed`. ⛔ THE VALUES ARE NOT ENUMERATED AS A COUNT HERE (this
+    file's own rule), but THE PRODUCERS ARE, because this vocabulary is not one
+    function's: `_held_cause` supplies `removed` / `record-held` /
+    `unresolvable` / `pinned` / `leased` / `unknown`, read out of the executor's
+    own verdict line; `_non_vacuity_cause` supplies `record-unreadable` when the
+    probe RAISED — the one value `record_probe_errors` below exists to make
+    distinguishable from `record-held`, so a list that omits it would name the two
+    causes a reader is here to tell apart; `_coldest_still_resident` supplies
+    `no-cold-resident-candidate` / `no-resident-candidate` when no SELECTABLE
+    resident key exists at all, which is a different fact from a record gate that
+    withheld one; and `stage_a_seam`'s shared else-branch supplies
+    `no-evicted-candidate` (an `--execute` run whose main pass deleted nothing) or
+    `not-run-read-only`. An earlier cut said the whole vocabulary was
+    `_held_cause`'s plus `record-unreadable`, which omitted the last five values —
+    and the sentence's own next clause already named one of the omissions. ⛔
+    `not-run-read-only` IS NOT THIS ARM'S ALONE: ANY
     `stage_a_seam` call made without `execute` publishes it from the shared
     else-branch, so it is ALWAYS the projection-handle arm's (that arm is invoked
     with `execute=False` unconditionally) and it is the GRAPH-handle arm's too on a
