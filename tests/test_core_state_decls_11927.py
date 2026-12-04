@@ -651,7 +651,17 @@ class TestCoreKindBinding:
         # exists for was untested. All four stored forms of a core kind name ONE
         # kind, in every direction they can be compared: bare↔bare casing,
         # bare↔prefixed alias, and prefixed↔prefixed.
-        for kind in ("goal", "target", "indicator", "deployment", "WorkItem"):
+        # ⛔ THE KIND LIST CARRIES MIXED-CASE MEMBERS ON PURPOSE. For an
+        # all-lowercase kind (``goal``) the four forms collapse to TWO distinct
+        # strings — ``kind == kind.lower()`` and ``core:kind == core:kind.lower()``
+        # — so four of the five kinds below exercise a 2x2 grid and a mutation
+        # that broke only the casing legs would still be caught by ``WorkItem``
+        # alone. ``AgentSession``/``Project``/``Subject`` are mixed-case members of
+        # ``CORE_ALIASED_KINDS``, so with them the grid is a true 4x4 for FOUR of
+        # the eight kinds; the all-lowercase ones are kept because they are the
+        # spellings the extractor actually mints.
+        for kind in ("goal", "target", "indicator", "deployment", "WorkItem",
+                     "AgentSession", "Project", "Subject"):
             forms = (kind, kind.lower(), f"core:{kind}", f"core:{kind.lower()}")
             for left in forms:
                 for right in forms:

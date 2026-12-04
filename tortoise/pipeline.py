@@ -1060,6 +1060,17 @@ def _same_kind(a: object, b: object) -> bool:
     ``k ≡ core:k`` for, so this binding agrees with ``expand_kind`` by
     construction instead of by a second, independently-drifting rule.
 
+    ⛔ WHAT THAT AGREEMENT COVERS, so the sentence above cannot be read wider than
+    it is: ``expand_kind`` implements the registry's DECLARED spellings only, so
+    ``expand_kind('workitem')`` is ``['workitem']`` and
+    ``expand_kind('core:workitem')`` is ``['core:workitem']`` — two DISJOINT
+    lists — while this function answers ``True`` for the same pair. The
+    case-folded legs below are therefore a BINDING-ONLY enlargement: they decide
+    whether one pipeline key may bind one row, and they widen no READ door. Do
+    not "fix" ``expand_kind`` to match this: a read filter that folded case
+    would start returning rows whose stored kind differs only in casing, which
+    is ``read_filter_kinds``' question and not this one (#11679, #15213 review).
+
     ⛔ NOT ``CORE_KIND_STATE_DECLS``, which is what this function consulted first
     and which asks the WRONG question. A declaration answers "does this kind have
     a pipeline", not "is this spelling the same kind" — so bounding on it made
@@ -1096,6 +1107,20 @@ def _same_kind(a: object, b: object) -> bool:
     lookup, so the caller's spelling still has to match
     ``CORE_KIND_STATE_DECLS``'s key — a mismatch fails closed with ``no pipeline
     is configured`` rather than binding something else.
+
+    ⛔ THAT LAST SENTENCE DESCRIBES THE TABLE ROUTE ONLY, and the ``declared=``
+    route is the exception (measured on this head: with the table empty,
+    ``advance_stage(sdk, 'G1', 'Goal', 'achieved', declared=GOAL_PIPELINE)``
+    applies and stamps ``pipelineStageKey='Goal'`` — the caller's spelling — where
+    before this fold it raised ``pipeline 'Goal' does not apply``). That is not a
+    new widening: the ``declared=`` route has ALWAYS stamped the caller's key
+    verbatim, which is why the tested intended form of it is the non-canonical
+    ``core:goal`` (see
+    ``test_a_core_kind_binds_under_the_core_spelling_with_no_declaration``). The
+    second leg simply makes one more spelling of one core kind reachable there.
+    Nothing strands on the stamped spelling, because every later comparison goes
+    through this same function — but the PERSISTED key is the caller's, not the
+    registry's, so a caller that cares about the stored spelling must pass it.
 
     ⛔ BOTH SIDES PREFIXED IS A THIRD LEG, not a variant of the loop below. The
     loop's ``":" not in bare`` guard exists to keep a NAMESPACED operand from
