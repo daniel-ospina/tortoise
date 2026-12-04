@@ -848,6 +848,16 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 # group sharing a delta is four, so a single-N shortcut is wrong for at least nine of the thirteen).
 # A reader following `sdk.py:38239` for `_raw_entry_for_point`'s minting read landed 438 lines away.
 #
+# ⛔ AND IT ROTTED A SECOND TIME BEFORE THIS ARM LANDED, which is why the repair is graded rather
+# than re-anchored and forgotten: between `f4e40147fc` and `origin/main` `c5679bfdd7` — eleven
+# commits, none touching this comment — `tortoise/sdk.py` gained 42 lines (`#15214`'s
+# one-connection-per-process rewrite, `#15108`/`#15119`'s door changes) and
+# `tortoise/projection/__init__.py` gained 318. Re-measured BY CONTENT at `c5679bfdd7`, all nine
+# `sdk.py` cites had moved +40 and the `projection/__init__.py` cite +293, while
+# `navigation.py:111` and `ep.py:825`/`:839` were still right. A lane that repaired the numbers at
+# `f4e40147fc` and stopped would have shipped thirteen cites correct for exactly as long as it took
+# `main` to take one more insert.
+#
 # ⛔ WHY THESE ARMS GRADE STRUCTURE AND NOT THE NUMBER — the same call this file's header records
 # for the document loop it cut. A `(file, line, verbatim fragment)` table over
 # `sdk.py`/`ep.py`/`navigation.py`/`projection/__init__.py` would pin a number that every insert
@@ -877,7 +887,7 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 # INSIDE a named locus leaves every arm green, and an insert ABOVE a row's `def` moves that address
 # out of its locus and reds arm 1 — intended, because the address is now wrong. ⛔ An earlier cut
 # called them unconditionally "insert-invariant", which was false: the table itself asserts thirteen
-# line numbers, and one line inserted at `sdk.py:1` reds `30908` and `38694` today.
+# line numbers, and one line inserted at `sdk.py:1` reds `30948` and `38734` today.
 #
 # ⛔ The table is NOT a second source of truth for the numbers: it MIRRORS the comment, and the
 # second arm is what keeps it mirrored. Re-anchoring is always BY CONTENT — grep the statement the
@@ -905,19 +915,19 @@ _ENTITY_READS = "tortoise/entity_reads.py"
 #: suffers (the shipped instances drifted 438 and 530 lines, inside the same file), and it is caught
 #: only by re-deriving BY CONTENT when a citation is relied on, not by this table.
 _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
-    ("tortoise/projection/__init__.py", 21191, "FalkorProjection._resolve_entity"),
+    ("tortoise/projection/__init__.py", 21484, "FalkorProjection._resolve_entity"),
     ("tortoise/navigation.py", 111, "_resolve_root"),
     ("tortoise/ep.py", 825, "TortoiseEP._read_node"),
     ("tortoise/ep.py", 839, "TortoiseEP._read_node"),
-    ("tortoise/sdk.py", 32087, "TortoiseSDK._list_sources"),
-    ("tortoise/sdk.py", 30908, "TortoiseSDK._get_point"),
-    ("tortoise/sdk.py", 30993, "TortoiseSDK._get_point._cache_answer"),
-    ("tortoise/sdk.py", 38677, "TortoiseSDK._raw_entry_for_point"),
-    ("tortoise/sdk.py", 38694, "TortoiseSDK._provenance"),
-    ("tortoise/sdk.py", 38726, "TortoiseSDK._provenance"),
-    ("tortoise/sdk.py", 38730, "TortoiseSDK._provenance"),
-    ("tortoise/sdk.py", 38767, "TortoiseSDK._provenance"),
-    ("tortoise/sdk.py", 44226, "TortoiseSDK._uncalibrated_ep_participants"),
+    ("tortoise/sdk.py", 32127, "TortoiseSDK._list_sources"),
+    ("tortoise/sdk.py", 30948, "TortoiseSDK._get_point"),
+    ("tortoise/sdk.py", 31033, "TortoiseSDK._get_point._cache_answer"),
+    ("tortoise/sdk.py", 38717, "TortoiseSDK._raw_entry_for_point"),
+    ("tortoise/sdk.py", 38734, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 38766, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 38770, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 38807, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 44266, "TortoiseSDK._uncalibrated_ep_participants"),
 )
 
 #: The enumeration's own boundaries in the comment. The last two arms read only this slice, so the
@@ -926,18 +936,18 @@ _ENTITY_READS_BLOCK_START = "Enumerated PER ROUTE rather than counted"
 _ENTITY_READS_BLOCK_END = "The unit is ENTRY-POINT HELPERS"
 
 #: `#15229` arm 3: sub-cites inside ONE locus, in the order the prose describes them. Relative order
-#: is insert-invariant, so this catches a role swap (`the Subject arm at :38767 and the delegation
-#: rels at :38730` — both still inside `_provenance`, so arm 1 is silent) without pinning a number.
+#: is insert-invariant, so this catches a role swap (`the Subject arm at :38807 and the delegation
+#: rels at :38770` — both still inside `_provenance`, so arm 1 is silent) without pinning a number.
 _ENTITY_READS_ORDERED: tuple[tuple[str, tuple[int, ...]], ...] = (
-    ("tortoise/sdk.py", (38694, 38726, 38730, 38767)),  # `_provenance`: def < same-entity < Subject < delegation
+    ("tortoise/sdk.py", (38734, 38766, 38770, 38807)),  # `_provenance`: def < same-entity < Subject < delegation
     ("tortoise/ep.py", (825, 839)),  # `_read_node`: def < its `self.g.query`
 )
 
 #: `#15229` arm 3: the PROSE's own phrase -> address binding, which is what a role swap breaks. No
 #: line number appears here except the address each phrase must name, so it is insert-invariant.
 _ENTITY_READS_SUB_LOCI: tuple[tuple[str, int], ...] = (
-    ("Subject arm", 38730),
-    ("delegation rels", 38767),
+    ("Subject arm", 38770),
+    ("delegation rels", 38807),
 )
 
 
@@ -962,7 +972,7 @@ def _entity_reads_scopes(path: Path) -> list[tuple[int, int, str]]:
     The dotted name carries the enclosing scopes (`TortoiseSDK._get_point._cache_answer`), because
     ONE row's locus is a nested helper — the cache arm IS the locus, and grading it against its
     parent method alone would not distinguish it from that method's other reads. (Measured by
-    resolving all thirteen rows: `sdk.py:30993` is the only row whose table locus is a nested
+    resolving all thirteen rows: `sdk.py:31033` is the only row whose table locus is a nested
     helper; the other twelve resolve to a scope that IS their locus.)
 
     Classes are recorded too, so a line in a class BODY but outside every method reports the class
@@ -1022,7 +1032,7 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
 
     Grades `(FILE, line)` PAIRS, not bare numbers. ⛔ An earlier cut reduced each cite to its line
     number and compared sets of ints, which left the file component ungraded: re-pointing
-    `projection/__init__.py:21191` to `navigation.py:21191` (a file with 811 lines, so the address
+    `projection/__init__.py:21484` to `navigation.py:21484` (a file with 811 lines, so the address
     cannot resolve at all) stayed 13-of-13 green.
 
     A bare `:NNN` continuation cite inherits the last `*.py` named before it, because that is what
@@ -1034,7 +1044,7 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
 
     named_in_comment: set[tuple[str, int]] = set()
     current_file: str | None = None
-    #: The comment cites BASENAMES (`sdk.py:44226`) while the table carries repo-relative paths
+    #: The comment cites BASENAMES (`sdk.py:44266`) while the table carries repo-relative paths
     #: (`tortoise/sdk.py`), so each cited name is resolved to the ONE table module it suffixes —
     #: and a name matching no module, or more than one, is itself a finding. That keeps the FILE
     #: component graded (the hole an int-only set left open) without letting an ambiguous
@@ -1082,11 +1092,11 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
 def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> None:
     """`#15229` arm 3: a role swap INSIDE one locus permutes the set, and arms 1-2 are both silent.
 
-    `the Subject arm at :38730 and the delegation rels at :38767` swapped is still thirteen
+    `the Subject arm at :38770 and the delegation rels at :38807` swapped is still thirteen
     addresses, still all inside `_provenance`, still the same set of `(file, line)` pairs — so arms 1
     and 2 stay green while the comment now describes the wrong statement for each number. A
     per-bullet ASCENDING check does not work here (`_provenance`'s bullet legitimately cites
-    38694, 38730, 38767, 38677, 38726 — not ascending), so the phrase->address binding is declared
+    38734, 38770, 38807, 38717, 38766 — not ascending), so the phrase->address binding is declared
     and graded on the NORMALISED prose, which contains no line number but the ones cited.
 
     ⛔ An earlier cut of this arm asserted only the TABLE's ordering, and stayed green on the swapped
