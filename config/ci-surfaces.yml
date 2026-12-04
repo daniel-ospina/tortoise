@@ -70,10 +70,9 @@ version: 1
 # reader of the prose can see. On THIS tree — ⛔ NO MERGE COUNT IS STATED HERE, for the same reason
 # no `==` against `origin/main` is: this base is integrated by an ordinary merge whenever `main`
 # advances, so a count is false from the next fold while the emission and pool claims it supports
-# stay true. What IS stated is the DEFECT a fold on this branch met: a merge that RECORDED `main` as
-# merged while its tree still held eleven files at their pre-merge blobs — a merge's `--stat` renders
-# the COMBINED form (`--cc`), where a file appears only if it differs from EVERY parent, and `-m` is
-# what shows the per-parent diff, so those eleven read as "untouched" over a spliced tree. So the
+# stay true. What IS stated is the MECHANISM a fold traps, not a count of folds: a merge's `--cc`
+# rendering keeps a path only where it differs from EVERY parent (anything matching ONE parent drops
+# out of it), and only `-m` shows the per-parent diff. So the
 # emission and pool claims below are re-measured here from the BYTES rather than inherited from a
 # fold, and the relation to the base is stated as the
 # OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
@@ -691,12 +690,10 @@ version: 1
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
-# landing changed is `surfaces`, by those three `core` registrations only (this head's
-# `surfaces` ARE `main`'s, measured: no per-surface difference against `origin/main` at all, because
-# the `core` entry for `test_15170_record_tenant_count.py` is on BOTH sides since `#15198`) — and `main`'s `#14858` triple
-# is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
-# reading is the durable form, because it is what settles which of the two a given head is — re-done
-# per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
+# landing changed is `surfaces`, by those three `core` registrations only — and `main`'s `#14858` triple
+# is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the
+# SET DIFFERENCE is the durable form, because it is what settles which of the two a given head is — re-done
+# per head from the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
 # found it false again, and a `#15125`-era branch found it false for a THIRD reason — that branch
 # registered a
@@ -704,11 +701,11 @@ version: 1
 # than re-read as true). ⛔ AND THE PER-KEY REPLACEMENT IT CARRIED IS DELETED TOO, for the same reason
 # one level in: "EVERY surface list and EVERY weight map agrees with `main`'s, key for key and value
 # for value" is the SAME blanket word with a longer subject, and it is ungraded — no arm parses it, so
-# it would rot on the next landing exactly as its predecessor did. The durable form is the SET
-# DIFFERENCE, stated once in the head-delta paragraph above, per direction and per key, and re-done on
-# the tree being merged into. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
-# "row for row", which a `#15198`-era head's own registration falsified — which is why no whole-map
-# equality is claimed here at all.
+# it would rot on the next landing exactly as its predecessor did. ⛔ An earlier cut of this sentence
+# said `surfaces` was `main`'s
+# "row for row", which a `#15198`-era head's own registration falsified, and a cut after it said the
+# same for every map — a single-map equality is the same defect as the whole-map one, and is dropped
+# with it. What the block states is the set difference, once, in the head-delta paragraph above.
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
@@ -786,9 +783,8 @@ version: 1
 # row as its delta, one cut against `origin/main` `4b2fba3e8a` with `#14607`'s two rows attributed
 # to that lane. Neither describes this head, and the copies disagreed on every figure. Neither side
 # is picked: the sentences above are a fresh re-derivation with `--emit-push-matrix` on THIS tree
-# (measured from the BYTES, not from a merge's `--stat` — this history's pre-rebase fold recorded
-# `main` as merged without carrying its content; see the head paragraph — `59d02ea90c` is not
-# re-stated as a count here), and both parents' copies are deleted
+# (measured from the BYTES, not from a merge's `--stat` — see the head paragraph for the `--cc`
+# mechanism, and no fold count is restated here), and both parents' copies are deleted
 # rather than re-pointed. Each fold's own figures stay
 # on the commit that measured them — `git log` holds them, and restating one here is what produced
 # the duplicated spellings in the first place.
