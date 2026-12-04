@@ -272,10 +272,13 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # is itself "... does not mean the graph holds no node", so banning the words
     # wherever they appear red the true sentence that fixes the defect
     # (#15208 review round 10). Only an UNNEGATED claim is graded.
+    # The negation must GOVERN the claim (round 11 measured that a 40-char window
+    # blessed "0 identity rows is not 0 nodes, yet the graph holds no node").
     unnegated = [
         m for m in re.finditer(
             r"the graph (?:holds|has|files) no (?:node|identity rows?)\b", text)
-        if not re.search(r"(?:not|never|isn't)\b[^.]{0,40}$", text[:m.start()])
+        if not re.search(r"(?:is not|isn't|does not mean|never)\s*$",
+                         text[:m.start()])
     ]
     assert not unnegated, (
         "0 identity rows is not 0 nodes; the branch may not claim the graph "
@@ -284,9 +287,18 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # figure"` occurs again in the trailing caution, so asserting it anywhere let
     # "the graph's node count supplied is 0" — the defect this commit removes —
     # pass (#15208 review round 10).
-    head = text.split("\u26a0")[0]
-    assert re.search(r"identity[- ]rows? figure supplied", head), (
-        "the branch must name the supplied figure in the RECORD's unit", head)
+    # Between the parenthetical's `(` and the caution, NOT `text.split("\u26a0")[0]`
+    # — the FIRST warning glyph is the bookkeeping one, so on a record holding a
+    # cursor row the split cuts the leading clause off entirely, and the pin would
+    # red a correct render (#15208 review round 11).
+    at = text.index("\u26a0 0 identity rows")
+    lead = text[text.rindex("(", 0, at) + 1:at]
+    assert re.search(r"identity[- ]rows?\b", lead), (
+        "the branch must name the supplied figure in the RECORD's unit", lead)
+    # A deny beside the affirm: the failure is naming a NODE count there, and no
+    # correct spelling does.
+    assert "node count" not in lead, (
+        "the leading clause may not call the supplied figure a node count", lead)
     # …and the caution must state that the two zeroes differ, in either direction.
     # Either spelling of the same true statement: "0 identity rows is not 0
     # nodes" or "0 identity rows does not mean the graph holds no node". Pinning
@@ -317,15 +329,26 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # honest "the graph's identity rows on the six recorded labels" — the exact
     # wording the render line and the FLOOR warning print (#15208 review round 9).
     # `identity[- ]rows?\b` accepts every form this file actually uses.
-    assert re.search(r"identity[- ]rows?\b", text.lower()), (
+    #
+    # ⛔ SCOPED TO THE HINT, not to `text`. The counts line already prints
+    # "identity rows", so grading the whole render let the hint be rewritten to
+    # "Re-run with the graph's six-label node count" — the operand the help calls
+    # "⛔ NOT THAT NUMBER" — and stay green (measured, #15208 review round 11).
+    hint = text[text.index("no --graph-resident given"):]
+    assert re.search(r"identity[- ]rows?\b", hint.lower()), (
         "the hint must name the operand on the record's axis (identity rows), not "
-        "a node count", text)
-    # …and the qualifier: a six-label node count understates, an ALL-labels one
-    # can overstate (`tools/record_tenant_count.py:360-361`,
-    # `README.md:354`), so "not a node count" without the label set names a
-    # direction that is only right half the time (#15208 review round 10).
-    assert "six-label" in text, (
-        "the hint must scope the node-count comparison to the six labels", text)
+        "a node count", hint)
+    # …the qualifier: a six-label node count understates, an ALL-labels one can
+    # overstate (`tools/record_tenant_count.py:360-361`,
+    # `docs/evidence/15170-record-not-empty/README.md:354`), so "not a node count"
+    # without the label set names a direction that is only right half the time
+    # (#15208 review round 10).
+    assert "six-label" in hint, (
+        "the hint must scope the node-count comparison to the six labels", hint)
+    # …and it may not PRESCRIBE the operand it warns about, in any phrasing: the
+    # round-7 defect returned green under the "for this tenant" deny above.
+    assert not re.search(r"re-?run with[^.]{0,60}node count", hint.lower()), (
+        "the hint may not tell the operator to supply a node count", hint)
 
 
 def test_rows_present_is_present_even_when_the_graph_is_empty():
@@ -1186,10 +1209,11 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         # rests on review against `record_projection.py:5579-5581`. Round 10
         # measured `creates`/`carries` riding green before they were added.
         #
-        # ⛔ Both arms carry a NEGATION GUARD on the noun tail. Without it, the
+        # ⛔ ARMS 2 and 3 carry a NEGATION GUARD on the noun tail. Without it, the
         # TRUE "… ; the record files NO row for it" — which is exactly what the
         # record does — red as a take-back (measured, round 10), because a bare
-        # `(row|identity|one)` tail matches "no row".
+        # `(row|identity|one)` tail matches "no row". ARM 1 has no guard: its tail
+        # is anchored on an article/possessive, never on a bare noun.
         clause = window.split("(")[0]
         assert not re.search(
             r"\b(?:files?|writes?|holds?|has|gets?)\s+"
@@ -1216,6 +1240,17 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         ), (
             f"{what} introduces a `:Tag` FILING with an adversative ({what}'s "
             f"'but'/'yet'/'anyway') — the take-back contradicts the claim", window)
+
+    # ⛔ THE GUARDS AND THE VERB SET ARE NOW FALSIFIABLE, exercised on text with
+    # their own shape — no document in this repo contains one, so reverting them
+    # left the suite green (#15208 review round 11, P2). Both directions:
+    _true_denial = (":tag contributes no identity row of its own; "
+                    "the record files no row for it")
+    _tag_claim(_true_denial, "the detector")      # TRUE — must not raise
+    _takeback = (":tag contributes no identity row of its own; "
+                 "the record creates one for it anyway")
+    with pytest.raises(AssertionError):
+        _tag_claim(_takeback, "the detector")     # take-back — must raise
 
     def _tag_windows(text):
         """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
@@ -1273,12 +1308,12 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # ⛔ Scoped to the `--json` entry, not to `flat_help`: the OTHER flags already
     # say "six-label" (a bare `in flat_help` stayed green when the `--json` help
     # lost its qualifier — measured, round 10).
-    # Keyed on the FIELD it documents: `rows_nodes_scoped` appears in exactly one
-    # entry, so the slice cannot land on another flag's help or on argparse's
-    # `] [` boundary.
-    at = flat_help.index("rows_nodes_scoped")
-    json_help = flat_help[at:at + 400]      # a window, not a slice to the next `--`
-                                            # (the entry itself quotes `--graph-resident`)
+    # The argument's OWN help string, not a character window over the formatted
+    # text: a 400-char window from `rows_nodes_scoped` ran 197 chars into
+    # `--connect-timeout`'s entry, so the qualifier could be moved between them
+    # and the pin stayed green (measured, #15208 review round 11).
+    json_help = next(a.help for a in rtc._build_parser()._actions
+                     if "--json" in a.option_strings)
     assert "six-label" in json_help, (
         "the --json help must scope the node-count comparison to the six labels",
         json_help)
@@ -1458,7 +1493,18 @@ def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
     assert example, (
         "the §5 recipe must still show a `--graph-resident` example with the "
         "operand explained beside it", block)
-    comment = example[0].split("#", 1)[1].lower()
+    # ⛔ THE WHOLE COMMENT, continuations included: the recipe's explanation wraps
+    # onto the following comment lines, and `example[0]` reaches only the first
+    # one — so a qualification that lives on line 2 ("a six-label NODE count is
+    # smaller …; an ALL-labels one can exceed the record") was invisible to every
+    # arm that grades `comment` (measured, #15208 review round 11).
+    _lines = block.splitlines()[block.splitlines().index(example[0]):]
+    _parts = [_lines[0].split("#", 1)[1]]
+    for _next in _lines[1:]:
+        if not _next.strip().startswith("#"):
+            break
+        _parts.append(_next.strip().lstrip("#"))
+    comment = " ".join(_parts).lower()
     # ONE arm, and it is the claim: the figure must be named on the RECORD's
     # axis. Deliberately not a phrasing pin — two honest wordings were measured
     # green (`the RECORD's axis (identity rows), NOT the graph's node count` and
@@ -1471,3 +1517,13 @@ def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
         "the recipe's figure must be stated on the RECORD's axis (identity "
         "rows) — the help pins the same rule, and a recipe that names the "
         "graph's node count prescribes the under-count this PR removed", comment)
+    # …and the second arm this docstring promises: EVERY mention of a node count is
+    # scoped to the six labels. Unqualified, "a node count is smaller" is right
+    # half the time — an ALL-labels count can exceed the record
+    # (`tools/record_tenant_count.py:360-361`, README §6). Measured green before
+    # this arm: "(a NODE count is an equivalent operand and works too)".
+    for mention in re.finditer(r"node count", comment):
+        near = comment[max(0, mention.start() - 70):mention.end() + 70]
+        assert "six-label" in near, (
+            "the recipe's node-count mention must be scoped to the six labels; "
+            "an all-labels count can exceed the record instead", near)

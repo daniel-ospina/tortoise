@@ -372,8 +372,9 @@ migrations deliberately do not do.
 # healthy. Either way the comparison is a FLOOR, which is what the warning calls it.
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
-    --graph-resident 120   # ← the graph's IDENTITY-ROW count on those six labels (a NODE
-                           #    count is smaller and silences the warning)
+    --graph-resident 120   # ← the graph's IDENTITY-ROW count on those six labels (a
+                           #    six-label NODE count is smaller and silences the warning;
+                           #    an ALL-labels one can exceed the record instead)
 # exit 0 RECORD-PRESENT · 5 EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
 # each census statement is bounded transaction-locally by `--statement-timeout`
 # (default `DEFAULT_STATEMENT_TIMEOUT_MS`, 30 s): the connect bound does not bound a scan.
