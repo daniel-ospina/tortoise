@@ -174,8 +174,9 @@ version: 1
 # either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE NAMED `tests/test_15147_ep_scenario.py` AS THE DELTA and put the
 # bin move at +0.8 s; BOTH WERE FALSE at this head — that row is `main`'s and sits in BOTH pools,
-# and the measured move is +0.2 s on every bin — `main`'s worst shard reads 793.8 s, this head's
-# reads 794.0 s — which is what two seconds of weight costs at this scale.
+# and the measured move is +0.2 s on the WORST bin, with four of the twelve moving +0.1 (`d`, `g`,
+# `h`, `k` read 793.9 here against 793.8 there) — `main`'s worst shard reads 793.8 s, this head's
+# reads 794.0 s.
 # ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
@@ -11141,10 +11142,11 @@ surfaces:
   # AND is selected by no shard (#1349/#2938) — measured on `origin/main` after #15176 landed
   # (`c6d6ac1b56b6`, the file is byte-identical there and registered nowhere):
   # `tools/ci_selection.py --integrity` printed
-  # `❌ manifest drift: ['test_15170_record_tenant_count.py']`. Hermetic: 25 cases over hand-built
-  # count fixtures and a stubbed connection scope, 2.28 s, no DB, no graph, no docker, no network,
-  # no model call, no provider key — so it takes the header's flat `DEFAULT_FAST_WEIGHT` and needs
-  # no `durations` row.
+  # `❌ manifest drift: ['test_15170_record_tenant_count.py']`. Hermetic: it drives the tool over
+  # hand-built count fixtures and a stubbed connection scope — no DB, no graph, no docker, no network,
+  # no model call, no provider key. ⛔ The case count and any local wall-clock are deliberately NOT
+  # quoted (a hand-written count re-stales on the next case a round adds, and a local reading is not
+  # a shard-layout input) — so it takes the header's flat `DEFAULT_FAST_WEIGHT` and needs no row.
   - test_15170_record_tenant_count.py
   ep:
   - test_15147_ep_scenario.py
