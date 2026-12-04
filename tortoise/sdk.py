@@ -15660,7 +15660,7 @@ class TortoiseSDK:
             # every path that reaches the projection THROUGH `_get_proj`,
             # without naming any of them. It does NOT reach a caller that
             # assigns `_proj` directly and never calls this method: the
-            # docker-URI MCP lane at `mcp_server.py:3493`
+            # docker-URI MCP lane at `mcp_server.py:3528`
             # (`_sdk._proj = _proj`) is journal-less by construction, so a bind
             # there is a provable no-op (its own comment records this), and the
             # `_projection_for(target)` assignments in `__main__.py` hand the
@@ -64809,7 +64809,7 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 #: review F4). The guard was first wired for `create_entity` alone while the
 #: comment above enumerates THREE declaring doors; the second cut enumerated
 #: three units and still MISSED `_create_point` — the callee of the
-#: `tortoise_create_point` #3883 shim (`mcp_server.py:4545`, still answering,
+#: `tortoise_create_point` #3883 shim (`mcp_server.py:4580`, still answering,
 #: still declaring). `_create_point` validates before its fold too
 #: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
 #: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the

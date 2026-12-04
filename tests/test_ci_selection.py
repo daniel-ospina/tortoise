@@ -13267,8 +13267,31 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
     r"|compare\s+EQUAL\s+to\s+`main`'s"
-    r"|(?<!NOT )(?<!not )(?<!not\s{2})identical\s+to\s+`main`'s"
     r"|both\s+maps\s+hold\s+the\s+same\s+keys", re.IGNORECASE)
+#: The `identical to \`main\`'s` half, read SEPARATELY because its negation cannot be excluded by a
+#: lookbehind (#15138 round 7, P2). A lookbehind is fixed-width, so the first cut enumerated
+#: `NOT `/`not ` and a round-7 review measured the cost: `NEVER identical to \`main\`'s`,
+#: `isn't identical …` and `not byte-identical …` all still RED, i.e. the arm false-blocked truthful
+#: negated prose — and the cheapest repair for a lane that hits it is to reword the TRUE claim, which
+#: is exactly the loop that produced the spelling-bound matcher. So the negation is matched as an
+#: OPEN shape in the ~20 characters BEFORE the phrase, in code, rather than enumerated in a
+#: fixed-width assertion: any of `not` / `never` / `no longer` / `isn't` / `aren't` / `n't` / `non-`
+#: inside that window makes the phrase a NEGATION, not a zero-delta claim.
+_IDENTICAL_TO_MAIN_RE = re.compile(r"identical\s+to\s+`main`'s", re.IGNORECASE)
+_NEGATION_BEFORE_RE = re.compile(
+    r"\b(?:not|never|none|null|no\s+longer|is\s*n[o']?t|are\s*n[o']?t|was\s*n[o']?t|"
+    r"isn't|aren't|wasn't|n't)\b[^.;]{0,20}$"
+    r"|\bnon-$", re.IGNORECASE)
+
+
+def _identical_to_main_stated(text: str):
+    """The first NON-NEGATED ``identical to `main`'s`` in *text*, or ``None``."""
+    for match in _IDENTICAL_TO_MAIN_RE.finditer(text):
+        before = text[max(0, match.start() - 24):match.start()]
+        if _NEGATION_BEFORE_RE.search(before):
+            continue
+        return match
+    return None
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13309,7 +13332,7 @@ def _zero_delta_contradiction(header: str) -> str | None:
     regression … would leave assertion 1 GREEN`).
     """
     text = _unquoted_block(header)
-    zero = _ZERO_DELTA_CLAIM_RE.search(text)
+    zero = _ZERO_DELTA_CLAIM_RE.search(text) or _identical_to_main_stated(text)
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
@@ -13446,6 +13469,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # zero-delta claim, or the widening reds on the very repair it asks for (#15138 round 5).
         "`durations` on this tree is NOT identical to `main`'s — ONE key is present here and absent "
         "there, and the pool gains TWO `core` registrations over `origin/main`.\nfast_shards: 11\n",
+        # ⛔ AND EVERY OTHER NEGATION SPELLING, driven because a FIXED-WIDTH lookbehind could not read
+        # them (#15138 round 7, P2: `NEVER identical`, `isn't identical` and `not byte-identical` each
+        # returned a contradiction over truthful prose). The negation is now an open shape in the
+        # window before the phrase, so these must be ACCEPTED while the bare spelling is REFUSED.
+        "`durations` here is NEVER identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "`durations` isn't identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is not byte-identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is no longer identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
