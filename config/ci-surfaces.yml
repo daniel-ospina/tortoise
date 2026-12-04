@@ -438,6 +438,13 @@ version: 1
 # and this PR's ONLY manifest contribution is that ONE registration plus the ONE `durations` row it
 # carries (at the flat `DEFAULT_FAST_WEIGHT`, 2.0) — so the two `durations` maps differ by exactly
 # that ONE key, with no key removed and no existing key's value changed. ⚠️ The
+# fold's reading, NOT THIS HEAD'S. ⛔ THIS PARAGRAPH DOES NOT RESTATE THIS TREE'S SET DIFFERENCE: the
+# head-delta paragraph above is its ONE statement, and a second statement of the same span is the
+# `merge=union` splice (#5373) that `test_the_fast_shards_header_block_states_no_span_twice` reds —
+# measured on this very commit, where restating it here left one 10-word window twice in the block.
+# What this paragraph owes is the `durations` half: the ONE registration this head adds carries ONE
+# `durations` row at the flat `DEFAULT_FAST_WEIGHT` (2.0), so that map differs by exactly one key,
+# with no existing key's value changed. ⚠️ The
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` rows an earlier cut
 # credited here are `main`'s: `#15125` registered both, and neither carries a `durations` row of its
 # own. ⛔ AN EARLIER CUT OF THIS SENTENCE
@@ -454,6 +461,12 @@ version: 1
 # existing key's value changed. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
+# said the maps were "IDENTICAL row for row, zero keys differing", which this head's own `durations`
+# row falsifies, and credited the pool's `core` rows to this lane, which `#15125` had already taken.
+# `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head (stated once,
+# above), and none of them carries a `durations` row either. `tests/test_11609_p12_query_destination.py`
+# and the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph
+# credited them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` is the OTHER SIDE of a set difference, never a commit
@@ -614,6 +627,14 @@ version: 1
 # the pool difference is NOT empty; it is stated once, in the head-delta paragraph above, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
+# where a lane that registered a row carried it. (On THIS head the claim is FALSE, and this note is
+# its fourth measured refutation — the pool difference is NOT empty: this head adds ONE `core`
+# registration, `tests/test_15170_record_tenant_count.py`, the reverse difference is empty, and
+# `durations` differs by that one key. ⛔ THIS SITE WAS MISSED by the round-16 pass that corrected
+# `:376`, `:385` and `:588`/`:595`: it is the same false claim, one paragraph down, and it is the
+# only one of the four that said the data blocks are "value-for-value identical" — which the flat
+# `durations` row alone falsifies. Which is precisely why the word is the defect: the same sentence
+# is true on one head and false on the next.) It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map

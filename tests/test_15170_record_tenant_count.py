@@ -1657,9 +1657,9 @@ def test_the_warning_puts_the_verdict_and_the_operand_axis_in_one_line():
 
 
 def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
-    """§5's recipe must not hand the operator the figure the help calls WRONG.
+    """§6's recipe must not hand the operator the figure the help calls WRONG.
 
-    `#15208` review F1: commit `9b50399955` rewrote the five lines of §5's
+    `#15208` review F1: commit `9b50399955` rewrote the five lines of §6's
     commentary to say the operand is the RECORD's axis and then left the
     example's own comment reading *"the tenant's node count, from the graph
     above"* — so the recipe prescribed exactly what the help it sits under
@@ -1678,12 +1678,12 @@ def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
     readme = (REPO_ROOT / "docs/evidence/15170-record-not-empty/README.md"
               ).read_text(encoding="utf-8")
     assert readme.count("### The signal, run") == 1, (
-        "this pin reads the §5 section; the heading moved or was duplicated")
+        "this pin reads the §6 section; the heading moved or was duplicated")
     block = readme.split("### The signal, run", 1)[1].split("```", 2)[1]
     example = [ln for ln in block.splitlines()
                if ln.lstrip().startswith("--graph-resident") and "#" in ln]
     assert example, (
-        "the §5 recipe must still show a `--graph-resident` example with the "
+        "the §6 recipe must still show a `--graph-resident` example with the "
         "operand explained beside it", block)
     # ⛔ THE WHOLE COMMENT, continuations included: the recipe's explanation wraps
     # onto the following comment lines, and `example[0]` reaches only the first
