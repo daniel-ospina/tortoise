@@ -213,20 +213,20 @@ before an arm can be justified.
   above and diffs against `measurement.json` knows exactly what will differ.
   Every one is a field the recorded run PREDATES, not a figure this run lost, and
   each bullet names the fields it contributes:
-  - **`non_vacuity` on the graph-handle arm — six fields:** `cause` and `errors`
+  * **`non_vacuity` on the graph-handle arm — six fields:** `cause` and `errors`
     (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
     `not-run-read-only` — instead of a bare `0 node(s) removed`), `held` (now the
     EXECUTOR's own withheld count read out of its verdict line, not
     `still_resident` as an integer) and `removed`, and `presented` / `considered`
     (the candidate set the policy was handed and its own count of it, so a reader
     can see the arm selected the key whose record row it dropped);
-  - **`non_vacuity` on the projection-handle arm — one field:** `cause`, which is
+  * **`non_vacuity` on the projection-handle arm — one field:** `cause`, which is
     `not-run-read-only` there;
-  - **`C_units` — two fields:** `org_after_at_stop_boundary_mb` and
+  * **`C_units` — two fields:** `org_after_at_stop_boundary_mb` and
     `admits_at_stop_boundary` (the org figure the boundary target lands on, and
     whether it is admitted — the boundary is not a target, because
     `used >= refuse_at` refuses);
-  - **top level — two fields:** `nodes_planned` (0 without `--execute`) and
+  * **top level — two fields:** `nodes_planned` (0 without `--execute`) and
     `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh
     run even when the named graph did not exist, since there was nothing to
     delete), which separate what the fixture was ASKED to create from what the
@@ -234,10 +234,10 @@ before an arm can be justified.
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside `execute`,
     never on its own;
-  - **both seam arms — one field each:** `unmeasured` (always emitted, `null` or
+  * **both seam arms — one field each:** `unmeasured` (always emitted, `null` or
     the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
     null` is a diagnosis rather than a hole);
-  - **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
+  * **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
     signal could not key).
 * **The read-only promise covers the OPENER too** (review round 5).
   `FalkorProjection.__init__` issues a health-probe `GRAPH.QUERY` — and on a graph
