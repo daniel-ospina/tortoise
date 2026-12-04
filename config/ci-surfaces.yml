@@ -163,9 +163,10 @@ version: 1
 # `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # packs two shards at 793.2 s (i, k) and ten at 793.3 s (a, b, c, d, e, f, g, h, j, l), so
 # `ceil(793.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 793.4 s (d, f, g, i, k, l) and six at 793.5 s (a, b, c, e, h, j), so
+# `ceil(793.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
-# (1620 / 793.3 = 2.0421) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.5 = 2.0416) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -291,11 +292,9 @@ version: 1
 # `#15125`/`#15135` ADVANCE: those rows are in BOTH pools here, so no set difference at this delta
 # can name them, and the graded figure is the one `--emit-push-matrix` prints at this head.
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `six at 792.7 / six at 792.8` here and `two at 792.5 / ten at 792.6` in `main`'s own
-# copy: the ONE added `core` row re-packs the greedy bins by +0.2 s without
-# they read `two at 793.2 / ten at 793.3` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: the pool difference between the two trees re-packs the greedy bins by +0.8 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# they read `six at 793.4 / six at 793.5` here and `six at 792.7 / six at 792.8` in `main`'s own
+# copy: the ONE added `durations` row (`tests/test_14919_rest_ingest.py`) re-packs the greedy bins
+# by +0.7 s without moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
 # they read `six at 792.7 / six at 792.8`, and `origin/main`'s own copy emits the SAME figures —
