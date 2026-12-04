@@ -2358,6 +2358,56 @@ def test_the_non_vacuity_zeros_say_WHY_they_are_zero(monkeypatch):
     assert warm["checked"] == 0, warm
 
 
+def test_the_non_vacuity_arm_stays_SHUT_without_execute_even_when_keys_ARE_gone(
+        monkeypatch):
+    """⛔ THE `execute` CONJUNCT IS NOT DECORATION — and this row pins its EFFECT,
+    not a story about it.
+
+    ⛔ WHAT IS NEW HERE IS THE ASSERTION, NOT THE FIXTURE. Two read-only rows above
+    already drive a gone-key graph through `stage_a_seam` —
+    `test_a_READ_ONLY_run_cannot_publish_an_EVICTION` (nothing resident, 4 keys gone)
+    and `test_a_record_read_that_RAISES_is_counted_and_never_fatal` (2 keys gone) —
+    but NEITHER reads `out["non_vacuity"]`, so under the mutation both go on passing.
+    The `_non_vacuity` rows above call the helper DIRECTLY and never pass through the
+    call-site conjunct at all. Delete `execute and` and the whole 64-row suite stays
+    green; that is what makes this row necessary rather than decorative.
+
+    ⛔ MEASURED, not assumed — the first draft of this row claimed the mutant would
+    run a mutating pass and publish `record-held`, and it does NEITHER: with the
+    conjunct deleted the arm is ENTERED on a run the tool calls read-only, and the
+    published cause flips `not-run-read-only` → `no-resident-candidate`. That flip is
+    what discriminates.
+
+    `deletes() == []` is asserted beside it as a SHAPE guard, and what keeps it true
+    here is the run being READ-ONLY, not residency: this fake DOES record a
+    `DETACH DELETE` at `resident = 0` once `execute` is true (measured: the main pass
+    runs `dry_run=False` and removes 3). Here the main pass is `dry_run=True` and, on
+    the mutant, `_non_vacuity` returns at `no-resident-candidate` before its own
+    `dry_run=False` call. The real deletion needs a graph that still holds OTHER
+    resident nodes.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(23.0))
+    keys = [f"p{i:03d}" for i in range(5)]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    proj = _FakeProj()
+    proj.g.resident = 0   # every probe: NOT resident, i.e. `gone` is non-empty
+    out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                            target_mb=1.0, execute=False, handle=proj.g)
+    assert proj.g.deletes() == [], (
+        f"a run WITHOUT --execute issued a DELETE: {proj.g.deletes()}")
+    assert out["non_vacuity"]["cause"] == "not-run-read-only", (
+        "the non-vacuity arm RAN on a read-only run — the `execute` conjunct is "
+        f"what stops it: {out['non_vacuity']}")
+    assert out["non_vacuity"]["checked"] == 0, out["non_vacuity"]
+
+
+
 def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
     """The text and the write gate must not disagree again (P2-1's other half).
 
