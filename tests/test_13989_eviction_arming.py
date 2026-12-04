@@ -1954,23 +1954,29 @@ def test_a_probe_that_RAISED_is_not_published_as_record_held(monkeypatch):
         "a pass that removed something must never read as an instrument failure")
 
 
-def test_EVERY_guarded_input_is_refused_BEFORE_anything_dials(monkeypatch, capsys):
-    """⛔ "EACH IS PINNED TO FIRE `opened == []`" WAS TRUE OF THREE OF SIX (round 20).
+def test_the_UNPINNED_guarded_inputs_are_refused_BEFORE_anything_dials(monkeypatch, capsys):
+    """⛔ THREE OF THE SIX `opened == []` CLAIMS THE DOCSTRING MADE HAD NO ARM (round 20).
 
-    `_preflight_out`'s docstring states the coverage claim this arm makes true: the
-    figure loop (`--cap-mb` / `--retired-mb` / `--shed-mb`), the protected name and
-    the host are “all validated before the first connection, and each is pinned to
-    fire `opened == []`”. Counted against the suite at the head this was written
-    on: `--cap-mb` had one (the arm above), `--host` had one, `--port` had the
-    equivalent `seen == []` — and `--shed-mb` appeared NOWHERE, `--retired-mb`
-    only ever arrived as the valid `45`, and the protected-name arm asserted the
-    exit code with no projection stub at all. So on three of the six a guard that
-    dialled FIRST and refused after would have stayed green.
+    `_preflight_out`'s docstring states that the figure loop (`--cap-mb` /
+    `--retired-mb` / `--shed-mb`), the protected name and `--host` are “all validated
+    before the first connection, and each is pinned to fire `opened == []`”. Counted
+    against the suite at the head this was written on, three of those were not:
+    `--shed-mb` appeared NOWHERE, `--retired-mb` only ever arrived as the valid
+    `45` (the shared loop's non-strict arm was never driven), and the
+    protected-name arm asserted `== 2` with no projection stub at all — so on those
+    three a guard that dialled FIRST and refused after would have stayed green.
 
-    Both branches of the shared loop are driven (`--retired-mb` and `--shed-mb` are
-    non-strict, `--cap-mb` strict), plus both name shapes — the literals in
-    `PROTECTED_GRAPHS` and the `org_`/`team_` prefixes the hosted door mints — so
-    the refusal is measured on every input the docstring names.
+    ⛔ THIS ARM PINS ONLY THE THREE THAT DID NOT, and the other three are pinned
+    ELSEWHERE — named here so the dossier is checkable rather than implied:
+    `--cap-mb`'s invalid arms by
+    `test_an_unusable_figure_is_refused_and_a_failed_QUOTA_CHECK_is_not_a_refusal`
+    (its `opened == []` is BELOW this arm), `--host` by
+    `test_a_mutating_run_refuses_a_NON_LOOPBACK_host`, and `--port` by
+    `test_execute_on_a_GUESSED_port_is_refused` in the
+    equivalent `seen == []` form. What THIS arm adds is the non-strict branch of the
+    figure loop (`--retired-mb` / `--shed-mb`, where negative is refused and zero is
+    not) and both name SHAPES — the `PROTECTED_GRAPHS` literals and the `org_` /
+    `team-` prefixes the hosted door mints.
     """
     import tortoise.projection as projection_module
 
