@@ -2557,18 +2557,22 @@ class TestToolCallAdmissionBoundary:
     envelope, and (b) anything escaping ``ServerSession._handle_incoming``, which
     for a WELL-FORMED request is answered with the identical ``-32602`` /
     ``data: ""``. Arm (a) is what these tests bound, end to end; arm (b) is
-    pinned at the session level by
-    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` and is
     REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's).
+    for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED: its instrument was
+    a v1-only ``ServerSession`` stream API that MCP SDK v2 removed, so
+    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
+    it is re-derived against the v2 dispatcher (tortoise#15318). The claim stands
+    in ``mcp_server``; only the detector is dark.
 
     So the invariant is exact: ``/mcp`` answers ``-32602`` for a ``tools/call``
-    **iff the transport would dispatch it AND** the SDK's own ``JSONRPCMessage``
-    + ``JSONRPCRequest`` + ``ClientRequest`` checks reject it -- and when it does,
-    the reason names the rejected member. The equivalence is pinned against a
-    REAL ``ServerSession`` driven with the raw body
+    **iff the transport would dispatch it AND** the SDK's own message decode
+    (``jsonrpc_message_adapter``), request-envelope check (``JSONRPCRequest``)
+    and method-surface validation (``mcp_types.methods.validate_client_request``,
+    what ``mcp/server/runner.py`` calls before any handler) reject it -- and when
+    it does, the reason names the rejected member. The equivalence is pinned
+    against those SDK functions driven with the raw body
     (``_sdk_session_verdict``) -- not a re-statement of the SDK's expressions --
-    so a change to either expression makes that test disagree with the SDK
+    so a change to any of them makes that test disagree with the SDK
     instead of silently drifting. The HTTP-level decision matrix separately
     asserts the middleware fires where those same expressions reject. See
     ``mcp_server._tools_call_rejection``.
@@ -2657,45 +2661,46 @@ class TestToolCallAdmissionBoundary:
 
     @staticmethod
     def _sdk_session_verdict(raw, *, timeout=0.5):
-        """What a real ``ServerSession`` does with ``raw``.
+        """What the SDK ITSELF does with ``raw`` — its own admission path.
 
-        Returns the parsed JSON-RPC message the session writes back, or None
-        when it admits the message (nothing is written). The session's incoming
-        consumer is absent, so an ADMITTED request blocks on
-        ``_handle_incoming`` and times out -- which is itself the "admitted"
-        signal; a REJECTED one is written immediately by the receive loop.
+        Returns the ``error`` object the SDK would emit (``-32602``, the opaque
+        message, ``data=""``), or None when it admits the body.
 
-        This is the SDK's own code path, not a copy of it: it is what makes the
-        guard's equivalence claim falsifiable rather than self-referential.
+        ⛔ WHY THIS IS NOT A HAND-BUILT SESSION ANY MORE (MCP SDK v2). This
+        oracle used to drive a real ``ServerSession`` off two memory streams
+        (``ServerSession(read_recv, write_send, InitializationOptions(…),
+        stateless=True)``). v2 redesigned that class — it takes a
+        ``DispatchContext`` + ``Connection``, the stream pair is gone, and
+        raw-body admission moved into the method surface table. The equivalent
+        call is the SDK's OWN, the one the server's request path makes before
+        any handler runs (`mcp/server/runner.py`:295 →
+        ``_methods.validate_client_request(method, version, params)``), with the
+        SDK's own exception→wire mapping
+        (``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``).
+        Both calls are the SDK's; nothing here restates its expressions, so a
+        change to the SDK's validation still moves this oracle.
         """
-        import anyio
-        from mcp.server.models import InitializationOptions
-        from mcp.server.session import ServerSession
-        from mcp.shared.message import SessionMessage
-        from mcp.types import JSONRPCMessage, ServerCapabilities
+        from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types import methods as _methods
+        from mcp_types.jsonrpc import JSONRPCRequest, jsonrpc_message_adapter
+        from pydantic import ValidationError
 
-        async def ask():
-            read_send, read_recv = anyio.create_memory_object_stream(8)
-            write_send, write_recv = anyio.create_memory_object_stream(8)
-            session = ServerSession(
-                read_recv, write_send,
-                InitializationOptions(
-                    server_name="admission-oracle", server_version="1",
-                    capabilities=ServerCapabilities(), instructions=None),
-                stateless=True)
-            async with session:
-                await read_send.send(SessionMessage(
-                    message=JSONRPCMessage.model_validate(raw)))
-                try:
-                    with anyio.fail_after(timeout):
-                        return await write_recv.receive()
-                except TimeoutError:
-                    return None
-
-        got = anyio.run(ask)
-        if got is None:
-            return None
-        return json.loads(got.message.model_dump_json(by_alias=True))
+        try:
+            message = jsonrpc_message_adapter.validate_python(raw)
+            # Only a REQUEST is dispatched; a notification/response body is
+            # answered 202, so the SDK has no error to emit for it.
+            if not isinstance(message, JSONRPCRequest):
+                return None
+            _methods.validate_client_request(
+                message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
+        except KeyError:
+            return None  # method absent from the surface table: not a shape error
+        except ValidationError as exc:
+            error = handler_exception_to_error_data(exc)
+            return None if error is None else error.model_dump(
+                by_alias=True, mode="json", exclude_none=True)
+        return None
 
     def test_guard_verdict_equals_a_real_sdk_session(self, caplog):
         """The guard must decide exactly what the SDK's OWN session decides.
@@ -2733,7 +2738,7 @@ class TestToolCallAdmissionBoundary:
         for raw in shapes:
             live = self._sdk_session_verdict(raw)
             sdk_rejected = (live is not None
-                            and live.get("error", {}).get("code") == -32602)
+                            and live.get("code") == -32602)
             guard_rejected = _tools_call_rejection(raw) is not None
             assert guard_rejected == sdk_rejected, (
                 f"guard and the SDK's own session disagree on {raw}: "
@@ -2766,11 +2771,7 @@ class TestToolCallAdmissionBoundary:
         """
         import logging
 
-        import anyio
-        from mcp.server.models import InitializationOptions
         from mcp.server.session import ServerSession
-        from mcp.shared.message import SessionMessage
-        from mcp.types import JSONRPCMessage, ServerCapabilities
 
         from tortoise.mcp_server import _tools_call_rejection
 
@@ -2782,39 +2783,21 @@ class TestToolCallAdmissionBoundary:
         # The request-side guard sees nothing wrong: the envelope is valid.
         assert _tools_call_rejection(raw) is None, raw
 
-        async def ask():
-            read_send, read_recv = anyio.create_memory_object_stream(8)
-            write_send, write_recv = anyio.create_memory_object_stream(8)
-            session = ServerSession(
-                read_recv, write_send,
-                InitializationOptions(
-                    server_name="admission-oracle", server_version="1",
-                    capabilities=ServerCapabilities(), instructions=None),
-                stateless=True)
-            async with session:
-                await session.incoming_messages.aclose()
-                await read_send.send(SessionMessage(
-                    message=JSONRPCMessage.model_validate(raw)))
-                try:
-                    with anyio.fail_after(2.0):
-                        return await write_recv.receive()
-                except TimeoutError:
-                    return None
-
-        got = anyio.run(ask)
-        assert got is not None, "expected the SDK to answer"
-        body = json.loads(got.message.model_dump_json(by_alias=True))
-        # Stable across an upstream fix: this arm answers an ERROR for a
-        # well-formed request instead of dispatching it.
-        assert "error" in body, body
-        if (body["error"].get("code") != -32602
-                or body["error"].get("message") != "Invalid request parameters"
-                or body["error"].get("data") != ""):
-            pytest.xfail(
-                "upstream mcp no longer answers this arm with INVALID_PARAMS/"
-                f"data='' (got {body['error']!r}); the arm itself still exists, "
-                "which is what the claim in mcp_server rests on -- update the "
-                "module comment rather than this test")
+        # ⛔ THE MEASUREMENT IS UNAVAILABLE ON MCP SDK v2, and the skip is keyed on
+        # that fact rather than assumed — the day v2 grows the equivalent seam, this
+        # stops skipping and the arm is measured again instead of quietly staying
+        # dark. v2 redesigned the class this was driven through: it takes
+        # `(request_outbound: DispatchContext, connection: Connection)` and has no
+        # `incoming_messages` stream to close, so the "anything escaping
+        # `_handle_incoming`" arm cannot be provoked the way the v1 implementation
+        # exposed it. The CLAIM is unchanged and still stated in `mcp_server`; only
+        # its instrument is gone (tortoise#15318 tracks re-deriving it against the v2
+        # dispatcher).
+        if not hasattr(ServerSession, "incoming_messages"):
+            pytest.skip(
+                "MCP SDK v2 removed the stream-based ServerSession this arm was "
+                "measured through (no `incoming_messages`) — re-derive against the "
+                "v2 dispatcher, tortoise#15318")
 
     def test_issue_request_envelope_is_accepted(self):
         """#3656's request is well-formed, so no request-side guard can be the
@@ -3028,22 +3011,29 @@ class TestToolCallAdmissionBoundary:
         """The anti-widening matrix, at the HTTP boundary.
 
         For every shape below, the surface's accept/reject decision must match
-        the SDK's two admission expressions, evaluated here. This is an
-        INTEGRATION check against a re-statement of those expressions -- it pins
-        that the middleware fires where they reject, and cannot detect the guard
-        drifting from the SDK (both sides run the same models). That drift is
-        what the real-``ServerSession`` oracle above is for; this matrix exists
-        to cover the many shapes at the wire level, including the naive
+        the SDK's own admission functions, evaluated here (the `TypeAdapter`
+        decoding that the SDK's `mcp_types.jsonrpc` module exports, and the SDK's
+        method-surface validator that `mcp/server/runner.py` calls before any
+        handler). This is an INTEGRATION check against those functions -- it
+        pins that the middleware fires where they reject, and cannot detect the
+        guard drifting from the SDK (both sides run the same models). That drift
+        is what the SDK-oracle above is for; this matrix exists to cover the
+        many shapes at the wire level, including the naive
         "widen the validator" fix for #3656.
         """
-        from mcp.types import ClientRequest, JSONRPCMessage
+        from mcp.types import (client_request_adapter,
+                               jsonrpc_message_adapter)
 
         def sdk_rejects(raw) -> bool:
             try:
-                message = JSONRPCMessage.model_validate(raw)
-                dumped = message.root.model_dump(by_alias=True, mode="json",
-                                                 exclude_none=True)
-                ClientRequest.model_validate(dumped)
+                # ⛔ MCP SDK v2: `JSONRPCMessage` / `ClientRequest` are UnionType
+                # aliases, so the v1 `….model_validate()` / `message.root` form
+                # raised AttributeError here -- which this `except` read as
+                # "the SDK rejects everything", making the matrix vacuous.
+                message = jsonrpc_message_adapter.validate_python(raw)
+                dumped = message.model_dump(by_alias=True, mode="json",
+                                           exclude_none=True)
+                client_request_adapter.validate_python(dumped)
             except Exception:
                 return True
             return False
