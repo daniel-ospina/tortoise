@@ -12,7 +12,7 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
    redacted one. Nothing else differs between the invocation and what ran.
 2. **Parent rows, seeded before step 1 and not shown.** Every record row foreign-keys into
    `public.organizations(id)` and `public.graphs(org_id, id)`
-   (`supabase/migrations/20261012000001_record_event_stream.sql:54,71`;
+   (`supabase/migrations/20261012000001_record_event_stream.sql:53,70`;
    `20261012000003_record_epistemic.sql:183`), so the scratch database carried those two parent rows
    already. They are omitted because they are uninteresting, **not** because they were absent — the
    inserts in step 1 below would abort with `23503` without them. No migration seeds a `graphs` row
@@ -117,7 +117,10 @@ exit 3
 
 `--graph-resident 1` is the graph's node count for the tenant, supplied by the caller — the tool
 counts the record and has no graph handle (`README.md` §5). Without it the same empty record is
-`EMPTY-SCOPE-UNJUDGED` (exit 0) — a count is a fact about one store; emptiness is a fact about two.
+`EMPTY-SCOPE-UNJUDGED` (**exit 5**, `EXIT_UNJUDGED`) — a count is a fact about one store; emptiness is
+unjudgeable from one store. ⚠️ The exit code is `5`, not 0: an unmeasured state must not be
+indistinguishable from `RECORD-PRESENT`, because this verdict gates `#13989`'s irreversible eviction.
+A `0` here would let "nothing was measured" read as "run the eviction".
 
 ## What this proves, and what it does not
 
