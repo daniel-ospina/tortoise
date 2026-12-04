@@ -616,7 +616,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             # 90-file selection timed out at 5400 s, `uv run pytest` (pid 2161327) and
             # its pytest child (2161492) were still alive 1 h 46 m later and still
             # appending to the log.
-            process = subprocess.Popen(
+            # S602 suppressed below: `command` is the exact string a lane passed to
+            # `run --cmd '<command>'`. Parsing it as a shell line IS the documented
+            # interface — the lane wants the command it would have typed — and the lane
+            # runs this on its own machine as its own user.
+            process = subprocess.Popen(  # noqa: S602
                 command,
                 shell=True,
                 cwd=str(wt),

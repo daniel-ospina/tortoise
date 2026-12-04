@@ -18,7 +18,7 @@
 #   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04:
 #                        42 advisories across 10 packages in the shipped requirements.txt
 #                        (pyjwt 15, authlib 9, mcp 5), all of which reached `main`
-#                        because nothing looked.
+#                        because nothing looked. The lockfile cleanup is #15288.
 #   dependency-audit   — the same class, on a schedule: dependency-review only sees what
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the lockfile vulnerable

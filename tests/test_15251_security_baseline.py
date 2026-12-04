@@ -314,6 +314,10 @@ _RULE_PROBES: dict[str, str] = {
     "S302": "import marshal\n\nmarshal.loads(b'')\n",
     # Archive extraction and shell execution.
     "S202": "import tarfile\n\ntarfile.open('a.tar').extractall()\n",
+    # S602 is THE `subprocess(..., shell=True)` check; S604 is a different rule that fires only
+    # on a NON-subprocess call carrying `shell=True` (hence the fake module below). An earlier
+    # revision of the band selected S604 while claiming to gate shell injection and did not.
+    "S602": "import subprocess\n\nsubprocess.run('ls', shell=True)\n",
     "S604": "import my_custom_subprocess\n\nmy_custom_subprocess.run('ls', shell=True)\n",
     "S605": "import os\n\nos.system('ls')\n",
     "S606": "import os\n\nos.spawnlp(os.P_NOWAIT, '/bin/mycmd', 'mycmd', 'x')\n",
