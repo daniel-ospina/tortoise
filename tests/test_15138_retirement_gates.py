@@ -842,7 +842,7 @@ def test_a_record_that_would_create_the_ambiguity_is_refused(capsys):
                   "tombstone_verified", "--evidence", "the new copy",
                   "--dumped-copy-path", "/archive/NEW.dump"])
     assert rc == 2
-    assert "would leave the ledger inconsistent" in capsys.readouterr().err
+    assert "two DIFFERENT copy-out paths" in capsys.readouterr().err
     assert "dumped_copy_path" not in rg.read_ledger("acl-verify")["stages"][
         "tombstone_verified"]
     # ...and the resolve path it names (re-assert one path on the wrong stage)

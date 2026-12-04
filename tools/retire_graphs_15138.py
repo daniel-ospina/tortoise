@@ -885,8 +885,12 @@ def main(argv: list[str] | None = None) -> int:
                        reopen_11469=getattr(args, "reopen_11469", None),
                        recording=True, row=observed)
         if not ok:
-            print(f"⛔ refusal (this record would leave the ledger "
-                  f"inconsistent): {why}", file=sys.stderr)
+            # Same shape as every other refusal: a missing precondition is not
+            # an "inconsistency", and the operator needs to know only what is
+            # missing and that nothing was written.
+            print(f"⛔ refusal: {why}", file=sys.stderr)
+            print("   nothing was written (validated against the ledger this "
+                  "record WOULD produce)", file=sys.stderr)
             return 2
         ledger.setdefault("stages", {})[args.stage] = rec
         path = write_ledger(graph, ledger)
