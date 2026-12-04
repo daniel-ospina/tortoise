@@ -13266,14 +13266,32 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # The live vocabulary is the three alternatives below, each scoped to the POOL/`surfaces`
     # subject so the TRUE `durations` readings ("the two `durations` maps are IDENTICAL row for row",
     # "`durations` is UNCHANGED") stay accepted.
-    r"zero\s+differing"
+    # ⛔ A `zero\s+differing` ALTERNATIVE STOOD HERE AND IS DELETED ON PURPOSE (review cycle 11,
+    # P2): it was SUBJECT-BLIND, so its only distinct match in the whole suite was a FALSE RED —
+    # "every `durations` row, value by value, zero differing" is TRUE at this head (the key-set
+    # symmetric difference is empty) and it refused it. Neutralising it reddened NOTHING anywhere,
+    # so it bought no coverage; the pool-scoped `zero … differing` alternative below catches every
+    # shape it could and does not red true prose.
+    # ⛔ AND THE DEFAULT ALTERNATIVE MUST OPEN THE PATTERN: a leading `|` left behind by this
+    # deletion is an EMPTY alternative, which matches at offset 0 and makes the arm a permanent
+    # red. That is why the line below carries no pipe.
     # `compares` — the fixture that looks like it exercises this alternative says "compares EQUAL",
     # and `compare\s+` does not match it, which is why NEUTRALISING this branch left the arm green
     # (review cycle 10, P2). The plural is part of the spelling, not a widening.
-    r"|compares?\s+EQUAL\s+to\s+`main`'s"
+    r"compares?\s+EQUAL\s+to\s+`main`'s"
     r"|(?:fast_pool|pool)[^.\n]{0,60}(?:IDENTICAL|identical)\b[^.\n]{0,30}(?:to\s+`main`'s|row\s+for\s+row)"
     r"|(?:fast_pool|pool)[^.\n]{0,60}zero\s+(?:\w+\s+){0,2}differing"
     r"|(?:fast_pool|pool)[^.\n]{0,60}value-for-value\s+`main`'s"
+    # ⛔ THE BLOCK'S OWN NEGATED SENTENCE, read in the FALSE direction (review cycle 11, P2): the
+    # block states `THE TWO POOLS ARE NOT EQUAL`, so DROPPING the `NOT` states the zero-delta claim —
+    # and that was ACCEPTED. The negation is excluded for the same reason it is excluded in the
+    # `surfaces` alternative: `not equal` is the true sentence and must not red.
+    r"|the\s+two\s+pools\s+are\s+(?!NOT\b|not\b)EQUAL\b"
+    # ⛔ AND `is UNCHANGED` — the block's own `durations` spelling, re-pointed at the pool (review
+    # cycle 11, P2): the pool gains one file, so `the pool is UNCHANGED from `main`'s` is false and
+    # was ACCEPTED. The subject is the POOL, so the live sentence about `durations` stays accepted.
+    r"|(?:fast_pool|pool)\s+(?:(?!not\b|no\b)[\w,]+\s+){0,3}(?:is|are|remains?|stays?)\s+"
+    r"(?:\w+\s+){0,2}UNCHANGED\b"
     # ⛔ THE BLOCK'S OTHER ZERO-DELTA SPELLINGS, which neither alternative above reads
     # (measured 2026-12-04 at `c563a71ce1a6`: `_zero_delta_contradiction` returned `None` and BOTH
     # matchers found NOTHING in the live header while it carried these — the no-op gate this arm
@@ -13507,6 +13525,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # green, so the plural is pinned here on its own (review cycle 10, P2).
         "it compares EQUAL to `main`'s. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE BLOCK'S OWN `THE TWO POOLS ARE NOT EQUAL` READ WITH THE NEGATION DROPPED, and
+        # its `durations` `is UNCHANGED` spelling re-pointed at the pool (review cycle 11, P2).
+        # Both are one-edit mutations of sentences the live block carries, both were ACCEPTED.
+        "the two pools are EQUAL. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the pool is UNCHANGED from `main`'s. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
@@ -13571,6 +13596,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the pool gains NO row in the `durations` map, so the added file takes the flat header "
         "default. The pool delta over `origin/main` is ONE added `core` registration."
         "\nfast_shards: 11\n",
+        # ⛔ …and the TRUE sentences the DELETED subject-blind `zero\s+differing` alternative used
+        # to red (review cycle 11, P2): `durations` is value-for-value `main`'s here, so this must
+        # stay accepted — it is the false red that justified deleting the alternative.
+        "every `durations` row is `main`'s, value by value, zero differing. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the two pools are NOT EQUAL — the pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
         # ⛔ AND THE QUALIFIED `surfaces` FORM IS TRUE AT THIS HEAD, so it must stay accepted
         # (review cycle 7, P2): `surfaces` ARE `main`'s plus exactly one added `core` row, and a
         # bare token-prefix alternative refused that — the same subject-blindness one layer down.
