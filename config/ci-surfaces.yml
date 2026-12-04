@@ -100,19 +100,6 @@ version: 1
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
-# `durations` row, so the header default applies). ⛔ `main`'S RECORD, NOT THIS LANE'S: the sentence
-# that stood here stated "this PR's own delta" as ONE added registration
-# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
-# member) and RETIRES NOTHING. That is TRUE of the lane that wrote it (#15136) and FALSE on this
-# tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
-# can measure attributes it to this change. THIS lane's delta is stated ONCE — in the fold paragraph below
-# (`tests/test_13989_eviction_arming.py`, reverse difference EMPTY), which is the clause the guard
-# reads; this sentence is re-scoped rather than deleted so the block keeps its record of what
-# `main` claimed and why it does not describe this head. ⛔ The `#14916` pair this sentence used to state as this PR's own —
-# `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
-# `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
-# are in NEITHER, so no set difference on this tree can name either, and the graded clause below
-# records them as `main`'s. ⛔ `main`'s rows include `#8694`'s
 # `durations` row, so the header default applies). ⛔ A DELTA IS NAMED ONLY BY THE SET DIFFERENCE,
 # never by a possessive: the `#14916` LANDING (on `main`, not here) ADDED ONE `api` row
 # (`tests/test_11609_p12_query_destination.py` — the graded clause below states its `durations`
@@ -191,25 +178,14 @@ version: 1
 # as a reading anywhere in this block). What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
 #
-# ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
-# LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE: the pool
-# gains ONE `core` registration over `origin/main` — this lane's
-# `tests/test_13989_eviction_arming.py`, the pins for the `#13989` arming measurement — and the
-# reverse difference is EMPTY. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, which
-# the previous spelling of this sentence named as "this PR's" delta, is `main`'s: it is in BOTH
-# pools here, so no set difference on this tree can name it.) The three
-# rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
-# `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` (`#14984` / `#15097` /
-# `#11927` merged them with no registration at all, so the required `manifest-integrity` was red on
-# `main` and on every PR through a missing classification, not a code failure; that class is
-# #11978's, recorded there) — are in BOTH pools here, so no set difference can name them.
 # ⛔ THIS HEAD CARRIES NO MERGE COMMIT (measured: `git log --merges origin/main..HEAD` is empty),
 # AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS LANE'S. ⛔ THE RELATION IS STATED AS THE
 # OPERATION, never as an equality to `origin/main`: that ref advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is EMPTY IN BOTH DIRECTIONS — the three
-# `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
+# `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member),
+# `#15135`'s ONE (`tests/test_13989_eviction_arming.py`), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
 # base `5ab9f09aece` it gained THREE `core` registrations —
@@ -226,11 +202,7 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `six at 792.7 / six at 792.8` here and `two at 792.5 / ten at 792.6` in `main`'s own
-# copy: the ONE added `core` row re-packs the greedy bins by +0.2 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
-# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
-# they read `two at 792.5 / ten at 792.6`, and `origin/main`'s own copy emits the SAME figures —
+# they read `six at 792.8 / six at 792.7`, and `origin/main`'s own copy emits the SAME figures —
 # measured with `--emit-push-matrix` on both trees, which is what an empty set difference implies:
 # every data VALUE the two manifests hold is identical. ⛔ NOT "only this block's prose differs" —
 # the data region differs too, by ONE line: the `test_e2e_wrangler_prewarm.py` `durations` row's
@@ -508,10 +480,12 @@ version: 1
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
-# ⛔ THE EMISSION LAST MOVED at `#10893`'s landing (`1cae28f4b511`, `#15081`), which took the split
-# from `792.4 / 792.5` to `792.5 / 792.6`, and at `#15125`'s landing before it, which took it from
-# `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
-# the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
+# ⛔ THE EMISSION LAST MOVED at `#15135`'s landing (`e525e5995d`, `#13989`), which took the split
+# from `792.5 / 792.6` to `792.7 / 792.8`, and before it at `#10893`'s landing (`1cae28f4b511`,
+# `#15081`), which took it from `792.4 / 792.5` to `792.5 / 792.6`, and at `#15125`'s landing before
+# that, which took it from `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations
+# that landing added raised the pool's total weight, the greedy packer re-packed the bins, and the
+# worst shard stayed at 27 m.
 # ⛔ At THIS head the emission is `main`'s own, so nothing moves here — which is what the re-derived
 # sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
