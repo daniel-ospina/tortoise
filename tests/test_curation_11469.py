@@ -1269,13 +1269,15 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
     # attribution when the catalog dies (measured: `rows_without_pack` 0 -> 1), so it
     # catches total catalog loss just as this arm does. What it cannot catch is a
     # regression on the POINT axis ITSELF: measured by dropping the namespaced-prefix
-    # resolution for the `pointKind` bucket only, the arm's TWO-VALUE COMPARISON stays
-    # green in both catalog states — the source path never consults that bucket, so it
-    # cannot distinguish the REGRESSED CODE from the healthy one. ⛔ That comparison is
-    # not the whole test: the fixture-independent `pack_for` assertion under the
-    # mapping load reds on exactly that regression WHICHEVER fixture the arm ships,
-    # so the sentence is about the census arm and not about "the test". The census arm
-    # keeps the POINT row because Points are the population it is dominated by.
+    # resolution for the `pointKind` bucket only, a SOURCE-FIXTURE BUILD of the two-value
+    # comparison stays green UNDER BOTH CODE VERSIONS — the source path never consults that
+    # bucket — so it cannot distinguish the REGRESSED CODE from the healthy one. ⛔ The
+    # SHIPPED (point) arm's comparison does red on that mutant (its healthy reading moves
+    # 0 -> 1, so it flips to 'no difference'); that is precisely what makes the point row
+    # the one to keep. ⛔ That comparison is not the whole test: the fixture-independent
+    # `pack_for` assertion under the mapping load reds on exactly that regression WHICHEVER
+    # fixture the arm ships, so the sentence is about the census arm and not about "the
+    # test". The census arm keeps the POINT row because Points are its dominant population.
     healthy_mapping, healthy_note = C.load_pack_kind_map()
     assert healthy_note is None, f"this test needs a loadable catalog, got: {healthy_note!r}"
     assert C.pack_for("product-strategy:jobToBeDone", "point", healthy_mapping) == "product-strategy"
