@@ -354,20 +354,31 @@ extend-exclude = ["archive"]
 # long-standing stable core (E, F, B, UP, I, SIM, RUF).
 #
 # ── security rules (#15251) — IDS, NOT THE `S` CATEGORY ────────────────────────────
-# `select = [..., "S"]` was measured and REJECTED: it raises 2,872 findings in this tree
-# (1,408 `S603`/967 `S607` subprocess partial-path in `tests/`, 314 `S310` urlopen,
-# 113 `S608` string-built Cypher). Enabling it would mean ~2,800 `# noqa` directives or a
-# blanket `S` ignore for `tests/**` — and the second one is refused by design, because
-# `test_the_declaration_module_exemption_is_declared_and_scoped` pins `per-file-ignores` to
-# exactly one entry so a rule cannot be switched off for a whole tree.
+# `select = [..., "S"]` was measured and REJECTED. SCOPES ARE STATED HERE because two
+# different numbers were mixed in an earlier draft: the `S` CATEGORY tree-wide raises
+# **183,113** findings (178,570 of them `S101` assert), and the PRODUCT alone (`tortoise/`)
+# raises **511**: S110 157, S101 129, S310 59, S608 52, S105 27, S112 26, S603 21, S607 17,
+# S324 8, S311 6, S104 5, S108 3, S103 1. Enabling it would mean ~500 `# noqa` directives in
+# product code or a blanket `S` ignore for `tests/**` — and the second one is refused by
+# design, because `test_the_declaration_module_exemption_is_declared_and_scoped` pins
+# `per-file-ignores` to exactly one entry so a rule cannot be switched off for a whole tree.
 #
 # So the band is the subset that (a) is measured at ZERO findings in this tree today, and
 # (b) names a failure that would be severe if it appeared. Zero today is the point: each id
 # below is a REGRESSION GUARD, not a backlog. A rule with existing findings is deliberately
-# absent, not forgotten — `S306` (mktemp, 2), `S307` (eval, 6), `S310` (urlopen, 314),
-# `S314` (XML, 13), `S324` (weak hash, 8), `S506` (yaml.load, 11), `S602`/`S603`/`S607`
-# (subprocess), `S608` (string-built query) — those are triaged by CodeQL default setup
-# instead, which does dataflow rather than pattern matching.
+# absent — S101, S103, S104, S105, S108, S110, S112, S307, S310, S311, S324, S603, S607,
+# S608 (product-scoped counts above), plus S306 (mktemp, 2 product), S314 (XML — 13
+# tree-wide, 0 in `tortoise/`) and S506 (yaml.load — 11 tree-wide, 0 in `tortoise/`), which
+# only fire on dev tooling that parses our own CI artifacts. Those are triaged by CodeQL
+# default setup instead, which does dataflow rather than pattern matching.
+#
+# ONE id in the band does have findings and is selected anyway: `S602` (subprocess with
+# shell=True) has 3 sites, ALL in dev tooling and ZERO in `tortoise/` — a menu-bar launcher
+# that runs a command the operator wrote in their own launcher config, and
+# `tools/worktree_report.py` running the exact `--cmd` string a lane passed it. In both the
+# shell IS the feature and the input is the operator's own command, so each carries a
+# per-line `# noqa: S602` with that reason. Per-line rather than a file ignore because
+# `per-file-ignores` is pinned to one entry (above); the rule stays ACTIVE for the product.
 # Spelled as ids rather than the category on purpose: the same reason this file names
 # `E`,`F`,`B` explicitly — a ruff bump that grows the category must not silently grow the
 # gate.
@@ -389,7 +400,8 @@ select = [
     # that actually executes code.
     # Archive extraction and shell execution.
     "S202",  # tarfile extract without member filtering — path traversal
-    "S604",  # subprocess call with shell=True
+    "S602",  # subprocess with shell=True — THE shell-injection check
+    "S604",  # `shell=True` passed to a NON-subprocess call (e.g. an object's .run)
     "S605",  # os.startfile / start-a-shell
     "S606",  # start process with NO shell (argument-injection shape)
     "S609",  # unix command wildcard injection

@@ -16,11 +16,22 @@
 #   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04:
 #                        42 advisories across 10 packages in the shipped requirements.txt
 #                        (pyjwt 15, authlib 9, mcp 5), all of which reached `main`
-#                        because nothing looked.
+#                        because nothing looked. The lockfile cleanup is #15288.
 #   dependency-audit   — the same class, on a schedule: dependency-review only sees what
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the lockfile vulnerable
 #                        today" and is deliberately NOT on the PR path.
+#
+# ⚠️ STATUS: ADVISORY UNTIL PROMOTED — these three checks are NOT required contexts. The
+#   required set is derived from `.mergify.yml` + docs/ci/required-contexts.json, and this
+#   file's jobs appear there only as `emitters`, so a red here is visible on the PR and
+#   does not by itself block a merge. That is deliberate for the first days of a new
+#   workflow (a brand-new required check that misbehaves stalls the whole fleet), and it is
+#   stated here rather than implied, because a gate nobody promoted is a dashboard. What
+#   DOES block a leaked credential today, independent of this file, is GitHub's own push
+#   protection (enabled) — it refuses the push. Promotion (adding the two check names to
+#   `.mergify.yml` + re-cutting the required set) is tracked in #15292; do NOT describe
+#   these jobs as "preventing" a merge until that lands.
 #
 # DELIBERATELY NOT HERE:
 #   Semgrep / Snyk / Trivy / ZAP. CodeQL (default setup, enabled at the repo level) does
@@ -189,7 +200,7 @@ jobs:
         # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
         # a required check, so it never blocks a merge; it exists to answer "is the
         # lockfile vulnerable TODAY", and at the time of writing the answer is yes
-        # (42 advisories / 10 packages — tracked in #15252). The remedy when it reds is a
+        # (42 advisories / 10 packages — tracked in #15288). The remedy when it reds is a
         # lock bump, not a bypass. Deliberately NOT `continue-on-error`: a permanently
         # green audit of a vulnerable tree is worse than a red one.
         run: |
