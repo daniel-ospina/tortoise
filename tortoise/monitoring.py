@@ -4626,8 +4626,10 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: budget. So the population this regresses is "every burst above
 #: ``workers + backlog``", not only the cheap one; the 1.5 s arm is the one to
 #: watch, because it is the upper end of the at-rest windows this lane quotes
-#: (1.28-1.57 s). That is why the cheap-burst AND the high-service-burst cases are
-#: both on the post-deploy re-measure list. Sizing the WAIT rather than the DEPTH
+#: (1.28-1.57 s). That is why the post-deploy re-measure has to cover BOTH arms —
+#: the cheap burst and the high-service one — and why the PR body's re-measure
+#: list names both; a list naming only the cheap arm would leave the 1.5 s
+#: reading above unverified in production. Sizing the WAIT rather than the DEPTH
 #: is the better design and is NOT what this constant does.
 #:
 #: The cost is stated rather than hidden: past this depth the lane answers the

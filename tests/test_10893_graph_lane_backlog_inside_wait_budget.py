@@ -28,10 +28,12 @@ where a queued request could still answer in time.
 
 ⛔ SCOPE OF THE PINS BELOW — read before trusting them. Tests 1 and 5 are the
 REGRESSION pins, one per half of the change: test 1 reds if the backlog is
-reverted, test 5 reds if the ``Retry-After`` header is. Tests 2-4 are guards for
-different failure modes (over-blocking, wiring, fail-fast behaviour) and take the
-constant as their own input, so they stay green on a plain revert. Do not read
-five green tests as five independent proofs.
+reverted, test 5 reds if the ``Retry-After`` header is. Test 2 is the
+over-blocking guard AND a second revert detector, because it pins the in-flight
+ceiling (``WORKERS + BACKLOG == 24``) that the blast-radius reading was taken
+at — so a reverted depth reds there too, for a different reason than test 1's.
+Tests 3-4 take the constant as their own input and do stay green on a plain
+revert. Do not read five green tests as five independent proofs.
 """
 import math
 import threading
@@ -171,8 +173,10 @@ def test_graph_backlog_admits_a_burst_of_one_submission_per_worker():
     """Over-block guard: sizing the queue must not refuse ordinary parallelism.
 
     A burst of one submission per worker is the shape a healthy fan-in takes, and
-    refusing it would convert working concurrency into 503s. ⛔ Does NOT detect a
-    revert of the fix — test 1 does (see the module docstring).
+    refusing it would convert working concurrency into 503s. ⛔ It DOES also red
+    on a plain revert, for a different reason than test 1: the ceiling pinned
+    below (``WORKERS + BACKLOG``) is the one the blast-radius reading was taken
+    at, so a reverted depth reds here too (see the module docstring's scope note).
     """
     assert monitoring.CONTROL_PLANE_GRAPH_BACKLOG >= monitoring.CONTROL_PLANE_GRAPH_WORKERS, (
         f"backlog {monitoring.CONTROL_PLANE_GRAPH_BACKLOG} is below the lane's "
