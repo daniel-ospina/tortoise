@@ -13277,24 +13277,36 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
 
 #: The MAPPING-BLIND zero-delta spellings.
 _ZERO_DELTA_MAPPED_CLAIM_RE = re.compile(
-    r"IDENTICAL\s+row\s+for\s+row|both\s+maps\s+hold\s+the\s+same\s+keys", re.IGNORECASE)
+    r"IDENTICAL\s+row\s+for\s+row"
+    # ⛔ `both HOLD the same keys` is the same claim without the noun, and round 3 shipped the
+    # narrower `both maps hold` only — so `the `durations` map and `tier1` both hold the same keys`
+    # was read by NOTHING and stayed GREEN over a false claim (#15163 review round-4 F3).
+    r"|both\s+(?:maps\s+)?hold\s+the\s+same\s+keys", re.IGNORECASE)
 
-#: ⛔ THE MAPPED CLAIM IS GRADED AGAINST THE MAPS THAT ACTUALLY DIFFER (#15163 review round-3 F5,
-#: MEASURED). Round 2 gated the mapping-blind pair on `durations` ALONE, and a FALSE zero-delta claim
-#: about `surfaces` — a map that also differs here — escaped it (`'"surfaces" compares IDENTICAL row
-#: for row to `main`'s'` → `None`). `surfaces` is in the alternation for that reason. A map that IS
-#: identical to `main`'s is deliberately absent: a zero-delta claim about it is TRUE, and a guard
-#: that reds true prose pushes the repair onto the wrong sentence. The two members are the maps the
-#: set difference below measures as differing; a third appearing would be a finding, not a silent
-#: widening.
+#: ⛔ THE MAPPED CLAIM IS GRADED AGAINST THE MAPS THAT ACTUALLY DIFFER (#15163 reviews round-3 F5
+#: and round-4 F3, both MEASURED), INCLUDING THE PROSE SPELLINGS. Round 2 gated the mapping-blind
+#: pair on `durations` ALONE, so a false claim about `surfaces` escaped; round 3 added `surfaces` and
+#: then skipped any sentence naming an identical map — so `tier1` is unchanged; the surface map
+#: compares IDENTICAL row for row` named `surfaces` only as ``the surface map``, missed this token,
+#: was passed over as a claim about `tier1`, and stayed GREEN over a false claim. The prose spelling
+#: is therefore part of the token, and the SKIP is ordered after it: a sentence that names a
+#: differing map is READ whatever else it mentions.
 _DIFFERING_MAP_NAME_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:durations|surfaces)(?![A-Za-z0-9_])", re.IGNORECASE)
+    r"(?<![A-Za-z0-9_])(?:durations|surfaces?|surface\s+maps?)(?![A-Za-z0-9_])",
+    re.IGNORECASE)
 
-#: The maps this head measures as IDENTICAL to `main`'s, so a zero-delta claim about one of them is
-#: TRUE and must not be refused. ⚠️ A FIFTH appearing here is a FINDING, not a maintenance edit: it
-#: would mean a map stopped moving without the block saying so.
+#: The manifest collections this head measures as IDENTICAL to `main`'s, so a zero-delta claim ABOUT
+#: one of them is TRUE and must not be refused (#15163 review round-4 F2: round 3 named four and
+#: implied that list was complete; the parse measures six collections as equal — `durations_floors`,
+#: `tier1`, `slow_files`, `carve_out`, `durations_held_equal`, plus the lists `on_demand`,
+#: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
+#: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
+#: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
+#: membership here cannot manufacture an escape. ⚠️ A collection that STOPS being identical must be
+#: removed from here, or a true-prose red follows.
 _IDENTICAL_MAP_NAME_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out)(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
+    r"|on_demand|push_extra|uri_requiring)(?![A-Za-z0-9_])",
     re.IGNORECASE)
 
 
@@ -13305,9 +13317,12 @@ def _zero_delta_claim(text: str):
     both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and four of
     this tree's six maps compare identical to `main`'s — so reading them unconditionally reds TRUE
     prose. Reading them only where `durations` is named lets a FALSE claim about `surfaces` through.
-    So the mapping-blind pair is read where the claim's OWN SENTENCE names a map the block measures as
-    DIFFERING (`durations`, `surfaces`), and the sentence — not a character window — is the scope:
-    a proximity window leaked a neighbouring sentence's `durations` into a `durations_floors` claim.
+    So the mapping-blind pair is read when the claim's OWN SENTENCE names a map the block measures as
+    DIFFERING (`durations`, `surfaces`, or the prose spelling ``the surface map``), **or names no map
+    at all** — the blanket form F9 was filed about. The sentence, not a character window, is the
+    scope: a proximity window leaked a neighbouring sentence's `durations` into a `durations_floors`
+    claim. The ONLY case passed over is a sentence naming an identical collection and no differing
+    one — measured TRUE, and refusing it would push the repair onto correct prose (#15163 F9/P3).
     """
     _lines = text.split("\n")
     # The candidate match's own LINE and the one after it — the claim's own sentence, wrapped, and
@@ -13322,10 +13337,13 @@ def _zero_delta_claim(text: str):
         _sentence = " ".join(_lines[_line_no:_line_no + 2])
         if _DIFFERING_MAP_NAME_RE.search(_sentence):
             return _m
-        # ⛔ A BLANKET CLAIM THAT NAMES NO MAP IS THE FORM F9 WAS FILED ABOUT, so it is READ. Only a
-        # claim whose own sentence names an IDENTICAL map is passed over — that one is TRUE here
-        # (`durations_floors`/`tier1`/`slow_files`/`carve_out` all compare equal to `main`'s, measured),
-        # and refusing it would push the repair onto correct prose (#15163 round-3 F5).
+        # ⛔ A BLANKET CLAIM THAT NAMES NO MAP IS THE FORM F9 WAS FILED ABOUT, so it is READ. What is
+        # passed over is ONLY a sentence that names an identical collection and names NO differing
+        # one (the branch above) — that claim is TRUE here, and refusing it would push the repair onto
+        # correct prose (#15163 round-3 F5). ⚠️ The skip is a statement about THIS sentence, not a
+        # licence: a false claim that names a differing map is read above whichever identical
+        # collection it also mentions (#15163 round-4 F3, which shipped a false claim through the
+        # other order).
         if not _IDENTICAL_MAP_NAME_RE.search(_sentence):
             return _m
     return _ZERO_DELTA_CLAIM_RE.search(text)
@@ -13511,12 +13529,29 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             f"the reader does not read a mapping-blind zero-delta claim about a map this head "
             f"measures as DIFFERING, or the blanket form that names none: {differing!r}")
     # …and the arm FIRES on each of them injected beside this block's own delta sentence — the
-    # end-to-end property, not just the matcher's.
-    for injected in ("NOTE: `surfaces` compares IDENTICAL row for row to `main`'s.\n",
-                     "NOTE: this tree's delta against `main` is IDENTICAL row for row.\n"):
+    # end-to-end property, not just the matcher's. ⛔ THE LAST THREE SHIPPED GREEN AT ROUND 3
+    # (#15163 review round-4 F3): a false claim that MENTIONED an identical collection while denying
+    # a differing one, spelled `the surface map` rather than `surfaces`, and the `both hold` spelling
+    # without the noun. Each is pinned here so the skip branch cannot be re-ordered or re-narrowed
+    # without reding.
+    for injected in (
+            "NOTE: `surfaces` compares IDENTICAL row for row to `main`'s.\n",
+            "NOTE: this tree's delta against `main` is IDENTICAL row for row.\n",
+            "NOTE: `tier1` is unchanged; the surface map compares IDENTICAL row for row to "
+            "`main`'s.\n",
+            "NOTE: `tier1` and the surface map both hold the same keys.\n",
+            "NOTE: the `durations` map and `tier1` both hold the same keys.\n"):
         assert _zero_delta_contradiction(header + injected) is not None, (
             f"a zero-delta claim injected beside the live delta sentence stays GREEN: "
             f"{injected!r}")
+    # …and a claim ABOUT a collection this head really does leave identical is still accepted, so the
+    # widening above cannot be satisfied by reding true prose (#15163 round-4 F2: the accept list is
+    # a convenience, and `durations_held_equal` is one of the six collections measured equal).
+    for accepted_true in ("`durations_held_equal` compares IDENTICAL row for row to `main`'s",
+                          "`tier1` and `slow_files` both hold the same keys"):
+        assert _zero_delta_claim(accepted_true) is None, (
+            f"the reader refuses a TRUE claim about a collection that really is identical to "
+            f"`main`'s: {accepted_true!r}")
     # …and a `durations` mention in a NEIGHBOURING sentence must not lend its scope to a claim about
     # an identical map (the proximity-window leak round 2 shipped).
     leaky = ("the `durations` keys differ.\n"
