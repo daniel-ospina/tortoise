@@ -13266,9 +13266,56 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # provably not identical to `main` stayed GREEN over the exact contradiction this arm names.
     # A matcher that recognises a spelling the block no longer uses is a no-op gate.
     r"|zero\s+keys?\s+differ(?:ing|s)?"
-    r"|IDENTICAL\s+row\s+for\s+row"
-    r"|both\s+maps\s+hold\s+the\s+same\s+keys"
-    r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+    r"|compare\s+EQUAL\s+to\s+`main`'s"
+    # ⛔ THE TWO MAPPING-BLIND SPELLINGS ARE DELIBERATELY **NOT** HERE (#15163 review F9/P3,
+    # MEASURED): `IDENTICAL row for row` and `both maps hold the same keys` name no map, and FOUR of
+    # this tree's six maps ARE identical to `main`'s (`durations_floors`, `tier1`, `slow_files`,
+    # `carve_out`) — so a blanket alternative matched a TRUE sentence about one of them and would
+    # red correct prose. They are read by `_zero_delta_mapped_claim` below, which requires the claim
+    # to be about the `durations` map — the only map this block has ever made a zero-delta claim
+    # about, and one that demonstrably is NOT identical here.
+    , re.IGNORECASE)
+
+#: The MAPPING-BLIND zero-delta spellings, read only where the sentence names the `durations` map.
+_ZERO_DELTA_MAPPED_CLAIM_RE = re.compile(
+    r"IDENTICAL\s+row\s+for\s+row|both\s+maps\s+hold\s+the\s+same\s+keys", re.IGNORECASE)
+
+#: How far from the spelling the map name may sit and still be the sentence's subject. A paragraph
+#: in this block is ~100 characters wide, so 200 covers the clause either side of the phrase without
+#: reaching a neighbouring paragraph's `durations` mention.
+_ZERO_DELTA_MAP_CONTEXT = 200
+
+#: ⛔ THE MAP IS `durations`, NOT EVERY KEY THAT STARTS WITH IT. A substring test read
+#: `\`durations_floors\`` as the subject and refused a TRUE sentence about a map that really is
+#: identical to `main`'s (#15163 review F9/P3, measured on the fixture below) — so the name is
+#: matched as a whole token, which admits `\`durations\`` and rejects `\`durations_floors\``.
+_DURATIONS_MAP_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])durations(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+def _zero_delta_claim(text: str):
+    """The zero-delta family in *text*, or ``None`` — narrowed to what is actually gradeable.
+
+    ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 review F9/P3, MEASURED): the
+    blanket spellings a zero-delta claim is WRITTEN in (`the two `durations` maps are IDENTICAL row
+    for row`, `both maps hold the same keys`) name no map, and four of this tree's six maps compare
+    identical to `main`'s — so reading them unconditionally reds TRUE prose and pushes the repair
+    onto the wrong sentence. Reading them never reds the FALSE one (the shipped gap). So the
+    mapping-blind pair is read only where the sentence names `durations`, the map this block's
+    zero-delta claims have always been about and the map that here differs.
+    """
+    _mapped = None
+    for _m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text):
+        _lo = max(0, _m.start() - _ZERO_DELTA_MAP_CONTEXT)
+        _hi = _m.end() + _ZERO_DELTA_MAP_CONTEXT
+        if _DURATIONS_MAP_NAME_RE.search(text[_lo:_hi]):
+            _mapped = _m
+            break
+    _plain = _ZERO_DELTA_CLAIM_RE.search(text)
+    if _plain is None:
+        return _mapped
+    if _mapped is None:
+        return _plain
+    return _plain if _plain.start() <= _mapped.start() else _mapped
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13300,7 +13347,7 @@ def _zero_delta_contradiction(header: str) -> str | None:
     regression … would leave assertion 1 GREEN`).
     """
     text = _unquoted_block(header)
-    zero = _ZERO_DELTA_CLAIM_RE.search(text)
+    zero = _zero_delta_claim(text)
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
@@ -13393,13 +13440,22 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "differing` / `IDENTICAL row for row` / `both maps hold the same keys`), so a "
         "zero-delta claim injected beside a stated delta stays GREEN — the no-op gate the "
         "review measured at this head (#15163 F9)")
-    # …and each spelling is READ ON ITS OWN, so narrowing the regex back to one of them reds here
+    # …and each spelling is READ ON ITS OWN, so narrowing the reader back to one of them reds here
     # rather than silently re-opening the gap.
     for spelling in ("zero keys differing", "IDENTICAL row for row",
                      "both maps hold the same keys"):
-        assert _ZERO_DELTA_CLAIM_RE.search(spelling) is not None, (
-            f"`_ZERO_DELTA_CLAIM_RE` no longer reads the live spelling {spelling!r} — a "
-            "zero-delta claim spelled that way is ungraded, which is #15163 F9 itself")
+        assert _zero_delta_claim(f"the two `durations` maps are {spelling}") is not None, (
+            f"the reader no longer reads the live spelling {spelling!r} where the sentence "
+            "names `durations` — a zero-delta claim spelled that way is ungraded, which is "
+            "#15163 F9 itself")
+    # ⛔ AND THE MAPPING-BLIND PAIR IS NOT READ WHERE NO MAP IS NAMED (#15163 review F9/P3): four of
+    # this tree's six maps ARE identical to `main`'s, so a blanket alternative reds TRUE prose.
+    for true_sentence in ("`durations_floors` and `tier1` are IDENTICAL row for row",
+                          "both maps hold the same keys: `tier1` and `slow_files`"):
+        assert _zero_delta_claim(true_sentence) is None, (
+            f"the reader refuses a TRUE sentence about a map that really is identical to "
+            f"`main`'s: {true_sentence!r} — a matcher that reds true prose pushes the repair "
+            "onto the wrong sentence")
     # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
     # satisfied by reding on the block's own delta sentence.
     for accepted in (

@@ -59311,9 +59311,10 @@ class TortoiseSDK:
     #: F7, MEASURED): ``references`` is declared ``Source -> Event | Object |
     #: Source`` (ONTOLOGY §3.4), so the inline spec CANNOT be attached to a
     #: Subject write — it lands, no ``:Source`` is minted, and the promise this
-    #: sentence makes would be false. ``_no_source_advisory`` therefore swaps the
-    #: remedy for that ONE type to the chain the model DOES allow; this sentence
-    #: keeps the shape the other three types honour.
+    #: sentence makes would be false. ``_no_source_advisory`` therefore swaps BOTH
+    #: halves for that ONE type — the structured ``remedy`` AND the sentence (its own
+    #: ``_NO_SOURCE_SUBJECT_MESSAGE``) — to the chain the model DOES allow; this
+    #: sentence keeps the shape the other three types honour.
     _NO_SOURCE_MESSAGE: ClassVar[str] = (
         "No source and no provenance on this write, so it cannot be served as "
         "evidence: nothing can walk from this node up to what it was read "
@@ -59321,6 +59322,30 @@ class TortoiseSDK:
         "source={'url': '<the document/transcript url>', 'quote': '<the "
         "verbatim span>'} — and this door mints/merges the :Source and wires "
         "it (a Point gets extractedFrom; an entity gets a references link). "
+        "If the claim is something YOU are asserting, extractedFrom="
+        "'session:<session_id>' on a Point sources it from the session "
+        "(sourceKind=agentSession)."
+    )
+
+    #: The same note for the ONE type the sentence above would be FALSE for (#15163
+    #: review F7 residual, MEASURED). ``references`` is declared ``Source ->
+    #: Event | Object | Source`` (ONTOLOGY §3.4), so an inline ``source`` on a
+    #: ``:Subject`` mints no ``:Source`` at all — the sentence's "an entity gets a
+    #: references link" is unperformable there, and a human/LLM reader acts on the
+    #: PROSE, not on the structured ``remedy`` beside it. Swapping only the
+    #: ``remedy`` left the two halves of one payload disagreeing, which is why this
+    #: variant exists: the type that cannot be sourced inline gets the chain the
+    #: model DOES allow, in the sentence itself.
+    _NO_SOURCE_SUBJECT_MESSAGE: ClassVar[str] = (
+        "No source and no provenance on this write, so it cannot be served as "
+        "evidence: nothing can walk from this node up to what it was read "
+        "from (S6). ⛔ An inline `source` CANNOT be attached to a :Subject — "
+        "`references` is declared Source -> Event | Object | Source (ONTOLOGY "
+        "3.4), so a subject write mints no :Source and wires nothing. The "
+        "traversable chain is through an Event: create the Event this subject "
+        "took part in with subject='<this name>' and "
+        "source={'url': '<the document/transcript url>'}, which wires "
+        "(Source)-[:references]->(Event) and (Subject)-[:performs]->(Event). "
         "If the claim is something YOU are asserting, extractedFrom="
         "'session:<session_id>' on a Point sources it from the session "
         "(sourceKind=agentSession)."
@@ -59673,7 +59698,13 @@ class TortoiseSDK:
             "code": "no_source",
             "node_id": node_id,
             "entity_type": entity_type,
-            "message": self._NO_SOURCE_MESSAGE + hint,
+            # ⛔ The PROSE splits with the remedy (#15163 review F7 residual): a
+            # payload whose `remedy` says `references_chain` while its `message`
+            # tells the caller to pass `source={'url': …}` describes two
+            # different fixes, and readers act on the sentence.
+            "message": ((self._NO_SOURCE_SUBJECT_MESSAGE
+                         if entity_type == "subject" else
+                         self._NO_SOURCE_MESSAGE) + hint),
             "remedy": _remedy,
             "advisory": True,
         }]}

@@ -329,6 +329,7 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
             f"type={t}: an unsourced write is a provenance gap on EVERY type — "
             "the door can now fix it, so staying silent would hide it")
         remedy = adv.get("remedy") or {}
+        message = adv.get("message") or ""
         seen.add(t)
         url = f"https://example.com/{t}-{index}"
 
@@ -359,6 +360,16 @@ def test_no_source_is_advised_where_the_remedy_works(tmp_path):
                 f"type={t}: the advisory names a remedy kind this door cannot "
                 f"honour ({remedy.get('kind')!r}) — measured: the write returns "
                 "a `source_unwired` gap instead")
+            # …AND THE PROSE MUST AGREE WITH IT (#15163 review F7 residual). One
+            # payload carrying `remedy: references_chain` beside a sentence that
+            # says "an entity gets a references link" describes two different
+            # fixes, and a human/LLM reader acts on the sentence.
+            assert "an entity gets a references link" not in message, (
+                f"type={t}: the message still names the inline shape that mints "
+                "nothing for this type — the prose and the remedy disagree")
+            assert "performs" in message and "Event" in message, (
+                f"type={t}: the message does not name the chain the remedy "
+                "gives — a reader following the sentence has no route")
             assert remedy.get("shape", {}).get("type") == "event", remedy
             sdk.create_entity(
                 type="event", name=f"{t} via event {index}", eventKind="note",

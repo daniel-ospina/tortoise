@@ -98,7 +98,7 @@ door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\()")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
 1,666 occurrences of the door predicate across 115 files
-2,467 occurrences of the verb predicate across 156 files   (upper-bound shape, see below)
+2,470 occurrences of the verb predicate across 156 files   (upper-bound shape, see below)
 
 1,666  regex door-pattern occurrences
   −55  occurrences on a line carrying NO door call (comments and docstrings)
@@ -158,7 +158,7 @@ a new instance of the upper-bound class this paragraph exists to name, enumerate
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
 number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 328
 `.py` files the same two predicates read **2,145** and **2,456**; with `-t py` and the test-module
-exclusion dropped they read **2,145** and **2,459**. The 93-occurrence 2,459→2,552 gap is entirely
+exclusion dropped they read **2,147** and **2,459**. The 93-occurrence 2,459→2,552 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 50,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 37, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
