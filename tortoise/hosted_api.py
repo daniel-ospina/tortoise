@@ -35496,6 +35496,16 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
         _record_write_op(org, nodes_written=int(created.get("points") or 0))
     except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
         _alert_unmetered("ingest_write_op", org_id, e)
+    # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
+    # event per call — `_quota_gated(... abuse_weight=lambda r, a, k: int(((r or
+    # {}).get("created") or {}).get("points") or 0))` — so dropping it here
+    # would be a capability loss the archiving rests on not having. The REST
+    # siblings for the same class of write do the same (`/v1/points`,
+    # `_abuse_record_points(request, org, 1)`, and the capture path, weighted by
+    # conversation length); `record_point_create` itself no-ops under
+    # `abuse_disabled()` and for `n <= 0`, so the dedup-only re-send records
+    # nothing and this stays best-effort on the write path.
+    await _abuse_record_points(request, org, int(created.get("points") or 0))
     await _async_audit(
         request, org_id, "graph_ingest",
         resource_type="graph", resource_id=real_id,
