@@ -395,6 +395,12 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
         # Two different questions: "may I RUN the purge" (the preconditions
         # above) and "may I RECORD that it purged" (this — the observed row).
         # Running it cannot require its own outcome.
+        #
+        # ⛔ The check is a PREDICATE, not a truthiness test. The step that
+        # erases bytes was the one place this tool attesting "yes" from any
+        # non-empty string would have let a false PASS into the ledger the
+        # whole plan rests on — the same defect `_parse_ts` was added for on
+        # `deleted_at`.
         row = row if isinstance(row, dict) else (
             done.get("purged", {}).get("row_observed"))
         if not isinstance(row, dict):
@@ -403,16 +409,14 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
                 "(`row_observed`: purged_at, purged_residual). A 2xx from the "
                 "endpoint means the store-wide run was ACCEPTED — not that this "
                 "graph's bytes are gone.")
-        if not row.get("purged_at"):
+        bad = _purge_predicate_failures(row, graph,
+                                        done.get("tombstoned", {})
+                                        .get("row_observed") or {})
+        if bad:
             return False, (
-                "the observed row has no purged_at — the purge did not stamp "
-                "this graph (still inside the restore window, or skipped). A "
-                "skipped row is an operator question, not a retry.")
-        if row.get("purged_residual") is True:
-            return False, (
-                "purged_residual is set: the ownership guard RETAINED the "
-                "namespace because it no longer derives from this graph id. "
-                "That is an operator question (plan §4 Step 5), not a retry.")
+                "the row is not a PURGED tombstone: "
+                f"{'; '.join(bad)}. A skipped or retained row is an operator "
+                "question (plan §4 Step 5), not a retry.")
 
     return True, "ok"
 
@@ -430,6 +434,68 @@ def _predicate_failures(row: dict[str, Any]) -> list[str]:
                    f"timestamp (the purge's restore window is computed from it)")
     if row.get("purged_at") is not None:
         bad.append("purged_at is set (purged tombstones are not purged again)")
+    return bad
+
+
+def _purge_predicate_failures(row: dict[str, Any], graph: str,
+                              tombstone_row: dict[str, Any]) -> list[str]:
+    """What a row must say to be *this* graph, purged, with its bytes gone.
+
+    Deliberately as strict as ``_predicate_failures`` for the tombstone: the
+    purge is the irreversible step, so "some row with a purged_at" is not
+    evidence — the row has to be a tombstone of THIS graph that the purge
+    actually stamped.
+    """
+    bad: list[str] = []
+    if row.get("kind") != "custom":
+        bad.append(f"kind={row.get('kind')!r} (requires 'custom')")
+    if row.get("status") != "deleted":
+        bad.append(f"status={row.get('status')!r} (requires 'deleted')")
+    if not row.get("deleted_at"):
+        bad.append("deleted_at is empty (a purged row is a tombstone)")
+    elif _parse_ts(row.get("deleted_at")) is None:
+        bad.append(f"deleted_at={row.get('deleted_at')!r} is not a readable "
+                   f"timestamp")
+    if not row.get("purged_at"):
+        bad.append("purged_at is empty (the purge did not stamp this graph — "
+                   "still inside the restore window, or skipped)")
+    else:
+        purged_ts = _parse_ts(row.get("purged_at"))
+        if purged_ts is None:
+            bad.append(f"purged_at={row.get('purged_at')!r} is not a readable "
+                       f"timestamp")
+        else:
+            deleted_ts = _parse_ts(row.get("deleted_at"))
+            if deleted_ts is not None and purged_ts < deleted_ts:
+                bad.append(
+                    "purged_at precedes deleted_at — a graph cannot be purged "
+                    "before it was tombstoned, so this row belongs to another "
+                    "operation")
+            if purged_ts - (deleted_ts or purged_ts) < PURGE_GRACE_DAYS * 86400:
+                bad.append(
+                    f"purged_at is inside the {PURGE_GRACE_DAYS}-day restore "
+                    f"window the product requires before a purge erases "
+                    f"anything — the purge SKIPS such a row, so this stamp is "
+                    f"not from a purge")
+    if row.get("purged_residual") not in (None, False):
+        bad.append(f"purged_residual={row.get('purged_residual')!r}: the "
+                   f"ownership guard RETAINED the namespace because it no "
+                   f"longer derives from this graph id")
+    # identity, when the row carries one: a row observed for a DIFFERENT graph
+    # is the same false PASS with extra steps.
+    want_id = GRAPHS[graph]["graph_id"]
+    for key in ("id", "graph_id"):
+        got = row.get(key)
+        if got and got != want_id:
+            bad.append(f"{key}={got!r} is not {graph}'s {want_id!r}")
+    want_org = GRAPHS[graph].get("org_id") or TENANT
+    if row.get("org_id") and row["org_id"] != want_org:
+        bad.append(f"org_id={row['org_id']!r} is not {want_org!r}")
+    # and it must be the SAME tombstone this graph was verified on
+    if tombstone_row.get("id") and row.get("id") \
+            and tombstone_row["id"] != row["id"]:
+        bad.append("the row's id is not the id recorded at tombstone_verified — "
+                   "this is a different graph's row")
     return bad
 
 
@@ -620,14 +686,26 @@ def main(argv: list[str] | None = None) -> int:
         if args.copied_out_to:
             rec["copied_out_to"] = args.copied_out_to
         prev = ledger.get("stages", {}).get(args.stage, {})
-        if observed is not None:
-            rec["row_observed"] = observed
-        elif isinstance(prev.get("row_observed"), dict):
-            # ⛔ Re-recording a stage to update its EVIDENCE must not silently
-            # delete the observation the whole gate rests on.
-            rec["row_observed"] = prev["row_observed"]
-            print("note: no --row given — keeping the row_observed already on "
-                  f"{graph}:{args.stage}", file=sys.stderr)
+        # ⛔ Re-recording a stage to update its EVIDENCE must not silently
+        # delete the observations the gates rest on. `copied_out_to` is one of
+        # them: dropping it made the purge refuse "no copy-out" over a copy
+        # that exists, and the obvious operator remedy is hand-editing the
+        # ledger — the bypass this tool exists to prevent.
+        for field in ("row_observed", "copied_out_to"):
+            if field in rec:
+                continue
+            if field == "row_observed":
+                if isinstance(observed, dict):
+                    rec[field] = observed
+                elif isinstance(prev.get(field), dict):
+                    rec[field] = prev[field]
+                    print(f"note: no --row given — keeping the row_observed "
+                          f"already on {graph}:{args.stage}", file=sys.stderr)
+            elif isinstance(prev.get(field), str) and prev[field]:
+                rec[field] = prev[field]
+                print(f"note: no --copied-out-to given — keeping the "
+                      f"copied_out_to already on {graph}:{args.stage}",
+                      file=sys.stderr)
         ledger.setdefault("stages", {})[args.stage] = rec
         path = write_ledger(graph, ledger)
         print(f"recorded {graph}:{args.stage} → {_display(path)}")

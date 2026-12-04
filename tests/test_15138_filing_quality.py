@@ -297,10 +297,19 @@ def test_the_report_counts_not_applicable_once_and_separately():
                        reason="replayed — no extraction ran"),
         fq.FilingShape(session_id="c", measured=False,
                        reason="store unavailable"),
+        # Mutation-verified gap (review P2-4): the override clause in the
+        # `measured` filter was unreachable from the producer (which always
+        # pairs the override with measured=False), so deleting it reddened
+        # nothing. This row reaches it: a counted shape whose lane declared it
+        # not-applicable must not enter the totals.
+        fq.FilingShape(session_id="d", points=99, operators=99,
+                       verdict_override="not_applicable", measured=True,
+                       reason="declared not applicable after counting"),
     ]
     out = fq.format_report(rows)
-    assert "sessions measured: 1 of 3" in out
-    assert "NOT APPLICABLE: 1" in out
+    assert "sessions measured: 1 of 4" in out
+    assert "points=6" in out   # row "d"'s 99 is NOT in the totals
+    assert "NOT APPLICABLE: 2" in out
     assert "UNMEASURABLE: 1" in out
     # the not-applicable row is rendered in its own section, not the gap one
     na = out.split("NOT APPLICABLE:")[1].split("UNMEASURABLE:")[0]

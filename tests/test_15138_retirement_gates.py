@@ -214,6 +214,17 @@ def test_the_predicate_accepts_an_unpurged_custom_tombstone():
 # ── 5. purge does not erase the only verified copy ─────────────────────
 
 OLD_TS = "2026-01-01T00:00:00Z"        # far outside the 7-day window
+PURGED_TS = "2026-01-09T00:00:00Z"     # 8 days later: the window has elapsed
+
+
+def _purged_row(*, purged_at: str = PURGED_TS, **over) -> dict:
+    """A `graph_metadata` row as it looks AFTER a real purge."""
+    row = {"id": rg.GRAPHS["acl-verify"]["graph_id"],
+           "org_id": rg.TENANT,
+           "kind": "custom", "status": "deleted", "deleted_at": OLD_TS,
+           "purged_at": purged_at, "purged_residual": False}
+    row.update(over)
+    return row
 FRESH_TS = "2026-12-04T15:00:00Z"      # inside it (as of the lane's clock)
 
 
@@ -298,8 +309,7 @@ def test_recording_purged_requires_an_observed_row():
 
 def test_recording_purged_accepts_a_stamped_row():
     _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True,
-                    purged_row={"purged_at": "2026-12-04T16:00:00Z",
-                                "purged_residual": False})
+                    purged_row=_purged_row())
     ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
                       acknowledge_store_wide=True, recording=True,
                       now=1796400000.0)
@@ -309,8 +319,7 @@ def test_recording_purged_accepts_a_stamped_row():
 def test_a_residual_row_is_not_a_purged_graph():
     """`purged_residual` means the ownership guard KEPT the namespace."""
     _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True,
-                    purged_row={"purged_at": "2026-12-04T16:00:00Z",
-                                "purged_residual": True})
+                    purged_row=_purged_row(purged_residual=True))
     ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
                       acknowledge_store_wide=True, recording=True,
                       now=1796400000.0)
@@ -504,8 +513,7 @@ def test_purged_can_actually_be_recorded(capsys):
     _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
     rc = rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
                   "--evidence", "observed in graph_metadata",
-                  "--row", '{"purged_at": "2026-01-09T00:00:00Z", '
-                           '"purged_residual": false}'])
+                  "--row", json.dumps(_purged_row())])
     assert rc == 0
     assert "purged" in rg.read_ledger("acl-verify")["stages"]
 
@@ -548,3 +556,47 @@ def test_a_tombstone_row_with_an_unreadable_stamp_is_not_verified():
                       rg.read_ledger("acl-verify"))
     assert ok is False
     assert "not a readable timestamp" in why
+
+
+def test_a_purged_row_must_be_a_purged_TOMBSTONE(capsys):
+    """MEASURED P2: `if not row.get("purged_at")` was the whole check, so any
+    non-empty string attested the ONE irreversible step. `yes`, an ACTIVE row,
+    and another graph's row all passed and then rendered `✓ purged recorded`
+    with nothing left to do."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    lie = {"purged_at": "yes", "status": "active", "kind": "default"}
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                    "--evidence", "trust me", "--row", json.dumps(lie)]) == 2
+    # a purged row observed for a DIFFERENT graph is the same false PASS
+    other = dict(_purged_row(), id="g_someone_elses_graph")
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                    "--evidence", "x", "--row", json.dumps(other)]) == 2
+    # ...as is one stamped inside the restore window, when a purge would SKIP it
+    early = _purged_row(purged_at="2026-01-03T00:00:00Z")
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                    "--evidence", "x", "--row", json.dumps(early)]) == 2
+    assert "purged" not in rg.read_ledger("acl-verify")["stages"]
+
+
+def test_a_string_residual_is_not_the_absence_of_residue():
+    """`purged_residual: "true"` is truthy but `is True` is False — the check
+    must not depend on the JSON type the observer happened to send."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True,
+                      row=_purged_row(purged_residual="true"))
+    assert ok is False
+    assert "purged_residual" in why
+
+
+def test_an_evidence_only_rerecord_keeps_the_copy_out():
+    """MEASURED P2: re-recording `dumped_verified` to update its evidence
+    dropped `copied_out_to`, after which the purge refused "no copy-out" over a
+    copy that exists — and the obvious remedy is hand-editing the ledger, the
+    bypass this tool exists to prevent."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "re-read the manifest"])
+    assert rc == 0
+    assert rg.read_ledger("acl-verify")["stages"]["dumped_verified"][
+        "copied_out_to"] == "/archive/x.dump"

@@ -8408,23 +8408,28 @@ def test_a_replay_is_not_applicable_never_unmeasurable(sdk):
     assert "no extraction ran" in again["filing"]["reason"]
 
 
-def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(monkeypatch):
-    """#15138 review P2-2: a monitor reading receipt["filing"]["points"] must
-    not KeyError on the failure path."""
-    import tortoise.filing_quality as fq
-    from tortoise.sdk import _capture_filing_block
+def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(sdk):
+    """#15138 review P2-2: a monitor reading `receipt["filing"]["points"]` — or
+    branching on `filing["measured"]` — must not KeyError on either arm.
 
-    def _boom(*a, **k):
-        raise RuntimeError("store on fire")
+    ⛔ Both blocks are built by the REAL paths. An earlier version passed
+    `object()` as the projection for the "success" sample, so `measure()`
+    swallowed an AttributeError and the success arm was itself a FAILURE block;
+    the assertion then held even with `measured` reverted to failure-only, so it
+    could not fail for the regression it is named after (mutation-verified).
+    """
+    captured_block = sdk._capture_session(CONV)
+    captured = captured_block["filing"]                 # measured for real
+    assert captured["measured"] is True
+    assert captured["verdict"] in ("structured", "sparse", "thin",
+                                   "points_only", "no_operator_layer")
 
-    monkeypatch.setattr(fq, "measure", _boom)
+    replay = sdk._capture_session(                      # the not-measured arm
+        CONV, session_id=captured_block["session_id"])["filing"]
+    assert replay["measured"] is False
 
-    block = _capture_filing_block(object(), "s1", [{"id": "p1"}], {})
-    assert block["verdict"] == "unmeasurable"
-    assert block["measured"] is False
-    success = _capture_filing_block(
-        object(), "s1", [{"id": "p1", "dedup": "new"}], {})
-    # ⛔ `measured` used to appear ONLY on the failure arms, so a monitor
-    # branching on it KeyError'd on every SUCCESSFUL capture.
-    assert "measured" in success, success
-    assert set(block) == set(success), (set(block) ^ set(success))
+    # The key sets are identical, in BOTH directions.
+    assert set(captured) == set(replay), set(captured) ^ set(replay)
+    for key in ("verdict", "points", "operators", "objects", "subjects",
+                "sources", "edges", "reason", "measured"):
+        assert key in captured and key in replay

@@ -11669,6 +11669,11 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
       a broken provenance stamp (review P2-3);
     * nothing extracted at all → ``empty``, which is a real reading.
 
+    ...and ONE case IS a measurement failure: a claim the extractor marked
+    ``new`` that came back WITH NO ID is a broken provenance stamp, so it is
+    ``unmeasurable`` — reporting it as ``not_applicable`` would file the exact
+    regression this block exists to surface under "nothing to measure".
+
     ⛔ Never raises: the caller is a receipt writer whose contract is fail-soft.
     """
     from tortoise import filing_quality as _filing
