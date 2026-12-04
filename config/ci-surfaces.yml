@@ -118,8 +118,9 @@ version: 1
 # (`tests/test_11609_p12_query_destination.py` — the graded clause below states its `durations`
 # provenance) and RETIRED FOUR suite files (each registered `api`+`core` — two registrations, ONE
 # pool member each, because the pool is a SET — and each taking its `durations` row with it), so on
-# THIS tree those are `main`'s. So are the three `core` registrations `#15125` added and the ONE
-# `#10893` added, both landings having merged before this head was cut. The delta THIS head carries
+# THIS tree those are `main`'s. So are the three `core` registrations `#15125` added and the TWO
+# registrations `#10893` added (ONE pool member — the pool is a SET), both landings having merged
+# before this head was cut. The delta THIS head carries
 # is stated once, in the fold paragraph below, and is not restated here: a restated delta is the
 # splice this block polices. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -210,7 +211,7 @@ version: 1
 # at THIS head the SET DIFFERENCE against `origin/main` is EMPTY IN BOTH DIRECTIONS — the three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now. That is the ONE statement
-# of this head's delta in this block, and no site below restates the reading.
+# of this head's delta in this block.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
 # base `5ab9f09aece` it gained THREE `core` registrations —
 # `tests/test_14984_certified_census.py`, plus `tests/test_15097_one_walk.py` and
@@ -236,7 +237,7 @@ version: 1
 # the data region differs too, by ONE line: the `test_e2e_wrangler_prewarm.py` `durations` row's
 # inline note, which this change rewrites below.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
-# `core` rows that landing added re-packed the greedy bins by +0.5 s without moving the worst shard
+# `core` registrations that landing added re-packed the greedy bins by +0.5 s without moving the worst shard
 # off 27 m — the headroom ratio was 2.05 there against 2.04 here (measured with
 # `--emit-push-matrix` on all three trees).
 # ⛔ NEITHER FOLD LINEAGE'S SPELLING HAS TO BE RECONCILED HERE (`origin/main`'s copy MATCHES verb for
@@ -517,7 +518,7 @@ version: 1
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
-# landing changed is `surfaces`, by those three rows' `core` registrations only (this head's
+# landing changed is `surfaces`, by those three `core` registrations only (this head's
 # `surfaces` are `main`'s, measured) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
