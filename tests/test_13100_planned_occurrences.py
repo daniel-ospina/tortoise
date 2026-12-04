@@ -211,6 +211,18 @@ class TestThePlanPipeline:
         assert all("event" not in kind.lower() for kind in PO.plan_kinds())
         assert PO.is_plan_kind("plan") and PO.is_plan_kind("core:plan")
         assert not PO.is_plan_kind("core:goal") and not PO.is_plan_kind(None)
+        # ⛔ EVERY SPELLING THE STAGE WRITE ADMITS IS A PLAN (#15215 review, P3).
+        # This asked `in PLAN_KINDS`, so `'core:Plan'` answered "not a plan" here
+        # while `advance_stage` bound it — measured: `record_occurrence` then
+        # refused a plan the writer would move, with "is not a plan". The
+        # membership test is now the writer's own predicate; which spelling this
+        # module WRITES under stays a narrower policy, pinned by
+        # `test_the_BARE_plan_spelling_is_refused_before_any_write`.
+        for spelling in ("Plan", "PLAN", "core:Plan", "core:PLAN"):
+            assert PO.is_plan_kind(spelling), spelling
+        # …and the bound survived it: a pack kind is not a plan under any casing.
+        for spelling in ("tranche", "venture:tranche", "core:goal", "core:Goal"):
+            assert not PO.is_plan_kind(spelling), spelling
 
     def test_a_plan_is_born_scheduled(self, sdk):
         plan = PO.create_plan(sdk, "Board review Q3")
@@ -350,19 +362,25 @@ class TestThePlanPipeline:
             params={"o": goal["id"]}).result_set[0][0] == 0
 
     def test_the_BARE_plan_spelling_is_refused_before_any_write(self, sdk):
-        """A bare `plan` kind is a plan to a READ and unbindable to a PIPELINE.
+        """A non-canonical `plan` kind is refused as a POLICY, before any write.
 
-        Pipelines key on the namespaced kind (#2767), so accepting the bare form
-        let the Event be written and journaled before the binding refusal — the
-        refused-call-that-left-a-write defect, one spelling over.
+        ⛔ This used to say the bare form was "unbindable to a PIPELINE", which is
+        FALSE and was already false on the base `11fc4a19fd`: `_same_kind('plan',
+        'core:plan')` has always been True, so `advance_stage` binds it — measured.
+        What the pin actually protects is the module's spelling policy: this module
+        writes plans only under the canonical kind, so a non-canonical row is
+        repaired before the `:Event` is written and journaled (the
+        refused-call-that-left-a-write defect, one spelling over). `'core:Plan'` is
+        the same policy after #15213's fold, which is why both are asserted here.
         """
-        bare = sdk.create_entity("object", "bare plan",
-                                 objectKind="plan")["node"]
-        with pytest.raises(ValueError, match="no pipeline can bind"):
-            PO.record_occurrence(sdk, bare["id"])
-        assert sdk._get_proj().g.query(
-            "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
-            params={"o": bare["id"]}).result_set[0][0] == 0
+        for spelling in ("plan", "core:Plan", "Plan"):
+            bare = sdk.create_entity("object", f"noncanonical plan {spelling}",
+                                     objectKind=spelling)["node"]
+            with pytest.raises(ValueError, match="not the canonical"):
+                PO.record_occurrence(sdk, bare["id"])
+            assert sdk._get_proj().g.query(
+                "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
+                params={"o": bare["id"]}).result_set[0][0] == 0
 
     def test_a_MARKER_CLOSED_plan_is_refused_before_any_write(self, sdk):
         """§6's two inputs again — and this one cannot be retried away.

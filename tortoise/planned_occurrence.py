@@ -222,9 +222,21 @@ def is_plan_kind(object_kind: object) -> bool:
     plan, and a ``str`` subclass cannot make it one by lying to ``__eq__``
     (``str.__str__`` is what the store keeps, the same rule the #11825 guards
     follow).
+
+    ⛔ THE MEMBERSHIP TEST IS THE WRITER'S PREDICATE, NOT BYTE EQUALITY
+    (#15215 review, P3). This asked ``in PLAN_KINDS``, so a row of kind
+    ``'core:Plan'`` was "not a plan" here while ``advance_stage`` — which binds
+    through ``pipeline._same_kind`` — accepted it, and ``record_occurrence``
+    refused it with "is not a plan" on a plan the stage write would happily move.
+    A resolver may never be narrower than the writer it guards (the same rule
+    ``plan_position`` states), so the question "is this a plan at all" now goes
+    through the writer's own predicate; which SPELLING this module will WRITE
+    under is a separate policy, applied in ``_resolve_plan`` after this answers.
     """
     if isinstance(object_kind, str):
-        return str.__str__(object_kind) in PLAN_KINDS
+        from tortoise.pipeline import _same_kind
+
+        return _same_kind(str.__str__(object_kind), PLAN_PIPELINE_KEY)
     return False
 
 
@@ -266,11 +278,14 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
     * a ``stage_id`` that does not resolve at all — the writer refuses any move
       on such a plan (`unresolvable-current-stage`), so a pre-check must not
       attempt one either. ⛔ **The stored ``pipelineStageKey`` is part of that
-      resolution**, not decoration: the writer resolves the current stage only
-      when ``cur_key == pipeline_key`` (`pipeline.advance_stage`), so a stage id
+      resolution**, not decoration: the writer resolves the current stage on
+      `_same_kind(cur_key, pipeline_key)` (`pipeline.advance_stage`), so a stage id
       beside a MISSING or FOREIGN key is exactly as unadvanceable as an unknown
       id — reading the id alone let a refused call write and journal the
-      ``:Event`` first, with every retry compounding it.
+      ``:Event`` first, with every retry compounding it. (Before #15213's equality
+      fold that predicate was effectively `cur_key == pipeline_key`; it is folded
+      now, which is why this module's own comparisons go through the same
+      predicate — see `plan_position`.)
 
     ⛔ ``outcome`` is the SECOND parameter (the first keyword-only) and
     deliberately NOT an input: it is never read. It stays in the signature
@@ -1047,18 +1062,25 @@ def _resolve_plan(sdk, plan_ref: str) -> tuple[str, dict]:
             f"if the thing is not a planned occurrence, record the :Event "
             f"directly with `create_entity(type='event')`.")
     if str.__str__(object_kind) != PLAN_PIPELINE_KEY:
-        # ⛔ THE BARE SPELLING IS A PLAN BUT NOT A BINDABLE ONE. Pipelines key on
-        # the NAMESPACED kind (#2767), so `plan` and `core:plan` are one kind to
-        # a READ and two different strings to the stage write. Accepting the bare
-        # form here let the :Event be written and JOURNALED (with its durable
-        # aboutObject edge) before the binding refusal — the same
-        # refused-call-that-left-a-write behind round 1's finding, one spelling
-        # over, and with a message that called a plan "not a plan".
+        # ⛔ THIS IS A MODULE POLICY, NOT A CAPABILITY CLAIM (#15215 review, P3).
+        # The sentence here used to read "the bare spelling is a plan but not a
+        # BINDABLE one … which no pipeline can bind", and that is FALSE — measured
+        # on the base `11fc4a19fd` and again here: `advance_stage(<a row of kind
+        # 'plan'>, 'core:plan', …)` applies, because `_same_kind('plan',
+        # 'core:plan')` has always been True (#2767's namespacing is a VOCABULARY
+        # rule, not a binding one) — and after #15213's equality fold every casing
+        # (`'core:Plan'`, `'Plan'`) binds too. What the refusal really encodes is
+        # narrower and still worth keeping: this module writes plans ONLY under the
+        # canonical kind, so a non-canonical row is repaired at the kind before any
+        # write rather than settled and left in a spelling the rest of the module
+        # then has to keep folding. Stated as policy so the next reader does not
+        # test the capability claim above and find it false.
         raise ValueError(
-            f"Refused: {plan_ref!r} is a plan, but its kind is the bare "
-            f"{object_kind!r} spelling, which no pipeline can bind (a pipeline "
-            f"keys on the namespaced kind). WHAT TO DO: create it with "
-            f"`create_plan` (kind {PLAN_PIPELINE_KEY!r}), or update its "
+            f"Refused: {plan_ref!r} is a plan, but its stored kind is "
+            f"{object_kind!r}, not the canonical {PLAN_PIPELINE_KEY!r} this "
+            f"module writes plans under (the stage write WOULD bind it — this is "
+            f"a spelling policy, applied BEFORE any write). WHAT TO DO: create it "
+            f"with `create_plan` (kind {PLAN_PIPELINE_KEY!r}), or update its "
             f"objectKind to {PLAN_PIPELINE_KEY!r} before recording the "
             f"occurrence. Nothing has been written.")
     # ⛔ A NON-STRING `status` NEVER REACHES THE PREDICATE. The store keeps what a
