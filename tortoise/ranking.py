@@ -905,9 +905,9 @@ def _superseded_below_successor(ann: list[dict], *,
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
-    as exhaustive without checking the carrier. (Two former residents — the
-    ``:Object`` NAME carrier and the ``:Subject`` arm — are CLOSED and are listed
-    above with the servants, where a reader looking for coverage will find them.)
+    as exhaustive without checking the carrier. (Two former residents are CLOSED:
+    the ``:Subject`` arm, which has its own bullet above, and the ``:Object``
+    NAME carrier — those rows ride the ``_tortoise_fts_query`` served-page bullet.)
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
