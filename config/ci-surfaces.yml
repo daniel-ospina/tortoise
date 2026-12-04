@@ -179,16 +179,19 @@ version: 1
 # same verb on both trees — the move is the ONE added file being packed into the
 # lightest hull, and the worst shard sits on the same 27 m watchdog either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
-# row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
-# `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
+# row", its "the bins differ from `main`'s"); neither spelling is inherited here, because the cut
+# that carried them shipped in a tree it did not describe — the class this block polices — so the
+# clauses above state THIS head's delta and THIS head's emission from measurement of THIS head.
+# The `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. ONE bin move happens at this delta, and it is THIS lane's: the ONE added
-# `core` registration — its `durations` row sits at the header default, so it is not a below-default
-# weight that moves the bins — re-packs the greedy bins by +0.2 s, and the 27 m watchdog is unmoved.
+# `core` registration — its weight is the header default, so this re-pack is MEMBERSHIP rather than a
+# weight — re-packs the greedy bins by +0.2 s, and the 27 m watchdog is unmoved.
 # ⛔ THE `+0.8 s` THIS SENTENCE USED TO CREDIT TO AN ADDED REGISTRATION WAS FALSE: measured on
 # `#15147`'s base `76f477571c`, that registration ALONE emits `793.0 / 793.1` (+0.1 s), and only the
-# `10.0` `durations` row beside it reaches `793.7 / 793.8` — the WEIGHT moved the bins, which is
-# what the row's own note further down this file says. ⛔ THIS CLAUSE'S SPAN IS THE
+# `10.0` `durations` row beside it reaches `793.7 / 793.8` — the registration supplies the membership
+# and the +0.1 s, the WEIGHT the remaining +0.7 s, which is what the row's own note further down
+# this file says. ⛔ THIS CLAUSE'S SPAN IS THE
 # `set(fast_pool(head)) - set(fast_pool(main))` ONE, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
@@ -282,13 +285,15 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read the emission clause at the head of this block, while `origin/main`'s own copy emitted
+# they ARE the figures in the emission clause at the head of this block, while `origin/main`'s own copy emitted
 # `ten at 792.9 / two at 793.0` before `#15147`'s ONE added `ep` row took it to `six at 793.7 /
 # six at 793.8` — measured with `--emit-push-matrix` on both trees — and the `core` registration of
 # `tests/test_15170_record_tenant_count.py` has since re-packed it again. ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S
 # EXCEPT for this change's OWN two rows: ONE `core` registration
-# (`tests/test_15170_record_tenant_count.py`) and ONE `durations` row for it; nothing is retired, no
-# existing weight is re-cut and no `main` row's note is rewritten. ⛔ `#15147`'s `ep` registration and
+# (`tests/test_15170_record_tenant_count.py`) and ONE `durations` row for it; nothing is retired,
+# no existing weight is re-cut, and the ONE `main` note this change does rewrite is the
+# `durations`-region sentence that quoted the old split — re-tensed with its measurement rather than
+# left to contradict the header. ⛔ `#15147`'s `ep` registration and
 # its `10.0` row are `main`'s now: they sit in the region below and are NOT this change's delta. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
@@ -376,17 +381,20 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; at THIS head the pool gains NO row at all (the set difference is empty in both
-# directions, stated once above), and this PR's ONLY manifest contribution is the two `durations`
-# rows it adds — `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py`, both at
-# the flat `DEFAULT_FAST_WEIGHT` worth 2.0 — so the two `durations` maps differ by exactly those two
-# keys, with no key removed and no existing key's value changed. ⛔ AN EARLIER CUT OF THIS SENTENCE
-# said the maps were "IDENTICAL row for row, zero keys differing", which this PR's own two rows
-# falsify, and credited the pool's `core` rows to this lane, which `#15125` had already taken.
+# fold's reading; at THIS head the pool gains ONE row — the `core` registration of
+# `tests/test_15170_record_tenant_count.py`, stated once above — and this change's ONLY manifest
+# contribution is that registration plus its ONE `durations` row, at the flat `DEFAULT_FAST_WEIGHT`
+# — so the two `durations` maps differ by exactly that one key, with no key removed and no existing
+# key's value changed. ⛔ AN EARLIER CUT OF THIS SENTENCE said the maps were "IDENTICAL row for row,
+# zero keys differing", which this change's own row falsifies, and credited the pool's `core` rows to
+# this lane, which `#15125` had already taken. ⛔ THE REST OF THAT CUT WAS ITSELF A SPLICE AND IS
+# REPAIRED HERE: it read "`tests/test_11609_p12_query_destination.py` and / fold's reading; …" and
+# then asserted that NONE of the enumerated registrations carries a `durations` row and that the two
+# maps are "IDENTICAL row for row, measured, zero keys differing in either direction" — both false at
+# this head AND on `main`, where `#15125`'s three `core` registrations include TWO that DO carry a
+# row (`tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py`), while its third
+# (`tests/test_14984_certified_census.py`) and BOTH of `#10893`'s take the header default.
 # `tests/test_11609_p12_query_destination.py` and
-# fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
-# (stated once, above), and none of them carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
-# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -544,10 +552,7 @@ version: 1
 # `durations` rewrite on either side moves no member of the pool. ⛔ THE IDENTICAL-TO-`main` CLAIM
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
-# where a lane that registered a row carried it. (On THIS head the same claim happens to be TRUE, by
-# measurement rather than by the word: every key of the two manifests' data blocks is value-for-value
-# identical and the pool difference is empty in both directions — which is precisely why the word is
-# the defect, since the same sentence is true on one head and false on the next.) It read "this PR adds no test file and leaves the selector untouched, so the pool
+# where a lane that registered a row carried it. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
@@ -582,21 +587,22 @@ version: 1
 # ⛔ At `#15147`'s head the emission moved ONCE from `main`'s — that lane's ONE added `ep` row,
 # carried at a MEASURED `10.0` weight rather than the header default, took the split from
 # `792.9 / 793.0` to `793.7 / 793.8` — and the re-derived sentence above states the
-# figures this manifest now emits. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
-# ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
+# figures this manifest now emits. ⛔ NO WEIGHT IS QUOTED FOR THIS CHANGE'S ADDED
+# ROW either: `_row_claims` does read it (the file is named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
-# landing changed is `surfaces`, by those three `core` registrations only (this head's
-# `surfaces` are `main`'s, measured) — and `main`'s `#14858` triple
+# landing changed is `surfaces`, by those three `core` registrations only (those three keys are
+# `main`'s at this head, measured; this head's `surfaces` delta over `main` is the ONE `core` row
+# this change adds) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
-# found it false again, and this head finds it FALSE for a THIRD reason — `durations` carries two
-# rows `main` lacks, which is exactly why the blanket sentence above is corrected in place rather
-# than re-read as true. What IS true per key is narrower and is the durable form: `surfaces` is
-# `main`'s row for row, and no `durations` VALUE moved — only two keys exist here that do not exist
-# there).
+# found it false again, and this head finds it FALSE for a THIRD reason — `durations` carries ONE
+# row `main` lacks, which is exactly why the blanket sentence above is corrected in place rather
+# than re-read as true. What IS true per key is narrower and is the durable form: `surfaces` differs
+# from `main`'s by the ONE `core` row this change adds, and no `durations` VALUE moved — only ONE key
+# exists here that does not exist there).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
@@ -17165,8 +17171,8 @@ durations:
   # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so adding
   # these rows moves NO shard: `origin/main` emitted ten at 792.9 s / two at 793.0 s and
   # `#15147`'s head six at 793.7 s / six at 793.8 s — that +0.8 s move was that file's `10.0`
-  # `durations` row rather than its registration (the block at the head of this file measures both),
-  # not these rows; the
+  # `durations` row, not its registration alone: the registration adds the membership and +0.1 s, the
+  # weight the rest (the block at the head of this file measures both). Not these rows; the
   # `core` registration of `tests/test_15170_record_tenant_count.py` has since re-packed the bins,
   # and the emission clause at the head of this file states the result. Measured with
   # `--emit-push-matrix`, not assumed.
