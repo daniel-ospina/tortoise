@@ -1271,11 +1271,11 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
     # regression on the POINT axis ITSELF: measured by dropping the namespaced-prefix
     # resolution for the `pointKind` bucket only, the arm's TWO-VALUE COMPARISON stays
     # green in both catalog states — the source path never consults that bucket, so it
-    # cannot distinguish them. ⛔ That comparison is not the whole test: the
-    # fixture-independent `pack_for` assertion under the mapping load reds on exactly
-    # that regression WHICHEVER fixture the arm ships, so the sentence is about the
-    # census arm and not about "the test". The census arm keeps the POINT row because
-    # Points are the population it is dominated by.
+    # cannot distinguish the REGRESSED CODE from the healthy one. ⛔ That comparison is
+    # not the whole test: the fixture-independent `pack_for` assertion under the
+    # mapping load reds on exactly that regression WHICHEVER fixture the arm ships,
+    # so the sentence is about the census arm and not about "the test". The census arm
+    # keeps the POINT row because Points are the population it is dominated by.
     healthy_mapping, healthy_note = C.load_pack_kind_map()
     assert healthy_note is None, f"this test needs a loadable catalog, got: {healthy_note!r}"
     assert C.pack_for("product-strategy:jobToBeDone", "point", healthy_mapping) == "product-strategy"
