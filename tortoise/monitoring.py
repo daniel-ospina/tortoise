@@ -4654,7 +4654,8 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: ~87.5 ms): it is where a 40-arrival burst's concurrency would exceed 24, i.e.
 #: a gap of about ``service/40`` — 17.5 ms at 0.7 s, 37.5 ms at 1.5 s, measured.
 #: ⛔ BELOW that bound the burst ends before the first completion and the excess
-#: is refused (24 admitted / 16 refused). PAST it a completion lands INSIDE the
+#: is refused — 24 admitted / 16 refused at 1-10 ms, and 16/24 when the arrivals
+#: are strictly simultaneous (no worker has taken a slot yet). PAST it a completion lands INSIDE the
 #: burst and frees slots, so FEWER are refused: 20 ms -> 28-29 admitted / 11-12
 #: refused, 40 ms -> 36/4, 50 ms -> 40/0 — and at 50 ms the queue is still FULL
 #: (16 deep, 24 in flight) while nothing is refused, because no arrival is left
@@ -4679,11 +4680,12 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: The cost is stated rather than hidden: past this depth the lane answers the
 #: graph 503 (``graph_unavailable``, retryable, and it now carries a
 #: ``Retry-After`` so the excess does not re-enter at once). At the arrival
-#: spacing the 40-way arm was reproduced with (strictly simultaneous or ≤10 ms
-#: apart), 24 of 40 are admitted and 16 are refused fast — ⛔ the real arm's
-#: spacing was NOT measured, so its split is bounded by 24/16 … 40/0 rather than
-#: fixed at 24/16; the density paragraph above is where the variation lives. What
-#: those 16 WOULD
+#: spacings the 40-way arm was reproduced with, 16 to 24 of the 40 are admitted
+#: and the rest are refused fast — 16/24 when strictly simultaneous, 24/16 at
+#: 1-10 ms apart. ⛔ the real arm's spacing was NOT measured, so its split is
+#: bounded by 16/24 … 40/0 rather than fixed at 24/16; the density paragraph
+#: above is where the variation lives. What
+#: the refused WOULD
 #: have done is an INFERENCE from the two windows, not a measurement of the
 #: counterfactual: in arm 2 eight of the forty ended in a transport 504, so about
 #: that many of the refused would have failed anyway; in arm 1 only two did, so
