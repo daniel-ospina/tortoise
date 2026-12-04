@@ -244,8 +244,46 @@ class TestPayloadLocalRules:
         assert any("pointKind" in str(errs)
                    for errs in result.errors.values()), result.errors
 
-    def test_a_chain_kind_entity_is_accepted(self):
-        """The promoted shape lands: the same concept as an ENTITY is fine."""
+    @pytest.mark.parametrize("spelling", [
+        "product-strategy:useCase",
+        "product-strategy:jobToBeDone",
+        "product-strategy:userJourney",
+        "product-strategy:valueProposition",
+    ])
+    def test_a_promoted_chain_kind_is_an_object_kind_and_no_longer_a_point_kind(
+            self, spelling):
+        """The PROMOTION, asserted as a pair — the only thing that can red on a revert.
+
+        ⛔ The earlier test here round-tripped a `CommitPayload` carrying these as
+        ``entities[].kind`` and called that "the promoted shape lands". It could not
+        fail: Layer-1 does not gate ``entities[].kind`` at all (#5202; see
+        ``commit_schema.py``'s scope note — ``Entity.kind`` is ``min_length=1`` and the
+        hosted door persists it verbatim, and the only entity gate is namespace
+        approval, which the promotion does not change). Measured under review: every
+        revert of the promotion left it green.
+
+        So this asserts the promotion itself, where it lives: the same spelling is a
+        known **objectKind** AND is no longer a known **pointKind**. Restore
+        ``pointKinds: [jobToBeDone, useCase, userJourney, valueProposition]`` to the
+        pack and this reds on the bucket membership.
+        """
+        from tortoise.domain_loader import kind_is_known
+
+        assert kind_is_known(spelling, "objectKind") is True, (
+            f"{spelling} is not a known objectKind — the pack promotion is gone")
+        assert kind_is_known(spelling, "pointKind") is False, (
+            f"{spelling} is a known pointKind again — the retired claim spelling "
+            "came back")
+
+    def test_a_chain_kind_entity_payload_round_trips(self):
+        """Shape only: a promoted kind is accepted in ``entities[]`` — no promotion claim.
+
+        This is deliberately NOT evidence for the promotion (the entity-kind leg is
+        ungated, #5202, so it passes before and after). It pins that the payload model
+        carries the spelling through, which is the half a schema change would break; the
+        promotion's discriminating assertions are the pair above and the Layer-1 refusal
+        at ``:230``.
+        """
         from tortoise.commit_schema import CommitPayload
         payload = CommitPayload.model_validate(_raw_payload(
             [_mk_point(1, "statement")], [],
@@ -946,21 +984,36 @@ class TestCommitEndpointWarnings:
         assert body["warnings"][0]["session_id"] == "s1"
 
     def test_a_promoted_chain_kind_commits_as_an_entity(self, commit_client):
-        """The promoted shape lands at the REAL commit door (#15147 S11).
+        """The REACHED door: an `entities[]` write carrying the promoted kind is a 200.
 
         Replaces the retired leapfrog test: a `useCase` is an Object now, so it
-        arrives in `entities[]` (not `points[]`) and the write is a clean 200.
+        arrives in `entities[]` (not `points[]`) and the write goes through.
+
+        ⛔ WHAT THIS DOES AND DOES NOT PROVE. It proves the door is reachable with this
+        payload — which is what the deleted leapfrog test was about. It does NOT prove
+        the promotion: `entities[].kind` is ungated at Layer-1 (#5202, see
+        ``commit_schema.py``'s scope note), so this read 200 before the pack moved too.
+        The assertion that CAN vary is the second one below, which reds if the spelling
+        returns to the point bucket — the promotion's real acceptance evidence is the
+        bucket pair asserted in the promotion test above and the Layer-1 refusal at
+        ``test_a_chain_kind_point_is_refused_at_layer1``.
         """
+        from tortoise.domain_loader import kind_is_known
+
+        spelling = "product-strategy:useCase"
         raw = _raw_payload(
             [_mk_point(1, "statement")], [],
             entities=[
                 {"name": "Alpha", "kind": "Project"},
-                {"name": "As a PM I can see the roadmap",
-                 "kind": "product-strategy:useCase"},
+                {"name": "As a PM I can see the roadmap", "kind": spelling},
             ])
         r = commit_client.post("/v1/sessions/commit", json=raw)
         assert r.status_code == 200, r.text
         assert r.json()["duplicate"] is False
+        # The discriminating half: re-open the point bucket and this goes red.
+        assert kind_is_known(spelling, "pointKind") is False, (
+            "the promoted spelling is a known pointKind again — the pack reverted")
+        assert kind_is_known(spelling, "objectKind") is True
 
     def test_a_chain_kind_point_is_refused_by_the_commit_door(self, commit_client):
         """…and the RETIRED shape is refused rather than warned about.
