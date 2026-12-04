@@ -272,9 +272,15 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
         seen.append(rel_type)
         return real_read(self, op_id, claim_id, rel_type)
 
-    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL"):
+    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL",
+                   raw=None, scale=None):
         seen.append(rel_type)
-        return real_write(self, op_id, claim_id, ma, mb, rel_type)
+        # Transparent proxy: forward EVERY argument the writer receives, including
+        # the `raw`/`scale` pair `#15151` added. Dropping them made this pin a
+        # stale signature rather than a stale claim — the first forward write
+        # raised `TypeError` before any assertion could run (#15223).
+        return real_write(self, op_id, claim_id, ma, mb, rel_type,
+                          raw=raw, scale=scale)
 
     monkeypatch.setattr(TortoiseEP, "_read_message", _spy_read)
     monkeypatch.setattr(TortoiseEP, "_write_message", _spy_write)
