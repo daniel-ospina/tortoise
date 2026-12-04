@@ -207,10 +207,23 @@ OCCURRENCE_EVENT_KINDS: tuple[str, ...] = (
 
 
 def plan_kinds() -> frozenset[str]:
-    """Every ``objectKind`` spelling that names a plan.
+    """The ``objectKind`` spellings a READ door admits as a plan.
 
-    The ONE reader-facing spelling list, so a consumer (the operator-promotion
-    gate, a Q5 read) cannot drift from :data:`PLAN_KINDS` by re-spelling it.
+    ⛔ NOT "every spelling that names a plan" (#15215 review, P3). That was true
+    while ``is_plan_kind`` was `in PLAN_KINDS`; it is not any more, because the
+    fold widened the PREDICATE and deliberately not the READ: `is_plan_kind`
+    admits `plan`/`PLAN`/`core:Plan`/`core:PLAN` (the writer's predicate), while
+    this set — the `WHERE p.objectKind IN $kinds` parameter of the Q5 read — is
+    still the two CANONICAL spellings. A `core:Plan` row is therefore a plan to
+    every writer here and invisible to that read, which is #15213's "they widen
+    no READ door" decision seen from the read side: a read that folded case would
+    start returning rows whose stored kind differs only in casing, which is
+    `read_filter_kinds`' question. The narrow set is the decision; the sentence
+    claiming it is COMPLETE was the drift.
+
+    ⛔ THIS HAS NO PRODUCT CALLER at this head (measured): the operator-promotion
+    gate uses :func:`is_plan_kind` (`sdk.py:28606`). Kept as the single
+    reader-facing spelling list so that a future Q5 consumer cannot re-spell it.
     """
     return PLAN_KINDS
 
@@ -360,8 +373,17 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # and the WRITER's own answer on that row is a refusal, not a raise.
         bound_elsewhere = True
     else:
+        # ⛔ ``str.__str__`` IS KEPT, not an artefact of the old expression: the
+        # store keeps what a caller wrote, so a ``str`` SUBCLASS that lies to
+        # ``__eq__`` must not become this pipeline's key — and ``_same_kind``
+        # opens with ``a == b``, which such a subclass controls (measured: a
+        # `Lying('venture:deal')` answered bound=True before the normalisation
+        # was restored). `is_plan_kind` normalises identically, one predicate
+        # over; the writer passes the raw key, so this is the READER being
+        # stricter about the VALUE, exactly as it is about the kind.
         bound_elsewhere = (pipeline_key is None
-                           or not _pipeline._same_kind(pipeline_key, PLAN_PIPELINE_KEY))
+                           or not _pipeline._same_kind(
+                               str.__str__(pipeline_key), PLAN_PIPELINE_KEY))
     unresolvable = bool(stage_id) and (stage is None or bound_elsewhere)
     resolved_slot = stage.slot if stage is not None else None
     # ⛔ WHICH input failed, because the repairs differ: an unknown STAGE ID is

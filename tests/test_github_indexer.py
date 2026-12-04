@@ -1537,7 +1537,7 @@ def test_a_pack_keyed_stage_is_not_resolved_against_the_core_declaration(sdk):
         "an unrecognised pipeline key was resolved against CORE — the guess the "
         "docstring forbids")
     # ⛔ EVERY SPELLING THE FOLD ADMITS RESOLVES HERE TOO (#15215 review, P2). The
-    # fold guards with `_same_kind` (`pipeline.py:1376`), so a byte-exact lookup
+    # fold guards with `_same_kind` (`pipeline.py:491`), so a byte-exact lookup
     # answered `None` for a row the fold had just CLOSED, and the caller's "no
     # opinion" arm dropped the transition for ever — the `[0,0,0]` shape this
     # function exists to remove, one casing over. A reader may never be narrower
