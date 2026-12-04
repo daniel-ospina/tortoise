@@ -2149,10 +2149,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4667`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38435` and `_file_human_approval`'s `:38477`
+    docstring at `tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4559` is the `# prop named "error"` comment, the prose is at `:4667`;
-    the two `:Document` docstring lines are `:38435` / `:38477` — ⛔ and these four
+    the two `:Document` docstring lines are `:38632` / `:38674` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2182,9 +2182,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
     still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
     grep -n 'sdk.py:3831'`), which is exactly how the two copies came to disagree; both read
-    `:38435`/`:38477` at this head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
+    `:38632`/`:38674` at this head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
     re-measured rather than assumed — a `+80` that reached them would have been an artefact of assuming
     every cite moved.
+
+    ⛔ AND ONCE MORE AT `#15144`, whose `sdk.py` insert moved both addresses again. The figures above
+    are that head's: each fragment was grepped in `tortoise/sdk.py` and the pin re-anchored on the line
+    carrying it, which is the only method this paragraph claims — the offsets that fold produced differ
+    from `#15158`'s, so a carried constant would have been wrong for one of the two.
 
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
     the four FIGURES, and the address pin below reads the four addresses above — but
@@ -2406,14 +2411,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38435` and `:38477` each occur TWICE in that paragraph (the move-list sentence and
+#: `:38632` and `:38674` each occur TWICE in that paragraph (the move-list sentence and
 #: the "re-measured" recap), so reverting the move-list mention to its predecessor while
 #: leaving the recap intact kept the first version of this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sdk.py", 38435, "``:Document`` node).", "`tortoise/sdk.py:38435`"),
-    ("tortoise/sdk.py", 38477, "``:Document`` node).", "`_file_human_approval`'s `:38477`"),
+    ("tortoise/sdk.py", 38632, "``:Document`` node).", "`tortoise/sdk.py:38632`"),
+    ("tortoise/sdk.py", 38674, "``:Document`` node).", "`_file_human_approval`'s `:38674`"),
     ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
     ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
 )
@@ -2426,8 +2431,8 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
     `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
     are four below; that pair read `:38315` / `:38357` there and the ``:Document`` lines
-    read `:38435` / `:38477` at this head, so this head's `Args:` lines are `:38431` /
-    `:38473`), and
+    read `:38632` / `:38674` at this head, so this head's `Args:` lines are `:38628` /
+    `:38670`), and
     `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
     that does not name the label (the two `:Document` lines are `:1390` and `:1400`).

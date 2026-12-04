@@ -207,10 +207,34 @@ OCCURRENCE_EVENT_KINDS: tuple[str, ...] = (
 
 
 def plan_kinds() -> frozenset[str]:
-    """Every ``objectKind`` spelling that names a plan.
+    """The ``objectKind`` spellings a READ door admits as a plan.
 
-    The ONE reader-facing spelling list, so a consumer (the operator-promotion
-    gate, a Q5 read) cannot drift from :data:`PLAN_KINDS` by re-spelling it.
+    ⛔ NOT "every spelling that names a plan" (#15215 review, P3). That was true
+    while ``is_plan_kind`` was `in PLAN_KINDS`; it is not any more, because the
+    fold widened the PREDICATE and deliberately not the READ: `is_plan_kind`
+    admits every casing of the KIND NAME in both spellings — 16 bare casings of
+    `plan` plus the same 16 under the literal lowercase `core:` (`pLaN`,
+    `core:pLaN`, `core:PLAN`, …) — while this set, the
+    `WHERE p.objectKind IN $kinds` parameter of the Q5 read, is
+    still the two CANONICAL spellings. ⚠️ The PREFIX is not folded: `CoRe:PlAn`
+    and `CORE:plan` are refused, so "every casing" is a claim about the KIND NAME
+    only (`pipeline.py`'s `_same_kind` states the same bound). A `core:Plan` row
+    is therefore a plan to
+    every writer here and invisible to that read, which is #15213's "they widen
+    no READ door" decision seen from the read side: a read that folded case would
+    start returning rows whose stored kind differs only in casing, which is
+    `read_filter_kinds`' question. The narrow set is the decision; the sentence
+    claiming it is COMPLETE was the drift.
+
+    ⛔ THIS HAS NO PRODUCT CALLER at this head (measured): the operator-promotion
+    gate uses :func:`is_plan_kind` (`sdk.py`'s `_promote_incident_operators`), and
+    no product code calls this function — `git grep -n plan_kinds` returns this
+    definition (its own docstring included, since the sentence quotes the command),
+    the two asserting lines in `test_13100_planned_occurrences`'s
+    `test_the_plan_kind_shares_no_noun_with_the_event_kind`, and nothing else. Kept
+    as the single reader-facing spelling list so that a
+    future Q5 consumer cannot re-spell it. Named by FUNCTION, not by line: the line
+    cite this paragraph first carried was already stale one merge later.
     """
     return PLAN_KINDS
 
@@ -360,8 +384,41 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # and the WRITER's own answer on that row is a refusal, not a raise.
         bound_elsewhere = True
     else:
-        bound_elsewhere = (pipeline_key is None
-                           or not _pipeline._same_kind(pipeline_key, PLAN_PIPELINE_KEY))
+        # ⛔ ``str.__str__`` IS KEPT, not an artefact of the old expression.
+        # ``_same_kind`` opens with ``a == b``, which a ``str`` SUBCLASS controls
+        # for its OWN instances, so a caller handing this resolver a subclass that
+        # lies to ``__eq__`` would otherwise have it adopted as this pipeline's
+        # key. ⚠️ **The STORE is not the route, and saying it is was wrong:**
+        # measured, a write of `pipelineStageKey=Lying('venture:deal')` reads back
+        # as an exact `str` — the store flattens a subclass on write, so no
+        # round-trip carries one. That is precisely why this cannot be pinned by a
+        # stored row and why the pin passes the value DIRECTLY. The resolver itself
+        # never round-trips: it takes the key as a PARAMETER, which is exactly why
+        # a directly-passed subclass can reach it. On EVERY real call path the key
+        # arrives as a graph COLUMN — the four writers read it through
+        # `pipeline.current_stage` / `_resolve_plan`, the promotion gate selects
+        # `s.pipelineStageKey` in its own Cypher, and the Q5 read selects
+        # `p.pipelineStageKey` — so there the door has already flattened it and
+        # this guard is inert. It is load-bearing for the caller that passes a
+        # VALUE, which is what the pin does. Say which variable answered, because
+        # they answer OPPOSITE
+        # ways: with a ``Lying('venture:deal')``, ``_same_kind`` answers **True**,
+        # so the ``not`` here makes ``bound_elsewhere`` **False** — the liar IS
+        # adopted as this pipeline's key. Normalised, ``_same_kind`` answers False
+        # and ``bound_elsewhere`` becomes True, so the foreign key is refused. (The
+        # name in scope answers the opposite of "bound", so "bound=True before" —
+        # the wording this comment carried — described the polarity backwards.)
+        # `is_plan_kind` normalises identically, one predicate over; the writer
+        # passes the raw key, so this is the READER being stricter about the VALUE,
+        # exactly as it is about the kind. Pinned by
+        # `test_a_str_SUBCLASS_key_cannot_become_this_pipelines_key`, because the
+        # mutant dropping this passes every other test in the suite.
+        # ⛔ NO `pipeline_key is None` HERE: `None` never reaches this
+        # expression — the non-`str` arm above takes it (and is pinned by the
+        # "cleared" row). Carrying the disjunct over from the pre-#15215 byte
+        # equality read as if `None` were judged here, one arm below where it is.
+        bound_elsewhere = not _pipeline._same_kind(
+            str.__str__(pipeline_key), PLAN_PIPELINE_KEY)
     unresolvable = bool(stage_id) and (stage is None or bound_elsewhere)
     resolved_slot = stage.slot if stage is not None else None
     # ⛔ WHICH input failed, because the repairs differ: an unknown STAGE ID is
@@ -568,13 +625,17 @@ def create_plan(sdk, name: str, *, title: str | None = None,
         #
         # ⛔ AND THE BARE SPELLING FALLS THROUGH EVEN WHEN IT HAS A POSITION.
         # `is_plan_kind` accepts `plan`, but every writer's `_resolve_plan`
-        # requires the NAMESPACED kind, so
+        # requires the CANONICAL kind (this module's spelling policy — a
+        # namespaced-but-non-canonical kind like 'core:Plan' is refused too), so
         # returning a positioned bare-kind record as a create's SUCCESS payload
-        # left the caller holding a plan whose very next write refused with
-        # "…no pipeline can bind … create it with `create_plan`" — which returned
-        # this same record again: a refusal loop with no exit, and the docstring
-        # contract ("only a *staged* plan if the advance actually applied") broken
-        # on the first arm (#13100 review round 3, F1(a)). Falling through BINDS
+        # left the caller holding a plan whose very next write refused — with
+        # "…no pipeline can bind … create it with `create_plan`" as the refusal
+        # THEN read (it is NOT the current text: `_resolve_plan` now says the
+        # stored kind is not the canonical one and names that a spelling policy,
+        # not a capability limit) — which returned this same record again: a
+        # refusal loop with no exit, and the docstring contract ("only a
+        # *staged* plan if the advance actually applied") broken on the first arm
+        # (#13100 review round 3, F1(a)). Falling through BINDS
         # it: `create_entity` re-mentions the record and the door's
         # `objectKind` is the namespaced one, so the kind is repaired rather than
         # reported as a success.
@@ -1083,10 +1144,13 @@ def _resolve_plan(sdk, plan_ref: str) -> tuple[str, dict]:
             f"with `create_plan` (kind {PLAN_PIPELINE_KEY!r}), or update its "
             f"objectKind to {PLAN_PIPELINE_KEY!r} before recording the "
             f"occurrence. Nothing has been written.")
-    # ⛔ A NON-STRING `status` NEVER REACHES THE PREDICATE. The store keeps what a
-    # caller wrote — `update_knowledge(<id>, status=[…])` is accepted — and
-    # `is_terminal_status` does `(status or "") in TERMINAL_EXCLUDED_STATUSES`,
-    # which raises `TypeError: unhashable type` for a list. That is an unnamed
+    # ⛔ A NON-STRING `status` NEVER REACHES THE PREDICATE. `is_terminal_status`
+    # does `(status or "") in TERMINAL_EXCLUDED_STATUSES`, which raises
+    # `TypeError: unhashable type` for a list. ⚠️ The WRITE DOOR refuses such a
+    # write — measured, `update_knowledge(<id>, status=['a','b'])` answers "a
+    # status must be a plain string, and list is not one" — so that is NOT the
+    # route, and citing it was wrong. A LEGACY or raw-Cypher row is, which is the
+    # one thing a read-side normaliser cannot rule out. That is an unnamed
     # 500-class with no remedy, on a plan the REST of the system reads as live
     # (the Cypher arm compares against strings, so no list can equal a status
     # word), so the shape is normalised to "no word" here — the same rule
