@@ -612,6 +612,82 @@ def test_an_isolated_baseline_keeps_its_prior(sdk_factory):
         sdk.close()
 
 
+def test_a_baseline_that_a_factor_really_messages_keeps_its_prior(sdk_factory):
+    """The baseline re-application is DISCRIMINATING, not redundant.
+
+    A baseline inside the recompute is seeded as evidence, so the factor's
+    message is ADDED to its prior. Without that re-application the node is
+    rebuilt from its messages alone. ⛔ MEASURED on this fixture (two
+    `baseline_set` claims at (9,1), an `IMPL` operator at weight 8, scope
+    `[b0, b1]`, `n_quad=12`, `damping=0.5`): with the priors re-applied
+    `alpha = 9.3369`; with `prior_evidence` reduced to the constructor map
+    alone, `alpha = 1.2628` — the reviewer's figure. The isolated-baseline test
+    above cannot see this: an isolated baseline is never messaged, so both
+    arms report (7,1) and the mechanism has zero coverage. The boundary clamp
+    cannot see it either, because a clamped boundary is not recomputed.
+    """
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        proj.g._query(
+            "UNWIND $rows AS r CREATE (n:Point {id:r.id, status:'live', "
+            "ep_alpha:r.a, ep_beta:r.b, posterior_alpha:r.a, "
+            "posterior_beta:r.b, confidence:r.a/(r.a+r.b), "
+            "baseline_set:r.base})",
+            params={"rows": [
+                {"id": "scn-b0", "a": 9.0, "b": 1.0, "base": True},
+                {"id": "scn-b1", "a": 9.0, "b": 1.0, "base": True},
+                {"id": "scn-bop", "a": 1.0, "b": 1.0, "base": False},
+            ]},
+        )
+        proj.g._query(
+            "MATCH (o:Point {id:'scn-bop'}), (a:Point {id:'scn-b0'}), "
+            "      (b:Point {id:'scn-b1'}) "
+            "SET o.op_type='IMPL', o.is_operator=true, "
+            "    o.direction='bidirectional', o.weight=8.0 "
+            "CREATE (o)-[:IMPL {idx:0}]->(a), (o)-[:IMPL {idx:1}]->(b)"
+        )
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        nodes = ep.scenario(["scn-b0", "scn-b1"])["nodes"]
+        for cid in ("scn-b0", "scn-b1"):
+            # `scenario`, not `scenario-committed`: the factor DID reach it, so
+            # the dropped prior would change the answer (1.2628).
+            assert nodes[cid]["basis"] == "scenario", nodes[cid]
+            assert nodes[cid]["alpha"] > 5.0, (
+                "the baseline prior was not re-applied: alpha collapsed to the "
+                f"message-only rebuild (measured 1.2628 without it): {nodes[cid]!r}"
+            )
+    finally:
+        sdk.close()
+
+
+def test_the_delivery_test_is_classified_on_the_operand_scale():
+    """A null message is not a delivery just because the node has since collapsed.
+
+    ⛔ The residue is produced by a subtraction at the node's magnitude IN THAT
+    PASS, and damping carries the previous pass's value forward, so classifying
+    the damped value against the node cache's CURRENT magnitude is unsound: after
+    a collapse the node reads near (1,1) and a residue from a `(501,1)` pass
+    (`6.7e-9`, measured) clears a `1e-9` floor it should fail by ~40x. The
+    scale is therefore passed from the operands the caller actually used.
+
+    This pins the CONTRACT at its smallest surface. The end-to-end shape is
+    environment-dependent (it needs two passes with a collapse between them);
+    the classifier is where the two values can be shown side by side.
+    """
+    from tortoise.ep import TortoiseEP as _EP
+
+    ep = _EP.__new__(_EP)
+    ep._node_cache = {"scn-c": (1.0, 1.0)}      # post-collapse magnitude
+    ep._scenario_touched = set()
+    # The residue a `(501,1)` node leaves: below its own floor (5.0e-7)...
+    assert ep._message_informs("scn-c", 6.7e-9, 0.0, scale=501.0) is False
+    # ...and above the collapsed node's floor, which is the trap this closes.
+    assert ep._message_informs("scn-c", 6.7e-9, 0.0) is True
+    # A real message still classifies as one at either scale.
+    assert ep._message_informs("scn-c", 1.0, 0.0, scale=501.0) is True
+
+
 # ── 7. Honest reporting ──────────────────────────────────────────
 
 

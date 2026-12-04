@@ -935,7 +935,8 @@ class TortoiseEP:
     SCENARIO_MESSAGE_RTOL = 1e-9
 
     def _message_informs(self, claim_id: str,
-                         msg_alpha: float, msg_beta: float) -> bool:
+                         msg_alpha: float, msg_beta: float,
+                         scale: float | None = None) -> bool:
         """True iff a message carries information, i.e. is not the null message.
 
         ONE authority for BOTH write paths (`_write_message` and
@@ -955,19 +956,29 @@ class TortoiseEP:
         constant for the measurements and do NOT tighten this floor toward the
         residue level; that re-opens the fabricated-uniform defect at `(19, 1)`.
         """
-        _cache = getattr(self, '_node_cache', None)
-        a, b = _cache.get(claim_id, (1.0, 1.0)) if _cache else (1.0, 1.0)
-        # The natural-parameter magnitude of the node this message addresses is
-        # the scale of the subtraction that produced it; 1.0 is a floor so a
+        if scale is None:
+            # Fallback for a caller with no operand in hand: the node's
+            # magnitude AS IT STANDS NOW. ⛔ Not the default, and not sound on
+            # its own — a node's magnitude changes between the pass that
+            # computed a message and the pass that classifies one, and after a
+            # collapse it can be many orders smaller than the arithmetic that
+            # produced the residue (#15151 round 6). Every pass-time caller
+            # passes `scale` computed from the operands it actually used.
+            _cache = getattr(self, '_node_cache', None)
+            a, b = _cache.get(claim_id, (1.0, 1.0)) if _cache else (1.0, 1.0)
+            scale = max(abs(float(a) - 1.0), abs(float(b) - 1.0), 1.0)
+        # The natural-parameter magnitude of the SUBTRACTION that produced this
+        # message, passed by the caller that performed it; 1.0 is a floor so a
         # near-uniform node still has a bound rather than a zero one.
-        scale = max(abs(float(a) - 1.0), abs(float(b) - 1.0), 1.0)
-        floor = self.SCENARIO_MESSAGE_RTOL * scale
+        floor = self.SCENARIO_MESSAGE_RTOL * max(float(scale), 1.0)
         return (abs(float(msg_alpha)) > floor
                 or abs(float(msg_beta)) > floor)
 
     def _write_message(self, op_id: str, claim_id: str,
                        msg_alpha: float, msg_beta: float,
-                       rel_type: str = "IMPL") -> None:
+                       rel_type: str = "IMPL",
+                       raw: tuple[float, float] | None = None,
+                       scale: float | None = None) -> None:
         key = (op_id, claim_id, rel_type)
         # #15151: the scenario arm records which claims a factor actually MOVED.
         # The cache KEY is not that record — `_load_cache` manufactures a
@@ -976,8 +987,16 @@ class TortoiseEP:
         # WRITE is the event, and this is the only place a forward message is
         # written. `run()` never sets the attribute, so it is untouched.
         _touched = getattr(self, '_scenario_touched', None)
+        # ⛔ Classify THIS pass's own message (`raw`, the undamped residue of the
+        # subtraction) against the scale of the operands that produced it — not
+        # the damped value, and not the node's magnitude at write time. Damping
+        # carries the PREVIOUS pass's residue into `msg_alpha/msg_beta`, and the
+        # node cache may already be post-collapse, so either proxy reports a
+        # delivery for a message this pass did not compute (#15151 round 6:
+        # `(501,1)` republished as a fabricated `Beta(1,1) = 0.5`).
         if _touched is not None and self._message_informs(
-                claim_id, msg_alpha, msg_beta):
+                claim_id, *(raw if raw is not None
+                            else (msg_alpha, msg_beta)), scale=scale):
             # ⛔ A null write is a CLEAR, not a delivery. Counting one as a reach
             # classified that endpoint `computed`, exempted it from the
             # committed-belief fallback, and then rebuilt it from empty natural
@@ -1034,7 +1053,9 @@ class TortoiseEP:
 
     def _write_back_message(self, src_id: str, tgt_id: str,
                             msg_alpha: float, msg_beta: float,
-                            rel_type: str = "IMPL") -> None:
+                            rel_type: str = "IMPL",
+                            raw: tuple[float, float] | None = None,
+                            scale: float | None = None) -> None:
         key = (src_id, tgt_id, rel_type)
         # #15151: a back-message is written ON the direct edge but bears on the
         # SOURCE claim's posterior (see `_update_claim_posterior`), so the source
@@ -1043,8 +1064,11 @@ class TortoiseEP:
         # deliberately: a separately-written guard is what let the forward path be
         # guarded while this one was not.
         _touched = getattr(self, '_scenario_touched', None)
+        # Same predicate and same operand-scale discipline as the forward path
+        # (see `_write_message`).
         if _touched is not None and self._message_informs(
-                src_id, msg_alpha, msg_beta):
+                src_id, *(raw if raw is not None
+                          else (msg_alpha, msg_beta)), scale=scale):
             _touched.add(src_id)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None:
@@ -1250,6 +1274,14 @@ class TortoiseEP:
         raw_eta_a = (raw_eta_a[0] * boost_a, raw_eta_a[1] * boost_a)
         raw_eta_b = (raw_eta_b[0] * boost_b, raw_eta_b[1] * boost_b)
 
+        # The scale of the two subtractions above, computed from the operands
+        # they actually used. Handed to the scenario arm's delivery test so it
+        # cannot be read off a magnitude that has since changed (#15151 r6).
+        scale_a = max(abs(new_eta_a[0]), abs(new_eta_a[1]),
+                      abs(cav_eta_a[0]), abs(cav_eta_a[1]), 1.0)
+        scale_b = max(abs(new_eta_b[0]), abs(new_eta_b[1]),
+                      abs(cav_eta_b[0]), abs(cav_eta_b[1]), 1.0)
+
         d = self.damping
         if direct:
             old_eta_a = self._read_back_message(id_a, id_b, _slot)
@@ -1279,12 +1311,15 @@ class TortoiseEP:
         # what makes one slot per pair sound).
         _rel = _slot
         if fwd:
-            self._write_message(op_id, id_b, *damped_b, _rel)
+            self._write_message(op_id, id_b, *damped_b, _rel,
+                                raw=raw_eta_b, scale=scale_b)
         if bwd:
             if direct:
-                self._write_back_message(id_a, id_b, *damped_a, _rel)
+                self._write_back_message(id_a, id_b, *damped_a, _rel,
+                                         raw=raw_eta_a, scale=scale_a)
             else:
-                self._write_message(op_id, id_a, *damped_a, _rel)
+                self._write_message(op_id, id_a, *damped_a, _rel,
+                                    raw=raw_eta_a, scale=scale_a)
 
     def _update_nary_factor(self, op_id: str, op_type: str,
                             input_ids: list[str], weight: float = 1.0,
@@ -1411,7 +1446,10 @@ class TortoiseEP:
                           d * new_eta[1] + (1 - d) * old_eta[1])
             else:
                 damped = new_eta  # graph mode: no damping base available
-            self._write_message(op_id, c, *damped, _rel_c)
+            # Same operand-scale discipline as `_update_factor`: the residue is
+            # the accumulated pair message, so ITS magnitude is the scale.
+            self._write_message(op_id, c, *damped, _rel_c, raw=new_eta,
+                                scale=max(abs(ea), abs(eb), 1.0))
 
     def _update_claim_posterior(self, claim_id: str,
                                  run_evidence: dict | None = None) -> None:
@@ -3479,9 +3517,12 @@ class TortoiseEP:
                     "basis": "scenario" if computed else "scenario-committed",
                 }
         finally:
-            # Prove the in-memory working set does not survive the call. The
-            # sibling would take it to the grave anyway; deleting it here makes
-            # the discard explicit and assertable.
+            # Drop the in-memory working set. The sibling would take it to the
+            # grave anyway (it is constructed for this one call), so this is a
+            # DEFENSIVE discard, not an observable property — nothing outside
+            # this call can see the sibling's caches, and no test can assert
+            # they are gone. Stated as what it is rather than as "assertable"
+            # (#15151 round 6, P2).
             self._scenario_touched = None
             self._clear_caches()
 
