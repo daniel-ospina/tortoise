@@ -14259,6 +14259,40 @@ RECALL_STATE_PRESET: dict[str, float] = {
 _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 
 
+# ── The recall doors' `limit` gate — ONE normalisation ────────────────────────
+# ⛔ THE `limit: int` ANNOTATION IS NOT ENFORCED, AND A FLOAT IN IT FAILS THE
+# WHOLE READ. ⚠️ The float does NOT come from the MCP door: `tortoise_recall`
+# declares `limit: int | None` and FastMCP validates arguments with pydantic, so
+# `2.0` is COERCED to `2` and `2.5`/`inf`/`nan` are rejected with a
+# `ValidationError` before the handler runs (measured, pydantic 2.x). An earlier
+# revision of this comment claimed the opposite — "JSON makes no integer/float
+# distinction, so `"limit": 2.0` arrives as a Python `float`" — and #15109's own
+# review FALSIFIED it. The float that actually raises comes from a DIRECT PYTHON
+# call, where no pydantic layer exists: `check_confidence(recall=True,
+# limit=2.0)` is a public door that passes it through verbatim. The range check
+# each door already runs is a COMPARISON, not a coercion, so the float survives
+# into sites that need a real index — `[:limit]` raises `TypeError: slice indices
+# must be integers or None or have an __index__ method`, which propagates out of
+# the call instead of degrading one row (#15109 review P2). The #15076 placement
+# crash was the SAME input failing one line earlier, which is why fixing that
+# alone left `check_confidence(recall=True, limit=2.0)` still raising.
+#
+# Normalise ONCE, at the door, so every downstream site (`pool`, `page_limit=`,
+# `[:limit]`) agrees by construction. A NON-INTEGRAL value is REFUSED rather than
+# truncated: `limit=2.5` asks for a page of two-and-a-half rows, and no rounding
+# of it is the page the caller asked for. No non-finite value PASSES the
+# `is_integer` test: `±inf` fails the range check that precedes every call, and
+# `nan` passes it but fails `is_integer` — so this fails CLOSED either way, and
+# never turns a page the shipped code served into a raise.
+def _whole_limit(limit: int, *, door: str) -> int:
+    if isinstance(limit, float):
+        if not limit.is_integer():
+            raise ValueError(
+                f"{door}: limit must be a whole number, got {limit!r}")
+        return int(limit)
+    return limit
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -31875,9 +31909,11 @@ class TortoiseSDK:
                        nodes AND legacy op_type-only bridges (the codebase's
                        canonical operator predicate, #943 parity).
           gate0_jtbds … gate4_requirements — the product-strategy gate-kind
-                       counts (keys unchanged; a SUBSET of total).
+                       counts (keys unchanged). ⛔ NOT a subset of `total` any
+                       more — see the note at the end of this docstring.
           gate_total — the gate-kind subtotal (the pre-#2205 meaning of
-                       'total', kept under an honest label).
+                       'total', kept under an honest label). It sums the keys
+                       above, which count Points AND Objects.
 
         The non-operator predicate is absence-or-false PLUS op_type IS NULL:
         plain Points may carry no is_operator property at all (only operators
@@ -31887,10 +31923,34 @@ class TortoiseSDK:
         per-kind stats add up to 'total' whenever every Point carries a
         pointKind (untyped legacy Points are counted by total only).
 
-        P1 #49: gate keys are pointKind-based (jobToBeDone, useCase,
-        userJourney, workflow, requirement) after the context-string re-key.
+        P1 #49: the gate KEYS are the five product-strategy kinds (jobToBeDone,
+        useCase, userJourney, workflow, requirement) after the context-string
+        re-key. ⚠️ The KIND PROPERTY is no longer `pointKind` alone — see the
+        paragraph below; a reader who stops at this line would take away exactly
+        the assumption the later paragraph removes.
+        ⛔ THE KEYS DID NOT CHANGE, BUT THE KIND PROPERTY DID (#15147 S11 + #7848).
+        `jobToBeDone`/`useCase`/`userJourney` are expansion-pack OBJECT kinds now,
+        and `requirement` has been one since #7848 — all four are promoted state
+        kinds. A gate query reading `pointKind` alone therefore counted ZERO for
+        every post-promotion graph (measured: an object `useCase` + an object
+        `jobToBeDone` returned every gate key as 0 while the graph held both).
+        The queries now read BOTH labels and BOTH kind properties, the same shape
+        `domain_validators` uses for the chain rules.
+        ⚠️ CONSEQUENCE, stated rather than implied: the gate keys count Points AND
+        Objects, while `total` remains a Point-only measure ("N points") — so
+        `gate_total` (the bullet ABOVE, the pre-#2205 meaning of `total`) is no
+        longer a SUBSET of `total`. That is the honest reading of
+        the model (these kinds are Objects now); a caller comparing the two must
+        not assume containment.
         """
         proj = self._get_proj()
+        # `workflow` was NOT promoted (it stays in the point/object overlap until
+        # #2786's cross-layer work) and its KEY is a contract — but the widened
+        # predicate DOES change it: `known_kinds("objectKind")` contains
+        # `workflow`, so an `:Object {objectKind:'workflow'}` now counts too
+        # (measured: one Object + one Point workflow → gate3_workflows == 2,
+        # previously 1). That is the model, not a regression — it is recorded here
+        # because "exactly as before" would be false.
         gates = [
             ("gate0_jtbds", "jobToBeDone"),
             ("gate1_use_cases", "useCase"),
@@ -31904,13 +31964,67 @@ class TortoiseSDK:
                         "AND n.op_type IS NULL")
         is_operator = "(n.is_operator = true OR n.op_type IS NOT NULL)"
         result: dict[str, int] = {}
+        # ⛔ BOTH LABELS, BOTH PROPERTIES, AND EVERY SPELLING OF THE KIND
+        # (#15147 post-merge review P2). The first cut of this fix widened the
+        # labels but kept a SINGLE spelling, and `migrate_kinds` writes the
+        # namespaced one — so a migrated graph still read 0: measured,
+        # `objectKind='product-strategy:requirement'` alone left
+        # `gate4_requirements` at 0. `_read_filter_kinds` is the repo's own
+        # spelling-expander (the same registry `domain_validators._expand` reads,
+        # and the same set `read_filter_kinds`/`recall` already use), so the
+        # counter sees the kind the graph actually holds. `not_operator` excludes
+        # the operator shape where it can appear (`:Point`).
         for key, kind in gates:
-            result[key] = proj.g.query(
-                "MATCH (n:Point {pointKind:$k}) "
-                f"WHERE {not_operator} "
+            spellings = list(self._read_filter_kinds(kind) or [kind])
+            # ⛔ TWO LABEL-SCOPED LEGS, SUMMED — not one `MATCH (n)`.
+            # `MATCH (n) WHERE (n:Point OR n:Object) …` has no label to seed
+            # from, so it plans as `All Node Scan` over the WHOLE graph: measured
+            # on 16,501 nodes, 1.0 ms became 12.6 ms per key (5 keys → ~63 ms,
+            # scaling with graph size). That matters because this method is on a
+            # first-use HEALTH path (`_summarize_structure` is the `status()`
+            # probe), where a slow scan reports a healthy DB as degraded (#15147
+            # post-merge review, cycle 2). Each leg keeps its cheap plan: the
+            # Point leg is a `Node By Index Scan` on `pointKind`, the Object leg a
+            # `Node By Label Scan`, both bounded by the label.
+            point_leg = proj.g.query(
+                "MATCH (n:Point) "
+                "WHERE n.pointKind IN $ks "
+                f"AND {not_operator} "
                 "RETURN count(n)",
-                params={"k": kind},
+                params={"ks": spellings},
             ).result_set[0][0]
+            # ⛔ THE LEGS MUST BE DISJOINT: `AND NOT n:Point` excludes the
+            # `:Point:Object` node, which is a REAL stored shape — long-lived
+            # graphs carry it, `ep.py` reasons about it for this same counting
+            # reason, and `update_point` PROBES it (`MATCH (n:Point:Object
+            # {id:$id})` in `update_point`). ⛔ It is NOT minted by `update_point`:
+            # `update_point` matches the dual label and writes props, it never
+            # adds one (measured: `git grep 'SET n:Object'` returns test bodies
+            # only, and no production path adds `:Object` to a `:Point` — see
+            # `docs/plans/2026-09-11-2977-object-retraction.md`, which records
+            # both that measurement and the fact that the label write is raw
+            # Cypher and is never journaled). The guard is kept because a
+            # raw-Cypher label write is exactly what a graph accumulates and what
+            # replay cannot rebuild, so a counter that silently double-counted it
+            # would be wrong on every graph that has one. Without this the two
+            # legs count that one node twice — measured: one dual-labelled
+            # `workflow` node gave `gate3_workflows == 2` while `total`
+            # (Point-only) said 1, on the very surface this change exists to make
+            # honest. The rule is already written in the tree, for the same
+            # reason: `ep.py` — *"a node can carry BOTH `:Point` and `:Object` …
+            # so SUMMING per-label counts would count it twice"*. Measured: with
+            # `NOT n:Point`, that node counts once (in the Point leg) and the leg
+            # stays a labelled scan.
+            # No `not_operator` on this leg: an operator is a `:Point`, so the
+            # predicate is vacuous over a non-`:Point` `:Object` (it would only
+            # add a property read per node).
+            object_leg = proj.g.query(
+                "MATCH (n:Object) "
+                "WHERE n.objectKind IN $ks AND NOT n:Point "
+                "RETURN count(n)",
+                params={"ks": spellings},
+            ).result_set[0][0]
+            result[key] = point_leg + object_leg
         result["total"] = proj.g.query(
             "MATCH (n:Point) "
             f"WHERE {not_operator} "
@@ -45721,7 +45835,7 @@ class TortoiseSDK:
         # ⛔ `len(results) > 1` is not an optimisation, it is the same boundary
         # `_superseded_below_successor` draws itself (`if n < 2: return ann`): a
         # one-row page has nothing to order against, and this door is called at
-        # `limit=1` by `explore_connections` (`sdk.py:31717`) — measured, the
+        # `limit=1` by `explore_connections` (`sdk.py:31755`) — measured, the
         # read was 33% of that call's wall time for a page it cannot change.
         if len(results) > 1:
             from .search_engine import fetch_point_epistemic_state
@@ -45734,7 +45848,7 @@ class TortoiseSDK:
                 # EMPTY map for a NON-empty page of ``:Point`` ids means the read
                 # DID NOT RUN — it swallows the failure and returns what it has
                 # (``search_engine.py:7956-7959``). The sibling consumer states
-                # the same rule at ``sdk.py:49827-49831``. Silence would let a
+                # the same rule at ``sdk.py:49861-49865``. Silence would let a
                 # failed read pass as "nothing was superseded", and the replaced
                 # claim would then lead with no signal at all.
                 _logger.warning(
@@ -45800,7 +45914,7 @@ class TortoiseSDK:
         # #14853: a replaced claim never outranks the claim that replaced it — on
         # THIS door too, and only now: the ordering runs AFTER every pass that
         # re-owns the order (the substring arm's density sort above, the fallback
-        # arm's own confidence sort at ``:45736`` INSIDE the fallback block, and
+        # arm's own confidence sort at ``:45827`` INSIDE the fallback block, and
         # ``graph_ranker.rerank`` on its arm — which sorts by ``final_score`` and
         # does not apply this constraint). Placing it any earlier lets a later
         # sort re-lead the replaced row, which is the same defect with a fix in
@@ -51358,6 +51472,10 @@ class TortoiseSDK:
 
         if limit < 1 or limit > 10000:
             raise ValueError(f"limit must be 1-10000, got {limit}")
+        # A JSON `2.0` IS the number two (see `_whole_limit`), and three sites
+        # below need a real int: `pool`, `page_limit=limit`, and the served-page
+        # `[:limit]` slice. Normalised here, once, for all three.
+        limit = _whole_limit(limit, door="recall_state")
         if not (0.0 <= min_confidence <= 1.0):
             raise ValueError(f"min_confidence must be 0.0-1.0, got {min_confidence}")
         if relevance_exp <= 0 or confidence_exp <= 0:
@@ -51859,6 +51977,9 @@ class TortoiseSDK:
                 "(population scan) to define the candidate pool")
         if limit < 1 or limit > 10000:
             raise ValueError(f"limit must be 1-10000, got {limit}")
+        # Same door gate as `_recall_state`: the `[:limit]` cut below is the same
+        # float-as-slice-bound crash, so it shares `_whole_limit`.
+        limit = _whole_limit(limit, door="recall_gaps")
         if min_load < 0:
             raise ValueError(f"min_load must be >= 0, got {min_load}")
         if max_support < 0:
@@ -51966,7 +52087,7 @@ class TortoiseSDK:
                 # NON-empty page of ``:Point`` ids means the read DID NOT RUN;
                 # it swallows the failure and returns what it has
                 # (``search_engine.py:7956-7959``). The sibling consumer states
-                # the same rule at ``sdk.py:49827-49831``. Silence would let a
+                # the same rule at ``sdk.py:49861-49865``. Silence would let a
                 # failed read pass as "nothing was superseded" and the replaced
                 # claim would lead with no signal at all.
                 _logger.warning(

@@ -3,20 +3,18 @@
 entityProfile: BFS from entity, categorize connected nodes by type.
 tortoise_traverse: multi-hop traversal following ALL relationship types.
 """
-from __future__ import annotations  # noqa: I001
-
-import re
-from typing import Any, NamedTuple
+from __future__ import annotations
 
 import logging
-
-_logger = logging.getLogger(__name__)
+import re
+from typing import Any, NamedTuple
 
 # #11702: the ONE Python belief reader — `belief_value`, which applies the
 # shared presence predicate AND the #2206 precedence — so this surface cannot
 # re-decide either for itself.
-from .search_engine import belief_value  # noqa: E402, I001
+from .search_engine import belief_value
 
+_logger = logging.getLogger(__name__)
 
 #: Root-lookup branches for _resolve_root (issue #327). Every branch is a
 #: labeled lookup so the planner uses Node By Index Scan instead of All Node
