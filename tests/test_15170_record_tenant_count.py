@@ -72,11 +72,22 @@ _SET_CONFIG_SQL = re.compile(r"\bset_config\s*\(", re.IGNORECASE).search
 #: A timeout value and its unit. Postgres accepts a bare integer as ms and
 #: unit-suffixed literals (`'30s'`), so the VALUE is what decides whether a bound
 #: exists — not the keyword that set it.
-_TIMEOUT_UNITS = {"us": 0.001, "ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000}
+#: All SIX units Postgres documents for a time GUC (`us`, `ms`, `s`, `min`, `h`,
+#: `d`). `d` was missing, so `'1d'` — a 24-hour bound installed over the
+#: documented one — read as unreadable and, with the old permissive fallback, was
+#: simply IGNORED: both the cover-value pin and the session-leak pin stayed green
+#: (#15279 review cycle 8, the same class as the cycle-6 `'0s'` hole).
+_TIMEOUT_UNITS = {"us": 0.001, "ms": 1, "s": 1000, "min": 60_000,
+                  "h": 3_600_000, "d": 86_400_000}
 
 
 def _timeout_ms(value) -> int | None:
-    """The timeout `value` means in ms — None when it is NOT a positive bound.
+    """The timeout `value` means in ms: `0` for a removal, `None` for UNREADABLE.
+
+    The two are different answers and must not be merged: a well-formed
+    non-positive value (`0`, `'0s'`, `'0d'`) REMOVES the bound, while a value this
+    file cannot read leaves the question open — which the pin treats as "not
+    proven bounded" (`unknown_bound`), not as a pass.
 
     ⛔ `0` DISABLES the timeout and `DEFAULT` restores the role default (0 on the
     app role): both REMOVE the bound without the word `RESET`, exactly as
@@ -88,6 +99,7 @@ def _timeout_ms(value) -> int | None:
     text = str(value).strip().strip("'").strip().lower()
     if text in ("default", "none"):
         return 0                     # restores the role default: no bound at all
+
     #: ⛔ The LEADING token decides, and the return value distinguishes the two
     #: cases the model must not confuse: a well-formed non-positive value is a
     #: REMOVAL and returns 0 (`'0s'`, `'0ms'`, `'000'` — a unit suffix does not make
@@ -104,9 +116,28 @@ def _timeout_ms(value) -> int | None:
 
 
 def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
-    """`("local"|"session"|"clear"|None, timeout in ms)` for this statement."""
+    """`(kind, ms)` for this statement string — scanning EVERY `;`-segment.
+
+    ⛔ A statement string may carry several commands (`SELECT 1; RESET ALL`), and
+    only the last relevant one survives — a head-only read missed a removal that
+    was not the first token (#15279 review cycle 8). A `ROLLBACK`/`COMMIT`/`END`/
+    `ABORT` segment is a transaction END and must clear the local bound, exactly as
+    the Python methods do.
+    """
+    effect: tuple[str | None, int | None] = (None, None)
+    for segment in [p for p in sql.split(";") if p.strip()] or [sql]:
+        found = _single_bound_effect(segment, params)
+        if found[0] is not None:
+            effect = found
+    return effect
+
+
+def _single_bound_effect(sql: str, params) -> tuple[str | None, int | None]:
+    """`(kind, ms)` for ONE statement."""
     text = sql.lower()
     stripped = text.strip().rstrip(";").rstrip()
+    if re.match(r"(rollback|commit|end|abort)\b", stripped):
+        return ("end", None)
     if stripped.startswith("discard"):
         return ("clear", None) if "all" in stripped else (None, None)
     if stripped.startswith("reset"):
@@ -133,9 +164,12 @@ def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
         if ms == 0:
             return ("clear", None)          # a REMOVAL, stated by its VALUE
         if ms is None:
-            #: UNPARSEABLE is not a removal: leaving the model alone is the only
-            #: safe reading of a value this file does not understand.
-            return (None, None)
+            #: UNPARSEABLE is not a removal — but it is also not a PASS. A pin
+            #: cannot prove a read is bounded by a value it cannot read, so the
+            #: model records the doubt and the read pin refuses (`unknown_bound`).
+            #: The permissive fallback ("leave the model alone") shipped a 24-hour
+            #: `'1d'` bound green (#15279 review cycle 8).
+            return ("unknown", None)
         local = locality.strip().strip("'").lower() in ("true", "t", "1", "on", "yes")
         return ("local" if local else "session", ms)
     if stripped.startswith("set"):
@@ -156,7 +190,7 @@ def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
         if ms == 0:
             return ("clear", None)
         if ms is None:
-            return (None, None)              # unparseable — not a removal
+            return ("unknown", None)         # unreadable — the pin refuses
         local = re.sub(r"\s+", " ", stripped).startswith("set local")
         return ("local" if local else "session", ms)
     return (None, None)
@@ -326,6 +360,10 @@ def _assert_every_record_read_is_bounded(conns: list, expected_ms: int) -> None:
         #: its harm is the LEAK, not the coverage, so a pin that only grades
         #: reads cannot see it. Measured: a session-level bound set after the
         #: last count shipped green (#15279 review cycle 3).
+        assert not h.unknown_bound, (
+            "a bound statement carried a value this pin cannot read, so it cannot "
+            "prove the record reads were bounded — refusing rather than blessing "
+            "(add the unit, or spell the value this file understands)")
         h.checked_through = len(h.statements)
         assert not h.session_bound, (
             "a handle was left with a SESSION-level statement timeout installed: "
@@ -493,6 +531,9 @@ class _Conn:
         #: three measurements on the same fixture, so each call must grade only the
         #: statements it added.
         self.checked_through = 0
+        #: A bound statement whose value could not be read — never cleared, because
+        #: a later readable bound cannot prove what the unreadable one did.
+        self.unknown_bound = False
         #: Per executed statement (see `_Cursor.execute`): was a timeout COVERING
         #: this statement live, and was the covering timeout transaction-local
         #: (i.e. not a leak)? Both are computed BEFORE the statement's own effect,
@@ -505,6 +546,14 @@ class _Conn:
         kind, ms = _bound_effect(sql, params)
         if kind is None:
             return                    # not the bound, or unparseable — no change
+        if kind == "end":
+            self._end_transaction()
+            return
+        if kind == "unknown":
+            #: A bound whose value this pin cannot read: the run is not PROVEN
+            #: bounded, so the read pin refuses rather than blesses.
+            self.unknown_bound = True
+            return
         if kind == "clear":           # the ONLY place a removal is decided
             self.local_bound = False
             self.session_bound = False
@@ -629,7 +678,14 @@ def test_scoped_count_is_the_tenant_population(armed):
     # `scoped_rows` at 0 while its comment claimed the non-zero total was the
     # proof — the assertions below did the work and the comment invited their
     # deletion. #15176 review P3.)
-    scoped_stmts = [s for s, _ in armed["conn"].statements
+    #: The handle that COUNTED, not the newest one: a tool that opens a second
+    #: handle after the census (a health probe, a diagnostics connection) made
+    #: every one of these claims read the wrong handle and report `named []`
+    #: (#15279 review cycle 8).
+    _counting = [h for h in armed["conns"]
+                 if any(_COUNTS_SQL(s) for s, _p in h.statements)]
+    assert _counting, "no handle counted — these claims would be vacuous"
+    scoped_stmts = [s for s, _ in _counting[0].statements
                     if "WHERE org_id = %s AND graph_id = %s" in s]
     #: The mirror of the raw claim: per TABLE, not per statement — the arity form
     #: of this pin refused a batched census and blessed eight counts of one table
@@ -665,7 +721,10 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
     # the GUC read-back/role posture) carries no `WHERE org_id` either, so a tool
     # that scoped FIRST still satisfied it. The claim is an ORDER between three
     # events, so it is asserted as one (#15176 review P2).
-    stmts = [s for s, _ in armed["conn"].statements]
+    _counting = [h for h in armed["conns"]
+                 if any(_COUNTS_SQL(s) for s, _p in h.statements)]
+    assert _counting, "no handle counted — these claims would be vacuous"
+    stmts = [s for s, _ in _counting[0].statements]
     #: The SAME predicate the bound pin below uses, not a literal `"count(*)"`:
     #: a respelled raw count (`COUNT(*)`, `count(1)`) does not contain that
     #: literal, so it rode past this claim — measured on #15271: an unscoped
@@ -1445,6 +1504,7 @@ def test_a_census_that_resets_the_bound_is_refused(armed, monkeypatch):
     "SET LOCAL statement_timeout = '0s'",
     "SET LOCAL statement_timeout = '0ms'",
     "SET LOCAL statement_timeout = '000'",
+    "SET LOCAL statement_timeout = '0d'",
     "SET LOCAL statement_timeout TO DEFAULT",
     "DISCARD ALL",
     "RESET ALL",
@@ -1474,7 +1534,8 @@ def test_a_census_that_neutralises_the_bound_is_refused(armed, monkeypatch, neut
         _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
-def test_a_second_install_of_a_longer_bound_is_refused(armed, monkeypatch):
+@pytest.mark.parametrize("longer", ["86400000", "1d"])
+def test_a_second_install_of_a_longer_bound_is_refused(armed, monkeypatch, longer):
     """The bound that COVERS the reads must be the one the run reports.
 
     A membership claim ("the default appears among the handle's statements") was
@@ -1488,8 +1549,7 @@ def test_a_second_install_of_a_longer_bound_is_refused(armed, monkeypatch):
             super().execute(sql, params)
             if _bound_effect(sql, params)[0] == "local":
                 super().execute(
-                    "SELECT set_config('statement_timeout', %s, true)",
-                    ("86400000",))
+                    "SELECT set_config('statement_timeout', %s, true)", (longer,))
 
     class _MutantConn(_Conn):
         def cursor(self):
@@ -1498,6 +1558,73 @@ def test_a_second_install_of_a_longer_bound_is_refused(armed, monkeypatch):
     _mutant_connect(armed, monkeypatch, _MutantConn)
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     with pytest.raises(AssertionError, match="covered by a DIFFERENT scan bound"):
+        _assert_every_record_read_is_bounded(
+            armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+
+@pytest.mark.parametrize("neutraliser", [
+    "SELECT 1; RESET ALL",      # a removal that is NOT the first token
+    "ROLLBACK",                 # a transaction end spelled as SQL, not conn.rollback()
+])
+def test_a_neutraliser_that_is_not_the_first_token_is_refused(armed, monkeypatch, neutraliser):
+    """A statement string may carry several commands, and a transaction end may be
+    spelled in SQL. Reading only the statement's HEAD missed both (#15279 review
+    cycle 8)."""
+
+    class _TailNeutralised(_Cursor):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_effect(sql, params)[0] == "local":
+                super().execute(neutraliser)
+
+    class _MutantConn(_Conn):
+        def cursor(self):
+            return _TailNeutralised(self)
+
+    _mutant_connect(armed, monkeypatch, _MutantConn)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    with pytest.raises(AssertionError, match="ran UNBOUNDED"):
+        _assert_every_record_read_is_bounded(
+            armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+
+def test_an_unreadable_bound_value_is_refused(armed, monkeypatch):
+    """A value this pin cannot read is not proof of anything — refuse, don't bless."""
+
+    class _Unreadable(_Cursor):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_effect(sql, params)[0] == "local":
+                super().execute("SET LOCAL statement_timeout = 'ages'")
+
+    class _MutantConn(_Conn):
+        def cursor(self):
+            return _Unreadable(self)
+
+    _mutant_connect(armed, monkeypatch, _MutantConn)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    with pytest.raises(AssertionError, match="value this pin cannot read"):
+        _assert_every_record_read_is_bounded(
+            armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+
+def test_a_TABLE_shorthand_read_before_the_bound_is_refused(armed, monkeypatch):
+    """`TABLE point` reads a table with no `FROM` at all — it must be graded."""
+
+    class _TableShortcut(_Conn):
+        def __init__(self) -> None:
+            super().__init__()
+            self._seeded = False
+
+        def cursor(self):
+            if not self._seeded:
+                self._seeded = True
+                _Cursor(self).execute("TABLE point")
+            return _Cursor(self)
+
+    _mutant_connect(armed, monkeypatch, _TableShortcut)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    with pytest.raises(AssertionError, match="ran UNBOUNDED"):
         _assert_every_record_read_is_bounded(
             armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
@@ -1607,8 +1734,16 @@ def test_the_bound_classifier_reads_the_setting_and_the_locality_argument():
     assert _bound_kind("SET LOCAL statement_timeout = %s", ("30000",)) == "local"
     assert _bound_kind("SELECT set_config('statement_timeout', %s, true), 1",
                        ("30000",)) == "local"
-    #: An UNPARSEABLE value leaves the model alone rather than clearing it:
-    assert _bound_kind("SET LOCAL statement_timeout = 'soon'", None) is None
+    #: An UNREADABLE value is not a removal and not a pass: the pin refuses rather
+    #: than blessing a read it cannot prove bounded.
+    assert _bound_kind("SET LOCAL statement_timeout = 'soon'", None) == "unknown"
+    #: …and every unit Postgres documents parses, `d` included (`'1d'` shipped a
+    #: 24-hour bound green while it read as unreadable — #15279 review cycle 8):
+    assert _bound_effect("SET LOCAL statement_timeout = '1d'", None) == ("local", 86_400_000)
+    assert _bound_kind("SET LOCAL statement_timeout = '0d'", None) == "clear"
+    #: A removal that is not the FIRST token, and a SQL-level transaction end:
+    assert _bound_kind("SELECT 1; RESET ALL", None) == "clear"
+    assert _bound_kind("ROLLBACK", None) == "end"
     assert _bound_kind("SET LOCAL search_path TO public", None) is None
     assert _bound_kind("SET search_path TO public", None) is None
     assert _bound_kind("RESET search_path", None) is None
@@ -2393,10 +2528,14 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
     # comment said the list accumulated, which is false and would make a later
     # arm read the wrong run).
 
-    # …and the bound really was not installed by the unbounded run above.
+    # …and the bound really was not installed by the unbounded run above. ⛔ Asked
+    # through the CLASSIFIER: a raw `"statement_timeout" in sql` test refused a
+    # `SELECT current_setting('statement_timeout')` diagnostic — the same false
+    # positive `_SET_CONFIG_SQL`'s comment records for the model (#15279 review
+    # cycle 8).
     assert not [s for s, _p in armed["conn"].statements
-                if "statement_timeout" in s], (
-        "`0` must mean NO bound, so no set_config may run")
+                if _bound_kind(s, _p) in ("local", "session")], (
+        "`0` must mean NO bound, so nothing may INSTALL a scan bound")
 
     _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
          graph_resident=1)
@@ -2405,7 +2544,7 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
         "a census that DID install the default bound must not claim it did not",
         bounded)
     assert [s for s, _p in armed["conn"].statements
-            if "statement_timeout" in s], (
+            if _bound_kind(s, _p) in ("local", "session")], (
         "the default run must have installed the bound it does not disclaim")
 
     # ⛔ A NEGATIVE bound is a usage error, not a Postgres error dressed up as
