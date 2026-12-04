@@ -21,6 +21,12 @@ the tool's own refusal rather than with a claim, and then to measure the subset 
 key *can* measure — because that subset turns out to contain the fact the decision
 turns on.
 
+⛔ **That file is `#15141`'s, not this PR's.** Run at this PR's head (or on `main`) the
+command below exits **2 for a different reason** — Python's own
+`can't open file '…/tools/graph_topology_census.py': [Errno 2] No such file or directory`
+— which is **not** the refusal in the table. The refusal was captured on a tree with
+`#15141` applied, and the two `2`s must not be read as one measurement.
+
 ## What could not be measured here, and why (measured, not assumed)
 
 | surface | status | verbatim reason |
@@ -95,11 +101,15 @@ to (`#9340` refuses re-targeting, so every other row is a refusal — see `censu
 
 Every reading above, with its timestamp and its source, is in `readings.json` — including
 the intermediate ones and the window each delta covers, so the growth claim this section
-rests on is **auditable** from the artifact and not only from this table. The intermediate
-instants are the **operator's wall-clock marks at minute resolution** during that run, not
-probe output: the probe stamps `measured_at` once, at run start, and prints the whole report
-once at the end, so it emits no per-reading timestamp. What the file adds is those marks and
-the arithmetic, not a second measurement.
+rests on is **auditable** from the artifact and not only from this table. Each of the three
+intermediate readings is the **console output of its own invocation** of
+`probes/census_via_hosted.py` (the probe reports **one** `structure` reading per run), and
+the instant beside it is the minute-resolution mark the operator recorded for that run: the
+probe stamps `measured_at` once, at its run start, and prints the whole report once at the
+end, so an intermediate reading carries no sub-minute timestamp of its own — the last one's
+`04:07:52.255680Z` is the probe's own stamp, which is why it is the only reading with
+sub-minute precision. What the file adds is those marks and the
+arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
 probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
@@ -194,4 +204,6 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
    `team_3326…` (36 MB) while the org-wide write path opens `org_3326…` (86 MB,
    `_data_graph_name` → `_graph_name_for_namespace`, `hosted_api.py:1705`). That is
    `#15138`'s "backup that names the wrong namespace is a backup of nothing",
-   **confirmed** rather than assumed — and it is a durability finding, not a tidy-up.
+   **confirmed for the default row** — the in-app table measures that row's namespace; the
+   `organizations.graph_name` value behind it is taken from that table, **not read from this
+   box** (plan §8 states that residual) — and it is a durability finding, not a tidy-up.

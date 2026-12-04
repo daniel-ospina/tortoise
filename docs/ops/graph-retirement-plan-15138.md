@@ -55,7 +55,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
-| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | 0 in the issue's table; **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
+| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 Two rows are **not** in this table because they are not graphs: the bare
 `g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
@@ -131,9 +131,10 @@ a choice that is expensive; it is a choice whose fidelity nobody has measured.
 
 > **Retiring storage without tombstoning the row does not retire the graph.**
 
-Measured on this tenant: `org_3326…_g_2b7e4c9d…` (357 MB) was hand-deleted, the
-control-plane row stayed **active**, and the graph came back (71 MB — it is row 3 above,
-and it is *growing*). The row is a **rebuild target**; the namespace is a cache of it.
+Measured on this tenant: `org_3326…_g_2b7e4c9d…` was hand-deleted, the control-plane row
+stayed **active**, and the graph came back — **71 MB** at the 2026-12-03 in-app reading
+`#15138` records (*"71 MB ← recreated after deletion"*). It is row 3 above, and it is still
+*growing*. The row is a **rebuild target**; the namespace is a cache of it.
 
 **Three properties make the product's path safe, and the plan uses them instead of
 re-implementing them:**
