@@ -1237,6 +1237,16 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
     assert evidence["absent_from_graph"] == len(keys), evidence
     assert evidence["evicted_by_this_run"] is None, (
         "a read-only run published an eviction count")
+    # ⛔ AND THE MAIN-PASS FIGURE IS `None` ON A READ-ONLY RUN TOO (attestation
+    # review of this PR, P3 — the same class the CAPPED arm's pin closes for the
+    # `execute=True` branch). Measured at this head: dropping only the `execute`
+    # conjunct from `evicted_main_pass` (`getattr(report, "removed", None)` with no
+    # `if execute`) left the whole file green — 65 passed — i.e. a run that deleted
+    # NOTHING published `0` evictions where the sibling field above publishes
+    # `None`. That is the "an absence is not an eviction" confusion this very arm
+    # exists to prevent, guarded on one field and not on the other.
+    assert evidence["evicted_main_pass"] is None, (
+        "a read-only run published a main-pass count")
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
@@ -1330,6 +1340,18 @@ def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypa
         tool._non_vacuity = non_vacuity_orig
     evidence = out["evidence"]
     assert evidence["absent_from_graph"] == 2, evidence
+    # ⛔ THE MAIN-PASS FIGURE IS A PUBLISHED EVIDENCE FIGURE TOO (agent-infra#3442
+    # rule 3 — a field with no assertion that can redden is a finding).
+    # `evicted_by_this_run` reads `report.removed` DIRECTLY, so mutating this
+    # field alone left all 65 rows green: measured at this head, the mutant
+    # `"evicted_main_pass": len(gone) if execute else None` survived the whole
+    # file. This is the only arm where the two counts differ (executor 2,000 vs
+    # bounded probe 2), so it is the only arm that can pin it — the 3-key arm
+    # above compares the field to a `report.removed` that is *also* 3, which is
+    # why the defect was invisible there.
+    assert evidence["evicted_main_pass"] == out["report"]["removed"] == 2000, (
+        "the main-pass figure must read the EXECUTOR's count; `len(gone)` would "
+        f"publish the bounded probe's 2 here: {evidence}")
     assert evidence["evicted_by_this_run"] == 2000, (
         "the field must read the EXECUTOR's count; `len(gone)` would publish the "
         f"bounded probe's 2: {evidence}")
