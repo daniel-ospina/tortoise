@@ -556,7 +556,34 @@ def _target_binds(target: ast.AST | None, name: str) -> bool:
     return False
 
 
-def _binds_the_resolver_without_an_import(tree: ast.AST, name: str) -> bool:
+def _binds_through_a_pattern(tree: ast.AST, name: str) -> bool:
+    """Does a `match` pattern in ``tree`` bind ``name``?
+
+    ⛔ PATTERN BINDINGS ARE INVISIBLE TO A `Name` WALK (review cycle 4, MEASURED).
+    ``case {"b": socket_kwargs}``, ``case [*socket_kwargs]`` and ``case {**socket_kwargs}`` bind
+    through ``ast.MatchAs`` / ``ast.MatchStar`` / ``ast.MatchMapping.rest``, none of which is an
+    ``ast.Name`` — so the "exactly ONE store" rule counts one store, the pattern's own ``{}``
+    reaches the constructor, and the scan reports BOUNDED. Measured through the live scan path
+    before this arm existed:
+
+        socket_kwargs = _bounded_server_socket_kwargs()
+        match {"b": {}}:
+            case {"b": socket_kwargs}: pass          # a second binding, invisible
+        guarded_client(F, host='h', **socket_kwargs)   # scan said BOUNDED
+
+    It is the same call family as the ``for`` / ``with`` / ``except`` targets the store rule
+    already covers, and it is refused the same way: the name is bound somewhere other than the
+    one resolver assignment.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == name:
+            return True
+        if isinstance(node, ast.MatchMapping) and node.rest == name:
+            return True
+    return False
+
+
+def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
     """Does ``tree`` bind ``name`` to anything that is NOT an import?
 
     ⛔ THE NAME IS NOT THE SYMBOL (#10893 review cycle 3, MEASURED).
@@ -581,6 +608,14 @@ def _binds_the_resolver_without_an_import(tree: ast.AST, name: str) -> bool:
     ``for``/``with``/``except`` target, and a parameter. The resolver's own
     module is the one place a ``def`` of that name IS the resolver, and the
     scans exclude it by path.
+
+    ⛔ THE SAME RULE APPLIES TO THE PERMITTED CONSUMERS (review cycle 4, MEASURED).
+    ``_READ_ONLY_BOUNDS_CONSUMERS`` was resolved by bare IDENTIFIER, so a
+    module-local ``def _shared_server_client_key(d): d.pop('socket_timeout', None)``
+    was accepted as the read-only consumer and the constructor then received the
+    stripped dict — "the name is not the symbol", the identical asymmetry one
+    name over. The caller passes an EMPTY consumer set when a consumer's name is
+    shadowed, so a shadowed consumer is simply not trusted.
     """
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -615,7 +650,9 @@ def _binds_the_resolver_without_an_import(tree: ast.AST, name: str) -> bool:
 
 
 def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
-                                      use_node: ast.AST) -> bool:
+                                      use_node: ast.AST,
+                                      consumers: frozenset[str] | set[str]
+                                      = _READ_ONLY_BOUNDS_CONSUMERS) -> bool:
     """Is ``name``, in ``scope``, assigned EXACTLY ONCE from the resolver and
     never handed to anything that could replace or mutate its bounds?
 
@@ -689,6 +726,12 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     stores = [node for node in mentions if not isinstance(node.ctx, ast.Load)]
     if len(stores) != 1:
         return False            # rebound, deleted, or unpacked into
+    # ⛔ A `match` PATTERN BINDING IS A STORE THIS WALK CANNOT SEE (review cycle 4, MEASURED): the
+    # binding is an `ast.MatchAs`/`MatchStar`/`MatchMapping.rest`, never an `ast.Name`, so it is
+    # absent from `mentions` and `len(stores) == 1` still holds while the pattern's own `{}` reaches
+    # the constructor. Same family as the `for`/`with`/`except` targets above, refused the same way.
+    if _binds_through_a_pattern(scope, name):
+        return False
     store = stores[0]
     assigned_from_resolver = False
     for node in ast.walk(scope):
@@ -724,12 +767,12 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
                 if parent.arg is None:
                     continue                      # (1) a `**` spread
                 if (isinstance(call.func, ast.Name)
-                        and call.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
+                        and call.func.id in consumers):
                     continue                      # (3) a keyword to the consumer
             return False
         if isinstance(parent, ast.Call) and node in parent.args:
             if (isinstance(parent.func, ast.Name)
-                    and parent.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
+                    and parent.func.id in consumers):
                 continue                          # (2) a positional to it
             return False
         return False
@@ -777,13 +820,21 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
     cycle 3, MEASURED). Checked HERE, once, so it covers BOTH spread shapes: a
     shadowed resolver certifies ``{}`` whether the site spreads the call
     directly (``**_bounded_server_socket_kwargs()``) or a local built from it.
-    See ``_binds_the_resolver_without_an_import``. ``resolver_home`` marks the
-    one module where that name's ``def`` IS the resolver; ``module=None`` (the
-    synthetic fixtures) skips the check, and both systemic scans pass the tree.
+    See ``_binds_without_an_import``. ``resolver_home`` marks the
+    one module where those names' definitions ARE the real ones; ``module=None``
+    (the synthetic fixtures) skips the check, and both systemic scans pass the
+    tree.
     """
     shadowed = (not resolver_home and module is not None
-                and _binds_the_resolver_without_an_import(
-                    module, _BOUNDED_RESOLVER))
+                and _binds_without_an_import(module, _BOUNDED_RESOLVER))
+    #: A consumer whose NAME is shadowed is not trusted as the read-only consumer
+    #: (review cycle 4, MEASURED — see ``_binds_without_an_import``), so the
+    #: permitted set empties and a mention of the name at that call refuses.
+    consumers: frozenset[str] | set[str] = _READ_ONLY_BOUNDS_CONSUMERS
+    if (not resolver_home and module is not None
+            and any(_binds_without_an_import(module, consumer)
+                    for consumer in _READ_ONLY_BOUNDS_CONSUMERS)):
+        consumers = frozenset()
     for kw in node.keywords:
         if kw.arg == "socket_timeout":
             return not (isinstance(kw.value, ast.Constant)
@@ -795,7 +846,7 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
                 return True
             if (isinstance(kw.value, ast.Name)
                     and _resolves_to_the_bounded_resolver(scope, kw.value.id,
-                                                          kw.value)):
+                                                          kw.value, consumers)):
                 return True
     return False
 
@@ -1187,6 +1238,58 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         ("the control: a lambda that does NOT shadow the name still resolves it to the "
          "outer resolver assignment, so `ast.Lambda` must not refuse every construction "
          "that merely sits inside one")
+
+
+    # ⛔ TWO MORE SHAPES A REVIEW MEASURED, each accepted while the constructor received a dict with
+    # NO bound: a `match` pattern binding (invisible to a `Name` walk) and a same-named MUTATING
+    # consumer (the permitted-consumer check resolved the name, not the symbol).
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    match {'b': {}}:\n"
+        "        case {'b': socket_kwargs}:\n"
+        "            pass\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a `match` MAPPING-capture rebinding is refused — `ast.MatchAs` is not an `ast.Name`, so "
+         "the \"exactly one store\" walk could not see it and the pattern's `{}` shipped green")
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    match []:\n"
+        "        case [*socket_kwargs]:\n"
+        "            pass\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a `match` STAR-pattern rebinding (`ast.MatchStar`) is refused for the same reason"
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    match {}:\n"
+        "        case {**socket_kwargs}:\n"
+        "            pass\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a `match` REST-pattern rebinding (`ast.MatchMapping.rest`) is refused too — the third "
+         "binding form, and the reason the arm is the PATTERN family rather than one node type")
+    assert not _bound_in(
+        "def f():\n"
+        "    def _shared_server_client_key(d):\n"
+        "        d.pop('socket_timeout', None)\n"
+        "        return 'k'\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    _shared_server_client_key(socket_kwargs)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a same-named MUTATING consumer is refused — `_READ_ONLY_BOUNDS_CONSUMERS` was resolved by "
+         "bare identifier, so a local `_shared_server_client_key` that pops the bound was accepted "
+         "as the read-only consumer: the same \"the name is not the symbol\" asymmetry")
+    # …and a `match` that binds a DIFFERENT name is not a rebinding, so it must still pass.
+    assert _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    match {'b': 1}:\n"
+        "        case {'b': other}:\n"
+        "            pass\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a `match` binding some OTHER name is not a rebinding of ours — the arm grades the NAME, "
+         "not the presence of a pattern, so legitimate code is not pushed into avoiding `match`")
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
