@@ -17,7 +17,10 @@ module-private helpers (`_tag_between`, `_relabel_tags`) and one module constant
 **Behaviour:** unchanged order. **Cost:** `O(1)` per placement (`O(n²/64)` only on fan-in, where a
 relabel re-spaces the list).
 **Tests:** `tests/test_14721_superseded_never_outranks.py` (already registered on `ep`, already
-hermetic) grew 23 → 26 cases; no new file, so no registration home is needed. The float-`limit` door
+hermetic) holds 26 cases at this head — and so does `main`, because the rebase absorbed the pins
+main landed in #15112 and #15113, and this branch's remaining delta RENAMES one case (the
+infinite-`page_limit` pin becomes the non-finite one) and strengthens two rather than adding
+cases; no new file, so no registration home is needed. The float-`limit` door
 pins (item 4 of §5) live in `tests/test_recall_state.py`, also already registered and already
 embedded-lane, so again no new file.
 **Evidence script:** `docs/evidence/15076-placement-cost/measure.py` — re-runs every claim below.
@@ -116,7 +119,7 @@ first design got wrong.
 | **array-order relabel** (`for i in range(len(tag))`, not `nxt` from `head`) | **2 red** after the code-review round: the new `_relabel_tags` list-order unit pin and the fan-in key-uniqueness pin (the relabel leaves duplicate keys once `head` has moved). Before that round it red **none** — see §5. |
 | **truncation** (`int(page_limit) - 1` instead of `ceil`) | **1 red:** the real-valued `page_limit` pin (`2.5` serves positions 0..2, so the edge is 2, not 1). |
 | **`±inf` normalised instead of answered** (`ceil` applied to every real — what this branch's round-2 head shipped) | **1 red:** the non-finite-`page_limit` pin. The exact regression the round-3 review measured against `origin/main`: the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`. |
-| **tail branch deleted, successor LAST** | reds the fan-in fixture, but by **CRASH** (the exhausted retry trips the fail-closed `RuntimeError: tag gap exhausted after relabel`), **not** by the key-uniqueness assertion beside it — and the literal `tag[-1]` mutant is caught by the PRE-EXISTING unit pin alone (measured: 1 failed / 24 passed, the failure being the unit pin; the fan-in test passes on it). This arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls), so what it adds is the reachability proof, stated in #15109 review P2. |
+| **tail branch deleted, successor LAST** | reds the fan-in fixture, but by **CRASH** (the exhausted retry trips the fail-closed `RuntimeError: tag gap exhausted after relabel`), **not** by the key-uniqueness assertion beside it — and the literal `tag[-1]` mutant is caught by the PRE-EXISTING unit pin alone (measured at this head, 26 cases: 1 failed / 25 passed, the failure being the unit pin; the fan-in test passes on it). This arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls), so what it adds is the reachability proof, stated in #15109 review P2. |
 
 ## 5. What the code-review round found (all applied, all re-measured)
 

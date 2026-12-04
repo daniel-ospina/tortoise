@@ -14276,10 +14276,10 @@ _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 # Normalise ONCE, at the door, so every downstream site (`pool`, `page_limit=`,
 # `[:limit]`) agrees by construction. A NON-INTEGRAL value is REFUSED rather than
 # truncated: `limit=2.5` asks for a page of two-and-a-half rows, and no rounding
-# of it is the page the caller asked for. No non-finite value reaches the
+# of it is the page the caller asked for. No non-finite value PASSES the
 # `is_integer` test: `±inf` fails the range check that precedes every call, and
-# `nan` is not an integer, so this fails CLOSED — it never turns a page the
-# shipped code served into a raise.
+# `nan` passes it but fails `is_integer` — so this fails CLOSED either way, and
+# never turns a page the shipped code served into a raise.
 def _whole_limit(limit: int, *, door: str) -> int:
     if isinstance(limit, float):
         if not limit.is_integer():
