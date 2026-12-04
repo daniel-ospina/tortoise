@@ -163,10 +163,10 @@ version: 1
 # pin; it holds NO `durations` entry, so it takes the header default), and beside THIS lane's own
 # `tests/test_15138_graph_topology.py` (`api` + `core`, ONE pool member, carrying its flat 2.0
 # `durations` row) — the verb
-# packs six shards at 794.2 s (a, b, c, d, e, g) and six at 794.3 s (f, h, i, j, k, l), so
-# `ceil(794.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs two shards at 795.3 s (a, k) and ten at 795.4 s (b, c, d, e, f, g, h, i, j, l), so
+# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.3 = 2.0395) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -2420,6 +2420,13 @@ surfaces:
   - test_fork_slot_wedge_3845.py
   - test_graphcopy_boolean_index_3154.py
   - test_hosted_api.py
+  # #14919: the REST door for the structured bundle — `POST /v1/graphs/{graph_id}/ingest`.
+  # A `hosted_api.py`-only PR can break this route and no test above exercises it, so
+  # the row a hosted_api.py-only PR would run no test that exercises the route.
+  # `test_hosted_api.py` above is the same family and owns to `api` for the same
+  # reason. Embedded graph via `_http_fixtures.patched_tortoise_sdk` + a fake
+  # control plane: no docker lane, no network, no model call.
+  - test_14919_rest_ingest.py
   # #3849: the eval-only ask-lane surface contract. Its N4/N5 assertions pin
   # the ABSENCE of a /v1/ask route on BOTH the hosted app (api-owned) and the
   # self-host router, so a hosted_api.py-only PR must run it — dual-registered
@@ -3800,7 +3807,9 @@ surfaces:
   # raw read is kept so `raw 0 / scoped N` stays visible, and an empty record
   # reads `EMPTY-SCOPE-UNJUDGED` rather than healthy.
   # ⛔ Registered at all because an unlisted file reds `manifest-integrity` AND is
-  # selected by no shard — measured on `origin/main` BEFORE the row below:
+  # selected by no shard — #15176 landed it with no classification at all, so the
+  # row below is the `core` fallback `--register` applies — measured on
+  # `origin/main` BEFORE the row below:
   # `tools/ci_selection.py --integrity` ->
   # `❌ manifest drift: ['test_15170_record_tenant_count.py']`; green at this head.
   # `core` is the load-bearing row and is MEASURED, not assumed: the file pins
@@ -12583,6 +12592,18 @@ surfaces:
   # skip is inside the `sdk` FIXTURE (`_skip_unless_live_uri()`), so the module still
   # COLLECTS on a URI-less leg — `uri_requiring` is for modules that skip at IMPORT.
   - test_14560_operator_vectors.py
+  # #15144 (the five transfers into the MCP doors): the `sdk` subject exactly —
+  # `create_entity` / `link_entities` / `write_knowledge_batch` and the
+  # provenance writer they now reach. ⛔ REGISTERED BECAUSE `--integrity` REDS
+  # WITHOUT IT (#15163 review P1-1), and the expensive half is the second
+  # consequence: `select()` computes `test_files` FROM the surfaces, so the
+  # behaviour this PR adds ran in NO CI leg at all — measured on this head,
+  # `tools/ci_selection.py --integrity` printed
+  # `manifest drift: ['test_15144_filing_discipline.py']`. The file takes the
+  # module's own `sdk` fixture (a throwaway embedded FalkorDB per test), which a
+  # lane with `TORTOISE_DB_URI` redirects to that server; it is NOT
+  # `uri_requiring` (it collects URI-less).
+  - test_15144_filing_discipline.py
   classify:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   # Issue #1695 (extractor-v3 classify-later): the kind-classification and
@@ -17244,6 +17265,7 @@ durations:
   # they are the partition this row's presence/absence leaves unchanged, which is what that
   # sentence claims.
   test_14904_pi_loader_path.py: 2.0
+  test_14919_rest_ingest.py: 8.4  # new in #14919; The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file.
   test_recall_neighborhood.py: 1.6
   # ⛔ THESE TWO ROWS ARE `main`'s AT THIS HEAD. The sentences below are the HISTORY of how they
   # arrived, re-cut because an earlier spelling stated their absence in the PRESENT tense — it said
@@ -17273,6 +17295,9 @@ durations:
   # beside a weight re-stales against the run it came from, and the count moves whenever a review
   # round adds a pin (`tools/ci_selection.py --integrity` is the authority).
   test_core_state_decls_11927.py: 2.0  # ⚠️ NOT hermetic, stated rather than glossed: the SDK/graph
+  test_15170_record_tenant_count.py: 2.0  # #15170. ⛔ THE `core` REGISTRATION ABOVE IS `main`'s (`#15198`), NOT THIS LANE'S — an earlier cut of this row said "registered by #15163 because `main` landed the file unregistered (#15176)", which was true only before #15198 landed; what THIS lane adds here is the `durations` ROW, and `main` had none. ⛔ THE ROW OPENED AT THE FLAT DEFAULT, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on `core` above puts it in `fast_pool()`, and a file in no surface reds the required `manifest-integrity` leg besides running in no leg at all. What the weight covers: DB-free and network-free — the module drives `tools/record_tenant_count.py` against a STUBBED connection and asserts the scoped/unscoped ordering, the `EMPTY-SCOPE-UNJUDGED` / `RECORD-GAP` exit codes and that `scope_connection` is the only scoper; no embedded server, no Postgres, no model. `tools/ci_timing.py --refresh-durations` replaces it from junit once a push-to-main sweep includes it.
+  test_15144_filing_discipline.py: 2.0  # new in #15144 (this PR); ⛔ THE ROW OPENED AT THE FLAT DEFAULT, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on the `sdk` surface above puts it in `fast_pool()`, and a file in no surface reds the required `manifest-integrity` leg besides running in no leg at all (#15163 review P1-1). What the weight covers: GRAPH-TOUCHING — the module's own `sdk` fixture builds a throwaway embedded FalkorDB per test (`TortoiseSDK(<tmp>/filing.db, …)`), which a lane with `TORTOISE_DB_URI` + `TORTOISE_TEST_MODE=1` redirects to that server (`tests/_embedded.py`), plus one document case that reads the edge back out of the graph on purpose (a receipt nobody verifies is how the false-link class survives). No network, no model, no `gh`. ⚠️ A LOCAL whole-file reading is quoted as CONTEXT FOR A HUMAN, deliberately NOT as the weight (a shard-layout input taken from a contended fixer box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_15144_filing_discipline.py -q` → 23 passed in 138.32 s in the embedded carve-out lane, where every case pays its own daemon start. ⛔ The CASE COUNT is deliberately not quoted as an input — this file gained cases in its review rounds, which is exactly how a hand-written count re-stales (`tools/ci_selection.py --integrity` is the authority). `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it.
+  test_10893_last_used_not_in_the_path.py: 5.2  # #10893 (third cycle): `main` registered the SURFACE rows (#15178's selection-map repair) and left this map's OTHER half missing — the file would answer only through the flat default. ⚠️ A LOCAL whole-file reading, quoted as CONTEXT FOR A HUMAN and not as the weight (a shard-layout input taken from a contended fixer box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10893_last_used_not_in_the_path.py -q` -> 21 passed in 5.18 s. `tools/ci_timing.py --refresh-durations` replaces it from junit once a push-to-main sweep includes it.
   # half (`_fresh_sdk()`, `_stage_state`, `_object_status`) opens a REAL EMBEDDED FalkorDB
   # (`TortoiseSDK(os.path.join(tempfile.mkdtemp(), "t.db"))`, one redislite `redis-server` spawn per
   # case) and writes then reads back real `:Object` rows; only the pack/declaration cases are pure

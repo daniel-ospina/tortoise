@@ -24,8 +24,7 @@ from tortoise.auth import is_dev_mode as _is_dev_mode
 from tortoise import deletion as _deletion  # #9660 preview-then-confirm
 from tortoise import dotenv_file as _dotenv_file  # #12407 shared .env parser
 from tortoise.config import is_db_uri as _is_db_uri
-from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES, _type_text,
-                          INGEST_PROMOTION_POLICIES, _first_non_draft_status,
+from tortoise.sdk import (TortoiseSDK, _type_text,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
                           _ledger_record as _ledger_record_page)
@@ -33,6 +32,17 @@ from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES, _type_text,
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
 # keeping a second copy that could drift from the `recall=True` arm's resolution.
 from tortoise.sdk import RECALL_STATE_PRESET
+# ⛔ THE b13-last-door ARCHIVE'S RESTORE DEPENDENCIES (#14919). The frozen handler at
+# `archive/mcp-tools/b13-last-door/tortoise_ingest.py` carries the banner
+# `# ── verbatim from tortoise/mcp_server.py`, and the archive's restore recipe re-inserts
+# it HERE — so the three module-level names it reads must keep resolving in this module
+# even though no live door uses them any more. `tests/test_archive.py::
+# test_every_free_name_in_a_frozen_handler_resolves_in_its_module` grades exactly that:
+# an archive whose restore recipe raises NameError on its first call is not restorable,
+# and `verify-anchors` (byte-identity only) cannot see it.
+from tortoise.sdk import (  # noqa: F401  (b13-last-door restore dependencies)
+    INGEST_GRANULARITIES, INGEST_PROMOTION_POLICIES, _first_non_draft_status,
+)
 from tortoise import monitoring
 # #9494: the loaded-module snapshot — used by `_safe` so a symbol failure on a
 # STALE process is answered with the measurement instead of a symbol name.
@@ -1196,9 +1206,9 @@ def _arguments_disable_convergence(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
-    # ⛔ `tortoise_ingest` has NO safe arm, and that is the finding rather than a
-    # gap. Three separate review rounds each closed one spelling of the same
-    # hole, which is the signal that the enumeration itself is the defect:
+    # ⛔ THE INGEST BUNDLE HAS NO SAFE ARM — #14919 archived `tortoise_ingest` (now
+    # `POST /v1/graphs/{graph_id}/ingest`) but the next caller inherits it: three
+    # review rounds each closed one spelling; the enumeration is the defect:
     #   * `entities` of type document/event are APPEND-ONLY (`sdk.py` "Document
     #     records are append-only — never deduped"; `docs/INGEST_CONTRACT.md` row
     #     1 `append_only_items`), and the SDK lowercases the type on BOTH legs
@@ -7567,71 +7577,6 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     return _safe(_quota_gated(_get_org_sdk()._create_edge, "points"),
                  predicate, source_id, target_id)
 
-
-def tortoise_ingest(bundle: Any = None, granularity: str = "bulk",
-                    promotion_policy: str = "gated") -> dict:
-    """Heterogeneous bulk write (epic #888 W4) — one call writes points +
-    entities + sources + connections coherently. Nodes are written first, then
-    the connections between them; connections carrying 'operator' (IMPL/NAND)
-    create operator Points (reification rule v3.5 §8), connections carrying
-    'relation' stay plain structural edges. Local refs address bundle items.
-    Endpoint typing (#7925): connections on BOTH routes — operator-routed
-    (reify:true / mitigation / part-whole) and direct-edge (plain IMPL/NAND)
-    — accept the four epistemic endpoints Point/Subject/Object/Event (by node
-    id; Sources, operator-shaped Points or entity items, and eventId-only
-    Events stay violations).
-
-    granularity='bulk' (default): aggregated {created, ids, nudges}.
-    granularity='granular': per-item results for agent step-by-step control.
-    promotion_policy='gated' (DEFAULT, Q2): points stay draft, connections
-    never promote (operator path: promote_source=False via #780). ANY
-    effective status other than 'draft' on a point item is REJECTED under
-    gated (INGEST_CONTRACT row 9 — no bypass of the gated contract; case
-    variants, nested props={...}, and terminal statuses included; use
-    promotion_policy='auto' or promote after ingest via the SDK's
-    update_point(status='live')).
-    promotion_policy='auto': #131 parity — a no-status connection-source
-    point goes live on first edge creation (null-status sources only; an
-    explicit or prior draft is never retro-promoted, #1088; retracted/
-    deprecated are never resurrected); the operator node is written 'live'
-    (#5089 — it previously carried no status property, which excluded it from
-    the strict grounding selector while a rebuild produced 'live'). Deduped
-    connections never retro-promote (promotion fires on FIRST edge creation
-    only).
-    ⛔ NOT declared idempotent: points dedup by content hash + kind, sources by
-    url and operators by input set — but the entities leg is APPEND-ONLY for
-    document/event, so a repeat can write a second Source.
-    """
-    bundle = _parse(bundle)
-    if bundle is None:
-        bundle = {}
-    if not isinstance(bundle, dict):
-        return _SafeError({"error": "bundle must be a dict with points/entities/sources/"
-                                     "connections sections", "code": ERR_INVALID})
-    if granularity not in INGEST_GRANULARITIES:
-        return _SafeError({"error": f"granularity must be 'bulk' or 'granular', got "
-                                     f"{granularity!r}", "code": ERR_INVALID})
-    if promotion_policy not in INGEST_PROMOTION_POLICIES:
-        return _SafeError({"error": f"promotion_policy must be 'gated' or 'auto', got "
-                                     f"{promotion_policy!r}", "code": ERR_INVALID})
-    # Row-9 guard — the same reader and per-door depth as the SDK's
-    # `_check_gated_status` (#7925): under gated, points must stay draft — ANY
-    # effective status other than the exact canonical "draft" (top-level or
-    # nested `props={...}`) is a violation.
-    if promotion_policy == "gated":
-        bad = _first_non_draft_status(bundle.get("points"))
-        if bad is not None:
-            i, st = bad
-            return _SafeError({"error": f"points[{i}] status:{st!r} is not allowed "
-                                         f"under promotion_policy 'gated' — under "
-                                         f"gated points stay draft; pass "
-                                         f"promotion_policy='auto' for explicit live, "
-                                         f"or keep draft and promote via "
-                                         f"update_point(status='live')",
-                               "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk()._ingest, "points",
-                          abuse_weight=lambda r, a, k: int(((r or {}).get("created") or {}).get("points") or 0)),
-                 bundle, granularity=granularity, promotion_policy=promotion_policy)
 
 def tortoise_get_governance(subject_id: str) -> list:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.

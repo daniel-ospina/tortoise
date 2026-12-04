@@ -303,6 +303,12 @@ family_rank:
 #                         token), and the door is ARCHIVED rather than retired forward, so its
 #                         row leaves the ADVERTISED set outright. The other nine keywords are
 #                         unmoved: one row moved, one keyword moved.
+#   · `create` 5 -> 4  (#14919) — `tortoise_ingest` derives `create` (via the `write` token),
+#                         and it is ARCHIVED, so its row leaves the ADVERTISED set. ⛔ The
+#                         capability did NOT leave: the curation CLI POSTs the same bundle to
+#                         `POST /v1/graphs/{graph_id}/ingest`, an HTTP route (no tool row), and
+#                         the approved SDK spelling `write_knowledge_batch` never moved. No
+#                         keyword gains a row, so the total falls by exactly the archived one.
 #   · `fetch` 6 -> 5   (#11609 lane P12) — `tortoise_query` derives `fetch` (via the `query`
 #                         token), and it too is ARCHIVED, so its row leaves the ADVERTISED set.
 #                         ⛔ The capability did NOT leave: the two retired pointers that named
@@ -315,7 +321,7 @@ family_rank:
 # re-cut that left this table alone would turn the AC13 check off instead of re-basing it.
 baseline_counts:
   fetch: 5
-  create: 5
+  create: 4
   list: 1
   check: 4
   operate: 1

@@ -4476,6 +4476,28 @@ def test_tmpdir_sweep_tool_change_selects_core_not_tier1():
     assert set(r["test_files"]) != _tier1()
 
 
+def test_record_tenant_count_tool_change_selects_core_not_tier1():
+    # #15209 review F3: `tools/record_tenant_count.py` owns
+    # tests/test_15170_record_tenant_count.py. Registering the SUITE in `core`
+    # fixed `--integrity` and made the suite run when a *record* module moves —
+    # but `tools/` is a flat NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row
+    # matches the tool, so a census-tool-only diff filtered to `changed == []`,
+    # took the docs-only early return and fell back to tier-1 smoke, where the
+    # suite is NOT registered. The instrument's own 27 pins — the exit-code
+    # contract the eviction precondition is read from, the data-table verdict, the
+    # scan bound — therefore ran on no PR that edits only the instrument.
+    #
+    # Measured before the CORE_ALSO entry (pre-fix state, not a guess):
+    # `select(["tools/record_tenant_count.py"])` -> surfaces=[], full=False, and
+    # `test_15170_record_tenant_count.py` ABSENT from `test_files`. Mutation check:
+    # removing the entry restores exactly that and fails the asserts below.
+    r = _sel(["tools/record_tenant_count.py"])
+    assert r["full"] is False, r
+    assert "core" in r["surfaces"], r
+    assert "test_15170_record_tenant_count.py" in r["test_files"], r
+    assert set(r["test_files"]) != _tier1()
+
+
 def test_ram_window_census_tool_change_selects_core_not_tier1():
     # #13102 review F1: `tools/ram_window_census.py` is ADDED by #13084 and owns
     # tests/test_13084_ram_window_census.py — the 12 pins for the census's ONE
@@ -9754,7 +9776,34 @@ def _emission_block_header(manifest_text: str) -> str:
         "file rather than the block this guard claims to read — fail closed here instead of "
         "silently widening the subject a renamed key would hand it.")
     header = manifest_text[:key.start()]
-    return re.sub(r"\n\s*#\s?", " ", header)
+    # ⛔ THE SEPARATOR IS `[ \t]`, NOT `\s`. `\s` includes the newline, so on a BARE `#` line
+    # (the idiom this block uses 14 times to space its paragraphs) the `\s?` ate the newline that
+    # terminated the bare marker and the NEXT line's `#` survived in the joined text as a literal
+    # token: `… at 11. # Raising this trades …`. The joined string is what every arm in this family
+    # READS, so a stray `#` mid-sentence is a defect in the subject, not only in a message.
+    # ⚠️ CORRECTED TWICE — read both, because the FIRST correction was itself wrong.
+    # (1) An earlier spelling claimed the stray `#` was what made
+    # `test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical` red, i.e. a FALSE
+    # BLOCK on TRUE prose. MEASURED AND FALSE: a `#` cannot move paren balance
+    # (`_unbalanced_parenthetical` counts only `(` and `)`).
+    # (2) The replacement spelling claimed the block's real unbalance was "a missing CLOSER in the
+    # `test_11609_p12_query_destination` paragraph". ALSO WRONG, and this is the failure mode the
+    # repo's doctrine names — a `⚠️ CORRECTED` marker steers the next reader TO the replacement, so
+    # a wrong correction propagates where a plain omission would not have. MEASURED on the head
+    # that correction named (`76f477571c`), with the file's own detector: `final depth: -1`, an
+    # ORPHAN CLOSER at the `surfaces`/`durations` (`#14858`) paragraph —
+    #
+    #   … what this lane adds is two `durations` rows, both at the flat default) — `main`'s
+    #   `#14858` triple `durations` row, so the header default applies). ⛔ A DELTA IS NAMED ONLY …
+    #
+    # — i.e. the damage class is a deleted OPENER (the docstring's "its CLOSER behind and its
+    # opener gone"), not a missing closer, and the paragraph is `#14858`'s, not
+    # `test_11609_p12_query_destination`'s. What IS supported about the join change: both joins
+    # report that same fragment at that head (0 divergences), and on the head this lane builds both
+    # joins are GREEN — so the change fixes the SUBJECT TEXT and alters no verdict. It is kept
+    # because `[ \t]` is the correct spelling and it stops the join injecting a stray token into
+    # the text every arm in this family READS.
+    return re.sub(r"\n[ \t]*#[ \t]?", " ", header)
 
 
 #: `merge=union` (#5373) applies BOTH parents' hunks with NO conflict marker, so a fold of two
@@ -13281,6 +13330,68 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
         "subject does not own")
 
 
+#: The MAPPING-BLIND zero-delta spellings.
+_ZERO_DELTA_MAPPED_CLAIM_RE = re.compile(
+    r"IDENTICAL\s+row\s+for\s+row"
+    # ⛔ `both HOLD the same keys` is the same claim without the noun, and round 3 shipped the
+    # narrower `both maps hold` only — so `the `durations` map and `tier1` both hold the same keys`
+    # was read by NOTHING and stayed GREEN over a false claim (#15163 review round-4 F3).
+    r"|both\s+(?:maps\s+)?hold\s+the\s+same\s+keys", re.IGNORECASE)
+
+#: ⛔ THE MAPPED CLAIM IS GRADED AGAINST THE MAPS THAT ACTUALLY DIFFER (#15163 reviews round-3 F5
+#: and round-4 F3, both MEASURED), INCLUDING THE PROSE SPELLINGS. Round 2 gated the mapping-blind
+#: pair on `durations` ALONE, so a false claim about `surfaces` escaped; round 3 added `surfaces` and
+#: then skipped any sentence naming an identical map — so `tier1` is unchanged; the surface map
+#: compares IDENTICAL row for row` named `surfaces` only as ``the surface map``, missed this token,
+#: was passed over as a claim about `tier1`, and stayed GREEN over a false claim. The prose spelling
+#: is therefore part of the token, and the SKIP is ordered after it: a sentence that names a
+#: differing map is READ whatever else it mentions.
+_DIFFERING_MAP_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:durations|surfaces?|surface\s+maps?)(?![A-Za-z0-9_])",
+    re.IGNORECASE)
+
+#: The manifest collections this head measures as IDENTICAL to `main`'s, so a zero-delta claim ABOUT
+#: one of them is TRUE and must not be refused (#15163 review round-4 F2: round 3 named four and
+#: implied that list was complete; the parse measures EVERY collection-shaped key as equal —
+#: `durations_floors`,
+#: `tier1`, `slow_files`, `carve_out`, `durations_held_equal`, plus the lists `on_demand`,
+#: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
+#: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
+#: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
+#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES (see the
+#: residual in `_zero_delta_claim`: a paraphrase of the claim verb or the map noun is outside the
+#: class, and no such spelling appears in this block). ⚠️ A collection that STOPS being identical must be
+#: removed from here, or a true-prose red follows.
+_IDENTICAL_MAP_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
+    r"|on_demand|push_extra|uri_requiring)(?![A-Za-z0-9_])",
+    re.IGNORECASE)
+
+
+#: A sentence boundary for `_enclosing_sentence`: end punctuation followed by whitespace, or a
+#: newline. ⛔ A COLON IS NOT A BOUNDARY: `both maps hold the same keys: `tier1` and `slow_files`` is
+#: ONE sentence, and splitting at the colon scoped the claim to the part that names no map — the
+#: guard then treated a TRUE claim about two identical collections as a blanket one and refused it
+#: (#15163 round-6, measured on the fixture below).
+_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.;!?])\s+|\n")
+
+
+def _enclosing_sentence(text: str, start: int, end: int) -> str:
+    """The SENTENCE of *text* that contains ``text[start:end]`` — never the whole of a long line.
+
+    ⛔ WHY THIS EXISTS (#15163 round-6 F1, MEASURED): a newline scope is the whole subject when the
+    subject is a comment block JOINED into one line (`_emission_block_header` does exactly that), so
+    a claim's scope silently became every sentence in the block. Boundaries are found from the text
+    itself, so a claim is scoped by what it says rather than by how the file happens to be wrapped.
+    """
+    _lo = 0
+    for _b in _SENTENCE_BOUNDARY_RE.finditer(text, 0, start):
+        _lo = _b.end()
+    _hi = len(text)
+    _next = _SENTENCE_BOUNDARY_RE.search(text, end)
+    if _next is not None:
+        _hi = _next.start()
+    return text[_lo:_hi]
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13302,8 +13413,19 @@ _DELTA_CLAIM_RE = re.compile(
     r"|\b(?:fast_)?pool\b[^.;]{0,24}?\bgrows?\b[^.;]{0,24}?\b(?:files?|rows?)\b"
     r"|\bdelta\s+against\s+`?(?:origin/)?main`?\s+is\b"
     r"|\bregisters?\s+a\s+`?core`?\s+row\b"
-    r"|\bone\s+more\s+(?:pool\s+)?row\b",
-    re.IGNORECASE)
+    r"|\bone\s+more\s+(?:pool\s+)?row\b"
+    # ⛔ AND THE DELTA SPELLINGS THE OTHER BLOCK SHIPS (#15163 round-3 review F5, MEASURED THERE).
+    # UNIONED rather than dropped: a matcher widens by ADDING a spelling, this arm reads BOTH
+    # blocks' registers, and dropping one side's alternatives would silently re-open the no-op-gate
+    # class each side closed — a family bound to a retired spelling returns `None`, and `None` is
+    # also the arm's CLEAN verdict. The numbers are NOT graded here (the set-difference arms grade
+    # the delta's size); only the CLAIM that it is non-empty.
+    r"|the\s+forward\s+difference\s+is\s+\w+\s+members?"
+    r"|pool\s+delta\s+is\s+\w+\s+added"
+    r"|returns\s+\w+\s+members?\s+and\s+\w+\s+head-only"
+    r"|differ\s+by\s+exactly\s+\w+\s+head-only\s+`?durations`?\s+keys"
+    r"|DIFFERS\s+FROM\s+`main`'s\s+BY\s+\w+\s+ROWS"
+    r"|EXCEPT\s+FOR\s+THIS\s+LANE'S\s+OWN\s+ROWS:\s+\w+\s+registrations", re.IGNORECASE)
 
 #: ⛔ ONE STRUCTURAL PREDICATE FOR THE ZERO-DELTA HALF (#15138 rounds 5-12). Every earlier cut was a
 #: list of PHRASINGS, and each round measured the next synonym slipping past it: round 5 missed
@@ -13568,7 +13690,7 @@ def _is_per_key_reading(subject: str, tail: str = "") -> bool:
     return False
 
 
-def _zero_delta_claim_in(text: str):
+def _zero_delta_claim(text: str):
     """The first BLANKET zero-delta claim in *text*, or `None`.
 
     ⛔ ONE LOOP APPLIES BOTH DECISIONS (#15138 round 12, P2). The negation test lived inside the
@@ -13578,25 +13700,51 @@ def _zero_delta_claim_in(text: str):
     the refusal told the lane to delete a TRUE sentence. Every candidate now takes the same two
     tests, so no spelling can arrive on a path that skips them.
     """
-    candidates = list(_ZERO_DELTA_CLAIM_RE.finditer(text))
+    # ⛔ EACH CANDIDATE CARRIES ITS FAMILY (#15163's mapping-blind pair is a DIFFERENT
+    # accept rule, not a different spelling): see the loop below.
+    candidates = [(m, False) for m in _ZERO_DELTA_CLAIM_RE.finditer(text)]
+    # ⛔ THE MAPPING-BLIND FAMILY (#15163) is contributed as its OWN candidates as well, because
+    # its ACCEPT rule differs from the structural pattern's: `IDENTICAL row for row` and
+    # `both maps hold the same keys` name no map, so whether they assert a false zero delta depends
+    # on the sentence that carries them (see the sentence-scoped skip in the loop below).
+    candidates.extend((m, True) for m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text))
     # the subject gate: a copula about "the MINUTE" is not a claim about this tree's maps — its
     # subject precedes it, so only the text BEFORE the match is read.
     for copula in _BARE_COPULA_RE.finditer(text):
         if _GRAPH_SUBJECT_RE.search(_subject_before(text, copula.start())):
-            candidates.append(copula)
+            candidates.append((copula, False))
     # …and the verb forms are followed by their subject ("leaves the SELECTOR untouched"), so both
     # sides are read — the round-17 retracted sentence is exactly this shape.
     for verb in _BARE_VERB_RE.finditer(text):
         if _GRAPH_SUBJECT_RE.search(text[max(0, verb.start() - 40):verb.end() + 80]):
-            candidates.append(verb)
+            candidates.append((verb, False))
     # …and the delta noun, whose subject precedes it ("the `durations` delta … is zero").
     for d in _DELTA_IS_EMPTY_RE.finditer(text):
         if _GRAPH_SUBJECT_RE.search(text[max(0, d.start() - 60):d.start()]):
-            candidates.append(d)
-    for match in sorted(candidates, key=lambda m: m.start()):
+            candidates.append((d, False))
+    for match, blind in sorted(candidates, key=lambda c: c[0].start()):
         subject = _subject_before(text, match.start())
         if _is_negated(subject):
             continue
+        # ⛔ A CLAIM THE ENCLOSING SENTENCE PLACES ON AN IDENTICAL MAP IS TRUE PROSE (#15163
+        # round-4 F2, and the reason the SKIP is ordered AFTER the differing-map test): several
+        # collections this tree leaves identical compare equal to `main`'s, so refusing a claim
+        # about one of them reds a TRUE sentence. The scope is the SENTENCE — `_emission_block_header`
+        # JOINs the block into ONE line, so a newline scope was the whole ~66 KB block, which always
+        # names `durations` and `surfaces`. A sentence that names a DIFFERING map is READ whatever
+        # identical collection it also mentions (round-4 F3, which shipped a false claim by taking
+        # the two tests in the other order).
+        sentence = _enclosing_sentence(text, match.start(), match.end())
+        _names_differing = _DIFFERING_MAP_NAME_RE.search(sentence) is not None
+        if not _names_differing and _IDENTICAL_MAP_NAME_RE.search(sentence):
+            continue
+        # ⛔ A MAPPING-BLIND CLAIM WHOSE SENTENCE NAMES A DIFFERING MAP IS READ (#15163 round-3
+        # F5 / round-4 F3, ordered BEFORE the per-key exemption): a sentence naming `tier1`
+        # AND the surface map mentions an identical collection, and the per-key rule fell
+        # on that mention and passed over the false half — the surface map DOES differ here.
+        # The exemption is for a claim ABOUT a per-key collection, which this family is not.
+        if blind and _names_differing:
+            return match
         # ⛔ THE SCOPE IS READ FROM BOTH SIDES (#15138 round 12, P3): a `no difference BETWEEN X and Y`
         # claim names its subject AFTER the quantifier, so a scope test that only reads the text
         # before the match refused the per-key form ("no difference between `durations_floors` here
@@ -13624,7 +13772,7 @@ def _zero_delta_contradiction(header: str) -> str | None:
     regression … would leave assertion 1 GREEN`).
     """
     text = _unquoted_block(header)
-    zero = _zero_delta_claim_in(text)
+    zero = _zero_delta_claim(text)
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
@@ -13658,6 +13806,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     either alone — which is why the acceptance directions below are part of the arm and not a note.
     """
     header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    # ⛔ FIRST: both families must READ the live block (#15163 round-3 review F5). A family bound to a
+    # retired spelling makes the arm return `None` for every input — green over the one block it
+    # exists to grade — and `None` is also the CLEAN verdict, so nothing else can catch it.
+    _live_text = _unquoted_block(header)
+    assert _DELTA_CLAIM_RE.search(_live_text) is not None, (
+        "`_DELTA_CLAIM_RE` does not read this block's own delta sentence — the contradiction arm "
+        "can then never fire, which is the no-op-gate class this test exists to close")
     residue = _zero_delta_contradiction(header)
     assert residue is None, (
         "the `fast_shards` block states BOTH that this tree's surface map and weights are "
@@ -13839,6 +13994,97 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the contradiction window returned a FALSY residue for a block stating both families "
         "with the delta first — the window must span BOTH claims in EITHER order")
     assert "EQUA" in residue.upper()[:200] or "gains ONE" in residue, residue
+    injected_live_spellings = (
+        "the pool gains ONE `core` registration over `origin/main` — and the two `durations` "
+        "maps are IDENTICAL row for row, zero keys differing.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(
+        _emission_block_header(injected_live_spellings)) is not None, (
+        "the checker does not read the SPELLINGS this block actually uses (`zero keys "
+        "differing` / `IDENTICAL row for row` / `both maps hold the same keys`), so a "
+        "zero-delta claim injected beside a stated delta stays GREEN — the no-op gate the "
+        "review measured at this head (#15163 F9)")
+    # …and each spelling is READ ON ITS OWN, so narrowing the reader back to one of them reds here
+    # rather than silently re-opening the gap.
+    for spelling in ("zero keys differing", "IDENTICAL row for row",
+                     "both maps hold the same keys"):
+        assert _zero_delta_claim(f"the two `durations` maps are {spelling}") is not None, (
+            f"the reader no longer reads the live spelling {spelling!r} where the sentence "
+            "names `durations` — a zero-delta claim spelled that way is ungraded, which is "
+            "#15163 F9 itself")
+    # ⛔ AND THE MAPPING-BLIND PAIR IS NOT READ WHERE NO MAP IS NAMED (#15163 review F9/P3): several
+    # collections this head leaves unchanged compare equal to `main`'s, so a blanket alternative reds
+    # TRUE prose.
+    for true_sentence in ("`durations_floors` and `tier1` are IDENTICAL row for row",
+                          "both maps hold the same keys: `tier1` and `slow_files`"):
+        assert _zero_delta_claim(true_sentence) is None, (
+            f"the reader refuses a TRUE sentence about a map that really is identical to "
+            f"`main`'s: {true_sentence!r} — a matcher that reds true prose pushes the repair "
+            "onto the wrong sentence")
+    # ⛔ AND IT MUST READ THE MAPS THAT **DO** DIFFER, not just `durations` (#15163 review round-3
+    # F5, MEASURED): gating on `durations` alone let a FALSE zero-delta claim about `surfaces` — also
+    # a differing map — escape. Both directions are pinned, so narrowing back to one map reds here.
+    for differing in ("`surfaces` compares IDENTICAL row for row to `main`'s",
+                      "the two `durations` maps are IDENTICAL row for row",
+                      "this tree's delta against `main` is IDENTICAL row for row"):
+        assert _zero_delta_claim(differing) is not None, (
+            f"the reader does not read a mapping-blind zero-delta claim about a map this head "
+            f"measures as DIFFERING, or the blanket form that names none: {differing!r}")
+    # …and the arm FIRES on each of them injected beside this block's own delta sentence — the
+    # end-to-end property, not just the matcher's. ⛔ THE LAST THREE SHIPPED GREEN AT ROUND 3
+    # (#15163 review round-4 F3): a false claim that MENTIONED an identical collection while denying
+    # a differing one, spelled `the surface map` rather than `surfaces`, and the `both hold` spelling
+    # without the noun. Each is pinned here so the skip branch cannot be re-ordered or re-narrowed
+    # without reding.
+    for injected in (
+            "NOTE: `surfaces` compares IDENTICAL row for row to `main`'s.\n",
+            "NOTE: this tree's delta against `main` is IDENTICAL row for row.\n",
+            "NOTE: `tier1` is unchanged; the surface map compares IDENTICAL row for row to "
+            "`main`'s.\n",
+            "NOTE: `tier1` and the surface map both hold the same keys.\n",
+            "NOTE: the `durations` map and `tier1` both hold the same keys.\n"):
+        assert _zero_delta_contradiction(header + injected) is not None, (
+            f"a zero-delta claim injected beside the live delta sentence stays GREEN: "
+            f"{injected!r}")
+    # …and a claim ABOUT a collection this head really does leave identical is still accepted, so the
+    # widening above cannot be satisfied by reding true prose (#15163 round-4 F2: the accept list is
+    # a convenience, and `durations_held_equal` is one of the collections measured equal).
+    for accepted_true in ("`durations_held_equal` compares IDENTICAL row for row to `main`'s",
+                          "`tier1` and `slow_files` both hold the same keys"):
+        assert _zero_delta_claim(accepted_true) is None, (
+            f"the reader refuses a TRUE claim about a collection that really is identical to "
+            f"`main`'s: {accepted_true!r}")
+    # ⛔ AND THE ACCEPT BRANCH MUST FIRE ON THE SUBJECT THIS GUARD GRADES (#15163 round-6 F1 and
+    # round-7 F1, MEASURED): `_emission_block_header` JOINS the block into ONE line, so a
+    # newline-scoped claim was scoped by the WHOLE ~66 KB block — which always names `durations` and
+    # `surfaces`. The accept path was then unreachable on the real artifact and a TRUE per-collection
+    # sentence written into the block RED the required leg.
+    #
+    # ⛔ THE SUBJECT MUST BE THE BLOCK's OWN LINE, AND THE EXTRACTED HEADER ENDS WITH A NEWLINE — so
+    # `header + claim` puts the claim on a SECOND line and a pre-fix newline scope ACCEPTS it, i.e.
+    # the pin would not bite. Measured (round 7): with `header + claim` the whole test passed on the
+    # pre-fix graders; with the newline stripped it reds there and passes here. `rstrip` is what makes
+    # this a pin rather than decoration.
+    _block_line = header.rstrip("\n")
+    for true_in_block in (" `tier1` and `slow_files` are IDENTICAL row for row.",
+                          " `durations_floors` compares IDENTICAL row for row to `main`'s.",
+                          " `tier1` and `slow_files` both hold the same keys."):
+        assert _zero_delta_contradiction(_block_line + true_in_block) is None, (
+            f"a TRUE sentence written into the block reds the required leg: {true_in_block!r} — "
+            "the claim's scope must be its own sentence, not the whole joined block")
+    for false_in_block in (
+            " `tier1` is unchanged; the surface map compares IDENTICAL row for row to `main`'s.",
+            " `surfaces` compares IDENTICAL row for row to `main`'s.",
+            " This tree's map state is IDENTICAL row for row."):
+        assert _zero_delta_contradiction(_block_line + false_in_block) is not None, (
+            f"a FALSE sentence written into the block stays green: {false_in_block!r}")
+    # …and a `durations` mention in a NEIGHBOURING sentence must not lend its scope to a claim about
+    # an identical map (the proximity-window leak round 2 shipped).
+    leaky = ("the `durations` keys differ.\n"
+             "`durations_floors` and `tier1` are IDENTICAL row for row.\n")
+    assert _zero_delta_claim(leaky) is None, (
+        "a `durations` mention in the PREVIOUS sentence lent its scope to a claim about "
+        "`durations_floors`, which really is identical to `main`'s")
     # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
     # satisfied by reding on the block's own delta sentence.
     for accepted in (

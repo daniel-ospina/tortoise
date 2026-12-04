@@ -203,8 +203,17 @@ def test_create_entity_relays_the_point_arms_it_absorbed(monkeypatch):
     inst = _sdk()
     relayed: list[tuple] = []
 
-    def relay(t, name, props, *, is_episodic=None, guard=None):
-        relayed.append((t, name, dict(props), is_episodic, guard))
+    # ⛔ `inline_source` IS PART OF THE RELAY SHAPE (#15163 review P1-2). The
+    # stub used to stop at `guard`, so the funnel's new
+    # `inline_source=` keyword raised `TypeError: relay() got an unexpected
+    # keyword argument` on the FIRST parametrised spelling — a real break of a
+    # gating leg, and the reason this row now asserts the sixth relayed value
+    # instead of merely tolerating it.
+    def relay(t, name, props, *, is_episodic=None, guard=None,
+              inline_source=None, source_gap=None,
+              source_envelope_applied=False):
+        relayed.append((t, name, dict(props), is_episodic, guard,
+                        inline_source))
         return {"node": {"id": "relayed"}, "nudges": []}
 
     monkeypatch.setattr(inst, "_absorbed_point_write", relay)
@@ -214,7 +223,7 @@ def test_create_entity_relays_the_point_arms_it_absorbed(monkeypatch):
         assert out == {"node": {"id": "relayed"}, "nudges": []}, (
             f"create_entity(type={spelling!r}) did not return the point writer's own "
             f"result — got {out!r}, so the arm post-processes instead of relaying")
-        got_t, got_name, got_props, got_episodic, got_guard = relayed[-1]
+        got_t, got_name, got_props, got_episodic, got_guard, got_source = relayed[-1]
         assert got_t == arm, (
             f"create_entity(type={spelling!r}) relayed t={got_t!r}, not {arm!r} — the "
             "writer replays `dedup` from the arm it is HANDED, so the spelling decides "
@@ -234,6 +243,23 @@ def test_create_entity_relays_the_point_arms_it_absorbed(monkeypatch):
         assert got_guard.layer == arm, (
             f"create_entity(type={spelling!r}) relayed a guard resolved for "
             f"{got_guard.layer!r}, not {arm!r}")
+        assert got_source is None, (
+            "a write with no inline `source` must relay `inline_source=None` — "
+            "anything else means the funnel invented an envelope")
+
+    # The inline envelope is the sixth relayed value, and it must arrive whole:
+    # the arm is what translates it into the point's own `extractedFrom` slot.
+    url = "https://example.com/doc-relay"
+    inst.create_entity("point", "a sourced claim", pointKind="statement",
+                       source={"url": url, "quote": "a sourced claim"})
+    got_inline = relayed[-1][5]
+    assert got_inline == {"url": url, "quote": "a sourced claim"}, (
+        f"the point arm did not relay the caller's envelope: {got_inline!r}")
+    assert relayed[-1][2]["extractedFrom"] == url, (
+        "the arm relays the envelope AND the translated `extractedFrom` the "
+        "point writer materialises")
+    assert "source" not in relayed[-1][2], (
+        "the envelope must be POPPED, never stored as a bare node property")
 
 
 # ── 2b. link_entities dispatches on the relation ─────────────────────────────
@@ -297,8 +323,24 @@ def test_link_entities_does_not_mint_an_unanchored_references_edge_when_the_labe
 
 
 def test_link_entities_refuses_an_empty_relation(sdk):
-    with pytest.raises(ValueError, match="relation is required"):
+    """⚠️ ``#15144`` RETARGETED this row — its premise was REVERSED on purpose.
+
+    It asserted the blanket ``relation is required`` refusal, which fired on
+    EVERY omitted relation — including the pairs the installed packs declare
+    exactly one verb for. Those are now INFERRED and echoed
+    (``relation_inferred``, AX Rule 1: supplying a meaning is echoed, never
+    silent), so pinning the old message would pin a refusal the change removed
+    deliberately. The refusal that survives is the pair NO declaration decides,
+    and its third part lists the candidates or the verb to pass.
+    """
+    with pytest.raises(ValueError) as exc:
         sdk.link_entities("", "src", "dst")
+    message = str(exc.value)
+    assert "`relation` was omitted" in message
+    assert "relation=" in message, "the repair must be stated"
+    assert "relation is required" not in message, (
+        "the blanket refusal is GONE — an omitted relation on a pair the packs "
+        "do not decide now names the repair instead")
 
 
 # ── 2b-bis. the support/contradict FAMILY routes by MEANING (#10053 P0) ──────

@@ -698,10 +698,12 @@ _DECLARED_EXCLUDED = {
         "ONE published verdict per CALL, N consumers: `_checkpoint` loops "
         "`_create_point` per item and `cache_fold_denial()` is CONSUME-ONCE, so "
         "items 2..N would fold into the over-cap cache — a cap bypass"),
-    ("tortoise_ingest", "_ingest"): (
-        "same shape as `_checkpoint`: `_ingest` loops `_create_point` per item, "
-        "so one verdict published for the door call cannot cover the batch and "
-        "every item after the first would fold into the over-cap cache"),
+    # ⛔ `("tortoise_ingest", "_ingest")` LEFT THIS SET IN #14919: the door was
+    # ARCHIVED, so it has no MCP wrap site and no refusal path to exclude — the
+    # exclusion existed because the DOOR could publish one verdict for a batch. The
+    # underlying shape is unchanged and now belongs to the route
+    # (`POST /v1/graphs/{graph_id}/ingest`), which has no `cache_fold_denial` verdict
+    # to publish at all, so there is nothing here to declare.
 }
 
 

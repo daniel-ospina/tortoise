@@ -1252,19 +1252,35 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
     proved a healthy arm at all. It now uses a REAL pack for a REAL carried kind.
     **The two arms must differ in the VALUE, not merely in key presence.**
     """
-    # The healthy arm needs a row that is BOTH carried and filed. Since #15147 S11
+    # The healthy arm needs a row that is BOTH carried and filed. #15147 S11
     # (`0802c9836af8`) promoted `jobToBeDone`/`useCase`/`userJourney`/
-    # `valueProposition` from `pointKinds` to `objectKinds`, there is no such
-    # POINT: `SIGNAL_KINDS` (the carry rule) and the packs' `pointKinds` sets no
-    # longer intersect — measured, the only pack-owned point kinds are
-    # `rationale`/`risk`/`technicalDebt`/`contentPerformance`/`estimate`/
-    # `retrospective`, and every one classifies `undecidable`. A SOURCE whose
-    # `sourceKind` is a pack-owned `documentKind` is carried by `classify_source`
-    # and filed by the same catalog, so it is a healthy arm in the true sense:
-    #     row(node_type='source', kind='productSpec', ...) -> carry / product-strategy
+    # `valueProposition` from `pointKinds` to `objectKinds` — a DECLARED change
+    # ("These are STATES, not claims") — so the BARE point spelling no longer
+    # resolves (`pack_for("jobToBeDone", "point")` is None) and the bare
+    # `SIGNAL_KINDS` ∩ the packs' `pointKinds` is empty.
+    #
+    # ⛔ BUT THE POINT AXIS IS STILL REACHABLE, and staying on it is the whole
+    # point of this arm. Stored Points carry the NAMESPACED spelling the promotion
+    # deliberately left readable (`product-strategy:jobToBeDone`), which `pack_for`
+    # resolves by its prefix, so a carried-and-FILED POINT does exist:
+    #     row(node_type='point', kind='product-strategy:jobToBeDone')
+    #         -> carry / product-strategy
+    # A SOURCE (`productSpec`) is also carried and filed, and it DOES lose its pack
+    # attribution when the catalog dies (measured: `rows_without_pack` 0 -> 1), so it
+    # catches total catalog loss just as this arm does. What it cannot catch is a
+    # regression on the POINT axis ITSELF: measured by dropping the namespaced-prefix
+    # resolution for the `pointKind` bucket only, a SOURCE-FIXTURE BUILD of the two-value
+    # comparison stays green UNDER BOTH CODE VERSIONS — the source path never consults that
+    # bucket — so it cannot distinguish the REGRESSED CODE from the healthy one. ⛔ The
+    # SHIPPED (point) arm's comparison does red on that mutant (its healthy reading moves
+    # 0 -> 1, so it flips to 'no difference'); that is precisely what makes the point row
+    # the one to keep. ⛔ That comparison is not the whole test: the fixture-independent
+    # `pack_for` assertion under the mapping load reds on exactly that regression WHICHEVER
+    # fixture the arm ships, so the sentence is about the census arm and not about "the
+    # test". The census arm keeps the POINT row because Points are its dominant population.
     healthy_mapping, healthy_note = C.load_pack_kind_map()
     assert healthy_note is None, f"this test needs a loadable catalog, got: {healthy_note!r}"
-    assert C.pack_for("productSpec", "source", healthy_mapping) == "product-strategy"
+    assert C.pack_for("product-strategy:jobToBeDone", "point", healthy_mapping) == "product-strategy"
 
     def plan_row():
         # The fixture MUST carry non-carried rows that also have no pack, or
@@ -1274,8 +1290,8 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
         # not-carried and unfiled — they are exactly the population that made the
         # old field read ~the same in both catalog states.
         return C.build_plan(
-            [row("s1", node_type="source", kind="productSpec",
-                 content="https://example.com/spec"),
+            [row("s1", node_type="point", kind="product-strategy:jobToBeDone",
+                 content="Ship the release notes by Friday."),
              row("n1", content="Let me look."),
              row("n2", content="Let me check that.")],
             source_graph="old", target_graph="new",
@@ -2168,15 +2184,32 @@ def test_every_tool_the_curation_code_names_is_on_the_registry():
 
     used = _first_arg_strings({"call_tool"}, CLI_SRC, CURATION_SRC)
     used |= _first_arg_strings({"_call"}, CLI_SRC)
-    # `IngestWriter.TOOL` is a class attribute, not a call argument.
-    used.add(C.IngestWriter.TOOL)
+    # ⛔ #14919/`#11609`: the writer no longer names a TOOL. Its destination is a
+    # REST route, not an MCP door — `tortoise_ingest` is outside the approved 27
+    # and is archived, so a name kept on the class would be a caller for a symbol
+    # that does not exist. The route's presence is asserted instead (below), and
+    # `tests/test_14919_rest_ingest.py` drives it.
+    assert not hasattr(C.IngestWriter, "TOOL"), (
+        "`IngestWriter` re-grew a TOOL attribute — its write goes to "
+        "`POST /v1/graphs/{graph_id}/ingest`, and an MCP name here would mean the "
+        "retired `tortoise_ingest` door has a caller again"
+    )
+    _cli = CLI_SRC.read_text(encoding="utf-8")
+    assert "C.IngestWriter(_live_write_bundle)" in _cli, (
+        "`tools/curate_graph.py` no longer injects the REST writer into "
+        "`IngestWriter` — re-read where the curation writes go"
+    )
+    _hosted = (REPO / "tortoise" / "hosted_api.py").read_text(encoding="utf-8")
+    assert '"/v1/graphs/{graph_id}/ingest"' in _hosted, (
+        "the REST ingest route `IngestWriter` now writes through is gone — restore "
+        "it or re-point the writer before archiving any door"
+    )
     # NON-VACUITY: the extraction must have found the real call sites, or this
     # test would pass over an empty set the moment a helper is renamed.
     # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; the census reads through the
     # approved container now (`mode="full_text"`, the SAME `_paginated_query`
     # accessor), so the dependency this pin tracks moved with it.
-    assert {"tortoise_search_knowledge", "tortoise_graph_overview",
-            "tortoise_ingest"} <= used, used
+    assert {"tortoise_search_knowledge", "tortoise_graph_overview"} <= used, used
     served = {t.name for t in TOOL_REGISTRY}
     assert used <= served, f"not on the served surface: {sorted(used - served)}"
 
@@ -2668,11 +2701,18 @@ def test_the_cli_hands_the_graph_rows_to_the_ledger_scope(monkeypatch, tmp_path)
         if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
-        if name == "tortoise_ingest":
-            wire.append(args["graph"])
-            return {"created": len(args["bundle"]["points"])}
         return {"result": []}
+
+    def write_bundle(target_graph, payload):
+        # ⛔ #14919: the WRITE is a REST route now, not a tool call, so it has its
+        # own seam (`_live_write_bundle`) and its own fake. Patching the reader's
+        # `_live_call_tool` would leave the real HTTP writer running — which the
+        # egress guard refuses, turning a ledger assertion into a network test.
+        wire.append(target_graph)
+        return {"created": len(payload["bundle"]["points"])}
+
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
+    monkeypatch.setattr(mod, "_live_write_bundle", write_bundle)
     base = ["plan", "--graph", "org_x_g_old", "--ledger", str(tmp_path / "l.jsonl"),
             "--out", str(tmp_path / "p.json"), "--no-verify-read", "--apply"]
     assert mod.main([*base, "--target", "org_x_g_new"]) == 0
@@ -2799,11 +2839,18 @@ def test_the_cli_refuses_a_target_spelling_the_graphs_surface_cannot_resolve(
         if name == "tortoise_search_knowledge":
             return {"result": [{"id": "p1", "kind": "decision",
                                 "content": "a durable claim"}], "total": 1}
-        if name == "tortoise_ingest":
-            wire.append(args["graph"])
-            return {"created": len(args["bundle"]["points"])}
         return {"result": []}
+
+    def write_bundle(target_graph, payload):
+        # ⛔ #14919: the WRITE is a REST route now, not a tool call, so it has its
+        # own seam (`_live_write_bundle`) and its own fake. Patching the reader's
+        # `_live_call_tool` would leave the real HTTP writer running — which the
+        # egress guard refuses, turning a ledger assertion into a network test.
+        wire.append(target_graph)
+        return {"created": len(payload["bundle"]["points"])}
+
     monkeypatch.setattr(mod, "_live_call_tool", _with_operator_count(call))
+    monkeypatch.setattr(mod, "_live_write_bundle", write_bundle)
     base = ["plan", "--graph", "org_x_g_old", "--ledger", str(tmp_path / "l.jsonl"),
             "--out", str(tmp_path / "p.json"), "--no-verify-read", "--apply"]
     assert mod.main([*base, "--target", "org_x_g_new"]) == 0
