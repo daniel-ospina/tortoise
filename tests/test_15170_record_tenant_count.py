@@ -1464,12 +1464,15 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     assert "resident nodes" not in rendered.lower(), (
         "the warning labels the supplied figure 'resident nodes'; the operand is "
         "identity ROWS, and a node count understates it", rendered)
-    # The wrong INSTRUCTION, not the words: a corrective sentence legitimately
-    # says "a six-label NODE count is smaller" (that is the warning), so a deny on
-    # "node count" false-blocks the very sentence that names the trap (measured).
-    assert "re-run with the graph's node count" not in rendered.lower(), (
-        "the warning's UNJUDGED hint tells the operator to re-run with a node "
-        "count, which is the under-count operand the help rules out", rendered)
+    # ⛔ THE "re-run with the graph's node count" DENY IS NOT HERE, on purpose: that
+    # hint is emitted only by the `VERDICT_EMPTY_UNJUDGED` / no-residency branch
+    # (`tools/record_tenant_count.py:705-715`), while `rendered` above is a PRESENT
+    # render — so a deny here named a string this render cannot contain and graded
+    # nothing. Measured (#15208 review round 17): reverting the hint to "the graph's
+    # node count for this tenant" left THIS arm green and red
+    # `test_unjudged_text_matches_whether_a_residency_was_given`, which is where the
+    # behaviour is actually graded. A deny that cannot fail is dead weight here and
+    # a FALSE promise to the next reader, which is worse.
     # ...and the warning's claim must EXIST too, for the reason measured above: the
     # `:Tag` sentence is new in this commit, so an absent one reds nothing unless
     # it is asserted here (#15208 review, F2 — the same mutant left the warning
@@ -1569,15 +1572,27 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
         "a refused bound must not execute a statement")
 
     # …and the JSON surface carries the same fact, so a scheduled runner reading
-    # only the machine surface sees it too.
-    result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES,
-                         statement_timeout_ms=0)
-    assert result["statement_timeout_ms"] == 0, (
-        "`--json` consumers must be able to see that the bound was disabled")
+    # only the machine surface sees it too. ⛔ READ THE PRINTED PAYLOAD, not
+    # `measure()`'s dict: this arm used to assert on the dict while its comment
+    # claimed the CLI surface, and `main()` is the ONLY place that surface is
+    # produced (`print(json.dumps(result, sort_keys=True))`). Measured (#15208
+    # review round 17): deleting the key from that `json.dumps` left all 34 tests
+    # green, so the arm graded nothing about the surface it named.
+    assert _run(armed, scoped_by_table={"point": 1, "record_cursor": 1},
+                graph_resident=120,
+                argv_extra=("--json", "--statement-timeout", "0")) == rtc.EXIT_OK
+    machine = json.loads(capsys.readouterr().out)
+    assert machine["statement_timeout_ms"] == 0, (
+        "`--json` consumers must be able to see that the bound was disabled",
+        machine)
 
-    # The DEFAULT is still a bound, and it is the documented one.
-    result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
-    assert result["statement_timeout_ms"] == rtc.DEFAULT_STATEMENT_TIMEOUT_MS
+    # The DEFAULT is still a bound, and it is the documented one — read off the
+    # same machine surface, so the pair pins both polarities of the CLI output.
+    assert _run(armed, scoped_by_table={"point": 1, "record_cursor": 1},
+                graph_resident=120, argv_extra=("--json",)) == rtc.EXIT_OK
+    machine = json.loads(capsys.readouterr().out)
+    assert machine["statement_timeout_ms"] == rtc.DEFAULT_STATEMENT_TIMEOUT_MS, (
+        "the default bound must be on the machine surface too", machine)
 
 
 def _render_present(*, statement_timeout_ms=None, graph_resident=9):

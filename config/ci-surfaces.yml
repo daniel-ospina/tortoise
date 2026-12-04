@@ -684,9 +684,14 @@ version: 1
 # the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence above states it.
 # ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ⛔ THE EMISSION LAST MOVED at `#13989`'s landing (`e525e5995d`, `#15135`), which added
+# ⛔ THE EMISSION DID NOT STOP MOVING AT `#13989`'s landing (`e525e5995d`, `#15135`) — an earlier cut
+# of this clause called that the LAST move and it was two landings short. Measured with `push_legs` on
+# each revision's own `config/ci-surfaces.yml`, newest last: `#13989`'s landing added
 # `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
-# `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
-# it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
+# `792.5 / 792.6` to `792.7 / 792.8`; `76f477571c` then took it to `792.9 / 793.0`; and `c2d7f1111c`
+# took it to `793.7 / 793.8` — which is what `origin/main` emits, and what the emission clause above
+# quotes as the other side. Before `#13989`, `#10893`'s landing (`1cae28f4b511`, `#15081`) took it
+# from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
 # ⛔ At THIS head the emission moves ONCE from `origin/main`'s — this head's ONE added `core` row
