@@ -10226,10 +10226,18 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             bash .github/scripts/auto-file-issue.sh resolve --title t --why COMMENT-CONT || true
 
         `bash -n` is rc 0 on that mutant, the joined logical line STARTS with `#`, and
-        `_ledger_resolve_scan` skips such a line whole — measured at this head `outside == []`
-        GREEN while the base reports `[(204, '… resolve --title t --why COMMENT-CONT || true')]`,
-        i.e. a REAL red-arm resolve certified GREEN. `_step_logical_lines` also joined the
-        comment ONTO the resolve line, where the base keeps the two separate.
+        `_ledger_resolve_scan` skips such a line whole — BEFORE the fix below, that gave
+        `outside == []` GREEN while the base reported
+        `[(204, '… resolve --title t --why COMMENT-CONT || true')]`: a REAL red-arm resolve
+        certified GREEN (review round 5, P0/A — measured then), and `_step_logical_lines`
+        joined the comment ONTO the resolve line where the base keeps the two separate.
+        ⛔ AT THIS HEAD THAT READING NO LONGER REPRODUCES (#15098 review round 15, P2 —
+        MEASURED): the same mutant now yields
+        `outside = [(204, '… resolve --title t --why COMMENT-CONT || true')]` — the red-arm
+        resolve IS found — and `_step_logical_lines(["fi", "# note \\", "echo NEXT"])`
+        returns `fi`, `''`, `echo NEXT`, so nothing is joined. The paragraph above is the
+        HISTORY of the defect this row grades, not a claim about the current code; the
+        assertion 30 lines below is the current behaviour.
         """
         # The state IS real across a join: the piece before it ends inside a word.
         _code, _cont, _state = _continuation_piece("          : a\\")
