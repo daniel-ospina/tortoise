@@ -268,7 +268,7 @@ precondition cleared first:
   (`TOOL = "tortoise_ingest"`, `:1246`) is constructed once in the tree
   (`tools/curate_graph.py:1771`) and writes through `_live_call_tool`
   (`:1098` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
-  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35908`) and is SERVER-SIDE
+  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35955`) and is SERVER-SIDE
   ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
   holds the DB handle, which is precisely why the MCP door exists — the door is how a caller
   outside that process reaches it. There is also no REST route to move the caller onto

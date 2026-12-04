@@ -2149,10 +2149,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4656`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38240` and `_file_human_approval`'s `:38282`
+    docstring at `tortoise/sdk.py:38311` and `_file_human_approval`'s `:38353`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4548` is the `# prop named "error"` comment, the prose is at `:4656`;
-    the two `:Document` docstring lines are `:38240` / `:38282`), the eighth, whose `Args:` block for
+    the two `:Document` docstring lines are `:38311` / `:38353`), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
