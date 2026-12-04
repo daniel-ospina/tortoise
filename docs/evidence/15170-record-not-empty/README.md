@@ -5,8 +5,8 @@ domain: platform
 doc_status: final
 created: 2026-12-04
 subjects.team: epistemic-team
-aboutSubjects: Tortoise record store, Tortoise memory graph, tenancy boundary
-aboutObjects: "#15170, #15176, the Postgres record, the tenancy boundary/RLS, `record_write_failures`, `write_failed`, `tortoise_record_app`, the `/health` `.record` payload, `durability: lost`"
+aboutSubjects: Tortoise record store, tenancy boundary
+aboutObjects: "#15170, `tortoise_record_app`, `write_failed`, `durability: lost`"
 ---
 
 # #15170 — the record store HAS been written; the 0-row reading is a silent empty read
@@ -347,8 +347,9 @@ instrument that returns zero by design"** — §2/§5.
 ---
 
 ⚠️ The health surface is `GET /health` → `.record` (built by `hosted_api._record_health()`,
-`tortoise/hosted_api.py:8594`, fed by the `monitoring` counters — ☑ **not** a key of
-`monitoring.metrics()`, which carries those counters TOP-LEVEL and has no `record` key at all). It is
+`tortoise/hosted_api.py:8594`, put in the payload as `"record": record` at `:9759`, fed by the
+`monitoring` counters — ☑ **not** a key of `monitoring.metrics()`, which carries those counters
+TOP-LEVEL and has no `record` key at all). It is
 fetched here anonymously; `docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record",
 and the record's connecting role is documented under `### The record's connecting role`
 (`docs/infra-runbook.md:5800`) — ⛔ not `## Secrets Matrix`, which is the table of secret NAMES at
