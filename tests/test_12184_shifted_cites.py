@@ -793,14 +793,24 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 # measurement of this thirteen-row one; the cost argument here is structural, not a figure.)
 # So the rows assert what the prose actually
 # claims — THE ADDRESS FALLS INSIDE THE LOCUS THE COMMENT NAMES — resolved from the file's AST.
-# That catches the shipped defect exactly (an address that has drifted out of its function, or
-# before its `def`) and stays green through inserts that stay INSIDE the named function, which is
-# what almost every edit does.
+# That catches 12 of the 13 shipped rot instances (an address that has drifted out of its function,
+# or before its `def`) and stays green through inserts that stay INSIDE the named function, which is
+# what almost every edit does. ⛔ The thirteenth is `navigation.py:95`, whose stale number had drifted
+# into `_resolve_root`'s DOCSTRING — still inside the span, so this arm cannot see it. That case is
+# why re-anchoring stays BY CONTENT: no structural arm distinguishes a cite that landed on the right
+# function's prose from one that landed on its statement.
 #
-# Two arms, and they fail in opposite directions:
-#   * an address that has left the function the comment names, and
+# Four arms, and each fails where the others are silent:
+#   * an address that has left the function the comment names,
 #   * a repair that moved the comment's addresses but not this table (or the reverse), which would
-#     leave two copies grading different rulers with both reading green.
+#     leave two copies grading different rulers with both reading green,
+#   * the PROSE's binding of a locus NAME to a number — swapping two labels between bullets is a
+#     permutation of an unchanged set, so the two arms above are both silent on it, and
+#   * the ORDER of the sub-cites inside one locus, which is how a role swap (`the Subject arm at
+#     X and the delegation rels at Y` with X and Y exchanged) is caught without pinning a number.
+#
+# ⛔ All four are INSERT-INVARIANT: none of them asserts a line number that an insert above it would
+# move. (The one number-shaped assertion is the order one, and relative order survives any insert.)
 #
 # ⛔ The table is NOT a second source of truth for the numbers: it MIRRORS the comment, and the
 # second arm is what keeps it mirrored. Re-anchoring is always BY CONTENT — grep the statement the
@@ -814,10 +824,15 @@ _ENTITY_READS = "tortoise/entity_reads.py"
 #: its parent, so the row cannot be satisfied by pointing anywhere else in `_get_point`. An earlier
 #: cut accepted `found.startswith(f"{locus}.")`, which made the nested distinction unenforceable
 #: (a coordinated re-anchor of comment AND table to any line inside the parent stayed green).
-#: ⛔ HONEST RESIDUAL, so the guarantee is not overclaimed: these arms grade ADDRESSES against the
-#: CLAIMS this table makes. An edit that moves an address AND rewrites its row's `locus` to a
-#: shallower one is a change of the graded claim, not a mis-cite, and no self-consistent table can
-#: catch that — the reviewer of such a diff can, which is why the locus strings are spelled exactly.
+#: ⛔ HONEST RESIDUAL, so the guarantee is not overclaimed: these four arms grade each bullet's
+#: locus NAME against its address (arm 4), the phrase -> address binding for the two sub-loci whose
+#: roles are easy to exchange (arm 3), and each address's LOCUS (arm 1). They do NOT grade every
+#: sub-locus DESCRIPTION: the cache-arm phrase and any other in-prose sub-locus wording is
+#: unconstrained, so a permutation that preserves each bullet's leading name, the two declared
+#: phrases and relative order stays green. An edit that moves an address AND rewrites its row's
+#: `locus` shallower is a change of the graded claim, not a mis-cite — no self-consistent table can
+#: catch that, which is why the locus strings are spelled exactly and a reviewer of such a diff is
+#: the remaining control.
 _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
     ("tortoise/projection/__init__.py", 21191, "FalkorProjection._resolve_entity"),
     ("tortoise/navigation.py", 111, "_resolve_root"),
@@ -834,35 +849,61 @@ _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
     ("tortoise/sdk.py", 44226, "TortoiseSDK._uncalibrated_ep_participants"),
 )
 
-#: The enumeration's own boundaries in the comment. The second arm reads only this slice, so the
+#: The enumeration's own boundaries in the comment. The last two arms read only this slice, so the
 #: `file:line` cites elsewhere in the module (which name other subjects) are not dragged in.
 _ENTITY_READS_BLOCK_START = "Enumerated PER ROUTE rather than counted"
 _ENTITY_READS_BLOCK_END = "The unit is ENTRY-POINT HELPERS"
+
+#: `#15229` arm 3: sub-cites inside ONE locus, in the order the prose describes them. Relative order
+#: is insert-invariant, so this catches a role swap (`the Subject arm at :38767 and the delegation
+#: rels at :38730` — both still inside `_provenance`, so arm 1 is silent) without pinning a number.
+_ENTITY_READS_ORDERED: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("tortoise/sdk.py", (38694, 38726, 38730, 38767)),  # `_provenance`: def < same-entity < Subject < delegation
+    ("tortoise/ep.py", (825, 839)),  # `_read_node`: def < its `self.g.query`
+)
+
+#: `#15229` arm 3: the PROSE's own phrase -> address binding, which is what a role swap breaks. No
+#: line number appears here except the address each phrase must name, so it is insert-invariant.
+_ENTITY_READS_SUB_LOCI: tuple[tuple[str, int], ...] = (
+    ("Subject arm", 38730),
+    ("delegation rels", 38767),
+)
+
+
+def _entity_reads_module_for(cited: str, modules: set[str]) -> list[str]:
+    """Table modules a comment cite can mean: the exact path, or the one it suffixes (`sdk.py`)."""
+    return [m for m in modules if m == cited or m.endswith(f"/{cited}")]
 
 
 def _entity_reads_scopes(path: Path) -> list[tuple[int, int, str]]:
     """`(first line, last line, dotted name)` for every function/method, nesting included.
 
     The dotted name carries the enclosing scopes (`TortoiseSDK._get_point._cache_answer`), because
-    ONE row lands on a nested helper — the cache arm IS the locus, and grading it against its parent
-    method alone would not distinguish it from that method's other reads. (Measured by resolving all
-    thirteen rows: `sdk.py:30993` is the only one deeper than its table locus.)
+    ONE row's locus is a nested helper — the cache arm IS the locus, and grading it against its
+    parent method alone would not distinguish it from that method's other reads. (Measured by
+    resolving all thirteen rows: `sdk.py:30993` is the only row whose table locus is a nested
+    helper; the other twelve resolve to a scope that IS their locus.)
+
+    Classes are recorded too, so a line in a class BODY but outside every method reports the class
+    rather than `None` — otherwise the failure message a fixer reads would say "module level" about
+    a line inside `class TortoiseSDK`.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[tuple[int, int, str]] = []
 
     def walk(node: ast.AST, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(child, ast.ClassDef):
                 name = f"{prefix}{child.name}"
-                if isinstance(child, ast.ClassDef):
-                    walk(child, f"{name}.")
-                    continue
-                end = getattr(child, "end_lineno", None) or child.lineno
-                found.append((child.lineno, end, name))
+                found.append((child.lineno, getattr(child, "end_lineno", None) or child.lineno, name))
                 walk(child, f"{name}.")
-            else:
-                walk(child, prefix)
+                continue
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = f"{prefix}{child.name}"
+                found.append((child.lineno, getattr(child, "end_lineno", None) or child.lineno, name))
+                walk(child, f"{name}.")
+                continue
+            walk(child, prefix)
 
     walk(tree, "")
     return found
@@ -908,7 +949,7 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
     """
     source = (REPO / _ENTITY_READS).read_text(encoding="utf-8")
     start = source.index(_ENTITY_READS_BLOCK_START)
-    block = source[start:source.index(_ENTITY_READS_BLOCK_END, start)]
+    block = source[start : source.index(_ENTITY_READS_BLOCK_END, start)]
 
     named_in_comment: set[tuple[str, int]] = set()
     current_file: str | None = None
@@ -921,7 +962,7 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
     ambiguous: list[str] = []
 
     def _resolve(cited: str) -> str:
-        hits = [m for m in table_modules if m == cited or m.endswith(f"/{cited}")]
+        hits = _entity_reads_module_for(cited, table_modules)
         if len(hits) != 1:
             ambiguous.append(f"`{cited}` matches {sorted(hits) or 'no table module'}")
             return cited
@@ -951,3 +992,79 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
         "the comment carries `file:line` cites this table does not grade, so a rotted one would "
         f"still read green: {sorted(named_in_comment - in_table)}"
     )
+
+
+def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> None:
+    """`#15229` arm 3: a role swap INSIDE one locus permutes the set, and arms 1-2 are both silent.
+
+    `the Subject arm at :38730 and the delegation rels at :38767` swapped is still thirteen
+    addresses, still all inside `_provenance`, still the same set of `(file, line)` pairs — so arms 1
+    and 2 stay green while the comment now describes the wrong statement for each number. A
+    per-bullet ASCENDING check does not work here (`_provenance`'s bullet legitimately cites
+    38694, 38730, 38767, 38677, 38726 — not ascending), so the phrase->address binding is declared
+    and graded on the NORMALISED prose, which contains no line number but the ones cited.
+
+    ⛔ An earlier cut of this arm asserted only the TABLE's ordering, and stayed green on the swapped
+    COMMENT — it graded a copy the defect does not live in. That is the failure this arm exists for,
+    committed by this arm; it is why the phrase table is declared rather than inferred.
+    """
+    flat = re.sub(r"\s*#\s*", " ", (REPO / _ENTITY_READS).read_text(encoding="utf-8"))
+    flat = re.sub(r"\s+", " ", flat)
+
+    wrong: list[str] = []
+    for phrase, line in _ENTITY_READS_SUB_LOCI:
+        found = re.search(rf"the {re.escape(phrase)} at `:(\d+)`", flat)
+        if found is None:
+            wrong.append(f"the prose no longer says \"the {phrase} at `:NNN`\"")
+        elif int(found.group(1)) != line:
+            wrong.append(f"the prose says the {phrase} is `:{found.group(1)}`, expected `:{line}`")
+
+    # The table-side analogue: the same sub-cites ascending, which catches a swap made in the TABLE.
+    for module, lines in _ENTITY_READS_ORDERED:
+        if lines != tuple(sorted(lines)):
+            wrong.append(f"{module}: {lines} is not in ascending source order")
+        for line in lines:
+            if (module, line) not in {(m, l) for m, l, _ in _ENTITY_READS_ROUTE_CITES}:
+                wrong.append(f"{module}:{line} is asserted here but is not a graded table row")
+
+    assert not wrong, "the prose binds a sub-locus to the wrong address:\n" + "\n".join(wrong)
+
+
+def test_the_entity_reads_prose_binds_each_locus_name_to_its_own_address() -> None:
+    """`#15229` arm 4: the arms above grade WHICH addresses exist; none graded WHICH NAME they carry.
+
+    Swapping two bullet labels (`navigation._resolve_root` for `TortoiseSDK._list_sources`) permutes
+    only prose — the set of `(file, line)` pairs is unchanged and every locus is still right for its
+    own row — so it stayed green through arms 1-3. Each bullet names its locus in backticks and then
+    cites it; this binds the two, insert-invariantly (no line number is asserted here).
+    """
+    source = (REPO / _ENTITY_READS).read_text(encoding="utf-8")
+    start = source.index(_ENTITY_READS_BLOCK_START)
+    block = source[start : source.index(_ENTITY_READS_BLOCK_END, start)]
+
+    table = {(module, line): locus for module, line, locus in _ENTITY_READS_ROUTE_CITES}
+    modules = {module for module, _, _ in _ENTITY_READS_ROUTE_CITES}
+
+    bullets = re.split(r"(?m)^\s*#\s+\* ", block)[1:]
+    assert len(bullets) >= 6, f"expected the enumeration's bullets, parsed {len(bullets)}"
+
+    wrong: list[str] = []
+    for bullet in bullets:
+        name = re.search(r"`([A-Za-z_][A-Za-z0-9_.]*)`", bullet)
+        cite = re.search(r"([A-Za-z_][A-Za-z0-9_/.\-]*\.py):(\d{2,})", bullet)
+        if not name or not cite:
+            wrong.append(f"bullet without a `name` + `file:line` pair: {bullet.strip()[:70]!r}")
+            continue
+        hits = _entity_reads_module_for(cite.group(1), modules)
+        if len(hits) != 1:
+            wrong.append(f"`{cite.group(1)}` matches {sorted(hits) or 'no table module'}")
+            continue
+        locus = table.get((hits[0], int(cite.group(2))))
+        if locus is None:
+            wrong.append(f"{hits[0]}:{cite.group(2)} is cited but is not a graded table row")
+            continue
+        named = name.group(1)
+        if named != locus and not named.endswith(f".{locus}"):
+            wrong.append(f"prose names `{named}` but {hits[0]}:{cite.group(2)} is `{locus}`")
+
+    assert not wrong, "the prose binds a locus name to an address that is a different locus:\n" + "\n".join(wrong)
