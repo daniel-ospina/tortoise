@@ -230,10 +230,11 @@ version: 1
 # from the single `core` registration that fold added (the pool is a SET, so a registration is one
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
-# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (three added
-# `core` rows, reverse difference empty binding). A second statement of the same span is how this
-# block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
-# class it polices, so it is not restated here.
+# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (EMPTY: `main`
+# registers all three of the rows this lane had added, so `set(fast_pool(head)) - set(fast_pool(main))`
+# is `[]` in both directions and this fold ADOPTS `main`'s rows). A second statement of the same span
+# is how this block came to assert one delta twice, in disagreement, with no arm grading either: the
+# exact rot class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
@@ -265,9 +266,13 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; at THIS head the pool gains THREE `core` rows (stated once, above) and none of them
-# carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
-# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
+# fold's reading; at THIS head the pool's delta over `origin/main` is EMPTY (stated once, above) — so
+# no `core` row is gained here — while the two `durations` rows for `tests/test_15097_one_walk.py` and
+# `tests/test_core_state_decls_11927.py` ARE keys this lane added and `origin/main` does not carry
+# (measured: those two keys and no others differ between the maps, both at the flat `2.0`).
+# An earlier cut of this sentence claimed the map delta was EMPTY as well — that was the other half of
+# the same error, because a registered file with no key leaves a `durations` hole the map cannot show,
+# and the LOWERING those two rows prevent is the whole reason they are here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
