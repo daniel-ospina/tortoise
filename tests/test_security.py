@@ -85,6 +85,30 @@ class TestValidateRelType:
         missing = inventory - KNOWN_REL_TYPES
         assert not missing, f"Edge types used in code but missing from KNOWN_REL_TYPES: {missing}"
 
+    def test_known_rel_types_covers_the_writable_structural_vocabulary(self):
+        """The half the INVENTORY scan cannot see (#15147 S4, measured).
+
+        The scan above greps LITERAL `-[:TYPE]` spellings, and the structural
+        mint interpolates its type (`MERGE (s)-[:{predicate}]->(t)` in
+        `projection/edges.py::create_edge`) — so a predicate added to
+        `_VALID_EDGE_PREDICATES` without a `KNOWN_REL_TYPES` row is invisible to
+        it. That is not cosmetic: `rebuild_all`'s `DirectEdgeCreated` fold calls
+        `validate_rel_type` on every journaled edge type, so the divergence is
+        *live write succeeds, replay RAISES* — a recovery path that fails on the
+        journal it exists to restore.
+
+        Measured while landing this predicate: `consideredIn` written live,
+        `rebuild_all` → `ValueError: Invalid relationship type: 'consideredIn'`,
+        with this suite green.
+        """
+        from tortoise.projection.edges import _VALID_EDGE_PREDICATES
+
+        missing = set(_VALID_EDGE_PREDICATES) - KNOWN_REL_TYPES
+        assert not missing, (
+            "predicates the structural mint can WRITE but the replay validator "
+            "would REFUSE — a journal carrying one makes `rebuild_all` raise: "
+            f"{sorted(missing)}")
+
 
 # ── validate_entity_type ───────────────────────────────────────────────────
 

@@ -169,10 +169,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs ten shards at 795.2 s (a, b, d, e, f, h, i, j, k, l) and two at 795.3 s (c, g), so
-# `ceil(795.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eight shards at 796.0 s (b, c, e, f, g, h, j, k) and four at 795.9 s (a, d, i, l), so
+# `ceil(796.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.3 = 2.0370) on every one of the twelve shards, so the two agree by construction
+# (1620 / 796.0 = 2.0352) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -5819,6 +5819,7 @@ surfaces:
   # rglobs every `tests/test_*.py` and redded `manifest-integrity`, while
   # `select()` never chose the file -- so its legs ran in NO CI leg at all.
   - test_9553_class4_structural_edge_records.py
+  - test_15147_participation_predicate.py
   - test_7951_create_point_outbox.py
   # #9124 (the THIRD door): the projection's WRITE HANDLE (`proj.g`,
   # `_GuardedGraph`) refuses a mutating statement outside a declared scope, on
@@ -12290,6 +12291,7 @@ surfaces:
   # rglobs every `tests/test_*.py` and redded `manifest-integrity`, while
   # `select()` never chose the file -- so its legs ran in NO CI leg at all.
   - test_9553_class4_structural_edge_records.py
+  - test_15147_participation_predicate.py
   - test_7951_create_point_outbox.py
   # #7951 (increment 2, the revision door): `update_point` appends its
   # `PointRevised` record BEFORE the cache write. Same subjects as the
@@ -15129,6 +15131,7 @@ durations:
   test_9079_onboarding_declared_lane.py: 1.4  # #9079: **15 tests**, 6.12 s wall at the #9256 review-fix head (embedded carve-out lane, `--junitxml` sum of `testcase/@time` 5.85 s; warm re-reads 6.25 / 6.63 s wall, max single test 2.44 s) — the count is 14 when the row was written and this PR's `test_a_peer_projection_opening_mid_walk_is_not_attributed_to_this_lane` is the +1, a second embedded SDK the fixture now builds. WEIGHT WAS raised 3.6 -> 6.2 to that coldest reading and never corrected downward at the time (same convention as the rows above: an under-weight starves a loaded shard leg); the 2026-11-16 census replaced that declaration with 0.7, and the 2026-11-23 census re-based it to `0.5` — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.5
   test_9553_class4_structural_edge_carrier.py: 2.9  # Count RE-DERIVED at the #9827 review head (`--collect-only` is the authority): 9 test functions / 11 collected cases -- an earlier revision of this note said "9 tests", and the third #9553 review round (P3) measured that drift. The 12.0 weight WAS unchanged at the time of that derivation and was NOT the reading: this file's local pytest session is dominated by the once-per-session embedded-fixture cost, which `#3400` attributes to no file (measured in the carve-out lane, 11 passed in 140.92 s of which 130.13 s is the FIRST test's `call` -- the session's first-graph setup -- leaving ~4.4 s across the other ten). Re-derive both from the first post-merge CI run that includes it — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 12.0 — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 1.6
   test_9553_class4_structural_edge_records.py: 9.1  # Count RE-DERIVED at the #9835 fix head (`--collect-only` is the authority): 21 test functions / 21 collected cases (no parametrized legs). The 14.0 weight it carried was a PLACEHOLDER, not a reading: like its carrier sibling above, this file's local session is dominated by the once-per-session embedded-fixture cost (`#3400` attributes that to no file), so the wall clock here is not this file's work. The 2026-11-16 junit-census sweep has since replaced it with the reading beside this note — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 9.3
+  test_15147_participation_predicate.py: 9.0  # #15147 S4 — 7 test functions / 7 collected, no parametrization. A floor, not a cap: local reading 8.93 s wall at this head (the suite's first `create_point` pays the once-per-process lazy embedding load, #3429, so a warmer or colder box moves it). One case drives `rebuild_all`, which dominates. ⚠️ Do NOT read this as a measurement of other boxes — re-derive from the first post-merge CI run that includes it.
   test_9079_edge_lane_declared.py: 2.0  # Local embedded-lane wall readings at this head: 15.3 s, 22.4 s, 12.2 s and 6.7 s over four runs (12 test functions / 13 collected when this row was written — `test_a_read_on_this_path_is_not_declared` is parametrized over BOTH declared mints; fleet load varies). ⚠️ COUNT re-derived at the #9256 review-fix head: **13 test functions / 14 collected**, the +1 being this PR's `test_a_peer_projection_opening_mid_walk_is_not_attributed_to_this_lane`, which builds a SECOND embedded SDK. The 18.0 WEIGHT WAS not re-derived from this box: a re-read here gave 82.99 / 90.19 s of testcase/@time with ONE test, `test_every_edge_mint_declares_its_lane`, at 76.32-86.13 s — ~5x the 18 s this row recorded for the same walk — which is the lazy embedding-model fetch/load the note below already names (the run logs an unauthenticated HF Hub request), i.e; the #3429 rule. Re-derive BOTH the count and the weight from the first post-merge CI run that includes it. ⚠️ The testcase/@time sum is ~18 s on a host with a warm model cache, NOT the wall clock — the first `create_point` in a process pays the one-time lazy embedding load (the same weight the #9123 row documents), and the fixture is per-test — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 4.6
   test_write_op_reachability.py: 1.4  # #8135: 43 tests + 1 xfail, 3.25s wall (same convention) — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 3.3 — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 3.0
   test_capture_loop_responsiveness.py: 60.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 37.4

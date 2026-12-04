@@ -64631,10 +64631,16 @@ class TortoiseSDK:
 
         ``relation`` must be one of the typed structural relations:
         performs, produces, uses, authoredBy, ownedBy, managedBy, hasMember,
-        holdsRole, memberOf, reportsTo, participatesIn, hasPart, related,
-        dependsOn, references, wasDerivedFrom, aboutSubject, aboutObject,
-        aboutEvent, aboutDocument, aboutSource, aboutAction
+        holdsRole, memberOf, reportsTo, participatesIn, consideredIn, hasPart,
+        related, dependsOn, references, wasDerivedFrom, aboutSubject,
+        aboutObject, aboutEvent, aboutDocument, aboutSource, aboutAction
         (``from``/``to`` are Python keywords — mapped to from_id/to_id).
+
+        ``consideredIn`` (#15147 S4) is the decision menu —
+        ``(any entity)-[:consideredIn]->(:Event)``, one edge per weighed option,
+        no properties. Its role (selected / rejected / considered) is DERIVED
+        from the decision's ``outcome`` slot, never stored
+        (``decide_wiring.participation_roles``).
 
         Returns {edge: {relation, from, to}, created: bool, nudges: [...]} — plus
         ``relation_declaration`` and ``warnings`` when the pair leg has a

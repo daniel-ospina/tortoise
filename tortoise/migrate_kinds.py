@@ -129,13 +129,56 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # therefore not migrated; deciding point→object relocation is the same
     # follow-up the `bug` note below carries (#2786).
     ("requirement",  "product-strategy:requirement",  "object"),
+    # #15147 S11: the four product-strategy option/STATE kinds are objectKinds
+    # now (`packs/product-strategy/manifest.yaml` ontology.objectKinds), so
+    # their rows live on the OBJECT arm — exactly as `requirement`'s does above
+    # (#7848 owner ruling, the precedent `LEGACY_KIND_ALIASES` cites).
+    #
+    # ⛔ THESE ROWS WERE ON THE POINT ARM UNTIL #15147 AND THAT WAS A P0. The
+    # third element is the ENTITY TYPE, and `_do_migrate` turns it into a LABEL
+    # via `ENTITY_LABELS`, so a `point` row emits
+    # `MATCH (n:Point {pointKind: $old}) SET n.pointKind = $new` — a raw-Cypher
+    # re-typing of rows INTO `:Point {pointKind: 'product-strategy:useCase'}`, the
+    # exact spelling S11 retired. `_POINT_KINDS_REMOVED` refuses NEW writes of the
+    # point spelling, and no door screens this writer (by design, #9068), so the
+    # model was violated by its own migration script — the one writer that could
+    # still manufacture the retired shape.
+    #
+    # ⛔ AND THE ROWS DO NOT RELOCATE A LEGACY `:Point`. This is #7848's rule,
+    # restated because it is the part that looks like an omission: `_do_migrate`
+    # SETs a kind property and cannot move a node between labels, so a stored
+    # `:Point {pointKind: 'useCase'}` is left AS-IS.
+    #
+    # ⛔ WHAT KEEPS IT READABLE IS *NOT* `LEGACY_KIND_ALIASES` (this comment
+    # claimed that until #15173's review F1, and the claim was false in the
+    # dangerous direction: it named a mechanism as the reassurance for a gap it
+    # does not cover). That dict has exactly three entries — `requirement`,
+    # `product-strategy:requirement`, `deployment` — and NONE of the four kinds
+    # moved here is one of them. The mechanism that does reach the legacy row is
+    # the BARE-SPELLING rule in `PackRegistry.expand_kind`/`read_filter_kinds`:
+    # `expand_kind('useCase')` returns `['useCase', 'product-strategy:useCase']`
+    # because `bare_inherits` maps a bare kind to its namespaced forms.
+    # ⛔ AND THAT RULE IS ONE-DIRECTIONAL ON PURPOSE (#6146; the comment on
+    # `bare_inherits` in `pack_registry.py` calls the asymmetry the negative
+    # control's anchor): the namespaced bucket gains nothing back, so
+    # `expand_kind('product-strategy:useCase')` is that spelling alone. So a read
+    # keyed on the PACK spelling does NOT see the stored bare `pointKind`, and an
+    # Object-family read does not either — the legacy row carries `pointKind`
+    # (never `objectKind`) and is labelled `:Point`. The legacy point therefore
+    # SURVIVES but is visible only to bare-spelling reads; whether that gap should
+    # be repaired is #2786's cross-layer work, not a migration row's.
+    ("useCase",      "product-strategy:useCase",      "object"),
+    ("jobToBeDone",  "product-strategy:jobToBeDone",  "object"),
+    ("userJourney",  "product-strategy:userJourney",  "object"),
+    ("valueProposition", "product-strategy:valueProposition", "object"),
 
     # ── Point kinds ────────────────────────────────────────────────────
-    ("useCase",      "product-strategy:useCase",      "point"),
-    ("jobToBeDone",  "product-strategy:jobToBeDone",  "point"),
-    ("userJourney",  "product-strategy:userJourney",  "point"),
+    # `workflow` and `technicalDebt` stay POINT rows: `technicalDebt` is a
+    # declared dev pointKind (`packs/dev/manifest.yaml`). `workflow`'s pack
+    # spelling is not declared by any pack at this head — a pre-existing
+    # inconsistency recorded in #15147's PR sweep, deliberately NOT changed here
+    # (whether `workflow` is a kind at all is not this issue's decision).
     ("workflow",     "product-strategy:workflow",     "point"),
-    ("valueProposition", "product-strategy:valueProposition", "point"),
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
     # landing) — a legacy bug POINT can no longer be re-typed dev:bug point
     # (commit-schema calibration). Legacy dev:bug points pre-date the re-
