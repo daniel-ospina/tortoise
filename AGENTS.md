@@ -113,6 +113,44 @@ Your role is to work within the skills and processes framework we have explicitl
 
 ---
 
+## ⛔ HARD RULE: Tests prove the product works, at the coarsest sensible grain
+
+Owner ruling (2026-12-03): *"A test that has failed is not necessarily a good test. We don't need
+mega-granular tests because agents can find bugs relatively well. The point is test coverage across the
+functionality, so e.g. 10 overly granular tests are worse than 1 bigger test, as the mega-granular tests can
+have failed but might be testing for a specific design (the code should be the design) rather than for an
+output/functionality."*
+
+**The code IS the design.** A test asserts an **output or a functionality**; the implementation under it is
+free to change. A test that constrains *how* something is built is not coverage — it is a second, worse copy
+of the design, and it fails whenever the design legitimately improves.
+
+- **One test per functionality, at the largest sensible grain.** Ten granular tests describing one behaviour
+  are worse than one test asserting it: each facet is a design assertion, and any of them can red for a
+  reason that is not a defect.
+- **"It caught a bug once" is not evidence to keep it** — the bug may have been the test's own assumption
+  about the design. ⛔ Do not use a past failure to justify a test.
+- **Coverage is counted in behaviours, never in assertions.** Under-covered = a user-visible behaviour has no
+  test. Over-covered = the same behaviour has five design-shaped ones.
+- **Keep:** functionality/output coverage; data-loss, security and integrity invariants; customer contract
+  surfaces (MCP/SDK calls, the write path, search, onboarding).
+- **Delete or collapse:** shape-pinning (key order, log wording, mock call counts, helper signatures),
+  several granular tests for one behaviour (**collapse into one**), tests that exist only to satisfy another
+  gate, and fixtures encoding the output of a known defect.
+- ⛔ **Never delete coverage to make CI green** — that is the opposite failure, and it ships bugs.
+- **Measure before deleting.** Report **per-file wall time**, not a test count; a 900 s file and a 0.2 s file
+  are both "one file", and any stale cost figure must be re-measured rather than quoted.
+- ⛔ **The treadmill:** a test whose only job is to verify another test's plumbing (or a guard that exists to
+  satisfy a guard) is the bloat this names. Fix the seam, or delete the guard — do not add a third layer to
+  watch the second.
+- **Before deleting a test, read `docs/ONTOLOGY.md`.** Some tests hold the ontology rather than pinning
+  design; those stay. If a test and the doc disagree, research which one is right.
+
+Source of truth: agent-infra PR #4318 (the same rule is in `AGENTS.md` and `templates/AGENTS.base.md`).
+Tracking issue for the cleanup this enables: tortoise #14948.
+
+---
+
 ## ⛔ HARD RULE: Fix Broken Infrastructure — Never Silently Work Around It
 
 **When a dependency is broken (MCP server down, database unreachable, API returning errors, connection failing, auth broken), you MUST fix the root cause OR get explicit human authorization to change the plan/workflow.** Do NOT silently change approach, point at a different backend, enable a fallback, or "make it work" with a workaround without either (a) fixing the actual breakage, or (b) human sign-off on the change.
