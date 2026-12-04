@@ -33,7 +33,8 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    (`:5800`), whose step 1 — "Give the role a login credential, once, out of band" (`:5827`) — runs
    `ALTER ROLE tortoise_record_app LOGIN` at `:5844`; that box's role was
    granted it on 2026-10-26, `#9548`. ⛔ Not `## Secrets Matrix` (`:4743`): that is the
-   table of secret NAMES, and the procedure lives under the heading above it — the migration's own
+   table of secret NAMES, and the procedure lives under a different heading 57 lines BELOW
+   it, `### The record's connecting role` (`:5800`) — the migration's own
    decision text names that same section. So step 2's `psql -U tortoise_record_app` and step 4's DSN are
    only reachable **after** that one operator step — on a migrations-only database the first fails with
    `FATAL: role "tortoise_record_app" is not permitted to log in`. The tables, constraints, role and

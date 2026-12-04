@@ -895,7 +895,6 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "exempt", "skips", "omit", "exclude", "ignore", "absent",
         "contributes nothing", "no such", "asks nothing", "nothing of it",
     )
-
     def _claim_window(text, start, cap=600):
         """The CLAIM's own sentence, starting at index *start*: to the next `. `.
 
@@ -924,9 +923,18 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
                 break
             idx = j + 2
         win = rest[:idx] if idx else rest
+        # Stop early at a DIFFERENT backticked label ONLY when it starts a new
+        # clause (`. ` / `; ` before it): a contrast sentence about another label
+        # is genuinely another claim, but a contrast INSIDE this sentence is not —
+        # round 6 measured that an unconditional cut deleted a same-sentence
+        # denial (`…counts it — unlike `:Tag`, it gets no identity row — while…`).
         k = win.find("`:", 2)
-        if k > 0:
-            win = win[:k]
+        while k > 0:
+            prefix = win[max(0, k - 3):k]
+            if prefix.endswith(". ") or prefix.endswith("; "):
+                win = win[:k]
+                break
+            k = win.find("`:", k + 1)
         return win.lower()
 
     def _asserts_projected_as_source(text, what):
@@ -988,44 +996,63 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     assert "node_key" in flat_help, (
         "the help must state the (label, key) keying that makes the operand a "
         "per-(label,key) count rather than a node count", help_text)
+    # ⛔ AND THE ROW RULE ITSELF IS PINNED. Round 6 measured that mutating
+    # "holds ONE row per (label, key) the PROJECTION filed" to "holds ONE row per
+    # node" left the suite green on BOTH surfaces — the same falsehood this round
+    # fixed in the docs, free to return in the two texts an operator reads.
+    assert "(label, key)" in flat_help, (
+        "the help's row rule must be the (label, key) FILED rule — 'one row per "
+        "node' is false in both directions and is exactly what the docs were "
+        "corrected away from", help_text)
+
+    def _tag_claim(window, what):
+        """`:Tag` contributes NO identity row — polarity AND no take-back.
+
+        Three measured escapes past earlier cuts: a bare substring match
+        (`"not" in "noted"`), a bare negation word ("gets no special treatment
+        and does file a row"), and a clause that states the true fragment then
+        denies it ("has no row of its own but the record files one anyway").
+        So: a filing/counting verb taking `no`/`nothing`, or `no`/`nothing` + a
+        row-ish noun, or `not filed/counted/written` — AND no affirmative filing
+        anywhere in the window.
+        """
+        assert re.search(
+            r"\b(?:files?|writes?|contributes?|holds?)\s+(?:no|nothing|none)\b"
+            r"|\b(?:gets?|has)\s+no\s+(?:\w+\s+)?(?:row|identity|entry|record|count)\b"
+            r"|\bno\b[^.;]{0,24}\bidentity\b"
+            r"|\b(?:not|never)\s+(?:filed|counted|written|stored)\b",
+            window,
+        ), (
+            f"{what} must say a `:Tag` contributes NO identity row (there is no "
+            "`tag` table in NODE_TABLES)", window)
+        assert not re.search(
+            r"\b(?:files?|writes?|holds?|has|gets?)\s+(?:a|an|one)\b", window,
+        ), (
+            f"{what} takes the `:Tag` claim back with an AFFIRMATIVE filing — "
+            f"the record contradicts it", window)
+
+    def _tag_windows(text):
+        """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
+        return [w.split(":document")[0]
+                for w in _after_all(text, ":Tag")]
+
+    def _after_all(text, needle):
+        low = text.lower()
+        start = 0
+        out = []
+        while True:
+            i = low.find(needle.lower(), start)
+            if i < 0:
+                return out
+            out.append(text[i:i + 260].lower())
+            start = i + 1
+
     _asserts_projected_as_source(flat_help, "the help")
-    # The `:Tag` claim is read only up to the NEXT claim (`:Document`) and up to
-    # the explanatory parenthetical, and the non-contribution token must be a
-    # WORD. Two measured ways past the first cut: a bare substring match is
-    # satisfied by "`:Tag` is the label noted above" (`"not" in "noted"`), and a
-    # window that runs into "(there is no `tag` table …)" is satisfied by the
-    # `no` in the EXPLANATION while the clause itself asserts the opposite
-    # ("…is the label noted and files a row (there is no `tag` table)").
-    _tag_win = _after(flat_help, ":Tag").split(":document")[0].split("(")[0]
-    # ⛔ POLARITY, not a negation word. `\b(?:none|no|not|never|zero)\b` is
-    # satisfied by "`:Tag` gets no special treatment and does file a row" —
-    # measured at 30 passed — so the pin names the non-contribution itself: a
-    # filing/counting verb taking `no`/`nothing`, or `no`/`nothing` + a
-    # row/identity/entry/record/count noun, or a `not filed/counted/written`.
-    assert re.search(
-        r"\b(?:contributes?|files?|gets?|has|writes?|holds?)\s+(?:no|nothing)\s+"
-        r"(?:\w+\s+)?(?:row|identity|entry|record|count)\b"
-        r"|\b(?:no|nothing)\s+(?:\w+\s+)?(?:row|identity|entry|record|count)\b"
-        r"|\b(?:not|never)\s+(?:filed|counted|written|stored)\b"
-        r"|\bcontributes?\s+none\b",
-        _tag_win,
-    ), (
-        "the help must say a `:Tag` contributes NO identity row (there is no "
-        "`tag` table in NODE_TABLES); a mere negation word is not that claim — "
-        "\":Tag` gets no special treatment and files a row\" must red",
-        _tag_win)
-    # …and the clause may not take the claim back in the same breath: "`:Tag` has
-    # no row of its own BUT the record files one anyway" states the true fragment
-    # and then denies it (measured), so an AFFIRMATIVE filing in the same window
-    # reds alongside it.
-    assert not re.search(
-        r"\b(?:files?|writes?|holds?|has|gets?)\s+(?:a|an|one)\s+(?:\w+\s+)?"
-        r"(?:identity\s+)?row\b",
-        _tag_win,
-    ), (
-        "the `:Tag` clause both denies and affirms a row — the affirmation is "
-        "the claim the record contradicts",
-        _tag_win)
+    # The `:Tag` claim is read only up to the NEXT claim (`:Document`) — a window
+    # that runs into "(there is no `tag` table …)" is satisfied by the `no` in
+    # the EXPLANATION while the clause itself asserts the opposite.
+    for _tag_win in _tag_windows(flat_help):
+        _tag_claim(_tag_win, "the help")
     # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
     # literally; the caution beside it is pinned by keyword, not by sentence.
     assert "labels(n)[0]" in flat_help, (
@@ -1044,6 +1071,16 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # labels"` reds an honest re-cut to "over the six" — measured — which is
     # precisely what this file's own `_after` docstring forbids.
     assert "resident" in rendered and "six" in rendered.lower(), rendered
+    # ⛔ AND THE WARNING'S OWN CLAIMS ARE GRADED, not just the help's. Round 6
+    # measured two mutations green here: "one row per (label, key)" → "one row per
+    # graph node", and the `:Tag` sentence → "HAS its own identity" — a false
+    # statement about `:Tag` in the text printed immediately before an operator
+    # arms #13989's irreversible eviction.
+    assert "(label, key)" in rendered, (
+        "the warning's row rule must be the (label, key) FILED rule; 'one row per "
+        "graph node' is the reading the tool forbids", rendered)
+    for _tag_win in _tag_windows(rendered):
+        _tag_claim(_tag_win, "the warning")
     for label in labels:
         assert label in rendered, (
             "the warning must name the axis it compared on, or the operator "

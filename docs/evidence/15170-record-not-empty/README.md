@@ -300,9 +300,13 @@ So the two conclusions do not move:
   the projection FILED** under one of the six labels that index records — Point, Event, Subject,
   Object, Source, Session — which is **not** "one row per node": a node of those six the record
   never filed has ZERO rows, which is this tool's own premise, and a node filed under two of them
-  has two) beside `--graph-resident` counted over those same six — and warns when the record holds
-  FEWER of those rows than the graph has. ⛔ Both halves of that axis are load-bearing and neither
-  is "every node":
+  has two) beside `--graph-resident`, which must be stated on that SAME axis — how many identity
+  rows the graph's nodes would file under those same six — and warns when the record holds FEWER of
+  those rows than the graph has. ⛔ A six-label NODE COUNT is a FLOOR, not that number, and its
+  error runs in the direction that HIDES a shortfall: a bare `:Document` is projected as a `Source`,
+  so the record files a row for it while a node count scores 0, and every such omission makes the
+  count smaller — `row count < resident` stays silent over a real gap. ⛔ Both halves of that axis
+  are load-bearing and neither is "every node":
   `node_identity.node_label` is CHECK-restricted to those six
   (`supabase/migrations/20261012000001_record_event_stream.sql:55`) and a graph also holds labels that
   get NO identity row — `:Tag` has no `tag` table in `NODE_TABLES`, so "the record holds no
@@ -334,12 +338,17 @@ migrations deliberately do not do.
 
 ```bash
 # `--graph-resident` is supplied BY THE CALLER: the tool counts the RECORD and has no
-# graph handle, by design (one instrument, one store). Take it from the graph's node
-# counts over the SAME six labels `node_identity` indexes, not just Points:
-#   Point, Event, Subject, Object, Source, Session
-# ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: those six are the labels the record
-# indexes (its CHECK, `supabase/migrations/20261012000001_record_event_stream.sql:55`),
-# so a Point-only residency is satisfied while Event/Session/Source rows are missing — the
+# graph handle, by design (one instrument, one store). Supply the figure on the RECORD's
+# axis — how many identity rows the graph's nodes would file under those same six labels
+# (`node_identity`'s CHECK: Point, Event, Subject, Object, Source, Session).
+# ⚠️ A six-label NODE COUNT is a FLOOR, not that number, and the error runs in the
+# direction that HIDES a shortfall: a bare `:Document` node is projected as a `Source`,
+# so the record files one row for it while the node count scores `0` (its label is
+# neither `Source` nor one of the other five), and every such omission makes the count
+# smaller — so `row count < resident` stays SILENT over a real gap. That is why the
+# warning calls itself a floor.
+# ⚠️ A `MATCH (n:Point)` count is the WRONG dimension: it grades ONE label, so a
+# Point-only residency is satisfied while Event/Session/Source rows are missing — the
 # shortfall warning goes silent — and a tenant with no Point at all yields `0`, which reads
 # as "the graph is empty too". `:GraphEvent` is absent from `node_identity` by design
 # (`tortoise/event_record.py:38`), so a label-agnostic `MATCH (n)` over-counts instead.
