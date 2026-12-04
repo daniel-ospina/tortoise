@@ -575,13 +575,13 @@ def _binds_through_an_import(tree: ast.AST, name: str) -> bool:
     name would have to be spelled by the star import to matter.
     """
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            if any((alias.asname or alias.name.split(".")[0]) == name
-                   for alias in node.names):
-                return True
-        elif isinstance(node, ast.ImportFrom):
-            if any((alias.asname or alias.name) == name for alias in node.names):
-                return True
+        if isinstance(node, ast.Import) and any(
+                (alias.asname or alias.name.split(".")[0]) == name
+                for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and any(
+                (alias.asname or alias.name) == name for alias in node.names):
+            return True
     return False
 
 
