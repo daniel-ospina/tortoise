@@ -153,64 +153,23 @@ version: 1
 # `_pipeline_stages34.py`, and `main`'s `tests/test_13094_graphevent_record_home.py` and
 # `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
-# measured by the set difference below, not this PR's —
+# measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), beside `main`'s
 # own `tests/test_15170_record_tenant_count.py` (`core`, #15198 — the `#15170`
 # tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) and `main`'s
 # `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
 # pin; it holds NO `durations` entry, so it takes the header default) — the verb
-# packs ten shards at 794.4 s (a, b, c, d, e, g, h, i, j, l) and two shards at 794.5 s (f, k), so
-# `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 795.5 s (a, h, i, j, k, l) and six at 795.6 s (b, c, d, e, f, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
-# packs ten shards at 795.2 s (a, b, d, e, f, h, i, j, k, l) and two at 795.3 s (c, g), so
-# `ceil(795.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.3 = 2.0370) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS
 # the pool (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
 # `tests/test_12582_kind_typeerror.py`) and the ONE row IT ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
-# that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
-# this clause called them "this PR's delta", which is false and is the same possessive
-# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's POOL delta is THREE added `core`
-# registrations and nothing retired: `tests/test_15147_decision_state_table.py` and
-# `tests/test_15147_event_lifecycle.py` (this lane's own), plus
-# `tests/test_15170_record_tenant_count.py` — `main`'s file, which `main` shipped UNREGISTERED, so
-# `manifest-integrity` was red there and this diff registers it rather than leaving the gate red.
-# None of the three is a weight row — a REGISTRATION is not a row, so each takes
-# `DEFAULT_FAST_WEIGHT` until a push-to-main junit sweep weighs it — and the reverse
-# difference (`set(fast_pool(main)) - set(fast_pool(head))`) is EMPTY. ⛔ THE TWO POOLS ARE NOT
-# EQUAL, so this tree's emission is NOT `main`'s: the emission clause at the head of this block is
-# re-derived from THIS tree, and the two added files are packed into the existing hulls, moving the
-# worst shard by a fraction of a second while the 27 m watchdog is unchanged. `main` had already
-# taken the `ep` row (`tests/test_15147_ep_scenario.py`) and `#10893`'s row (`#15081`, `1cae28f4b5`)
-# before this head was cut, so neither is part of this delta. ⛔ THIS CLAUSE
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is EMPTY IN BOTH DIRECTIONS
-# — the set and its reverse both return `[]` — because the ONE row #15198's manifest repair
-# classifies (`tests/test_15170_record_tenant_count.py`) is `main`'s own landing and sits in BOTH
-# pools here, and `durations` differs by NOTHING in either direction (measured: the
-# keys-only-head, keys-only-main and VALUE-diff sets are all `[]`).
-# ⛔ THE TWO POOLS ARE EQUAL, so this tree's emission IS `origin/main`'s — and the equality of the
-# MANIFEST does not by itself prove the equality of the EMISSION, which is why that half is taken
-# with the verb: `--emit-push-matrix` prints the SAME split on both trees at this head, because this
-# fold took `main`'s `tools/ci_selection.py` and its whole manifest data region. NO bin moves.
-# ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
-# row", its "the bins differ from `main`'s"); each was true only on the PRE-FOLD head, whose base
-# predated `main`'s own registration of that row. The `#10893` row that arrived
-# meanwhile is `#15081`'s (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the
-# emission above includes" either. ⛔ THE SET DIFFERENCE SPELLED
-# `set(fast_pool(head)) - set(fast_pool(main))` is the only form this clause uses, and the reading is
-# stated ONCE — in the head-delta paragraph below, because a second statement of the same span is the
-# splice this block polices.
-# ⛔ What that means for the emission is narrower than it used to read: EVERY row either
-# landing named is on both sides, so none of them re-packs a bin here. THIS tree's bins are
-# `origin/main`'s own — with no exception — and `--emit-push-matrix` on both trees
-# is where the two splits are measured — not restated here. ⛔ THIS CLAUSE
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of this clause called them
 # "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade. ⛔ THE SET
@@ -3802,6 +3761,16 @@ surfaces:
   - test_14924_nand_constraint.py
   - test_14984_certified_census.py
   - test_15097_one_walk.py
+  # ⛔ ANCHORED HERE, not appended at the end of `core`, ON PURPOSE: four sibling PRs
+  # (#15204/#15208/#15209/#15210) register this same row at THIS position. `config/ci-surfaces.yml`
+  # carries `merge=union` (#5373), and `duplicate_entries` documents the measured rule that the SAME
+  # row at two DIFFERENT positions survives as TWO rows — so matching the anchor is what makes a fold
+  # DEDUPE instead of redding `manifest-integrity` on whoever lands second.
+  # ⛔ IDENTICAL SPELLINGS ONLY, and this is MEASURED with git's own union merge: bare ↔ bare at one
+  # anchor collapses to ONE row, while bare ↔ `- test_15170_record_tenant_count.py  # <note>` yields
+  # TWO and `duplicate_entries` reds `core: test_15170_record_tenant_count.py`. #15208 is the one
+  # sibling that spells the row WITH an inline comment plus continuation lines, so IT must drop that
+  # comment (or be folded in by hand) — matching the anchor alone does not rescue that pair.
   # #15147 (S2+S3): the Event-lifecycle reversal and the decision state table. Registered
   # here because `classify_test_file` is EXACT membership over the surfaces (no glob, no
   # prefix, no fallback): an unregistered file is selected by NO leg on any diff AND
