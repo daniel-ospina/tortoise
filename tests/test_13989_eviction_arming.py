@@ -1351,10 +1351,10 @@ def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypa
     # alone moved nothing a suite looked at: before the assertions below existed,
     # `"evicted_main_pass": len(gone) if execute else None` was green. This is the
     # arm where the executor's 2,000 and the bounded probe's 2 both appear, so it is
-    # the arm that tells them apart. A read-only run cannot: `len(gone)` there is 3
-    # or 4 against `report.removed` 0, but BOTH the correct field and a `len(gone)`
-    # mutant publish `None`, so those arms cannot distinguish the correct field from
-    # THAT mutant. And the 3-key arm above compares the field to a `report.removed`
+    # the arm that tells them apart. A read-only run cannot: the mutant's own
+    # `else None` branch makes it publish `None` there too, so no read-only arm —
+    # whatever its `gone` population — can distinguish the correct field from THAT
+    # mutant. And the 3-key arm above compares the field to a `report.removed`
     # that is *also* 3 — which is why the defect was invisible there.
     assert evidence["evicted_main_pass"] == out["report"]["removed"] == 2000, (
         "the main-pass figure must read the EXECUTOR's count; `len(gone)` would "
@@ -1547,10 +1547,20 @@ def test_the_SUM_coalesces_a_None_from_the_NON_VACUITY_arm_too(monkeypatch):
     """⛔ THE SECOND ADDEND HAS ITS OWN `or 0` (attestation review, P3).
 
     `evicted_by_this_run` is `(getattr(report, "removed", 0) or 0) + (held.get("removed")
-    or 0)`. The row above pins the FIRST coalesce; this one pins the second, for a
-    non-vacuity arm that reports `None` where a number belongs. Both must coalesce, or
-    the sum raises `TypeError` — measured: with this coalesce dropped, this row fails
-    with `TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'`.
+    or 0)`. The row above pins the FIRST coalesce; this one drives the second, for a
+    non-vacuity arm that reports `None` where a number belongs, and the sum raises
+    `TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'` when it is
+    dropped.
+
+    ⛔ IT IS NOT THE SECOND COALESCE'S ONLY PIN, AND AN EARLIER CUT OF THIS
+    DOCSTRING SAID IT WAS (attestation review, P3 — MEASURED). Dropping that `or 0`
+    on the PRE-PR test file reddens two rows that already existed
+    (`test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published`,
+    `test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED`): `2
+    failed, 63 passed`. What this row owns is the CONTRACT — and, since the
+    executor's `2` here differs from `len(gone)`'s `1`, its value assertions can
+    redden a `len(gone)` mutant, which the equal-numbered arms above cannot.
+
     `gone` is NON-EMPTY here on purpose: with nothing gone the
     call site never reaches `_non_vacuity`, and patching it would be dead code — the
     trap the no-`removed` row documents.
@@ -1569,9 +1579,12 @@ def test_the_SUM_coalesces_a_None_from_the_NON_VACUITY_arm_too(monkeypatch):
         graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
 
         def fake_make_room(*_a, **_kw):
+            # ⛔ `2`, NOT `_evicted_coordinates`' ONE gone key: equal numbers make
+            # every assertion below pass under a `len(gone)` mutant as well, which is
+            # the vacuous shape the 3-key arms above are documented as having.
             return types.SimpleNamespace(
-                removed=1, considered=1, errors=[],
-                as_dict=lambda: {"removed": 1, "considered": 1})
+                removed=2, considered=1, errors=[],
+                as_dict=lambda: {"removed": 2, "considered": 1})
 
         monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
         monkeypatch.setattr(
@@ -1595,8 +1608,8 @@ def test_the_SUM_coalesces_a_None_from_the_NON_VACUITY_arm_too(monkeypatch):
         tool._non_vacuity = non_vacuity_orig
     evidence = out["evidence"]
     assert out["execute"] is True, out["execute"]
-    assert evidence["evicted_main_pass"] == 1, evidence
-    assert evidence["evicted_by_this_run"] == 1, (
+    assert evidence["evicted_main_pass"] == 2, evidence
+    assert evidence["evicted_by_this_run"] == 2, (
         "the non-vacuity addend's `or 0` is what keeps a `None` there from raising "
         f"`TypeError`: {evidence}")
 
