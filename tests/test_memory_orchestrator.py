@@ -228,6 +228,34 @@ def _mock_db(graph_data: dict[str, list[list]]):
     return db
 
 
+def _capturing_db(graph_data: dict[str, list[list]]):
+    """Same as `_mock_db`, but also RECORDS every Cypher it is handed.
+
+    A mock that only answers canned rows cannot tell a right template from a
+    wrong one — the assertion has to be about the query the dispatcher actually
+    issues (`config/domain_manifest.yaml`'s `cypher_template`), which is what
+    `executed` holds.
+    """
+    db = MagicMock()
+    executed: list[str] = []
+
+    def _select_graph(name):
+        g = MagicMock()
+        data = graph_data.get(name, [])
+
+        def _query(cypher: str):
+            executed.append(cypher)
+            result = MagicMock()
+            result.result_set = data
+            return result
+
+        g.query = _query
+        return g
+
+    db.select_graph = _select_graph
+    return db, executed
+
+
 def test_dispatch_success():
     db = _mock_db({
         "episodic": [[[1, ["Event"], [["content", "evt1"]]]]],
@@ -573,6 +601,100 @@ def test_module_level_cross_domain_query():
     print("✓ module-level crossDomainQuery")
 
 
+# ── The domain template's kind arms (the read surface it exists to be) ──
+
+def _arm_of(cypher: str, prop: str) -> set[str]:
+    """The literal spelling list of one kind arm in a rendered template."""
+    import ast as _ast
+    import re as _re
+
+    match = _re.search(rf"p\.{prop} IN (\[[^\]]*\])", cypher)
+    assert match, f"the dispatched template has no `p.{prop} IN [...]` arm: {cypher}"
+    return set(_ast.literal_eval(match.group(1)))
+
+
+def test_domain_template_arms_cover_every_stored_spelling():
+    """#15147 post-merge review P2 (finding 1) — the template must find the rows
+    this tree WRITES, not only the ones it used to write.
+
+    The two arms test DIFFERENT properties (`p.pointKind IN […]`, `p.objectKind
+    IN […]`), so a spelling that sits in the OTHER arm matches nothing: the row is
+    returned by neither leg, and a caller cannot tell that from "the graph is
+    empty" — the wrong-empty class #11679 closed for every other read filter.
+
+    Two measured gaps, both silent before this test existed:
+      * `migrate_kinds` migrates `useCase`/`jobToBeDone`/`userJourney`/`workflow`/
+        `valueProposition` as **point** kinds, writing `pointKind:
+        'product-strategy:<k>'`. Those spellings were in the object arm only (or
+        nowhere), so **a migrated graph queried as empty**.
+      * `read_filter_kinds("workflow")` includes `core:workflow`, which the
+        extractor writes as an `objectKind` (`extractor_v2.CORE_OBJECT_KEYS`),
+        and the object arm did not carry it — the same wrong-empty, one kind over.
+
+    The expectation is DERIVED, never a copy of the manifest: the spellings come
+    from `PackRegistry.read_filter_kinds` (the registry's own stored-spelling set,
+    the same expander `tortoise/sdk.py::_summarize_structure` counts through) and
+    from `migrate_kinds.MIGRATIONS` (what the shipped command writes). The Cypher
+    asserted on is the string the db is actually handed, so this cannot pass
+    against a template nobody dispatches.
+    """
+    from tortoise.migrate_kinds import ENTITY_LABELS, MIGRATIONS
+    from tortoise.pack_registry import PackRegistry, default_packs_dir
+
+    registry = PackRegistry(default_packs_dir())
+    registry.load_all()
+
+    db, executed = _capturing_db({"product-strategy": []})
+    crossDomainQuery(["product-strategy"], "show JTBD", db)
+    assert len(executed) == 1, f"expected one dispatched query, got {executed}"
+    cypher = executed[0]
+    point_arm = _arm_of(cypher, "pointKind")
+    object_arm = _arm_of(cypher, "objectKind")
+
+    # The kinds this domain's arms name, i.e. the promoted set plus the two that
+    # were already state kinds before S11. `policy`/`concept`/`issue` are this
+    # domain's own legacy point kinds: no promotion, no migration row, no object
+    # declaration, so nothing below reaches them.
+    kinds = ("jobToBeDone", "useCase", "userJourney", "valueProposition",
+             "workflow", "requirement")
+
+    # 1. EVERY stored spelling of each kind sits in BOTH arms. A spelling
+    #    confined to one arm is unreadable on the other property.
+    missing: dict[str, dict[str, list[str]]] = {}
+    for kind in kinds:
+        spellings = set(registry.read_filter_kinds(kind))
+        assert spellings, f"read_filter_kinds({kind!r}) is empty — nothing to assert"
+        for prop, arm in (("pointKind", point_arm), ("objectKind", object_arm)):
+            gap = spellings - arm
+            if gap:
+                missing.setdefault(prop, {})[kind] = sorted(gap)
+    assert not missing, (
+        "the domain template cannot FIND rows this tree writes: a stored spelling "
+        "is missing from the arm for the property that carries it, so the row "
+        f"matches neither leg (a wrong-empty, #11679): {missing}. "
+        f"point arm={sorted(point_arm)} object arm={sorted(object_arm)}"
+    )
+
+    # 2. Every spelling the SHIPPED `migrate_kinds` command writes is in the arm
+    #    for the property it writes. `_do_migrate` compiles `(old, new, entity)`
+    #    to `MATCH (n:<label> {<kindProp>:$old}) SET n.<kindProp> = $new`, so the
+    #    arm that can see it is `ENTITY_LABELS[entity]`'s property.
+    misplaced = []
+    for old, new, entity in MIGRATIONS:
+        if old not in kinds:
+            continue
+        prop = ENTITY_LABELS[entity][1]
+        arm = point_arm if prop == "pointKind" else object_arm
+        if new not in arm:
+            misplaced.append((old, new, entity, prop))
+    assert not misplaced, (
+        "`migrate_kinds` writes these spellings and the template's arm for the "
+        f"property it writes does not carry them (a MIGRATED graph reads empty): "
+        f"{misplaced}"
+    )
+    print("✓ domain template arms cover every stored spelling")
+
+
 # ── Main ───────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -613,6 +735,7 @@ if __name__ == "__main__":
         test_cross_domain_query_timeout_per_domain,
         test_domain_router_full_query_nl_merged,
         test_module_level_cross_domain_query,
+        test_domain_template_arms_cover_every_stored_spelling,
     ]
     passed = 0
     for t in tests:

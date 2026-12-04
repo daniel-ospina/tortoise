@@ -1,3 +1,14 @@
+---
+title: "#13989 — arming the projection eviction: what would happen, measured"
+type: evidence
+domain: platform
+doc_status: final
+created: 2026-12-03
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph
+aboutObjects: "#13989, projection eviction, `tools/projection_eviction_shadow.py`, `tortoise/projection/__init__.py`"
+---
+
 # #13989 — arming the projection eviction: what would happen, measured
 
 **Verdict: NOT ARMED.** This directory is the evidence. It was produced on a
@@ -275,9 +286,15 @@ before an arm can be justified.
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
-  * **`evidence` — one RENAME and one new field** (round 9): `evicted` is gone
+  * **`evidence` — ONE RENAME, never a count** : `evicted` is gone
     (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
-    replace it), so the recorded `evicted` field has no successor by that name. The
+    replace it), so the recorded `evicted` field has no successor by that name; and
+    `evicted_by_this_run` carries the EXECUTOR's own deletions rather than the
+    bounded probe's count — the sum of `evicted_main_pass` (the main pass's
+    `removed`) and `non_vacuity.removed`, because the non-vacuity arm runs a SECOND
+    `make_room(dry_run=False)` and its deletions belong to the run too — with
+    `evicted_probe_limit` published beside them, because a 200-key sample and a
+    2,000-node sweep are not one figure. The
     figure is NOT typed here on purpose: the artifact carries `evicted` **200** on
     the graph-handle arm and **0** on the dry-run arm (`A_seam_projection_handle`),
     and an earlier cut of this bullet quoted a `0.0` that appears in neither — it
