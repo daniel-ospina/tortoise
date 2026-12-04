@@ -270,10 +270,20 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
                      if "WHERE org_id = %s AND graph_id = %s" in s]
     guc = [i for i, s in enumerate(stmts) if "app.current_org_id" in s]
     assert raw_counts, "the unscoped counts must run at all"
+    #: ONE per table, the mirror of `len(scoped_stmts) == len(TABLES)` above: a
+    #: census that issues ONE unscoped statement and reuses its value for every
+    #: table satisfies the ordering claim below and reports one table's number
+    #: as all of them — measured green before this line existed (#15271 review
+    #: cycle 2).
     assert guc, "the scope must be installed"
     assert max(raw_counts) < min(guc), (
         "every unscoped count must run BEFORE scope_connection() installs the "
         "GUC, or the raw number is already scoped and proves nothing")
+    assert len(raw_counts) == len(TABLES), (
+        "one unscoped count per table: "
+        f"{len(raw_counts)} statement(s) for {len(TABLES)} tables — a single "
+        "statement reused for every table reports one table's number as the "
+        "whole population")
     assert min(guc) < min(scoped_counts), (
         "no scoped count may run before the GUC is installed")
 
@@ -850,6 +860,17 @@ def test_each_census_statement_is_bounded(armed):
     #: block on a shape this file has no opinion about (#15206 review cycle 4).
     #: The match is spelling-tolerant: a literal `"count(*)"` substring let an
     #: uppercase `COUNT(*)` on a stray handle ride unseen (measured, same cycle).
+    #: ⛔ Declared RESIDUAL of the `counting` predicate, recorded rather than
+    #: silently assumed away: it keys on a scalar function NAMED count, so a
+    #: stray handle running an unbounded `SELECT SUM(1) FROM public.point` (or
+    #: `SELECT * FROM public.point`) is not a "counting" handle and gets no bound,
+    #: mode or end pin — measured green here and on `origin/main` alike. Not
+    #: widened to "any read of a record table" because the pin's claim is about
+    #: the census's counts, and no such statement exists in the tool; the same
+    #: respelling on the PRIMARY handle reddens (`assert counting`, and
+    #: `assert raw_counts` below), so only ``second handle AND non-count
+    #: aggregate`` escapes. Named here so the next editor meets the limit instead
+    #: of rediscovering it as a surprise (#15271 review cycle 2).
     counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
     bound_at: dict[int, int] = {}
