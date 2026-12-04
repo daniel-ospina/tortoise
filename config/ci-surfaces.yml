@@ -466,9 +466,11 @@ version: 1
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
 # EMISSION DOES NOT MOVE on this tree: `push_legs()` partitions both manifests identically
-# (`ten at 792.6 / two at 792.5` on EACH side, the same packed total), because the pool difference is
-# EMPTY and the two added `durations` rows are the header default, so nothing re-packs and the worst
-# shard stays at 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR
+# (six at 792.8 s / six at 792.7 s on EACH side, the same packed total), because the pool difference
+# is EMPTY and the two added `durations` rows are the header default, so nothing re-packs and the
+# worst shard stays at 27 m — which is what the re-derived sentence above states. ⛔ An earlier cut of
+# this clause quoted `ten at 792.6 / two at 792.5` as the pair EACH side packs, which is a figure
+# from a base two folds back: measured here, both manifests pack six at 792.8 s and six at 792.7 s. ⛔ NO WEIGHT IS QUOTED FOR
 # THE ADDED ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces` differs
