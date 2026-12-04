@@ -52,6 +52,7 @@ from tortoise.sdk import TortoiseSDK
 from tortoise.status_folds import (
     CORE_KIND_STATE_DECLS,
     CORE_STATE_NAMESPACE,
+    _spec_pipeline,
     build_status_fold_index,
     validate_core_state_decls,
     validate_status_decl,
@@ -415,6 +416,37 @@ class TestCoreDeclarationCompiles:
         assert idx.statuses_for("core:goal") == ("draft", "live")
         assert idx.pipeline_for("core:goal") is None, (
             "the malformed pipeline must not be compiled onto the index")
+
+    @pytest.mark.parametrize("non_map", ["nope", [], None, 7])
+    def test_a_non_map_pipeline_degrades_instead_of_raising(self, non_map):
+        """The other half of the same contract, and it must not be a crash
+        either: the builder FAILS CLOSED on a non-map ``pipeline`` — it skips
+        the entry rather than raising — so the kind declares no state and the
+        index answers ``None`` on a half-loaded table. The gate above is what
+        NAMES the mistake (``validate_core_state_decls``); this is the hot-path
+        totality that keeps a write from raising.
+
+        ⛔ AND THE MECHANISM IS PINNED IN THE SAME ROW, because it is the half
+        that can FAIL. A non-map ``pipeline`` never reaches the builder's
+        malformed-pipeline arm at all — ``_spec_pipeline`` has already
+        degraded it to ``None``, so this shape compiles an EMPTY surface
+        rather than being skipped by a guard (measured: replacing that skip
+        with a ``raise`` leaves this row GREEN, which is why an earlier cut of
+        this docstring, crediting the skip, named a mutant that does not bite;
+        and naming a helper whose own behaviour no edit here can move is rule
+        3's dead weight, not a fix). So the degradation itself is asserted
+        below — its mutant is ``_spec_pipeline`` returning the raw value
+        (``return decl`` instead of ``decl if isinstance(decl, dict) else
+        None``), which reds THIS row on THREE of its four params — the ``None``
+        one is indistinguishable from the degraded value, which is why the
+        mutant is measured rather than assumed — and the builder assertion then
+        rests on a mechanism that is actually pinned."""
+        assert _spec_pipeline({"pipeline": non_map}) is None, (
+            "a non-map pipeline must degrade to 'no pipeline' — this is the "
+            "half of the contract the builder's totality rests on")
+        idx = build_status_fold_index({}, core_decls={"goal": {"pipeline": non_map}})
+        assert not idx.owns_state("goal")
+        assert idx.pipeline_for("core:goal") is None
 
     def test_an_empty_table_changes_nothing(self):
         """Parity control for the shipped state: with no core declaration the
