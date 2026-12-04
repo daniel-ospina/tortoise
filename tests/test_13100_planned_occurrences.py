@@ -592,6 +592,28 @@ class TestThePlanPipeline:
         assert foreign["unresolvable"] is True, foreign
         assert foreign["unresolvable_cause"] == "key", foreign
 
+        # ⛔ AND A LYING SUBCLASS IS STILL FOREIGN (#15215 review round 8, P3).
+        # `_same_kind` opens with `a == b`, which a `str` subclass controls, so
+        # asking the writer's predicate on the RAW key would let `Lying(
+        # 'venture:deal')` answer "this pipeline's" — the normalisation the byte
+        # equality carried is kept (`str.__str__` on both this and `is_plan_kind`).
+        # Measured before it was restored: bound=True, cause=None.
+        class _Lying(str):
+            def __eq__(self, other):
+                return True
+
+            def __ne__(self, other):
+                return False
+
+            __hash__ = str.__hash__
+
+        # ⚠️ The subclass is passed to the RESOLVER, not stored first: the store
+        # keeps `str.__str__`, so a round trip through a prop would normalise it
+        # and this pin would be inert (measured — it passed under the mutant).
+        lied = PO.plan_position("scheduled", pipeline_key=_Lying("venture:deal"))
+        assert lied["unresolvable"] is True, lied
+        assert lied["unresolvable_cause"] == "key", lied
+
     def test_an_open_plan_with_a_cleared_key_says_open_and_the_repair_works(
             self, sdk):
         plan = PO.create_plan(sdk, "open then key cleared")
