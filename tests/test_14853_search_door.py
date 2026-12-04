@@ -835,8 +835,12 @@ def test_a_healthy_page_with_no_supersession_is_silent(caplog):
 
     caplog.set_level(logging.WARNING, logger="tortoise.sdk")
     rows = sdk._recall_gaps(kind="statement", min_load=0)
-    entry_points = sdk._suggest_entry_points("temperature log", limit=5)
-    assert rows and entry_points, (rows, entry_points)
+    # ⛔ The query must match BOTH points (`CONTAINS`, case-insensitive): a
+    # one-row page takes the `len(results) > 1` no-read path, so it would never
+    # reach the condition this test grades — measured vacuous at a one-match
+    # query. "logistics"/"log" makes it two.
+    entry_points = sdk._suggest_entry_points("log", limit=5)
+    assert len(rows) > 1 and len(entry_points) > 1, (rows, entry_points)
     assert not [r for r in caplog.records if "#14853" in r.message], [
         r.message for r in caplog.records]
 
