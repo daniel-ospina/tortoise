@@ -851,7 +851,8 @@ def _superseded_below_successor(ann: list[dict], *,
     inserted at it; tracking a sentinel position instead of the edge ROW
     produced 7 order mismatches in 30 000 random pages (all with ``page_limit``
     set). ``edge`` therefore holds the index of the row currently at position
-    ``page_limit - 1`` and steps with each placement — and it is ``None`` when no
+    ``ceil(page_limit) - 1`` — ``page_limit - 1`` for an integer, and the last
+    SERVED position for a real (``2.5`` -> 2) — and steps with each placement — and it is ``None`` when no
     page is cut and ``-2`` when nothing is served, so the guard cannot alias
     ``tag[-1]``.
 
@@ -871,24 +872,26 @@ def _superseded_below_successor(ann: list[dict], *,
         (``docs/evidence/14721-search-door``, ``out/before.json``): the complete
         view returned the superseded doc-01 claim at rank 1 above the doc-05
         refutation at rank 3, on the corpus's own question;
-      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on its ``query=``
-        (topic scope) arm, whose pool is built from ``_tortoise_fts_query``'s
-        rows and therefore carries the carrier.
+      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on BOTH arms: the
+        ``query=`` (topic scope) arm's pool comes from ``_tortoise_fts_query``'s
+        rows and carries the carrier already; the ``kind=`` (population-scan)
+        arm's rows are five-key dicts and read the carrier for the SERVED page
+        (one bounded batch read, ``#14853``) so the constraint is no longer
+        inert there. The carrier STAYS on that arm's rows — the ``query=`` arm
+        already serves it, so this is the same ``SearchResult`` shape;
+      * ``_suggest_entry_points``'s served page (``sdk.py``) — both arms, added
+        by ``#14853``: the substring arm's density score AND the fallback arm's
+        confidence sort both re-lead a replaced claim, so the call runs after
+        every re-sorter (including ``graph_ranker.rerank``). That surface's row
+        contract is ``{id, name, kind, confidence}``, so the carrier is read for
+        the ORDER and removed again before the rows are returned.
     So the invariant holds for ``recall(mode="state")`` and for
-    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")`` **on the arms
-    named above**.
+    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")``/
+    ``search_knowledge(mode="entry_points")`` **on the arms named above**.
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
-      * ``recall_gaps``'s ``kind=`` (population-scan) arm — its pool rows are
-        built in ``_recall_gaps`` as five-key raw node dicts (``{id, content,
-        point_kind, status, entity_type}``), which carry no ``superseded_by``.
-        The call site is ALREADY there (the page is shared with the ``query=``
-        arm); what is missing is the carrier, i.e. a per-page epistemic read on
-        that path — a cost decision, not another call.
-      * ``_suggest_entry_points`` — it returns ``{id, name, kind, confidence}``
-        rows and drops the carrier at construction.
       * ``entity_type="object"`` rows — their carrier is the successor's NAME
         string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
         the successor's name — ``sdk.py:26034-26036``), and this function
@@ -959,7 +962,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # The placement structure (#15076): a doubly linked list over the SAME
     # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
     # increasing integer tag per node as its order key, and ``edge`` = the node
-    # at position ``page_limit - 1``. Nothing below compares positions; the two
+    # at position ``ceil(page_limit) - 1`` — which for an integer ``page_limit``
+    # is ``page_limit - 1``, and for a real is the last SERVED position (``2.5``
+    # -> 2, see the ceiling note below), never ``page_limit - 1`` itself.
+    # Nothing below compares positions; the two
     # order guards compare tags, which is what makes a placement O(1).
     nxt = [*range(1, n), -1]
     prv = [-1, *range(n - 1)]
@@ -987,8 +993,8 @@ def _superseded_below_successor(ann: list[dict], *,
     #     annotates ``limit: int | None`` and ``FunctionTool.from_function``
     #     validates with pydantic, which coerces ``2.0`` to ``2`` and REFUSES
     #     ``2.5`` (``int_from_float``). ``_recall_state`` annotates ``limit: int``
-    #     but its only gate is the ``1 … 10000`` range check (``sdk.py``), which
-    #     admits ``2.5``, and ``StateRanker.rerank`` takes ``page_limit`` from it.
+    #     and its doors (``_whole_limit``, ``sdk.py``) refuse a non-integral float,
+    #     so ``2.5`` arrives only from a DIRECT ``StateRanker.rerank`` call.
     #     The shipped guard compared a POSITION against the limit, so for ``2.5``
     #     the last SERVED position is 2 — not 1 (truncation) and not the row at
     #     2.5 (an index);

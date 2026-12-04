@@ -178,6 +178,93 @@ def test_state_ranker_inputs_not_mutated():
     assert results[0] == original
 
 
+# ── Unit: the `limit` door (#15109 review P2 — no DB) ─────────────────────
+
+def _recall_state_container(monkeypatch, rows):
+    """A `_recall_state` container with its STORAGE seams stubbed out.
+
+    `TortoiseSDK.__new__` is the container with no constructor run — the posture
+    `tests/test_11609_confidence_arms.py` already takes — because the read under
+    test is the DOOR and the served-page cut, never persistence. The ranker is
+    the real `StateRanker` with no projection: its documented embedded-signal
+    contract ranks the seeded row dicts without a graph.
+    """
+    monkeypatch.setattr(TortoiseSDK, "_get_proj", lambda self: None, raising=True)
+    monkeypatch.setattr(
+        TortoiseSDK, "_tortoise_fts_query",
+        lambda self, *a, **kw: (
+            [dict(r) for r in rows] if kw.get("entity_type") == "point" else []),
+        raising=True)
+    # Written out one by one rather than in a loop: a closure built inside a loop
+    # closes over the LOOP VARIABLE (`ruff` B023), so every stub would return the
+    # last shape and `_state_arguments`' 2-tuple would arrive as `{}`.
+    monkeypatch.setattr(TortoiseSDK, "_state_counter_evidence",
+                        lambda self, *a, **kw: {}, raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_arguments",
+                        lambda self, *a, **kw: ({}, {}), raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_mitigations",
+                        lambda self, *a, **kw: {}, raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_related_objects",
+                        lambda self, *a, **kw: {}, raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_related_points",
+                        lambda self, *a, **kw: {}, raising=True)
+    return TortoiseSDK.__new__(TortoiseSDK)
+
+
+def test_a_float_limit_serves_its_page_at_the_recall_state_door(monkeypatch):
+    """#15109 review P2: `limit=2.0` must SERVE, not fail the whole read.
+
+    The MCP/JSON door does NOT deliver a float: `tortoise_recall` declares
+    `limit: int | None` and FastMCP validates arguments with pydantic, so `2.0` is
+    COERCED to `2` and `2.5`/`inf`/`nan` are rejected before the handler runs
+    (measured, pydantic 2.x). An earlier revision of this docstring claimed the
+    opposite — JSON Schema 2020-12 §4.2.1 admits `2.0` for an `integer`-typed
+    property, so "the door sends a float" — and #15109's review FALSIFIED it. What
+    matters is unchanged: the `limit < 1 or limit > 10000` gate is a COMPARISON,
+    not a coercion, so on a DIRECT PYTHON call (`check_confidence(recall=True,
+    limit=2.0)`, a public method) the float survived into three sites that need
+    a real int. The last of them, `[...][:limit]`, raises `TypeError: slice
+    indices must be integers or None or have an __index__ method`, which aborts
+    the read rather than degrading one row: `check_confidence(recall=True,
+    limit=2.0)` — a public method — failed exactly there.
+
+    So this asserts the SERVED PAGE, not `page_limit`: the #15076 placement fix
+    was correct and still left THIS line failing, one line later.
+    """
+    rows = [{"id": f"p{i}", "content": f"claim {i}", "scores": {"rrf": 0.05},
+             "state_confidence": 0.9 - i * 0.1, "state_has_ep": True,
+             "state_degree": 0} for i in range(5)]
+    sdk = _recall_state_container(monkeypatch, rows)
+    out = sdk._recall_state("anything", limit=2.0)
+    assert [r["id"] for r in out] == ["p0", "p1"]
+
+
+def test_a_non_integral_limit_is_refused_not_truncated(monkeypatch):
+    """`limit=2.5` asks for a page of two-and-a-half rows; no rounding of it is
+    that page, so the door REFUSES instead of silently serving 2 (truncating)
+    or 3 (ceiling). Pinned here because the normalisation is the one place that
+    could turn a refusal into a silently wrong page size."""
+    rows = [{"id": f"p{i}", "content": f"claim {i}", "scores": {"rrf": 0.05},
+             "state_confidence": 0.9, "state_has_ep": True, "state_degree": 0}
+            for i in range(5)]
+    sdk = _recall_state_container(monkeypatch, rows)
+    with pytest.raises(ValueError, match="whole number"):
+        sdk._recall_state("anything", limit=2.5)
+
+
+def test_a_non_integral_limit_is_refused_at_the_recall_gaps_door():
+    """`_recall_gaps` has the SAME `[:limit]` cut, so it shares `_whole_limit`.
+
+    No stub container is needed: the door gate runs BEFORE `_get_proj()`, so a
+    bare `__new__` container is enough — and that ordering is the point. Before
+    the gate, `limit=2.5` fell through to storage and failed there (or, on a
+    float that got past `_get_proj`, died as a slice bound).
+    """
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    with pytest.raises(ValueError, match="whole number"):
+        sdk._recall_gaps(None, kind="statement", limit=2.5)
+
+
 # ── Unit: #2598 draft honesty (no DB) ──────────────────────────────────────
 
 def test_draft_at_equal_relevance_sorts_after_low_confidence_live():

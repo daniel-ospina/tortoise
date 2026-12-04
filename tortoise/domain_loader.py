@@ -65,7 +65,7 @@ log = logging.getLogger(__name__)
 # `valueProposition` is NOT in `_BASE_KINDS` — it left the point bucket via the
 # pack alone — BUT `load_manifest` registers every LEGACY
 # `config/domain_manifest.yaml` `kind_values` entry into that flat registry
-# regardless of bucket (`:420-428`), and that file lists `valueProposition` under
+# regardless of bucket (`:432-438`), and that file lists `valueProposition` under
 # `objectKind` since #15147 S11. So once a router or the orchestrator has loaded
 # the manifest, the subtraction IS the thing keeping it out of the point bucket —
 # which is exactly the load-order independence #7848 bought (measured: before

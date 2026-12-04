@@ -17,12 +17,15 @@ module-private helpers (`_tag_between`, `_relabel_tags`) and one module constant
 **Behaviour:** unchanged order. **Cost:** `O(1)` per placement (`O(n²/64)` only on fan-in, where a
 relabel re-spaces the list).
 **Tests:** `tests/test_14721_superseded_never_outranks.py` (already registered on `ep`, already
-hermetic) grew 15 → **28** cases; no new file, so no registration home is needed.
+hermetic) grew 15 → **28** cases — the rebase absorbed the pins main landed in `#15112`/`#15113`,
+and `#15140`'s two followed (beyond-float-range, unordered-refusal); no new file, so no registration
+home is needed. The float-`limit` DOOR pins live in `tests/test_recall_state.py` (also already
+registered, also already embedded-lane), so no new file there either.
 **Evidence script:** `docs/evidence/15076-placement-cost/measure.py` — re-runs every claim below.
 
 ---
 
-## 1. The defect, at file:line (shipped body, `ranking.py:930-940` at 6da99c4b8)
+## 1. The defect, at file:line (shipped body, `ranking.py:930-938` at 6da99c4b8)
 
 Per placement, the shipped loop re-derived the id list **twice** and scanned it **three times**:
 
@@ -30,14 +33,24 @@ Per placement, the shipped loop re-derived the id list **twice** and scanned it 
 now = [_row_id(r) for r in order]        # ranking.py:930  <- O(n) per placement
 here = now.index(ids[k])                 # :931
 there = now.index(succ_of[k])            # :932
-row = order.pop(here)                    # :936
+row = order.pop(here)                    # :937
 order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)   # :938
 ```
 
 `n` rows with `n-1` violations ⇒ `n + (n−1)(2n−1)` `_row_id` calls (19 801 at `n = 100`, measured)
 and three positional scans per placement. The width is reachable: `_recall_state` reads a pool of
-`max(limit * 3, 30)` (`sdk.py:51205`) with `limit <= 10000` (`:51175`), i.e. **30 000 rows**, where a
-single chain spent **160.96 s** against #3834's 10 s wait bound. The previous pin stopped at
+`max(limit * 3, 30)` (`sdk.py:51427` at this head, `:51205` at `6da99c4b8`, the commit this section is
+about) with `limit <= 10000` (`:51393` here, `:51175` at that same commit), i.e. **30 000 rows**, where a
+single chain spent **160.96 s** against #3834's 10 s wait bound. ⚠️ **Both anchors are named because a
+reader checking one will meet the other**: the same two statements sit at `sdk.py:51267` and `:51233` at
+`1b1ca93e` (the reviewed #15109 head) and at `:51351`/`:51317` once `origin/main` was integrated there
+(`90b39cea`). Each of those is an immutable commit rather than "the head", because a base merge moves
+every line number in this file — the branch's `_whole_limit` header above the SDK class plus `main`'s own
+`sdk.py` additions keep pushing them down — so a head-relative number is true only until the next
+integration. The two greps that read them, at whatever head you are on:
+`grep -n 'pool = max(limit \* 3, 30)' tortoise/sdk.py` and
+`grep -n 'if limit < 1 or limit > 10000:' tortoise/sdk.py` (three doors match the second — the
+`_recall_state` one is the line inside `def _recall_state(`, `:51283` here). The previous pin stopped at
 `n = 300`, where the quadratic term cannot be seen — which is why the cost shipped twice.
 
 ## 2. The fix
@@ -52,6 +65,10 @@ position `page_limit - 1`), never as a constant position. Both order guards beco
 | `if page_limit is not None and there >= page_limit: continue` | `if tag[s] > tag[edge]: continue` |
 | `order.pop(here)` + `insert(...index...)` | pointer splice (`prv`/`nxt`) |
 | re-derive the id list per placement | `ids`/`where` derived ONCE, `s = where[succ_of[k]]` |
+
+The page edge tracked as a **ROW** — `edge` = the node at position `ceil(page_limit) - 1`, which for an
+integer `page_limit` **is** `page_limit - 1`, and for a real is the last SERVED position (`2.5` → 2,
+never `1.5`) — not as a constant position.
 
 The edge rule is the part a first design got **wrong**: a sentinel at the edge is positional, and a row
 pushed across the boundary by an insertion at it produced **7 order mismatches in 30 000 random pages**
@@ -105,7 +122,7 @@ first design got wrong.
 | **truncation** (`int(page_limit) - 1` instead of `ceil`) | **1 red:** the real-valued `page_limit` pin (`2.5` serves positions 0..2, so the edge is 2, not 1). |
 | **`±inf` / huge-int normalised instead of answered** (`isinf()`, or a `float()` conversion, applied to every real before the bounds — what this branch's round-2/round-3 heads shipped) | **1 red each, and they are DIFFERENT pins.** A `ceil`-only body (round 2) reds **1**: the infinite-`page_limit` pin (the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`). An `isinf`-then-`ceil` body (round 3) reds **1**: the beyond-float-range pin (`math.isinf(10**400)` raises `OverflowError` where the shipped guard's int↔int comparison answered). ⛔ `ceil` itself is NOT the culprit and a `ceil`-only body does **not** raise on `10**400` — it returns the int via `int.__ceil__` (measured), which is why the round-2 head PASSED the beyond-float-range pin. An earlier revision of this row said `2 red` for one mutant; that count is only reachable by a body doing both, which neither head shipped. |
 | **`nan` given a meaning** (mapped to `None`, i.e. the whole page) | **1 red:** the unordered-limit refusal pin. The pre-#15076 reference serves the whole page for `nan` — an accident of an unordered comparison — so the refusal is a decision that needs its own pin or it drifts back. |
-| **tail branch deleted, successor LAST** | reds the fan-in key pin — this arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls). |
+| **tail branch deleted, successor LAST** | reds the fan-in fixture — no longer via an assertion nested inside `if hub_at == n - 1:`, which a `for hub_at in (n // 2,)` edit removes together with the arm it guards (that edit left the suite GREEN and reds it now, measured `1 failed`); the literal `tag[-1]` mutant is caught by the PRE-EXISTING unit pin alone. This arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls). |
 
 ## 5. What the code-review round found (all applied, all re-measured)
 
@@ -119,14 +136,18 @@ first design got wrong.
 2. **P2 — the fan-in key pin was VACUOUS for the tail defect its name is about.** With the successor
    mid-page, `nx == -1` is never reached (measured 0 of 101 calls), so the tail mutant passed it. The
    fixture is now parameterised over the successor mid-page AND last, and the last-page arm asserts the
-   tail branch WAS entered — measured: the tail mutant now reds it.
+   tail branch WAS entered — accumulated across BOTH arms and asserted AFTER the loop, because an
+   assertion nested inside `if hub_at == n - 1:` is removed together with the arm it guards: a
+   `for hub_at in (n // 2,)` edit left the suite GREEN (#15109 review F2, measured; it reds now).
+   Measured: the tail mutant reds it.
 3. **P2 — a real-valued `page_limit` raised** `TypeError: list indices must be integers or slices, not
    float` where the shipped loop answered: `edge = page_limit - 1` was used as an index, while the
    shipped guard compared a POSITION against it (`there >= page_limit`) and accepted any real. The route
    is the IN-PROCESS one, not JSON-RPC — `tortoise_recall` annotates `limit: int | None` and
    `FunctionTool.from_function` validates with pydantic, which coerces `2.0` to `2` and refuses `2.5`
-   (`int_from_float`); it is `_recall_state(limit=…)`, whose only gate is the `1 … 10000` range check
-   (that admits `2.5`), or a direct `StateRanker.rerank(page_limit=…)` caller. Fixed by answering the
+   (`int_from_float`); the `_recall_state`/`_recall_gaps` doors also refuse a non-integral limit now,
+   in `_whole_limit` (`sdk.py`), so the remaining route is a direct `StateRanker.rerank(page_limit=…)`
+   caller, pinned by three tests in `tests/test_recall_state.py`. Fixed by answering the
    two BOUNDS natively first (`page_limit > n - 1` → whole page; `page_limit <= 0` → nothing served) and
    only then normalising the remainder with `math.ceil(page_limit) - 1`. Comparing the bounds before any
    conversion is what keeps the INITIAL `edge` in `[0, n - 2]`: initialising it at `n - 1` is what let the
