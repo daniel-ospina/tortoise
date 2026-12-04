@@ -1237,6 +1237,16 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
     assert evidence["absent_from_graph"] == len(keys), evidence
     assert evidence["evicted_by_this_run"] is None, (
         "a read-only run published an eviction count")
+    # ⛔ AND THE MAIN-PASS FIGURE IS `None` ON A READ-ONLY RUN TOO (attestation
+    # review of this PR, P3 — the same class the CAPPED arm's pin closes for the
+    # `execute=True` branch). Measured at this head: dropping only the `execute`
+    # conjunct from `evicted_main_pass` (`getattr(report, "removed", None)` with no
+    # `if execute`) left the whole file green — 65 passed — i.e. a run that deleted
+    # NOTHING published `0` evictions where the sibling field above publishes
+    # `None`. That is the "an absence is not an eviction" confusion this very arm
+    # exists to prevent, guarded on one field and not on the other.
+    assert evidence["evicted_main_pass"] is None, (
+        "a read-only run published a main-pass count")
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
@@ -1330,6 +1340,18 @@ def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypa
         tool._non_vacuity = non_vacuity_orig
     evidence = out["evidence"]
     assert evidence["absent_from_graph"] == 2, evidence
+    # ⛔ THE MAIN-PASS FIGURE IS A PUBLISHED EVIDENCE FIGURE TOO (agent-infra#3442
+    # rule 3 — a field with no assertion that can redden is a finding).
+    # `evicted_by_this_run` reads `report.removed` DIRECTLY, so mutating this
+    # field alone left all 65 rows green: measured at this head, the mutant
+    # `"evicted_main_pass": len(gone) if execute else None` survived the whole
+    # file. This is the only arm where the two counts differ (executor 2,000 vs
+    # bounded probe 2), so it is the only arm that can pin it — the 3-key arm
+    # above compares the field to a `report.removed` that is *also* 3, which is
+    # why the defect was invisible there.
+    assert evidence["evicted_main_pass"] == out["report"]["removed"] == 2000, (
+        "the main-pass figure must read the EXECUTOR's count; `len(gone)` would "
+        f"publish the bounded probe's 2 here: {evidence}")
     assert evidence["evicted_by_this_run"] == 2000, (
         "the field must read the EXECUTOR's count; `len(gone)` would publish the "
         f"bounded probe's 2: {evidence}")
@@ -2356,6 +2378,56 @@ def test_the_non_vacuity_zeros_say_WHY_they_are_zero(monkeypatch):
                              measure=lambda: _reading(50.0))
     assert warm["cause"] == "no-cold-resident-candidate", warm
     assert warm["checked"] == 0, warm
+
+
+def test_the_non_vacuity_arm_stays_SHUT_without_execute_even_when_keys_ARE_gone(
+        monkeypatch):
+    """⛔ THE `execute` CONJUNCT IS NOT DECORATION — and this row pins its EFFECT,
+    not a story about it.
+
+    ⛔ WHAT IS NEW HERE IS THE ASSERTION, NOT THE FIXTURE. Two read-only rows above
+    already drive a gone-key graph through `stage_a_seam` —
+    `test_a_READ_ONLY_run_cannot_publish_an_EVICTION` (nothing resident, 4 keys gone)
+    and `test_a_record_read_that_RAISES_is_counted_and_never_fatal` (2 keys gone) —
+    but NEITHER reads `out["non_vacuity"]`, so under the mutation both go on passing.
+    The `_non_vacuity` rows above call the helper DIRECTLY and never pass through the
+    call-site conjunct at all. Delete `execute and` and the whole 64-row suite stays
+    green; that is what makes this row necessary rather than decorative.
+
+    ⛔ MEASURED, not assumed — the first draft of this row claimed the mutant would
+    run a mutating pass and publish `record-held`, and it does NEITHER: with the
+    conjunct deleted the arm is ENTERED on a run the tool calls read-only, and the
+    published cause flips `not-run-read-only` → `no-resident-candidate`. That flip is
+    what discriminates.
+
+    `deletes() == []` is asserted beside it as a SHAPE guard, and what keeps it true
+    here is the run being READ-ONLY, not residency: this fake DOES record a
+    `DETACH DELETE` at `resident = 0` once `execute` is true (measured: the main pass
+    runs `dry_run=False` and removes 3). Here the main pass is `dry_run=True` and, on
+    the mutant, `_non_vacuity` returns at `no-resident-candidate` before its own
+    `dry_run=False` call. The real deletion needs a graph that still holds OTHER
+    resident nodes.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(23.0))
+    keys = [f"p{i:03d}" for i in range(5)]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    proj = _FakeProj()
+    proj.g.resident = 0   # every probe: NOT resident, i.e. `gone` is non-empty
+    out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                            target_mb=1.0, execute=False, handle=proj.g)
+    assert proj.g.deletes() == [], (
+        f"a run WITHOUT --execute issued a DELETE: {proj.g.deletes()}")
+    assert out["non_vacuity"]["cause"] == "not-run-read-only", (
+        "the non-vacuity arm RAN on a read-only run — the `execute` conjunct is "
+        f"what stops it: {out['non_vacuity']}")
+    assert out["non_vacuity"]["checked"] == 0, out["non_vacuity"]
+
 
 
 def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
