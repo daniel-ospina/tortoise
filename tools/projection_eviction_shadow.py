@@ -82,6 +82,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -437,34 +438,84 @@ def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
     outcome, so it cannot tell "the record gate held this node" from "nothing
     could be resolved" — which are the two answers this arm exists to separate.
     The cause is only ever in the executor's per-pass ``errors`` line.
-    """
-    from tortoise.projection_eviction import make_room
 
-    label, key = _coldest_still_resident(proj, folded)
-    if key is None:
-        return {"checked": 0, "held": 0, "cause": "no-resident-candidate"}
+    ⛔ THE EXECUTOR IS HANDED A ONE-KEY FOLD, AND THAT IS THE WHOLE FIX (review
+    round 6, P2-1). `stage_a_seam` arms this only when ``execute and gone`` —
+    i.e. AFTER the pass that deleted `rank(folded)`'s head. Handing the FULL fold
+    to `make_room` therefore made `select(batch=1)` pick exactly the key the same
+    run had just deleted: `_resolver` returned None, the pass classified it
+    `unresolvable`, and the arm published `still_resident: true / cause:
+    unresolvable` — the answer this arm exists to RULE OUT — on every real run.
+    `record-held` was reachable only from a hand-built PRE-sweep state.
+
+    The policy takes no positive-selection parameter (``select`` is a cold-first
+    slice of ``rank(folded)``; `protected`/`attempted`/`hot_floor` only ever
+    REMOVE keys), so the only way to hand it a NAMED candidate is a fold whose
+    ranking is that key: see `_one_key_fold`. ``presented`` publishes that fold's
+    own ranking and ``considered`` the policy's count of it, so a mis-built fold
+    shows up as an empty presentation rather than as a silently wrong selection.
+    """
+    from tortoise.projection_eviction import graph_label, make_room, rank
+
+    item, why = _coldest_still_resident(proj, folded)
+    if item is None:
+        return {"checked": 0, "held": 0, "cause": why}
+    label, key = graph_label(item.label), item.key
     record.drop(label, key)
+    presented = _one_key_fold(item)
     sub = make_room(
         handle, target_mb=0.0, measure=measure,
         record_probe=record_probe(record, org_id, graph_id),
-        folded=folded, tenant=None, batch=1, max_passes=1, dry_run=False)
+        folded=presented, tenant=None, batch=1, max_passes=1, dry_run=False)
     still = proj.g.query(
         f"MATCH (n:{label}) WHERE n.{_key_prop(label)} = $k "
         f"RETURN n LIMIT 1", {"k": key}).result_set
     return {"checked": 1, "key": key, "label": label,
-            # ⛔ A COUNT, NOT A BOOLEAN-WEARING-A-COUNT'S-NAME. This published
-            # `"held": not still`, i.e. the NEGATION of `still_resident` — so the
-            # arm reported `still_resident: true, held: false, removed: 0` in one
-            # breath, and a reader taking `held` at its word ("the record gate did
-            # NOT hold it") reaches the opposite of what the arm measured. Both
-            # residual shapes (`checked`/`held`) are counts, so the answer here is
-            # a count too; `still_resident` keeps the boolean.
-            "held": 1 if still else 0,
+            # ⛔ WHAT THE POLICY WAS GIVEN TO CHOOSE FROM, measured off the fold
+            # itself (not restated from `label`/`key`, which would prove nothing).
+            # With `batch=1` over a one-row fold the selected key IS this one, and
+            # `considered` is the policy's own count of the same set.
+            "presented": [f"{graph_label(c.label)}/{c.key}"
+                          for c in rank(presented)],
+            "considered": sub.considered,
+            # ⛔ THE EXECUTOR'S OWN HELD COUNT, NOT `still_resident` AS AN INTEGER
+            # (review round 6, P3-A). It used to publish `1 if still else 0`, so
+            # in the `unresolvable` leg it claimed the record gate withheld a node
+            # the pass never reached — and `tests/…:236` could not tell the two
+            # apart because both fields agreed. `_held_reason` states the count it
+            # composed the verdict from, so this reads THAT number; the two causes
+            # now disagree on `held` exactly where they disagree on `cause`
+            # (`tests/test_13989_eviction_arming.py::
+            # test_the_non_vacuity_arm_blames_the_RECORD_gate_when_the_row_is_gone`
+            # pins `held == 1`, its UNRESOLVABLE sibling pins `held == 0`).
+            "held": _held_count(sub),
             "still_resident": bool(still),
             "removed": sub.removed,
             "report_reason": sub.reason,
             "errors": list(sub.errors),
             "cause": _held_cause(sub)}
+
+
+#: The executor's OWN wording of the record-gate clause
+#: (`cache_evictor._held_reason`): "N held (the record cannot serve them)".
+_HELD_RECORD_CLAUSE = re.compile(r"(\d+)\s+held \(the record cannot serve them\)")
+
+
+def _held_count(report: Any) -> int:
+    """How many candidates the EXECUTOR's record gate withheld, its own count.
+
+    ⛔ THIS IS NOT `still_resident` AND MUST NOT BE DERIVED FROM IT (review round
+    6, P3-A). The two answer different questions — *was the record gate consulted,
+    and did it hold?* vs *is the node still in the graph?* — and only the first
+    survives a pass that never resolved an id: a `0 removed` from the HANDLE
+    leaves the node resident with `held: 0`, which is the truth, while
+    `held: 1` there was a claim about a node the pass never reached.
+    `cache_evictor._held_reason` composes the count into the verdict line
+    (`make_room` carries it verbatim in ``errors``), so it is read — never
+    recomputed from the fixture.
+    """
+    text = " ".join(str(line) for line in (getattr(report, "errors", ()) or ()))
+    return sum(int(n) for n in _HELD_RECORD_CLAUSE.findall(text))
 
 
 def _held_cause(report: Any) -> str:
@@ -497,17 +548,57 @@ def _key_prop(label: str) -> str:
     return key_prop_for(label)
 
 
-def _coldest_still_resident(proj: Any, folded: Any) -> tuple[str, str | None]:
+def _coldest_still_resident(proj: Any, folded: Any
+                            ) -> tuple[Any | None, str]:
+    """``(ScoredKey, "")`` for the coldest SELECTABLE resident key, else a cause.
+
+    ⛔ "SELECTABLE" IS NOT "RESIDENT". `make_room` is called at the default
+    ``hot_floor=0.0``, and `select` SKIPS anything with ``heat > hot_floor`` — so
+    every key read at least once is not a candidate at all. The coldest resident
+    key can be a read one (a very cold read Point outranks a never-read Object's
+    ``3 × HEAT_FLOOR``), which is why the predicate is applied per key rather than
+    assumed from position: ranking the arm on the coldest READ key would measure a
+    pass the working-set gate had already refused, and call it a record-gate
+    result. So the scan continues past read keys, and the two empty answers are
+    kept apart — `no-resident-candidate` (nothing ranked is in the graph) is a
+    different fact from `no-cold-resident-candidate` (the policy would evict
+    nothing because everything still resident has been read).
+    """
     from tortoise.projection_eviction import graph_label, key_prop_for, rank
 
+    resident = False
     for item in rank(folded):
         label, prop = graph_label(item.label), key_prop_for(item.label)
         rows = proj.g.query(
             f"MATCH (n:{label}) WHERE n.{prop} = $k RETURN n LIMIT 1",
             {"k": item.key}).result_set
-        if rows:
-            return label, item.key
-    return "", None
+        if not rows:
+            continue
+        resident = True
+        if item.heat <= 0.0:
+            return item, ""
+    return None, ("no-cold-resident-candidate" if resident
+                  else "no-resident-candidate")
+
+
+def _one_key_fold(item: Any) -> Any:
+    """A fold carrying ONLY *item*'s row — the policy's only selection input.
+
+    ⛔ THE ROW IS REBUILT FROM ``rank``'S OWN OUTPUT, not from a hand-made row: a
+    `ScoredKey` already carries the `(label, key, read_count, last_read_at,
+    first_written_at)` the scorer used, so the heat the policy computes on this
+    one-row fold is the heat it computed on the full fold — exactly ``0.0`` for
+    the never-read key `_coldest_still_resident` returns, which is the only kind
+    `select` will take at the default ``hot_floor``. The fold key keeps
+    ``tenant=None``, matching the ``tenant=None`` `make_room` is called with (a
+    fold that unions tenants answers a question nobody asked, `read_ledger`).
+    """
+    from tortoise.read_ledger import LedgerFold, StockRow
+
+    return LedgerFold(rows={(None, item.label, item.key): StockRow(
+        label=item.label, key=item.key, read_count=item.read_count,
+        last_read_at=item.last_read_at,
+        first_written_at=item.first_written_at)})
 
 
 def _evicted_coordinates(proj: Any, folded: Any,

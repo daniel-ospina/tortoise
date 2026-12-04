@@ -54,10 +54,21 @@ executor's own cause was **`unresolvable (no id could be read)`**, not "the reco
 cannot serve it". `0 removed` from the handle is not evidence about the record
 probe, and the artifact recorded only `report.reason` ("still over target after
 the pass bound") which names neither cause. The arm now runs on the same handle
-the real pass uses and publishes `cause` / `errors`, and
-`tests/test_13989_eviction_arming.py` pins **both** answers (`record-held` on
-`proj.g`, `unresolvable` on `proj`) so the field cannot be a constant. The
-non-vacuity conclusion therefore rests on that test, not on this run.
+the real pass uses and publishes `cause` / `errors` — plus `presented` /
+`considered`, the candidate set the policy was given and its own count of it — and
+the handle alone was not the last defect: the arm also handed the executor the
+**full** fold, so `select(batch=1)` picked `rank(folded)[0]`, which the same
+`--execute` run had just deleted (this arm is armed only once the sweep has run).
+The resolver returned `None` again, so a real run reported `still_resident: true`
+with `cause: unresolvable` — the answer the arm exists to RULE OUT, arrived at
+by the SELECTION rather than by the handle. The arm now hands the executor a
+fold carrying **only** the key whose record row it dropped, which is the policy's
+only positive-selection input (`select` is a cold-first slice of `rank(folded)`),
+and `tests/test_13989_eviction_arming.py` pins **both** answers — `record-held` on
+the real post-sweep flow
+(`test_the_non_vacuity_arm_AFTER_a_REAL_sweep_blames_the_RECORD_gate`) and
+`unresolvable` on `proj` — so the field cannot be a constant. The non-vacuity
+conclusion therefore rests on those tests, not on this run.
 
 ⚠️ **`_HANDLE_GUARD_ENFORCES` is `False` today** (measure mode), so the delete
 through `proj.g` is counted and logged, not refused. When §17.1 PART 2 flips it,
@@ -195,24 +206,34 @@ before an arm can be justified.
   `null`/absent in this run, so nothing measured is missing; regenerating the file
   needs a fresh lane container and would rewrite every figure in it, which is not
   this fix's call to make.
-  **⛔ FIVE MORE EMITTED FIELDS ARE ABSENT FROM THE ARTIFACT, and are listed here**
-  (review round 5, P3-F) so a reader who runs the command above and diffs against
-  `measurement.json` knows exactly what will differ. Every one is a field the
-  recorded run PREDATES, not a figure this run lost:
-  `non_vacuity.cause` and `non_vacuity.errors` (the arm now names WHY it removed
-  nothing — `record-held` / `unresolvable` / `not-run-read-only` — instead of a
-  bare `0 node(s) removed`; the recorded graph-handle arm also lacks the `held`
-  and `removed` keys that arm now publishes);
-  `C_units.org_after_at_stop_boundary_mb` and `C_units.admits_at_stop_boundary`
-  (the org figure the boundary target lands on, and whether it is admitted — the
-  boundary is not a target, because `used >= refuse_at` refuses); and the two
-  top-level fields `nodes_planned` (0 without `--execute`) and `graph_reset`
-  (whether the run STARTED from an empty graph — `true` on a fresh run even when
-  the named graph did not exist, since there was nothing to delete; `false` only
-  when the delete was refused on a graph that exists, where the previous run's
-  nodes survive), which separate what the fixture
-  was ASKED to create from what the graph holds. `E_usage_signal` now also
-  publishes `unresolved_skips` (rows the sanctioned signal could not key).
+  **⛔ TWELVE MORE EMITTED FIELDS ARE ABSENT FROM THE ARTIFACT, and all twelve
+  are listed below** (review round 5, P3-F; the count was corrected and the two
+  `non_vacuity` fields below were added in review round 6 — it used to say "five"
+  over a list of six, which is worse than no count) so a reader who runs the
+  command above and diffs against `measurement.json` knows exactly what will
+  differ. Every one is a field the recorded run PREDATES, not a figure this run
+  lost, and each bullet names the fields it contributes:
+  - **`non_vacuity` on the graph-handle arm — six fields:** `cause` and `errors`
+    (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
+    `not-run-read-only` — instead of a bare `0 node(s) removed`), `held` (now the
+    EXECUTOR's own withheld count read out of its verdict line, not
+    `still_resident` as an integer) and `removed`, and `presented` / `considered`
+    (the candidate set the policy was handed and its own count of it, so a reader
+    can see the arm selected the key whose record row it dropped);
+  - **`non_vacuity` on the projection-handle arm — one field:** `cause`, which is
+    `not-run-read-only` there;
+  - **`C_units` — two fields:** `org_after_at_stop_boundary_mb` and
+    `admits_at_stop_boundary` (the org figure the boundary target lands on, and
+    whether it is admitted — the boundary is not a target, because
+    `used >= refuse_at` refuses);
+  - **top level — two fields:** `nodes_planned` (0 without `--execute`) and
+    `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh
+    run even when the named graph did not exist, since there was nothing to
+    delete; `false` only when the delete was refused on a graph that exists, where
+    the previous run's nodes survive), which separate what the fixture was ASKED
+    to create from what the graph holds;
+  - **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
+    signal could not key).
 * **The read-only promise covers the OPENER too** (review round 5).
   `FalkorProjection.__init__` issues a health-probe `GRAPH.QUERY` — and on a graph
   the store does not hold, the first one CREATES it — plus schema DDL, unless it
