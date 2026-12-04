@@ -771,31 +771,50 @@ def test_an_unwritable_out_is_a_USAGE_refusal_not_exit_1(monkeypatch, tmp_path,
         f"artifact: {opened}")
 
 
-def test_the_boundary_verdict_is_the_EXACT_predicate_not_a_reconstruction():
-    """⛔ FLOAT NOISE IN THE RECONSTRUCTION MUST NOT DECIDE THE VERDICT.
+def test_the_boundary_verdict_and_the_published_figure_AGREE():
+    """⛔ THE VERDICT AND THE FIGURE BESIDE IT MUST NOT DISAGREE BY ONE ULP.
 
-    (review round 15, P3) `org_after_at_stop_boundary_mb` is
-    `org_mb - (live_mb - at_stop)` — a RECONSTRUCTION, and float subtraction puts
-    it one ulp off the stop. At `(100.0, cap_mb=7.7, retired_mb=0.0)` the stop is
-    `11.55` and the reconstruction is `11.549999999999997`, so an org NINE TIMES
-    over its stop published `admits_at_stop_boundary: true` — the field that exists
-    to say "the stop is a BOUNDARY, never a target" reporting the opposite. A
-    20,000-input sweep found 201 such over-budget `true`s. The verdict is now the
-    semantic predicate (`org_mb < stop`), which no float arithmetic can flip.
+    (review round 15, P3) The verdict was decided by the RECONSTRUCTION
+    `org_mb - (live_mb - at_stop)`, and float subtraction puts that one ulp off the
+    stop: at `(100.0, cap_mb=7.7, retired_mb=0.0)` the stop is `11.55`, the
+    reconstruction `11.549999999999997`, so an org NINE TIMES over its stop
+    published `admits_at_stop_boundary: true`. The verdict became the semantic
+    predicate (`org_mb < stop`).
+
+    ⛔ AND ROUND 17 CLOSED THE OTHER HALF: the PUBLISHED figure was still the
+    reconstruction, so at the same input a reader recomputing
+    `org_after_at_stop_boundary_mb < hard_stop_mb` from the JSON got TRUE beside
+    `admits_at_stop_boundary: false`. The figure is `min(org_mb, stop)` now —
+    float-exact, and exactly what the arithmetic means (over the stop lands ON it;
+    under it stays put). This arm asserts the two AGREE, which is the property both
+    rounds were about.
     """
     tool = _tool()
     over = tool.stage_c_units(100.0, cap_mb=7.7, retired_mb=0.0)
     assert over["org_sum_mb"] > over["hard_stop_mb"], over
-    assert over["org_after_at_stop_boundary_mb"] < over["hard_stop_mb"], (
-        "this arm is only worth pinning while the reconstruction is the one-ulp "
-        f"figure it was written for: {over}")
+    assert over["org_after_at_stop_boundary_mb"] == over["hard_stop_mb"], (
+        "an org over its stop must be published AS LANDING ON it, exactly — not "
+        f"one ulp off: {over}")
     assert over["admits_at_stop_boundary"] is False, (
         "an org over its stop was published as admitting at the boundary: "
         f"{over}")
+    # The pair agrees at EVERY cap, including the fractional ones that used to
+    # disagree: the reader's own recomputation is the verdict.
+    for cap in (7.7, 30.1, 0.3, 12.345, 99.99):
+        for retired in (0.0, 45.0, 123.456):
+            arm = tool.stage_c_units(23.0, cap_mb=cap, retired_mb=retired)
+            published = arm["org_after_at_stop_boundary_mb"]
+            recomputed = (published is not None
+                          and published < arm["hard_stop_mb"])
+            assert recomputed is arm["admits_at_stop_boundary"], (
+                f"the published pair disagrees with the verdict at cap={cap}, "
+                f"retired={retired}: {arm}")
 
-    # …and the under-budget arm is unchanged: nothing to shed, so it admits.
+    # …and the under-budget arm is unchanged: nothing to shed, so it admits and the
+    # org does not move.
     under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
     assert under["org_sum_mb"] < under["hard_stop_mb"], under
+    assert under["org_after_at_stop_boundary_mb"] == under["org_sum_mb"], under
     assert under["admits_at_stop_boundary"] is True, under
 
 

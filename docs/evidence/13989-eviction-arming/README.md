@@ -301,7 +301,9 @@ before an arm can be justified.
     `admits_at_stop_boundary` (the org figure the boundary target lands on, and
     whether it is admitted — the boundary is not a target, because
     `used >= refuse_at` refuses);
-  * **top level — five fields:** `execute` (the discriminator the `graph_reset`
+  * **top level — six fields:** `host` (which box produced the artifact — without
+    it an artifact from ANOTHER BOX was indistinguishable from ours, round 15),
+    `execute` (the discriminator the `graph_reset`
     bullet below tells you to read `graph_reset` beside — it did not exist at the
     top level until round 9), `nodes_planned` (0 without `--execute`) and
     `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh

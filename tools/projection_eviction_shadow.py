@@ -1004,8 +1004,18 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # published figure stays the reconstruction, so the two are one ulp apart in the
     # cases above; that is a property of floating-point subtraction, not of the
     # policy.
+    #
+    # ⛔ AND THE PUBLISHED FIGURE IS NOW FLOAT-EXACT TOO (review round 17, P2-1).
+    # Leaving the reconstruction there kept the pair one ulp apart in the OTHER
+    # direction at some fractional caps: `stage_c_units(100.0, cap_mb=7.7,
+    # retired_mb=0.0)` publishes `11.549999999999997` against a stop of `11.55`, so
+    # a reader recomputing `org_after < hard_stop` from the JSON reads TRUE beside
+    # `admits_at_stop_boundary: false` — an org nine times over its stop, told the
+    # boundary admits. `min(org_mb, stop)` is what the arithmetic MEANS and it is
+    # exact: an org over the stop lands ON it, an org under it lands where it
+    # already was. Both operands are inputs, so no subtraction noise can enter.
     org_at_stop_boundary = (None if at_stop is None
-                            else org_mb - (live_mb - at_stop))
+                            else min(org_mb, stop))
     return {
         "live_graph_mb": live_mb,
         "retired_graph_mb": retired_mb,
