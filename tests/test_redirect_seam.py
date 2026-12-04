@@ -355,9 +355,77 @@ def test_redirect_connection_boundedness(uri_env):
         assert isinstance(conn, redis.Redis), "host branch is the raw redis client"
         p.close()
     gc.collect()
-    live = [r for r in pools if r() is not None]
-    assert len(live) <= 1, \
-        f"close() leaked {len(live)} of 20 live ConnectionPool instances (weakref)"
+    # ⛔ #10893: twenty projections of ONE endpoint now legitimately hold the
+    # SAME pool (the graph CONNECTION is per-endpoint per PROCESS), so the count
+    # of weakref REFERENCES stops being a leak signal on its own — and the count
+    # of DISTINCT pools is not one either, measured both ways on this head:
+    #
+    #   shared (this change)        : 20 LIVE references, 1 distinct pool
+    #   per-request (pre-#10893)    : 1 LIVE reference,  1 distinct pool  <-
+    #                                 because `close()` disconnects each one and
+    #                                 only the loop's last survivor is alive (the
+    #                                 19 dead refs deref to None, so an
+    #                                 UNFILTERED distinct count sees 2)
+    #
+    # So each half alone is satisfied by BOTH shapes, and the assertion has to
+    # name the pair: 20 LIVE references to ONE pool is the sharing this change
+    # introduces, and a second pool appearing breaks the distinct count.
+    live = [ref() for ref in pools if ref() is not None]
+    distinct = {id(pool) for pool in live}
+    assert len(distinct) == 1 and len(live) == 20, \
+        (f"the 20 projections of one endpoint must share ONE pool: "
+         f"{len(live)} live referents, {len(distinct)} distinct pools")
+
+    # ⛔ AND THE OTHER DIRECTION — "close() stopped disconnecting" — is NOT
+    # visible on the shared shape (one pool is one pool whether or not anything
+    # disconnected), so it gets its own arm below, on the shape where it IS
+    # measurable: the cache disabled, i.e. the per-request client this test was
+    # written against. ⛔ MEASURED LIMIT OF THAT ARM: counting LIVE WEAKREFS is a
+    # retention test, not a disconnect test — a pool whose `close()` did nothing
+    # still dies of refcount when the loop drops the projection, so `close()`
+    # being a no-op leaves a refcount arm GREEN (verified by mutating
+    # `redis.Redis.close` to a no-op: 1 passed). What the weakref arm does
+    # measure is that nothing RETAINS the clients; the disconnect itself is
+    # asserted on the SOCKET, one pool at a time, right after it.
+    from tortoise import projection as _proj_mod
+    _cap = _proj_mod._SHARED_SERVER_CLIENTS_CAP
+    # ⛔ The map is consulted BEFORE the cap, so an entry published by the loop
+    # above would be handed out again and every projection would still be
+    # `_db_shared` — the arm would measure the shared shape twice.
+    _proj_mod.reset_shared_server_clients()
+    _proj_mod._SHARED_SERVER_CLIENTS_CAP = 0
+    unshared = []
+    #: the projection whose own-client `close()` is asserted on the SOCKET below,
+    #: kept in scope so its pool cannot be collected before the assertion
+    owned: list = []
+    try:
+        for i in range(20):
+            p = FalkorProjection(_tmp_db(f"seam-conn-unshared-{i}.db"))
+            unshared.append(weakref.ref(p.db.connection.connection_pool))
+            p.close()
+        # ⛔ THE DISCONNECT ITSELF, on the socket — the weakref arm above cannot
+        # see it: a `close()` that did nothing still leaves no live weakref once
+        # the loop drops the projection. So this one holds the pool STRONG, takes
+        # the connections it owns, closes, and requires every `_sock` to be gone.
+        owned.append(FalkorProjection(_tmp_db("seam-conn-disconnect.db")))
+        owned[0].g.ro_query("RETURN 1")
+        pool = owned[0].db.connection.connection_pool
+        connections = (list(pool._available_connections)
+                       + list(pool._in_use_connections))
+        assert connections and any(c._sock is not None for c in connections), (
+            "the probe query left no socket to assert on — this arm would grade "
+            "nothing")
+        owned[0].close()
+        assert all(c._sock is None for c in connections), (
+            "close() stopped disconnecting the pool: a connection still holds a "
+            f"socket {[c._sock for c in connections]!r}")
+    finally:
+        _proj_mod._SHARED_SERVER_CLIENTS_CAP = _cap
+    gc.collect()
+    still_live = [ref() for ref in unshared if ref() is not None]
+    assert len(still_live) <= 1, \
+        (f"close() leaked {len(still_live)} of 20 ConnectionPool instances "
+         f"when each projection owned its own client: something RETAINS them")
     probe = redis.Redis(host=_live_utils.service_host(),
                     port=_live_utils.docker_port(),
                         password=_live_utils.docker_password(),

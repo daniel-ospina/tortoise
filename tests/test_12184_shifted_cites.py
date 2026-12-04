@@ -98,6 +98,7 @@ _INDEX = "docs/00_index.md"
 _SE = "tortoise/search_engine.py"
 _CP = "tortoise/cache_projection.py"
 _SDK = "tortoise/sdk.py"
+_MCP = "tortoise/mcp_server.py"
 _LIVE = "tortoise/live.py"
 #: `#14087` review round 7: `00_index.md`'s entity-verdict row points at this file's `:43` in the
 #: PRESENT tense ("the bullet is `entity_verdict.py:43`"), so the address is head-relative.
@@ -113,6 +114,29 @@ _BLOCKERS = "docs/architecture/11609-STRUCTURAL-BLOCKERS.md"
 
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
+    # ⛔ EVERY `sdk.py` ROW HERE MOVED AGAIN AT #15108 (fix/14924-provenance-guard), together
+    # and for ONE cause, and in TWO bands: that PR inserts 28 lines just after
+    # `_GRAPH_BACKENDS` (the `CONSTRAINT_LABEL_PREFIX` block and
+    # `is_constraint_provenance_label`), and replaces ONE line — `if label not in declared:` —
+    # with 13 (the narrowed `undeclared_relation` exemption), i.e. `+12`. So every address in
+    # the band BELOW that replaced line rotates `+28` and every address ABOVE it rotates
+    # `+28+12 = +40`, which is this branch's WHOLE net insert.
+    # ⛔ NO ABSOLUTE LINE NUMBER IS TYPED HERE, and that is deliberate: two earlier cuts of this
+    # note did type them and BOTH were refuted within a merge — one said `+57` and blamed 13
+    # lines of "inherited staleness", the next said `+44` and blamed 4, because each added a
+    # shift `main` had already made BEFORE this branch's base to a base→HEAD rotation. Read the
+    # two numbers from the commands instead: `git show <base>:tortoise/sdk.py | wc -l` against
+    # `wc -l < tortoise/sdk.py` gives the net insert, and
+    # `git show <base>:tests/test_12184_shifted_cites.py | grep -oE '_SDK, 3[78][0-9]{3}'`
+    # against this table's own pins gives the upper-band rotation.
+    # ⛔ THE TWO BANDS ARE THE POINT: a single flat shift would have left every row in the upper
+    # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. Every
+    # upper-band row below moved by the SAME one amount, which is why they are graded as a
+    # block: if one of them disagrees with its neighbours, the rotation was applied twice or to
+    # the wrong band. Re-derived
+    # by CONTENT at this head — each pinned fragment was grepped in `tortoise/sdk.py` and the pin
+    # re-anchored on the line that carries it; the offsets above are the EXPLANATION, not the
+    # method. The documents and this table moved TOGETHER, as every rotation here has.
     # --- docs/architecture/SUBSTRATE-REBUILD-MAP.md §5's move list (the #11682 corpus-join block)
     # ⛔ THEN THE SAME ROWS ROTATED +39 AT #11609 LANE P12, together and for ONE cause:
     # archiving `tortoise_query` moved its #13034 terminal-status predicate INTO
@@ -147,7 +171,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # grepped, the pin re-anchored on the line that carries it), never by adding a constant.
     # ⛔ AND +7 MORE IN THE SAME ROUND, when the round-8 comment corrections were written into the
     # two `SearchResult` blocks above — EVERY row rotates a further +7 (`3534`→`3544`,
-    # `3532`→`3542`, `2813`→`2820`, `2971`→`2978`, `3164`→`3171`, `5019`→`5026`, `5100`→`5107`), so
+    # `3532`→`3542`, `2813`→`2823`, `2971`→`2981`, `3164`→`3174`, `5019`→`5029`, `5100`→`5110`), so
     # the total over `5fc92e3` is **+29** and the two paragraphs above are the record of the
     # intermediate trees, not a description of this one. Re-grepped per row at this tree.
     (_SUBSTRATE, "tortoise/search_engine.py:3544", _SE, 3544, "``:Source``/``:Document`` row must not contribute"),
@@ -166,24 +190,24 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # it. Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
     # 38306→38357, 37764→37815, 37795→37846, 38244→38295, 38263→38314, 38284→38335.
-    # ⛔ THEN THE WHOLE BLOCK ROTATED +80 AT `#15158` (`8b19a3887b`, the `sdk.py` `+88/−8` fold whose
-    # hunks sit at `:31909` / `:31923` / `:31964` — above every §5 / `write_knowledge_batch`
-    # address here, and below the sdk.py rows that therefore do NOT move (`:22406`'s `_INDEX` row,
-    # the `:28969`/`:29328`/`:29333` cluster, and `:31422`'s `list_knowledge` row). Re-derived BY
-    # CONTENT at that head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
-    # line that carries it — the uniform `+80` is the CHECK on that answer, never the method: 38315→38395,
-    # 38357→38437, 37815→37895, 37846→37926, 38295→38375, 38314→38394, 38335→38415, 35959→36039.
-    # The `:38395`/`:38437` pair is the ONE place the fragment repeats (` ``:Document`` node).` occurs
+    # ⛔ THEN THE WHOLE BLOCK ROTATED AT `#15158` (`8b19a3887b`, the `sdk.py` `+88/−8` fold whose
+    # hunks sit at `:31909` / `:31923` / `:31964` AT THAT COMMIT — above every §5 / `write_knowledge_batch`
+    # address here, and below the sdk.py rows `#15158` therefore did NOT move: `_INDEX`'s
+    # `"stats": _capture_stats_with_step_witness(` row, which this diff's own `+28` then moved to
+    # `:22434`, and `list_knowledge`'s row, which reads `:31462` here) and again by this diff's own
+    # `sdk.py` inserts (`:14259` `+28`, `:29580` `+12`), so the block is `+120` in all. Re-derived BY
+    # CONTENT at this head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
+    # line that carries it — which is why no CONSTANT is written in place of these values, each of
+    # which was read: 38315→38435, 38357→38477, 37815→37935, 37846→37966,
+    # 38295→38415, 38314→38434, 38335→38455, 35959→36079.
+    # The `:38435`/`:38477` pair is the ONE place the fragment repeats (` ``:Document`` node).` occurs
     # twice, in `record_decision` then in `_file_human_approval`), so those two numbers are separated by
     # ORDER — the same order these rows state — not by a distinct fragment.
-    (_SUBSTRATE, 'tortoise/sdk.py:38395', _SDK, 38395, "``:Document`` node)."),
-    (_SUBSTRATE, '`:38437` in `_file_human_approval`', _SDK, 38437, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
     # to `:38025`) was the `:Source` line above the second `:Document` line, so the pair was one high on
     # one side while every neighbouring row stayed green — the file's own "green pins over a wrong
     # sentence" shape. The row below grades the pair AS A PAIR (its token spans both the owner and the
     # number), because two unpinned mentions in one sentence is how the first one survived review.
-    (_SUBSTRATE, "`_file_human_approval`'s `:38437`", _SDK, 38437, "``:Document`` node)."),
     # ⛔ And §5's #11928 move names `tortoise/live.py` with NO row at all, which is how the cites drifted
     # +58 past a re-point that was correct when it was written (`:1313,1323` -> `:1371,1381`).
     (_SUBSTRATE, 'tortoise/live.py:1390', _LIVE, 1390, "``epistemic_disjunction``. A ``:Document``/``:Source`` kind read through"),
@@ -196,26 +220,45 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
     # "re-measured at this head" (`:37126` -> `:37483`, `:37366` -> `:37514`). A negative claim is not
     # weaker than a positive one: a reader sent to the wrong line cannot check it at all.
-    (_SUBSTRATE, '`sdk.py:37895` is a', _SDK, 37895, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
-    (_SUBSTRATE, '`:37926`', _SDK, 37926, 'conds.append("o.label IS NULL")'),
     # ⛔ Review cycle 2 (P1): these were RE-POINTED and left with no content pin, so a one-line
     # regression shipped green — MEASURED by mutating each destination by one line and watching the
     # whole suite stay at `31 passed`. A re-point nobody grades is the `#13854` class this file exists for.
-    (_INDEX, 'sdk.py:22406', _SDK, 22406, '"stats": _capture_stats_with_step_witness('),
-    (_SUBSTRATE, 'opening `:38375`', _SDK, 38375, "def record_decision(self, approver_id: str, artifact_id: str,"),
     # ⛔ ADOPTED at the `origin/main` rebase (`#14416`'s fold): `main` added this row for the `:Source`
     # line BETWEEN the two `opening` defs, after a merge resurrected the `+21`-era siblings
     # (`(opening :37548` = a kwarg line) while the two graded headlines stayed right — green pins over
     # a wrong sentence (`#14038` review, cycle 2). It grades a SURVIVING document, so this cut keeps
     # it: only the `_AUDIT` rows go. Re-verified by content at the rebased head, not carried.
-    (_SUBSTRATE, '`:38394` is the `:Source` line', _SDK, 38394, "D10: a document is a ``:Source``, not a"),
-    (_SUBSTRATE, 'opening `:38415`', _SDK, 38415, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
+    # ⛔ CYCLE 4 (P3) — TWO figures in this paragraph are ones a reader can grep and no row
+    # graded. The `:Document` line itself is the one the merge LEFT BEHIND while shifting the
+    # four numbers around it (`:38317` where the tree reads `:38321`), and rewriting it back
+    # redded nothing: its anchors above are token-pinned on `:38320`/`opening :38301`, never on
+    # the `:Document` word. The `mcp_server.py` retirement prose cannot move at all
+    # (`mcp_server.py` is byte-identical base→head) and was still one low. One row each.
+    (_SUBSTRATE, '`:Document` retirement prose is at `:4657`', _MCP, 4657, "D10 retires :Document"),
+    # ⛔ RESTORED BY THE `origin/main` `8b19a388` MERGE, re-derived by content at the merged tree.
+    # The conflict resolution re-pointed the DOCUMENT's figures and left these rows pointing at the
+    # numbers it had just replaced, so the resolution pass dropped them as "gone" — which is exactly
+    # the uncovered-claim shape this file exists to refuse: the sentence was re-derived and the pin
+    # that grades it was deleted, so a WRONG figure could then ship green. Each row below was
+    # re-measured at the merged `sdk.py` (`grep -n` on the fragment in the last field), not carried.
+    (_SUBSTRATE, 'opening `:38415`', _SDK, 38415,
+     "def record_decision(self, approver_id: str, artifact_id: str,"),
+    (_SUBSTRATE, '`:38434` is the `:Source` line', _SDK, 38434,
+     "D10: a document is a ``:Source``, not a"),
+    (_SUBSTRATE, 'docstring lines are `:38435`', _SDK, 38435, "``:Document`` node)."),
+    (_SUBSTRATE, 'opening `:38455`', _SDK, 38455,
+     "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
+    (_SUBSTRATE, "`_file_human_approval`'s `:38477`", _SDK, 38477, "``:Document`` node)."),
+    (_SUBSTRATE, '`sdk.py:37935` is a', _SDK, 37935,
+     "`[a, a, b]` was answered with the `[a, b, b]` operator"),
+    (_SUBSTRATE, '`:37966`', _SDK, 37966, 'conds.append("o.label IS NULL")'),
+    (_INDEX, 'sdk.py:22434', _SDK, 22434, '"stats": _capture_stats_with_step_witness('),
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
     # ⛔ THEN +29 AT #14796 ROUND 8: +22 for F1's two `SearchResult` fields and their `to_dict()`
     # emit, then +7 for that round's comment corrections in the same two blocks — this table and
-    # §1 of the brief must move TOGETHER, and both name `2978`/`2820`/`5107`/`5026` here.
+    # §1 of the brief must move TOGETHER, and both name `2981`/`2823`/`5110`/`5029` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2981", _SE, 2981, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
     (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, 5110, "for rank, (pid, _score) in enumerate(ranked)"),
@@ -276,29 +319,27 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # tokens and still hold. They are the SAME `sdk.py` pair `00_index.md` and
     # `ENTITY-VERDICT-BANDS.md` each cite, plus the merge call below it; re-resolved at this head
     # before being restored, not assumed.
-    ("docs/00_index.md", '`sdk.py:28969` at this head', _SDK, 28969, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
-    ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28969`), so any non-NULL', _SDK, 28969, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
-    ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29333`', _SDK, 29333, "result = apply_entity_merge("),
+    ("docs/00_index.md", '`sdk.py:28997` at this head', _SDK, 28997, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28997`), so any non-NULL', _SDK, 28997, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29361`', _SDK, 29361, "result = apply_entity_merge("),
     # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
     # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
-    # this branch's base (`8cc534c11bdb`), and `:28935` on `origin/main` (`0802c9836af8`), `:28969`
-    # at this head (this branch inserts 34 lines at `sdk.py:14262`) —
-    # the move is `#14943`'s `+196/-67` on `sdk.py`, and this branch touches no `sdk.py` line. So it
-    # was stale on that base already, and following the index chain landed inside `_belief_timeline`
-    # at every head measured here: at `8cc534c11bdb`'s `:28635` that line is `# CORRECTS chain so the
-    # timeline keeps the outdated belief (#1080)`, and at `origin/main`'s head `:28635` is the
-    # ROUTE-THEN-REFUSE comment (`# ... -[:aboutObject]->(o:Object) WHERE o.name = $topic OR`), `:28669`
-    # here, while the `_belief_timeline`
-    # comment about an id-less stub is the one at `:28697`. Same file, a function the cite's own
-    # sentence is not about. ⛔ This block's own `28907` claim was FALSE ON `main` (#15142 review
-    # round 3, P2) — `:28907` there is `{id, name, existing_id, existing_name, label, kind, method,
-    # similarity,` (`:28941` here), a signature continuation, and the unique `dedup_reviewed IS NULL`
-    # line is `:28969`
-    # — so the sentence contradicted the row five lines below it until this cut.
+    # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
+    # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
+    # head it reads `28997` (`grep -n 'dedup_reviewed IS NULL' tortoise/sdk.py` — one line, the
+    # filter), which is `+90` from `28907`. ⛔ The components this clause used to sum — `main`'s `+24`
+    # advance after that base, this PR's `+28` block, `main`'s `+4` comment insert, i.e. `+56` — are
+    # what THAT fold moved; the remaining `+34` arrived with `main`'s later landings, which is why the
+    # figure is read at the head being merged rather than summed. So it was stale on that
+    # base already, and following the
+    # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
+    # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
+    # this head's `:28673` reads `company to a topic's name appended its decisions to that topic's`
+    # (the id-less-stub comment sits at `:28725`), so what the reader lands in is not the filter either. Same file, a function the
+    # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
-    (_EV, '`sdk.py:28969`', _SDK, 28969, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
     # survivor-rejection sentence cited `sdk.py:28759`, which at this head is a line of
     # `_dedup_content_candidates`'s docstring about `fold_allowed` (the pre-merge base's `:28759`,
@@ -306,7 +347,16 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # The statement that HONOURS a named survivor is
     # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
     # is graded here by content so the pair of cites in this file cannot rot apart again.
-    (_EV, '`sdk.py:29328`', _SDK, 29328, 'if not rejected or str(pair["survivor_id"]) in rejected:'),
+    # ⛔ RE-DERIVED BY THE `origin/main` `8b19a388` MERGE, not carried: both sides of that
+    # conflict were stale at the merged tree — this branch read `sdk.py:28963`/`:29322` and `main`
+    # read `:28969`/`:29328` — because the merge adds `main`'s `_whole_limit` block below this
+    # branch's `+28`, and neither side's arithmetic survives it. Measured by content at the merged
+    # file: `28997` and `29356`. These rows were dropped by the conflict resolution; they are
+    # restored here, because a file the declared-set assertion names must carry its own rows.
+    (_EV, "`sdk.py:28997`", _SDK, 28997,
+     'WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL '),
+    (_EV, "`sdk.py:29356`", _SDK, 29356,
+     'if not rejected or str(pair["survivor_id"]) in rejected:'),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
     # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
@@ -334,16 +384,16 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "writer=C.IngestWriter(_live_call_tool),"),
     (_BLOCKERS, "(`:1098` → `tortoise.mcp_client.call_tool`)", "tools/curate_graph.py", 1098,
      "def _live_call_tool(name: str"),
-    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:36039`", _SDK, 36039,
+    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:36079`", _SDK, 36079,
      "def write_knowledge_batch(self, bundle: dict"),
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
-    # measured here — `def list_knowledge(` is `:31422` at this head (`:31388` on `origin/main`,
-    # i.e. before this branch's 34-line `_whole_limit` insert at `sdk.py:14262`), so the cite was
-    # ~1083 lines wrong before `#15117` existed and
-    # no pin read it (`#15142` review round 1, P2). Pinned by content so the next re-point reds
-    # instead of shipping.
-    (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31422`)", _SDK, 31422,
+    # measured here — `#15142` re-pointed it to `:31388`, which IS `def list_knowledge(` at that
+    # head, and THIS tree carries it further still — the `+28` this PR inserts plus `main`'s
+    # `_whole_limit` block put the def at `:31462` (`grep -n 'def list_knowledge(self, kind: str =
+    # "claim", *,'` at this head),
+    # so the row is pinned there. Pinned by content so the next re-point reds instead of shipping.
+    (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31462`)", _SDK, 31462,
      'def list_knowledge(self, kind: str = "claim", *,'),
     # ⛔ AND THE PAIR `#15142` RE-POINTED IN §5 HAD NO PIN EITHER (`#15142` review round 2, P2):
     # the `mcp_server.py:4548`/`:4656` pair was re-pointed to `:4549`/`:4657` in the document AND in
@@ -473,6 +523,19 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
+    # 33 -> 35 at the `origin/main` 0802c983 merge: the `+4`/`+3`/`+32` re-derivation swept the
+    # figures a reader can grep but no row graded, and TWO of them were wrong in that same
+    # paragraph — `:Document` after the `:Source` line, and the `mcp_server.py` retirement
+    # prose (a file the base never touched). Each now has a row, so the next merge reds instead
+    # of shipping a figure that its own neighbours refute.
+    # ⛔ 39 -> 37 -> 39: the `origin/main` `8b19a388` merge DROPPED TWO OF `main`'s PINS — the
+    # `:149` `_STATUS_FILTERED_LABELS` declaration and the `:3193-3202` Cypher range — while a
+    # comment here claimed the set of (source, content) pairs was unchanged. MEASURED: both figures
+    # resolve at this tree (`grep -n '_STATUS_FILTERED_LABELS: tuple' tortoise/search_engine.py` ->
+    # `149:`; `sed -n '3193p' tortoise/search_engine.py` -> the `CALL db.idx.fulltext.queryNodes(`
+    # line), and neither row was a duplicate of a pair that survived, so both were restored and the
+    # count is `main`'s again. What MAY be dropped is a second row for a pair that is already graded;
+    # what may not is a row only `main` carried.
     assert len(_PINS) == 39, (
         f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
