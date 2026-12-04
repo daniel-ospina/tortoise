@@ -35221,46 +35221,47 @@ async def _ingest_target_row(org_id: str, graph_id: str) -> dict | None:
     active graph", which the caller answers with the same 404 for "absent" and
     "not held" — an existence leak would be the other error direction.
 
-    ONE read returning id AND namespace: see rule 4 in the block above.
+    ONE read returning id AND namespace: see rule 4 in the block above. It goes through
+    `_registry_graph_list` (`list_memory_graphs`), NOT a raw Cypher/control-plane query of
+    its own: that seam already answers BOTH modes in registry-shaped rows, and
+    `_resolve_graph_data_namespace` reads it for the same reason — a second resolution path
+    is a second answer about one graph. It is also what keeps this route off the #12901
+    privatisation ratchet: `tools/sdk_privatise.py --check` counts untyped
+    `.query(`/`.update(`/`.delete(` receivers and there is no pin to re-cut, so a route that
+    minted its own `cp.query(...)` / `sdk._get_registry().query(...)` here would red that
+    gate on every PR forever. The three such calls this row originally carried did exactly
+    that (measured: +3 in this module, +7 with the test file).
+
+    ⛔ THE ID IS `stable_id` FIRST, NOT `graph_id`. In the Supabase lane the DEFAULT row's
+    `graph_id` IS the historical literal `"default"` (deliberately: the delete guard, the
+    backup sweep and the dashboard compare it literally) and `stable_id` is the row id —
+    "the only field a caller may file record rows under" (`supabase_control.graph_metadata`).
+    Filing under `graph_id` here put the sentinel into the record tenant and this route's
+    own "the sentinel is not an ID" guard then refused every default-graph ingest with a
+    409 that said the org had no default row — measured, two tests red. Registry rows carry
+    no `stable_id`, and there `graph_id` IS the node id, so the fallback is the registry
+    answer rather than a guess.
     """
     wanted = (graph_id or "").strip()
     if not wanted:
         return None
-    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
-
-    if is_supabase_enabled():
-        cp = get_control_plane()
-        filters = [("org_id", "eq", org_id), ("status", "eq", "active")]
+    try:
+        rows = await asyncio.to_thread(_registry_graph_list, org_id)
+    except Exception as _exc:
+        _raise_503_if_cp_outage(_exc)
+        raise
+    for row in rows:
+        if row.get("status") == "deleted":
+            continue
         if wanted == "default":
-            filters.append(("kind", "eq", "default"))
-        else:
-            filters.append(("id", "eq", wanted))
-        rows = await _cp_offload(
-            lambda: cp.query("graphs", select=["id", "namespace", "kind"],
-                             filters=filters),
-            op="query")
-        return rows[0] if rows else None
-
-    def _registry_row() -> list:
-        sdk = _make_sdk(namespace="registry")
-        if wanted == "default":
-            return sdk._get_registry().query(
-                "MATCH (g:Graph {org_id:$tid, kind:'default'}) "
-                "WHERE coalesce(g.status, 'active') <> 'deleted' "
-                "RETURN g.id, g.namespace, g.kind LIMIT 1",
-                params={"tid": org_id},
-            ).result_set
-        return sdk._get_registry().query(
-            "MATCH (g:Graph {org_id:$tid, id:$gid}) "
-            "WHERE coalesce(g.status, 'active') <> 'deleted' "
-            "RETURN g.id, g.namespace, g.kind LIMIT 1",
-            params={"tid": org_id, "gid": wanted},
-        ).result_set
-
-    rows = await _graph_offload(_registry_row, op="ingest_target")
-    if not rows:
-        return None
-    return {"id": rows[0][0], "namespace": rows[0][1], "kind": rows[0][2]}
+            if row.get("kind") != "default":
+                continue
+        elif row.get("graph_id") != wanted:
+            continue
+        return {"id": row.get("stable_id") or row.get("graph_id"),
+                "namespace": row.get("namespace"),
+                "kind": row.get("kind")}
+    return None
 
 
 async def _resolve_ingest_target(org_id: str, graph_id: str,
