@@ -419,10 +419,18 @@ class TestCoreDeclarationCompiles:
     @pytest.mark.parametrize("non_map", ["nope", [], None, 7])
     def test_a_non_map_pipeline_degrades_instead_of_raising(self, non_map):
         """The other half of the same contract, and it must not be a crash
-        either: ``_spec_pipeline`` degrades a non-map ``pipeline`` to ``None``,
-        so the kind declares no state and is skipped — the gate above is what
-        NAMES the mistake (``validate_core_state_decls``), this is the hot-path
-        totality that keeps a half-loaded table from raising on a write."""
+        either: the builder FAILS CLOSED on a non-map ``pipeline`` — it skips
+        the entry rather than raising — so the kind declares no state and the
+        index answers ``None`` on a half-loaded table. The gate above is what
+        NAMES the mistake (``validate_core_state_decls``); this is the hot-path
+        totality that keeps a write from raising.
+
+        ⛔ What pins THIS row is the SKIP, not ``_spec_pipeline``'s own
+        degradation (an earlier cut of this docstring credited that helper,
+        which is pre-existing and whose un-degrading leaves this row green —
+        a guard that cannot fail is worse than no guard): the mutant that reds
+        it is replacing the builder's skip with a ``raise``, i.e. reverting
+        fail-closed to fail-loud."""
         idx = build_status_fold_index({}, core_decls={"goal": {"pipeline": non_map}})
         assert not idx.owns_state("goal")
         assert idx.pipeline_for("core:goal") is None
