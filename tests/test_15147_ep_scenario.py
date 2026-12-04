@@ -43,6 +43,7 @@ residue, and nothing this file asserts changes.
 from __future__ import annotations
 
 import random
+import sys
 
 import pytest
 
@@ -843,14 +844,35 @@ def test_the_operand_scale_register_is_keyed_by_operator(sdk_factory, monkeypatc
     ⛔ `_pass_scales` is reset per PASS, not per factor, so a claim-only key lets
     an EARLIER operator in the same pass contribute the magnitude that a later
     n-ary factor's write is then classified against — the same class of
-    wrong-magnitude read (#15199) one level up. This pins the KEY, which is
-    otherwise invisible: reverting both sides to the claim-only key leaves the
-    suite green (measured, 46 passed).
+    wrong-magnitude read (#15199) one level up. This pins BOTH halves of the KEY:
+    the WRITE side (every entry is recorded under `(op_id, claim)`, never a bare
+    claim) and the READ side (the n-ary write classifies with the register entry,
+    not with the `max(|ea|, |eb|, 1.0)` fallback).
+
+    ⛔ The read half is only visible when the two candidate values DIFFER. The
+    register seeds at 1.0 and the fallback floors at 1.0, so on an all-(1,1)
+    graph both sides collapse to exactly 1.0 and `scale == own_entry` holds no
+    matter which key the reader used — the guard then pins nothing (#15201
+    review, P1). Committing OTHER to Beta(9,1) gives it natural parameters of
+    magnitude 8, so the register entry is ~8 while the fallback stays at its 1.0
+    floor, and a reader reverted to the claim-only key reds.
+
+    ⛔ The equality is asserted ONLY for calls made from `_update_nary_factor`.
+    The per-pair writes from `_update_factor` legitimately pass their OWN pair's
+    scale, which can be smaller than the cross-pair `max()` the register holds —
+    asserting equality there would be false.
     """
     sdk = sdk_factory()
     try:
         proj = sdk._get_proj()
         ids = _build_graph(proj)
+        # Commit OTHER so its operand scale exceeds the register's 1.0 floor and
+        # the fallback's 1.0 floor — without this the two sides coincide and the
+        # assertion below cannot tell the key shapes apart.
+        proj.g._query(
+            "MATCH (n:Point {id:'scn-other'}) "
+            "SET n.ep_alpha=9.0, n.ep_beta=1.0"
+        )
         # Two operators over MID in ONE pass: `scn-op1` is binary (BND->MID) and
         # `scn-op5` is n-ary (MID -> DF, OTHER), so MID is written by both.
         proj.g._query(
@@ -861,7 +883,7 @@ def test_the_operand_scale_register_is_keyed_by_operator(sdk_factory, monkeypatc
             "       (o)-[:IMPL {idx:2}]->(c)",
             params={"mid": ids["mid"], "dft": ids["dft"], "other": ids["other"]},
         )
-        seen: list[tuple[str, object, object, object]] = []
+        seen: list[tuple[str, object, object, object, str]] = []
         from tortoise.ep import TortoiseEP as _EP
         orig = _EP._write_message
 
@@ -873,8 +895,9 @@ def test_the_operand_scale_register_is_keyed_by_operator(sdk_factory, monkeypatc
                 # while `scale` still holds something — the difference the
                 # assertion below reds on.
                 reg = getattr(self, "_pass_scales", None) or {}
+                caller = sys._getframe(1).f_code.co_name
                 seen.append((claim_id, scale, reg.get((op_id, claim_id)),
-                             reg.get(claim_id)))
+                             reg.get(claim_id), caller))
             return orig(self, op_id, claim_id, ma, mb, rel_type,
                         raw=raw, scale=scale)
 
@@ -882,15 +905,32 @@ def test_the_operand_scale_register_is_keyed_by_operator(sdk_factory, monkeypatc
         ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=3, tol=1e-6)
         ep.scenario([ids["mid"], ids["dft"], ids["other"]])
         assert seen, "the n-ary operator wrote nothing — the shape is wrong"
-        for claim_id, scale, own_entry, bare_entry in seen:
+        nary = [e for e in seen if e[4] == "_update_nary_factor"]
+        assert nary, (
+            "no write originated in `_update_nary_factor` — the register-read "
+            f"path was never exercised (callers seen: {sorted({e[4] for e in seen})})")
+        for claim_id, scale, own_entry, bare_entry, _caller in seen:
+            # The WRITE half: the register must only ever hold (operator, claim)
+            # keys, so a bare entry here means the key shape regressed.
+            assert bare_entry is None, (
+                f"{claim_id}: the register holds a BARE claim-only key "
+                f"({bare_entry!r}) — the writer reverted to the claim-only shape")
+        for claim_id, scale, own_entry, _bare, _caller in nary:
             assert scale is not None, (claim_id, scale)
             assert own_entry is not None, (
                 f"{claim_id}: no (op_id, claim) entry in the register — the "
-                f"write classified on something else (bare key held "
-                f"{bare_entry!r})")
+                f"n-ary write classified on something else")
             assert scale == own_entry, (
-                f"{claim_id}: classified with {scale!r} but this operator's own "
-                f"recorded scale is {own_entry!r}")
+                f"{claim_id}: n-ary write classified with {scale!r} but this "
+                f"operator's own recorded scale is {own_entry!r} — the reader "
+                f"did not use the (op_id, claim) key")
+        # ⛔ Without this the equality above is vacuous: with every scale at the
+        # 1.0 floor, the register entry and the max(...) fallback are the SAME
+        # number, so a reverted reader passes too (#15201 review, P1).
+        assert any(e[2] is not None and e[2] > 1.0 for e in nary), (
+            "no n-ary operand scale exceeded 1.0, so the register entry and the "
+            "reader's max(...) fallback coincide and this test cannot tell the "
+            "two key shapes apart (see the OTHER ep commitment above)")
     finally:
         sdk.close()
 
