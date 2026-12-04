@@ -10177,6 +10177,37 @@ def _live_fast_shard_emission() -> tuple[dict[float, set[str]], int]:
     return groups, max(s["watchdog_minutes"] for s in legs["shards"])
 
 
+#: ⛔ THE COUNT WORD IS A CARRIED FIGURE TOO (#15138 review round 21, P2): the emission arm grades
+#: every number it can parse — `est_seconds`, the `ceil(...)` minute, the headroom ratio — but "on
+#: every one of the TWELVE shards" sits in the same sentence and NOTHING read its word, so a re-pack
+#: that left `twelve` behind while `fast_shards: 13` packed thirteen shipped green (measured: the
+#: whole file passed with one word changed). `fast_shards` has moved 9→10→11→12 in this block's own
+#: history, which is exactly the edit during which the word is carried. The tool knows the answer,
+#: so the word is DERIVED like its neighbours rather than asserted once by hand.
+_ALL_SHARDS_CLAIM_RE = re.compile(
+    r"\bon\s+every\s+one\s+of\s+the\s+"
+    r"(?P<word>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)\s+shards?\b",
+    re.IGNORECASE)
+
+
+def test_the_header_block_counts_the_shards_it_says_it_counts():
+    """The `every one of the N shards` count must be the emission's own count."""
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    stated = _ALL_SHARDS_CLAIM_RE.search(header)
+    assert stated is not None, (
+        "the `fast_shards` header block no longer states `on every one of the N shards` — "
+        "absence is legal, but if the claim comes back it must be graded, so re-point this "
+        "guard rather than deleting it")
+    word = stated.group("word").lower()
+    claimed = int(word) if word.isdigit() else _EMISSION_COUNT_WORDS[word]
+    live = len(cs.push_legs(cs.load_manifest())["shards"])
+    assert claimed == live, (
+        f"the `fast_shards` header block says its figures hold `on every one of the {word} "
+        f"shards`, but `--emit-push-matrix` packs {live}. The count word is a carried figure "
+        "in the same sentence as the emission — re-emit it with the verb, do not leave the "
+        "previous pack's word behind.")
+
+
 def test_the_fast_shards_header_block_states_the_measured_emission():
     """#14296: the block restates the emission and must BE the emission.
 

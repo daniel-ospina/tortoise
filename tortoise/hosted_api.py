@@ -34051,10 +34051,21 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
                 # every legitimately PROMOTED default — both pack endpoints answered 404 for the
                 # org's primary graph while the data path and the sweep still opened it. Registry
                 # rows carry no `stable_id` and keep their previous behaviour.
+                # ⛔ AND WHEN NO ID IS KNOWN, CLAIM NONE — DO NOT CLAIM THE SENTINEL (#15138 round
+                # 21, P2, the same regression one level down): `graph_metadata` documents
+                # `stable_id=None` as reachable ("no row yet"; its own `except` arm calls it "one
+                # migration behind"), and the fallback then handed `assert_tenant_locator` the
+                # literal `"default"`, which never equals the namespace's embedded `g_…` — so a
+                # promoted org's PRIMARY graph 404'd on both pack endpoints in exactly the degrade
+                # state, while the data path opened it. Claiming no id lands on
+                # `assert_tenant_locator`'s already-stated residual ("a foreign locator with an
+                # ABSENT or MATCHING id … is not refused here") and restores `main`'s answer.
+                _claimed_id = row.get("stable_id") or row.get("graph_id")
+                if _claimed_id == "default":  # the historical SENTINEL, never a graph id
+                    _claimed_id = None
                 return _openable_data_namespace(
                     row.get("namespace") or f"org_{org_id}",
-                    org_id=org_id,
-                    graph_id=row.get("stable_id") or row.get("graph_id"))
+                    org_id=org_id, graph_id=_claimed_id)
         elif row.get("graph_id") == graph_id:
             return _openable_data_namespace(
                 row.get("namespace"), org_id=org_id, graph_id=graph_id)

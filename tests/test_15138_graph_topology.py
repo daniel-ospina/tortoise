@@ -380,6 +380,20 @@ def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
                          "namespace": f"org_othertenant_{'g_' + 'f' * 16}"}], raising=False)
     assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) is None
 
+    # ⛔ AND THE DEGRADE STATE, WHICH THE `or row.get("graph_id")` FALLBACK RE-BROKE (#15138 round
+    # 21, P2): `graph_metadata` documents `stable_id=None` as reachable — "no row yet", or its own
+    # `except` arm's "one migration behind" — and the fallback then claimed the SENTINEL `"default"`
+    # as the row's id, so a promoted org's PRIMARY graph 404'd on both pack endpoints in exactly
+    # that state while the data path opened it. Claiming NO id lands on the documented absent-id
+    # residual instead of inventing a third behaviour.
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda org_id: [{"graph_id": "default", "stable_id": None, "kind": "default",
+                         "namespace": promoted}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) == promoted, (
+        "a promoted default was refused when `stable_id` is None — the sentinel `default` is not "
+        "a graph id and must not be claimed as one")
+
 
 def test_the_export_path_refuses_an_id_shaped_graph_name():
     """The EXPORT opener too — the seam this PR's own contract had missed (#15138 review F2).
