@@ -209,7 +209,8 @@ version: 1
 # REGISTRATION — `tests/test_15170_record_tenant_count.py` — with nothing retired, an EMPTY reverse
 # difference (`set(fast_pool(main)) - set(fast_pool(head))`), and NO `durations` row added, removed
 # or changed (the added file takes the flat default). ⛔ `tests/test_15147_ep_scenario.py` and its
-# `durations` row were this delta on an earlier cut and are `main`'s now (`#15204`), so every
+# `durations` row were this delta on an earlier cut and are `main`'s now (`#15151`, `c2d7f11`),
+# so every
 # "ONE added `ep`" statement below is a RECORD OF THAT CUT and not this head's delta.
 # ⛔ AUTHORITY: the paragraph above is the ONE live statement of this head's delta. Every other
 # delta spelling in this block (`ONE added `ep` registration`, `ONE `durations` row`, `durations`
@@ -223,7 +224,8 @@ version: 1
 # `origin/main`'s own copy emits six shards at 793.7 s and six at 793.8 s — measured with
 # `--emit-push-matrix` on both trees — the move is the ONE added file being packed into the
 # lightest hull, and the worst shard sits on the same 27 m watchdog either way. ⛔ `ten shards at
-# 792.9 s and two shards at 793.0 s` was an EARLIER cut's `main` figure, true before `#15204`
+# 792.9 s and two shards at 793.0 s` was an EARLIER cut's `main` figure, true before `#15151`
+# (`c2d7f11`) landed that registration
 # landed the `ep` registration; no arm reads this spelling (`_EMISSION_CLAUSE_RE` needs
 # `at N.N s (names)`), so it survived green.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
@@ -308,7 +310,7 @@ version: 1
 # set(fast_pool(main))` returns `['test_15170_record_tenant_count']`, the reverse returns `[]`, and
 # NO `durations` row is added or removed (measured). ⛔ An earlier cut of this sentence named
 # `['test_15147_ep_scenario']` as this head's delta; that `ep` registration and its `durations` row
-# are `main`'s now (`#15204` landed them), so they are not this head's delta. The three `core` rows an earlier cut
+# are `main`'s now (`#15151`, `c2d7f11`), so they are not this head's delta. The three `core` rows an earlier cut
 # of this sentence credited to this lane (`tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py`, `tests/test_core_state_decls_11927.py`) are `main`'s: `#15125`
 # (`e297d88745`) registered the `#15097`/`#11927` pair itself, so by the time this fold ran there was
@@ -374,7 +376,7 @@ version: 1
 # REGISTRATION (`tests/test_15170_record_tenant_count.py`) re-packs. ⛔ THE DATA REGION BELOW
 # `fast_shards:` IS `main`'S PLUS that ONE row; nothing is retired, no existing weight is re-cut and
 # nothing is added to `durations`. The `ep` registration and its `10.0` row named by an earlier cut
-# of this sentence are `main`'s (`#15204` landed them) and sit in BOTH pools here, so they are not
+# of this sentence are `main`'s (`#15151`, `c2d7f11`) and sit in BOTH pools here, so they are not
 # this head's delta. ⚠️ The notes above `main`'s `test_15097_one_walk.py` /
 # `test_core_state_decls_11927.py` rows WERE edited by `#15209` (a footnote about the emission move),
 # so "no `main` row's note is rewritten" was true of the cut that wrote it and is not true now.
@@ -682,7 +684,7 @@ version: 1
 # `durations` on this tree differs from `main`'s by NO key at `#15209` (measured: 0 added, 0
 # removed, 0 changed — the added `core` REGISTRATION carries no `durations` row and takes the flat
 # default). ⛔ An earlier cut of this sentence said it differed by EXACTLY ONE key, `#15147`'s `ep`
-# row; that row is `main`'s now (`#15204`) and `#15147`'s registration is in BOTH pools. That
+# row; that row is `main`'s now (`#15151`, `c2d7f11`) and `#15147`'s registration is in BOTH pools. That
 # one-row reading itself REPLACED an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
@@ -712,7 +714,8 @@ version: 1
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
-# ⛔ At THIS head the emission moves ONCE from `main`'s — `#15176`'s ONE added `core` REGISTRATION
+# ⛔ At THIS head the emission moves ONCE from `main`'s — this PR's ONE added `core` REGISTRATION
+# (`#15209`, for the `#15176` suite)
 # (`tests/test_15170_record_tenant_count.py`; no `durations` row, so it takes the flat default
 # weight) takes the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence
 # above states it. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
@@ -17384,7 +17387,8 @@ durations:
   # with `--emit-push-matrix`, not assumed.
   # these rows moves NO shard: `origin/main` (`82abff1`) emits six at 793.7 s / six at 793.8 s and
   # this head ten at 793.9 s / two at 794.0 s — the +0.2 s worst-shard move with a 6/6 -> 10/2 repack
-  # is `#15176`'s ONE added `core` REGISTRATION being packed, not these rows. Measured with
+  # is `#15209`'s ONE added `core` REGISTRATION (for the `#15176` suite) being packed, not these
+  # rows. Measured with
   # `--emit-push-matrix` on both trees, not assumed.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
