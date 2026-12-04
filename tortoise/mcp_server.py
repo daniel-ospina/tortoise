@@ -1196,8 +1196,14 @@ def _arguments_disable_convergence(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
-    # ⛔ `tortoise_ingest` has NO safe arm, and that is the finding rather than a
-    # gap. Three separate review rounds each closed one spelling of the same
+    # ⛔ THE INGEST BUNDLE HAS NO SAFE ARM, and that is the finding rather than a
+    # gap — it is recorded here even though #14919 ARCHIVED `tortoise_ingest` (its
+    # destination is now `POST /v1/graphs/{graph_id}/ingest`), because the REASONING
+    # is what makes the open-ended-bundle class unprovable and the next caller of
+    # that route inherits it: the route does NOT advertise retry-safety, it de-dups
+    # on the content hash and answers `409 INGEST_PARTIAL_COMMIT` with the `batch_id`
+    # when a failure lands between its two phases. Three separate review rounds each
+    # closed one spelling of the same
     # hole, which is the signal that the enumeration itself is the defect:
     #   * `entities` of type document/event are APPEND-ONLY (`sdk.py` "Document
     #     records are append-only — never deduped"; `docs/INGEST_CONTRACT.md` row
@@ -7528,71 +7534,6 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     return _safe(_quota_gated(_get_org_sdk()._create_edge, "points"),
                  predicate, source_id, target_id)
 
-
-def tortoise_ingest(bundle: Any = None, granularity: str = "bulk",
-                    promotion_policy: str = "gated") -> dict:
-    """Heterogeneous bulk write (epic #888 W4) — one call writes points +
-    entities + sources + connections coherently. Nodes are written first, then
-    the connections between them; connections carrying 'operator' (IMPL/NAND)
-    create operator Points (reification rule v3.5 §8), connections carrying
-    'relation' stay plain structural edges. Local refs address bundle items.
-    Endpoint typing (#7925): connections on BOTH routes — operator-routed
-    (reify:true / mitigation / part-whole) and direct-edge (plain IMPL/NAND)
-    — accept the four epistemic endpoints Point/Subject/Object/Event (by node
-    id; Sources, operator-shaped Points or entity items, and eventId-only
-    Events stay violations).
-
-    granularity='bulk' (default): aggregated {created, ids, nudges}.
-    granularity='granular': per-item results for agent step-by-step control.
-    promotion_policy='gated' (DEFAULT, Q2): points stay draft, connections
-    never promote (operator path: promote_source=False via #780). ANY
-    effective status other than 'draft' on a point item is REJECTED under
-    gated (INGEST_CONTRACT row 9 — no bypass of the gated contract; case
-    variants, nested props={...}, and terminal statuses included; use
-    promotion_policy='auto' or promote after ingest via the SDK's
-    update_point(status='live')).
-    promotion_policy='auto': #131 parity — a no-status connection-source
-    point goes live on first edge creation (null-status sources only; an
-    explicit or prior draft is never retro-promoted, #1088; retracted/
-    deprecated are never resurrected); the operator node is written 'live'
-    (#5089 — it previously carried no status property, which excluded it from
-    the strict grounding selector while a rebuild produced 'live'). Deduped
-    connections never retro-promote (promotion fires on FIRST edge creation
-    only).
-    ⛔ NOT declared idempotent: points dedup by content hash + kind, sources by
-    url and operators by input set — but the entities leg is APPEND-ONLY for
-    document/event, so a repeat can write a second Source.
-    """
-    bundle = _parse(bundle)
-    if bundle is None:
-        bundle = {}
-    if not isinstance(bundle, dict):
-        return _SafeError({"error": "bundle must be a dict with points/entities/sources/"
-                                     "connections sections", "code": ERR_INVALID})
-    if granularity not in INGEST_GRANULARITIES:
-        return _SafeError({"error": f"granularity must be 'bulk' or 'granular', got "
-                                     f"{granularity!r}", "code": ERR_INVALID})
-    if promotion_policy not in INGEST_PROMOTION_POLICIES:
-        return _SafeError({"error": f"promotion_policy must be 'gated' or 'auto', got "
-                                     f"{promotion_policy!r}", "code": ERR_INVALID})
-    # Row-9 guard — the same reader and per-door depth as the SDK's
-    # `_check_gated_status` (#7925): under gated, points must stay draft — ANY
-    # effective status other than the exact canonical "draft" (top-level or
-    # nested `props={...}`) is a violation.
-    if promotion_policy == "gated":
-        bad = _first_non_draft_status(bundle.get("points"))
-        if bad is not None:
-            i, st = bad
-            return _SafeError({"error": f"points[{i}] status:{st!r} is not allowed "
-                                         f"under promotion_policy 'gated' — under "
-                                         f"gated points stay draft; pass "
-                                         f"promotion_policy='auto' for explicit live, "
-                                         f"or keep draft and promote via "
-                                         f"update_point(status='live')",
-                               "code": ERR_INVALID})
-    return _safe(_quota_gated(_get_org_sdk()._ingest, "points",
-                          abuse_weight=lambda r, a, k: int(((r or {}).get("created") or {}).get("points") or 0)),
-                 bundle, granularity=granularity, promotion_policy=promotion_policy)
 
 def tortoise_get_governance(subject_id: str) -> list:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.
