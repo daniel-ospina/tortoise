@@ -1239,12 +1239,13 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
         "a read-only run published an eviction count")
     # ⛔ AND THE MAIN-PASS FIGURE IS `None` ON A READ-ONLY RUN TOO (attestation
     # review of this PR, P3 — the same class the CAPPED arm's pin closes for the
-    # `execute=True` branch). Measured at this head: dropping only the `execute`
-    # conjunct from `evicted_main_pass` (`getattr(report, "removed", None)` with no
-    # `if execute`) left the whole file green — i.e. a run that deleted
+    # `execute=True` branch). Measured BEFORE this assertion existed: dropping only
+    # the `execute` conjunct from `evicted_main_pass` (`getattr(report, "removed",
+    # None)` with no `if execute`) left the whole file green — i.e. a run that deleted
     # NOTHING published `0` evictions where the sibling field above publishes
     # `None`. That is the "an absence is not an eviction" confusion this very arm
-    # exists to prevent, guarded on one field and not on the other.
+    # exists to prevent, guarded on one field and not on the other; the assertion
+    # below is what kills that mutant now.
     # ⛔ NO TOTAL IS TYPED ABOVE OR BELOW, ON PURPOSE: this file grows, so a count
     # written beside an assertion is falsified by the next row added to it. Three
     # review cycles here were spent on exactly that, so the claim is stated as
@@ -1492,6 +1493,55 @@ def test_a_MEASURED_zero_is_not_published_as_NOT_MEASURED(monkeypatch):
         "a reporter that MEASURED zero must not be published as NOT MEASURED: "
         f"{evidence}")
     assert evidence["evicted_main_pass"] == 0, evidence
+
+
+def test_the_SUM_coalesces_a_None_removed_one_clause_PAST_the_getattr_default(
+        monkeypatch):
+    """⛔ `or 0` IS A SECOND COALESCE, PAST THE `getattr` DEFAULT (attestation review, P3).
+
+    `evicted_by_this_run` is `(getattr(report, "removed", 0) or 0) + …`. The `getattr`
+    default covers an ABSENT attribute; `or 0` covers one that EXISTS and is `None`,
+    which would otherwise raise `TypeError` out of the stage. Deleting `or 0` was green
+    before this row existed, because no arm called the tool with `removed=None`.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            # The attribute exists, and is `None` — not absent, not zero.
+            return types.SimpleNamespace(
+                removed=None, considered=5, errors=[],
+                as_dict=lambda: {"removed": None, "considered": 5})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        monkeypatch.setattr(tool, "_evicted_coordinates", lambda *_a, **_k: ([], 0))
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+    evidence = out["evidence"]
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] is None, evidence
+    assert evidence["evicted_by_this_run"] == 0, (
+        "the SUM's `or 0` is what keeps a present-but-`None` reading from raising "
+        f"`TypeError` out of the stage: {evidence}")
 
 
 def test_the_eviction_count_INCLUDES_the_non_vacuity_arms_own_deletions(monkeypatch):
