@@ -1519,7 +1519,18 @@ SOURCE_PATTERNS = {
             # on precisely the edit that can neuter it — the #1349/#3332/#3616
             # silent-drop class. The registry it guards is config/, not api-owned,
             # which is why the test is ALSO registered in `core`.
-            "tools/registry_integrity.py"),
+            "tools/registry_integrity.py",
+            # #15138 review (F7): `tools/graph_topology_census.py` is the census the
+            # topology suite grades — its bucket vocabulary, both refusal paths, the
+            # empty-`GRAPH.LIST` refusal and the unreadable-ownership-index refusal are
+            # eight of that suite's pins. `tools/` is in NON_PYTHON_PREFIXES, so a
+            # census-only diff selected NO surface (`surfaces: []`, 108 files) and
+            # `test_15138_graph_topology.py` did not run on precisely the edit that can
+            # neuter it — the #1349/#3332/#3616 silent-drop class, measured with
+            # `--changed-files tools/graph_topology_census.py`. The suite is registered
+            # on `api` AND `core` (its subject is one resolver six readers share), so
+            # this entry is what makes the census half of it bite.
+            "tools/graph_topology_census.py"),
     # eval (#1349): the probe, LongMemEval/mini-BEIR harnesses, threshold
     # tools, benchmark infra, and the backfill script all produce gate
     # evidence — their tests live in the eval surface (config/ci-surfaces.yml).
@@ -3956,7 +3967,21 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # while changing nothing. `CORE_ALSO` is the one mechanism both loops consult.
              # Pinned by
              # tests/test_14691_structure_evidence.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/14691-structure-validation/")
+             "docs/evidence/14691-structure-validation/",
+             # #15198 review: `tools/record_tenant_count.py` is the #15170 tenant-count
+             # artifact, and `tests/test_15170_record_tenant_count.py` (registered `core`)
+             # imports it and pins its source text. `tools/` is a flat
+             # `NON_PYTHON_PREFIXES` entry, so MEASURED before this entry:
+             # `--changed-files tools/record_tenant_count.py` -> `surfaces: []` and the pin
+             # ABSENT from `test_files` — the tool's scoped/raw count pair, its
+             # `EMPTY-SCOPE-UNJUDGED` state and its `RECORD-GAP` exit 3 could all be
+             # weakened on a tool-only diff with every falsifier asleep. That is the
+             # #1349/#3332/#3616 silent-drop class, and it is the fail-OPEN direction for
+             # THIS file: the tool's whole job is to decide whether a deployment's record
+             # is empty, so the diff most worth guarding is an edit to the deciding code.
+             # With the entry: `surfaces: ['core']` and the pin selected. Pinned by
+             # tests/test_15170_record_tenant_count.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/record_tenant_count.py")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",

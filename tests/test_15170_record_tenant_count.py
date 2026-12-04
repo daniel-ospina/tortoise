@@ -21,6 +21,7 @@ What these pin, and WHY each one is a falsifier rather than a style check:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -242,6 +243,58 @@ def test_an_empty_record_without_residency_is_unjudged_not_healthy(armed):
         rtc.VERDICT_EMPTY_UNJUDGED
 
 
+# ── the UNJUDGED branch's two claims, as FUNCTIONS ───────────────────────────
+# ⛔ They are functions because a guard inlined in an assertion is UNFALSIFIABLE
+# when its own input never matches: rounds 10-13 each fixed the guard logic and
+# each left it deletable with the suite green, because the live render contains
+# neither an unnegated "the graph holds no node" nor a "node count" in the
+# leading clause. Callers below assert BOTH directions explicitly. This is the
+# same treatment `_tag_claim` gets, one function up.
+_NEGATION_BEFORE = re.compile(
+    r"(?:is not|isn't|does not mean|never)\b"
+    # ⛔ The ORDINARY coordinators are in this list because round 14 measured that
+    # "… is not 0 nodes, AND the graph holds no node" — the round-9 P1 falsehood,
+    # joined by a conjunction — was spared without them.
+    r"(?:(?!\b(?:but|yet|however|so|therefore|thus|and|while|whereas|"
+    r"although|though|plus)\b)[^.;]){0,40}$")
+# A negation may also govern from AFTER the claim ("… cannot be concluded"), which
+# is why an adversative alone is not enough to condemn it (#15208 round 13) — but
+# only inside the SAME sentence: round 14 measured that a raw 60-char slice let
+# "the graph holds no node. This cannot happen." through.
+_NEGATION_AFTER = re.compile(
+    r"\b(?:cannot|can't|could not|may not|is not something)\b")
+_NO_NODE_CLAIM = re.compile(
+    r"the graph (?:holds|has|files) no (?:node|identity rows?)\b", re.IGNORECASE)
+_NODE_COUNT = re.compile(r"\bnode[ -]counts?\b", re.IGNORECASE)
+# ⛔ `(?!\s+mind\b)`: a bare forbidding word in the clause is not a forbiddance
+# of the operand — "NEVER mind the identity rows, supply the six-label node count"
+# blessed the mention and reached the render as a prescription (measured, round 14).
+_FORBIDS = re.compile(
+    r"\b(?:not|never|rather than|instead of)\b(?!\s+mind\b)[^.;]{0,60}$")
+
+
+def _no_node_claims(text: str) -> list[str]:
+    """`the graph holds no node` claims that NOTHING in the sentence negates."""
+    return [m.group(0) for m in _NO_NODE_CLAIM.finditer(text)
+            if not (_NEGATION_BEFORE.search(text[:m.start()])
+                    # the same SENTENCE only — a later sentence's negation is
+                    # about something else (#15208 round 14)
+                    or _NEGATION_AFTER.search(
+                        text[m.end():].split(". ", 1)[0]))]
+
+
+def _unforbidden_node_count_mentions(text: str) -> list[str]:
+    """`node count` mentions in *text* that are not FORBIDDEN where they stand.
+
+    A 60-character clause window, not 20: "not the graph's six-label node count"
+    is 23 chars and a forbidding gloss must pass (#15208 round 13). A prescriptive
+    "just take the graph's six-label node count" still has no forbidding word.
+    """
+    return [text[max(0, m.start() - 70):m.end() + 20]
+            for m in _NODE_COUNT.finditer(text)
+            if not _FORBIDS.search(text[:m.start()].lower())]
+
+
 def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     """`--graph-resident 0` must not be told that no residency was given.
 
@@ -258,13 +311,144 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
         "a residency WAS given; the output may not say otherwise", text)
     # …and the replacement sentence must actually be there. Asserting only the
     # ABSENCE above lets the whole else-branch be deleted and stay green.
-    assert "the graph holds no node for this tenant either" in text, text
+    #
+    # ⛔ It must not turn the supplied IDENTITY-ROW figure into a claim about
+    # NODES: the branch says "the graph holds no node for this tenant either"
+    # from `resident == 0`, but a graph of `:Tag` nodes (no `tag` table in
+    # `NODE_TABLES`) or `:GraphEvent` nodes has nodes and still files no identity
+    # row (`record_projection.py:5579-5581`, `event_record.py:36-38`) — the same
+    # one-figure-two-units error this PR fixed on the counts line, on the one
+    # branch it did not touch (#15208 review round 9, P1).
+    #
+    # A PHRASE deny, not a polarity-blind one: the caution this branch must carry
+    # is itself "... does not mean the graph holds no node", so banning the words
+    # wherever they appear red the true sentence that fixes the defect
+    # (#15208 review round 10). Only an UNNEGATED claim is graded.
+    # The negation must GOVERN the claim (round 11 measured that a 40-char window
+    # blessed "0 identity rows is not 0 nodes, yet the graph holds no node").
+    assert not _no_node_claims(text), (
+        "0 identity rows is not 0 nodes; the branch may not claim the graph "
+        "holds no node", _no_node_claims(text), text)
+    # ⛔ …and the predicate is exercised in BOTH directions, on text shaped like
+    # its own inputs, so deleting or neutering it reds (rounds 10-13 each moved
+    # this logic and each left it deletable — measured, no live render contains a
+    # match at all):
+    assert not _no_node_claims(
+        "0 identity rows does not mean 0 nodes: the graph holds no node cannot "
+        "be read off it"), "a GOVERNING negation must spare the claim"
+    assert not _no_node_claims(
+        "a `:Tag` files no row, but the graph holds no node cannot be concluded"), (
+        "a negation AFTER the claim must spare it too — the adversative alone "
+        "is not a take-back (#15208 review round 13)")
+    for _conj in ("yet", "and", "while", "although"):
+        assert _no_node_claims(
+            f"0 identity rows is not 0 nodes, {_conj} the graph holds no node"), (
+            f"an UNNEGATED claim joined by {_conj!r} must be flagged — the "
+            f"round-11 defect in its ordinary-coordinator form")
+    assert _no_node_claims("The graph holds no node"), (
+        "a sentence-initial claim must be flagged (the pattern is IGNORECASE)")
+    assert _no_node_claims("the graph holds no node. This cannot happen."), (
+        "a negation in the NEXT sentence must not spare the claim")
+    # …the LEADING clause must name what was actually supplied. `"identity-row
+    # figure"` occurs again in the trailing caution, so asserting it anywhere let
+    # "the graph's node count supplied is 0" — the defect this commit removes —
+    # pass (#15208 review round 10).
+    # Between the parenthetical's `(` and the caution, NOT `text.split("\u26a0")[0]`
+    # — the FIRST warning glyph is the bookkeeping one, so on a record holding a
+    # cursor row the split cuts the leading clause off entirely, and the pin would
+    # red a correct render (#15208 review round 11).
+    at = text.index("0 identity rows")     # the phrase the caution pin requires,
+                                            # not a glyph+space+literal (`⚠️  Note: …`
+                                            # made the old anchor raise ValueError)
+    lead = text[text.rindex("(", 0, at) + 1:at]
+    assert re.search(r"identity[- ]rows?\b", lead), (
+        "the branch must name the supplied figure in the RECORD's unit", lead)
+    # A deny beside the affirm, PER MENTION and negation-guarded: the failure is
+    # calling the supplied figure a node count, and an honest gloss ("(an
+    # identity-row count, not a node count)") does the opposite — it red a blanket
+    # substring deny (#15208 review round 12).
+    assert not _unforbidden_node_count_mentions(lead), (
+        "the leading clause may not call the supplied figure a node count", lead)
+    # …both directions, for the same reason as above:
+    assert not _unforbidden_node_count_mentions(
+        "the identity-row figure is 0 (an identity-row count, not a node count)"), (
+        "a forbidding gloss must pass")
+    assert _unforbidden_node_count_mentions(
+        "the graph's node count supplied is 0"), (
+        "an unqualified node count in the leading clause must be flagged")
+    assert _unforbidden_node_count_mentions(
+        "Never mind the identity rows, supply the six-label node count"), (
+        "an idiom carrying a forbidding word blesses nothing")
+    assert _unforbidden_node_count_mentions(
+        "its six-label Node count is the same operand"), (
+        "the mention pattern must be case-insensitive")
+    # …and the caution must state that the two zeroes differ, in either direction.
+    # Either spelling of the same true statement: "0 identity rows is not 0
+    # nodes" or "0 identity rows does not mean the graph holds no node". Pinning
+    # only the first red the second (measured, round 10) — the pin/deny pair must
+    # not disagree about what a correct caution looks like.
+    assert re.search(
+            r"0 identity rows\b[^.]{0,40}\b(?:is not|isn't|does not mean)\b"
+            r"[^.]{0,24}\b(?:0 nodes|no nodes?)", text.lower()), (
+        "it must warn that 0 identity rows is not 0 nodes, since that is the "
+        "reading that silences a shortfall", text)
 
     # …and the no-residency message must still appear when it is true.
     rc = _run(armed, scoped_rows=0)
     assert rc == rtc.EXIT_UNJUDGED
     text = capsys.readouterr().out
     assert "no --graph-resident given" in text, text
+    # ⛔ AND IT MUST NOT HAND BACK THE FORBIDDEN OPERAND. Round 7 measured that
+    # this hint said "Re-run with the graph's node count for this tenant" while
+    # the help 450 lines above says a count of nodes "IS NOT that number" — a
+    # node count understates (a bare `:Document` scores 0), so following the hint
+    # later silences the shortfall warning. A deny, because no correct hint tells
+    # the operator to supply a node count.
+    assert "node count for this tenant" not in text, (
+        "the UNJUDGED hint prescribes a node count, the under-count operand",
+        text)
+    # A WORD, not a spelled sentence and not one hyphenation: `"IDENTITY-ROW
+    # count"` red a case-only re-cut (round 8), and `"identity-row"` still red the
+    # honest "the graph's identity rows on the six recorded labels" — the exact
+    # wording the render line and the FLOOR warning print (#15208 review round 9).
+    # `identity[- ]rows?\b` accepts every form this file actually uses.
+    #
+    # ⛔ SCOPED TO THE HINT, not to `text`. The counts line already prints
+    # "identity rows", so grading the whole render let the hint be rewritten to
+    # "Re-run with the graph's six-label node count" — the operand the help calls
+    # "⛔ NOT THAT NUMBER" — and stay green (measured, #15208 review round 11).
+    hint = text[text.index("no --graph-resident given"):]
+    assert re.search(r"identity[- ]rows?\b", hint.lower()), (
+        "the hint must name the operand on the record's axis (identity rows), not "
+        "a node count", hint)
+    # …the qualifier: a six-label node count understates, an ALL-labels one can
+    # overstate (`tools/record_tenant_count.py:360-361`,
+    # `docs/evidence/15170-record-not-empty/README.md:354`), so "not a node count"
+    # without the label set names a direction that is only right half the time
+    # (#15208 review round 10).
+    # Either wording of the qualifier the tool itself uses (`--graph-resident`'s
+    # help says "the six recorded labels"; the warning says "six-label"). ⛔ The
+    # mention itself must still be a FORBIDDING one — "a node count restricted to
+    # those six labels does understate" describes it and is refused by the
+    # per-mention arm above, deliberately: a hint that names the operand without
+    # forbidding it is read as an instruction, which is the round-7 defect.
+    assert re.search(r"\bsix[- ](?:labels?|label|recorded)\b", hint), (
+        "the hint must scope the node-count comparison to the six labels", hint)
+    # …and it may not PRESCRIBE the operand it warns about, in any phrasing: the
+    # round-7 defect returned green under the "for this tenant" deny above.
+    # …PER MENTION and clause-scoped: every "node count" in the hint must be
+    # FORBIDDEN where it stands. Two measured failures shaped this — an honest
+    # "… NOT a node count" red an unguarded proximity arm, while "… just take the
+    # graph's six-label node count" PRESCRIBED it through a "re-run with" window —
+    # and round 13 measured that a 20-char forbidding window rejects an honest
+    # "not the graph's six-label node count" (23 chars), which is why the helper's
+    # window is a 60-char CLAUSE.
+    assert not _unforbidden_node_count_mentions(hint), (
+        "the hint may not tell the operator to SUPPLY a node count; every "
+        "mention must be a forbidding one ('not a six-label node count')", hint)
+    assert _unforbidden_node_count_mentions(
+        "… or just take the graph's six-label node count, to get RECORD-GAP"), (
+        "a prescribing mention must be flagged — the round-11 defect")
 
 
 def test_rows_present_is_present_even_when_the_graph_is_empty():
@@ -416,7 +600,7 @@ def test_a_half_tenant_is_usage_error_not_an_unscoped_count(armed):
     assert "conn" not in armed, "a refused half must not open a connection"
 
 
-def test_a_negative_residency_is_a_usage_error(armed):
+def test_a_negative_residency_is_a_usage_error(armed, capsys):
     """`-5` must not become an honest-looking non-verdict (#15176 review, P3).
 
     Without the type check, a negative count flows into `verdict_for` as "the
@@ -431,9 +615,47 @@ def test_a_negative_residency_is_a_usage_error(armed):
                   "--graph-resident", "-5"])
     assert exc.value.code == rtc.EXIT_USAGE
     assert "conn" not in armed, "a refused residency must not open a connection"
+    # …and the message names the RECORD's unit: the ONLY printed error path for
+    # this flag said "is not a node count" while `--help` says a count of nodes
+    # "IS NOT that number" — the surface an operator hits while getting the flag
+    # wrong (#15208 review round 8, P3).
+    err = capsys.readouterr().err       # argparse writes the message to stderr
+    assert "identity-row count" in err, err
     # 0 stays legal: an empty graph is a coherent pair, not a usage error.
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
                      "--graph-resident", "0"]) == rtc.EXIT_UNJUDGED
+
+
+def test_a_negative_connect_timeout_is_a_usage_error(armed):
+    """`-5` must not silently REMOVE the connect bound (#15208 review, F4).
+
+    libpq's own reference (PostgreSQL 16, `libpq-connect.html`, ``connect_timeout``)
+    says *"Zero, negative, or not specified means wait indefinitely"*, so a
+    negative is not an error the driver reports — it is the bound switched off
+    with nothing on any surface saying so. `type=int` let it through, and the
+    door passes it on (`record_writer.py:1157-1158`,
+    `connect_timeout or CONNECT_TIMEOUT_SECONDS`: a negative is TRUTHY), so a
+    run could wait forever on a connect while the tool's own doctrine says no
+    bound may be removed without saying so. `0` stays legal: it is falsey
+    there, so it selects the default BOUND rather than removing one — which is
+    what makes this the same shape as the `--statement-timeout 0` pair, not a
+    copy of it.
+    """
+    with pytest.raises(SystemExit) as exc:
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--connect-timeout", "-5"])
+    assert exc.value.code == rtc.EXIT_USAGE, (
+        "a negative connect timeout must be a usage error; libpq reads it as "
+        "'wait indefinitely', which removes the bound instead of setting it")
+    assert "conn" not in armed, "a refused connect bound must not open a connection"
+    # The shared core IS the parser on both flags, so the sibling's refusal is
+    # the same mechanism — the "one core" claim F4 falsified is now executable.
+    assert rtc._non_negative_seconds("0") == 0, (
+        "`0` must stay legal: the door treats it as unset and applies the "
+        "default bound, so refusing it would refuse a coherent invocation")
+    with pytest.raises(SystemExit):
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--connect-timeout", "soon"])
 
 
 def test_the_bookkeeping_warning_never_contradicts_a_present_verdict(armed, capsys):
@@ -466,12 +688,12 @@ def test_the_bookkeeping_warning_never_contradicts_a_present_verdict(armed, caps
 
 
 def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
-    """`--graph-resident` is a node count, so only a node count may be compared.
+    """The comparison is on identity ROWS, never on a row SUM of data tables.
 
     The first version compared the SUM of eight data tables (≈ 2×nodes + edges)
-    against the resident node count, so a record missing two thirds of its nodes
-    still satisfied `sum >= resident` and printed no warning — an inert warning
-    in the dangerous direction, on an eviction gate (#15176 review P2).
+    against the resident count, so a record missing two thirds of its nodes still
+    satisfied `sum >= resident` and printed no warning — an inert warning in the
+    dangerous direction, on an eviction gate (#15176 review P2).
     """
     # 100 nodes recorded, 100 points, 100 identity rows, 100 edges: the row SUM
     # (300) equals the resident count, but 200 of 300 nodes are MISSING.
@@ -481,9 +703,9 @@ def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
               graph_resident=300)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
-    assert "node rows (100)" in text and "FLOOR" in text, (
-        "the comparison must be on node rows, or it cannot see a 2/3 shortfall",
-        text)
+    assert "identity rows (100)" in text and "FLOOR" in text, (
+        "the comparison must be on the record's identity ROWS, or it cannot see "
+        "a 2/3 shortfall", text)
 
     # …and a complete record must not warn.
     rc = _run(armed, scoped_by_table={"node_identity": 300, "point": 300,
@@ -504,7 +726,7 @@ def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
               graph_resident=5)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
-    assert "node rows: 10" in text, text
+    assert "identity rows: 10" in text, text
     assert "FLOOR" not in text, (
         "10 node identities beside a 5-node graph is not a shortfall; a "
         "point-sourced count would have said it was", text)
@@ -664,9 +886,12 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     # node, so a reader who sees the sum next to `graph resident` without this
     # figure can read a complete record as oversupplied. Dropping the field left
     # the suite green (#15196 review cycle 2).
-    assert f"node rows: {payload['rows_nodes_scoped']}" in text, (
+    assert f"identity rows: {payload['rows_nodes_scoped']}" in text, (
         "the always-on line must carry the reading comparable to "
-        "`graph resident`", text)
+        "`graph resident`, and it must name it in the RECORD's unit: the same "
+        "figure is called `identity rows` in the warning below it, so calling it "
+        "`node rows` here is one quantity under two units beside the operand a "
+        "reader is about to supply (#15208 review round 8, P1)", text)
 
 
 def test_a_bypassing_role_refuses_rather_than_answering(armed, capsys):
@@ -754,3 +979,776 @@ def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
     assert "data rows, all data tables: 2" in text, text
+
+
+def test_a_tool_only_diff_selects_this_pin():
+    """A diff to `tools/record_tenant_count.py` must select the file that pins it.
+
+    `tools/` is a flat `NON_PYTHON_PREFIXES` entry, so `_keep_changed` DROPS a
+    tool-only path and `select()` takes the docs-only early return. MEASURED
+    before the `CORE_ALSO` entry this test pins:
+    `--changed-files tools/record_tenant_count.py` -> `surfaces: []`, and this
+    file ABSENT from `test_files` — so the tool's scoped/raw pair,
+    `EMPTY-SCOPE-UNJUDGED` and the `RECORD-GAP` exit 3 could all be weakened on
+    a tool-only diff with every falsifier asleep (the #1349/#3332/#3616
+    silent-drop class). This is the fail-OPEN direction for THIS tool: deciding
+    whether a deployment's record is empty is its whole job, so the diff most
+    worth guarding is an edit to the deciding code.
+    """
+    from tools import ci_selection
+
+    selection = ci_selection.select(
+        ["tools/record_tenant_count.py"], "pull_request", ci_selection.load_manifest()
+    )
+    assert "core" in (selection.get("surfaces") or []), selection.get("surfaces")
+    files = selection.get("test_files")
+    if files == "ALL":
+        return
+    assert "test_15170_record_tenant_count.py" in files, (
+        "a diff to tools/record_tenant_count.py no longer selects its own pin — "
+        "the `CORE_ALSO` entry was dropped or the prefix behaviour changed"
+    )
+
+
+def test_every_exit_code_is_pinned_as_the_digit_a_shell_consumer_acts_on():
+    """⛔ The DIGITS, not the module's own names.
+
+    The exit-code assertions elsewhere in this file compare the return value
+    against a constant that lives in the module UNDER TEST, so a collapse was
+    invisible: measured on `origin/main` (27 tests), `EXIT_GAP = EXIT_OK` and
+    `EXIT_NOT_ARMED = EXIT_OK` left every one of them green (`27 passed`), while
+    only `EXIT_UNJUDGED` was genuinely pinned, by `assert rc != rtc.EXIT_OK`.
+    The `EXIT_OK` assertions do not help either — a collapse makes those
+    trivially true.
+
+    That matters most for `RECORD-GAP`: it is the verdict a shell consumer of the
+    documented `if …; then evict; fi` shape acts on, so collapsing it onto 0 arms
+    an irreversible eviction (#13989) on the one state the tool exists to name.
+    A documented exit status is a PUBLIC CONTRACT — this test is the contract's
+    copy that a refactor inside the module cannot rewrite.
+    """
+    assert rtc.EXIT_OK == 0
+    assert rtc.EXIT_ERROR == 1, "an unreadable record must not look like a gap"
+    assert rtc.EXIT_USAGE == 2, (
+        "a refused invocation must not look like a measured state")
+    assert rtc.EXIT_GAP == 3, (
+        "RECORD-GAP is the eviction-gate verdict; collapsing it onto 0 arms "
+        "deletion on a state nobody measured")
+    assert rtc.EXIT_NOT_ARMED == 4, (
+        "NOT-ARMED is 'the record cannot answer', never 'the record is empty'")
+    assert rtc.EXIT_UNJUDGED == 5, (
+        "an unmeasured state may never share 0 with RECORD-PRESENT")
+    # …and every one of them is distinct, which is the property the digits above
+    # are a spelling of: two states that share a code are one state to a runner.
+    codes = (rtc.EXIT_OK, rtc.EXIT_ERROR, rtc.EXIT_USAGE, rtc.EXIT_GAP,
+             rtc.EXIT_NOT_ARMED, rtc.EXIT_UNJUDGED)
+    assert len(set(codes)) == len(codes), f"exit codes collide: {codes}"
+
+
+def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
+    """`node_identity` is one row per (label, key) FILED, over SIX labels — never "per node".
+
+    `node_identity.node_label` is CHECK-restricted to
+    `('Point','Event','Subject','Object','Source','Session')`
+    (`supabase/migrations/20261012000001_record_event_stream.sql:55`), and a
+    graph also holds labels with NO identity row — the record's own code names
+    the gap (`record_projection.py:5578-5581`: ":Tag has no `tag` table, so the
+    record holds no `(Tag, key)` identity"; `:5755` repeats it).
+
+    So the floor warning's operand has to be on the record's own axis over those
+    SIX labels. With a `:Point`-only operand `node_identity`'s total can never
+    fall below it over a COMPLETE record, so the warning is inert there; with an
+    all-labels operand (what `--graph-resident`'s help used to say) it fires on a
+    complete record. Both were measured against `_render` by the post-merge
+    review, and an eviction gate reads this line.
+
+    Pinned in both directions: the labels ARE the record's declaration, and the
+    text SAYS so.
+    """
+    from tortoise.record_projection import NODE_TABLES
+
+    labels = rtc.identity_labels()
+    assert set(labels) == {label for label, _key in NODE_TABLES.values()}, (
+        "the identity labels must be the record's own declaration "
+        f"(NODE_TABLES), not a hand-kept list: {labels}")
+    assert len(labels) == 6, (
+        "six labels is the CHECK constraint's set; a seventh here (or one "
+        f"dropped) silently changes which nodes the floor warning can see: {labels}")
+
+    # …and the operator-facing surfaces name the axis, so the warning cannot be
+    # fired against the wrong operand without the reader being told.
+    help_text = rtc._build_parser().format_help()
+    # ⚠️ `format_help()` WRAPS, so a multi-word phrase can straddle a newline and
+    # a substring assertion on the raw text is a false-block machine (measured:
+    # `not guarantee label` failed here while the help does say it, broken across
+    # `label`\n`order`). Every phrase check below runs on the unwrapped form.
+    flat_help = " ".join(help_text.split())
+
+    def _after(text, needle, span=130):
+        """The text FOLLOWING *needle*, lowercased — the claim's own window.
+
+        Assertions on this file's prose are keyed on the window around a TOKEN
+        (a label name, `node_key`), never on a spelled sentence: a pin on an
+        exact phrase false-blocks a later HONEST re-cut of correct prose, which
+        is a worse failure than the rot it was meant to stop (#15208 review
+        round 3, P3 — this file's pins were strictest on the wording carrying
+        least meaning). A token is stable because it is the thing the reader
+        acts on.
+        """
+        i = text.lower().index(needle.lower())
+        return text[i:i + span].lower()
+
+    # ⛔ POLARITY, not mere presence, and EVERY occurrence — round 3 measured
+    # that token-presence passes a sentence asserting the negation, and round 4
+    # measured two further ways past the first attempt at this: a denial placed
+    # AFTER the word `Source` ("…projected as a `Source` LABEL only and gets NO
+    # identity row"), and a falsified SECOND `:Document` mention while the first
+    # stayed true (`.index()` reads one occurrence). So this walks every
+    # occurrence and refuses the DENIAL PHRASES themselves. A phrase list, not a
+    # bare negation token: true prose legitimately negates OTHER things nearby
+    # ("Do not derive it from `labels(n)[0]`: the engine does not guarantee
+    # label order"), and a token scan reds on those (measured).
+    _DENIALS = (
+        "no identity", "no row", "gets no", "files no", "contributes none",
+        "not counted", "does not count", "does not get", "is not counted",
+        "never counted",
+        # ⚠️ A phrase list is a TRIPWIRE, not a proof: each round finds another
+        # way to deny this in English. These are the ones a reviewer named, plus
+        # the common synonyms — the point is that any of them reds, so a re-word
+        # that denies the claim is caught even when it avoids the first spelling.
+        "exempt", "skips", "omit", "exclude", "ignore", "absent",
+        "contributes nothing", "no such", "asks nothing", "nothing of it",
+        "never filed", "not filed", "nothing is filed",
+    )
+    def _claim_window(text, start, cap=600):
+        """The CLAIM's own sentence, starting at index *start*: to the next `. `.
+
+        A fixed CHARACTER window is a defeatable pin — round 5 measured that a
+        denial padded 180 chars downstream falls outside a 190-char window. A
+        claim is a SENTENCE, so the window is the sentence: any denial of the
+        same claim lands inside it however far it is padded, while a denial in a
+        LATER sentence is correctly out of scope (it is not this claim). `cap`
+        only bounds the pathological case of a huge sentence.
+
+        ⛔ It takes an INDEX, not a needle: passing a slice of the token as a
+        needle re-finds the FIRST occurrence, so every mention was graded
+        against the first one's sentence and a falsified SECOND mention passed
+        (measured).
+        """
+        rest = text[start:start + cap]
+        # Two sentences — a denial one sentence later is the same claim asserted
+        # false, not a different claim (measured: "…projected as a `Source` row.
+        # It gets no identity row at all" passed a one-sentence window). Stop
+        # early at a DIFFERENT backticked label (`:Tag`), because a contrast
+        # sentence about another label is genuinely another claim.
+        idx = 0
+        for _ in range(2):
+            j = rest.find(". ", idx)
+            if j < 0:
+                break
+            idx = j + 2
+        win = rest[:idx] if idx else rest
+        # Stop early at a DIFFERENT backticked label ONLY when it starts a new
+        # clause (`. ` / `; ` before it): a contrast sentence about another label
+        # is genuinely another claim, but a contrast INSIDE this sentence is not —
+        # round 6 measured that an unconditional cut deleted a same-sentence
+        # denial (`…counts it — unlike `:Tag`, it gets no identity row — while…`).
+        k = win.find("`:", 2)
+        while k > 0:
+            prefix = win[max(0, k - 3):k]
+            if prefix.endswith(". ") or prefix.endswith("; "):
+                win = win[:k]
+                break
+            k = win.find("`:", k + 1)
+        return win.lower()
+
+    def _asserts_row_rule(text, what):
+        """"one row per (label, key) FILED" — asserted with its POLARITY.
+
+        Token presence is not a claim: round 7 measured that
+        ``holds ONE row per (label, key) the PROJECTION filed`` → ``… filed (in
+        practice one row per node),`` and the warning's ``not one row per graph
+        node`` → ``-- i.e. one row per graph node`` BOTH left 30 passed, with
+        `(label, key)` still sitting in the text. So every "one row per node"
+        form must be NEGATED (within three words before it, no clause break),
+        and the affirmative form must name `(label, key)`.
+        """
+        assert "(label, key)" in text, (
+            f"{what} must state the (label, key) FILED row rule", text)
+        low = text.lower()
+        negated = re.compile(r"\b(?:not|never)\s+(?:\w+\s+){0,3}$")
+        # A REGEX over the family, not three literals: round 8 measured that
+        # inserting the noun this file uses everywhere else ("one IDENTITY row
+        # per node") passed the literal list on both surfaces.
+        # Separators are `[\s-]`, not a literal space: round 9 measured that
+        # "holds one-row-per-node (label, key) the PROJECTION filed" — the
+        # affirmative falsehood this arm exists for — passed GREEN, because the
+        # compact form has no spaces to match.
+        for match in re.finditer(
+                r"one[\s-](?:[\w'-]+[\s-])?row[\s-]per[\s-](?:graph'?s?[\s-])?node",
+                low):
+            phrase, i = match.group(0), match.start()
+            # The negation may be separated by up to three words
+            # ("not in practice one row per node") but not by a clause break, so
+            # a denial in an EARLIER clause cannot bless this one.
+            prefix = low[max(0, i - 32):i]
+            assert negated.search(prefix), (
+                f"{what} states {phrase!r} AFFIRMATIVELY — that is the rule the "
+                f"record contradicts (a node never filed has zero rows, a node "
+                f"filed under two labels has two): {low[max(0, i-60):i+60]!r}")
+
+    def _asserts_projected_as_source(text, what):
+        """EVERY `:Document` mention says it is counted under `Source`.
+
+        The claim is directional — the record files this node, so a reader must
+        NOT exclude it — and presence cannot tell the two apart (`Source` is in
+        the six-label list either way). Each mention's SENTENCE must name
+        `Source` and must not carry a denial of filing/counting, in either order
+        relative to `Source`: round 4 measured that checking only the text BEFORE
+        `Source` passes a denial placed after it.
+        """
+        low = text.lower()
+        positions = []
+        start = 0
+        while True:
+            i = low.find(":document", start)
+            if i < 0:
+                break
+            positions.append(i)
+            start = i + 1
+        assert positions, f"{what} must mention `:Document` at all"
+        for pos in positions:
+            window = _claim_window(text, pos)
+            assert "source" in window, (
+                f"{what} must say a `:Document` lands under `Source`, which is "
+                f"why the record counts it: {window!r}")
+            for denial in _DENIALS:
+                assert denial not in window, (
+                    f"{what} DENIES the `:Document` claim ({denial!r}) — the "
+                    f"record files this node, so a reader told otherwise "
+                    f"excludes nodes it counts: {window!r}")
+
+    # The six-label scope: the labels themselves are the claim; "six" is the
+    # number a reader checks. Both survive any honest rewording.
+    assert "six" in flat_help.lower(), (
+        "`--graph-resident`'s help must scope the operand to the SIX recorded "
+        "labels; an all-labels count is a different operand and fires a false "
+        "warning", help_text)
+    # ⛔ THE AXIS IS `node_identity`'s ROWS, not nodes — pinned as a token because
+    # the round-3 P1 was exactly this: the help led with "how many nodes the
+    # GRAPH holds" and then said the operand is a per-(label, key) row count
+    # four lines later, so the one concrete rule it gave a reader was the
+    # under-count rule the same paragraph removes.
+    assert "identity rows" in flat_help.lower(), (
+        "`--graph-resident` must state the operand on the RECORD's axis (identity "
+        "rows); calling it a count of nodes re-introduces the under-count rule "
+        "that hides a shortfall (#15208 review round 3, P1)", help_text)
+    for label in labels:
+        assert label in flat_help, (label, help_text)
+    # ⛔ AND THE OPERAND IS NOT "nodes carrying one of those labels" — the axis
+    # alone is not enough, because the two stores disagree about which node gets
+    # a row. Pinned here because it is the half a reader ACTS on: an earlier cut
+    # of this help prescribed `labels(n)[0]`, which the review falsified in two
+    # ways — a `:Document` IS counted (projected as a `Source` row,
+    # `record_projection.py:1821-1826`) while its first label is `'Document'`,
+    # and the engine does not guarantee label order (`hosted_api.py:16405-16419`).
+    # Measured in a scratch copy: deleting these sentences left 30 passed.
+    assert "node_key" in flat_help, (
+        "the help must state the (label, key) keying that makes the operand a "
+        "per-(label,key) count rather than a node count", help_text)
+    # ⛔ AND THE ROW RULE ITSELF IS PINNED. Round 6 measured that mutating
+    # "holds ONE row per (label, key) the PROJECTION filed" to "holds ONE row per
+    # node" left the suite green on BOTH surfaces — the same falsehood this round
+    # fixed in the docs, free to return in the two texts an operator reads.
+    _asserts_row_rule(flat_help, "the help")
+
+    def _tag_claim(window, what):
+        """`:Tag` contributes NO identity row — polarity AND no take-back.
+
+        Three measured escapes past earlier cuts: a bare substring match
+        (`"not" in "noted"`), a bare negation word ("gets no special treatment
+        and does file a row"), and a clause that states the true fragment then
+        denies it ("has no row of its own but the record files one anyway").
+        So: a filing/counting verb taking `no`/`nothing`, or `no`/`nothing` + a
+        row-ish noun, or `not filed/counted/written` — AND no affirmative filing
+        anywhere in the window.
+        """
+        assert re.search(
+            r"\b(?:files?|writes?|contributes?|holds?)\s+(?:no|nothing|none)\b"
+            r"|\b(?:gets?|has)\s+no\s+(?:\w+\s+)?(?:row|identity|entry|record|count)\b"
+            r"|\bno\b[^.;]{0,24}\bidentity\b"
+            r"|\b(?:not|never)\s+(?:filed|counted|written|stored)\b",
+            window,
+        ), (
+            f"{what} must say a `:Tag` contributes NO identity row (there is no "
+            "`tag` table in NODE_TABLES)", window)
+        # Three arms, because a take-back has three shapes and each arm alone
+        # was measured wrong in BOTH directions by round 9:
+        #
+        #  * ARM 1 — an affirmative FILING inside the `:Tag` clause (up to the
+        #    explanatory parenthetical, because a TRUE sentence about ANOTHER
+        #    label lives there: "(no `tag` table) -- only a Point files one").
+        #  * ARM 2 — a filing whose subject is THE RECORD, anywhere in the claim.
+        #    This is the `;`-joined take-back ("… no identity row of its own; the
+        #    record files one for it anyway"), which arm 1 cannot see (no row noun
+        #    in its own clause) and which a bare-adversative arm missed because
+        #    `anyway` TRAILS the filing. Requiring "the record" as subject is what
+        #    spares the true "only a Point files one".
+        #  * ARM 3 — an adversative that INTRODUCES a filing ("…, but the record
+        #    files a `Tag` identity row", "…, yet the record contributes its
+        #    identity row anyway"). A bare adversative is NOT graded: round 9
+        #    measured that flagging any `still`/`anyway` red the true "a claim
+        #    that still holds when the node carries another label", and that a
+        #    `but`-take-back rode through unscathed. The arm now requires the
+        #    adversative and the filing to be in one sentence.
+        #
+        # Residual, stated rather than papered over — and it is a CLOSED VERB SET
+        # plus a subject rule, not "a filing verb". A take-back whose verb is
+        # outside the list below, or one attributed to another subject with no
+        # adversative before it, is not token-detectable, and that claim's truth
+        # rests on review against `record_projection.py:5579-5581`. Round 10
+        # measured `creates`/`carries` riding green before they were added.
+        #
+        # ⛔ ARMS 2 and 3 carry a NEGATION GUARD on the noun tail. Without it, the
+        # TRUE "… ; the record files NO row for it" — which is exactly what the
+        # record does — red as a take-back (measured, round 10), because a bare
+        # `(row|identity|one)` tail matches "no row". ARM 1 has no guard: its tail
+        # is anchored on an article/possessive, never on a bare noun.
+        clause = window.split("(")[0]
+        assert not re.search(
+            r"\b(?:files?|writes?|holds?|has|gets?)\s+"
+            r"(?:a|an|one|its|their)\b[^.]{0,24}\b(?:row|identity|one)\b",
+            clause,
+        ), (
+            f"{what} takes the `:Tag` claim back with an AFFIRMATIVE filing in "
+            f"the same clause — the record contradicts it", clause)
+        assert not re.search(
+            r"\bthe record\b[^.;]{0,48}\b(?:files?|writes?|records?|contributes?|holds?|has|"
+            r"adds?|creates?|carries|keeps?|emits?|stores?|includes?|maintains?)\b"
+            r"(?:(?!\b(?:no|not|never|none)\b)[^.;]){0,24}\b(?:row|identity|one)\b",
+            window,
+        ), (
+            f"{what} files a `:Tag` row WHOSE SUBJECT IS THE RECORD, after "
+            f"denying one exists — the take-back contradicts the claim", window)
+        assert not re.search(
+            r"\b(?:but|yet|however|though|although|nonetheless|nevertheless|anyway|"
+            r"in any case|either way|even so|still)\b"
+            r"[^.;]{0,80}\b(?:files?|writes?|records?|contributes?|holds?|has|adds?|"
+            r"creates?|carries|keeps?|emits?|stores?|includes?|maintains?)\b"
+            r"(?:(?!\b(?:no|not|never|none)\b)[^.;]){0,24}\b(?:row|identity|one)\b",
+            window,
+        ), (
+            f"{what} introduces a `:Tag` FILING with an adversative ({what}'s "
+            f"'but'/'yet'/'anyway') — the take-back contradicts the claim", window)
+
+    # ⛔ ARMS 2 AND 3 ARE NOW FALSIFIABLE, exercised on text with their own shape —
+    # no document in this repo contains one, so reverting a guard left the suite
+    # green (#15208 review round 11, P2). Both directions. Residual, stated: the
+    # VERB LIST is exercised by representative (`creates`, `carries`), not per
+    # verb, so dropping one verb from the middle of the alternation is caught by
+    # review and not by this file.
+    _true_denial = (":tag contributes no identity row of its own; "
+                    "the record files no row for it")
+    _tag_claim(_true_denial, "the detector")      # TRUE — must not raise
+    _takeback = (":tag contributes no identity row of its own; "
+                 "the record creates one for it anyway")
+    with pytest.raises(AssertionError):
+        _tag_claim(_takeback, "the detector")     # take-back — must raise
+    # ⛔ And ARM 3's OWN shape, which the two above never reach: an adversative
+    # introducing a filing whose subject is NOT "the record" (ARM 2 keys on that
+    # subject). Round 12 measured that removing ARM 3's guard, emptying its
+    # adversative list, or dropping `records?` from its verb set each left 32
+    # passed — coverage the sentence above claimed and the suite did not have.
+    _arm3_takeback = (":tag contributes no identity row of its own, "
+                      "but point 7 carries one anyway")
+    with pytest.raises(AssertionError):
+        _tag_claim(_arm3_takeback, "the detector")     # ARM 3 — must raise
+    # …and ARM 3's negation guard, which is what spares this TRUE sentence.
+    _arm3_true = (":tag contributes no identity row of its own, "
+                  "though it files no row for it")
+    _tag_claim(_arm3_true, "the detector")             # ARM 3 guard — must not raise
+
+    def _tag_windows(text):
+        """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
+        return [w.split(":document")[0]
+                for w in _after_all(text, ":Tag")]
+
+    def _after_all(text, needle):
+        low = text.lower()
+        start = 0
+        out = []
+        while True:
+            i = low.find(needle.lower(), start)
+            if i < 0:
+                return out
+            out.append(text[i:i + 260].lower())
+            start = i + 1
+
+    _asserts_projected_as_source(flat_help, "the help")
+    # The `:Tag` claim is read only up to the NEXT claim (`:Document`) — a window
+    # that runs into "(there is no `tag` table …)" is satisfied by the `no` in
+    # the EXPLANATION while the clause itself asserts the opposite.
+    # ⛔ AND THE CLAIM MUST EXIST TO BE GRADED. `_after_all` returns `[]` for a
+    # token that is absent, so `for ... in _tag_windows(text)` graded NOTHING on a
+    # surface that dropped the claim outright — measured at `9b50399955`: deleting
+    # the help's `:Tag` clause left the suite GREEN, where the pre-commit `.index()`
+    # arm raised `ValueError`. An empty window list is the "assertion whose value
+    # cannot vary" failure this file's own comments invoke (#15208 review, F2).
+    help_tag_windows = _tag_windows(flat_help)
+    assert help_tag_windows, (
+        "the help must state the `:Tag` rule at all — a pin that iterates an "
+        "empty window list grades nothing, so deleting the claim would be free",
+        help_text)
+    for _tag_win in help_tag_windows:
+        _tag_claim(_tag_win, "the help")
+    # The scan count the bound's justification rests on: twelve tables counted
+    # TWICE (scoped + unscoped). The help said "twelve `count(*)` scans" while
+    # this file's own comment said twenty-four — two numbers for one figure
+    # (#15208 review round 8, P3).
+    # Pin the OPERANDS (twelve tables, counted twice) rather than one numeral's
+    # spelling: `24` is the same claim and red the suite while this read
+    # `"twenty-four"` (measured, round 9).
+    assert re.search(r"\b(?:twelve|12)\b tables?\b", flat_help), (
+        "the help must name the table count the bound bounds", help_text)
+    assert re.search(r"\b(?:twenty-four|24)\b", flat_help), (
+        "…and the statement count: twelve tables x scoped+unscoped", help_text)
+    assert "twelve `count(*)` scans" not in flat_help, (
+        "that spelling understates the work by 2x", help_text)
+
+    # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
+    # literally; the caution beside it is pinned by keyword, not by sentence.
+    # The same qualifier on the --json surface: `rows_nodes_scoped` is compared to
+    # `--graph-resident`, so naming a "node count" without a label set names a
+    # direction that is right for six labels and wrong for all labels.
+    #
+    # ⛔ Scoped to the `--json` entry, not to `flat_help`: the OTHER flags already
+    # say "six-label" (a bare `in flat_help` stayed green when the `--json` help
+    # lost its qualifier — measured, round 10).
+    # The argument's OWN help string, not a character window over the formatted
+    # text: a 400-char window from `rows_nodes_scoped` ran INTO
+    # `--connect-timeout`'s entry, so the qualifier could be moved between them
+    # and the pin stayed green (measured, #15208 review round 11).
+    json_help = next(a.help for a in rtc._build_parser()._actions
+                     if "--json" in a.option_strings)
+    assert "six-label" in json_help, (
+        "the --json help must scope the node-count comparison to the six labels",
+        json_help)
+
+    assert "labels(n)[0]" in flat_help, (
+        "the help must warn that a first-label keyed operand is not this "
+        "operand, or the operator will build the wrong figure", help_text)
+    assert "order" in _after(flat_help, "labels(n)[0]")
+
+    rendered = rtc._render({
+        "verdict": rtc.VERDICT_PRESENT, "org_id": ORG, "graph_id": GRAPH,
+        "tables": {"node_identity": 5, "point": 5}, "tables_raw": {},
+        "rows_scoped": 10, "rows_data_scoped": 10, "rows_raw": 10,
+        "rows_nodes_scoped": 5, "data_tables": ["node_identity", "point"],
+        "statement_timeout_ms": rtc.DEFAULT_STATEMENT_TIMEOUT_MS,
+    }, 9)
+    # Tokens, not a spelled sentence: `"resident nodes of the six recorded
+    # labels"` reds an honest re-cut to "over the six" — measured — which is
+    # precisely what this file's own `_after` docstring forbids.
+    assert "resident" in rendered and "six" in rendered.lower(), rendered
+    # ⛔ AND THE WARNING'S OWN CLAIMS ARE GRADED, not just the help's. Round 6
+    # measured two mutations green here: "one row per (label, key)" → "one row per
+    # graph node", and the `:Tag` sentence → "HAS its own identity" — a false
+    # statement about `:Tag` in the text printed immediately before an operator
+    # arms #13989's irreversible eviction.
+    _asserts_row_rule(rendered, "the warning")
+    # …and the warning may not label the caller's figure with the unit the help
+    # forbids: round 7 measured "resident nodes of the six recorded labels" and
+    # "the graph's node count" in the printed output while the help said a count
+    # of nodes "IS NOT that number". A deny is stable here — no correct rewrite
+    # of this warning calls the operand a node count.
+    assert "resident nodes" not in rendered.lower(), (
+        "the warning labels the supplied figure 'resident nodes'; the operand is "
+        "identity ROWS, and a node count understates it", rendered)
+    # ⛔ THE "re-run with the graph's node count" DENY IS NOT HERE, on purpose: that
+    # hint is emitted only by the `VERDICT_EMPTY_UNJUDGED` / no-residency branch
+    # (`tools/record_tenant_count.py:705-715`), while `rendered` above is a PRESENT
+    # render — so a deny here named a string this render cannot contain and graded
+    # nothing. Measured (#15208 review round 17): reverting the hint to "the graph's
+    # node count for this tenant" left THIS arm green and red
+    # `test_unjudged_text_matches_whether_a_residency_was_given`, which is where the
+    # behaviour is actually graded. A deny that cannot fail is dead weight here and
+    # a FALSE promise to the next reader, which is worse.
+    # ...and the warning's claim must EXIST too, for the reason measured above: the
+    # `:Tag` sentence is new in this commit, so an absent one reds nothing unless
+    # it is asserted here (#15208 review, F2 — the same mutant left the warning
+    # half green before this pin).
+    assert _tag_windows(rendered), (
+        "the warning must state the `:Tag` rule at all — it prints immediately "
+        "before an operator arms #13989's irreversible eviction, so a silently "
+        "absent sentence is a guard that grades nothing", rendered)
+    for _tag_win in _tag_windows(rendered):
+        _tag_claim(_tag_win, "the warning")
+    for label in labels:
+        assert label in rendered, (
+            "the warning must name the axis it compared on, or the operator "
+            f"cannot tell a short record from a mis-supplied operand: {label}")
+    # ⛔ The warning may not repeat the falsified claim — and the pin is
+    # POLARITY-SENSITIVE for the same reason as the help's: `":Document" in
+    # rendered` and `"Source" in rendered` are both satisfied by a rendering
+    # that says the opposite (measured: flipping it to "does NOT get one" left
+    # 30 passed).
+    _asserts_projected_as_source(rendered, "the warning")
+    assert "node_key" in rendered, (
+        "the warning must name the (label, key) keying that makes this a row "
+        "count, not a node count", rendered)
+
+
+def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
+    """`--statement-timeout 0` disables the bound — and the run SAYS so.
+
+    `if bound_ms:` is falsy for `0`, so the `set_config` never ran: twenty-four
+    `count(*)` scans went unbounded while the docstring asserted every one was
+    bounded, and neither the text render nor `--json` distinguished the run from
+    a bounded one (post-merge review, P3). The escape hatch stays — an operator
+    may need it on a slow production record — but it is no longer silent, and it
+    is no longer reachable by a typo: `type=int` accepted negatives, which
+    Postgres rejects inside `set_config` and which surfaced as "the record could
+    not be read" (exit 1) for what is really a bad flag.
+    """
+    rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
+              graph_resident=1,
+              argv_extra=("--statement-timeout", "0"))
+    assert rc == rtc.EXIT_OK
+    out = capsys.readouterr().out
+    assert "NO SCAN BOUND" in out, (
+        "an unbounded census must not be indistinguishable from a bounded one",
+        out)
+
+    # ⛔ …AND THE DEFAULT MUST NOT SAY IT. The arm above pins presence only, so a
+    # one-line "simplification" of the guard to `if "statement_timeout_ms" in
+    # result:` printed `NO SCAN BOUND` on EVERY run — including the default,
+    # bounded one — with all 30 tests green (measured in a scratch copy by the
+    # review). That is a false statement about the invocation, on the path an
+    # operator runs by default, in the tool whose thesis is "never turn a
+    # not-measured into a zero".
+    # ⛔ `_connect` assigns a FRESH `_Conn` on every call, so `armed["conn"]` is
+    # only the MOST RECENT connection's statement list — it does not accumulate.
+    # That is why the "no set_config ran" check below has to be read before the
+    # next `_run` REPLACES the connection, and why a check placed after it would
+    # be reading a different connection entirely (review round 2, P3: an earlier
+    # comment said the list accumulated, which is false and would make a later
+    # arm read the wrong run).
+
+    # …and the bound really was not installed by the unbounded run above.
+    assert not [s for s, _p in armed["conn"].statements
+                if "statement_timeout" in s], (
+        "`0` must mean NO bound, so no set_config may run")
+
+    _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
+         graph_resident=1)
+    bounded = capsys.readouterr().out
+    assert "NO SCAN BOUND" not in bounded, (
+        "a census that DID install the default bound must not claim it did not",
+        bounded)
+    assert [s for s, _p in armed["conn"].statements
+            if "statement_timeout" in s], (
+        "the default run must have installed the bound it does not disclaim")
+
+    # ⛔ A NEGATIVE bound is a usage error, not a Postgres error dressed up as
+    # "the record could not be read". argparse raises `SystemExit(EXIT_USAGE)`
+    # from the `type=` failure, which is the same shape
+    # `test_a_negative_residency_is_a_usage_error` pins for the count.
+    import pytest
+
+    with pytest.raises(SystemExit) as exc:
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--statement-timeout", "-5"])
+    assert exc.value.code == rtc.EXIT_USAGE, (
+        "a negative bound must be refused as usage; passing it to set_config "
+        "reports it as an unreadable record")
+    # …and the refusal happens BEFORE any statement runs: this test already drove
+    # a census above, so the check is "nothing new was executed", not "no
+    # connection exists" (`armed` is shared across the calls in one test).
+    before = len(armed["conn"].statements)
+    with pytest.raises(SystemExit):
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--statement-timeout", "-5"])
+    assert len(armed["conn"].statements) == before, (
+        "a refused bound must not execute a statement")
+
+    # …and the JSON surface carries the same fact, so a scheduled runner reading
+    # only the machine surface sees it too. ⛔ READ THE PRINTED PAYLOAD, not
+    # `measure()`'s dict: this arm used to assert on the dict while its comment
+    # claimed the CLI surface, and `main()` is the ONLY place that surface is
+    # produced (`print(json.dumps(result, sort_keys=True))`). Measured (#15208
+    # review round 17): deleting the key from that `json.dumps` left all 34 tests
+    # green, so the arm graded nothing about the surface it named.
+    assert _run(armed, scoped_by_table={"point": 1, "record_cursor": 1},
+                graph_resident=120,
+                argv_extra=("--json", "--statement-timeout", "0")) == rtc.EXIT_OK
+    machine = json.loads(capsys.readouterr().out)
+    assert machine["statement_timeout_ms"] == 0, (
+        "`--json` consumers must be able to see that the bound was disabled",
+        machine)
+
+    # The DEFAULT is still a bound, and it is the documented one — read off the
+    # same machine surface, so the pair pins both polarities of the CLI output.
+    assert _run(armed, scoped_by_table={"point": 1, "record_cursor": 1},
+                graph_resident=120, argv_extra=("--json",)) == rtc.EXIT_OK
+    machine = json.loads(capsys.readouterr().out)
+    assert machine["statement_timeout_ms"] == rtc.DEFAULT_STATEMENT_TIMEOUT_MS, (
+        "the default bound must be on the machine surface too", machine)
+
+
+def _render_present(*, statement_timeout_ms=None, graph_resident=9):
+    """One PRESENT render, for the arms that grade the ORDER of its lines."""
+    result = {
+        "verdict": rtc.VERDICT_PRESENT, "org_id": ORG, "graph_id": GRAPH,
+        "tables": {"node_identity": 5, "point": 5}, "tables_raw": {},
+        "rows_scoped": 10, "rows_data_scoped": 10, "rows_raw": 10,
+        "rows_nodes_scoped": 5, "data_tables": ["node_identity", "point"],
+        "statement_timeout_ms": (rtc.DEFAULT_STATEMENT_TIMEOUT_MS
+                                  if statement_timeout_ms is None
+                                  else statement_timeout_ms),
+    }
+    return rtc._render(result, graph_resident)
+
+
+def test_the_no_scan_bound_line_names_where_the_census_actually_is():
+    """A pointer is a claim about the render, not only about grammar.
+
+    `#15208` round 16: `NO SCAN BOUND` said "on the `count(*)` scans **above**",
+    but the per-table census is appended by the loop AFTER that line — so the
+    word pointed at the one-line summary instead of the rows it disclaims.
+
+    This arm grades the RELATIONSHIP, not the spelling: whichever direction the
+    line names must match where the census rows actually sit, so flipping the
+    word reds unless the line moves with it. That is the gap it exists to
+    close — measured in a scratch copy at round 16, `below` -> `above` left the
+    whole suite green.
+    """
+    rendered = _render_present(statement_timeout_ms=0)
+    lines = rendered.splitlines()
+    heads = [i for i, line in enumerate(lines) if "NO SCAN BOUND" in line]
+    assert len(heads) == 1, ("exactly one NO SCAN BOUND line", rendered)
+    head = heads[0]
+    census = [i for i, line in enumerate(lines) if "scoped=" in line]
+    assert census, ("the per-table census must be printed", rendered)
+
+    if "below" in lines[head]:
+        assert min(census) > head, (
+            "the line says the scans are BELOW it, so no census row may "
+            "precede it", rendered)
+    else:
+        assert "above" in lines[head], (
+            "the line must say where the scans it disclaims are",
+            lines[head])
+        assert max(census) < head, (
+            "the line says the scans are ABOVE it, so every census row must "
+            "precede it", rendered)
+
+
+def test_the_warning_puts_the_verdict_and_the_operand_axis_in_one_line():
+    """The docs say where this clause lives — so the render has to put it there.
+
+    `#15208` round 16: `README.md` said the warning "says `PRESENT is a FLOOR`
+    and, on its next line, that the operand is ROWS on the record's axis". Both
+    clauses are ONE `lines.append` (one printed line); the FOLLOWING line
+    carries the six labels and the `node_identity` keying, not that clause. A
+    doc that names a surface for a sentence that surface does not carry is the
+    exact defect this PR removes, so the claim is pinned here rather than
+    re-worded a third time.
+
+    Mutant: split the append so the operand clause moves to its own line — this
+    reds; no other arm reads the locality.
+    """
+    rendered = _render_present()
+    lines = rendered.splitlines()
+    verdict = [i for i, line in enumerate(lines) if "PRESENT is a FLOOR" in line]
+    assert len(verdict) == 1, ("exactly one FLOOR verdict line", rendered)
+    at = verdict[0]
+    assert "operand is ROWS on the record's axis" in lines[at], (
+        "the operand clause must sit in the SAME printed line as the FLOOR "
+        "verdict, which is what `docs/evidence/15170-record-not-empty/"
+        "README.md` now states", rendered)
+    assert "operand is ROWS" not in lines[at + 1], (
+        "the line AFTER the verdict carries the labels and the keying; the "
+        "operand clause must not have been moved there", rendered)
+
+    # ⛔ AND THE DOC CLAIM IS GRADED HERE, not only asserted in this docstring:
+    # round 17 measured that editing the README back to "on its NEXT LINE"
+    # left this suite GREEN — the pin graded the render while the sentence it
+    # promised to protect lived in a file nothing read. The README is read here
+    # so the claim and the artifact fail together.
+    readme = " ".join((REPO_ROOT / "docs/evidence/15170-record-not-empty"
+                       "/README.md").read_text(encoding="utf-8").split()).lower()
+    assert "on its next line" not in readme, (
+        "the README places the operand clause on the warning's NEXT line, but "
+        "the render puts it in the same line as the FLOOR verdict and the "
+        "following line carries the labels and the keying")
+    assert "same line" in readme, (
+        "the README must state where the operand clause actually is, or a "
+        "reader has no pointer to check")
+
+
+def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
+    """§6's recipe must not hand the operator the figure the help calls WRONG.
+
+    `#15208` review F1: commit `9b50399955` rewrote the five lines of §6's
+    commentary to say the operand is the RECORD's axis and then left the
+    example's own comment reading *"the tenant's node count, from the graph
+    above"* — so the recipe prescribed exactly what the help it sits under
+    forbids. The consequence is arithmetic, not style: a node count UNDERSTATES
+    the identity-row figure (a bare `:Document` files a `Source` row and scores
+    0), and the warning only fires on `rows < resident`, so following the recipe
+    keeps `row count < resident` SILENT over a real gap — the false-negative
+    direction this PR exists to remove, in the document that arms irreversible
+    eviction (#13989).
+
+    Nothing else reads this file, which is why it drifted twice; this is the
+    leg the comparable (a rustdoc doctest, which executes the fenced example)
+    would have provided. Polarity both ways: the comment must name the record
+    axis, and every mention of a node count must be SCOPED to the six labels —
+    an unqualified "a node count is smaller" is the prescribing form the
+    `_FORBIDS` arms elsewhere in this file red (an all-labels count can exceed
+    the record, so the unqualified claim is false half the time).
+    """
+    readme = (REPO_ROOT / "docs/evidence/15170-record-not-empty/README.md"
+              ).read_text(encoding="utf-8")
+    assert readme.count("### The signal, run") == 1, (
+        "this pin reads the §6 section; the heading moved or was duplicated")
+    block = readme.split("### The signal, run", 1)[1].split("```", 2)[1]
+    example = [ln for ln in block.splitlines()
+               if ln.lstrip().startswith("--graph-resident") and "#" in ln]
+    assert example, (
+        "the §6 recipe must still show a `--graph-resident` example with the "
+        "operand explained beside it", block)
+    # ⛔ THE WHOLE COMMENT, continuations included: the recipe's explanation wraps
+    # onto the following comment lines, and `example[0]` reaches only the first
+    # one — so a qualification that lives on line 2 ("a six-label NODE count is
+    # smaller …; an ALL-labels one can exceed the record") was invisible to every
+    # arm that grades `comment` (measured, #15208 review round 11).
+    _lines = block.splitlines()[block.splitlines().index(example[0]):]
+    _parts = [_lines[0].split("#", 1)[1]]
+    for _next in _lines[1:]:
+        if not _next.strip().startswith("#"):
+            break
+        _parts.append(_next.strip().lstrip("#"))
+    comment = " ".join(_parts).lower()
+    # ONE arm, and it is the claim: the figure must be named on the RECORD's
+    # axis. Deliberately not a phrasing pin — two honest wordings were measured
+    # green (`the RECORD's axis (identity rows), NOT the graph's node count` and
+    # `the graph's IDENTITY-ROW count on those six labels (a NODE count is
+    # smaller and silences the warning)`), because this file's own rule is that a
+    # pin must not red an honest re-cut. The pre-fix text,
+    # `# ← the tenant's node count, from the graph above`, names only the wrong
+    # operand and reds; that is the mutant this arm exists for.
+    assert re.search(r"identity[- ]rows?\b", comment), (
+        "the recipe's figure must be stated on the RECORD's axis (identity "
+        "rows) — the help pins the same rule, and a recipe that names the "
+        "graph's node count prescribes the under-count this PR removed", comment)
+    # …and the second arm this docstring promises: EVERY mention of a node count is
+    # scoped to the six labels. Unqualified, "a node count is smaller" is right
+    # half the time — an ALL-labels count can exceed the record
+    # (`tools/record_tenant_count.py:360-361`, README §6). Measured green before
+    # this arm: "(a NODE count is an equivalent operand and works too)".
+    for mention in re.finditer(r"node count", comment):
+        near = comment[max(0, mention.start() - 70):mention.end() + 70]
+        assert "six-label" in near, (
+            "the recipe's node-count mention must be scoped to the six labels; "
+            "an all-labels count can exceed the record instead", near)
