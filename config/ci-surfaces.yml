@@ -17215,7 +17215,7 @@ durations:
   # arrived, re-cut because an earlier spelling stated their absence in the PRESENT tense — it said
   # `main` carries NO `durations` row for either, which at this head's base is false ("two
   # statements of one span in the same block disagreeing" is the rot class this block polices). At
-  # `13f112fd6b` `main` added the `surfaces.core` entries for `#15097`/`#11927` (its own fold says so
+  # `13f112fd6b` `main` already carried the `surfaces.core` entries for `#15097`/`#11927` (its own fold says so
   # at the block's head) while carrying NO `durations` row for either, so at THAT base both files
   # were packed at the implicit header default and `#15120` contributed the rows below. At THIS
   # head's base that fold has caught up — `origin/main` carries BOTH rows, at the same flat
