@@ -439,7 +439,10 @@ def _live_uri():
 #: (on the connection's first use) instead of once per open. Measured with the
 #: same recorder on this lane:
 #:
-#:     cold open, fresh client   : 41 wire commands (graph creation included)
+#:     cold open, fresh client   : 40 wire commands — a BRAND-NEW graph through
+#:                                 `from_uri` (index creation included); the 41
+#:                                 an earlier cut of this note quoted had one
+#:                                 `RETURN 1` folded in after it
 #:     warm open, shared pool    :  5 — all `GRAPH.QUERY`
 #:     per-request client (cap 0): 10 — 5 protocol + 5 `GRAPH.QUERY` on THIS
 #:                                 lane, which carries no password; add AUTH
