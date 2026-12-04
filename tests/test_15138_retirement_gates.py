@@ -971,16 +971,40 @@ def test_the_help_does_not_point_row_at_a_stage_that_refuses_it(capsys):
 
 
 def test_the_help_clear_form_is_refused_nowhere_it_is_offered(capsys):
-    """Every stage the help tells an operator to CLEAR must actually accept a
-    clear — read the claim from the help, then test the stages it names."""
+    """MEASURED P2 (cycle 10): the earlier version was named for this property
+    and never read the help — its stages were hardcoded, so it could not fail if
+    the help offered the clear somewhere it is refused.
+
+    The claim is now TAKEN FROM the help: every stage the help's clear sentence
+    names is tested for accepting a clear, and `purged` (which the help must not
+    name) is tested for refusing one.
+    """
+    with pytest.raises(SystemExit):
+        rg.main(["record", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    sentence = help_text.split("empty string to CLEAR", 1)[1].split(":")[0]
+    # the claim, read out of the help rather than assumed
+    assert "only stage" in sentence.lower(), sentence
+    assert "tombstoned" in sentence, sentence
+    assert "purged" not in sentence.split("(")[-1].replace(
+        "a purged row can be re-supplied, never cleared", ""), sentence
+
+    # ...and the stages it names actually behave that way
     rg.LEDGER_DIR.mkdir(parents=True, exist_ok=True)
-    for graph in ("acl-verify",):
-        _seed_tombstone(graph, deleted_at=OLD_TS, copy_out=True)
-        assert rg.main(["record", "--graph", graph, "--stage", "tombstoned",
-                        "--evidence", "clear", "--row", ""]) == 0
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "tombstoned",
+                    "--evidence", "clear", "--row", ""]) == 0
+    assert "row_observed" not in rg.read_ledger("acl-verify")["stages"][
+        "tombstoned"]
     capsys.readouterr()
-    # `purged` must refuse (a purged row can be re-supplied, not cleared), and
-    # the help must not have promised otherwise.
+    # a clear the help does NOT offer must be refused by the gate, not accepted
+    rg.write_ledger("acl-verify", {"graph": "acl-verify", "stages": {
+        "dumped": {}, "frozen": {}, "declared": {}, "rehomed": {},
+        "dumped_verified": {"copied_out_to": "/a.dump"},
+        "tombstoned": {"row_observed": {
+            "kind": "custom", "status": "deleted", "deleted_at": OLD_TS,
+            "purged_at": None}},
+        "tombstone_verified": {}, "purged": {"row_observed": _purged_row()}}})
     assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
                     "--evidence", "clear", "--row", ""]) == 2
 
