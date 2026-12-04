@@ -975,6 +975,39 @@ def test_a_node_no_factor_writes_a_message_for_is_marked_not_computed(sdk_factor
         sdk.close()
 
 
+def test_a_ZERO_ZERO_CLEAR_is_not_recorded_as_a_delivery(sdk_factory):
+    """The touch record must not count a `(0,0)` CLEAR as a message reaching a node.
+
+    `_update_nary_factor` writes `(0,0)` to an endpoint a `->` / `<-` direction
+    does not reach (only where a stale message already exists), so the direction
+    holds. If that write were recorded as a REACH, the endpoint would be
+    classified `computed`, exempted from the committed-belief fallback, and
+    rebuilt from empty natural parameters — a fabricated `Beta(1,1)` stamped
+    `basis: "scenario"` for a node nothing reached.
+
+    Pinned at the record level on purpose: the end-to-end shape reported to hit
+    this (an n-ary star `->` source) did NOT reproduce on two reconstructions, so
+    an end-to-end test would have been green either way, and a test that cannot
+    fail is worse than none. This one reds the moment the `(0,0)` guard is
+    dropped.
+    """
+    sdk, proj, _unused, ids = _open(sdk_factory)
+    try:
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        ep._msg_cache = {}                 # cache mode: no graph write
+        ep._scenario_touched = set()
+        ep._write_message("scn-op1", ids["mid"], 0.0, 0.0)
+        assert ep._scenario_touched == set(), (
+            "a (0,0) clear was recorded as a delivery, so a node nothing "
+            "reached would be published as this arm's own calculation")
+        ep._write_message("scn-op1", ids["mid"], 3.0, 1.0)
+        assert ids["mid"] in ep._scenario_touched, (
+            "a real message was NOT recorded as a delivery, so a computed node "
+            "would be reported as the graph's committed belief instead")
+    finally:
+        sdk.close()
+
+
 def test_a_direction_minus_operator_moves_neither_end(sdk_factory):
     """`direction='-'` writes to neither endpoint — both keep their belief.
 

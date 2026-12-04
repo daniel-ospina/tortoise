@@ -897,7 +897,17 @@ class TortoiseEP:
         # WRITE is the event, and this is the only place a forward message is
         # written. `run()` never sets the attribute, so it is untouched.
         _touched = getattr(self, '_scenario_touched', None)
-        if _touched is not None:
+        if _touched is not None and (msg_alpha, msg_beta) != (0.0, 0.0):
+            # ⛔ A `(0, 0)` write is a CLEAR, not a delivery. `_update_nary_factor`
+            # writes one to the endpoint a `->` / `<-` direction does NOT reach so
+            # that the direction holds, and counting it as a reach classified that
+            # endpoint `computed`, exempted it from the committed-belief fallback,
+            # and then rebuilt it from empty natural parameters — a fabricated
+            # Beta(1,1) = 0.5 stamped `basis: "scenario"` for a node nothing
+            # reached. It also made one committed node's answer depend on the
+            # operator's ARITY: a star `->` SOURCE hit it, the same node under a
+            # binary factor did not. `(0, 0)` carries no information, so it is not
+            # a reach.
             _touched.add(claim_id)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None:
@@ -2903,11 +2913,12 @@ class TortoiseEP:
     # a shape write need not touch the epoch at all. `sdk.update_knowledge(op_id,
     # direction=...)` moved the interior answer 0.5850049641475082 ->
     # 0.5836537861055779 with the epoch UNCHANGED and every field of the
-    # documented key byte-identical. ⛔ The epoch's value there depends on the
-    # fixture at the time: that first reading was taken on a graph with no
-    # `:EpMeta` node (epoch 0), and this file's fixture now creates one at
-    # `_FIXTURE_EPOCH` — the INVARIANT (the answer moves, the epoch does not) is
-    # what reproduces, not any single digit, which also shifts with node order.
+    # documented key byte-identical. ⛔ Treat the INVARIANT — the answer moves,
+    # the epoch does not — as the claim; the digits are a reading of ONE graph,
+    # taken before this file's fixture created `:EpMeta` at `_FIXTURE_EPOCH`, and
+    # they also move with the engine's `tol` / `n_quad`. A three-digit reading
+    # that no longer reproduces is the class of false record this field was
+    # rewritten to remove, so the propagated string quotes none.
     # Status, direction, weight, labels and `claimClass` are all inputs this arm
     # reads and none of them is reliably tracked by `ep_dirty` / `ep_version` —
     # see the door-by-door note on the propagated string below, because the
@@ -2970,11 +2981,18 @@ class TortoiseEP:
         "(b) AN ORDINARY RECOMPUTE — `run()` / `_compute_confidence` persisting "
         "posteriors and edge messages does NOT advance the epoch, and the clamp "
         "READS those posteriors — so a cache keyed on the epoch is stale after "
-        "the single most common EP action. (Measured at this head on this file's "
-        "own fixture via the SDK seam, which needs `require_calibration=False` "
-        "here or the call raises on uncalibrated evidence first: 16 iterations, "
-        "0.5655 -> 0.5682, epoch 41 -> 41, identical scope_key. The invariant is "
-        "what reproduces; the digits move with node order.)"
+        "the single most common EP action. The INVARIANT is what a reader should "
+        "check, not a digit: two scenarios either side of a persisted recompute "
+        "return DIFFERENT interior values while `ep_version` is unchanged and "
+        "`scope_key` is identical. Reproduce it on this file's fixture via the "
+        "SDK seam (`sdk._compute_confidence(anchors=[...], max_hops=2)`), which "
+        "needs `require_calibration=False` here or the call raises on "
+        "uncalibrated evidence before reaching the effect. ⛔ The exact numbers "
+        "and iteration count depend on the engine's `tol` / `n_quad` and on the "
+        "graph, so they are deliberately NOT quoted: an earlier revision pinned "
+        "three-digit readings that no longer reproduced after the fixture moved, "
+        "which is the same class of false record this field was rewritten to "
+        "remove."
     )
 
     def scenario(self, scope, *, max_iter: int | None = None,
