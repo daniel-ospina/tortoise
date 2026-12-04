@@ -59765,37 +59765,76 @@ class TortoiseSDK:
         if _ref:
             # Declared, but INERT for this type: no writer honours it.
             _node_id = node.get("id") or node.get("eventId")
-            # ⛔ THE THIRD PART MUST BE PERFORMABLE (#15163 F7 residual, measured).
-            # "Either use a door that wires it" names NO SUCH DOOR: `_ENTITY_SOURCE_LABELS`
-            # is `{"document": "Source"}`, so no entity door materialises a
-            # declared `extractedFrom`. The shape that DOES wire this node is the
-            # inline `source=`, so the note says that, and it carries the same
-            # structured `remedy` its sibling `no_source` does. (The citation was
-            # `4.6`, which is the Source PROPERTY table; the predicate is §3.4.)
-            return {"advisories": [{
+            _message = (
+                f"extractedFrom is not wired for type={entity_type!r}. The "
+                "ref is stored as a plain property and NO :Source is "
+                "created, so the provenance cannot be traversed. "
+                "`extractedFrom` is declared Point -> Source (ONTOLOGY 3.3); a "
+                "derived Event or Object reaches its source through its own "
+                "`references` link (link_source_to_entity, 3.4). ")
+            # ⛔ THE REMEDY AND THE SENTENCE SPLIT TOGETHER, PER TYPE, and both
+            # follow `_wire_inline_source` — the ONE place that knows which
+            # shapes this door writes (#15163 review round 8, MEASURED). Naming
+            # the inline `source=` for a `:Subject` was the F7 defect one screen
+            # up, left standing here: that branch returns `source_unwired` for a
+            # subject (no Source->Subject predicate exists, ONTOLOGY §3.4), so
+            # the advice closed nothing. The remedy also carried no `kind`,
+            # while `no_source`'s does and consumers branch on that key — a
+            # structured half nobody can branch on is prose with extra steps.
+            _remedy: dict | None
+            if entity_type == "subject":
+                _message += (
+                    "No entity door wires a DECLARED ref, and an inline "
+                    "`source=` mints nothing for a :Subject either "
+                    "(`references` is Source -> Event | Object | Source, "
+                    "ONTOLOGY §3.4). The traversable chain is through an "
+                    "Event: (Source)-[:references]->(Event) with "
+                    "(Subject)-[:performs]->(Event).")
+                _remedy = {
+                    "kind": "references_chain",
+                    "call": "create_entity",
+                    "argument": "source",
+                    "shape": {"type": "event", "subject": "<subject name>",
+                              "name": "<event name>",
+                              "source": {"url": "<url>"}},
+                    "why": (
+                        "`references` is Source -> Event | Object | Source "
+                        "(ONTOLOGY §3.4), so a :Source cannot be attached to "
+                        "a :Subject directly; the traversable chain is Source "
+                        "-> Event <- Subject"),
+                    "chain": ["(:Source {url}) -[:references]-> (:Event)",
+                              "(:Subject) -[:performs]-> (:Event)"],
+                }
+            elif entity_type in ("object", "event", "document"):
+                # The `_ENTITY_SOURCE_LABELS` types: `_wire_inline_source`
+                # writes `(Source)-[:references]->(node)` for these.
+                _message += (
+                    "No entity door wires a DECLARED ref — pass it inline as "
+                    "source={'url': …} instead, which does wire this node, or "
+                    "drop the ref so the node does not assert a source it "
+                    "cannot show.")
+                _remedy = {
+                    "kind": "inline_source",
+                    "call": "create_entity",
+                    "argument": "source",
+                    "shape": {"url": "<url>"},
+                }
+            else:
+                _message += (
+                    "This door has no provenance writer for that type — drop "
+                    "the ref so the node does not assert a source it cannot "
+                    "show.")
+                _remedy = None
+            _member: dict = {
                 "code": "extracted_from_inert",
                 "node_id": _node_id,
                 "entity_type": entity_type,
-                "message": (
-                    f"extractedFrom is not wired for type={entity_type!r}. The "
-                    "ref is stored as a plain property and NO :Source is "
-                    "created, so the provenance cannot be traversed. "
-                    "`extractedFrom` is declared Point -> Source (ONTOLOGY "
-                    "3.3); a derived Event or Object reaches its source "
-                    "through its own `references` link (link_source_to_entity, "
-                    "3.4). No entity door wires a DECLARED ref — pass it inline "
-                    "as source={'url': …} instead, which does wire this node, or "
-                    "drop the ref so the node does not assert a source it "
-                    "cannot show."
-                ),
-                "remedy": {
-                    **({"scope": {"type": "point"}}
-                       if entity_type == "subject" else {}),
-                    "argument": "source",
-                    "shape": {"url": "<url>"},
-                },
+                "message": _message,
                 "advisory": True,
-            }]}
+            }
+            if _remedy is not None:
+                _member["remedy"] = _remedy
+            return {"advisories": [_member]}
         # ── no_source: GIVEN ON EVERY TYPE, with a REMEDY THAT TYPE HONOURS ──
         # #15144 armed the note on every type because the doors now take
         # `source={'url': …}` inline. #15163 review F7 MEASURED that the promise
