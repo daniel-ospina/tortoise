@@ -1,0 +1,128 @@
+# Reproduction transcript — #15170, executed 2026-12-04
+
+Real PostgreSQL 16, carrying **the repo's own record migrations in order** (applied with
+`psql -f` from `supabase/migrations/`, so the tables, the constraints, the tenancy role and the
+`*_app_tenant` RLS policies are the shipped ones — none hand-written here).
+
+⚠️ **Two elisions, disclosed so this reads as a transcript rather than as a command you can paste**
+(#15176 review P2):
+
+1. **Redactions.** `org_aaa…` and the DSN's password are elided with `…`; the tool echoes `--org-id`
+   verbatim, so the output lines below show the unredacted org id while the invocation shows the
+   redacted one. Nothing else differs between the invocation and what ran.
+2. **Parent rows, seeded before step 1 and not shown.** Every record row foreign-keys into
+   `public.organizations(id)` and `public.graphs(org_id, id)`
+   (`supabase/migrations/20261012000001_record_event_stream.sql:54,71`;
+   `20261012000003_record_epistemic.sql:183`), so the scratch database carried those two parent rows
+   already. They are omitted because they are uninteresting, **not** because they were absent — the
+   inserts in step 1 below would abort with `23503` without them. No migration seeds a `graphs` row
+   for a hand-picked `g_<hex>` (`20261028000001_graphs_default_row_stable_id.sql:133-146` inserts only
+   `g_<random hex>` for orgs carrying a `graph_name`), so a reader replaying this on a fresh database
+   must create the `organizations` and `graphs` rows **first**. The repo's own posture test seeds both
+   for the same reason (`supabase/tests/20261022000001_record_tenancy_posture.sql:58,62`).
+
+```sql
+postgres=# select policyname, cmd, qual from pg_policies where tablename='point';
+ point_read_org   | SELECT | (org_id = current_setting('app.current_org_id'::text, true))
+ point_service_role_all | ALL | true
+ point_app_tenant | ALL    | (org_id = current_setting('app.current_org_id'::text, true))
+
+postgres=# select rolname, rolbypassrls, rolsuper from pg_roles
+             where rolname in ('tortoise_record_app','postgres');
+ postgres            | t | t      <- the owner; NOT the record's DSN (§ item 2 of
+ tortoise_record_app | f | f         migration 20261025000001 — the app role)
+```
+
+## 1. A row exists — as the owner
+
+```sql
+postgres=# insert into public.node_identity (org_id, graph_id, node_label, node_key)
+           values ('org_aaa…','g_2b7e4c9d1a6f8035','Point','p_1');
+postgres=# insert into public.point (org_id, graph_id, node_key, id, content)
+           values ('org_aaa…','g_2b7e4c9d1a6f8035','p_1','p_1','a real point');
+postgres=# select 'point rows='||count(*) from public.point;
+ point rows=1
+```
+
+## 2. The operator's LITERAL command, as the app role — `#15170`'s measurement, reproduced
+
+```console
+$ psql -U tortoise_record_app -d rec -c "select 'point='||count(*) from public.point"
+ point=0
+$ psql -U tortoise_record_app -d rec -c "select 'distinct orgs='||count(distinct org_id) from public.point"
+ distinct orgs=0
+```
+
+**`point=0`, `distinct orgs=0`, and no error** — over a table that provably holds 1 row (step 1) and
+that the owner still reads as 1 (step 3). This is `#15170`'s exact `(rows, distinct orgs)` pair.
+
+## 3. The same row, as the owner
+
+```console
+$ psql -U postgres -d rec -c "select 'point='||count(*) from public.point"
+ point=1
+```
+
+## 4. `tools/record_tenant_count.py` — scoped, it answers
+
+```console
+$ TORTOISE_RECORD_DSN=postgresql://tortoise_record_app:…@127.0.0.1:15432/rec \
+  uv run python tools/record_tenant_count.py --org-id org_aaa… --graph-id g_2b7e4c9d1a6f8035 \
+      --graph-resident 1
+RECORD-PRESENT — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c9d1a6f8035
+  scoped rows: 2  (unscoped rows: 0)
+  ⚠️ the unscoped count is 0 while the scoped count is not — this IS the #15170 artifact:
+     the tenant GUC is the difference, and an ad-hoc `psql` on this DSN cannot see the rows.
+  event              scoped=0        raw=0
+  graph_event        scoped=0        raw=0
+  journal_event      scoped=0        raw=0
+  node_identity      scoped=1        raw=0
+  object             scoped=0        raw=0
+  point              scoped=1        raw=0
+  record_cursor      scoped=0        raw=0
+  relation           scoped=0        raw=0
+  session            scoped=0        raw=0
+  session_narrative  scoped=0        raw=0
+  source             scoped=0        raw=0
+  subject            scoped=0        raw=0
+exit 0
+```
+
+⚠️ **`record_cursor scoped=0` above is a property of THIS scratch database, not of the
+production one.** Nothing here armed the allocator, so no cursor row was ever inserted. On the
+deployment this tool is for — `TORTOISE_RECORD_ALLOCATE=1`, writes applying — the allocator row
+exists (`record_allocator.SEED_SQL`), and it is the reason the verdict is decided on the DATA
+tables rather than on the whole census: counting the cursor would have answered `RECORD-PRESENT`
+over a record with every node table empty, and `RECORD-GAP` could never have fired (#15176 review
+P1). The transcript above is left exactly as it ran; this note is commentary, not part of it. The
+tool's render line has since gained the decisive readings — it now prints
+`scoped rows: N  (data rows: D  unscoped rows: R  graph resident: N)` (the `graph resident` field
+only when `--graph-resident` is supplied, which the invocations in §4 and §5 both do), so a reader who
+runs the tool today sees **two** more fields than the `scoped rows: 2  (unscoped rows: 0)` line above
+and than the `scoped rows: 0  (unscoped rows: 0)` line in §5.
+
+## 5. The tool also detects a REAL gap (so it is a signal, not a rubber stamp)
+
+```console
+$ psql -U postgres -d rec -c "DELETE FROM public.point; DELETE FROM public.node_identity;"
+$ … tools/record_tenant_count.py --org-id org_aaa… --graph-id g_2b7e4c9d1a6f8035 --graph-resident 1
+RECORD-GAP — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c9d1a6f8035
+  scoped rows: 0  (unscoped rows: 0)
+exit 3
+```
+
+`--graph-resident 1` is the graph's node count for the tenant. Without it the same empty record is
+`EMPTY-SCOPE-UNJUDGED` (exit 0) — a count is a fact about one store; emptiness is a fact about two.
+
+## What this proves, and what it does not
+
+**Proves:** (a) an unscoped `count(*)` on the record's own app-role DSN returns `(0, 0)` for every
+record table over a populated record, with no error — `#15170`'s measurement is that artifact;
+(b) a scoped count through `record_projection.scope_connection()` returns the population;
+(c) the two counts on one connection, in one transaction, are the difference the boundary makes.
+
+**Does not prove:** that every row `#15170` expected is present in production. That needs the scoped
+count run against the production DSN (`tools/record_tenant_count.py --org-id … --graph-id …
+--graph-resident …`), which this lane has no credential for. The evidence that the production write
+path is live is separate and is the `/health` counter in the README (`record_writes_applied: 3099`,
+`record_last_write_at` = instant of the read).
