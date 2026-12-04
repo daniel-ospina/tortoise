@@ -511,7 +511,9 @@ version: 1
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to
 # move, so restating it is the decay this docstring warns about; the derivation pointer is the
-# durable form". Any test file landing on `main` moves a count with nothing to red it, so the set
+# durable form". Any test file landing on `main` moves a count once it is REGISTERED — a file added
+# with no row contributes NOTHING to `fast_pool()`, which is the `#15170` case this block records (added
+# at `c6d6ac1b56` with no registration; the pool was 1371 before and after) — so the set
 # difference is the durable form and a count is not. ⛔ THE HISTORY PARAGRAPHS BELOW DO QUOTE POOL
 # COUNTS, and that is not the same claim: each is written in the past tense OF THE FOLD THAT
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
@@ -858,7 +860,8 @@ version: 1
 # the gate), so re-measure the delta on the tree you are merging INTO rather than carrying this
 # sentence's figure.
 # ⛔ A POOL CENSUS IS NOT A LIVE CLAIM, and stating it as one is how this block went stale twice.
-# `fast_pool()`'s FILE COUNT moves with every merge that adds a test file, so a live figure here
+# `fast_pool()`'s FILE COUNT moves with every merge that REGISTERS a test file (an unregistered one
+# adds no member: `#15170`'s suite landed at `c6d6ac1b56` and the count did not move), so a live figure here
 # would red every such fold — and a figure that reds gets carried rather than re-derived, which is
 # the rot `#11576`'s paragraph above already records. The census is also PR-SCOPED: "one more than
 # `main`" is zero more the moment the branch merges, so it cannot be a standing claim about this
@@ -892,7 +895,7 @@ version: 1
 # a second one "on `origin/main` `ff10fb328891`", with a claimed delta of ONE entry naming this
 # PR's own `tests/test_14582_creation_hook.py` — is DELETED rather than re-pointed (#14587 review
 # P3-1), for the two reasons the paragraph above states: the file count moves with every merge that
-# adds a test file, and the "more than `main`" half is zero once the branch merges. Its successor
+# REGISTERS a test file (a bare addition moves nothing), and the "more than `main`" half is zero once the branch merges. Its successor
 # states no figure at all, because there is no tree this block could name for one to be true at.
 # ⛔ HISTORICAL-POOL-CENSUS-BEGIN
 # (measured at `1c3e433cc5b0`: `fast_pool()` held 1341 files. The two copies before it are named by
