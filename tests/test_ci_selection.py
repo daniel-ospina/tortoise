@@ -13259,7 +13259,14 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: read as the live claim it corrects.
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
-    r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+    r"|compare\s+EQUAL\s+to\s+`main`'s"
+    # ⛔ THE BLOCK'S OTHER ZERO-DELTA SPELLINGS, which none of the two alternatives above reads
+    # (measured 2026-12-04 at `c563a71ce1a6`: `_zero_delta_contradiction` returned `None` and BOTH
+    # matchers found NOTHING in the live header while it carried three of these — the no-op gate
+    # this arm exists to close, reopened by the rewrite that introduced the newer spellings).
+    r"|empty\s+in\s+both\s+directions"
+    r"|gains\s+NO\s+row"
+    r"|only\s+two\s+keys\s+exist\s+here", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13279,7 +13286,13 @@ _DELTA_CLAIM_RE = re.compile(
     # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
     # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
     # omits the `gains …` clause, so it could not have caught this).
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration", re.IGNORECASE)
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration"
+    # ⛔ AND THE SPELLINGS THE BLOCK USES NOW (measured 2026-12-04 at `c563a71ce1a6`: the live
+    # header states its delta as "ONE added `core` registration" and as the SET-DIFFERENCE
+    # operation returning a one-element list, and NEITHER matched — so the arm could not red over
+    # the very sentences that ship, which is the no-op-gate class its note above already names).
+    r"|ONE\s+added\s+`?\w+`?\s+registration"
+    r"|set\(fast_pool\(head\)\)\s*-\s*set\(fast_pool\(main\)\)`?\s+returns", re.IGNORECASE)
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13350,9 +13363,9 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH
     # families). Driven in both directions, like the pre-fix fixture: the pair must be REFUSED …
     live_spelling = (
-        "the pool gains ONE `core` registration over `origin/main` — this lane's "
-        "`tests/test_13989_eviction_arming.py` — and the reverse difference is EMPTY, and every "
-        "surface list compares EQUAL to `main`'s, zero differing.\nfast_shards: 11\n"
+        "the pool delta over `origin/main` is ONE added `core` registration — this lane's "
+        "`tests/test_15170_record_tenant_count.py`, and every surface list compares EQUAL to "
+        "`main`'s, zero differing.\nfast_shards: 11\n"
     )
     assert _zero_delta_contradiction(_emission_block_header(live_spelling)) is not None, (
         "the checker does not read the FOLD paragraph's delta spelling (`the pool gains ONE "
