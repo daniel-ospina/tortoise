@@ -874,9 +874,10 @@ response_fields:
     the reason the field is useful, not the field. The SUBJECT arm serves it since `#15217`, which also brought
     the sibling `status` key to the same rows (`live`, or the stored word — a key Points have carried since
     `#1353` D8 and Objects since `#1350`, read as `live` rather than `""` since `#10524`), so a replaced
-    Subject is labelled as well as ordered. Absent on a
-    live row and on a Point, whose carrier is already the `superseded_by` block above. #14853'
-  unchanged_when_off: NO — not flag-gated; the key is present-only, so a live or Point hit is byte-identical
+    Subject is labelled as well as ordered. THIS SPELLING never appears on a Point, whose carrier is the
+    `superseded_by` block the two rows above describe. #14853'
+  unchanged_when_off: 'NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
+    carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.'
 - response: tortoise_recall
   field: recall_ranking.draft
   emitted_when: 'the row is a Point with status `draft` — present only when true (the #1353 D8 / #2294 additive

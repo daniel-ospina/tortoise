@@ -43,15 +43,15 @@ defect behind it (and a test that could not red); the MCP tool's only reachable 
 ⛔ **Two fixture facts that are load-bearing, and were both corrected in review.**
 
 1. **Edge direction.** `supersede_knowledge` writes `CORRECTS` **successor → predecessor**
-   (`sdk.py:27874-27877`: `MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) MERGE (a)-[:CORRECTS]->(b)`),
+   (`sdk.py:27912-27915`: `MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) MERGE (a)-[:CORRECTS]->(b)`),
    so the replaced row's carrier arrives as an **incoming** edge. The first probe cut wrote the
    inverse and therefore measured a row with no incoming edge at all.
 2. **Door 2b cannot be recorded through the door.** `supersede_knowledge` marks the replaced row
-   terminal (`sdk.py:27863-27872`: `status='superseded'`, `n.outdated`, `n.validTo`) *before* it
+   terminal (`sdk.py:27901-27911`: `status='superseded'`, `n.outdated`, `n.validTo`) *before* it
    writes the edge, and the fallback arm's retrieval leg excludes terminal rows — so a
    door-recorded pair yields a ONE-row page and a vacuous ordering test. The fallback's reachable
    shape is the **raw/imported** row the suite's own docstring names
-   (`tests/test_14853_search_door.py:30-34`, `sdk.py:50116-50118`): a `CORRECTS` edge with no
+   (`tests/test_14853_search_door.py:30-34`, the carrier read at `sdk.py:45840-45861`): a `CORRECTS` edge with no
    terminal status word. §7.4 therefore writes the edge directly **and says so**; the violation is
    unchanged (replaced @0, successor @1) and the carrier premise is asserted.
 
