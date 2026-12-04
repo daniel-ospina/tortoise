@@ -1743,7 +1743,7 @@ class TestDecisionNodesAreNotRoleKinds:
             "object", "Already a roadmap item", objectKind="Project",
             status="live")["node"]
 
-        id_by_key, option_ids, statuses = create_decision_nodes(
+        _id_by_key, option_ids, statuses = create_decision_nodes(
             sdk, options={"opt:a": {"id": existing["id"]}},
             criteria={}, findings={},
         )
