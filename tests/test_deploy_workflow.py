@@ -11852,8 +11852,12 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # (2) blank lines; (3) whitespace and continuation STYLE — `_gate_visible_lines`
 # strips indentation, trailing whitespace and the pip line-continuation `\`, so
 # a re-indent or a re-wrapped pin is invisible here even though the gate's
-# `diff -u` reddens on it. All four are cosmetic for pip — none changes what is
-# installed or from where — and the pinned gate still compares them. The
+# `diff -u` reddens on it; (4) HASH-LINE MULTIPLICITY — a duplicated `--hash=`
+# line is collapsed by the `frozenset`, and a `--hash=` line before any pin is
+# dropped by both halves. All of those are cosmetic for pip — none changes what
+# is installed or from where — and the pinned gate still compares them. (A
+# duplicated PIN line IS compared: each pin line is its own entry, so a
+# duplicate name — uv's universal resolution — cannot be collapsed either.) The
 # substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE
 # (so two packages swapping dependents is caught: that is an edge change with
 # identical versions and hashes), and option lines such as `--index-url`.
@@ -11874,11 +11878,19 @@ _GATE_STRIP = "grep -vE '^#|^\\.$'"
 _PARITY_TIMEOUT_S = 60
 
 
-def _parse_requirement_pins(text: str) -> dict[str, tuple[str, frozenset[str]]]:
-    """Map ``name -> (version[; marker], hashes)`` from a pip-requirements stream."""
-    pins: dict[str, tuple[str, frozenset[str]]] = {}
-    hashes: dict[str, set[str]] = {}
-    current: str | None = None
+def _parse_requirement_pins(text: str) -> dict[str, tuple[tuple[str, frozenset[str]], ...]]:
+    """Map ``name -> ((version[; marker], hashes), …)``, ONE entry per pin LINE.
+
+    One entry per LINE, not per name. `uv`'s universal resolution can emit the
+    same package more than once (one variant per environment marker), and a
+    name-keyed dict is LAST-WINS: a version bump in the first variant would then
+    read as no change at all, over a hash set unioned across both variants
+    (measured — the gate reds on exactly that, so it is the false-green class
+    this half exists to close). Per-name lists keep that discriminating fact,
+    sorted so variant ORDER stays irrelevant (the stated residual).
+    """
+    entries: list[list[object]] = []  # [name, version, set[str]] in file order
+    current: list[object] | None = None
     for raw in text.splitlines():
         line = raw.strip()
         if line.endswith("\\"):  # pip requirements line-continuation
@@ -11887,18 +11899,24 @@ def _parse_requirement_pins(text: str) -> dict[str, tuple[str, frozenset[str]]]:
             continue
         if line.startswith("--hash="):
             if current is not None:
-                hashes.setdefault(current, set()).add(line.split("=", 1)[1])
+                current[2].add(line.split("=", 1)[1])  # type: ignore[union-attr]
             continue
         if "==" not in line:
             continue
         name, _, version = line.partition("==")
-        current = name.strip()
-        pins[current] = (version.strip(), frozenset())
-        hashes.setdefault(current, set())
-    return {
-        name: (version, frozenset(hashes.get(name, set())))
-        for name, (version, _) in pins.items()
-    }
+        current = [name.strip(), version.strip(), set()]
+        entries.append(current)
+    grouped: dict[str, list[tuple[str, frozenset[str]]]] = {}
+    for name, version, hashes in entries:
+        grouped.setdefault(str(name), []).append((str(version), frozenset(hashes)))
+    return {name: tuple(sorted(variants)) for name, variants in grouped.items()}
+
+
+def _render_pins(variants: tuple[tuple[str, frozenset[str]], ...] | None) -> str:
+    """Readable one-line form of a package's variant list, for drift messages."""
+    if not variants:
+        return "<absent>"
+    return "; ".join(f"{version} hashes={sorted(hashes)}" for version, hashes in variants)
 
 
 def _gate_visible_lines(text: str) -> list[str]:
@@ -11942,9 +11960,8 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
     for name in sorted(set(committed_pins) & set(expected_pins)):
         if committed_pins[name] != expected_pins[name]:
             detail.append(
-                f"{name}: requirements.txt={committed_pins[name][0]} "
-                f"hashes={sorted(committed_pins[name][1])} != "
-                f"uv.lock={expected_pins[name][0]} hashes={sorted(expected_pins[name][1])}"
+                f"{name}: requirements.txt=({_render_pins(committed_pins[name])}) "
+                f"!= uv.lock=({_render_pins(expected_pins[name])})"
             )
 
     def _rest(text: str) -> dict[str | None, tuple[str, ...]]:
@@ -12106,17 +12123,52 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
         pytest.param(
             "aaa==1.0.0\n",
             "aaa==1.0.1\n",
-            "aaa: requirements.txt=1.0.0",
+            "aaa: requirements.txt=(1.0.0",
             "a bump in the GENERATED file without the lock — the #15312 shape",
             id="pin-drift",
         ),
         pytest.param(
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:22\n",
-            "aaa: requirements.txt=1.0.0",
+            "aaa: requirements.txt=(1.0.0",
             "the same version with a different artifact — a swapped wheel or sdist "
             "must not pass",
             id="hash-drift",
+        ),
+        pytest.param(
+            # One name, two variants (uv's universal resolution). A NAME-keyed dict
+            # is last-wins here, so a bump in the FIRST variant used to read as no
+            # change at all while the two hash sets were merged into one.
+            'aaa==1.0.0 ; python_version < "3.11"\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n',
+            'aaa==1.5.0 ; python_version < "3.11"\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n',
+            "aaa: requirements.txt=(1.0.0 ; python_version <",
+            "a DUPLICATE name's first variant bumped while the last one is "
+            "unchanged: last-wins collapses the variants, so the guard is green "
+            "where the gate reds",
+            id="duplicate-name-first-variant-bump",
+        ),
+        pytest.param(
+            # The same duplicate-name file with the variants REORDERED: sorting per
+            # name is what keeps the declared order tolerance true for this shape.
+            'aaa==1.0.0 ; python_version < "3.11"\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n',
+            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n'
+            'aaa==1.0.0 ; python_version < "3.11"\n    --hash=sha256:11\n',
+            "",
+            "variant ORDER must not matter for a duplicate name — the per-name "
+            "lists are sorted, so a reordered `uv export` is not a false block",
+            id="duplicate-name-variant-order-is-tolerated",
+        ),
+        pytest.param(
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n    --hash=sha256:11\n",
+            "",
+            "HASH-LINE MULTIPLICITY is the stated residual: the hash set collapses a "
+            "duplicated `--hash=` line, which is cosmetic for pip (the gate still "
+            "diffs it)",
+            id="duplicate-hash-line-is-tolerated",
         ),
         pytest.param(
             "aaa==1.0.0\n",
