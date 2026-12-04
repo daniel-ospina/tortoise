@@ -79,6 +79,7 @@ the document set and the row count honest, so a row cannot be dropped to make a 
 """
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -768,3 +769,133 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 # arm cannot run without them, and the alternative — planting the label in a surviving comment —
 # would leave it grading prose that nothing else verifies.
 
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+# `#15229` — the write-verb audit enumeration in `tortoise/entity_reads.py`.
+#
+# The module's `ro_query` paragraph enumerates, ROUTE BY ROUTE, the resolutions that can mint a
+# graph through a write-verb wrapper, and its own text states the stakes: a reader auditing those
+# routes takes the paragraph as the COMPLETE residual, so an address that lands somewhere else is a
+# false clean verdict on a route.
+#
+# Every locus is named `file:line`. At birth (`06886cb639`, #14592) all thirteen were right; at
+# `origin/main` `f4e40147fc` all thirteen were WRONG — +16, +35, +92, +276, +408, +438, +452, +530,
+# ten distinct deltas across four files, because inserts landed at several points. A reader
+# following `sdk.py:38239` for `_raw_entry_for_point`'s minting read landed 438 lines away.
+#
+# ⛔ WHY THESE ARMS GRADE STRUCTURE AND NOT THE NUMBER — the same call this file's header records
+# for the 208-cite document loop it cut. A `(file, line, verbatim fragment)` table over
+# `sdk.py`/`ep.py`/`navigation.py`/`projection/__init__.py` re-opens ~45 runner-hours/day of
+# re-derivation: every insert above these addresses, in four large and frequently-edited files,
+# would red a lane that never touched this comment. So the rows assert what the prose actually
+# claims — THE ADDRESS FALLS INSIDE THE LOCUS THE COMMENT NAMES — resolved from the file's AST.
+# That catches the shipped defect exactly (an address that has drifted out of its function, or
+# before its `def`) and stays green through inserts that stay INSIDE the named function, which is
+# what almost every edit does.
+#
+# Two arms, and they fail in opposite directions:
+#   * an address that has left the function the comment names, and
+#   * a repair that moved the comment's numbers but not this table (or the reverse), which would
+#     leave two copies grading different rulers with both reading green.
+#
+# ⛔ The table is NOT a second source of truth for the numbers: it MIRRORS the comment, and the
+# second arm is what keeps it mirrored. Re-anchoring is always BY CONTENT — grep the statement the
+# comment names and re-anchor on the line that carries it.
+
+_ENTITY_READS = "tortoise/entity_reads.py"
+
+#: `(module path, cited line, the dotted locus the comment names for it)`.
+_ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
+    ("tortoise/projection/__init__.py", 21191, "FalkorProjection._resolve_entity"),
+    ("tortoise/navigation.py", 111, "_resolve_root"),
+    ("tortoise/ep.py", 825, "TortoiseEP._read_node"),
+    ("tortoise/ep.py", 839, "TortoiseEP._read_node"),
+    ("tortoise/sdk.py", 32087, "TortoiseSDK._list_sources"),
+    ("tortoise/sdk.py", 30908, "TortoiseSDK._get_point"),
+    ("tortoise/sdk.py", 30993, "TortoiseSDK._get_point"),
+    ("tortoise/sdk.py", 38677, "TortoiseSDK._raw_entry_for_point"),
+    ("tortoise/sdk.py", 38694, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 38726, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 38730, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 38767, "TortoiseSDK._provenance"),
+    ("tortoise/sdk.py", 44226, "TortoiseSDK._uncalibrated_ep_participants"),
+)
+
+#: The enumeration's own boundaries in the comment. The second arm reads only this slice, so the
+#: `file:line` cites elsewhere in the module (which name other subjects) are not dragged in.
+_ENTITY_READS_BLOCK_START = "Enumerated PER ROUTE rather than counted"
+_ENTITY_READS_BLOCK_END = "The unit is ENTRY-POINT HELPERS"
+
+
+def _entity_reads_scopes(path: Path) -> list[tuple[int, int, str]]:
+    """`(first line, last line, dotted name)` for every function/method, nesting included.
+
+    The dotted name carries the enclosing scopes (`TortoiseSDK._get_point._cache_answer`), because
+    two rows deliberately land on a nested helper: the cache arm IS the locus, and grading it
+    against its parent method alone would not distinguish it from that method's other reads.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: list[tuple[int, int, str]] = []
+
+    def walk(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}"
+                if isinstance(child, ast.ClassDef):
+                    walk(child, f"{name}.")
+                    continue
+                end = getattr(child, "end_lineno", None) or child.lineno
+                found.append((child.lineno, end, name))
+                walk(child, f"{name}.")
+            else:
+                walk(child, prefix)
+
+    walk(tree, "")
+    return found
+
+
+def _entity_reads_locus(scopes: list[tuple[int, int, str]], line: int) -> str | None:
+    """The deepest named scope whose span contains `line`, or None if it is module-level."""
+    hits = [s for s in scopes if s[0] <= line <= s[1]]
+    if not hits:
+        return None
+    return max(hits, key=lambda s: (len(s[2]), -s[0]))[2]
+
+
+def test_the_entity_reads_route_cites_fall_inside_the_locus_the_comment_names() -> None:
+    """`#15229` arm 1: an address that has drifted out of the named function is a lie."""
+    by_file: dict[str, list[tuple[int, int, str]]] = {}
+    wrong: list[str] = []
+
+    for module, line, locus in _ENTITY_READS_ROUTE_CITES:
+        if module not in by_file:
+            by_file[module] = _entity_reads_scopes(REPO / module)
+        found = _entity_reads_locus(by_file[module], line)
+        # A cite may name a method while the address sits in a nested helper of it
+        # (`_get_point` → `_cache_handle().g.query`); the comment says so in words.
+        if found is None or not (found == locus or found.startswith(f"{locus}.")):
+            wrong.append(f"{module}:{line} should be inside `{locus}` but resolves to `{found}`")
+
+    assert not wrong, (
+        "`entity_reads.py`'s write-verb enumeration names loci that are not there:\n" + "\n".join(wrong)
+    )
+
+
+def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> None:
+    """`#15229` arm 2: a repair that moves one copy and not the other leaves two rulers."""
+    source = (REPO / _ENTITY_READS).read_text(encoding="utf-8")
+    start = source.index(_ENTITY_READS_BLOCK_START)
+    block = source[start:source.index(_ENTITY_READS_BLOCK_END, start)]
+
+    named_in_comment = {int(m) for m in re.findall(r"(?:[A-Za-z_/]+\.py)?:(\d{2,})", block)}
+    in_table = {line for _, line, _ in _ENTITY_READS_ROUTE_CITES}
+
+    assert in_table <= named_in_comment, (
+        "these addresses are graded by this table but no longer appear in the comment "
+        f"(a re-anchoring moved the comment and not the table): {sorted(in_table - named_in_comment)}"
+    )
+    assert named_in_comment <= in_table, (
+        "the comment carries `file:line` cites this table does not grade, so a rotted one would "
+        f"still read green: {sorted(named_in_comment - in_table)}"
+    )
