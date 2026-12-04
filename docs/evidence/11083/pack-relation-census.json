@@ -1325,6 +1325,12 @@
       "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     },
     {
+      "kind": "jobToBeDone",
+      "namespace": "product-strategy",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
       "kind": "kanbanBoard",
       "namespace": "pm",
       "owner": null,
@@ -1339,6 +1345,18 @@
     {
       "kind": "software",
       "namespace": "dev",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
+      "kind": "userJourney",
+      "namespace": "product-strategy",
+      "owner": null,
+      "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
+    },
+    {
+      "kind": "valueProposition",
+      "namespace": "product-strategy",
       "owner": null,
       "note": "is declared by its pack and no declared relation or hierarchy names it as an endpoint"
     }
