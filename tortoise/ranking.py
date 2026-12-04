@@ -1000,22 +1000,37 @@ def _superseded_below_successor(ann: list[dict], *,
     # successor — measured: replaced Object still at index 0 — which is the
     # "wired but inert" shape this whole change exists to remove. Two rows whose
     # names differ only in padding collapse onto ONE key, so they read as
-    # ambiguous and the arm fails closed, which is the audit reader's own ruling
-    # (``audit.py`` strips before matching too).
+    # ambiguous and the arm fails closed. ⛔ NOT corroborated by the audit reader:
+    # ``audit.py:870`` matches the carrier VERBATIM —
+    # ``OPTIONAL MATCH (carrier:Object) WHERE carrier.name = sup.supersededBy``,
+    # with no ``trim``/``toLower`` anywhere in that query (the one ``toLower`` in
+    # the file, ``audit.py:2646``, is an unrelated keyword ``CONTAINS``) — so a
+    # padded successor is a separate residual THERE, and this arm's strip is a
+    # divergence from it, not an echo of it.
     #
     # ⛔ A BLANK-ONLY NAME IS NOT A NAME, on either side. Stripping makes `"   "`
     # into the empty key, and an unguarded version let a whitespace-only CARRIER
     # resolve to a whitespace-only-NAMED row (measured: `blank` moved above
-    # `stale`). ⛔ BOTH HALVES ARE NOT THE SAME KIND OF SHAPE, and the difference
-    # was measured rather than assumed: a blank CARRIER cannot be written
-    # (``_supersede_entity`` refuses an empty stripped name, and a carrier without
-    # a superseding status is refused too), while a blank-NAMED row IS creatable —
-    # ``_create_object("   ")`` is ACCEPTED and lands a real ``:Object``, because
-    # that door does no name validation. So only the carrier half is the
-    # raw/imported shape.
+    # `stale`). ⛔ BOTH HALVES ARE PRODUCT-REACHABLE, and the difference was
+    # measured rather than assumed:
+    #   * a blank-NAMED row is creatable — ``_create_object("   ")`` is ACCEPTED
+    #     and lands a real ``:Object``, because that door does no name validation;
+    #   * a blank CARRIER is writable too, through the BORN-SUPERSEDED CREATE
+    #     door: ``_refuse_bare_lifecycle_carrier`` returns as soon as the status
+    #     IS ``superseded`` (``sdk.py:6359``) and never looks at the carrier, and
+    #     the only successor-naming check is the UPDATE door's
+    #     (``sdk.py:55561``) — ``sdk.py:6527`` states the residual verbatim
+    #     ("``create_object``/``create_subject`` have NO second check … so those
+    #     rows were born ``superseded`` naming nobody"). ``_supersede_entity``
+    #     (``sdk.py:26241-26251``) refuses an empty stripped name, but that is ONE
+    #     door, not every door. So this guard closes a LIVE wrong-row move that a
+    #     blank carrier and a blank-named ``:Object`` can reach together, not a
+    #     raw/imported shape alone.
     #
     # ⛔ THE TWO GUARDS ARE A PAIR, and that is stated because it was MEASURED:
-    # removing EITHER side alone leaves 70/70 green, because an EMPTY-KEY match
+    # removing EITHER side alone leaves 70/70 green across THIS file and
+    # ``test_14721_superseded_never_outranks.py`` (42 here + 28 there — the 42/42
+    # above is this file alone), because an EMPTY-KEY match
     # needs BOTH a blank CARRIER (``succ.strip()``) AND a blank-NAMED candidate
     # (``name.strip()``) — each guard alone still blocks the match, so neither is
     # independently load-bearing — while removing BOTH reds
@@ -1023,6 +1038,15 @@ def _superseded_below_successor(ann: list[dict], *,
     # together because each one alone would silently reopen the hole if the other
     # side's rule ever changes — the same belt-and-braces the addressability check
     # uses.
+    #
+    # ⛔ WHY A REDUNDANT PAIR IS KEPT WHEN THE FAMILY ALLOWLIST WAS DELETED
+    # (asked, so stated): the allowlist protected NOTHING — the key already gives
+    # every family its own namespace, so no input could reach the difference, and a
+    # guard nothing can red is exactly the vacuous pin this module has paid for.
+    # This pair DOES move output: remove both and the wrong-row move returns, which
+    # is a measured red. The rule is therefore "no guard that no input can
+    # redden", not "no redundant guard" — each half here blocks a real match, it
+    # is only the COMBINATION that is over-determined.
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):

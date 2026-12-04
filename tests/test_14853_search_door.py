@@ -1186,18 +1186,29 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
 
     Stripping turns `"   "` into the empty key, and before this guard a
     whitespace-only CARRIER resolved to a whitespace-only-NAMED row (measured:
-    `blank` moved above `stale`). The two halves are NOT the same kind of shape,
-    measured: a blank CARRIER cannot be written (`_supersede_entity` refuses an
-    empty stripped name), while a blank-NAMED row IS creatable —
-    `_create_object("   ")` is accepted. The arm's contract is still that a name
-    nobody can pronounce on is inert, and an empty key is the one key that would
-    match anything padded.
+    `blank` moved above `stale`). Both halves are PRODUCT-REACHABLE, measured: a
+    blank-NAMED row is creatable — `_create_object("   ")` is accepted — and so is
+    a blank CARRIER, through the born-superseded CREATE door
+    (`_refuse_bare_lifecycle_carrier` returns as soon as the status IS
+    `superseded`, `sdk.py:6359`, and the only successor-naming check is the UPDATE
+    door's, `sdk.py:55561`; `sdk.py:6527` states that residual verbatim).
+    `_supersede_entity` refuses an empty stripped name, but that is ONE door, not
+    every door. The arm's contract is still that a name nobody can pronounce on is
+    inert, and an empty key is the one key that would match anything padded.
 
     ⛔ THE GUARDS ARE A PAIR, measured: removing either side alone leaves 70/70
-    green, because an EMPTY-KEY match needs BOTH a blank carrier AND a blank-named
-    candidate — each guard alone still blocks it — while removing both reds this
-    test and nothing else. Declared here so the pair reads as the deliberate
+    green across THIS file and `test_14721_superseded_never_outranks.py`, because
+    an EMPTY-KEY match needs BOTH a blank carrier AND a blank-named candidate —
+    each guard alone still blocks it — while removing both reds this test and
+    nothing else. Declared here so the pair reads as the deliberate
     belt-and-braces it is, not as two independently load-bearing rules.
+
+    NEGATIVE CONTROL — NO MUTANT FOUND, declared rather than sold as a guard: the
+    `padded` page below is green with the candidate guard, without it, without the
+    carrier guard, and with both removed. The carrier there names `"real name"`,
+    which NO row in the page carries (neither row's own content), so the lookup
+    misses on key equality before the guard can matter. It pins the OUTCOME for a
+    real name beside a blank row; it is not evidence about either guard.
     """
     blank_carrier = [
         {"id": "stale", "content": "old claim", "superseded_by": "   "},
@@ -1205,7 +1216,8 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
         {"id": "other", "content": "unrelated"},
     ]
     assert [r["id"] for r in _order(blank_carrier)] == ["stale", "blank", "other"]
-    # A whitespace-only row is not a candidate for a REAL name either.
+    # Declared no-mutant control (see the docstring) — a REAL name that no row
+    # carries is left alone beside a whitespace-only row, under every mutation.
     padded = [
         {"id": "stale", "content": "old claim", "superseded_by": "real name"},
         {"id": "blank", "content": "   "},
