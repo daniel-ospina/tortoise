@@ -13276,8 +13276,20 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # The block no longer uses it (this lane adds no `durations` row), so dropping it neither
     # widens nor narrows what the arm can read today; if a future block reintroduces a key-count
     # claim beside a pool delta, that is a NEW arm, not this one (review cycle 5, P3).
-    r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
-    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row(?!\s+in\s+(?:that|the)\s+map\b)"
+    # ⛔ BOTH OF THESE WERE BOUND TO LITERALS LONGER THAN THE CLAIM THEY GRADE (review cycle 9,
+    # P3, measured): `empty in both directions` is three words wider than the sentence a lane
+    # writes, so `the pool difference is empty.` and `the pool delta is empty.` were ACCEPTED while
+    # making the same false claim; and `gains NO row` missed the one-adjective spellings
+    # (`NO new row`, `NO added row`, `NO extra row`, `NO single row`). The subject stays the POOL so
+    # the TRUE `durations` readings are untouched, and the `in that/the map` exclusion stays exactly
+    # as narrow as the claim it excuses.
+    r"|(?:fast_pool|pool)[^.\n]{0,80}(?:difference|delta)[^.\n]{0,40}is\s+empty\b"
+    # (the verb is a SET, not `gains`: `the pool has NO added row` is the same claim with a
+    # different verb and it survived `gains`-only — measured, review cycle 9)
+    # (the subject gap is 40, not 80: at 80 the verb could be bound to a LATER noun — measured, the
+    # live block's "`durations` is UNCHANGED (this registration carries no row" read as a POOL claim,
+    # a false red on true prose. 40 keeps `the fast pool has NO added row` and drops that.)
+    r"|(?:fast_pool|pool)[^.\n]{0,40}(?:gains|has|carries|holds|adds)\s+NO\s+(?:\w+\s+){0,2}rows?(?!\s+in\s+(?:that|the)\s+map\b)"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
     # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
@@ -13295,14 +13307,25 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # spelling. That direction is a FALSE RED, never a false PASS (the arm grades self-consistency,
     # as its docstring says). Closing it means head-scoping the whole delta family — a new arm, not
     # this one (review cycle 8, P2).
-    r"|`surfaces`\s+(?:are|is)\s+`main`'s"
+    # ⛔ AND THE COPULA WAS BOUND TO ADJACENCY (review cycle 9, P2, measured): ONE inserted word
+    # defeated it, so `surfaces` are STILL `main`'s / are EXACTLY `main`'s / are IDENTICAL TO
+    # `main`'s all shipped GREEN — `identical` being this family's own docstring word. The adverbs
+    # are allowed through, but negation is not, because `surfaces` are NOT `main`'s is a TRUE
+    # sentence at a head that registers nothing and must not be red.
+    r"|`surfaces`\s+(?:(?!not\b|no\b)\w+\s+){0,3}(?:are|is)\s+(?:(?!not\b|no\b)\w+\s+){0,3}`main`'s"
     # ⛔ THE QUALIFIER MUST COMPOSE WITH THE CLAIM: bare `but`/`other`/`differ` do not, so a lookahead
     # that excused them accepted two FALSE blankets at this head (`surfaces.core` = `main`'s + one
     # added `core` row) — "`surfaces` are `main`'s but the pool gains one `core` row" is still the
     # unqualified claim. Only postpositions that qualify the noun phrase (`plus`, `except`,
     # `apart from`, `outside`, `save`, `bar`, `beyond`) and the two COMPOSED conjunctions
     # (`but for`, `other than`) are excluded here (review cycle 8, P2; both escapes pinned below).
-    r"(?![\s,]*(?:\w+\s+){0,2}(?:plus|except|apart(\s+from)?|outside|save|bar|beyond)\b"
+    # ⛔ AND `plus` WAS EXCUSED UNCONDITIONALLY, which re-opened the cycle-8 escape one word over
+    # (review cycle 9, P2, measured): "`surfaces` are `main`'s, plus the pool gains one `core` row"
+    # was ACCEPTED — the same falsehood, a different connective. A postposition qualifies the noun
+    # phrase; a connective introducing its own delta verb does not, so `plus` is excused only when
+    # no delta verb follows it.
+    r"(?![\s,]*(?:\w+\s+){0,2}(?:plus(?!\s+[^.\n]{0,40}?\b(?:gains|adds|carries|puts|registers|loses)\b)"
+    r"|except|apart(\s+from)?|outside|save|bar|beyond)\b"
     r"|[\s,]*(?:\w+\s+){0,2}but\s+for\b"
     r"|[\s,]*(?:\w+\s+){0,2}other\s+than\b)",
     re.IGNORECASE)
@@ -13423,11 +13446,25 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         "the fast pool gains NO row in this head — the added file carries no `durations` entry. "
         "The pool delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        # ⛔ AND THE FOUR ESCAPES CYCLE 9 FOUND, each ONE EDIT away from a sentence above it and
+        # each ACCEPTED before this fix (measured): an adverb between the copula and `main`'s; a
+        # `plus` connective introducing its own delta verb (the `but` repair one word over); a
+        # one-adjective negated count; and the truncated `empty` claim the literal
+        # `empty in both directions` was three words too narrow to read.
+        "this head's `surfaces` are still `main`'s. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
+        "`surfaces` are `main`'s, plus the pool gains one `core` row. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the fast pool has NO added row. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the pool difference is empty. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
-            "excuses bare `but`/`other`, or a negation scoped on the preposition instead of the "
-            "claim's object, is a false PASS, the direction this arm exists to close")
+            "excuses bare `but`/`other`/`plus`-as-connective, an adverb-bound copula, a "
+            "one-adjective negated count, or a truncated `empty` claim, is a FALSE PASS — the "
+            "direction this arm exists to close")
     # ⛔ AND IT MUST READ THIS TREE'S OWN SECTION OF THAT CLASS — the FOLD paragraph's spelling,
     # which none of the three alternatives above matched (measured 2026-12-04 at `64b80cef57`: the
     # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH
