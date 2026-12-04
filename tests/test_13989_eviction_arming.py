@@ -1241,10 +1241,14 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
     # review of this PR, P3 — the same class the CAPPED arm's pin closes for the
     # `execute=True` branch). Measured at this head: dropping only the `execute`
     # conjunct from `evicted_main_pass` (`getattr(report, "removed", None)` with no
-    # `if execute`) left the whole file green — 65 passed — i.e. a run that deleted
+    # `if execute`) left the whole file green — i.e. a run that deleted
     # NOTHING published `0` evictions where the sibling field above publishes
     # `None`. That is the "an absence is not an eviction" confusion this very arm
     # exists to prevent, guarded on one field and not on the other.
+    # ⛔ NO TOTAL IS TYPED ABOVE OR BELOW, ON PURPOSE: this file grows, so a count
+    # written beside an assertion is falsified by the next row added to it. Three
+    # review cycles here were spent on exactly that, so the claim is stated as
+    # history ("before this assertion existed") and the count is left out.
     assert evidence["evicted_main_pass"] is None, (
         "a read-only run published a main-pass count")
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
@@ -1342,16 +1346,15 @@ def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypa
     assert evidence["absent_from_graph"] == 2, evidence
     # ⛔ THE MAIN-PASS FIGURE IS A PUBLISHED EVIDENCE FIGURE TOO (agent-infra#3442
     # rule 3 — a field with no assertion that can redden is a finding).
-    # `evicted_by_this_run` reads `report.removed` DIRECTLY, so mutating this
-    # field alone left all 65 rows green: measured at this head, the mutant
-    # `"evicted_main_pass": len(gone) if execute else None` survived the whole
-    # file. This is the only `--execute` arm where the executor's 2,000 and the
-    # bounded probe's 2 both appear, so it is the arm that tells them apart: on a
-    # read-only run the two readings can also differ (`len(gone)` 2–5 vs
-    # `report.removed` 0), but BOTH the correct field and a `len(gone)` mutant
-    # publish `None` there, so no read-only arm can discriminate at all — and the
-    # 3-key arm above compares the field to a `report.removed` that is *also* 3,
-    # which is why the defect was invisible there.
+    # `evicted_by_this_run` reads `report.removed` DIRECTLY, so mutating THIS field
+    # alone moved nothing a suite looked at: before the assertions below existed,
+    # `"evicted_main_pass": len(gone) if execute else None` was green. This is the
+    # arm where the executor's 2,000 and the bounded probe's 2 both appear, so it is
+    # the arm that tells them apart. A read-only run cannot: `len(gone)` there is 3
+    # or 4 against `report.removed` 0, but BOTH the correct field and a `len(gone)`
+    # mutant publish `None`, so those arms cannot distinguish the correct field from
+    # THAT mutant. And the 3-key arm above compares the field to a `report.removed`
+    # that is *also* 3 — which is why the defect was invisible there.
     assert evidence["evicted_main_pass"] == out["report"]["removed"] == 2000, (
         "the main-pass figure must read the EXECUTOR's count; `len(gone)` would "
         f"publish the bounded probe's 2 here: {evidence}")
@@ -1369,9 +1372,9 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
     `"evicted_main_pass": getattr(report, "removed", None) if execute else None`
     has THREE paths, and the two arms above pin only two of them. The third is the
     `getattr` DEFAULT: `execute=True` with a report that carries no `removed`.
-    Measured at this head, replacing only that default with `0`
-    (`getattr(report, "removed", 0) if execute else None`) left the whole suite
-    green — 92 passed — because nothing calls the tool with such a report.
+    Before this row existed, replacing only that default with `0`
+    (`getattr(report, "removed", 0) if execute else None`) was green, because
+    nothing called the tool with such a report.
 
     It matters because the field's own doctrine is that an ABSENT reading is not a
     zero: `0` here would publish "this pass removed nothing" for a reporter that
@@ -1387,9 +1390,9 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
     ⛔ ITS SIBLING `evicted_by_this_run` IS THE SAME QUESTION, AND THE ANSWER
     DIFFERS. That field coalesces an absent reading to 0 —
     `(getattr(report, "removed", 0) or 0) + …` — so on this very run it publishes
-    **0** where the field above publishes **None**. Measured with the default
-    changed to `777`: the whole suite stayed green (93 passed), i.e. nothing pinned
-    it. It is pinned below AS IT BEHAVES, not as the doctrine would want it: making
+    **0** where the field above publishes **None**. Before the `== 0` assertion below
+    existed, changing that default to `777` was green — nothing pinned it. It is
+    pinned below AS IT BEHAVES, not as the doctrine would want it: making
     it publish `None` is a production change to that expression and does not belong
     in a test-only change. The number here is the pin; the README should not be read
     as saying the two fields agree on an unmeasured pass.
@@ -1440,6 +1443,55 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
         "the SUM deliberately coalesces an absent reading to 0 (see the row's "
         "docstring: it disagrees with the field above, and that is pinned as it "
         f"behaves): {evidence}")
+
+
+def test_a_MEASURED_zero_is_not_published_as_NOT_MEASURED(monkeypatch):
+    """⛔ THE OTHER DIRECTION OF THE SAME CONFUSION (attestation review, P3).
+
+    The row above pins an ABSENT reading to `None`. The mirror case is a reporter
+    that DID measure and found zero: `getattr(report, "removed", None)` returns `0`
+    there, and collapsing it (`getattr(report, "removed", None) or None`) publishes
+    "not measured" for a measurement — the same absence/zero confusion in the
+    opposite direction. It was unpinned: that mutant was green before this row existed.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            # A reporter that MEASURED, and measured zero.
+            return types.SimpleNamespace(
+                removed=0, considered=5, errors=[],
+                as_dict=lambda: {"removed": 0, "considered": 5})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        monkeypatch.setattr(tool, "_evicted_coordinates", lambda *_a, **_k: ([], 0))
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+    evidence = out["evidence"]
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] is not None, (
+        "a reporter that MEASURED zero must not be published as NOT MEASURED: "
+        f"{evidence}")
+    assert evidence["evicted_main_pass"] == 0, evidence
 
 
 def test_the_eviction_count_INCLUDES_the_non_vacuity_arms_own_deletions(monkeypatch):
