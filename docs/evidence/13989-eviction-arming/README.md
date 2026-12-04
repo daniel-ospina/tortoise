@@ -81,7 +81,13 @@ through `proj.g` is counted and logged, not refused. When §17.1 PART 2 flips it
 an undeclared `DETACH DELETE` at `proj.g` will **raise**
 (`DirectCacheWriteRefused`) — the eviction executor writes the cache directly
 with no declared lane. An arm-shaped fix must therefore route through
-`proj.db.select_graph(...)` (what `tools/cache_evict.py` does) or declare a lane.
+`proj.db.select_graph(...)` or declare a lane. ⛔ **Not by copying
+`tools/cache_evict.py`, which this paragraph cited until round 11: that file never
+opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client
+(`_connection()` in `tools/cache_eviction_census.py:228-232`, returning
+`db.select_graph(...)`), so it has no `proj` and no `.db`.** The `proj.db` handle
+is the one the tool above carries; a second raw client is not the same route and
+would sidestep the projection's own bounded client.
 
 ## B — the re-read is blind, and the cheap refresh is fail-open
 

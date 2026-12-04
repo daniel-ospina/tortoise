@@ -307,21 +307,47 @@ def ledger_fold(*, points: int, hubs: int, sources: int,
     return folded
 
 
-def record_probe(record: FakeRecord, org_id: str, graph_id: str):
-    """The executor's per-node record gate, backed by the REAL record reader."""
-    from tortoise import record_serve
+class _RecordProbe:
+    """The executor's per-node record gate, AND A RECORD OF WHETHER IT ANSWERED.
 
-    def probe(candidate: Any) -> bool:
+    Backed by the REAL record reader (`record_serve.read_node`).
+
+    ⛔ A PROBE THAT RAISES IS NOT A PROBE THAT SAID NO (review round 11, P2-2).
+    The executor's gate 3 HOLDS a node whose probe raises — `except Exception:
+    return False` is the executor's own contract — so a transport that dies
+    mid-arm is reported as `N held (the record cannot serve them)`, and
+    `_held_cause` reads that as `cause: "record-held"`, which is the headline
+    conclusion this arm exists to publish. Without this record the tool cannot
+    tell "the record answered NO" from "the record never answered", and a BROKEN
+    INSTRUMENT is published as the measurement's answer — the same class as a
+    failed meter reading being published as `0 MB`. The errors are kept verbatim
+    so the stage can name them instead of only counting.
+    """
+
+    def __init__(self, record: Any, org_id: str, graph_id: str) -> None:
+        self.record = record
+        self.org_id = org_id
+        self.graph_id = graph_id
+        self.raised: list[str] = []
+
+    def __call__(self, candidate: Any) -> bool:
+        from tortoise import record_serve
+
         try:
             row = record_serve.read_node(
-                record, org_id=org_id, graph_id=graph_id,
+                self.record, org_id=self.org_id, graph_id=self.graph_id,
                 label=candidate.population, key=candidate.key or "")
-        except Exception:
-            # A probe that raises HOLDS the node (the executor's gate 3).
+        except Exception as exc:
+            # A probe that raises HOLDS the node (the executor's gate 3) — and it
+            # is RECORDED, so the stage can refuse to blame the record for it.
+            self.raised.append(f"{type(exc).__name__}: {exc}")
             return False
         return row is not None
 
-    return probe
+
+def record_probe(record: FakeRecord, org_id: str, graph_id: str) -> _RecordProbe:
+    """Build the executor's record gate. See `_RecordProbe`."""
+    return _RecordProbe(record, org_id, graph_id)
 
 
 # ── the stages ─────────────────────────────────────────────────────────────
@@ -480,9 +506,10 @@ def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
     label, key = graph_label(item.label), item.key
     record.drop(label, key)
     presented = _one_key_fold(item)
+    probe = record_probe(record, org_id, graph_id)
     sub = make_room(
         handle, target_mb=0.0, measure=measure,
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=probe,
         folded=presented, tenant=None, batch=1, max_passes=1, dry_run=False)
     still = proj.g.query(
         f"MATCH (n:{label}) WHERE n.{_key_prop(label)} = $k "
@@ -510,7 +537,35 @@ def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
             "removed": sub.removed,
             "report_reason": sub.reason,
             "errors": list(sub.errors),
-            "cause": _held_cause(sub)}
+            # ⛔ AN UNREADABLE RECORD IS NOT `record-held` (review round 11, P2-2).
+            # The executor counts a probe that RAISED as held — `held: N` is still
+            # its own count and is published unchanged — but the CAUSE must not
+            # become this arm's conclusion, because "the record cannot serve them"
+            # is a statement that the record ANSWERED NO. When any probe raised and
+            # the pass removed nothing, the honest cause is `record-unreadable` and
+            # the errors are named beside it, so a broken instrument cannot
+            # publish itself as the measurement.
+            "cause": _non_vacuity_cause(sub, probe),
+            "record_probe_errors": list(probe.raised) or None}
+
+
+def _non_vacuity_cause(report: Any, probe: Any) -> str:
+    """This arm's conclusion — and ⛔ NOT `record-held` WHEN THE PROBE RAISED.
+
+    The executor's gate 3 holds a node whose probe raises, and it says so in the
+    same words it uses for a record that ANSWERED NO ("N held (the record cannot
+    serve them)"). `_held_cause` reads the executor's words, which is right, but
+    the words cannot tell the two apart — only the probe can, and `_RecordProbe`
+    keeps the errors. So when a probe raised and the pass removed nothing, the
+    cause is `record-unreadable` and the errors are published beside it: a broken
+    instrument must not be published as the measurement's answer (review round 11,
+    P2-2 — the same class as a failed meter reading becoming `0 MB`).
+    """
+    cause = _held_cause(report)
+    if (cause == "record-held" and getattr(probe, "raised", None)
+            and not getattr(report, "removed", 0)):
+        return "record-unreadable"
+    return cause
 
 
 #: The executor's OWN wording of the record-gate clause
@@ -1371,10 +1426,27 @@ def main(argv: list[str] | None = None) -> int:
         reset = reset_graph(probe.db, args.graph, execute=args.execute)
     finally:
         probe.close()
-    proj = FalkorProjection(host=args.host, port=args.port,
-                            password=args.password, graph_name=args.graph,
-                            skip_health_check=True,
-                            ensure_indexes=args.execute)
+    # ⛔ THE SECOND OPEN AND THE FIXTURE ARE INSIDE THE EXIT-CODE CONTRACT TOO
+    # (review round 11, P2-1). Only the FIRST construction was wrapped, with the
+    # comment "the exit code IS the verdict here" — so a store that died between
+    # the probe and this open, or that refused the fixture `CREATE` under
+    # `--execute`, left the process through an uncaught traceback (exit 1). The
+    # tool publishes a CLOSED vocabulary — 0 measured · 2 usage or refusal · 3
+    # could not measure — and 1 is not in it, so a caller scripting that vocabulary
+    # read "lost store" as a generic error AND the run published no report at all.
+    # A store that will not open or build is `could not measure`, which is a
+    # verdict the caller can act on (`tools/cache_evict.py` repairs this same
+    # class: "a REFUSAL (3), not a traceback and not exit 1").
+    try:
+        proj = FalkorProjection(host=args.host, port=args.port,
+                                password=args.password, graph_name=args.graph,
+                                skip_health_check=True,
+                                ensure_indexes=args.execute)
+    except Exception as exc:
+        print(f"could not measure: the projection would not open at "
+              f"{args.host}:{args.port} ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return 3
     # ⛔ NO FIXTURE WITHOUT `--execute`. The fixture was created UNCONDITIONALLY,
     # so a run whose own help called itself "read-only and issues no GRAPH.DELETE"
     # still `CREATE`d ~9,040 nodes into whatever graph it was pointed at — and the
@@ -1387,8 +1459,17 @@ def main(argv: list[str] | None = None) -> int:
     # measure.
     planned = 0
     if args.execute:
-        planned = build_graph(proj, points=args.points, hubs=args.hubs,
-                              sources=args.sources)
+        try:
+            planned = build_graph(proj, points=args.points, hubs=args.hubs,
+                                  sources=args.sources)
+        except Exception as exc:
+            # The fixture is a WRITE; a store that will not take it is not a
+            # measurement of anything, and it must not read as a generic error.
+            proj.close()
+            print(f"could not measure: the fixture could not be built in "
+                  f"{args.graph!r} ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+            return 3
     record = FakeRecord(args.org, args.graph_id)
     folded = ledger_fold(points=args.points, hubs=args.hubs,
                          sources=args.sources)

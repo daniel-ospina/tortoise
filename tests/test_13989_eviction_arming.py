@@ -1463,6 +1463,97 @@ def test_the_mint_guard_answers_all_FOUR_ways(monkeypatch, tmp_path):
         assert tool._mint_guard(db, "sha13989a", execute=True) is None, db
 
 
+def test_a_probe_that_RAISED_is_not_published_as_record_held(monkeypatch):
+    """⛔ A BROKEN RECORD INSTRUMENT IS NOT `record-held` (review round 11, P2-2).
+
+    The executor's gate 3 HOLDS a node whose record probe raises, and its verdict
+    line says `N held (the record cannot serve them)` — the same words it uses
+    when the record ANSWERED NO. `_held_cause` reads the executor's own words, so
+    without the probe's error record this arm's headline conclusion (`cause:
+    record-held`) is published for a run in which the transport raised on every
+    candidate: a broken instrument reported as the measurement.
+    """
+    from types import SimpleNamespace
+
+    from tortoise import record_serve
+
+    tool = _tool()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("transport closed")
+
+    monkeypatch.setattr(record_serve, "read_node", boom)
+    probe = tool.record_probe(tool.FakeRecord("o", "g"), "o", "g")
+    assert probe(SimpleNamespace(population="Point", key="p1")) is False, (
+        "a raising probe must HOLD the node — that is the executor's gate 3")
+    assert len(probe.raised) == 1 and "transport closed" in probe.raised[0], (
+        f"the probe did not record that it never answered: {probe.raised}")
+
+    held = SimpleNamespace(
+        removed=0, errors=["1 held (the record cannot serve them)"])
+    assert tool._held_cause(held) == "record-held"
+    assert tool._non_vacuity_cause(held, probe) == "record-unreadable", (
+        "a probe that raised was published as the record answering NO")
+
+    # …and the ordinary answer is unchanged: a probe that ANSWERED, or a pass that
+    # removed something, still reads `record-held` — the field is not a constant.
+    answered = tool.record_probe(tool.FakeRecord("o", "g"), "o", "g")
+    assert tool._non_vacuity_cause(held, answered) == "record-held"
+    removed = SimpleNamespace(
+        removed=1, errors=["1 held (the record cannot serve them)"])
+    assert tool._non_vacuity_cause(removed, probe) == "removed", (
+        "a pass that removed something must never read as an instrument failure")
+
+
+def test_a_store_that_refuses_the_second_open_or_the_fixture_answers_3(
+        monkeypatch, tmp_path, capsys):
+    """⛔ THE SECOND OPEN AND THE FIXTURE ARE INSIDE THE EXIT-CODE CONTRACT.
+
+    Only the FIRST construction was wrapped, so a store dying between the probe
+    and the second open — or refusing the fixture `CREATE` under `--execute` — left
+    through an uncaught traceback (exit 1), which is not in the tool's published
+    vocabulary (0 measured · 2 usage or refusal · 3 could not measure) and
+    published no report at all.
+    """
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    calls = {"n": 0}
+    held = _FakeProj()
+
+    def factory(**kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("connection reset")
+        return held
+
+    monkeypatch.setattr(projection_module, "FalkorProjection", factory)
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--points", "4", "--hubs", "0", "--sources", "0"])
+    assert code == 3, (
+        f"a store that will not open the measurement answered {code}, not 3")
+    assert "would not open" in capsys.readouterr().err, "the refusal must name it"
+
+    # …and the FIXTURE failure is the same verdict, on the --execute path.
+    calls["n"] = 0
+
+    def factory_ok(**kwargs):
+        calls["n"] += 1
+        return held
+
+    monkeypatch.setattr(projection_module, "FalkorProjection", factory_ok)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("store read-only")
+
+    monkeypatch.setattr(tool, "build_graph", boom)
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--points", "4", "--hubs", "0", "--sources", "0",
+                      "--execute"])
+    assert code == 3, f"a refused fixture answered {code}, not 3"
+    assert "fixture could not be built" in capsys.readouterr().err
+
+
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):
     """⛔ EVERY ROW WAS EMITTED AS `{"id": key}` (review round 5, P3-B).
 
