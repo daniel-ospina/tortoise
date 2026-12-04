@@ -1131,7 +1131,7 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 <!-- cypher-inventory:sites = 1335 -->
 <!-- cypher-inventory:files = 104 -->
-<!-- cypher-inventory:files_scanned = 328 -->
+<!-- cypher-inventory:files_scanned = 329 -->
 <!-- cypher-inventory:unresolved = 103 -->
 <!-- cypher-inventory:candidates = 597 -->
 <!-- cypher-inventory:shape_adjacency = 294 -->
