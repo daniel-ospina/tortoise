@@ -809,8 +809,12 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 #   * the ORDER of the sub-cites inside one locus, which is how a role swap (`the Subject arm at
 #     X and the delegation rels at Y` with X and Y exchanged) is caught without pinning a number.
 #
-# ⛔ All four are INSERT-INVARIANT: none of them asserts a line number that an insert above it would
-# move. (The one number-shaped assertion is the order one, and relative order survives any insert.)
+# ⛔ NONE OF THEM GRADES A LINE NUMBER AS THE THING IT ASSERTS — what they grade is the LOCUS an
+# address falls in, the file+line PAIR, a phrase->address binding, and relative order. So an insert
+# INSIDE a named locus leaves every arm green, and an insert ABOVE a row's `def` moves that address
+# out of its locus and reds arm 1 — intended, because the address is now wrong. ⛔ An earlier cut
+# called them unconditionally "insert-invariant", which was false: the table itself asserts thirteen
+# line numbers, and one line inserted at `sdk.py:1` reds `30908` and `38694` today.
 #
 # ⛔ The table is NOT a second source of truth for the numbers: it MIRRORS the comment, and the
 # second arm is what keeps it mirrored. Re-anchoring is always BY CONTENT — grep the statement the
@@ -832,7 +836,11 @@ _ENTITY_READS = "tortoise/entity_reads.py"
 #: phrases and relative order stays green. An edit that moves an address AND rewrites its row's
 #: `locus` shallower is a change of the graded claim, not a mis-cite — no self-consistent table can
 #: catch that, which is why the locus strings are spelled exactly and a reviewer of such a diff is
-#: the remaining control.
+#: the remaining control. ⛔ AND THE PRACTICAL CONSEQUENCE, which is the dominant one: an insert
+#: INSIDE a named locus moves the cite off its statement while every arm stays green — the address is
+#: still in the right function, so no structural arm can object. That is the rot this family actually
+#: suffers (the shipped instances drifted 438 and 530 lines, inside the same file), and it is caught
+#: only by re-deriving BY CONTENT when a citation is relied on, not by this table.
 _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
     ("tortoise/projection/__init__.py", 21191, "FalkorProjection._resolve_entity"),
     ("tortoise/navigation.py", 111, "_resolve_root"),
@@ -873,6 +881,16 @@ _ENTITY_READS_SUB_LOCI: tuple[tuple[str, int], ...] = (
 def _entity_reads_module_for(cited: str, modules: set[str]) -> list[str]:
     """Table modules a comment cite can mean: the exact path, or the one it suffixes (`sdk.py`)."""
     return [m for m in modules if m == cited or m.endswith(f"/{cited}")]
+
+
+def _entity_reads_module_stem(module: str) -> str:
+    """The dotted-name prefix a comment bullet may put in front of a locus: the file's module stem.
+
+    `tortoise/sdk.py` -> `sdk`; `tortoise/projection/__init__.py` -> `projection`. Used to admit
+    `ep.TortoiseEP._read_node` while refusing `TortoiseSDK._resolve_root`.
+    """
+    parts = module.removesuffix(".py").split("/")
+    return parts[-2] if parts[-1] == "__init__" else parts[-1]
 
 
 def _entity_reads_scopes(path: Path) -> list[tuple[int, int, str]]:
@@ -976,6 +994,10 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
             named_in_comment.add((current_file, int(line_part)))
         elif current_file is not None:
             named_in_comment.add((current_file, int(bare_line)))
+        else:
+            # ⛔ FAIL CLOSED. An earlier cut dropped a bare `:NNN` that appeared before the slice's
+            # first `*.py`, so a cite the table does not grade vanished instead of failing.
+            ambiguous.append(f"bare `:{bare_line}` appears before any `*.py` the table can resolve")
 
     assert not ambiguous, (
         "the comment cites a file this table cannot resolve to exactly one module: "
@@ -1019,10 +1041,15 @@ def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> Non
         elif int(found.group(1)) != line:
             wrong.append(f"the prose says the {phrase} is `:{found.group(1)}`, expected `:{line}`")
 
-    # The table-side analogue: the same sub-cites ascending, which catches a swap made in the TABLE.
+    # The ARTIFACT's own order — read from `_ENTITY_READS_ROUTE_CITES`, in table order — so a swap
+    # made in the table is caught. ⛔ An earlier cut compared `_ENTITY_READS_ORDERED` to its own
+    # `sorted()`, which no edit to any artifact can falsify: an inert assertion dressing as a check.
     for module, lines in _ENTITY_READS_ORDERED:
-        if lines != tuple(sorted(lines)):
-            wrong.append(f"{module}: {lines} is not in ascending source order")
+        graded = {line for _, line, _ in _ENTITY_READS_ROUTE_CITES}
+        actual = [line for m, line, _ in _ENTITY_READS_ROUTE_CITES if m == module and line in graded]
+        actual = [line for line in actual if line in set(lines)]
+        if actual != sorted(actual):
+            wrong.append(f"{module}: the table lists these sub-cites out of order: {actual}")
         for line in lines:
             if (module, line) not in {(m, l) for m, l, _ in _ENTITY_READS_ROUTE_CITES}:
                 wrong.append(f"{module}:{line} is asserted here but is not a graded table row")
@@ -1064,7 +1091,14 @@ def test_the_entity_reads_prose_binds_each_locus_name_to_its_own_address() -> No
             wrong.append(f"{hits[0]}:{cite.group(2)} is cited but is not a graded table row")
             continue
         named = name.group(1)
-        if named != locus and not named.endswith(f".{locus}"):
-            wrong.append(f"prose names `{named}` but {hits[0]}:{cite.group(2)} is `{locus}`")
+        # ⛔ Only the EXACT locus, or the cited file's own module stem in front of it. A bare
+        # `endswith("." + locus)` let any prefix through: `TortoiseSDK._resolve_root` -- a locus that
+        # exists nowhere -- stayed green.
+        stem = _entity_reads_module_stem(hits[0])
+        if named not in (locus, f"{stem}.{locus}"):
+            wrong.append(
+                f"prose names `{named}` but {hits[0]}:{cite.group(2)} is `{locus}` "
+                f"(accepted forms: `{locus}` or `{stem}.{locus}`)"
+            )
 
     assert not wrong, "the prose binds a locus name to an address that is a different locus:\n" + "\n".join(wrong)
