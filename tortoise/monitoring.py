@@ -4558,8 +4558,8 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: caller's 10 s budget behind ANY first hop, whereas the read lane's 8 s does fit
 #: the budget ON ITS OWN — its total misses because its first hop is a graph-pool
 #: submission, i.e. exactly the thing this constant bounds. ⛔ An earlier cut of
-#: this sentence compared ``8 < 10 - pre_submit_overhead`` as if the handler-side
-#: cost were a read route's whole pre-submission cost, which contradicts the
+#: this sentence compared ``8 < 10 - pre_submit_overhead`` as if that pre-submission
+#: path cost were a read route's whole pre-submission cost, which contradicts the
 #: sixteen-second total computed above; the two cannot both stand, and the total
 #: is the measured one. And the two call
 #: sites that DO pass a 10 s override (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still
@@ -4612,7 +4612,12 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: charges, see ``_PER_REQUEST_OVERHEAD_S``) and its
 #: post-submission retrieval (<= 0.92 s
 #: measured), so ~9.1 s of the 10 s budget is
-#: spent and the true request-level headroom is ~0.9 s. Stated because the 2 s is
+#: spent and the true request-level headroom is ~0.9 s. ⛔ SCOPED: that holds for
+#: a request whose ONLY offloaded hop is this lane (a write door's kind gate, an
+#: org-switcher listing). A READ route also pays the read lane, so its
+#: request-level figure is the ~16.2 s total stated in the READ-lane paragraph
+#: above (headroom NEGATIVE, not 0.9 s) — the ~0.9 s must not be read as the
+#: read path's. Stated because the 2 s is
 #: the number the depth is being justified with.
 #:
 #: ⛔ THE RESIDUAL, stated because it is NOT covered: this bounds ONE submission,

@@ -3,8 +3,8 @@
 Search on the production graph exceeded its own wait budget (10 s) under a
 40-way ``limit=100`` burst: two arms measured p95 10.18 s (2 `504` + 6 `429`)
 and p95 10.71 s (8 `504`), and the whole breach was the GRAPH lane's
-``pre_handler`` span (queue plus event-loop parking — not the handler-side
-overhead this pin charges separately)
+``pre_handler`` span (queue plus event-loop parking — not the pre-submission
+path overhead this pin charges separately)
 (8.6-10.2 s of a 10.3 s call) while retrieval stayed <= 0.92 s. The contended
 resource was measured, not inferred: during the burst a request with an INVALID
 bearer token — the auth stack, refused at 401 before it can reach the graph lane
@@ -114,7 +114,8 @@ def _worst_caller_wait_s(backlog: int) -> float:
     which is the one thing this file exists to prevent.
 
     This is the LANE's share of the caller's wait only — ``pre_submit_overhead``
-    (the handler-side cost) and the post-submission retrieval are charged
+    (the pre-submission path cost, a floor — see the constant's note) and the
+    post-submission retrieval are charged
     separately (see ``CONTROL_PLANE_GRAPH_BACKLOG``).
     """
     wave_s = monitoring.CONTROL_PLANE_GRAPH_WORKERS / _GRAPH_DRAIN_FLOOR_PER_S
@@ -128,12 +129,14 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
     ⛔ This lane, specifically — but NOT because the read lane is clean. The read
     lane's 128 is a different constant with a different guard in front of it
     (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s, below the transport budget), so a
-    queued read there is refused legibly. ⛔ BUT that bound starts at ITS
+    queued read is refused legibly **only when the READ pool is the reason** —
+    its bound starts AFTER the graph hop, so with the graph lane saturated the
+    transport 504 still fires first. And that bound starts at ITS
     submission, and the read leg is not the request's first submission:
     ``_data_sdk_offloaded(org, attach_projection=True)`` submits to the GRAPH pool
     first (``_graph_offload``, op ``data_sdk.attach``), so a read route's
     pre-submission cost is a graph-pool wait — the 8.6-10.2 s ``pre_handler`` span
-    in the header is that wait at 128 deep, and it is NOT the handler-side
+    in the header is that wait at 128 deep, and it is NOT the pre-submission
     ``pre_submit_overhead`` this pin charges. Two sequential pools, two bounds,
     both paid: post-fix worst ≈ graph(8.0) + 0.15 + read(8.0) ≈ 16.2 s, still
     outside the 10 s budget. So the read lane is NOT exempt — it is a different
