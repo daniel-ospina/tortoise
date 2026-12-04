@@ -716,9 +716,11 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
 
     # ── 1. IS THE OBJECT IN THIS STORE? ────────────────────────────────────────
     # The CHEAP question first, and asked FIRST for a reason: its answer is what
-    # decides whether the walk below can reach the network at all. A present
-    # object makes that walk local; an absent one makes it a lazy fetch (~24 s on
-    # a partial clone), which is the hang the bound exists to stop.
+    # decides whether git can fetch THE OBJECT. An absent object makes the walk a
+    # lazy fetch for it (~24 s on a partial clone) — the hang the bound exists to
+    # stop; a present one removes ONLY that cause, because the walk can still fetch
+    # for PARENTS this store does not carry (which is why the walk has a bound of
+    # its own rather than being free by construction).
     #
     # ⛔ Asking the ancestry question directly CONFLATES the two. A timeout there
     # cannot be told apart from an absent object, so a loaded runner reds a TRUE
@@ -755,8 +757,8 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
         # timeout that would report the same verdict without naming the cause.
         return ([], [_absent_object_report(sha, present)])
 
-    # ── 2. THE WALK — provably local now, so the bound guards a runaway, not a
-    #        race against a loaded box.
+    # ── 2. THE WALK — the object is here, so this guards a RUNAWAY: a box too slow
+    #        to finish the walk, or PARENTS it must still fetch.
     try:
         proc = subprocess.run(
             ["git", "merge-base", "--is-ancestor", sha, "HEAD"],

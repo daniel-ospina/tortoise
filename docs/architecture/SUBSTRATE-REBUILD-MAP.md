@@ -523,8 +523,12 @@ decides whether git can fetch; slowness alone never is.
 
 A probe that hits either bound is reported as `UNVERIFIED`, exit `2`, with the
 cause NAMED — "git is trying to fetch an object it does not have" for the
-presence probe, and the box-was-too-slow reading for the walk, because the walk's
-timeout has already proved the object is here. Both unverified arms carry the
+presence probe, and for the walk BOTH of the causes still open to it: a local
+walk the box could not finish, or a lazy fetch for ANCESTORS this store does not
+carry. Proving the object is here rules out the object-missing cause and nothing
+more — its *parents* can be absent too, and then the walk fetches for them, which
+is why it carries its own bound rather than being treated as inherently free.
+Both unverified arms carry the
 same report token (*"… cannot be verified here"*), so a caller reading the output
 or the tests reading `measure()` cannot mistake one arm for a different verdict.
 It is
