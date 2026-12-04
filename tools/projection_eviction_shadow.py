@@ -42,7 +42,16 @@ FalkorDB (never production, never `live-v5`), in four stages:
 * It does not decide anything. Stage D is a DRY RUN; the graph is only RESET and
   REBUILT, and stage A only mutates, when `--execute` is passed, because it is
   measuring whether mutation works at all. ⛔ **A run without `--execute` WRITES
-  NOTHING AT ALL: no fixture `CREATE`, no growth `CREATE`, no `GRAPH.DELETE`.**
+  NOTHING AT ALL: no fixture `CREATE`, no growth `CREATE`, no `GRAPH.DELETE` —
+  and no CONSTRUCTOR-side write either.** The second half is not automatic:
+  `FalkorProjection.__init__` runs `_auto_health_recover()` (a `GRAPH.QUERY`, and
+  on a graph the store does not hold the FIRST ONE CREATES IT) unless
+  `skip_health_check=True`, then `_ensure_indexes()` (schema DDL) unless
+  `ensure_indexes=False`. The tool therefore constructs with
+  `skip_health_check=True, ensure_indexes=args.execute` — the PAIR, because
+  `ensure_indexes=False` alone still writes (pinned by
+  `tests/test_10017_turn_parity_census.py::
+  test_write_freedom_needs_the_flag_PAIR_not_ensure_indexes_alone`).
   It measures whatever the named graph already holds, as it stands — and because
   even the fixture is skipped, the 8,240-node figures need `--execute` on a graph
   you may destroy. The report says `graph_reset: false` and reports
@@ -386,11 +395,20 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
             evicted_readable["missing_from_record"] += 1
     # NON-VACUITY: a node the record does NOT hold must be HELD BACK. Measured,
     # not asserted — the probe is the real `record_serve.read_node`.
-    held: dict[str, Any] = {"checked": 0, "held": 0}
+    #
+    # ⛔ THE ZEROS CARRY A CAUSE (review round 5, P3-E). `{"checked": 0, "held":
+    # 0}` reads identically whether the arm ran and nothing was held or the arm
+    # never ran at all, and a read-only run publishes exactly that. Round 3 gave
+    # `0 removed` the same treatment, for the same reason: a residual zero must
+    # say WHY it is zero.
     if execute and gone:
-        held = _non_vacuity(proj, record, folded, org_id=org_id,
-                            graph_id=graph_id, handle=target_handle,
-                            measure=measure)
+        held: dict[str, Any] = _non_vacuity(
+            proj, record, folded, org_id=org_id, graph_id=graph_id,
+            handle=target_handle, measure=measure)
+    else:
+        held = {"checked": 0, "held": 0,
+                "cause": ("no-evicted-candidate" if execute
+                          else "not-run-read-only")}
     return {
         "handle": type(target_handle).__name__,
         "execute": execute,
@@ -434,7 +452,14 @@ def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         f"MATCH (n:{label}) WHERE n.{_key_prop(label)} = $k "
         f"RETURN n LIMIT 1", {"k": key}).result_set
     return {"checked": 1, "key": key, "label": label,
-            "held": not still,
+            # ⛔ A COUNT, NOT A BOOLEAN-WEARING-A-COUNT'S-NAME. This published
+            # `"held": not still`, i.e. the NEGATION of `still_resident` — so the
+            # arm reported `still_resident: true, held: false, removed: 0` in one
+            # breath, and a reader taking `held` at its word ("the record gate did
+            # NOT hold it") reaches the opposite of what the arm measured. Both
+            # residual shapes (`checked`/`held`) are counts, so the answer here is
+            # a count too; `still_resident` keeps the boolean.
+            "held": 1 if still else 0,
             "still_resident": bool(still),
             "removed": sub.removed,
             "report_reason": sub.reason,
@@ -783,12 +808,28 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
     """
     import tempfile
 
-    from tortoise import usage_signal
+    from tortoise import read_ledger, usage_signal
 
     served_rows: dict[str, list[dict[str, Any]]] = {}
     for (_tenant, label, key), row in folded.rows.items():
         if (row.read_count or 0) > 0:
-            served_rows.setdefault(label, []).append({"id": key})
+            # ⛔ THE IDENTITY CONTRACT, NOT AN id-SHAPED GUESS (review round 5,
+            # P3-B). Every row used to be emitted as `{"id": key}`, but the
+            # contract keys `Source` on `url` and `Event` on `eventId`
+            # (`read_ledger.KEY_FIELDS`, reached by `usage_signal.row_key` →
+            # `read_ledger.row_key`). A served `Source` therefore resolved to
+            # `None`, was counted as an UNRESOLVED row and dropped — so
+            # `served_coordinates` came out short and `unserved_of_pool` long,
+            # i.e. the gap this stage exists to measure was INFLATED in the
+            # direction that flatters the conclusion. The field name comes from
+            # the same map the reader uses, so the two cannot drift.
+            field_name = read_ledger.KEY_FIELDS.get(label)
+            if field_name is None:
+                # A label outside the contract has no key this reader can
+                # address; skip it here rather than invent one, and it will show
+                # up in `unresolved_skips` below rather than as a serve.
+                continue
+            served_rows.setdefault(label, []).append({field_name: key})
     with tempfile.TemporaryDirectory(dir=str(tmpdir) if tmpdir else None) as td:
         path = Path(td) / "usage.jsonl"
         for label, rows in served_rows.items():
@@ -806,6 +847,11 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
             "served_coordinates": len(ordered),
             "unserved_of_pool": len(unserved),
             "pool": len(all_keys),
+            # ⛔ THE HOLE IS PUBLISHED, not just dropped. A row this signal could
+            # not key is `unresolved_skips` on the reading; a non-zero count here
+            # beside a short `served_coordinates` is what makes a mis-keyed label
+            # visible in the JSON instead of arriving as "nothing was served".
+            "unresolved_skips": int(getattr(reading, "unresolved_skips", 0) or 0),
             "note": (
                 "coldest_first ranks SERVED coordinates only; the never-served "
                 "mass — the population the current policy ranks first — is not "
@@ -854,8 +900,8 @@ def _publish(report: dict[str, Any], out: str | None) -> None:
 def reset_graph(db: Any, graph: str, *, execute: bool) -> bool:
     """Delete the fixture graph — ⛔ ONLY when this run is allowed to mutate it.
 
-    Returns whether the delete actually SUCCEEDED, which is the fact the report
-    publishes (``graph_reset``) and the fact the guard test pins.
+    Returns whether this run STARTED FROM AN EMPTY GRAPH, which is the fact the
+    report publishes (``graph_reset``) and the fact the guard test pins.
 
     ⛔ WHY THIS IS A FUNCTION AND NOT AN `if` INSIDE `main`. The delete used to be
     issued unconditionally, *before* any stage ran, so a run that was measuring
@@ -866,20 +912,45 @@ def reset_graph(db: Any, graph: str, *, execute: bool) -> bool:
     measure. ``--execute`` is the tool's stated mutation opt-in; the graph reset
     is a mutation, so it is behind the same switch.
 
-    ⛔ A SUPPRESSED FAILURE IS NOT A RESET. The delete used to sit inside
+    ✅ A SUPPRESSED FAILURE IS NOT A RESET. The delete used to sit inside
     `contextlib.suppress(Exception)` and nothing read whether it had worked, so a
     refused delete left the previous run's nodes in place and the report still
-    described a fresh fixture. The failure is contained (`False`, never a
-    traceback — an absent graph is a legitimate answer) but it is now REPORTED,
-    and `nodes` beside `nodes_planned` in the report makes the residue visible.
+    described a fresh fixture. The failure is contained (never a traceback — an
+    absent graph is a legitimate answer) but it is now REPORTED: `True` when the
+    run started from an empty graph, `False` only when the delete was REFUSED on a
+    graph that exists. `nodes` beside `nodes_planned` in the report makes residue
+    visible either way.
     """
     if not execute:
         return False
     try:
         db.execute_command("GRAPH.DELETE", graph)
     except Exception:
-        return False
+        # ⛔ "NOTHING TO DELETE" IS NOT "THE DELETE WAS REFUSED". With the
+        # constructor now write-free (`skip_health_check=True`,
+        # `ensure_indexes=args.execute`), a first `--execute` run reaches this
+        # branch on a graph the store does not hold: FalkorDB raises
+        # `ResponseError Invalid graph operation on empty key` for an ABSENT
+        # graph, and the old path only got past it because opening the projection
+        # minted the graph with its DDL. The question this flag answers is "did
+        # this run start from an empty graph", and an absent graph is exactly
+        # that — so it says so, and `False` stays for a delete that really was
+        # refused on a graph that EXISTS (where the previous run's nodes survive).
+        return not _graph_exists(db, graph)
     return True
+
+
+def _graph_exists(db: Any, graph: str) -> bool:
+    """Does the store hold *graph*? Best-effort, and ``True`` when unreadable.
+
+    ⛔ ``True`` on a failure, deliberately: this is consulted only AFTER a delete
+    raised, and "I could not tell whether the graph exists" must not be published
+    as "the run started from an empty graph".
+    """
+    try:
+        return graph in set(db.list_graphs())
+    except Exception:
+        return True
 
 
 def count_nodes(proj: Any) -> int | None:
@@ -972,8 +1043,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="reset the graph, build the fixture and let stage A "
                          "mutate it; WITHOUT this the run WRITES NOTHING at all "
                          "— no fixture CREATE, no growth CREATE, no "
-                         "GRAPH.DELETE — and only measures what the graph "
-                         "already holds")
+                         "GRAPH.DELETE, no schema DDL and no health-probe "
+                         "GRAPH.QUERY from opening the projection — and only "
+                         "measures what the graph already holds")
     ap.add_argument("--i-mean-it", dest="mean_it", default=None,
                     help="required when --graph names a protected graph — the "
                          "fleet's literals, or an org_*/team_* production shape")
@@ -994,32 +1066,58 @@ def main(argv: list[str] | None = None) -> int:
               f"--i-mean-it {args.graph} only if you truly mean to measure THAT "
               f"graph. ⛔ `--execute` is what RESETS AND REBUILDS a graph (the "
               f"fixture is created there and nowhere else); without it this run "
-              f"writes nothing at all, so it measures the graph as it stands and "
-              f"deletes nothing.",
+              f"writes nothing at all — no fixture CREATE, no growth CREATE, "
+              f"no GRAPH.DELETE, and no schema DDL or health-probe GRAPH.QUERY "
+              f"from opening the projection — so it measures the graph as it "
+              f"stands and deletes nothing.",
               file=sys.stderr)
         return 2
 
     from tortoise.projection import FalkorProjection
 
+    # ⛔ THE FLAG PAIR, NOT `--execute` ALONE — the constructor writes for the tool
+    # when it is not told otherwise. BOTH constructions used to omit
+    # `ensure_indexes`, and the first omitted `skip_health_check` too, so a run
+    # whose own help promised "WRITES NOTHING" still issued the health probe's
+    # `GRAPH.QUERY` and the schema DDL — and on a graph the store does not hold
+    # the probe's first `GRAPH.QUERY` CREATES IT. The guard's own
+    # `--i-mean-it org_acme` route is how an operator would read a PRODUCTION
+    # graph, which is exactly the audience that must not be handed DDL.
+    # `ensure_indexes=args.execute` keeps the one DDL the fixture NEEDS: after the
+    # `GRAPH.DELETE` the fresh graph is indexed by the second construction below,
+    # as before — a read-only run indexes nothing and creates nothing.
+    # ⛔ WRITE-FREEDOM IS THE PAIR, and this repo already pins the mechanism:
+    # `tests/test_10017_turn_parity_census.py::
+    # test_write_freedom_needs_the_flag_PAIR_not_ensure_indexes_alone` —
+    # "`ensure_indexes=False` ALONE still WRITES — the pair is the guarantee".
     try:
-        proj = FalkorProjection(host=args.host, port=args.port,
-                                password=args.password, graph_name=args.graph)
+        probe = FalkorProjection(host=args.host, port=args.port,
+                                 password=args.password, graph_name=args.graph,
+                                 skip_health_check=True, ensure_indexes=False)
     except Exception as exc:  # the exit code IS the verdict here
         print(f"could not measure: no usable projection at "
               f"{args.host}:{args.port} ({type(exc).__name__}: {exc})",
               file=sys.stderr)
         return 3
-    reset = reset_graph(proj.db, args.graph, execute=args.execute)
+    # ⛔ ONE HANDLE, CLOSED. This construction only supplies `db` to the reset and
+    # was then REBOUND without `close()`, leaking the connection and its atexit
+    # registration (review round 5, P3-C).
+    try:
+        reset = reset_graph(probe.db, args.graph, execute=args.execute)
+    finally:
+        probe.close()
     proj = FalkorProjection(host=args.host, port=args.port,
                             password=args.password, graph_name=args.graph,
-                            skip_health_check=True)
+                            skip_health_check=True,
+                            ensure_indexes=args.execute)
     # ⛔ NO FIXTURE WITHOUT `--execute`. The fixture was created UNCONDITIONALLY,
     # so a run whose own help called itself "read-only and issues no GRAPH.DELETE"
     # still `CREATE`d ~9,040 nodes into whatever graph it was pointed at — and the
     # protected-name refusal presented `--i-mean-it` as the way to MEASURE a
     # production graph, so the documented route to reading one wrote to it. Every
-    # write is behind the same switch the delete is: a read-only run measures the
-    # graph as it stands and leaves it byte-identical.
+    # write is behind the same switch the delete is — the fixture and growth
+    # `CREATE`s here, the constructor's health probe and DDL above — so a read-only
+    # run measures the graph as it stands and leaves it byte-identical.
     planned = 0
     if args.execute:
         planned = build_graph(proj, points=args.points, hubs=args.hubs,

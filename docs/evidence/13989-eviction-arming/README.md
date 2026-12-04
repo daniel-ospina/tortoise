@@ -195,6 +195,34 @@ before an arm can be justified.
   `null`/absent in this run, so nothing measured is missing; regenerating the file
   needs a fresh lane container and would rewrite every figure in it, which is not
   this fix's call to make.
+  **⛔ FIVE MORE EMITTED FIELDS ARE ABSENT FROM THE ARTIFACT, and are listed here**
+  (review round 5, P3-F) so a reader who runs the command above and diffs against
+  `measurement.json` knows exactly what will differ. Every one is a field the
+  recorded run PREDATES, not a figure this run lost:
+  `non_vacuity.cause` and `non_vacuity.errors` (the arm now names WHY it removed
+  nothing — `record-held` / `unresolvable` / `not-run-read-only` — instead of a
+  bare `0 node(s) removed`; the recorded graph-handle arm also lacks the `held`
+  and `removed` keys that arm now publishes);
+  `C_units.org_after_at_stop_boundary_mb` and `C_units.admits_at_stop_boundary`
+  (the org figure the boundary target lands on, and whether it is admitted — the
+  boundary is not a target, because `used >= refuse_at` refuses); and the two
+  top-level fields `nodes_planned` (0 without `--execute`) and `graph_reset`
+  (whether the run STARTED from an empty graph — `true` on a fresh run even when
+  the named graph did not exist, since there was nothing to delete; `false` only
+  when the delete was refused on a graph that exists, where the previous run's
+  nodes survive), which separate what the fixture
+  was ASKED to create from what the graph holds. `E_usage_signal` now also
+  publishes `unresolved_skips` (rows the sanctioned signal could not key).
+* **The read-only promise covers the OPENER too** (review round 5).
+  `FalkorProjection.__init__` issues a health-probe `GRAPH.QUERY` — and on a graph
+  the store does not hold, the first one CREATES it — plus schema DDL, unless it
+  is handed the flag PAIR (`skip_health_check=True, ensure_indexes=False`). Both
+  of the tool's constructions omitted `ensure_indexes`, and the first omitted
+  `skip_health_check` too, so a run without `--execute` still wrote. Both now
+  construct with the pair (`ensure_indexes=args.execute`, so the fixture still
+  gets indexed after the reset), pinned on the REAL class by
+  `tests/test_13989_eviction_arming.py::
+  test_a_read_only_run_opens_the_projection_with_the_flag_PAIR`.
 * **A failed meter reading is EXIT 3, not a 0 MB graph.** `GRAPH.MEMORY USAGE`
   failing yields `total_mb=0.0, ok=False` (`graph_storage._failed_reading`), and a
   0.0 divided into a target would hand a mutating pass a target of zero. Every
