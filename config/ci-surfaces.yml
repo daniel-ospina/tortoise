@@ -96,9 +96,11 @@ version: 1
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive: it ADDS ONE registration
-# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
-# member) and RETIRES NOTHING. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# SET DIFFERENCE below, not by a possessive: it ADDS NO pool member and RETIRES NOTHING —
+# `set(fast_pool(head)) - set(fast_pool(main))` is `[]` in both directions, measured. The
+# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` registration (`core`+`api`) that an
+# earlier cut credited to this PR is `main`'s: it arrived in `1cae28f4b5111` (`#15081`) and it is in
+# BOTH pools. ⛔ The `#14916` pair this sentence used to state as this PR's own —
 # `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
 # `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
 # are in NEITHER, so no set difference on this tree can name either, and the graded clause below
