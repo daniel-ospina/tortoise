@@ -35157,8 +35157,12 @@ async def delete_graph(graph_id: str, org_id: str,
 #     never as a clean 4xx (the SDK's own contract: "the agent audits the partial
 #     commit"). An all-or-nothing claim over a non-transactional writer would be
 #     the false-PASS this repo's own doctrine forbids.
-#   · QUOTA + METERING — the pre-write `points` gate and the post-write write-op
-#     record, the same two the MCP wrapper (`_quota_gated`) applied.
+#   · QUOTA + METERING — the pre-write `points` gate, the post-write write-op
+#     record, AND the #308 R1 weighted `point_create` event. Three, not two: the
+#     MCP wrapper (`_quota_gated`) applied all three (its `abuse_weight` lambda
+#     counted the created points precisely for a bulk door like this one), so a
+#     route that recorded only the first two would let a bulk REST ingest bypass
+#     the R1 velocity rule the door fed. See the call site for the measurement.
 #
 # THE TENANT CONTRACT (#9188 / #14919 reason 4 — the P0 item). A per-graph write
 # must file the Postgres record under the SAME `(org_id, graph_id)` it wrote. Four
@@ -35211,10 +35215,16 @@ def _ingest_wire_cap() -> tuple[int, str]:
 class GraphIngest(BaseModel):
     """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
 
-    The SAME three fields the archived `tortoise_ingest` door took, so a caller
-    moves by changing the transport and nothing else: `bundle` is the structured
-    `{points, entities, sources, connections}` payload `_ingest` documents,
-    `granularity` is `bulk`/`granular`, and `promotion_policy` is `gated`/`auto`.
+    The SAME three fields the archived `tortoise_ingest` door took: `bundle` is the
+    structured `{points, entities, sources, connections}` payload `_ingest`
+    documents, `granularity` is `bulk`/`granular`, and `promotion_policy` is
+    `gated`/`auto`.
+
+    ⛔ ONE THING DOES MOVE, and it is named rather than glossed: the door took the
+    target as a BODY field (`graph`), this route takes it as the PATH segment. The
+    accepted SPELLINGS are the door's — id, `stable_id`, namespace, unique name, and
+    the `default` sentinel (see `_ingest_target_row`) — so the caller moves its
+    `--target` value into the URL and nothing else about it changes.
 
     ⛔ `extra="forbid"` is load-bearing on THIS route: a caller that sends
     `{"graph": …}` or `{"org_id": …}` — the shape the MCP door took or the tenant
@@ -35231,14 +35241,17 @@ class GraphIngest(BaseModel):
     promotion_policy: str = "gated"
 
 
-async def _ingest_target_row(org_id: str, graph_id: str) -> dict | None:
+async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     """The target graph's `{id, namespace, kind}` row, scope-limited to `org_id`.
 
-    `graph_id` may be a real id or the `"default"` sentinel the graph-list surface
-    publishes; both are resolved HERE, against the org's own rows, so neither the
-    sentinel nor another org's id can reach a write. `None` means "not this org's
-    active graph", which the caller answers with the same 404 for "absent" and
-    "not held" — an existence leak would be the other error direction.
+    ⛔ THE REF SPELLINGS ARE THE DOOR'S, NOT A NEW SET. The archived MCP door took a
+    `graph` argument resolved by `mcp_auth.resolve_graph_target`, which accepts the
+    row **id**, its `stable_id` (#10025 identity), its **namespace**, and a **unique
+    name** — and `tools/curate_graph.py --target` documents all of them. A route that
+    accepted only an id would make the caller's migration a `--target` semantics
+    change on top of a transport change, so the SAME refs resolve here, in the SAME
+    precedence order (id always wins over a name; a name resolves only when it is
+    unique):
 
     ONE read returning id AND namespace: see rule 4 in the block above. It goes through
     `_registry_graph_list` (`list_memory_graphs`), NOT a raw Cypher/control-plane query of
@@ -35260,8 +35273,15 @@ async def _ingest_target_row(org_id: str, graph_id: str) -> dict | None:
     409 that said the org had no default row — measured, two tests red. Registry rows carry
     no `stable_id`, and there `graph_id` IS the node id, so the fallback is the registry
     answer rather than a guess.
+
+    THE PRECEDENCE ORDER is the door's, applied to the seam's rows:
+      1. the row's `graph_id` — exact; the storage/registry id.
+      2. its `stable_id`   — #10025's identity field (the ONLY id a derived default has).
+      3. its `namespace`   — the storage spelling `GET /v1/graphs` returns.
+      4. its `name`        — case-insensitive, and only when exactly ONE graph matches.
+      5. the `"default"` sentinel — resolved by KIND, in both lanes.
     """
-    wanted = (graph_id or "").strip()
+    wanted = (graph_ref or "").strip()
     if not wanted:
         return None
     try:
@@ -35269,17 +35289,49 @@ async def _ingest_target_row(org_id: str, graph_id: str) -> dict | None:
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise
-    for row in rows:
-        if row.get("status") == "deleted":
-            continue
-        if wanted == "default":
-            if row.get("kind") != "default":
-                continue
-        elif row.get("graph_id") != wanted:
-            continue
-        return {"id": row.get("stable_id") or row.get("graph_id"),
-                "namespace": row.get("namespace"),
-                "kind": row.get("kind")}
+    candidates = [r for r in rows if r.get("status") != "deleted"]
+
+    def _row(r: dict) -> dict:
+        # `stable_id` first: see the docstring. A registry row carries no
+        # `stable_id`, and there `graph_id` IS the node id — not a guess.
+        return {"id": r.get("stable_id") or r.get("graph_id"),
+                "namespace": r.get("namespace"),
+                "kind": r.get("kind")}
+
+    # 1/2. An id always wins over a name, and BOTH id spellings are ids.
+    for key in ("graph_id", "stable_id"):
+        for r in candidates:
+            if r.get(key) and wanted == r[key]:
+                return _row(r)
+    # 3. the storage namespace.
+    for r in candidates:
+        if r.get("namespace") and wanted == r["namespace"]:
+            return _row(r)
+    # 5. the published sentinel resolves by KIND, in both lanes.
+    if wanted == "default":
+        for r in candidates:
+            if r.get("kind") == "default":
+                return _row(r)
+        return None
+    # 4. a name — only when UNIQUE. Two matches is a refusal, never a guess: a
+    #    silent pick is a wrong-graph write the caller cannot detect.
+    folded = wanted.casefold()
+    by_name = [r for r in candidates if (r.get("name") or "").casefold() == folded]
+    if len(by_name) == 1:
+        return _row(by_name[0])
+    if len(by_name) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_AMBIGUOUS",
+                "message": (f"the graph name {wanted!r} matches {len(by_name)} graphs "
+                            "in this organization, so choosing one would be a "
+                            "wrong-graph write"),
+                "candidates": [_row(r)["id"] for r in by_name],
+                "fix": ("re-submit with the graph's id, its stable_id or its "
+                        "namespace — GET /v1/graphs lists all three for every "
+                        "graph this credential can write"),
+            })
     return None
 
 
@@ -35335,20 +35387,26 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
             })
     namespace = (key_ctx.get("graph_namespace") if bound else None) \
         or row.get("namespace")
-    if not namespace and row.get("kind") == "default":
-        # A pre-graphs-row default: the historical open, byte-identical to
-        # `_data_graph_name`'s org-wide branch.
-        namespace = (_default_graph_name({**key_ctx, "graph_id": None})
-                     or _graph_name_for_namespace(org_id))
     if not namespace:
+        # ⛔ NO FALLBACK. An earlier cut filled a namespace-less row from
+        # `_default_graph_name`, with a comment claiming parity with that helper's
+        # org-wide branch — but the value is handed to `_data_sdk`'s GRAPH-BOUND
+        # branch, and `_assert_graph_owned` compares it to the row's own namespace,
+        # which is EMPTY here: a guaranteed 403 GRAPH_MISMATCH whose copy tells the
+        # caller their credential drifted and to mint a fresh key, which cannot help
+        # (#15164 review). The honest answer is the missing row field, before the
+        # write.
         raise HTTPException(
             status_code=409,
             detail={
                 "error_code": "INGEST_TARGET_UNRESOLVED",
-                "message": (f"graph {graph_id!r} has no resolvable storage "
-                            "namespace, so there is no graph to write"),
-                "fix": ("recreate the graph (POST /v1/graphs) — a row with no "
-                        "namespace cannot be opened by any write path"),
+                "message": (f"graph {graph_id!r} has no storage namespace on its "
+                            "row, so there is no graph to open and no tenant the "
+                            "record can hold"),
+                "fix": ("create the graph again (POST /v1/graphs) — the row must "
+                        "carry a namespace before any write can target it; a "
+                        "default graph that has none is an org-state defect, "
+                        "report it rather than retrying"),
             })
     if bound and row.get("namespace") and row["namespace"] != namespace:
         # Parity with `_assert_graph_owned`'s GRAPH_MISMATCH: a credential whose
@@ -35512,8 +35570,9 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
             }) from None
 
     created = (result or {}).get("created") or {}
+    points_created = int(created.get("points") or 0)
     try:
-        _record_write_op(org, nodes_written=int(created.get("points") or 0))
+        _record_write_op(org, nodes_written=points_created)
     except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
         _alert_unmetered("ingest_write_op", org_id, e)
     # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
@@ -35525,7 +35584,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     # conversation length); `record_point_create` itself no-ops under
     # `abuse_disabled()` and for `n <= 0`, so the dedup-only re-send records
     # nothing and this stays best-effort on the write path.
-    await _abuse_record_points(request, org, int(created.get("points") or 0))
+    await _abuse_record_points(request, org, points_created)
     await _async_audit(
         request, org_id, "graph_ingest",
         resource_type="graph", resource_id=real_id,

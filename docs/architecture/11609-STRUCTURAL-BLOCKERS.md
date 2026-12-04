@@ -271,14 +271,20 @@ precondition cleared first:
   SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:36039`) and is SERVER-SIDE
   ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
   holds the DB handle, which is precisely why the MCP door exists — the door is how a caller
-  outside that process reaches it. There is also no REST route to move the caller onto
-  (`rg '/v1/ingest'` finds none; `POST /v1/batches` is document CAPTURE, not a structured
-  bundle write), and the nearest approved doors (`create_entity`, `register_source`) are
-  per-item and carry neither the bundle atomicity nor the ingest-side content-hash dedup the
-  writer relies on. So archiving now would fail a shipped CLI **mid-run**, after earlier
-  batches landed — a partial migration reported as a refusal. #14919 names both acceptable
-  destinations (a REST ingest route, preferred; or `IngestWriter` re-expressed over approved
-  doors with the losses stated).
+  outside that process reaches it. ⛔ **A REST destination NOW EXISTS** (this document previously
+  said none did): `POST /v1/graphs/{graph_id}/ingest` takes the same `bundle`/`granularity`/
+  `promotion_policy` triple and performs the same `write_knowledge_batch` call (PR #15164, #14919).
+  ⚠️ The `graph` ref moved from the body to the PATH segment and the accepted spellings are
+  unchanged — id, `stable_id`, namespace, unique name, or the `default` sentinel. What remains is
+  **moving `IngestWriter` onto it**, which is the next batch on #14919; until that lands the door
+  must stay, because archiving it now would still break a shipped CLI mid-run. (`rg
+  '/v1/(graphs/[^/]+/)?ingest'` is the check — the old `rg '/v1/ingest'` returns nothing for the
+  per-graph path and would give a false "no route" answer.) `POST /v1/batches` remains document
+  CAPTURE, not a structured bundle write, and the nearest approved doors (`create_entity`,
+  `register_source`) are per-item and carry neither the bundle atomicity nor the ingest-side
+  content-hash dedup the writer relies on. #14919 names both acceptable destinations (a REST
+  ingest route, preferred — now built; or `IngestWriter` re-expressed over approved doors with the
+  losses stated).
 - **`tortoise_org_create`** — **CLEARED IN #11609 LANE P12.** Tenancy is SDK/REST-only
   (settled 2026-09-22), the door was already excluded from tenant HTTP, and the capstone
   (`tests/test_13036_capstone_v2.py`) drove it only as an `UNDRIVEN` probe of that exclusion.
