@@ -1326,7 +1326,14 @@ def _preflight_out(out: str | None) -> str | None:
     ⛔ BEFORE ANYTHING DIALS (review round 16, P2). `--out` was the only operator
     input with no pre-flight: `--port`, `--cap-mb`/`--retired-mb`/`--shed-mb`, the
     protected name and `--host` are all validated before the first connection, and
-    each is pinned to fire `opened == []`. The destination was first touched at
+    each has an arm asserting that NOTHING DIALLED — `opened == []` for the figure
+    loop's three flags, the protected name (both the literals and the `org_`/
+    `team_` shapes the hosted door mints) and `--host`, and the equivalent
+    `seen == []` for `--port`. That coverage is itself measured
+    (`test_EVERY_guarded_input_is_refused_BEFORE_anything_dials`): before it,
+    `--shed-mb` appeared nowhere in the suite, `--retired-mb` only ever arrived as
+    the valid `45`, and the protected-name arm asserted the exit code with no
+    projection stub at all. The destination was first touched at
     the very end, so an unwritable one let an `--execute` run `GRAPH.DELETE` and
     rebuild the named graph and THEN lose the entire report — and answered `2`,
     which reads as "usage error, nothing happened". A re-run would repeat the

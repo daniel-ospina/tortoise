@@ -1954,6 +1954,51 @@ def test_a_probe_that_RAISED_is_not_published_as_record_held(monkeypatch):
         "a pass that removed something must never read as an instrument failure")
 
 
+def test_EVERY_guarded_input_is_refused_BEFORE_anything_dials(monkeypatch, capsys):
+    """⛔ "EACH IS PINNED TO FIRE `opened == []`" WAS TRUE OF THREE OF SIX (round 20).
+
+    `_preflight_out`'s docstring states the coverage claim this arm makes true: the
+    figure loop (`--cap-mb` / `--retired-mb` / `--shed-mb`), the protected name and
+    the host are “all validated before the first connection, and each is pinned to
+    fire `opened == []`”. Counted against the suite at the head this was written
+    on: `--cap-mb` had one (the arm above), `--host` had one, `--port` had the
+    equivalent `seen == []` — and `--shed-mb` appeared NOWHERE, `--retired-mb`
+    only ever arrived as the valid `45`, and the protected-name arm asserted the
+    exit code with no projection stub at all. So on three of the six a guard that
+    dialled FIRST and refused after would have stayed green.
+
+    Both branches of the shared loop are driven (`--retired-mb` and `--shed-mb` are
+    non-strict, `--cap-mb` strict), plus both name shapes — the literals in
+    `PROTECTED_GRAPHS` and the `org_`/`team_` prefixes the hosted door mints — so
+    the refusal is measured on every input the docstring names.
+    """
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    opened: list[dict] = []
+    monkeypatch.setattr(projection_module, "FalkorProjection",
+                        lambda **kw: opened.append(kw) or _FakeProj())
+    base = ["--org", "o", "--cap-mb", "10", "--points", "4",
+            "--hubs", "0", "--sources", "0"]
+
+    for label, bad_argv in (
+            # the NON-STRICT arms of the figure loop: negative is refused, zero is not
+            ("--retired-mb negative", ["--graph", "sha13989a", "--retired-mb", "-5"]),
+            ("--shed-mb negative", ["--graph", "sha13989a", "--shed-mb", "-1"]),
+            ("--shed-mb nan", ["--graph", "sha13989a", "--shed-mb", "nan"]),
+            ("--shed-mb inf", ["--graph", "sha13989a", "--shed-mb", "inf"]),
+            # …and the NAME guards, which had no `opened == []` at all
+            ("PROTECTED_GRAPHS literal", ["--graph", "tortoise"]),
+            ("hosted org_ prefix", ["--graph", "org_team_acme"]),
+            ("hosted team- prefix", ["--graph", "team-13989"])):
+        code = tool.main([*bad_argv, *base])
+        assert code == 2, f"{label} answered {code}, not 2 (usage or refusal)"
+        assert capsys.readouterr().err, f"{label} refused with no message"
+    assert opened == [], (
+        "a refused input still OPENED the projection — the guard must fire before "
+        f"anything dials: {opened}")
+
+
 def test_an_unusable_figure_is_refused_and_a_failed_QUOTA_CHECK_is_not_a_refusal(
         monkeypatch, tmp_path, capsys):
     """⛔ TWO WAYS A BAD ALLOWANCE USED TO ESCAPE THE EXIT-CODE CONTRACT.
