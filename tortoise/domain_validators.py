@@ -18,10 +18,19 @@ Registered surfaces:
     from the overlay pack's own declarations. Without a rule, a domain's
     ``validate`` verdict is ``([], [])`` — a green light over nothing — which is
     why this list exists.
-  - ``payload_local`` (commit path): ``validate_payload_intra_chain`` — the
-    deterministic intra-payload leapfrog rule, run by
-    ``commit_schema.validate_domain_rules`` (warn-first, additive
-    ``warnings[]`` on the 200 response).
+  - ``payload_local`` (commit path): **none for `product-strategy` since
+    #15147 S11.** The one rule it carried (``validate_payload_intra_chain``,
+    the deterministic intra-payload leapfrog check) read
+    ``payload.points[].pointKind`` against the `productDelivery` chain — and
+    that population no longer exists: the chain's kinds
+    (`jobToBeDone`/`useCase`/`userJourney`/`feature`/`requirement`/…)
+    are all OBJECT kinds, and a `CommitPayload`'s `Entity` carries no id, so
+    an operator in the same payload cannot reference one and no intra-payload
+    chain edge over entities is expressible. The rule was RETIRED rather than
+    left registered: a registered validator whose population cannot exist
+    returns ``[]`` for ever while looking like a guard — the no-op-gate class.
+    Chain integrity is enforced where the chain now lives, by
+    ``validate_chain_integrity`` (graph surface), which reads both labels.
 
 Draft semantics (#405 guardrails): chain rules run on LIVE points only
 (status NULL = live, mirroring the EP ``_live_only`` convention) — orphaned
@@ -36,7 +45,6 @@ from typing import Any  # noqa: F401
 
 from .domain_loader import (
     SURFACE_GRAPH,
-    SURFACE_PAYLOAD_LOCAL,
     domain_chain_spec,
     domain_validator,
     domain_validators,
@@ -52,11 +60,6 @@ _PRODUCT_DELIVERY_CHAIN = "productDelivery"
 
 
 # ── kind helpers ──────────────────────────────────────────────────────────
-
-def _bare(kind: str) -> str:
-    """Strip a namespace prefix (``product-strategy:useCase`` → ``useCase``)."""
-    return kind.split(":", 1)[-1] if ":" in kind else kind
-
 
 def _expand(kind: str) -> list[str]:
     """Read-filter kind expansion (descendants + equivalents) for Cypher IN
@@ -136,8 +139,19 @@ def validate_chain_integrity(graph) -> list[dict]:
     message, fix}. ``sdk.check_structure`` maps this to the legacy
     {type, id, message} contract via :func:`to_legacy_shape`.
 
+    ⛔ EVERY RULE READS BOTH LABELS, BOTH KIND PROPERTIES (#15147 S11). Since
+    the pack amendment promoted `jobToBeDone`/`useCase`/`userJourney`/
+    `valueProposition` to OBJECT kinds, the whole `productDelivery` chain is
+    object-shaped, and a Point-only leg (`MATCH (n:Point) WHERE n.pointKind IN
+    …`) would keep reporting clean over exactly the nodes the rule exists for
+    — the silent-death `#7848` pinned for `requirement`, now applying to every
+    step. The same clause still matches a stored Point carrying the old
+    `pointKind`, so pre-promotion data is not dropped from the verdict.
+
     Performance: one batched Cypher per rule (single OPTIONAL MATCH / UNWIND)
     — fixes the legacy N+1 (one query per useCase/userJourney/workflow).
+    Reference lookups stay PATTERN-ANCHORED per label (`_dangling_workflow_ref_query`
+    documents the measured timeout that a bare `WHERE x.id = …` produces).
     """
     violations: list[dict] = []
     uc_kind = _expand("useCase")
@@ -147,14 +161,25 @@ def validate_chain_integrity(graph) -> list[dict]:
     req_kind = _expand("requirement")
 
     # 1. orphan_use_case — batched: per useCase, count composedOf parents that
-    # also reach a JTBD hasPart child. Live points only (draft orphans are the
+    # also reach a JTBD hasPart child. Live nodes only (draft orphans are the
     # orphaned_draft rule's job).
+    #
+    # ⛔ BOTH LABELS, BOTH KIND PROPERTIES (#15147 S11). `useCase`,
+    # `jobToBeDone`, `userJourney` and `valueProposition` are OBJECT kinds since
+    # the pack amendment, so a `MATCH (uc:Point) WHERE uc.pointKind IN …` leg
+    # would go SILENTLY DEAD for the kinds the rule exists for — the failure
+    # #7848 already pinned for `requirement` (rule 4), now applied to every
+    # chain step. Stored Points carrying the old `pointKind` (pre-promotion
+    # data) stay covered by the same clause, so nothing already in a graph is
+    # dropped from the verdict.
     rows = graph.g.query(
-        "MATCH (uc:Point) WHERE uc.pointKind IN $uc_kinds "
+        "MATCH (uc) WHERE (uc:Point OR uc:Object) "
+        "AND (uc.pointKind IN $uc_kinds OR uc.objectKind IN $uc_kinds) "
         f"AND {_live_clause('uc')} "
         "OPTIONAL MATCH (uc)<-[:hasPart]-(op:Point {is_operator:true, "
-        "op_type:'composedOf'})-[:hasPart]->(jtbd:Point) "
-        "WHERE jtbd.pointKind IN $jtbd_kinds "
+        "op_type:'composedOf'})-[:hasPart]->(jtbd) "
+        "WHERE (jtbd:Point OR jtbd:Object) "
+        "AND (jtbd.pointKind IN $jtbd_kinds OR jtbd.objectKind IN $jtbd_kinds) "
         "RETURN uc.id, uc.uc_id, count(jtbd) AS parented",
         params={"uc_kinds": uc_kind, "jtbd_kinds": jtbd_kind},
     ).result_set
@@ -169,16 +194,24 @@ def validate_chain_integrity(graph) -> list[dict]:
                        "create_operator('composedOf', jtbd_id, [uc_id])",
             })
 
-    # 2. dangling_use_case_ref — batched (split/trim/UNWIND).
+    # 2. dangling_use_case_ref — batched (split/trim/UNWIND). Both labels on
+    # both ends (#15147 S11; rule 1's note explains why). The lookup stays
+    # PATTERN-ANCHORED per label, as rule 4's helper documents: a bare
+    # `MATCH (u) WHERE u.uc_id = …` degrades to |refs| × |V| and overruns the
+    # graph timeout, which `run_domain_graph_validators` swallows into a FALSE
+    # CLEAN.
     rows = graph.g.query(
-        "MATCH (uj:Point) WHERE uj.pointKind IN $uj_kinds "
+        "MATCH (uj) WHERE (uj:Point OR uj:Object) "
+        "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
         f"AND {_live_clause('uj')} "
         "AND uj.covered_use_cases IS NOT NULL AND uj.covered_use_cases <> '' "
         "WITH uj, [r IN split(uj.covered_use_cases, ',') | trim(r)] AS refs "
         "UNWIND refs AS ref "
-        "OPTIONAL MATCH (uc:Point {uc_id: ref}) "
-        "WHERE uc.pointKind IN $uc_kinds "
-        "WITH uj, ref, uc WHERE uc IS NULL "
+        "OPTIONAL MATCH (ucp:Point {uc_id: ref}) "
+        "WHERE ucp.pointKind IN $uc_kinds "
+        "OPTIONAL MATCH (uco:Object {uc_id: ref}) "
+        "WHERE uco.objectKind IN $uc_kinds "
+        "WITH uj, ref, ucp, uco WHERE ucp IS NULL AND uco IS NULL "
         "RETURN uj.id, ref",
         params={"uj_kinds": uj_kind, "uc_kinds": uc_kind},
     ).result_set
@@ -192,16 +225,22 @@ def validate_chain_integrity(graph) -> list[dict]:
                    "fix the userJourney's covered_use_cases property",
         })
 
-    # 3. dangling_jtbd_ref — batched.
+    # 3. dangling_jtbd_ref — batched. Both labels on both ends (#15147 S11).
+    # `workflow` was ALREADY a core Object kind, so this leg's Point-only form
+    # was already dead for every legal write; it is corrected here with the
+    # rest of the chain rather than left as a second silent hole.
     rows = graph.g.query(
-        "MATCH (wf:Point) WHERE wf.pointKind IN $wf_kinds "
+        "MATCH (wf) WHERE (wf:Point OR wf:Object) "
+        "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
         f"AND {_live_clause('wf')} "
         "AND wf.enables_jtbd IS NOT NULL AND wf.enables_jtbd <> '' "
         "WITH wf, [r IN split(wf.enables_jtbd, ',') | trim(r)] AS refs "
         "UNWIND refs AS ref "
-        "OPTIONAL MATCH (j:Point {jtbd_id: ref}) "
-        "WHERE j.pointKind IN $jtbd_kinds "
-        "WITH wf, ref, j WHERE j IS NULL "
+        "OPTIONAL MATCH (jp:Point {jtbd_id: ref}) "
+        "WHERE jp.pointKind IN $jtbd_kinds "
+        "OPTIONAL MATCH (jo:Object {jtbd_id: ref}) "
+        "WHERE jo.objectKind IN $jtbd_kinds "
+        "WITH wf, ref, jp, jo WHERE jp IS NULL AND jo IS NULL "
         "RETURN wf.id, ref",
         params={"wf_kinds": wf_kind, "jtbd_kinds": jtbd_kind},
     ).result_set
@@ -261,59 +300,35 @@ def validate_chain_integrity(graph) -> list[dict]:
     return violations
 
 
-# ── payload-local validator: intra-payload chain rules (commit path) ──────
-
-@domain_validator("product-strategy", chain_id=_PRODUCT_DELIVERY_CHAIN,
-                  surface=SURFACE_PAYLOAD_LOCAL)
-def validate_payload_intra_chain(payload) -> list[dict]:
-    """Intra-payload product-strategy rules — the deterministic Phase-A set
-    (issue #405 scoping bullet 2). NEVER touches the graph.
-
-    leapfrog_chain_step — an IMPL operator between two payload points of
-    chain kinds that SKIPS a step (forward, non-adjacent: dst step index
-    exceeds src by > 1). Both endpoints must be in the payload (cross-commit
-    edges are the graph-surface rule's job). Back-references (dst at an
-    earlier step than src) are EXEMPT — legitimate feedback edges; property
-    back-refs (userJourney.covered_use_cases → useCase) are not operators.
-
-    Scoping deviation (documented): the proposed intra-payload dangling-ref
-    rule is NOT expressible in the CommitPayload schema — Point is
-    extra='forbid' and carries no domain ref properties
-    (uc_id/covered_use_cases/enables_jtbd/enabled_workflow live on graph
-    nodes written via SDK props, never in a commit payload). Those refs are
-    validated graph-globally by validate_chain_integrity (validate --domain).
-    """
-    chain = _product_delivery_steps()
-    if not chain:
-        return []  # manifest chain unavailable → nothing to check
-    idx = {k: i for i, k in enumerate(chain)}
-    points = {p.id: p for p in payload.points}
-    warnings: list[dict] = []
-    for op in payload.operators:
-        if op.op_type != "IMPL":
-            continue  # chain-forward edges are IMPL; NAND is epistemic opposition
-        src = points.get(op.src)
-        dst = points.get(op.dst)
-        if src is None or dst is None:
-            continue
-        sk, dk = _bare(src.pointKind), _bare(dst.pointKind)
-        if sk not in idx or dk not in idx:
-            continue
-        i, j = idx[sk], idx[dk]
-        if j > i + 1:  # forward non-adjacent → leapfrog (back-refs exempt)
-            skipped = chain[i + 1:j]
-            warnings.append({
-                "rule": "leapfrog_chain_step",
-                "kind": sk,
-                "ref": op.src,
-                "message": (
-                    f"{sk} {op.src} → {dk} {op.dst} skips productDelivery "
-                    f"chain step(s) {skipped}"
-                ),
-                "fix": "wire through the skipped intermediate step(s) "
-                       f"{skipped} — the chain advances one step at a time",
-            })
-    return warnings
+# ── payload-local validator: RETIRED for product-strategy (#15147 S11) ────
+#
+# `validate_payload_intra_chain` lived here: an intra-payload leapfrog check
+# that read `payload.points[].pointKind` against the `productDelivery` chain and
+# warned when an IMPL operator skipped a step.
+#
+# ⛔ IT IS GONE BECAUSE ITS POPULATION IS GONE, and leaving it registered would
+# have been a no-op gate — a validator that returns `[]` for ever while the
+# registry, the docstring and `domain_validators(... surface="payload_local")`
+# all report it as present. When #15147 S11 promoted `jobToBeDone`, `useCase`,
+# `userJourney` and `valueProposition` to OBJECT kinds (ONTOLOGY §5's queued
+# pack amendment), every kind in the chain stopped being a point kind:
+#
+#   * a payload Point carrying one of them is now REFUSED at Layer-1 (the
+#     closed pointKind vocabulary is compiled from the pack's `pointKinds`), so
+#     the rule cannot see a chain point at all; and
+#   * the chain cannot be walked over `payload.entities` either — `Entity`
+#     carries `name` + `kind` and NO id, while `Operator.src`/`.dst` are point
+#     ids, so an operator in the same payload cannot reference an entity. There
+#     is no intra-payload signal left to join on; inventing one (a name-keyed
+#     operator) would be a new contract, not a repair.
+#
+# Chain integrity is enforced where the chain now lives — on the graph, by
+# `validate_chain_integrity`, which since #15147 reads BOTH labels for each
+# chain kind (the `requirement`/#7848 precedent, now applied to every step).
+#
+# The removal is pinned by
+# `tests/test_domain_validators.py::TestPayloadLocalRules::test_no_payload_local_validator_is_registered`,
+# so re-adding a rule to this surface has to say what it reads.
 
 
 def _product_delivery_steps() -> list[str]:

@@ -52,6 +52,13 @@ log = logging.getLogger(__name__)
 # cross-layer work; `requirement` is NOT left in that overlap: the #7848 owner
 # ruling makes it an Object kind, so it is removed here or the write gate would
 # keep accepting a point spelling the ruling retired.
+#
+# #15147 S11 did the same for the four `product-strategy` option/state kinds
+# (`jobToBeDone`, `useCase`, `userJourney`, `valueProposition`): the pack
+# amendment promotes them to objectKinds, so their legacy flat entries are
+# subtracted in `_POINT_KINDS_REMOVED` below for exactly #7848's reason — a
+# kind promoted in the manifest while still listed here is a half-promotion,
+# and the write gate would go on accepting the point spelling it retired.
 _BASE_KINDS: set[str] = {
     "statement", "decision", "vision", "strategy",
     "plan", "goal", "target", "observation", "hypothesis",
@@ -239,7 +246,18 @@ def _check_bucket(bucket: str) -> None:
 # start raising.
 # The `meeting` removal was never ruled on by #2767 and needs its own issue; it
 # must not ride in on this one.
-_POINT_KINDS_REMOVED = frozenset({"milestone", "requirement"})
+#
+# #15147 S11 (the pack amendment ONTOLOGY §5 queued): the four `product-strategy`
+# option/state kinds are OBJECT kinds, so they leave the point bucket here. This
+# is the SWEEP half of the promotion — a kind promoted in `packs/*/manifest.yaml`
+# and still listed as a point kind here is exactly the half-promoted kind the
+# amendment exists to prevent, and `known_kinds("pointKind")` is the validator
+# behind the hosted `CreatePointRequest`, so leaving them would keep ACCEPTING a
+# `pointKind: useCase` write the model retired.
+_POINT_KINDS_REMOVED = frozenset({
+    "milestone", "requirement",
+    "jobToBeDone", "useCase", "userJourney", "valueProposition",
+})
 
 
 def _legacy_point_kinds() -> set[str]:
@@ -477,6 +495,13 @@ def resolve_domain_from_path(file_path: str, manifest_path: str | Path | None = 
 #   "payload_local"  — intra-payload rules (leapfrog, …), run from the commit
 #                      path via validate_domain_rules(). Signature:
 #                      fn(payload) -> list[dict]. MUST NOT touch the graph.
+#                      ⚠️ `product-strategy` has NO rule on this surface since
+#                      #15147 S11: its one rule read `payload.points[].pointKind`
+#                      against the `productDelivery` chain, and every chain kind
+#                      is now an OBJECT kind whose payload carrier (`Entity`) has
+#                      no id for an operator to reference. The rule was retired
+#                      with that reason in tortoise/domain_validators.py rather
+#                      than left registered over an empty population.
 #
 # Production validators register at IMPORT TIME in tortoise/domain_validators.py
 # (imported by the CLI, MCP server and SDK paths) so every process sees the

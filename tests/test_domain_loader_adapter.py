@@ -36,15 +36,18 @@ from tortoise.extractor import (  # noqa: E402, RUF100
 
 def test_domain_kinds_returns_pack_kinds():
     """domain_kinds(domain, bucket) — previously nonexistent (AttributeError)."""
-    kinds = domain_kinds("product-strategy", "pointKind")
+    kinds = domain_kinds("product-strategy", "objectKind")
     assert isinstance(kinds, list)
-    assert "useCase" in kinds            # product-strategy pack pointKind
+    # #15147 S11: the four option/state kinds are OBJECT kinds now.
+    assert "useCase" in kinds
     assert "jobToBeDone" in kinds
     assert "valueProposition" in kinds
-    assert "statement" in kinds          # core canonical point kind
-    assert "decision" in kinds
+    assert "WorkItem" in kinds           # core canonical object kind
     # pack kinds come first, core kinds after
-    assert kinds.index("useCase") < kinds.index("statement")
+    assert kinds.index("useCase") < kinds.index("WorkItem")
+    # …and the pack declares NO point kind any more.
+    assert "useCase" not in domain_kinds("product-strategy", "pointKind")
+    assert "statement" in domain_kinds("product-strategy", "pointKind")
 
 
 def test_domain_kinds_bucket_scoped():
@@ -53,7 +56,7 @@ def test_domain_kinds_bucket_scoped():
     assert "product" in kinds
     assert "feature" in kinds
     assert "WorkItem" in kinds           # core canonical object kind
-    assert "useCase" not in kinds        # bucket-scoped, no cross-bucket bleed
+    assert "statement" not in kinds      # bucket-scoped, no cross-bucket bleed
 
 
 def test_domain_kinds_unknown_domain_falls_back_to_core():
@@ -65,22 +68,24 @@ def test_domain_kinds_unknown_domain_falls_back_to_core():
 
 def test_kind_is_known_two_arg():
     """kind_is_known(kind, bucket) — previously TypeError (took 1 arg)."""
-    assert kind_is_known("useCase", "pointKind")
+    # #15147 S11: promoted to objectKinds, so the point bucket no longer knows it.
+    assert not kind_is_known("useCase", "pointKind")
+    assert kind_is_known("useCase", "objectKind")
     assert kind_is_known("statement", "pointKind")
-    assert not kind_is_known("useCase", "objectKind")
     assert kind_is_known("product", "objectKind")
     assert not kind_is_known("product", "pointKind")
     # namespaced refs resolve to the bare name
-    assert kind_is_known("product-strategy:useCase", "pointKind")
+    assert kind_is_known("product-strategy:useCase", "objectKind")
 
 
 def test_known_kinds_bucket():
     """known_kinds(bucket) — previously TypeError (took zero args)."""
     point = known_kinds("pointKind")
     assert "statement" in point
-    assert "useCase" in point            # pack point kinds compiled in
+    assert "useCase" not in point        # #15147 S11: promoted to objectKinds
     obj = known_kinds("objectKind")
     assert "product" in obj
+    assert "useCase" in obj              # pack object kinds compiled in
     assert "statement" not in obj
     assert "meeting" in known_kinds("eventKind")
     assert "strategyDoc" in known_kinds("documentKind")
