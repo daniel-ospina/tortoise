@@ -274,7 +274,9 @@ that fixes it is the **open** PR `#15141`'s `declared=` argument; until that lan
 this as a known divergence — do not open the four-way agreement on paper and then verify it
 away. This is the agreement `#15141`'s test asserts; it is the runbook check for the live
 instance. Then confirm the sweep's own artifact names `org_{ORG}` — a green agreement and a
-dump of the old name is still a backup of nothing.
+dump of the old name is still a backup of nothing. (PR `#15141`'s test asserts three of these
+legs — sweep, ACL and the REST data path — and not the `graph_metadata` default-row leg; do
+not read "the test asserts it" as covering all four.)
 
 ### Step 3 — RE-HOME the fleet credential
 
@@ -325,6 +327,17 @@ to `active` and the purge skips it.
 
 ### Step 5 — PURGE (after the grace window — the only step that erases bytes)
 
+⛔ **This verb is STORE-WIDE: it is not the per-graph purge §4's order implies.** It erases
+every expired tombstone — `deleted_at` older than `grace_days`, default 7 — across **every
+enumerable org**, and the HTTP path has no graph and no org parameter at all
+(`hosted_api.backups_purge`, `hosted_api.py:51968-51996`: the only body field it reads is
+`grace_days`; `run_graph_purge`'s `org_ids` is what narrows it, `backup_sweep.py:4125-4152`,
+and the endpoint never passes it — `org_ids=None` → `enumerate_orgs(registry)`). ⛔ So before
+running it for one graph, check that **no other tenant holds an expired-but-restorable
+tombstone**: `restore_graph` refuses on `kind`/`status`/`purged_at` and applies **no age
+test** (`supabase_control.py:5060`), so a tombstone past 7 days is still restorable right up
+until this call erases it. Run it only when that check is clean, and record the check.
+
 ```bash
 curl -m 300 -X POST "$API/v1/internal/backups/purge" \
   -H "Authorization: Bearer $INTERNAL_KEY" -H 'Content-Type: application/json'
@@ -349,9 +362,9 @@ derives from that graph id, and that is an operator question, not a retry.
 
 1. ⛔ **`GRAPH.DELETE` on a namespace whose row is active.** That is the incident: the row
    stays a rebuild target and the graph returns. Tombstone first, always.
-2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (row 1 today; row 2 only in the window
-   before step 2, after which its row is demoted to `kind='custom'` and the tombstone path
-   is open on it). There is nothing to
+2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (row 1 today; **never row 2** — the
+   `kind='default'` row carries `team_{ORG}` before step 2, and a demoted `kind='custom'` row
+   carries it after, §5.4). There is nothing to
    tombstone, so nothing verifies, and nothing prevents a rebuild. A namespace with no row
    is **adopted or archived**, never dropped.
 3. ⛔ **Tombstoning the default row.** The product refuses it (`403`), and by construction:
@@ -374,7 +387,7 @@ derives from that graph id, and that is an operator question, not a retry.
 A namespace with **no row** can never be retired by the tombstone path, and row 1 is in that
 shape today. **Row 2 is not, and the earlier drafts of this section said it was — here is the
 correction.** After step 2, `promote_default_graph` **demotes** the previous default rather
-than removing it (`supabase/migrations/20261102000001_graphs_promote_default.sql:298-309`:
+than removing it (`supabase/migrations/20261102000001_graphs_promote_default.sql:310-317`:
 `SET kind = 'custom'`, `status` untouched), and `promote_default_graph`'s own docstring says
 so: *"The demoted row keeps its own namespace, so no data moves and the old graph stays
 addressable as a custom graph."* So `team_{ORG}` still has a live `custom` row after step 2,
@@ -382,7 +395,7 @@ and a tombstone **is** available on it.
 
 ⛔ **What actually keeps the bytes is the purge's ownership guard, not a missing row.**
 `_purge_tombstone` accepts only `org_{tid}_{gid}` or `team_{tid}_{gid}`
-(`backup_sweep.py:4018-4021`), so a **bare org-level** namespace trips it: the namespace is
+(`backup_sweep.py:4019-4026`), so a **bare org-level** namespace trips it: the namespace is
 RETAINED, the row is stamped `purged_residual`, and Step 5 calls that *"an operator question,
 not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone → purge, a defined
 path that knowingly keeps the bytes**; erasing them needs an operator decision recorded on
