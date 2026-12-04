@@ -6,7 +6,7 @@ doc_status: final
 created: 2026-12-04
 subjects.team: epistemic-team
 aboutSubjects: Tortoise record store, Tortoise memory graph, tenancy boundary
-aboutObjects: "#15170, #15176, the Postgres record, the tenancy boundary/RLS, `record_write_failed`, `write_failed`, `tortoise_record_app`, the `/health` `.record` payload, `durability: lost`"
+aboutObjects: "#15170, #15176, the Postgres record, the tenancy boundary/RLS, `record_write_failures`, `write_failed`, `tortoise_record_app`, the `/health` `.record` payload, `durability: lost`"
 ---
 
 # #15170 — the record store HAS been written; the 0-row reading is a silent empty read
