@@ -1544,6 +1544,63 @@ def test_the_SUM_coalesces_a_None_removed_one_clause_PAST_the_getattr_default(
         f"`TypeError` out of the stage: {evidence}")
 
 
+def test_the_SUM_coalesces_a_None_from_the_NON_VACUITY_arm_too(monkeypatch):
+    """⛔ THE SECOND ADDEND HAS ITS OWN `or 0` (attestation review, P3).
+
+    `evicted_by_this_run` is `(getattr(report, "removed", 0) or 0) + (held.get("removed")
+    or 0)`. The row above pins the FIRST coalesce; this one pins the second, for a
+    non-vacuity arm that reports `None` where a number belongs. Both must coalesce, or
+    the sum raises `TypeError` and the stage exits on a traceback instead of the tool's
+    own `0/2/3` contract. `gone` is NON-EMPTY here on purpose: with nothing gone the
+    call site never reaches `_non_vacuity`, and patching it would be dead code — the
+    trap the no-`removed` row documents.
+    """
+    import types
+
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection_eviction as projection_eviction
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    make_room_orig = projection_eviction.make_room
+    evicted_orig = tool._evicted_coordinates
+    non_vacuity_orig = tool._non_vacuity
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+
+        def fake_make_room(*_a, **_kw):
+            return types.SimpleNamespace(
+                removed=1, considered=1, errors=[],
+                as_dict=lambda: {"removed": 1, "considered": 1})
+
+        monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        monkeypatch.setattr(
+            tool, "_evicted_coordinates",
+            lambda *_a, **_k: ([("Point", "p000")], 3))
+        monkeypatch.setattr(tool, "_non_vacuity", lambda *_a, **_k: {
+            "checked": 1, "held": 1, "removed": None,
+            "presented": 1, "considered": 1})
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+        projection_eviction.make_room = make_room_orig
+        tool._evicted_coordinates = evicted_orig
+        tool._non_vacuity = non_vacuity_orig
+    evidence = out["evidence"]
+    assert out["execute"] is True, out["execute"]
+    assert evidence["evicted_main_pass"] == 1, evidence
+    assert evidence["evicted_by_this_run"] == 1, (
+        "the non-vacuity addend's `or 0` is what keeps a `None` there from raising "
+        f"`TypeError`: {evidence}")
+
+
 def test_the_eviction_count_INCLUDES_the_non_vacuity_arms_own_deletions(monkeypatch):
     """⛔ THE SUM IS PINNED HERE, AND NOWHERE ELSE (review of this rebase, P2).
 
