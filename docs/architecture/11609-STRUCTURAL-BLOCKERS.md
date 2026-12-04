@@ -210,7 +210,7 @@ warning shim with `None` schemas and are excluded because they are not advertise
 
 ### 1.3 Why the containers are `Any` — it is not laziness
 
-`TortoiseSDK.list_knowledge` (`sdk.py:30305`) returns **different shapes per `kind`**:
+`TortoiseSDK.list_knowledge` (`sdk.py:31388`) returns **different shapes per `kind`**:
 
 - `claim` → `paginated_query` → `{results, total, hasMore}` (already paged, AIP-158)
 - `batch` (no `id`) → `list_batches` → **list**; `batch` with `id` → `list_batch` → dict
@@ -268,7 +268,7 @@ precondition cleared first:
   (`TOOL = "tortoise_ingest"`, `:1246`) is constructed once in the tree
   (`tools/curate_graph.py:1771`) and writes through `_live_call_tool`
   (`:1098` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
-  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35921`) and is SERVER-SIDE
+  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35925`) and is SERVER-SIDE
   ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
   holds the DB handle, which is precisely why the MCP door exists — the door is how a caller
   outside that process reaches it. There is also no REST route to move the caller onto
