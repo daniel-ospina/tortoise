@@ -37161,16 +37161,81 @@ class TortoiseSDK:
                                 "result": conn_result,
                                 "deduped": bool(conn_result.get("deduped"))})
 
-        # ── Nudges (write nudges, PR #912): populated once W2's
-        # _nudge_candidates lands — advisory only, never enforced.
-        nudges: list[dict] = []
-        if hasattr(self, "_nudge_candidates"):
-            try:
-                for pid in ids["points"]:
-                    nudges.extend(self._nudge_candidates(
-                        "related", exclude_ids=[pid])[:2])
-            except Exception:
-                pass  # nudges are advisory — never fail the ingest
+        # ── S5 CONNECT (#15144, replacing #11796's placeholder) ─────────────
+        # The block that lived here ran a 400-row :Point scan for EVERY written
+        # point, scored against the literal string "related" — so it cost N
+        # scans on the bulk door and could only ever match points containing
+        # that English word. It was written as a no-op guard (`__nudge_candidates
+        # lands`) that stopped being a guard the day the method landed.
+        #
+        # The batch door is exactly where S5 has TWO jobs to report (Job 1 = the
+        # bundle's own unwired pieces, Job 2 = the stored beliefs it touches), so
+        # it reports them as structure. ONE scan for the whole batch: the written
+        # texts are scored together and each stored row is attributed to its
+        # best-matching input, which is the batch-shaped version of the same
+        # question and replaces N scans with one.
+        _written_texts: dict[str, str] = {}
+        for _idx, _point in enumerate(bundle.get("points") or []):
+            if isinstance(_point, dict):
+                _content = _point.get("content")
+                if isinstance(_content, str) and _content.strip():
+                    _written_texts[f"points[{_idx}]"] = _content
+        for _idx, _entity in enumerate(bundle.get("entities") or []):
+            if isinstance(_entity, dict):
+                _name = _entity.get("name")
+                if isinstance(_name, str) and _name.strip():
+                    _written_texts[f"entities[{_idx}]"] = _name
+        # ── S5 Job 1: the batch's OWN story ────────────────────────────────
+        # An item no connection names is the batch's own failure (§4.4: "the
+        # batch doesn't hang together"). Exact and cheap to read: compare the
+        # refs/ids the bundle DECLARED against the refs/ids its connections NAME.
+        # ⛔ ONE item, ONE entry. A bundle item has TWO addressable spellings (its
+        # `ref` and the id the write minted for it), and a connection may name
+        # either — so the comparison is per ITEM, and the entry is labelled by its
+        # ref when it has one. Comparing the two spellings as two populations is
+        # how the first cut reported every item as simultaneously wired and
+        # unwired.
+        _mentioned: set[str] = set()
+        for _conn_item in bundle.get("connections") or []:
+            if not isinstance(_conn_item, dict):
+                continue
+            for _end in (_conn_item.get("from"), _conn_item.get("to")):
+                if isinstance(_end, str) and _end.strip():
+                    _mentioned.add(_end.strip())
+                elif isinstance(_end, (list, tuple)):
+                    _mentioned.update(
+                        str(x).strip() for x in _end if str(x).strip())
+        _refs: dict[str, str] = ids.get("refs") or {}
+        _items: list[tuple[str, set[str]]] = []
+        for _family in ("points", "entities", "sources"):
+            _written = list(ids.get(_family) or [])
+            for _idx, _item in enumerate(bundle.get(_family) or []):
+                if not isinstance(_item, dict):
+                    continue
+                _ref = _item.get("ref")
+                _ref = _ref.strip() if isinstance(_ref, str) and _ref.strip() else None
+                _cid = (_refs.get(_ref) if _ref else None) or (
+                    _written[_idx] if _idx < len(_written) else None)
+                _names = {n for n in (_ref, _cid) if isinstance(n, str) and n}
+                if _names:
+                    _items.append((_ref or (_cid or ""), _names))
+        _wired_refs = [label for label, names in _items if names & _mentioned]
+        _unwired_refs = [label for label, names in _items if not (names & _mentioned)]
+        _connections = self._connection_report(
+            _written_texts,
+            exclude_ids=[i for i in (*ids["points"], *ids["entities"])
+                         if isinstance(i, str)],
+            batch={
+                "checked": True,
+                "wired": _wired_refs,
+                "unwired": _unwired_refs,
+                "reason": (
+                    "an item no connection names is a piece of this batch's "
+                    "story that was not wired — advisory only, nothing was "
+                    "refused or dropped (#1934)"),
+            },
+        )
+        nudges: list[dict] = self._nudges_from(_connections)
 
         out = {
             "granularity": granularity,
@@ -37178,6 +37243,7 @@ class TortoiseSDK:
             "created": created,
             "deduped": deduped,
             "ids": ids,
+            "connections": _connections,
             "nudges": nudges,
             "warnings": warnings,
             "relation_declarations": relation_declarations,
@@ -58175,6 +58241,23 @@ class TortoiseSDK:
         # `_identity` is filled by the arm that decided, and rides the shared
         # reply below. `None` means the arm does not mint by name (event).
         _identity: dict | None = None
+        # ── #15144 / S6: the inline `source` envelope ───────────────────
+        # Popped BEFORE any arm runs, so a `source` mapping can never land on a
+        # node as a bare property. `_source_spec` is None when the caller
+        # supplied none — that is the case the structured `no_source` gap
+        # reports.
+        _source_spec, _source_gap = self._read_inline_source(props)
+        if _source_spec and not props.get("extractedFrom"):
+            # The POINT arms wire a declared `extractedFrom` themselves (#3263),
+            # so translating the envelope into that one slot is how the easy
+            # default reaches the existing materialisation instead of a second
+            # writer. Entity arms ignore this slot (`_ENTITY_SOURCE_LABELS`) and
+            # are wired AFTER the write, below.
+            if t in ("point", "diary"):
+                props["extractedFrom"] = _source_spec["url"]
+                for _span_key in ("quote", "span_start", "span_end"):
+                    if _span_key in _source_spec:
+                        props.setdefault(_span_key, _source_spec[_span_key])
         # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
         # Runs BEFORE the kind<->layer routing below, because a guard decides
         # WHICH KIND (and therefore which layer) the write belongs at, while
@@ -58743,7 +58826,8 @@ class TortoiseSDK:
             # unchanged, which is what lets the two arms disagree later without this
             # line deciding anything.
             return self._absorbed_point_write(
-                t, name, props, is_episodic=is_episodic, guard=_guard)
+                t, name, props, is_episodic=is_episodic, guard=_guard,
+                inline_source=_source_spec)
         else:
             raise ValueError(
                 f"create_entity: unknown type {type!r} — must be one of "
@@ -58867,17 +58951,32 @@ class TortoiseSDK:
                 _split_peer = None
             if _split_peer:
                 _layer_note = {**_layer_note, "split_peer_id": _split_peer}
+        _written_id = node.get("id") or node.get("eventId")
+        # ONE scan, two views (#15144): `connections` is the structured S5
+        # report (Job 2 = stored, Job 1 = batch), and `nudges` is the legacy key
+        # INGEST_CONTRACT §2.2 pins — now derived from it rather than a second,
+        # independently-worded scan.
+        _conn = self._connection_report({"written": name},
+                                        exclude_ids=[_written_id])
+        # ── #15144 / S6: attach the caller's inline source, and SAY what got
+        # attached. A `provenance` block is present exactly when the caller
+        # supplied one, so "no provenance" and "provenance that failed" are
+        # never the same shape.
+        _provenance = self._wire_inline_source(node, t, _source_spec)
         return {
             "node": node,
             **_kind_guard_payloads(_guard),
             **({"identity": _identity} if _identity else {}),
-            "nudges": self._nudge_candidates(
-                name, exclude_ids=[node.get("id") or node.get("eventId")]),
+            "connections": _conn,
+            "nudges": self._nudges_from(_conn),
+            **({"provenance": _provenance} if _provenance else {}),
+            **({"provenance_gaps": [_source_gap]} if _source_gap else {}),
             **_merge_advisories(
-                self._provenance_advisory(node, props, entity_type=t),
+                ({} if _source_spec or _source_gap else
+                 self._provenance_advisory(node, props, entity_type=t,
+                                           sourced=False)),
                 _kind_layer_advisory(
-                    _layer_note, node.get("id") or node.get("eventId"),
-                    name=name)),
+                    _layer_note, _written_id, name=name)),
         }
 
     # ── #8171: the write-time provenance advisory ────────────────────
@@ -58900,12 +58999,21 @@ class TortoiseSDK:
 
     #: The ONE `no_source` sentence — one home, so the entity doors and the
     #: claim door cannot drift into advising different fixes (#8171).
+    #: ⛔ ``#15144``: the remedy it names is now REAL on every type — the write
+    #: doors accept ``source={'url': …}`` inline and wire the span themselves —
+    #: so the advisory fires on a Subject/Object/Event too. Withholding it there
+    #: was right only while the suggested fix was inert (see
+    #: ``_provenance_advisory``'s docstring, which records the reversal).
     _NO_SOURCE_MESSAGE: ClassVar[str] = (
-        "No source and no provenance on this write. If it is something YOU "
-        "are asserting, source it from the session that produced it with "
-        "extractedFrom='session:<session_id>' (registered as "
-        "sourceKind=agentSession) — an unsourced assertion carries whatever "
-        "credibility its wording implies."
+        "No source and no provenance on this write, so it cannot be served as "
+        "evidence: nothing can walk from this node up to what it was read "
+        "from (S6). Affix the span inline on the write — "
+        "source={'url': '<the document/transcript url>', 'quote': '<the "
+        "verbatim span>'} — and this door mints/merges the :Source and wires "
+        "it (a Point gets extractedFrom; an entity gets a references link). "
+        "If the claim is something YOU are asserting, extractedFrom="
+        "'session:<session_id>' on a Point sources it from the session "
+        "(sourceKind=agentSession)."
     )
 
     #: #7819 — the DROPPED dedup fold's transient advisory. `create_point`'s
@@ -58977,21 +59085,193 @@ class TortoiseSDK:
             "advisory": True,
         }]}
 
-    def _no_source_advisory(self, node_id: str | None, *, hint: str = "") -> dict:
+    #: Keys a caller may use for the source URL inside the inline `source`
+    #: envelope — AX Rule 1 class 1 (a re-spelling of the same value) folds
+    #: SILENTLY, so `link`/`href`/`uri` are the same address as `url`.
+    _INLINE_SOURCE_URL_KEYS: ClassVar[tuple[str, ...]] = (
+        "url", "uri", "link", "href", "sourceUrl", "source_url")
+    _INLINE_SOURCE_QUOTE_KEYS: ClassVar[tuple[str, ...]] = (
+        "quote", "text", "verbatim")
+
+    def _read_inline_source(self, props: dict) -> tuple[dict | None, dict | None]:
+        """Pop the inline ``source`` envelope — ``(spec, gap)`` (#15144 / S6).
+
+        ``EXTRACTOR-V4-ARCHITECTURE`` §S6: *every committed node carries its link
+        to the ``Source`` span* — a node that cannot walk up to its source cannot
+        be served as evidence. The door made that link possible only through
+        ``extractedFrom`` (document kinds), so for a Subject/Object/Event the
+        honest answer was an advisory saying there was nothing to do. This makes
+        attaching a source the EASY DEFAULT: one argument on the write, wired by
+        the door, for every type.
+
+        ``source`` accepts a bare string (the URL — a re-spelling, folded
+        silently) or a mapping. The URL is what makes it addressable; a mapping
+        with no URL is NOT refused (the record is still worth keeping, I2: hold
+        or record the loss, never drop silently) — it returns a ``gap`` the reply
+        carries, naming the one call shape that would have worked.
+
+        Returns ``(spec, None)`` when a source was supplied, ``(None, gap)`` when
+        one was supplied but could not be addressed, ``(None, None)`` when the
+        caller supplied none (the write then carries the ordinary ``no_source``
+        advisory).
+        """
+        raw = props.pop("source", None)
+        if raw is None:
+            return None, None
+        if isinstance(raw, str):
+            url = raw.strip()
+            if url:
+                return {"url": url}, None
+            return None, {
+                "code": "source_unaddressable",
+                "message": (
+                    "`source` was a blank string, so no :Source could be "
+                    "addressed and nothing was wired. Pass the document or "
+                    "transcript URL."),
+                "remedy": {"argument": "source",
+                           "shape": {"url": "<url>"}},
+            }
+        if not isinstance(raw, dict):
+            return None, {
+                "code": "source_unaddressable",
+                "message": (
+                    f"`source` was a {type(raw).__name__}, which this door cannot "
+                    "read. Pass the URL, or a mapping with a `url` key."),
+                "remedy": {"argument": "source",
+                           "shape": {"url": "<url>"}},
+            }
+        url = ""
+        for key in self._INLINE_SOURCE_URL_KEYS:
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                url = value.strip()
+                break
+        if not url:
+            return None, {
+                "code": "source_unaddressable",
+                "message": (
+                    "the inline `source` mapping named no url, so no :Source "
+                    "could be addressed. Nothing was refused and the node was "
+                    "written; the source was not attached."),
+                "remedy": {"argument": "source",
+                           "shape": {"url": "<url>", "quote": "<span>"}},
+            }
+        spec: dict = {"url": url}
+        for key in self._INLINE_SOURCE_QUOTE_KEYS:
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                spec["quote"] = value
+                break
+        for key in ("span_start", "span_end", "spanStart", "spanEnd"):
+            value = raw.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                spec[{"spanStart": "span_start",
+                      "spanEnd": "span_end"}.get(key, key)] = value
+        for key in ("sourceKind", "source_kind", "kind"):
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                spec["sourceKind"] = value.strip()
+                break
+        return spec, None
+
+    def _wire_inline_source(self, node: dict, entity_type: str,
+                            spec: dict | None) -> dict | None:
+        """Attach a caller's inline ``source`` to the node just written (S6).
+
+        A Point has already been wired by its own door (the envelope is
+        translated into ``extractedFrom`` + the span props before the write, so
+        the existing #3263 materialisation does the work — one writer, not two).
+        For the entity labels this uses the PROVENANCE writer
+        (``link_source_to_entity``), which is the only one whose edge carries the
+        ``sourceVersion`` anchor, and it reports what it did.
+
+        ⛔ A verbatim QUOTE is a claim's property, not an entity's: the ontology
+        has no span slot on a Subject/Object/Event. Rather than drop it silently
+        (fail-silent is the one class a write may not have), the reply says the
+        span was not stored and why.
+        """
+        if not spec:
+            return None
+        if entity_type in ("point", "diary"):
+            return {"linked": {"url": spec["url"],
+                               "edge": "extractedFrom",
+                               "span": {k: spec[k] for k in
+                                        ("quote", "span_start", "span_end")
+                                        if k in spec} or None}}
+        label = {"subject": "Subject", "object": "Object",
+                 "event": "Event", "document": "Source"}.get(entity_type)
+        node_id = node.get("id") or node.get("eventId")
+        if entity_type == "document" and node_id == spec["url"]:
+            # A document IS the :Source keyed by its url (D10) — the node is its
+            # own provenance, so there is no edge to wire and none is missing.
+            return {"linked": {"url": spec["url"], "edge": None,
+                               "note": ("this write IS the :Source (a document "
+                                        "is keyed by its url), so its provenance "
+                                        "is the node itself")}}
+        if not label:
+            return {"linked": None, "gap": {
+                "code": "source_unwired",
+                "message": (f"this door has no provenance writer for "
+                            f"type={entity_type!r}; the source was not attached"),
+            }}
+        try:
+            self._link_source_to_entity(
+                spec["url"], node_id, label,
+                source_kind=spec.get("sourceKind") or "document")
+        except Exception as exc:  # noqa: BLE001 — never fail a write that landed
+            return {"linked": None, "gap": {
+                "code": "source_unwired",
+                "message": (
+                    f"the :Source link could not be written "
+                    f"({exc.__class__.__name__}: {exc}) — the node landed and "
+                    "its provenance is MISSING, not absent-by-design."),
+            }}
+        span = {k: spec[k] for k in ("quote", "span_start", "span_end")
+                if k in spec}
+        return {"linked": {"url": spec["url"], "edge": "references",
+                           "span": span or None,
+                           **({} if not span else {"span_stored": False,
+                              "span_reason": (
+                                  "a verbatim quote/span is a CLAIM's property "
+                                  "(a :Point), and this door writes an entity — "
+                                  "the :Source link carries the anchor, the "
+                                  "quote was not stored on the entity")})}}
+
+    def _no_source_advisory(self, node_id: str | None, *, hint: str = "",
+                            entity_type: str | None = None) -> dict:
         """The `no_source` advisory payload, with an optional door-specific hint.
 
         ADVISORY ONLY — the caller adds it to a write RESULT; nothing here
         raises, refuses or changes what was stored (#8171).
+
+        ``#15144``: the gap is STRUCTURED, not prose alone. ``remedy`` is a
+        machine-readable statement of the one call shape that closes it, so a
+        caller branches on data instead of parsing a sentence (the same rule the
+        kind guards' ``kind_redirect`` follows).
         """
         return {"advisories": [{
             "code": "no_source",
             "node_id": node_id,
+            "entity_type": entity_type,
             "message": self._NO_SOURCE_MESSAGE + hint,
+            "remedy": {
+                "kind": "inline_source",
+                "call": "create_entity",
+                "argument": "source",
+                "shape": {"url": "<url>"},
+                "optional": ["quote", "span_start", "span_end"],
+                "alternative": {
+                    "kind": "session_provenance",
+                    "argument": "extractedFrom",
+                    "shape": "session:<session_id>",
+                },
+            },
             "advisory": True,
         }]}
 
     def _provenance_advisory(self, node: dict, props: dict,
-                             *, entity_type: str | None = None) -> dict:
+                             *, entity_type: str | None = None,
+                             sourced: bool = False) -> dict:
         """Advisory for a provenance gap this door can report.
 
         ``no_source`` for a document write that declared no materializable
@@ -59026,6 +59306,10 @@ class TortoiseSDK:
         """
         _ref = props.get("extractedFrom")
         _source_label = self._ENTITY_SOURCE_LABELS.get(entity_type or "")
+        if sourced:
+            # The door wired the caller's inline `source` on this write; there is
+            # no gap to report (#15144).
+            return {}
         if _ref and _source_label:
             return {}
         if _ref:
@@ -59059,51 +59343,34 @@ class TortoiseSDK:
         # predicate at all, and Event/Object provenance goes through a separate
         # `references` writer, never this door's `extractedFrom`. (A
         # declared-but-unwireable ref is still reported just above.)
-        if not _source_label:
-            return {}
-        # ⛔ NO `session_id` BYPASS (review P1). An earlier revision returned
-        # `{}` here on the reasoning that "`create_point` infers `session:<id>`"
-        # (#3263). That inference lives ONLY in `create_point` — and
-        # `create_point` never calls this helper. Its only callers are
-        # `create_entity` and `create_document`, and NEITHER derives or
-        # materializes anything from `session_id`, so a `session_id`-only write
-        # through either door is genuinely UNSOURCED: the bypass silenced the
-        # advisory on exactly the class of write the advisory exists to report.
-        # Sourcedness must be judged by what THIS door will materialize, so a
-        # borrowed capability cannot be counted as provenance the door does not
-        # provide — the same rule the inert-`extractedFrom` branch above
-        # applies. The right fix for a writer that wants that inference is the
-        # message's advice, not a silent exemption.
         _sid = props.get("session_id")
         _sid_hint = (
-            " (A `session_id` was supplied, but only `create_point` derives a "
-            "source from one; this door does not. Pass "
-            "extractedFrom='session:<session_id>' explicitly.)"
+            " (A `session_id` was supplied, but this door does not derive a "
+            "source from one; pass extractedFrom='session:<session_id>' "
+            "explicitly.)"
             if isinstance(_sid, str) and _sid.strip() else ""
         )
         # NOTE: no analogous hint for `sourceKind`. It IS still present in
         # `props` here, but it is not materializable — the WRITE's passthrough
         # discards it (`projection/entities.py::_SOURCE_HANDLED`) and no
         # SET clause writes it (`_upsert_document`/`_upsert_source`) — so it
-        # cannot buy silence. There is deliberately no branch keyed on it; the
-        # caller is told in the door's docstring that `sourceKind` is not
-        # stored on these nodes.
-        # No `sourceKind` branch (review P1 in round 7). An earlier revision
-        # treated a declared `sourceKind` as provenance on a document and
-        # returned `{}` — on the D10 reasoning that a document IS a `:Source`.
-        # MEASURED on the head tree: NEITHER document door stores it.
-        # `sourceKind` is in `projection/entities.py::_SOURCE_HANDLED` and
-        # is denied the document upsert's open passthrough, and
-        # `_upsert_document`'s fixed SET clause never writes it — so a document
-        # created through either door with `sourceKind` only ends with no
-        # `sourceKind` property, no separate `:Source` and no edge. Keying
-        # silence on a property the write DISCARDs is the third
-        # borrowed-capability bypass on this function (after `session_id` and
-        # the unconditional `sourceKind`) and it silenced a genuinely
-        # unprovenanced write. There is now no branch here: only a materialized
-        # `extractedFrom` counts.
+        # cannot buy silence. There is deliberately no branch keyed on it.
+        #
+        # ── no_source: NOW GIVEN FOR EVERY TYPE (#15144) ─────────────────────
+        # ⛔ THE REVERSAL, and why the old argument is no longer true. This
+        # branch used to `return {}` for subject/object/event on the reasoning
+        # that `no_source`'s remedy named `extractedFrom='session:<id>'` — a fix
+        # only `create_point` honours, so on an entity the advisory would swap
+        # one inert note for another. That reasoning was RIGHT about the remedy
+        # and wrong to conclude the advisory must be silent: the gap is real on
+        # every type (a node nothing can walk up to its source cannot be served
+        # as evidence, §S6), and what was missing was a remedy the door could
+        # PERFORM. The door now accepts `source={'url': …}` inline and wires the
+        # :Source itself, so the remedy is real everywhere and the note is no
+        # longer noise. Keeping the silence would now HIDE a fixable gap.
         node_id = node.get("id") or node.get("eventId")
-        return self._no_source_advisory(node_id, hint=_sid_hint)
+        return self._no_source_advisory(node_id, hint=_sid_hint,
+                                        entity_type=entity_type)
 
     # ── Write nudges (epic #888 W2 — nudge, don't enforce) ───────────
 
@@ -59150,42 +59417,209 @@ class TortoiseSDK:
         tokens = {w for w in re.findall(r"[a-z0-9]{4,}", (text or "").lower())}
         if not tokens:
             return []
-        proj = self._get_proj()
-        excluded = set(exclude_ids or [])
-        rows = proj.g.query(
-            "MATCH (n:Point) WHERE NOT n.id IN $ex "
-            "RETURN n.id, n.content, n.name, n.label, n.is_operator LIMIT 400",
-            params={"ex": list(excluded)},
-        ).result_set
-        scored = []
+        scored = self._connection_candidates(
+            {"written": text}, exclude_ids=exclude_ids, limit=limit)
+        return [
+            {"candidate": row["candidate"],
+             "suggested_relation": row["relation"],
+             "reason": row["reason"]}
+            for key in ("supports", "contradicts")
+            for row in scored["stored"][key]
+        ][:limit]
+
+    #: Words that MARK a claim as the negative half of a pair. A contradiction
+    #: needs the mark on ONE side only — a marker on both sides is agreement
+    #: ("X is unsafe" vs "Y is unsafe" is not a conflict), and the pre-#15144
+    #: heuristic fired on either side, which is why its NAND suggestions were
+    #: noise on any claim containing "not".
+    _NEGATION_MARKERS = ("not ", "n't", "never", "no longer", "cannot",
+                         "contradict", "disagree", "opposite", "invalid",
+                         "incorrect", "false claim", "fails to", "refut")
+
+    def _connection_report(self, texts: dict, *, exclude_ids=None,
+                           limit: int = 3, batch: dict | None = None) -> dict:
+        """``#15144`` — S5's TWO jobs, as structure rather than one blob.
+
+        ``EXTRACTOR-V4-ARCHITECTURE`` §S5 says the connect step does two things
+        that look similar and are not: **Job 1** wires this batch's own story,
+        and **Job 2** compares the batch against what is stored. They fail
+        differently (a quality problem in the reading vs. a correctness problem
+        in the graph) and §4.4 says reporting both through one channel is the
+        defect — so the reply carries them under two keys, each with its own
+        honest coverage, instead of the flat ``nudges`` list the write doors
+        used to emit.
+
+        ``stored`` — Job 2. Candidates from the STORED graph for the text(s)
+        this write put down, split by the relation they suggest:
+        ``supports`` (IMPL), ``contradicts`` (NAND), ``supersedes``. Every row
+        names its ``candidate``, the ``relation`` to write, the ``score`` and a
+        ``reason`` in terms of strings the caller supplied. ``checked`` states
+        what the scan actually covered, so a bounded read cannot read as a
+        complete one (§4.4 I2: silent absence is never an outcome).
+        ``supersedes`` is an OBJECT, not an empty list, while no detector exists:
+        an empty list would claim "nothing supersedes" about a question never
+        asked (AX §2: never flatten different facts into one label).
+
+        ``batch`` — Job 1, only meaningful when the caller passes ``batch``
+        (``write_knowledge_batch``); a single write says so rather than
+        pretending it checked.
+
+        ⛔ ADVISORY, NEVER A GATE. Nothing here refuses, blocks or changes what
+        was stored (#1934).
+
+        ⛔ COST (``#11796`` / ``#13436``): ONE bounded scan per CALL, not per
+        written item. The pre-#15144 ``ingest`` block ran a 400-row scan for
+        EVERY written point and scored it against the literal string
+        ``"related"``, so it cost N scans and could only ever match points whose
+        content contains that English word. ``written`` may carry several texts
+        (the batch's own items); the scan is issued once and each row is scored
+        against the best-matching text.
+        """
+        written = {key: value for key, value in (texts or {}).items()
+                   if isinstance(value, str) and value.strip()}
+        report: dict = {
+            "stored": {
+                "supports": [],
+                "contradicts": [],
+                "supersedes": {
+                    "available": False,
+                    "reason": (
+                        "no supersession detector runs on the write path — "
+                        "deciding that a stored claim is REPLACED (rather than "
+                        "in tension with a new one) is a judgement with no "
+                        "mechanical reading here, and §5/§5a place the "
+                        "detection outside this door. This is not 'nothing "
+                        "supersedes': the question was not asked."),
+                },
+                "checked": {
+                    "rows_scanned": 0,
+                    "scan_cap": 400,
+                    "truncated": False,
+                    "method": "token-overlap over :Point name/content/label",
+                    "inputs": sorted(written),
+                },
+            },
+            "batch": batch if batch is not None else {
+                "checked": False,
+                "reason": (
+                    "a single write has no batch — wiring the batch's own "
+                    "story (S5 Job 1) is the batch door's job "
+                    "(write_knowledge_batch)"),
+            },
+        }
+        if not written:
+            report["stored"]["checked"]["reason"] = (
+                "the write carried no text to compare (no point content and no "
+                "entity name)")
+            return report
+        tokenised = {key: {w for w in re.findall(r"[a-z0-9]{4,}", value.lower())}
+                     for key, value in written.items()}
+        tokenised = {key: value for key, value in tokenised.items() if value}
+        if not tokenised:
+            report["stored"]["checked"]["reason"] = (
+                "no token of 4+ characters in the written text — a token-overlap "
+                "scan cannot compare it")
+            return report
+        excluded = {i for i in (exclude_ids or []) if i}
+        try:
+            rows = self._get_proj().g.query(
+                "MATCH (n:Point) WHERE NOT n.id IN $ex "
+                "RETURN n.id, n.content, n.name, n.label, n.is_operator "
+                "LIMIT 400",
+                params={"ex": sorted(excluded)},
+            ).result_set
+        except Exception as exc:  # noqa: BLE001 — advisory must never fail a write
+            report["stored"]["checked"]["reason"] = (
+                f"the stored graph could not be read ({exc.__class__.__name__}), "
+                "so no comparison happened — this is NOT 'nothing connected'")
+            return report
+        report["stored"]["checked"]["rows_scanned"] = len(rows)
+        report["stored"]["checked"]["truncated"] = len(rows) >= 400
+        supports: list[dict] = []
+        contradicts: list[dict] = []
         for nid, content, pname, plabel, is_op in rows:
             if not nid or nid in excluded:
                 continue
             blob = " ".join(str(x) for x in (pname, content, plabel) if x)
-            wt = {w for w in re.findall(r"[a-z0-9]{4,}", blob.lower())}
-            overlap = len(tokens & wt)
-            if not overlap:
+            row_tokens = {w for w in re.findall(r"[a-z0-9]{4,}", blob.lower())}
+            if not row_tokens:
                 continue
-            if is_op:
-                rel = "mitigate"
-            elif any(m in (text or "").lower() or m in blob.lower()
-                     for m in self._NUDGE_NAND_MARKERS):
-                rel = "NAND"
-            else:
-                rel = "IMPL"
-            scored.append({
+            best_key, best_overlap = None, 0
+            for key, words in tokenised.items():
+                overlap = len(words & row_tokens)
+                if overlap > best_overlap:
+                    best_key, best_overlap = key, overlap
+            if not best_key:
+                continue
+            row_neg = any(m in blob.lower() for m in self._NEGATION_MARKERS)
+            call_neg = any(m in written[best_key].lower()
+                           for m in self._NEGATION_MARKERS)
+            row = {
                 "candidate": nid,
-                "suggested_relation": rel,
-                "score": overlap,
-                "reason": f"{overlap} shared term(s) with {text[:40]!r}",
-            })
-        scored.sort(key=lambda r: (-r["score"], r["candidate"]))
-        return [{k: r[k] for k in ("candidate", "suggested_relation", "reason")}
-                for r in scored[:limit]]
+                "score": best_overlap,
+                "matched_input": best_key,
+                "reason": (
+                    f"{best_overlap} shared term(s) with {best_key!r}"),
+            }
+            if is_op:
+                # An operator holds a MITIGATION; it is neither supported nor
+                # contradicted by the new claim — it is the thing to write a
+                # mitigate edge THROUGH, which the reply says separately.
+                row["relation"] = "mitigate"
+                row["reason"] += "; this Point is an operator (a mitigation anchor)"
+                supports.append(row)
+            elif row_neg != call_neg:
+                # Exactly ONE side is marked — the shape of a real tension.
+                # A mark on both sides is agreement, not a contradiction.
+                row["relation"] = "NAND"
+                row["reason"] += (
+                    "; one side is marked negative and the other is not")
+                contradicts.append(row)
+            else:
+                row["relation"] = "IMPL"
+                supports.append(row)
+        for bucket in (supports, contradicts):
+            bucket.sort(key=lambda r: (-r["score"], r["candidate"]))
+        report["stored"]["supports"] = supports[:limit]
+        report["stored"]["contradicts"] = contradicts[:limit]
+        return report
+
+    def _connection_candidates(self, texts: dict, *, exclude_ids=None,
+                              limit: int = 3) -> dict:
+        """The stored-graph half of :meth:`_connection_report` (Job 2 alone).
+
+        Kept as its own name because ``_nudge_candidates`` is the shape the
+        write doors' replies have always carried and other doors still call it;
+        this is the same scan with the structured envelope.
+        """
+        return self._connection_report(texts, exclude_ids=exclude_ids,
+                                       limit=limit)
+
+    @staticmethod
+    def _nudges_from(connections: dict, *, limit: int = 3) -> list[dict]:
+        """The legacy ``nudges`` list, derived from ONE structured report.
+
+        ``nudges`` is in ``INGEST_CONTRACT.md`` §2.2's response key set, so the
+        key stays — but it is now a VIEW of ``connections.stored`` rather than a
+        second, independently-worded scan. Two spellings of one advisory is how
+        the ``#11796`` placeholder stayed unexamined.
+        """
+        stored = (connections or {}).get("stored") or {}
+        out: list[dict] = []
+        for key in ("supports", "contradicts"):
+            for row in stored.get(key) or []:
+                out.append({
+                    "candidate": row["candidate"],
+                    "suggested_relation": row["relation"],
+                    "reason": row["reason"],
+                })
+        out.sort(key=lambda r: r["candidate"])
+        return out[:limit]
 
     def _absorbed_point_write(self, t: str, name: str, props: dict, *,
                               is_episodic: bool | None = None,
-                              guard: object | None = None) -> dict:
+                              guard: object | None = None,
+                              inline_source: dict | None = None) -> dict:
         """The `type="point"` and `type="diary"` arms of `create_entity` (#11609).
 
         `tortoise_create_point` and `tortoise_diary_write` retire FORWARD into
@@ -59294,11 +59728,13 @@ class TortoiseSDK:
             }
         _point_identity["id"] = _point_identity.get("id") or point.get("id")
         return self._absorbed_point_result(
-            point, name, guard, identity=_point_identity)
+            point, name, guard, identity=_point_identity,
+            provenance=self._wire_inline_source(point, t, inline_source))
 
     def _absorbed_point_result(self, point: dict, text: str,
                                guard: object | None = None,
-                               identity: dict | None = None) -> dict:
+                               identity: dict | None = None,
+                               provenance: dict | None = None) -> dict:
         """The container's reply for a POINT-shaped arm (#11609).
 
         The two arms that relay to `create_point` (`type="point"` and
@@ -59327,12 +59763,15 @@ class TortoiseSDK:
         """
         node = dict(point)
         advisories = node.pop("advisories", None)
+        _conn = self._connection_report({"written": text},
+                                        exclude_ids=[node.get("id")])
         return {
             "node": node,
             **_kind_guard_payloads(guard),
             **({"identity": identity} if identity else {}),
-            "nudges": self._nudge_candidates(
-                text, exclude_ids=[node.get("id")]),
+            **({"provenance": provenance} if provenance else {}),
+            "connections": _conn,
+            "nudges": self._nudges_from(_conn),
             **({"advisories": advisories} if advisories else {}),
         }
 
