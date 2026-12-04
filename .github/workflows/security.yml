@@ -4,8 +4,8 @@
 #   `python-ci-gate` is already this repo's critical path. Every job here is
 #   INDEPENDENT of the test suite — it needs a checkout and nothing else — so as a
 #   separate workflow it runs in parallel with `python-ci` and adds no serial time
-#   to a PR. It also keeps the security surface reviewable in one file instead of a
-#   5,831-line one.
+#   to a PR. It also keeps the security surface reviewable in one 100-line file
+#   instead of a 5,831-line one.
 #
 # WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
 # REQUIREDNESS BELOW: detecting is not blocking, and NONE of these three jobs can block a
@@ -53,11 +53,13 @@
 #   gate itself), and dependency-review is pinned to a major tag like the rest of this
 #   repo's actions.
 
-# ⛔ THE FALSE-PASS GUARD IS PINNED BY A TEST, NOT BY THIS COMMENT: the commit-count refusal
-#   and the endpoint resolution in `Scan the change range` are EXECUTED by
+# ⛔ THE FALSE-PASS GUARD IS PINNED BY A TEST, NOT BY THIS COMMENT: the empty-range refusal
+#   (asked of `git rev-list --count`, never of gitleaks' fragment count) and the endpoint
+#   resolution in `Scan the change range` are EXECUTED by
 #   `tests/test_15251_security_baseline.py` (the step's own `run:` body, under bash, with a
 #   stub gitleaks), and every `S` id in `pyproject.toml` is probed there for "exists / not
-#   preview-gated / fires on a planted violation". Delete either half and that suite reds.
+#   preview-gated / fires on a planted violation". The run-level `concurrency.group`'s
+#   event cardinality is pinned there too. Delete any of them and that suite reds.
 name: security
 
 on:
@@ -75,8 +77,19 @@ permissions:
 
 # A superseded PR run is dead weight — cancel it. Never cancel a `main` run: its result
 # is the record for that commit.
+#
+# ⛔ THE GROUP IS KEYED ON THE EVENT, NOT JUST THE REF (#15287 review F2).
+#   `github.ref` is `refs/heads/main` for BOTH `push` to main and `schedule` (and for a
+#   main-based `workflow_dispatch`), so keying on ref alone put the weekly CVE audit in the
+#   same group as every push run. GitHub keeps at most ONE pending run per group and
+#   cancels the previously pending one when a new run queues (docs: "any existing pending
+#   job or workflow in the same concurrency group … will be canceled and the new queued
+#   job or workflow will take its place"), and `cancel-in-progress` is false here for
+#   non-PR events by design — so a push arriving while a run was in progress silently
+#   replaced the queued audit, which then did not run for another week. Nothing reports
+#   that: a run cancelled before it starts is not a red.
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.ref }}
+  group: security-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -130,19 +143,19 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             range="${PR_BASE}..${PR_HEAD}"
             ends="${PR_BASE} ${PR_HEAD}"
-            count_range="${range}"
+            # `A..B`: emptiness is a question git can answer about THIS range.
+            revision_range=1
           elif [ -n "${PUSH_BEFORE:-}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
             range="${PUSH_BEFORE}..${SHA}"
             ends="${PUSH_BEFORE} ${SHA}"
-            count_range="${range}"
+            revision_range=1
           else
             # First push to a branch, or a manual dispatch: scan the tip commit only.
             # `-1 <sha>` rather than `<sha>~1..<sha>` so a root/orphan commit cannot
-            # make the range unparseable. `-1` is a gitleaks log-opt, not a rev-list
-            # range, so the emptiness check is satisfied by construction here.
+            # make the range unparseable.
             range="-1 ${SHA}"
             ends="${SHA}"
-            count_range=""
+            revision_range=0
           fi
           for rev in $ends; do
             if ! git rev-parse --verify --quiet "${rev}^{commit}" >/dev/null; then
@@ -156,25 +169,26 @@ jobs:
           # empty range (`HEAD..HEAD`) BOTH exit 0, print "0 commits scanned" and
           # "no leaks found". A force-pushed-away `before`/`base.sha`, or a base that
           # moved, would therefore produce a GREEN GATE THAT LOOKED AT NOTHING — the one
-          # outcome worse than a red.
+          # outcome worse than a red. The endpoint resolution above refuses the first;
+          # `git rev-list --count` refuses the second.
           #
-          # ⛔ THE EMPTINESS TEST IS `git rev-list --count`, NOT gitleaks' OWN COUNT LINE.
-          # Those are different numbers and only one of them answers the question.
-          # gitleaks populates its commit map PER FRAGMENT (detect/detect.go: `addCommit` is
-          # called from the fragment callback), so a commit with no textual additions —
-          # delete-only, rename-only, binary-only, a lockfile replaced wholesale — is
-          # reported as "0 commits scanned" while the RANGE legitimately holds commits.
-          # Gating on that number would false-RED an honest PR, which is how a gate gets
-          # bypassed. `git rev-list --count` counts commits, which is the thing we asked.
-          # gitleaks' own line is still required to be PRESENT (a scan that printed nothing
-          # did not run) and is reported in the message — never used as the emptiness test.
-          if [ -n "${count_range}" ]; then
-            commits=$(git rev-list --count "${count_range}")
+          # ⛔ AND THE EMPTINESS TEST CANNOT BE GITLEAKS' OWN COUNT (#15287 review F1).
+          #   `scanned` is `len(commitMap)`, which counts only commits that yielded a
+          #   FRAGMENT (`detect/detect.go:262`, added at `:218`/`:221`) — and
+          #   `sources/git.go:323` skips every deleted file while `:329` skips
+          #   non-archive binaries, so a delete-only, rename-only or image-only PR
+          #   reports `0 commits scanned` and exits 0. gitleaks prints that caveat itself
+          #   one line below the count (`detect.go:263`: "this number might be smaller than
+          #   expected due to commits with no additions"). A `>= 1` gate on it therefore
+          #   REFUSED legitimate PRs — a screenshot refresh, a dead-file deletion, a docs
+          #   move — and would have hard-blocked them the moment #15291 made this job a
+          #   required check. The count is REPORTED, never used as the emptiness test.
+          if [ "$revision_range" = 1 ]; then
+            commits=$(git rev-list --count "${range}")
             if [ "$commits" -lt 1 ]; then
-              echo "::error::range ${range} resolves to 0 commits — a green result here would be meaningless"
+              echo "::error::range ${range} is empty (0 commits) — a green result here would be meaningless"
               exit 1
             fi
-            echo "range ${range} holds ${commits} commit(s)"
           fi
 
           log=$(mktemp)
@@ -182,14 +196,15 @@ jobs:
           gitleaks git --redact --no-banner --log-opts="${range}" --verbose >"$log" 2>&1 || rc=$?
           cat "$log"
 
+          # ⛔ NO COMMIT COUNT AT ALL = THE SCAN DID NOT RUN (missing binary, refused
+          #   invocation). Fail closed on that. A count of ZERO is a legitimate result for
+          #   a range whose commits add no line, and is only reported.
           scanned=$(grep -oE '[0-9]+ commits? scanned' "$log" | grep -oE '^[0-9]+' | head -1 || true)
           if [ -z "${scanned:-}" ]; then
             echo "::error::gitleaks reported no commit count — the scan did not run"
             exit 1
           fi
-          # Reported, deliberately NOT gated: see the note above on why this number can be 0
-          # for a range that holds commits.
-          echo "gitleaks examined ${scanned} commit fragment(s)"
+          echo "scanned ${scanned} commit(s)"
           exit $rc
 
   dependencies:
