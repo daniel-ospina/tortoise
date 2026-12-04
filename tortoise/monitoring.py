@@ -4545,20 +4545,26 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: + read(8.0)`` ≈ 16.2 s — still outside the caller's 10 s budget, and NOT what
 #: this constant fixes.  ⛔ The 8.6-10.2 s figure quoted below is that graph-leg
 #: span measured on the 128-deep burst (queue plus event-loop parking);
-#: ``pre_submit_overhead`` is a different, smaller quantity (the handler-side cost
-#: the pin charges, 0.152 s at rest) and the two must not be spelled with one
+#: ``pre_submit_overhead`` is a different, smaller quantity (the pre-submission
+#: path cost as measured at the auth stack — a FLOOR, because a 401 refusal never
+#: enters a handler) and the two must not be spelled with one
 #: word. Bounding the READ lane's own backlog is the same class of fix and is
 #: deliberately NOT done here (it is a different lane, a different bound, and its
 #: own measurement) — this constant does not fix the read leg's total, only its
 #: first hop. And #4055's cold-setup re-arm re-awaits the read submission under a
 #: FRESH 8 s bound, so the worst case there is
 #: ``graph + pre_submit_overhead + drain + 16 s``. What makes the graph lane the
-#: one to fix FIRST is that it has NO bound that fits inside the caller's
-#: remaining budget: the read lane's 8 s does while the pre-submission overhead is
-#: cheap (8 < 10 - pre_submit_overhead), whereas this lane's is 30 s, and the two call
+#: one to fix FIRST is its BOUND, not its first hop: 30 s cannot fit inside the
+#: caller's 10 s budget behind ANY first hop, whereas the read lane's 8 s does fit
+#: the budget ON ITS OWN — its total misses because its first hop is a graph-pool
+#: submission, i.e. exactly the thing this constant bounds. ⛔ An earlier cut of
+#: this sentence compared ``8 < 10 - pre_submit_overhead`` as if the handler-side
+#: cost were a read route's whole pre-submission cost, which contradicts the
+#: sixteen-second total computed above; the two cannot both stand, and the total
+#: is the measured one. And the two call
 #: sites that DO pass a 10 s override (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still
 #: cannot win, because both bounds start at submission — AFTER the pre-submission
-#: overhead has already spent part of the budget. So the discriminating quantity is the BOUND
+#: path has already spent part of the budget. So the discriminating quantity is the BOUND
 #: VALUE against the budget that remains, not the clock alone (both lanes share
 #: that clock) and not the 30 s figure in isolation.
 #:
@@ -4601,8 +4607,9 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: and 16 is taken as the LARGEST — the budget forces it, not a preference.
 #: ⛔ That 8.0 s is the LANE's share, not the caller's whole wait: the same
 #: request also pays its ``pre_submit_overhead`` (the 401 auth-stack control:
-#: 0.148 s measured p50 DURING the burst, 0.152 s at rest — the larger figure is
-#: the one the pin charges, see ``_PER_REQUEST_OVERHEAD_S``) and its
+#: 0.148 s measured p50 DURING the burst, 0.152 s at rest — a FLOOR on this path,
+#: since a 401 refusal never enters a handler; the larger figure is the one the pin
+#: charges, see ``_PER_REQUEST_OVERHEAD_S``) and its
 #: post-submission retrieval (<= 0.92 s
 #: measured), so ~9.1 s of the 10 s budget is
 #: spent and the true request-level headroom is ~0.9 s. Stated because the 2 s is
@@ -4626,8 +4633,8 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: refused regardless of how cheap it is. In the unit a user feels, a dashboard
 #: Overview load is ~3 graph submissions (``/v1/team``, ``/v1/sessions``,
 #: ``/v1/points``), so **the 9th concurrent Overview load begins losing reads to a
-#: 503** — on work that costs 0.63-0.79 s in the second at-rest window this block
-#: quotes (0.60-0.78 s in the first; the same quantity, two windows). The
+#: 503** — on work that costs 0.60-0.78 s at rest (the first of the two at-rest
+#: windows this block quotes). The
 #: alternative it replaces is stated
 #: PER REGIME, because one sentence cannot describe both: in the saturated arm the
 #: tail was already failing (2 `504` + 6 `429` of 40 in arm 1, 8 `504` in arm 2),

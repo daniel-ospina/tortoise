@@ -61,9 +61,9 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 #: The part of the caller's 10 s budget this pin does NOT model, charged back
 #: explicitly so the pin cannot certify a depth that only fits if the overhead is
 #: free: ``pre_submit_overhead`` plus the post-submission retrieval <= 0.92 s
-#: (measured). ⛔ ``pre_submit_overhead`` is the HANDLER-SIDE cost (nearest
-#: reading: the 401 auth-stack control — a request with an invalid bearer,
-#: refused before it reaches any graph lane), and it is NOT the 8.6-10.2 s
+#: (measured). ⛔ ``pre_submit_overhead`` is the PRE-SUBMISSION PATH cost as
+#: measured at the auth stack — a FLOOR on that path, because a 401 refusal never
+#: enters a handler — and it is NOT the 8.6-10.2 s
 #: ``pre_handler`` span the header quotes for the 128-deep burst: that one is a
 #: GRAPH-POOL wait (queue plus event-loop parking), and for a read route it is a
 #: SEQUENTIAL FIRST HOP, not a double count of this term — the read leg submits
@@ -71,10 +71,13 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 #: subject (one graph submission); charging it nowhere is why the read lane's
 #: total is stated as a residual in ``CONTROL_PLANE_GRAPH_BACKLOG`` instead.
 #: ⛔ The term is the AT-REST reading (0.152 s), not the smaller during-burst one
-#: (0.148 s): this is a charge for overhead the pin does not model, so it takes
-#: the pessimistic of the two — labelled here because the two figures sit one
+#: (0.148 s): this is a charge for the pre-submission path, so it takes
+#: the pessimistic of the two readings available — labelled here because the two
+#: figures sit one
 #: screen apart and "0.148 s at rest" was wrong in both directions (it is the
-#: burst reading).
+#: burst reading). ⛔ It is a FLOOR, not the whole path: the control is a 401
+#: refusal, which never enters a handler, so any handler-side work a real request
+#: does is NOT in this number.
 #: ⛔ Without this term the pin's
 #: own request-total rule could hold at the LANE level while the REQUEST total
 #: exceeded the budget — a narrow band of drain floors, but exactly the false PASS
