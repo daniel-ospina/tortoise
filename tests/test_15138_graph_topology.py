@@ -177,6 +177,36 @@ def test_the_reconcile_gives_the_ACL_the_rows_own_graph_name(monkeypatch):
         f"sites of this claim have drifted (captured: {captured!r})")
 
 
+def test_the_reconcile_COUNTS_a_row_defect_instead_of_reporting_it_reconciled(monkeypatch):
+    """A refusal must be VISIBLE in the reconcile report (#15138 round 17, P3).
+
+    `_sweep_graph_list` marks a row `_invalid` when its namespace is id-shaped or embeds another
+    graph's id — a class of ACTIVE custom graphs this rebuild never attempts. Before this PR the arm
+    was reachable only for a row missing id/namespace, and a refusal reported as `status: reconciled`
+    with `errors: []` is invisible to the DR operator who just ran the step. Measured: deleting the
+    `row_defects += 1` bookkeeping left 420 tests green, so the reporting the comment promises was
+    prose. This pins the count AND the named reason.
+    """
+    import tortoise.hosted_api as ha
+
+    monkeypatch.setattr(ha, "_backup_config_safe", lambda: object())
+    monkeypatch.setattr(ha, "_control_plane_source", lambda: object())
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_eligible_orgs", lambda source: [ORG])
+    monkeypatch.setattr(
+        "tortoise.backup_sweep._sweep_graph_list",
+        lambda source, org_id: [{"graph_id": GID, "kind": "custom",
+                                 "namespace": GID, "graph_name": GID,
+                                 "_invalid": True,
+                                 "_invalid_reason": f"{GID} is a graph ID, not a graph name"}])
+
+    summary = ha._reconcile_acl_users_sync()
+    org = summary["results"][ORG]
+    assert org["row_defect_skipped"] == 1, org
+    assert org["row_defect_reasons"] == {
+        f"{GID} is a graph ID, not a graph name": 1}, org
+    assert org["errors"] == [], org
+
+
 def test_the_acl_seam_ABSORBS_the_declared_namespace(monkeypatch):
     """The OTHER END of the two call sites above (#15138 round 10, P2).
 

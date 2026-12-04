@@ -13328,7 +13328,10 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # while "holds the same keys" was refused — the drift the hoist exists to prevent.
     # ⛔ `has|have` TOO (#15138 round 16, P2): "the `durations` map HAS the same keys as `main`'s" is
     # the possessive spelling of the same claim and only `hold|contain` were read.
-    rf"|\b(?:hold|contain|has|have)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
+    # ⛔ `carry|carries` TOO (#15138 round 17, P3): it is this block's OWN verb ("each carries a
+    # flat-2.0 `durations` row"), so reading the family by enumerated spelling landed one verb short
+    # of its own rule — "the map carries the same keys as `main`'s" was accepted.
+    rf"|\b(?:hold|contain|carry|carries|has|have)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
     r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?'s"
     r"|\bcompares?\s+EQUAL\s+to\b"
     # ⛔ THE IDENTITY VERBS (#15138 round 13, P1): `equal`, `equals`, `agree`, `untouched`,
@@ -13392,6 +13395,16 @@ _SENTENCE_BREAK_RE = re.compile(r"(?<!\d)\.(?!\d)(?=\s|$)|[;?!]")
 #: "every file in `fast_pool()` is identical to `main`'s" must RED even though it carries an `every`
 #: and the noun `file` (round 12 measured it accepted).
 _PER_KEY_SUBJECT_RE = re.compile(r"\b(?:durations_floors|tier1)\b")
+#: ⛔ A SINGULAR KEY IS A PER-KEY SUBJECT (#15138 round 17, measured on the LIVE block): the header
+#: says "its `ep` key alone was identical" — TRUE, a per-key reading — and a subject gate that knew
+#: only the two pinned TABLE names refused the live block. A phrase ending in `key(s)`/`entry` is the
+#: same scope as `durations_floors`: one entry, not the map.
+#: ⛔ BUT NOT "the same keys" (#15138 round 17, measured): "both maps hold the same keys" is a
+#: BLANKET comparison, and reading the noun `keys` as a per-key subject exempted it — the round-5
+#: fixture ("`durations` … IDENTICAL to `main`'s … both maps hold the same keys") went green. The
+#: token before the noun must not be `same`.
+_PER_KEY_NOUN_RE = re.compile(
+    r"(?<!same )(?<!same\s)\b`?\w+`?\s+(?:keys?|entries|entry)\b", re.IGNORECASE)
 _PER_KEY_QUANTIFIER_RE = re.compile(
     r"\b(?:every|each|all)\b[^.;]{0,40}?\bshared\b[^.;]{0,24}?\bkeys?\b"
     r"|\b(?:every|each)\s+keys?\b", re.IGNORECASE)
@@ -13432,13 +13445,31 @@ def _subject_before(text: str, pos: int, window: int = 140) -> str:
 #: different predicate and is NOT read here — it asserts a delta by negation rather than identity, and
 #: folding it in needs its own polarity rule. A lane writing that sentence beside the block's stated
 #: delta would not be caught by this arm (measured 2026-12-04, round 16).
-_BARE_IDENTITY_RE = re.compile(
+#: ⛔ AND THE VERBS THAT CARRY THE ADJECTIVE (#15138 round 17, P2): the block's own retracted
+#: sentence does not use a copula — "leaves the selector untouched" — and `carries identical values`
+#: states the same proposition, so reading only `is|are|was|were|remains` left both green.
+#: ⛔ TWO FAMILIES, because their SUBJECTS sit on opposite sides: a copula is preceded by its subject
+#: ("the MINUTE is identical"), while these verbs are FOLLOWED by theirs ("leaves the selector
+#: untouched"). One window for both read the MINUTE sentence's tail as a subject and refused it.
+_BARE_COPULA_RE = re.compile(
     r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?(?:identical|equal|alike|same|unchanged|"
-    r"untouched)\b", re.IGNORECASE)
+    r"untouched|byte-identical)\b", re.IGNORECASE)
+_BARE_VERB_RE = re.compile(
+    r"\b(?:leaves?|left|keep|keeps|kept)\b[^.;]{0,40}?\b(?:untouched|unchanged|identical|same)\b"
+    r"|\bcarr(?:y|ies)\s+(?:the\s+)?(?:identical|same|equal)\b", re.IGNORECASE)
 #: The subjects a bare identity copula must be ABOUT for it to be a claim about this tree.
+#: ⛔ AND THE SUBJECT LIST WAS A CLOSED LIST TOO (#15138 round 17, P2). The block records TWO claims
+#: as RETRACTED, and both were re-shippable green solely because their subject was not on this list:
+#: "this PR adds no test file and leaves THE SELECTOR untouched" (`config/ci-surfaces.yml` §the
+#: identical-to-`main` claim this note used to carry) and "THE TWO MANIFESTS are byte-identical"
+#: (the §74 note). Both are FALSE on this tree (the pool delta is exactly two rows), and both are
+#: spellings a lane would write because the block wrote them once. The list now carries the block's
+#: own subject vocabulary, and the fixture below un-quotes each recorded-retracted sentence and
+#: requires the arm to RED on it — so the next subject the block admits is graded without a review.
 _GRAPH_SUBJECT_RE = re.compile(
     r"`?durations`?|`?durations_floors`?|`?tier1`?|`?fast_pool\(\)`?|\bpool\b|\bmaps?\b"
-    r"|\bweights\b|\brows?\b", re.IGNORECASE)
+    r"|\bweights\b|\brows?\b|\bselector\b|\bmanifests?\b|\bsurface\s+lists?\b"
+    r"|\bregistrations?\b", re.IGNORECASE)
 
 
 def _is_negated(segment: str) -> bool:
@@ -13467,6 +13498,8 @@ def _is_per_key_reading(subject: str, tail: str = "") -> bool:
             return True
         if _PER_KEY_SUBJECT_RE.search(segment) and not _CONTRAST_RE.search(segment):
             return True
+        if _PER_KEY_NOUN_RE.search(segment):
+            return True
     return False
 
 
@@ -13481,10 +13514,16 @@ def _zero_delta_claim_in(text: str):
     tests, so no spelling can arrive on a path that skips them.
     """
     candidates = list(_ZERO_DELTA_CLAIM_RE.finditer(text))
-    for bare in _BARE_IDENTITY_RE.finditer(text):
-        # the subject gate: a copula about "the MINUTE" is not a claim about this tree's maps.
-        if _GRAPH_SUBJECT_RE.search(_subject_before(text, bare.start())):
-            candidates.append(bare)
+    # the subject gate: a copula about "the MINUTE" is not a claim about this tree's maps — its
+    # subject precedes it, so only the text BEFORE the match is read.
+    for copula in _BARE_COPULA_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(_subject_before(text, copula.start())):
+            candidates.append(copula)
+    # …and the verb forms are followed by their subject ("leaves the SELECTOR untouched"), so both
+    # sides are read — the round-17 retracted sentence is exactly this shape.
+    for verb in _BARE_VERB_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(text[max(0, verb.start() - 40):verb.end() + 80]):
+            candidates.append(verb)
     for match in sorted(candidates, key=lambda m: m.start()):
         subject = _subject_before(text, match.start())
         if _is_negated(subject):
@@ -13493,7 +13532,15 @@ def _zero_delta_claim_in(text: str):
         # claim names its subject AFTER the quantifier, so a scope test that only reads the text
         # before the match refused the per-key form ("no difference between `durations_floors` here
         # and `main`'s") while accepting the same claim spelled with `identical`.
-        if _is_per_key_reading(subject, text[match.end():match.end() + 90]):
+        # ⛔ THE TAIL IS READ ONLY FOR A QUANTIFIER-LED CLAIM (#15138 round 17, measured): a
+        # `no difference BETWEEN X and Y` claim names its subject after the quantifier, so its tail
+        # must be read — but doing that for every claim let the NEXT clause's per-key qualifier
+        # exempt a blanket one ("… IDENTICAL to `main`'s … both maps hold the same keys, no key
+        # changed value" went green on the strength of the second clause).
+        tail = (text[match.end():match.end() + 90]
+                if re.match(r"(?:no|zero|none|nothing)\b", match.group(0), re.IGNORECASE)
+                else "")
+        if _is_per_key_reading(subject, tail):
             continue
         return match
     return None
@@ -13793,6 +13840,37 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
             "this block does not make, and a guard that reds on true prose pushes the repair onto "
             "the wrong sentence")
+
+
+def test_every_sentence_the_block_records_as_RETRACTED_is_refused():
+    """The arm must REFUSE the claims the header itself records as false (#15138 round 17, P2).
+
+    ⛔ This is the closure for the whole "closed list" class, and it came out of a measured failure:
+    the block QUOTES two claims as retracted — "this PR adds no test file and leaves the selector
+    untouched" and "the two manifests are byte-identical" — and BOTH re-shipped green, because the
+    bare-copula family's subject gate was a hand-written list that did not contain `selector` or
+    `manifest`. Adding the two words would fix those two sentences and leave the third. Un-quoting
+    what the block already calls false is a fixture that grades the NEXT subject the block admits,
+    with no review needed: whatever a lane re-ships, the header has already written down why it is
+    wrong, so the arm is required to read it.
+    """
+    live = cs.MANIFEST.read_text(encoding="utf-8")
+    delta = " The pool gains TWO rows over `origin/main`.\nfast_shards: 11\n"
+    recorded = [
+        # the block's own retraction register: each of these is quoted as a claim that is FALSE here
+        "this PR adds no test file and leaves the selector untouched.",
+        "the two manifests are byte-identical.",
+        "the pool and the parse on this tree compare EQUAL to `main`'s.",
+    ]
+    for sentence in recorded:
+        assert _zero_delta_contradiction(_emission_block_header(sentence + delta)) is not None, (
+            f"the header records this as RETRACTED, and the arm accepts it re-shipped: {sentence!r} "
+            "— a lane restoring the sentence the block already refuted would pass this gate")
+    # …and the block records them, so this fixture is not inventing sentences
+    for fragment in ("leaves the selector untouched", "manifests are byte-identical"):
+        assert fragment in live, (
+            f"this fixture quotes {fragment!r} as a sentence the block records as retracted, but the "
+            "block no longer carries it — update the fixture with the sentence that replaced it")
 
 
 #: The ISSUE shorthand a row item may be spelled with — `` `#14560`'s `` — and the rule the block
