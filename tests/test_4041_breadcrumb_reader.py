@@ -222,8 +222,8 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       bounds it is the store.  On the embedded lane that is a 10 s socket
       timeout, fail-closed by default and with no ``off`` opt-out
       (`tortoise/projection/__init__.py:729`, `:923`-`:929`), plus one retry
-      (`:780`) and a 2 s connect bound with a sub-second backoff (`:713`,
-      `:781`-`:782`) — over the four reads the digest issues
+      (`:780`) and a 2 s connect bound with a sub-second backoff (`:734`,
+      `:802`-`:803`) — over the four reads the digest issues
       (`tortoise/sdk.py:40754`-`40776`) that is ≈ 4 × 2 × 10 s ≈ 80 s typical
       and a little more at worst, either way PAST this 60 s bound, which is the
       case `session-start.sh:756`-`:757` names.
@@ -232,7 +232,7 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       `TORTOISE_DB_SOCKET_TIMEOUT` an operator
       CAN switch off (`:133`-`:134`) — where it outlives the bound, the extent
       is the operator's: a finite value is capped at the knob's own 600 s
-      ceiling (`_DB_TIMEOUT_MAX_PER_LANE_S`, `:754`; above it the knob fails
+      ceiling (`_DB_TIMEOUT_MAX_PER_LANE_S`, `:760`; above it the knob fails
       loud rather than clamping, `:175`-`:179`), and unbounded only under that
       documented `none`/`off`/`0` opt-out.
       The BACKGROUNDED install-probe beacon (`session-start.sh:786`) is the
@@ -248,7 +248,7 @@ def _kill_hook_tree(proc: subprocess.Popen) -> str:
       when both its arms miss (`:687`-`:698` has no `else`, and a stall in the
       `-d` test at `:690` is already inside the function with no child yet),
       and the beacon does not exist at all unless `_probe_reachable` passed
-      (`:781`).  Nor is the group limited to them: `_record_hook_run` — called
+      (`:802`).  Nor is the group limited to them: `_record_hook_run` — called
       after `:801`, at `:809` — has two command substitutions (`:519`, `:520`,
       the second exec'ing `date`) and a `mkdir` (`:521`), so that window
       carries its own short-lived children.

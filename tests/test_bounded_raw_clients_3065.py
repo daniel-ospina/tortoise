@@ -622,6 +622,17 @@ def _nested_mutation_exists(scope: ast.AST, name: str) -> bool:
             return True                     # x.pop / x.clear / x.update
         if isinstance(parent, ast.Subscript) and parent.value is node:
             return True                     # x['k'] = ... / del x['k']
+        # ⛔ AND AN ESCAPE IS A MUTATION IN WAITING (review cycle 7, MEASURED). A nested mention that
+        # STORES the dict somewhere — `H = socket_kwargs`, `o.d = socket_kwargs`,
+        # `class B: d = socket_kwargs`, `return socket_kwargs` — hands the mutator a reference this
+        # scope then passes to the constructor. Measured ACCEPTED before this arm existed:
+        # `class B: d = socket_kwargs` then `B.d.pop(...)` captured `{'host': 'h'}` and no
+        # `socket_timeout`, certified BOUNDED. The DIRECTION differs from a sink, the effect does not.
+        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.AugAssign,
+                               ast.Return)):
+            return True
+        if isinstance(parent, (ast.Tuple, ast.List, ast.Set, ast.Dict)):
+            return True                     # bundled into a container, then read out and mutated
     return False
 
 
@@ -844,8 +855,15 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     ⛔ THE RESIDUAL, STATED RATHER THAN IMPLIED: this is a STATIC scan, so it
     cannot see a mutation performed through a string-keyed dynamic write
     (``globals()["socket_kwargs"] = {}``, ``sys.modules``, ``eval``) or through
-    C. Every shape the AST exposes is refused; those are not, and no fixture
-    here claims otherwise. The enumerated class is the contract.
+    C. ⛔ AND IT IS NOT TRUE THAT "every shape the AST exposes is refused" — an
+    earlier cut of this paragraph claimed exactly that, and review cycle 7
+    measured it false: a nested-scope ESCAPE (a class-body capture, a
+    ``return socket_kwargs``, an attribute store) hands a mutator a reference
+    this scope then passes to the constructor. Those ARE refused now
+    (``_nested_mutation_exists`` grades sinks and escapes), but the claim is a
+    statement about a LIST, not a proof over the AST: the enumerated class is
+    the contract, and a shape nobody has thought of yet is a residual rather
+    than a contradiction. Say so rather than asserting closure.
     """
     if scope is None:
         return False
@@ -1702,18 +1720,66 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
     # ⛔ A `global` REBINDING, the arm that had NO fixture (review cycle 6, MEASURED): removing the
     # `global`/`nonlocal` refusal left this whole test GREEN, yet it is load-bearing — without it
     # this shape is ACCEPTED and the constructor receives `{}`.
+    #
+    # ⛔ THE POISONER IS AT MODULE SCOPE ON PURPOSE (review cycle 7, MEASURED): the first cut of this
+    # fixture nested it inside `f`, so `_nested_mutation_exists` refused the shape and the fixture
+    # went GREEN with the `global` arm DELETED — it pinned the wrong guard, which is the same
+    # "fixture that cannot discriminate" defect it was added to close. At module scope no other arm
+    # sees the rebinding, so this arm is the only refusal, and deleting it REDs.
     assert not _bound_in(
         "socket_kwargs = {}\n"
+        "def poison():\n"
+        "    global socket_kwargs\n"
+        "    socket_kwargs = {}\n"
         "def f():\n"
         "    global socket_kwargs\n"
         "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def poison():\n"
-        "        global socket_kwargs\n"
-        "        socket_kwargs = {}\n"
         "    poison()\n"
         "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `global` rebinding from a nested scope is refused — the construction's local is "
-         "reassigned to `{}` after it was resolved, and this arm is the only thing refusing it")
+        ("a `global` declaration in the construction's own scope is refused — the resolved local "
+         "is reassigned to `{}` by a module-scope poisoner before the client is built, and with "
+         "the poisoner at module scope this arm is the ONLY thing refusing it")
+
+    # ⛔ AN ESCAPE IS A MUTATION IN WAITING (review cycle 7, MEASURED). A nested mention that STORES
+    # the dict hands a mutator a reference the constructor then receives. Measured ACCEPTED before
+    # this arm existed; each captured `{'host': 'h'}` with NO `socket_timeout` while the scan said
+    # BOUNDED.
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    class B:\n"
+        "        d = socket_kwargs\n"
+        "    B.d.pop('socket_timeout', None)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a CLASS-BODY capture is refused — `class B: d = socket_kwargs` is a nested escape, and "
+         "`B.d.pop(...)` then strips the bound from the same dict")
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def stash():\n"
+        "        global H\n"
+        "        H = socket_kwargs\n"
+        "    stash()\n"
+        "    H.pop('socket_timeout', None)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a nested `global H = socket_kwargs` escape is refused"
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def keep(o):\n"
+        "        o.d = socket_kwargs\n"
+        "    keep(O)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "an attribute-store escape (`o.d = socket_kwargs`) from a helper is refused"
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def give():\n"
+        "        return socket_kwargs\n"
+        "    g = give()\n"
+        "    g.pop('socket_timeout', None)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a nested `return socket_kwargs` escape is refused"
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():

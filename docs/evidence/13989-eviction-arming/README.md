@@ -89,10 +89,10 @@ conclusion therefore rests on those tests, not on this run.
 
 ⚠️ **The handle-level guard does NOT refuse today** (`#9124` part 2), so the delete
 through `proj.g` is COUNTED AND LOGGED, not refused. The arming switch is
-`tortoise/projection/__init__.py:4729` `_HANDLE_GUARD_ENFORCES: bool = False`, read
-by BOTH statement doors (`:5365` at `proj.db.select_graph(...)`, `:6558` at
+`tortoise/projection/__init__.py:4735` `_HANDLE_GUARD_ENFORCES: bool = False`, read
+by BOTH statement doors (`:5386` at `proj.db.select_graph(...)`, `:6579` at
 `proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
-`raise`s `DirectCacheWriteRefused` (`:4651`) once armed. ⛔ **Do not grep for that
+`raise`s `DirectCacheWriteRefused` (`:5389`) once armed. ⛔ **Do not grep for that
 name to find its state — read it, or read the census.** Round 12 concluded it was
 "DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches
 nothing **in `tortoise/`** because the declaration carries a `: bool` annotation
@@ -106,13 +106,13 @@ the `*` LITERALLY, so the regex cannot match the line that quotes it (the quoted
 name is followed by a space and then a `*`, never by a run of spaces ending in
 `=`). What matters is whether any match ASSIGNS `True` outside a test, and there is
 none. The census is
-`tortoise/projection/__init__.py:4805` `undeclared_handle_writes()` — the map that
+`tortoise/projection/__init__.py:4811` `undeclared_handle_writes()` — the map that
 today records each violation instead of refusing it. An undeclared `DETACH DELETE`
 at `proj.g` is that violation: the eviction executor writes the cache directly with
 no declared lane. So an arm-shaped fix must hold a handle the guard can SEE (not a
 raw second client, which it is blind to) **and declare a lane**. The LANE is what
 authorises the write, and ⛔ routing through `proj.db.select_graph(...)` is not the
-fix: that is the same door (`:5365`), `:5368` raises on it, and the guard's own
+fix: that is the same door (`:5386`), `:5368` raises on it, and the guard's own
 refusal text names `select_graph` as a FORBIDDEN spelling. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client

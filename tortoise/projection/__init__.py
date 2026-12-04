@@ -415,9 +415,15 @@ def _reinit_shared_server_state_after_fork() -> None:
     that is long-lived and repeatedly forked should not inherit this pool at all;
     that is a separate decision from making the fork safe.
 
-    Every module-global lock added by this package registers the hook
-    (`log.py`, `monitoring.py`, `embedded_lifecycle.py`, `projection_worker.py`);
-    these two were the only ones THIS CHANGE introduced without it.
+    The four module-global locks this package's OTHER fork-safe modules register a
+    hook for are in `log.py`, `monitoring.py`, `embedded_lifecycle.py` and
+    `projection_worker.py`; these two were the only ones THIS CHANGE introduced
+    without one. ⛔ THAT IS NOT A PACKAGE-WIDE CLAIM and must not be read as one
+    (review cycle 7, MEASURED): an AST scan of `tortoise/` finds module-global
+    `threading.Lock()` assignments in 55+ modules with no `register_at_fork` at
+    all — `hosted_api.py` alone holds 41, `sdk.py` 6, `abuse.py` 5 — so "every
+    module-global lock added by this package registers the hook" is false, and an
+    earlier cut of this paragraph said exactly that.
 
     ⛔ THAT IS NARROWER THAN "the only ones missing it", which an earlier cut of
     this docstring claimed and a reviewer falsified. FIVE pre-existing
