@@ -96,6 +96,12 @@ class _Conn:
         self.scoped_by_table = dict(scoped_by_table or {})
         self.rolled_back = 0
         self.closed = 0
+        #: `set_config(..., true)` bounds THIS transaction, so it covers the
+        #: census only while the handle is not autocommit. Nothing in the tool
+        #: may flip it; asserting the property (and not only the SQL spelling)
+        #: is what makes a `conn.autocommit = True` on the measurement path go
+        #: red instead of silently unbounding 24 scans (#15196 review cycle 3).
+        self.autocommit = False
 
     def scoped_for(self, sql: str) -> int:
         """The scoped count for the table this statement names."""
@@ -552,6 +558,12 @@ def test_each_census_statement_is_bounded(armed):
             "the bound must be transaction-local; a session-level SET leaks "
             f"onto the next pooled borrower: {sql!r}")
         assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+    # …and the PRECONDITION that makes `true` cover the census: on an autocommit
+    # handle it would bound only its own statement and the 24 counts would run
+    # unbounded. Pinning the SQL spelling alone left `conn.autocommit = True` on
+    # the measurement path green (measured, #15196 review cycle 3).
+    assert armed["conn"].autocommit is False, (
+        "the measurement must not leave (or put) the handle in autocommit mode")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
     # above compares the default constant with itself, so a tool that ignored
     # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
@@ -746,6 +758,13 @@ def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
     assert "data rows, data tables counted: 0" in text, text
     assert "all data tables" not in text, (
         "a one-table census may not claim it counted every data table", text)
+    # ⛔ An UNCOUNTED table must be reported as absent, never as a zero: `node
+    # rows: 0` here would be the "not-measured filed as a zero" collapse this
+    # tool exists to prevent, and `nodes = … or 0` survived the suite without
+    # this line (#15196 review cycle 3).
+    assert "node rows" not in text, (
+        "`node_identity` was not in the census; the figure must be omitted, "
+        "not printed as 0", text)
 
     # …and the full census still says so.
     armed["scoped_by_table"] = {"node_identity": 1, "point": 1}
