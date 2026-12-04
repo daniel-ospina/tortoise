@@ -141,6 +141,19 @@ version: 1
 # `watchdog_minutes: 27` and `watchdog_headroom: 2.04` did NOT move. Every figure in the
 # sentence above is the emission on THIS tree (`--emit-push-matrix`), not a carried reading;
 # a lane that repacks after this one owes the same re-derivation. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), which is in the pool
+# here AND on `origin/main`, so it is not this delta either — the verb
+# packs six shards at 792.7 s (a, d, f, i, k, l) and six at 792.8 s (b, c, e, g, h, j), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ THIS PR (#15141) is what registered
+# `tests/test_15138_graph_topology.py` (`api` + `core`, with its flat 2.0 `durations` row), and the
+# bins were re-packed twice after that — once by this registration, then again by the forward merge
+# of `origin/main` `0802c9836a` — so the figures above are the emission at the MERGED tree, not a
+# carried reading. `watchdog_minutes: 27` and `watchdog_headroom: 2.04` have not moved across any
+# of those repacks; the split and the est have. A lane that repacks after this one owes the same
+# re-derivation. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
