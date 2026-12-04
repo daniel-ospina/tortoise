@@ -178,9 +178,12 @@ item 5 exists.)
 ## 4. The ordered plan
 
 Order is the safety property; each step's verification is the next step's precondition.
-`{ORG}` = `3326a01ea34ae595d84de5d8f9`. Steps 0–4 run with an operator credential — a
-`team:manage` key plus `graphs:delete` (the MCP key on a lane box holds neither); step 5
-needs the separate internal key (`$INTERNAL_KEY`, `_check_internal`).
+`{ORG}` = `3326a01ea34ae595d84de5d8f9`. Step 0 is an in-app `run_backup_sweep(db=…,
+registry=…, storage=…, config=…)` call, not a bearer key. Steps 1–4 run with an operator
+credential: a `team:manage` key plus `graphs:delete`, and **`keys:manage` for step 3's
+`GET /v1/team/keys`** (`_require_keys_manage` — a scoped key without `keys:manage` 403s; a
+legacy full-access key or a session passes). Step 5 needs the separate internal key
+(`$INTERNAL_KEY`, `_check_internal`).
 
 ### Step 0 — DUMP (blocking, and not a formality)
 
@@ -288,22 +291,40 @@ this as a known divergence — do not open the four-way agreement on paper and t
 away. It is the runbook check for the live instance.
 
 ⛔ **A fourth leg the three above cannot see: cut the new default row over on the RECORD
-lane.** The record cursor is provisioned by the creation doors
-(`record_writer.provision_graph_record`, reached from `_provision_graph`,
-`ensure_default_graph_row` and the two `kind='default'` mint arms) — **a raw operator
-`graphs` row-write is not one of them**, so the promoted row can be born UNCUT: no
-`record_cursor` row, every record the graph writes refused `cursor_not_active`, fail-soft,
-and nothing reds (`record_writer.py:3546-3562`). The remedy is the ARM, not a bare
-`backfill`, which only seeds (`record_writer.uncut_graph_remedy`, `:3279-3332`):
+lane, and verify it with the CURSOR, not with `/health`.** The record cursor is provisioned
+by the creation doors (`record_writer.provision_graph_record`, reached from
+`_provision_graph`, `ensure_default_graph_row` and the two `kind='default'` mint arms) — **a
+raw operator `graphs` row-write is not one of them**, so the promoted row is born UNCUT: no
+`record_cursor` row, every record it writes refused `cursor_not_active`, fail-soft, and
+nothing reds (`record_writer.py:3546-3562`).
+
+⛔ **Neither of the population verbs reaches a born-uncut row, so the order is seed → arm:**
+`arm` raises on a row that does not exist (its mode is `absent`, not `seeded` —
+`record_allocator.py:694-705`, `ARM_SQL` is scoped `mode='seeded'`), and `backfill` walks
+`UNCUT_GRAPHS_SQL`, which selects from `journal_event` — a graph that has never been written
+is invisible to it (`record_allocator.py:331-337`). `seed` requires the enumeration
+EXPLICITLY; `0` is a real answer for an empty graph and is deliberately not a default
+(`tools/record_allocator_cli.py:985-989`):
 
 ```bash
-uv run python tools/record_allocator_cli.py backfill --org-id {ORG} --arm --acknowledge-cutover
-# single graph instead: … arm --org-id {ORG} --graph-id {new} --acknowledge-cutover
+uv run python tools/record_allocator_cli.py seed --org-id {ORG} --graph-id {new} --enumerated-floor 0
+uv run python tools/record_allocator_cli.py arm  --org-id {ORG} --graph-id {new} --acknowledge-cutover
 ```
 
-**Verify it:** `/health`'s `.record.armed_but_uncut` no longer lists the new graph id, and a
-scoped record count names the NEW tenant — the old id's rows are pre-step-2 history and will
-not appear in a count keyed on the new one. Then confirm the sweep's own artifact
+**Verify it with the cursor — `/health` cannot answer this.**
+`record.armed_but_uncut` is an INTEGER (not a list), carries no tenant identifiers, is
+process memory (an out-of-process `arm` cannot retract it), and counts only graphs this
+process has OBSERVED — so a freshly promoted, never-written row reads `0` while still
+uncut. The direct read is the only surface that answers for a never-written graph:
+
+```bash
+uv run python tools/record_allocator_cli.py status --org-id {ORG} --graph-id {new}
+# require "allocates": true (mode active); "cut_over": true without it is not cut over
+```
+
+Also record: the promotion moved the org's record TENANT to the new graph id, so a scoped
+count must name the NEW id, and the old id's rows are pre-step-2 history. Then confirm the
+sweep's own artifact
 names `org_{ORG}` — a green three-leg agreement and a
 dump of the old name is still a backup of nothing. (PR `#15141`'s test asserts three of these
 legs — sweep, ACL and the REST data path — and not the `graph_metadata` default-row leg; do
@@ -346,6 +367,8 @@ select id, kind, status, deleted_at, purged_at
   from graphs where org_id = :ORG and id = :GID;
 -- required: kind='custom' AND status='deleted' AND purged_at IS NULL
 -- and the namespace must be exactly org_{ORG}_{GID} (or team_{ORG}_{GID})
+-- (row 2 is the exception by design: its namespace is the bare team_{ORG}, which the
+--  purge's ownership guard RETAINS as purged_residual — §5.4)
 ```
 
 `backup_sweep._row_still_tombstoned` (`backup_sweep.py:4062`) re-verifies the row before
