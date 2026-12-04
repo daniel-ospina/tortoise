@@ -1774,7 +1774,7 @@ def question_scope(embed_list: Mapping,
     it only when the batch's entities DECLARE a kind, so a row for an entity with
     ``kind: ""`` carries no ``kinds`` key at all (measured at this head: the two shapes
     differ by exactly that field). It is load-bearing — :func:`_triage_one` reads
-    ``a["kinds"]`` / ``b["kinds"]`` as the DECLARED-CONSTRAINT gate's input — and the
+    ``a.get("kinds") or frozenset()`` / ``b.get("kinds") or frozenset()`` as the DECLARED-CONSTRAINT gate's input — and the
     measured consequence of a ``kinds``-less row is recorded in
     :func:`_rows_with_kinds`'s own docstring: the declaration loaded, validated and NEVER
     FIRED. So a caller that builds rows to this description must carry the field, exactly
