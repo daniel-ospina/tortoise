@@ -1899,6 +1899,16 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     #14924). The two SIDES are graded, not the batch: distinct sources refuse the
     replacement, and a source stated on only ONE side refuses it too (unstated is not
     sameness).
+
+    ⛔ The BOTH-UNSTATED arm MATCHES, and that is an ASSUMPTION, not a measurement: a
+    batch whose items carry no `doc_id` / `source_id` / `source_ref` is *taken* to be one
+    capture, because nothing on the row says otherwise. It is the arm the one production
+    caller exercises (`extractor_v2`'s `dispatch_connections(complete_list)` carries the
+    OUTPUT_CONTRACT shape, which states no source — see `nand_candidates` above), so it is
+    what lets a single-capture replacement land at all. The corollary is named rather than
+    hidden: a multi-document caller that labels NONE of its items is indistinguishable
+    from a single capture and still replaces across documents; threading an episode
+    identity into the batch is what closes that, and it is not done here.
     """
     if scope.get("same_author") is False:
         return False
@@ -1910,6 +1920,28 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
         # replacement rather than assuming it.
         return bool(src_a and src_b and str(src_a) == str(src_b))
     return True
+
+
+def _source_standing(a: Mapping, b: Mapping) -> str:
+    """Which `_same_source` arm ADMITTED this pair — for the record's own reason.
+
+    ⛔ The two shapes are not interchangeable evidence and an auditor reads this string as
+    one. `_same_source` admits a pair either because BOTH sides name the SAME source (a
+    measurement) or because NEITHER names one (the single-capture ASSUMPTION); a record
+    that says "the same source" on the second shape claims a measurement that never
+    happened (#15108 review, P3). The refusal arms cannot reach here — they return False —
+    but the one-sided shape is named too, so a future caller reading this cannot mistake
+    a partial label for a match.
+    """
+    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    if src_a and src_b:
+        return "and both sides name the same source"
+    if src_a or src_b:
+        # Unreachable from the state leg (`_same_source` refuses it); kept so this
+        # function answers for the arm it describes rather than raising.
+        return "and only ONE side names a source"
+    return ("and no source identity distinguishes the two sides — a single-capture "
+            "assumption, not a measurement")
 
 
 def _slot_source(scope: Mapping) -> str:
@@ -2173,10 +2205,15 @@ def _triage_one(
         record |= {
             "verdict": NLI_SUPERSEDE, "label": NLI_SUPERSEDE,
             "band": "change", "rung": "change",
+            # ⛔ THE CLAUSE DESCRIBES THE ARM THAT ACTUALLY FIRED. `_same_source` admits
+            # two shapes — both sides naming the SAME source, and NEITHER side naming one
+            # (a single-capture ASSUMPTION) — and this string used to assert the first on
+            # both, telling an auditor a sameness was MEASURED when the row carried
+            # nothing to measure (#15108 review, P3).
             "evidence": (f"the second statement is a STATE CHANGE, not a denial — it "
-                         f"carries {sorted(change_marker)} and comes from the same "
-                         "source, so it replaces the earlier value instead of "
-                         "contradicting it"),
+                         f"carries {sorted(change_marker)} "
+                         f"{_source_standing(a, b)}, so it replaces the earlier value "
+                         "instead of contradicting it"),
         }
         stats["supersede"] = stats.get("supersede", 0) + 1
     else:
@@ -2585,13 +2622,21 @@ def dispatch_connections(
                 "op_type": "NAND"}
         # ⛔ A constraint-derived NAND NAMES ITS CONSTRAINT, and the operator's label is
         # the only graph-visible slot for it (the audit's class (d) is defined as
-        # recording WHICH constraint). ⚠️ One cost, stated: the write path's idempotency
-        # guard keys on `(op_type, src, dst)` and is LABEL-BLIND, so a second, DIFFERENT
-        # constraint on the same pair adds no second operator — it is the same pair and
-        # ONTOLOGY §8 closes the mechanism set to ONE per pair, so the first named
-        # constraint is the record. (An earlier version of this comment listed a second
-        # cost, an `undeclared_relation` warning per write; `is_constraint_provenance_label`
-        # removed it, and the comment is corrected rather than left to age.)
+        # recording WHICH constraint). ⚠️ One LOSS, stated with its cause: the write
+        # path's idempotency probe keys on `(op_type, src, dst)` and is LABEL-BLIND
+        # (`tortoise/commit_ops.py`), so a second, DIFFERENT constraint over the same pair
+        # adds no second operator — the FIRST named constraint is the only one recorded,
+        # and class (d) UNDER-REPORTS on that shape (it cannot say a second rule
+        # independently proved the same incompatibility). Carrying more than one would need
+        # a slot the graph does not have, which is a design change, not a comment.
+        # ⛔ It is NOT a consequence of ONTOLOGY §8, and citing §8 here was an over-reach
+        # (#15108 review, P3): §8 closes the MECHANISM set — one mechanism per pair — and a
+        # second NAND is the SAME mechanism, so §8 never reaches how many rules stand
+        # behind one attack. The door's closure refusal fires only across a DIFFERENT
+        # mechanism (`sdk.py`'s `_mechanism_pair_conflicts`), and the (op_type, src, dst)
+        # probe — not §8 — is what drops the second id here. (An earlier version of this
+        # comment also listed an `undeclared_relation` warning per write as a second cost;
+        # `is_constraint_provenance_label` removed it, so that cost is deleted.)
         _constraint = (verdict.get("constraint") or {}).get("constraint")
         if _constraint:
             _row["label"] = f"constraint:{_constraint}"[:200]

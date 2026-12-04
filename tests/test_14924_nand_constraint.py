@@ -7572,6 +7572,8 @@ class TestAStateChangeSupersedesAndIsNotANAND:
         ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
         verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
+
+
 class TestTwoSourcesNeverReplaceEachOther:
     """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
     other"*. The two SIDES' sources are graded: distinct refuses, one-sided refuses,
@@ -7607,12 +7609,31 @@ class TestTwoSourcesNeverReplaceEachOther:
         assert self._pairs("lease-2024", None) == []
         assert self._pairs(None, "notice-2026") == []
 
+    def test_the_UNSTATED_arm_records_an_assumption_not_a_measurement(self) -> None:
+        """⛔ The both-unstated arm of `_same_source` MATCHES because nothing on the row
+        says otherwise — it is a single-capture ASSUMPTION, and the record must not tell an
+        auditor a sameness was measured (#15108 review, P3). The reason rides
+        `supersede_pairs[].reason` (built from the verdict's `evidence`), which is what
+        `_resolve_dispatch_supersessions` copies into the record.
+
+        Reds on the pre-fix wording, which said "and comes from the same source" on BOTH
+        arms.
+        """
+        reason = self._pairs(None, None)[0]["reason"]
+        assert "same source" not in reason, reason
+        assert "single-capture assumption" in reason, reason
+
+    def test_the_STATED_arm_records_that_the_sources_match(self) -> None:
+        """The other arm must keep saying what it measured, so the two shapes stay
+        distinguishable in the record."""
+        reason = self._pairs("lease-2024", "lease-2024")[0]["reason"]
+        assert "both sides name the same source" in reason, reason
+
 
 class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
     """The `constraint:<id>` label names the rule that PROVED the contradiction. Grading it
     against the declared-relation set emitted an `undeclared_relation` violation on every
     constrained write — noise that also trains a reader to ignore the violation stream."""
-
     def test_the_exemption_is_a_narrow_predicate(self) -> None:
         """⛔ BEHAVIOURAL, and narrow — the PREDICATE half only. The exemption
         silences an `undeclared_relation` warning, so it must apply ONLY to a NAND
@@ -7636,3 +7657,9 @@ class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
         # an ordinary undeclared verb is still graded
         assert exempt("NAND", "totallyUndeclaredVerb") is False
         assert exempt("NAND", None) is False
+        # ⛔ EXACT, like the door (#15108 review, P3): `_create_operator` validates
+        # `op_type` against the canonical spellings case-SENSITIVELY, so a lower-case
+        # `"nand"` never reaches a real write. A case-folding compare here would widen
+        # the exemption beyond what the door can produce; this row reds if `.upper()`
+        # comes back, because then `"nand"` would be exempted.
+        assert exempt("nand", "constraint:implicit:share_of_one_whole") is False

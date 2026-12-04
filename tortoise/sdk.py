@@ -14265,9 +14265,9 @@ def is_constraint_provenance_label(op_type: str, label: str | None) -> bool:
 
     ⛔ Deliberately narrow, because the exemption it earns silences the
     ``undeclared_relation`` warning. It requires BOTH:
-    * ``op_type == "NAND"`` — a constraint can only ever prove an incompatibility, so an
-      IMPL wearing this label is a forgery (it would be indistinguishable in the graph
-      from a proved NAND, and scoring class (d) would credit it);
+    * ``op_type == "NAND"``, compared EXACTLY as the door validates it (case-sensitively,
+      so `"nand"` is not exempt): a constraint only ever proves an INCOMPATIBILITY, and an
+      IMPL wearing this label is a forgery class (d) would score as a proved NAND;
     * a non-empty id after the prefix — ``constraint:`` alone names nothing.
 
     ⚠️ RESIDUAL, named rather than implied: this reads the LABEL, so it still cannot
@@ -14277,7 +14277,7 @@ def is_constraint_provenance_label(op_type: str, label: str | None) -> bool:
     predicate, so it is left open deliberately rather than over-claimed: "both holes
     closed" here means the two measured ones, not forgery-proofing.
     """
-    if str(op_type or "").upper() != "NAND":
+    if str(op_type or "") != "NAND":
         return False
     text = str(label or "")
     return text.startswith(CONSTRAINT_LABEL_PREFIX) and len(text) > len(CONSTRAINT_LABEL_PREFIX)
