@@ -175,12 +175,17 @@ KNOWN_STALE_TOOL_NAMES = {
         # upstream source `skills/how-to-use-tortoise/SKILL.md` in the authoring repo
         # (`upstream_path` in `config/served-skills-upstream.yml`; there is no repo-root
         # `skills/` tree here, so the upstream spelling is NOT a path to cite alone).
-        # BOTH names rotted in one step. Measured at this head: `tortoise_ingest` is in NEITHER
+        # BOTH names are dead, aged 14 days apart — and the pin sits BETWEEN them, which
+        # is why one file carries both: `sdk.ingest` went on 2026-11-20 with `127294cc`
+        # (#12901, the 105 → 39 SDK retirement) and `tortoise_ingest` on 2026-12-04 with
+        # `6524b41a` (#15164, issue #14919, the archive of the last off-target MCP door),
+        # while the pinned upstream commit `36a06bc` is dated 2026-12-04T01:22Z.
+        # Measured at this head: `tortoise_ingest` is in NEITHER
         # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
         # `tortoise_query` rows above — the reference is BROKEN rather than redirected
         # (no `RETIRED_USE_INSTEAD` pointer, no #3883 shim), and `sdk.ingest` is not a
-        # public `TortoiseSDK` member (`grep -nE '^\s*def ingest' tortoise/sdk.py` → none;
-        # #12901 retired that surface). RATCHETED rather than re-pointed for the reason
+        # public `TortoiseSDK` member (`grep -nE '^\s*def ingest' tortoise/sdk.py` → none).
+        # RATCHETED rather than re-pointed for the reason
         # stated at the top of this map: the file is a sha-pinned MIRROR
         # (`config/served-skills-upstream.yml`), so an edit here DRIFTS it
         # (`tools/served_skills_parity.py --check-local` → DRIFT) and the next `--sync`
