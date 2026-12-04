@@ -1119,7 +1119,10 @@ def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> Non
     # `sorted()`, which no edit to any artifact can falsify: an inert assertion dressing as a check.
     # ⛔ `graded` (the set of EVERY table line) used to gate the comprehension below, which made
     # that clause true for every row it iterated — an inert filter reading as if it enforced
-    # something module-scoped. Only `line in wanted` does the module/de-duplication work.
+    # something module-scoped. The module scoping is the `m == module` clause on the next line
+    # (unexercised today: no line number appears under two modules, so deleting it produces the
+    # same `actual` for both groups); `line in wanted` only restricts to this ORDERED group's own
+    # lines, and de-duplicates nothing — a line twice in the table stays twice in `actual`.
     table_rows = {(module, line) for module, line, _ in _ENTITY_READS_ROUTE_CITES}
     for module, lines in _ENTITY_READS_ORDERED:
         wanted = set(lines)
