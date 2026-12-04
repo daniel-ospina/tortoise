@@ -2709,8 +2709,9 @@ class TortoiseEP:
                 "       coalesce(n.content, n.name, n.title, n.label, '')",
                 params={"t": variance_threshold},
             ).result_set)
-        # A multi-labelled node (``:Point:Object`` — ``update_point``'s promote
-        # arm mints one) is returned by MORE THAN ONE sweep: collapse, first-wins,
+        # A multi-labelled node (``:Point:Object`` — a dual label ``update_point``
+        # PROBES, never mints: no production path adds ``:Object`` to a ``:Point``)
+        # is returned by MORE THAN ONE sweep: collapse, first-wins,
         # so it is listed once (the Point leg runs first and is the label the
         # claim rule applies to).
         # The dedupe key is the INTERNAL node id (``row[1]``), which is unique.
@@ -3068,8 +3069,9 @@ class TortoiseEP:
                 #
                 # #7853 is PRESERVED by the dedupe, not by the label-free
                 # form: a multi-labelled node (`:Point:Object`, the shape
-                # `update_point`'s promote arm mints) is matched once per
-                # label, so the rows are deduped on `id(n)` — the INTERNAL node
+                # `update_point` PROBES and no production path mints) is matched
+                # once per label, so the rows are deduped on `id(n)` — the
+                # INTERNAL node
                 # id, per `live.EPISTEMIC_ID_KEYS`' rule that a DEDUPE key is
                 # `id(n)` and never the coalesced `id` value (a value-collision
                 # dedupe already dropped a distinct Event row, #8879) — and it

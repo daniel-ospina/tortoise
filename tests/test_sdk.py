@@ -501,13 +501,19 @@ class TestGetChainStatus:
             shutil.rmtree(ns_dir, ignore_errors=True)
 
     def test_a_Point_Object_node_is_counted_once(self, sdk):
-        """`:Point:Object` is a PRODUCTION shape — the legs must be disjoint.
+        """`:Point:Object` is a REAL stored shape — the legs must be disjoint.
 
-        `sdk.update_point` promotes a legacy point with `SET n:Object`, so one
-        node can carry both labels and both kind properties. Counting the labels
-        in two legs sums it twice: measured before the `NOT n:Point` guard, one
-        dual-labelled `workflow` node made `gate3_workflows == 2` while `total`
-        said 1. `ep.py` states the rule for the same reason.
+        A node can carry both labels and both kind properties, and no production
+        path mints that: `update_point` **probes** `MATCH (n:Point:Object
+        {id:$id})` and writes props, it never adds a label (`git grep 'SET
+        n:Object'` returns test bodies only — the shape arrives by raw Cypher, and
+        `docs/plans/2026-09-11-2977-object-retraction.md` records that). Counting
+        the labels in two legs sums it twice: measured before the `NOT n:Point`
+        guard, one dual-labelled `workflow` node made `gate3_workflows == 2`
+        while `total` said 1. `ep.py` states the rule for the same reason.
+
+        The `SET n:Object` below is therefore the shape's ONLY in-repo producer —
+        this test manufactures what a raw write leaves behind.
         """
         created = _make_point(sdk, kind="workflow")
         proj = sdk._get_proj()

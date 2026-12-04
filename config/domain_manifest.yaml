@@ -73,9 +73,9 @@ domains:
       - useCases
       - workflows
       - requirements
-    # The object arm must carry the promoted kinds or a `useCase` OBJECT matches
-    # neither arm (the half-promotion #15147 S11 exists to remove; `requirement` was
-    # added to that arm for the same reason in #7848).
+    # EACH arm must carry the stored spellings of the promoted kinds, or the row
+    # matches neither arm (the half-promotion #15147 S11 exists to remove;
+    # `requirement` was added to the object arm for the same reason in #7848).
     # ⛔ WHO READS THIS, EXACTLY — measured four times, three times wrongly, so
     # here is the fact rather than a claim. NO NON-TEST CODE constructs a
     # `DomainRouter`, with ONE exception: the module-level `crossDomainQuery` in
@@ -85,22 +85,48 @@ domains:
     # domain_query` calls the module-level `crossDomainQuery`, which builds
     # `DomainRouter()` with no args → `load_manifest()` at the default path — and
     # that test is registered in CI (`config/ci-surfaces.yml`). What is NOT
-    # covered is an ASSERTION about this arm: the loaded template is handed a mock
-    # db, so a wrong arm stays green. So: read by a test, exercised in CI,
-    # unasserted, and with no production caller in-tree. Without the object arm a
-    # post-promotion `useCase` Object matches neither arm and the query returns
-    # nothing. BOTH spellings of each kind are listed IN THE OBJECT ARM because
-    # `migrate_kinds` rewrites the bare one to the namespaced form — the same
-    # reason `product-strategy:requirement` has been here since #7848.
-    # ⚠️ The POINT arm still lists the bare legacy spellings only (including
-    # `requirement`, which is no longer a valid point kind): those entries exist
-    # to FIND pre-promotion stored rows, and adding namespaced point spellings
-    # would assert that shape still exists.
+    # covered by an ASSERTION used to be the case too: the loaded template was
+    # handed a mock db, so a wrong arm stayed green. It no longer is —
+    # `tests/test_memory_orchestrator.py::
+    # test_domain_template_arms_cover_every_stored_spelling` captures the Cypher
+    # actually dispatched and requires both arms to carry every stored spelling of
+    # the kinds below. So: read by a test, exercised in CI, asserted, and with no
+    # production caller in-tree.
+    #
+    # ── WHAT THE ARMS CARRY, AND WHY BOTH OF THEM ────────────────────
+    # The arms test DIFFERENT properties (`p.pointKind IN […]`, `p.objectKind IN
+    # […]`), so a spelling that sits in the other arm matches NOTHING: the row is
+    # returned by neither leg, and the caller cannot tell that from "the graph is
+    # empty" — the wrong-empty class #11679 closed for every other read filter.
+    # Three stored populations therefore land in BOTH arms:
+    #
+    #   1. PRE-PROMOTION POINTS — bare `pointKind` (`useCase`, `jobToBeDone`,
+    #      `userJourney`, `valueProposition`, `workflow`, `requirement`, plus this
+    #      domain's `policy`/`concept`/`issue`). Written by every release before
+    #      the promotion, so still on disk in any graph never migrated.
+    #   2. MIGRATED POINTS — `pointKind: 'product-strategy:<k>'` for `useCase`,
+    #      `jobToBeDone`, `userJourney`, `workflow` and `valueProposition`. That is
+    #      what the SHIPPED `migrate_kinds` command writes (`MIGRATIONS`, entity
+    #      `point`; `_do_migrate` compiles to `SET n.pointKind = $new` and never
+    #      moves a node between labels). ⛔ These are the OUTPUT OF A COMMAND, not
+    #      an assertion that the shape should exist — a migrated graph queried
+    #      without them read EMPTY, which is why they are listed.
+    #   3. POST-PROMOTION OBJECTS — `objectKind`, which is what the four S11 kinds
+    #      are now (#15147 S11; `requirement` since #7848). The extractor renders
+    #      the namespaced form (`core:workflow`, `product-strategy:<k>`) verbatim,
+    #      and `dev:requirement` is a legacy spelling `read_filter_kinds` still
+    #      returns, so the object arm carries those too.
+    #
+    # Both lists are the static form of `read_filter_kinds(<kind>)` — the set
+    # `tortoise/sdk.py::_summarize_structure` counts these same kinds through —
+    # plus the migration targets. The guard test derives its expectation from
+    # those two sources, not from a copy of this file, so the template and the
+    # counter cannot drift apart.
     cypher_template: >-
       MATCH (p)
       WHERE (p:Point OR p:Object)
-        AND (p.pointKind IN ['workflow', 'requirement', 'policy', 'concept', 'issue']
-             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'useCase', 'product-strategy:useCase', 'jobToBeDone', 'product-strategy:jobToBeDone', 'userJourney', 'product-strategy:userJourney', 'valueProposition', 'product-strategy:valueProposition'])
+        AND (p.pointKind IN ['workflow', 'requirement', 'policy', 'concept', 'issue', 'useCase', 'jobToBeDone', 'userJourney', 'valueProposition', 'product-strategy:workflow', 'product-strategy:useCase', 'product-strategy:jobToBeDone', 'product-strategy:userJourney', 'product-strategy:valueProposition', 'product-strategy:requirement', 'dev:requirement', 'core:workflow']
+             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'dev:requirement', 'useCase', 'product-strategy:useCase', 'jobToBeDone', 'product-strategy:jobToBeDone', 'userJourney', 'product-strategy:userJourney', 'valueProposition', 'product-strategy:valueProposition', 'workflow', 'core:workflow'])
       RETURN p ORDER BY p.createdAt DESC LIMIT 50
     relationship_types:
       - composedOf

@@ -31960,15 +31960,25 @@ class TortoiseSDK:
                 params={"ks": spellings},
             ).result_set[0][0]
             # ⛔ THE LEGS MUST BE DISJOINT: `AND NOT n:Point` excludes the
-            # `:Point:Object` node, which is a REAL production shape
-            # (`sdk.update_point` promotes a legacy point by `SET n:Object`, and
-            # probes `MATCH (n:Point:Object {id:$id})`). Without this the two legs
-            # count that one node twice — measured: one dual-labelled `workflow`
-            # node gave `gate3_workflows == 2` while `total` (Point-only) said 1,
-            # on the very surface this change exists to make honest. The rule is
-            # already written in the tree, for the same reason:
-            # `ep.py` — *"a node can carry BOTH `:Point` and `:Object` … so
-            # SUMMING per-label counts would count it twice"*. Measured: with
+            # `:Point:Object` node, which is a REAL stored shape — long-lived
+            # graphs carry it, `ep.py` reasons about it for this same counting
+            # reason, and `update_point` PROBES it (`MATCH (n:Point:Object
+            # {id:$id})`, `sdk.py:24144`). ⛔ It is NOT minted by `update_point`:
+            # `update_point` matches the dual label and writes props, it never
+            # adds one (measured: `git grep 'SET n:Object'` returns test bodies
+            # only, and no production path adds `:Object` to a `:Point` — see
+            # `docs/plans/2026-09-11-2977-object-retraction.md`, which records
+            # both that measurement and the fact that the label write is raw
+            # Cypher and is never journaled). The guard is kept because a
+            # raw-Cypher label write is exactly what a graph accumulates and what
+            # replay cannot rebuild, so a counter that silently double-counted it
+            # would be wrong on every graph that has one. Without this the two
+            # legs count that one node twice — measured: one dual-labelled
+            # `workflow` node gave `gate3_workflows == 2` while `total`
+            # (Point-only) said 1, on the very surface this change exists to make
+            # honest. The rule is already written in the tree, for the same
+            # reason: `ep.py` — *"a node can carry BOTH `:Point` and `:Object` …
+            # so SUMMING per-label counts would count it twice"*. Measured: with
             # `NOT n:Point`, that node counts once (in the Point leg) and the leg
             # stays a labelled scan.
             # No `not_operator` on this leg: an operator is a `:Point`, so the
