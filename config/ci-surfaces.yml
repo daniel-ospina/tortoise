@@ -706,10 +706,9 @@ version: 1
 # "row for row", which a `#15198`-era head's own registration falsified, and a cut after it said the
 # same for every map — a single-map equality is the same defect as the whole-map one, and is dropped
 # with it. What the block states is the set difference, once, in the head-delta paragraph above.
-# ⛔ THE HEAD-DELTA IS A MEASURED READING OF THIS TREE, NOT A BLANKET WORD, and it is stated with
-# the head it was read against: against `origin/main` at the tip this fold takes,
-# `set(fast_pool(head)) - set(fast_pool(main))` is `[]` and the REVERSE difference is `[]` —
-# EMPTY in BOTH directions. ⛔ WHAT THE POOL DELTA CANNOT SAY IS `_carry_row_claims`' READING OF THIS BLOCK: over
+# ⛔ THE POOL-DELTA PARAGRAPH ABOVE IS THE ONE PLACE THAT CLAIM IS STATED, and it is a MEASURED
+# READING of this tree with the head it was read against, not a blanket word. ⛔ WHAT IT CANNOT SAY
+# IS `_carry_row_claims`' READING OF THIS BLOCK: over
 # THIS header it returns TWO entries, and they are different KINDS — one CARRYING
 # (`test_14371_offline_embed_json.py` at `2.0`) and one ABSENCE
 # (`test_13526_quota_refusal_figures.py` carries NO row) — both of which the arm grades; the
