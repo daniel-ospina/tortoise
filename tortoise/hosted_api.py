@@ -35204,9 +35204,11 @@ def _ingest_wire_cap() -> tuple[int, str]:
     raised cap that its body exceeded the old one.
     """
     cap = _batch_cap_bytes()
+    shown = (f"{cap // 1024} KiB" if cap < 1024 * 1024
+             else f"{cap // (1024 * 1024)} MiB")
     return cap, (
         "ingest request body exceeds the size cap "
-        f"({cap // (1024 * 1024)} MiB — raise TORTOISE_BATCH_MAX_INLINE_BYTES, or "
+        f"({shown} — raise TORTOISE_BATCH_MAX_INLINE_BYTES, or "
         "split the bundle into smaller POSTs; the target-side content-hash dedup "
         "absorbs a re-send)"
     )
@@ -35450,10 +35452,21 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     stable id → 409 INGEST_TARGET_UNRESOLVED (the record's `(org_id, graph_id)` FK
     cannot hold the sentinel — `POST /v1/graphs/{id}/promote` mints the row; #15164
     review finding 3); Phase-2 partial commit → 409 INGEST_PARTIAL_COMMIT with the
-    `batch_id` — ⛔ THE TWO 409s ARE NOT INTERCHANGEABLE: `INGEST_TARGET_UNRESOLVED`
-    wrote NOTHING (re-submitting is pointless until the target is promoted), while
-    `INGEST_PARTIAL_COMMIT` wrote PART of the bundle (the caller audits it and
-    re-sends only the remainder); success → 200 with the SDK's own envelope.
+    `batch_id`; a shape refusal the writer raised as a bare `ValueError` → 422
+    INGEST_REFUSED carrying `audit_required`.
+
+    ⛔ THREE 409s, NOT TWO, AND THEY ARE NOT INTERCHANGEABLE. The third is
+    INGEST_TARGET_AMBIGUOUS (the path named something that matches more than one row a
+    client could mean), which a caller must branch on separately from the other two:
+    INGEST_TARGET_UNRESOLVED wrote NOTHING (re-submitting is pointless until the target
+    is promoted), INGEST_TARGET_AMBIGUOUS wrote NOTHING and needs a disambiguating id,
+    and INGEST_PARTIAL_COMMIT wrote PART of the bundle (the caller audits it and re-sends
+    only the remainder). ⛔ AND A 422 IS NOT PROOF THAT NOTHING WROTE: Phase 1 is
+    deliberately not exhaustive — `sdk.py:32211-32215` says an ENTITY item's
+    caller-supplied `id`, or a belief prop the sanitizer refuses, "passes Phase 1 and
+    raises in step 3 with the earlier items committed" — which is why INGEST_REFUSED
+    carries `audit_required` rather than a "just re-submit" fix.
+    success → 200 with the SDK's own envelope.
     """
     _require_scope(org, "graphs:write", "ingest")
     org_id = org.get("org_id")
@@ -35557,22 +35570,34 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
                 "error_code": "INGEST_PARTIAL_COMMIT",
                 "message": (f"the bundle was partially applied: {str(exc)[:300]}"),
                 "batch_id": getattr(exc, "batch_id", None),
-                "fix": ("re-submitting the SAME bundle converges — points dedup by "
-                        "content hash and sources by url — or read the batch_id's "
-                        "rows before deciding what to resend"),
+                "fix": ("re-submitting the SAME bundle is absorbed for POINTS "
+                        "(content-hash dedup) and SOURCES (url) — ⛔ BUT NOT FOR ENTITY "
+                        "ITEMS: that leg is APPEND-ONLY, so a re-ingest mints a new "
+                        "occurrence with a new id and thus a new operator (see the SDK's "
+                        "`_ingest`; `tortoise_ingest`'s own registry row says the same). "
+                        "Read the batch_id's rows and re-send only the remainder"),
             }) from None
     except ValueError as exc:
-        # Anything else the writer refuses as a VALUE error is a caller-shape
-        # problem (an unknown bundle key, a refused status under `gated`) and is
-        # answered as one, never as a 500.
+        # ⛔ A VALUE ERROR IS NOT PROOF THAT NOTHING WAS WRITTEN (#8755). Phase 1 is
+        # deliberately not exhaustive: `sdk.py:32211-32215` states that an ENTITY
+        # item's caller-supplied `id`, or a belief prop the sanitizer refuses,
+        # "passes Phase 1 and raises in step 3 with the earlier items committed".
+        # So this arm keeps 422 — a bundle-SHAPE refusal is the common case and the
+        # right code for it — but it must NOT tell the caller to just re-submit:
+        # that is the false atomicity claim this door's own block forbids, and on
+        # the append-only entity leg a blind re-send mints duplicate rows.
+        # `audit_required` is the disclosure that makes the 422 honest.
         raise HTTPException(
             status_code=422,
             detail={
                 "error_code": "INGEST_REFUSED",
                 "message": str(exc)[:400],
-                "fix": ("correct the bundle field the message names and re-submit; "
-                        "see docs/INGEST_CONTRACT.md for the accepted per-section "
-                        "shape"),
+                "audit_required": True,
+                "fix": ("audit the graph (and the target's batch rows) BEFORE re-sending: "
+                        "this refusal is raised on bundle SHAPE, and the writer can raise "
+                        "it AFTER earlier items committed (#8755), so a blind re-send can "
+                        "duplicate append-only entity items. Correct the field the message "
+                        "names, then verify what landed; see docs/INGEST_CONTRACT.md"),
             }) from None
 
     created = (result or {}).get("created") or {}

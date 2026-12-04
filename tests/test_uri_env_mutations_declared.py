@@ -134,14 +134,17 @@ def _scan_key(path: Path) -> str:
 # one declared regex. The regexes are site-CLASS patterns (robust to line
 # drift); the lane intent is documented per entry.
 DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
-    # #14919: the REST-ingest refusal contracts. Two cases assert the route refuses
-    # WITHOUT a database ("no container yet" → 503, and the credential-scope refusal
-    # that must precede any DB touch), so the module strips an ambient URI with
-    # `monkeypatch` for the duration of the case and restores it after. DELIBERATE_
-    # EMBEDDED_LANE intent: the ABSENCE of a URI is the assertion's subject, not a
-    # fallback — the earlier spelling of this block left the service-construction
-    # path unable to reach the refusal at all, so the case passed on the wrong arm.
-    # `monkeypatch`-scoped, so no lane state leaks.
+    # #14919: the two TestClient FIXTURES force the embedded lane — the delenv IS the
+    # fixture, not a workaround. ⚠️ CORRECTED (#15164 review round 1, P2): an earlier
+    # spelling of this entry credited the sites to "two cases assert the route refuses
+    # WITHOUT a database (`503` no-container, and the credential-scope refusal)" — that
+    # describes cases this file does not contain (`grep -c 503
+    # tests/test_14919_rest_ingest.py` is 0, and no case uses a scoped credential). The
+    # real subject is these two fixtures, `sb` (`:109`) and `reg` (`:136`): `sb` builds a
+    # fake control plane over a TEMP embedded graph and `reg` exercises the registry
+    # lane, and neither may resolve an ambient URI — a redirect would fold either run
+    # onto the shared server graph and the tenant-binding assertions would grade
+    # somebody else's data. `monkeypatch`-scoped, so no lane state leaks.
     "test_14919_rest_ingest.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],

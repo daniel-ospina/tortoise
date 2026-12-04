@@ -9754,15 +9754,21 @@ def _emission_block_header(manifest_text: str) -> str:
         "file rather than the block this guard claims to read — fail closed here instead of "
         "silently widening the subject a renamed key would hand it.")
     header = manifest_text[:key.start()]
-    # ⛔ THE SEPARATOR IS `[ \t]`, NOT `\s` (#15164). `\s` includes the newline, so a BARE `#`
-    # line — the idiom this block uses to space its paragraphs — had its newline swallowed by the
-    # `\s?` and the NEXT line's `#` left in the joined text as a literal character. That turned the
-    # block's own paragraph breaks into `… at 11. # Raising this trades …`, which
-    # `test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical` then reported as a
-    # severed parenthetical — a FALSE BLOCK on TRUE prose, whatever the block's real splice state
-    # (`origin/main` `76f477571c` fails both splice arms before this change). Only HORIZONTAL
-    # whitespace is consumed, so wrapped comments still JOIN and a bare `#` no longer punches a hole
-    # in the sentence the guard claims to read.
+    # ⛔ THE SEPARATOR IS `[ \t]`, NOT `\s`. `\s` includes the newline, so on a BARE `#` line
+    # (the idiom this block uses 14 times to space its paragraphs) the `\s?` ate the newline that
+    # terminated the bare marker and the NEXT line's `#` survived in the joined text as a literal
+    # token: `… at 11. # Raising this trades …`. The joined string is what every arm in this family
+    # READS, so a stray `#` mid-sentence is a defect in the subject, not only in a message.
+    # ⚠️ CORRECTED (#15164 review round 1, P2): an earlier spelling of this comment claimed the
+    # stray `#` was what made `test_the_fast_shards_header_block_carries_no_half_deleted_
+    # parenthetical` red, i.e. a FALSE BLOCK on TRUE prose. MEASURED AND FALSE. A `#` cannot move
+    # paren balance — `_unbalanced_parenthetical` counts only `(` and `)` — and the block's real
+    # unbalance at that head came from a missing CLOSER in the `test_11609_p12_query_destination`
+    # paragraph, which is a true positive. Measured on `76f477571c`: old join and new join return
+    # the same verdict on all eight arms in this family (paren red, 22 spans, 0 divergences), and
+    # on the head this lane builds, both joins are GREEN. So this change fixes the SUBJECT TEXT and
+    # changes no verdict; it is kept because `[ \t]` is the correct spelling, and this note exists
+    # so the next reader debugging a real severed-parenthetical red does not look here.
     return re.sub(r"\n[ \t]*#[ \t]?", " ", header)
 
 

@@ -446,9 +446,18 @@ NO_CONTAINER_YET = {
     #       CARRIES it, while `record_tenant_for`'s sentinel refusal guards `default_graph_id`
     #       ONLY. So the route is a DESIGN, not a wrapper. ⛔ THE DESIGN IS NOW BUILT (#14919 /
     #       PR #15164): `_resolve_ingest_target` refuses the sentinel as an id (409) and files
-    #       the record under `stable_id`, pinned by two cases in
-    #       `tests/test_14919_rest_ingest.py`. Reason 4 is therefore satisfied by the route
-    #       that exists, not by a route still to be written.
+    #       the record under `stable_id`. ⚠️ CORRECTED (#15164 review round 1, P2): this
+    #       sentence used to say that refusal is "pinned by two cases in
+    #       `tests/test_14919_rest_ingest.py`" — it is NOT. The two cases it named
+    #       (`test_the_naive_row_tenant_is_the_footgun…`, `test_the_record_tenant_is_the_target_
+    #       graphs_real_id`) pin the FOOTGUN and the HAPPY PATH, and the only
+    #       `INGEST_TARGET_UNRESOLVED` assertion (`tests/test_14919_rest_ingest.py:569`) covers
+    #       the NAMESPACE-less arm, which shares the error code. The sentinel arm
+    #       (`hosted_api.py`, `real_id == "default"`) is therefore stated as DESIGN, not as
+    #       coverage: reaching it needs a default row whose registry `id` IS the sentinel, which
+    #       the seeded fake does not produce. Deleting the sentinel guard would leave the suite
+    #       green today. Reason 4 is still satisfied by the route that exists — by its DESIGN,
+    #       which is what this leg measures — not by a route still to be written.
     # Each of the four is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so a
     # reason reds when it stops holding instead of surviving as prose. ⛔ REASONS 3 AND 4 HAVE
     # NOW STOPPED HOLDING (PR #15164) — their legs are re-pointed at the route that cleared
@@ -1930,6 +1939,37 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "route must perform the APPROVED `write_knowledge_batch` write (row 13), which "
             "is the whole reason it stands in for `tortoise_ingest`. Read it before "
             "concluding the door still needs to exist"
+        )
+        # ⛔ AND “THE MODULE” IS NOT THE CALLSITE (#15164 review round 1, P2). The allowlist
+        # above is per-MODULE, so a SECOND bundle route added to `hosted_api.py` — say
+        # `POST /v1/graphs/{id}/bundle` calling `write_knowledge_batch` — would pass every
+        # assertion written so far: the route-name leg only inspects paths containing
+        # "ingest", and this leg only compares the module name. Reason 3's whole claim is that
+        # ONE NAMED route carries the write, so the leg grades the ENCLOSING function of every
+        # seam call in the allowed module rather than the module itself.
+        import ast as _ast
+
+        seam_calls: dict[str, set[str]] = {}
+
+        def _walk(node, stack):
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                stack = stack + [node.name]
+            if isinstance(node, _ast.Call):
+                func = node.func
+                called_name = getattr(func, "attr", None) or getattr(func, "id", None)
+                if called_name in ("write_knowledge_batch", "_ingest") and stack:
+                    seam_calls.setdefault(stack[0], set()).add(called_name)
+            for child in _ast.iter_child_nodes(node):
+                _walk(child, stack)
+
+        _walk(_ast.parse((root / INGEST_ROUTE_MODULE).read_text()), [])
+        assert seam_calls == {"ingest_graph_bundle": {"write_knowledge_batch"}}, (
+            "the structured-bundle seam is called from more than the ONE named route: "
+            f"{seam_calls}. Reason 3 was cleared by `POST /v1/graphs/{{graph_id}}/ingest` and "
+            "nothing else; a second FUNCTION in the allowed module is a second wire path for "
+            "the same bundle, and the module-level allowlist above cannot see it because it "
+            "grades the file rather than the callsite. Re-measure all four reasons before "
+            "archiving"
         )
 
     def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
