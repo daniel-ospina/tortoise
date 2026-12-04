@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/P18.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14919-rest-ingest"
+    },
+    {
+      "kind": "sha",
+      "value": "6571b6c1a4f3a3cadb5f18fa59c283d8ac47e636"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.worktrees/P18"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 22200,
+  "duration_s": 9966,
+  "ended_at": 1796360136,
+  "exit_code": 0,
+  "heartbeat_at": 1796360136,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-P18-1796350170-p4061102-aef013be",
+  "lease_until": 1796382336,
+  "pid": 4061102,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796350170,
+  "state": "DONE",
+  "tag": "P18",
+  "worktree": "/home/cmux/.worktrees/P18"
+}
