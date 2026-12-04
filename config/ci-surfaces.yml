@@ -225,8 +225,8 @@ version: 1
 #
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool delta over
-# `origin/main` is stated ONCE, in the head-delta paragraph below — its forward side is this
-# branch's `sdk` registration and its reverse side is EMPTY. (`tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of
+# `origin/main` is stated ONCE, in the head-delta paragraph below — and the difference runs
+# neither way: no member gained, none lost. (`tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of
 # this sentence named, is in BOTH pools at this head — it is `main`'s.) The three `core` rows an
 # earlier cut
 # of this sentence credited to this lane (`tests/test_14984_certified_census.py`,
@@ -242,7 +242,8 @@ version: 1
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured here is that ONE added row, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# delta measured here holds no row at all, so even the magnitude that cut reported belongs to
+# `#15135`'s branch rather than to this head. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -279,10 +280,11 @@ version: 1
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission is re-derived on THIS tree with the
 # verb and stated ONCE, in the graded clause at the head of this block — never carried, never
 # spliced, and never restated here (the head-delta paragraph below states the pool delta once).
-# ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S EXCEPT for this lane's OWN `sdk`
-# registration, `tests/test_15144_filing_discipline.py`, whose `durations` row is the flat `2.0`, plus two
-# further head-only `durations` keys (`tests/test_15170_record_tenant_count.py` at `2.0` and
-# `tests/test_10893_last_used_not_in_the_path.py` at a local `5.2`); the
+# ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S, WITH NO EXCEPTION — every row these
+# names resolve to (`tests/test_15144_filing_discipline.py` at the flat `2.0`,
+# `tests/test_15170_record_tenant_count.py` at `2.0`, and
+# `tests/test_10893_last_used_not_in_the_path.py` at a local `5.2`) is present and identical on BOTH
+# sides, so not one of them can be this lane's; the
 # `#15214` registration `tests/test_10893_shared_graph_connection.py` (`core`) is `main`'s and
 # carries no `durations` entry at all — it sits in BOTH pools here. Nothing is
 # retired, no existing weight is re-cut and no `main`
