@@ -1132,6 +1132,17 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
     from tortoise import read_ledger, usage_signal
 
     served_rows: dict[str, list[dict[str, Any]]] = {}
+    # ⛔ A SKIP THAT NOTHING COUNTS IS A SILENT DROP (review round 16, P2-1). The
+    # `continue` below skips a label outside `read_ledger.KEY_FIELDS` BEFORE
+    # `usage_signal.record_serves` is ever called, so the signal never receives the
+    # row and `reading.unresolved_skips` — which counts rows the signal GOT without
+    # a key — stays 0. The comment used to claim the skip "will show up in
+    # `unresolved_skips` below"; it cannot. So the skip is counted HERE, and it is
+    # published beside it: a non-zero count with a short `served_coordinates` is the
+    # only way a mis-keyed label is visible in the JSON instead of arriving as
+    # "nothing was served" — and the drop inflates `unserved_of_pool` in exactly
+    # the direction that flatters "the sanctioned signal cannot rank this pool".
+    out_of_contract: list[str] = []
     for (_tenant, label, key), row in folded.rows.items():
         if (row.read_count or 0) > 0:
             # ⛔ THE IDENTITY CONTRACT, NOT AN id-SHAPED GUESS (review round 5,
@@ -1146,9 +1157,11 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
             # the same map the reader uses, so the two cannot drift.
             field_name = read_ledger.KEY_FIELDS.get(label)
             if field_name is None:
-                # A label outside the contract has no key this reader can
-                # address; skip it here rather than invent one, and it will show
-                # up in `unresolved_skips` below rather than as a serve.
+                # A label outside the contract has no key this reader can address;
+                # skip it rather than invent one, and COUNT it — see
+                # `out_of_contract` above. (It cannot reach `unresolved_skips`:
+                # that field counts rows the signal received without a key.)
+                out_of_contract.append(f"{label}/{key}")
                 continue
             served_rows.setdefault(label, []).append({field_name: key})
     with tempfile.TemporaryDirectory(dir=str(tmpdir) if tmpdir else None) as td:
@@ -1173,6 +1186,10 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
             # beside a short `served_coordinates` is what makes a mis-keyed label
             # visible in the JSON instead of arriving as "nothing was served".
             "unresolved_skips": int(getattr(reading, "unresolved_skips", 0) or 0),
+            # The labels the contract gives no key: skipped, never shown to the
+            # signal, and therefore invisible to `unresolved_skips`.
+            "out_of_contract_rows": len(out_of_contract),
+            "out_of_contract_examples": out_of_contract[:5] or None,
             "note": (
                 "coldest_first ranks SERVED coordinates only; the never-served "
                 "mass — the population the current policy ranks first — is not "

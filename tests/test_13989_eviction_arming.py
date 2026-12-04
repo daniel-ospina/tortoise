@@ -2063,6 +2063,33 @@ def test_stage_D_publishes_which_probes_never_ANSWERED(monkeypatch):
                for e in out["instrumented"]["record_probe_errors"])
 
 
+def test_a_label_OUTSIDE_the_contract_is_counted_not_silently_dropped(tmp_path):
+    """⛔ A SKIP NOTHING COUNTS IS A SILENT DROP (review round 16, P2-1).
+
+    The `continue` for a label outside `read_ledger.KEY_FIELDS` runs BEFORE
+    `usage_signal.record_serves`, so the signal never receives the row and
+    `reading.unresolved_skips` — which counts rows the signal GOT without a key —
+    stays 0. The comment claimed the skip would "show up in `unresolved_skips`";
+    it could not. The drop also inflates `unserved_of_pool` in the direction that
+    flatters "the sanctioned signal cannot rank this pool", so it is counted.
+    """
+    tool = _tool()
+    folded = LedgerFold()
+    folded.rows[(None, "Point", "p1")] = StockRow(
+        label="Point", key="p1", read_count=3)
+    folded.rows[(None, "Widget", "w1")] = StockRow(
+        label="Widget", key="w1", read_count=2)   # not in KEY_FIELDS
+    out = tool.stage_e_signal(folded, tmpdir=tmp_path)
+    assert out["out_of_contract_rows"] == 1, out
+    assert out["out_of_contract_examples"] == ["Widget/w1"], out
+    assert out["served_coordinates"] == 1, out
+    # …and the field is a measurement, not a constant: a contract-only fold reads 0.
+    clean = LedgerFold()
+    clean.rows[(None, "Point", "p1")] = StockRow(
+        label="Point", key="p1", read_count=3)
+    assert tool.stage_e_signal(clean, tmpdir=tmp_path)["out_of_contract_rows"] == 0
+
+
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):
     """⛔ EVERY ROW WAS EMITTED AS `{"id": key}` (review round 5, P3-B).
 

@@ -331,7 +331,13 @@ before an arm can be justified.
     plus `evidence.record_read_failures` and `evidence.record_read_errors` (a
     `read_node` that raised, counted and named, and NOT added to
     `missing_from_record`). ⚠️ Before them, a raising reader and a record holding
-    nothing produced the same report.
+    nothing produced the same report;
+  * **`E_usage_signal` — two more (round 16):** `out_of_contract_rows` and
+    `out_of_contract_examples` — served rows whose label the identity contract
+    gives no key. They are SKIPPED before the signal sees them, so they can never
+    appear in `unresolved_skips`, and dropping them silently shortens
+    `served_coordinates` while lengthening `unserved_of_pool` — the gap stage E
+    exists to measure.
 * **The stop is a BOUNDARY, never a target** (review round 10). `shed_target_mb`
   returns the figure that lands the org exactly ON its target, and the gate admits
   only while `used < refuse_at` — so a caller who passes `refuse_at` as the target
