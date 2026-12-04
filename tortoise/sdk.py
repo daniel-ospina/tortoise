@@ -45914,7 +45914,7 @@ class TortoiseSDK:
         # #14853: a replaced claim never outranks the claim that replaced it — on
         # THIS door too, and only now: the ordering runs AFTER every pass that
         # re-owns the order (the substring arm's density sort above, the fallback
-        # arm's own confidence sort at ``:45827`` INSIDE the fallback block, and
+        # arm's own confidence sort at ``:45907`` INSIDE the fallback block, and
         # ``graph_ranker.rerank`` on its arm — which sorts by ``final_score`` and
         # does not apply this constraint). Placing it any earlier lets a later
         # sort re-lead the replaced row, which is the same defect with a fix in
@@ -49835,8 +49835,8 @@ class TortoiseSDK:
                         "content": row[1] or "",
                         "kind": row[2] or "",
                         # #14853 (the SUBJECT arm): the SAME epistemic
-                        # decoration the object arm below carries (`:49879`), and for the
-                        # same two reasons. `_supersede_entity` writes
+                        # decoration the object arm below carries (`:49898`), and
+                        # for the same two reasons. `_supersede_entity` writes
                         # `status='superseded'` + `supersededBy=<NAME>` on a
                         # Subject too (§4.2/§4.3: the stored value is the
                         # successor's NAME), so WITHOUT these two keys a replaced

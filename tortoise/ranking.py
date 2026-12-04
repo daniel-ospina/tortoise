@@ -862,7 +862,8 @@ def _superseded_below_successor(ann: list[dict], *,
 
     ⛔ WHICH DOORS THIS REACHES — AN INVENTORY, NOT A GUARANTEE. A call site is
     only meaningful where the row CARRIES ``superseded_by`` **as this function
-    reads it** (a dict with an ``id``), so both halves are listed.
+    reads it** — a dict with an ``id``, or, since ``#15184``, a NAME string this
+    function resolves against the served page — so both halves are listed.
 
     Servants where the constraint RUNS and the carrier is there:
       * ``StateRanker.rerank`` (the pool pass, with ``page_limit``);

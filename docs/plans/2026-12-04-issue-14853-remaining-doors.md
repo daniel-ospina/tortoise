@@ -121,13 +121,17 @@ rule, a **feature**, declared out of scope.
 row is built") is FALSE — the name string does reach the served row; the real mechanism is the
 name-vs-id mismatch above. The out-of-scope decision is unchanged; its reason is corrected here.
 
-**Second research correction (this PR).** Item (c) above is now HISTORY, and its two cites have
-drifted: the name→id resolver it called "a **feature**, declared out of scope" is built — the NAME
-arm in `ranking.py:1000-1024` — and the subject arm that carries a NAME to the served row is
-`#15217`'s (`sdk.py:49851-49852`). `sdk.py:49828-49829` is now the subject query literal and
-`ranking.py:937-938` the id-injectivity comment, so a lane reading (c) in the present tense would
-conclude the resolver is unbuilt and re-derive it. The scope call was right for its moment and is
-superseded by the two merges it named (`#15184`, `#15217`).
+**Second research correction (this PR).** Item (c) above is now HISTORY, and its two cites
+pointed at STRANGERS FROM THE START — not "drifted", which would credit them with having been
+right once. At the commit that wrote (c) (`d4cb40a92eb`), `sdk.py:49828-49829` was
+`continue` / `content, pt_kind = pt["content"], pt["kind"]`, and the quoted
+`or pt.get("superseded_by") or None` sat 55 lines away at `49883`; `ranking.py:937-938` was the
+`succ_of` build, while the dict read (`isinstance(succ, dict)`) is at `939-940` there. The real
+locations were `sdk.py:49883` (now `50035-50036`, the served-row carrier read) and
+`ranking.py:939-940` (now `1002-1003`, the dict arm). The name→id resolver (c) called "a
+**feature**, declared out of scope" is built — the NAME arm at `ranking.py:1000-1024` — and the
+subject arm that carries a NAME to the served row is `#15217`'s (`sdk.py:49851-49852`). The scope
+call was right for its moment and is superseded by the two merges it named (`#15184`, `#15217`).
 
 ## 6. Wiring
 
