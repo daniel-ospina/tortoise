@@ -262,7 +262,12 @@ def _set_config_args(sql: str, params) -> list[str] | None:
 
 
 def _bound_kind(sql: str, params) -> str | None:
-    """`"local"`, `"session"`, `"clear"` or None — this statement's effect."""
+    """This statement's effect on the bound — every kind `_bound_effect` returns.
+
+    `"local"` / `"session"` install it, `"clear"` removes it, `"end"` ends the
+    transaction that carries a local one, `"unknown"` installs a value this file
+    cannot read (the read pin REFUSES that), and None means "not a bound".
+    """
     return _bound_effect(sql, params)[0]
 
 
@@ -1380,8 +1385,10 @@ def test_each_census_statement_is_bounded(armed):
     assert all(c.autocommit is False for c in counting), (
         "the measurement must not leave (or put) a counting handle in autocommit mode")
     # ⛔ The transaction the bound lives in must still be OPEN when the counts run.
-    # That IS the model's `local_seen`: a `rollback()` or a `commit()` clears
-    # `local_bound`, so the read that follows is unbounded and the pin above fires.
+    # That IS the model's `bounded_seen` (`covered = local_bound and not autocommit`
+    # — and a `rollback()`/`commit()` clears `local_bound`, so the read that follows
+    # is unbounded). `local_seen` is the LOCALITY half; it is not what carries
+    # survival (#15279 review 9).
     # The former per-handle `bound_at` integer comparison was a SECOND definition
     # of the same rule and is gone rather than kept as an assertion that can no
     # longer fire (#15279 review cycle 2).
@@ -1608,6 +1615,23 @@ def test_an_unreadable_bound_value_is_refused(armed, monkeypatch):
             armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
+def test_the_read_matcher_covers_the_bare_and_TABLE_forms():
+    """Both tolerance branches, directly: each is one line a tidy-up could drop.
+
+    Measured at #15279 review 9: deleting either leaves the suite green, and each is
+    load-bearing (the `TABLE` one against an invisible read, the bare-name one
+    against a census that reports `named []`).
+    """
+    assert _reads_record_table("SELECT count(*) FROM point")
+    assert _reads_record_table("SELECT count(*) FROM point -- table x")
+    assert _reads_record_table("TABLE point")
+    assert _reads_record_table("SELECT count(*) FROM public.point")
+    assert not _reads_record_table("SELECT 1")
+    assert _tables_named(["SELECT count(*) FROM point"]) == ["point"]
+    assert sorted(_tables_named([f"SELECT count(*) FROM {t}" for t in TABLES])) \
+        == sorted(TABLES)
+
+
 def test_a_TABLE_shorthand_read_before_the_bound_is_refused(armed, monkeypatch):
     """`TABLE point` reads a table with no `FROM` at all — it must be graded."""
 
@@ -1625,6 +1649,39 @@ def test_a_TABLE_shorthand_read_before_the_bound_is_refused(armed, monkeypatch):
     _mutant_connect(armed, monkeypatch, _TableShortcut)
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     with pytest.raises(AssertionError, match="ran UNBOUNDED"):
+        _assert_every_record_read_is_bounded(
+            armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+
+def test_a_session_bound_that_is_RESET_before_returning_is_refused(armed, monkeypatch):
+    """The EXIT state can be clean while the reads leaked: pin locality AT THE READ.
+
+    A tool that installs a session-level bound over the census and RESETs it on the
+    way out leaves `autocommit is False`, no session bound at exit, and a leaked
+    setting on the way through — which is why the guard's message says a
+    normal-path reset still leaks on every exceptional one (#15279 review 9). Only
+    `assert h.local_seen[i]` catches that shape: measured, deleting it left all 54
+    tests green.
+    """
+
+    class _SessionThenReset(_Cursor):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_effect(sql, params)[0] == "local":
+                super().execute(
+                    "SELECT set_config('statement_timeout', %s, false)", ("30000",))
+
+    class _ResetAtEnd(_Conn):
+        def cursor(self):
+            return _SessionThenReset(self)
+
+        def rollback(self) -> None:
+            _Cursor(self).execute("RESET statement_timeout")   # clean EXIT state
+            super().rollback()
+
+    _mutant_connect(armed, monkeypatch, _ResetAtEnd)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    with pytest.raises(AssertionError, match="SESSION-level statement timeout"):
         _assert_every_record_read_is_bounded(
             armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
@@ -1681,7 +1738,8 @@ def test_a_record_read_under_another_SET_LOCAL_is_refused(armed, monkeypatch):
     #: bound that is already installed. ⚠️ This half pins the BEHAVIOUR, not the
     #: name check: with the value arm in place, `SET LOCAL search_path TO public`
     #: fails the `statement_timeout = <v>` parse and returns "no change" whether or
-    #: not the early-out exists (measured: deleting it leaves 45 passed), so the
+    #: not the early-out exists (re-measured at #15279 review 9: still green
+    #: without it), so the
     #: early-out is legibility, and the comment there says so (#15279 review
     #: cycle 7 corrected this one's earlier claim).
     class _SearchPathAfterBound(_Cursor):
