@@ -529,16 +529,44 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
     # CONSTANT (review rounds 8 and 10). Two blocks used to re-run this SAME call and
     # re-assert the same three values, so the second added nothing a reader could
     # distinguish from the first. `shed_target_mb` returns the graph's FULL SIZE when
-    # the org is already at or under the target (`projection_eviction.py:461-465`),
-    # not `size - excess` — so this arm lands on the ORG figure, not the stop, and it
-    # DOES admit. Pinned in both directions in ONE arm, so the field cannot quietly
-    # become a label.
+    # the org is already at or under the target (`projection_eviction.py:477-480` —
+    # the `excess <= 0` branch, comment and `return size`; round 12 re-measured the
+    # cite, which said `:461-465`), not `size - excess` — so this arm lands on the
+    # ORG figure, not the stop, and it DOES admit. Pinned in both directions in ONE
+    # arm, so the field cannot quietly become a label.
     under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
     assert under["per_graph_target_at_stop_boundary_mb"] == pytest.approx(23.0)
     assert under["org_after_at_stop_boundary_mb"] == pytest.approx(23.0), under
     assert under["org_after_at_stop_boundary_mb"] != pytest.approx(
         under["hard_stop_mb"]), under
     assert under["admits_at_stop_boundary"] is True, under
+
+
+def test_the_boundary_verdict_is_computed_on_the_UNROUNDED_org_figure():
+    """⛔ THE BOOLEAN COMPARES ARITHMETIC, NOT THE 3-DP PUBLISHED FIGURE.
+
+    `org_after_at_stop_boundary_mb` is published rounded to 3 dp; `hard_stop_mb`
+    is `cap * HARD_STOP_MULTIPLE`, unrounded. Comparing the ROUNDED figure to it
+    flips the answer at a fractional cap: at `cap_mb=30.1` the boundary target
+    lands the org on exactly `45.150000000000006` — the stop itself, where the
+    gate's `used >= refuse_at` REFUSES — while `round(…, 3)` is `45.15`, which
+    sorts strictly below it, so the field published `true` ("admits") for a figure
+    nothing admits. Every pinned cap in this file is an integer (`20.0` / `100.0`)
+    and `measurement.json` predates both fields, so neither those pins nor that
+    artifact could see it; this arm is the one that can.
+    `org_after_at_stop_boundary_mb` stays the rounded PUBLICATION — the fix is
+    which value the verdict reads, not what is printed.
+    """
+    tool = _tool()
+    fractional = tool.stage_c_units(23.0, cap_mb=30.1, retired_mb=45.0)
+    # the boundary lands ON the stop, not inside it …
+    assert fractional["org_after_at_stop_boundary_mb"] == pytest.approx(
+        fractional["hard_stop_mb"]), fractional
+    # … and the published figure is still the rounded one (45.15, not 45.150000000000006)
+    assert fractional["org_after_at_stop_boundary_mb"] == 45.15
+    assert fractional["org_after_at_stop_boundary_mb"] < fractional["hard_stop_mb"]
+    # … so the verdict refuses, exactly as the integer-cap arm above does.
+    assert fractional["admits_at_stop_boundary"] is False, fractional
 
 
 def test_the_tool_refuses_a_protected_graph_name():

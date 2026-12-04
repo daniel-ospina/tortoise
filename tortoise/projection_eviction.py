@@ -433,8 +433,14 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     hook's word can never authorise a write. A caller therefore has to RE-READ the
     org figure to call this correctly, with the gate's own reader
     (``allowance_gate._graph_storage_mb(org_id)``, whose **`.used`** is the MB
-    figure this function wants — it returns a ``MeterReading``, not a number, and
-    may be ``None``; passing the object straight through reaches
+    figure this function wants — it returns a ``MeterReading``, NOT a number.
+    ⛔ IT CAN HAND BACK THREE THINGS AND A CALLER MUST HANDLE ALL THREE: a
+    ``MeterReading``; the ``ABSENT`` sentinel, which is **not** a
+    ``MeterReading`` and carries no ``.used`` at all (reading it raises
+    ``AttributeError``), for a window that was never measured; or it ``raise``s
+    ``MeterUnavailable`` on a store fault. It never returns ``None`` despite the
+    ``MeterReading | None`` annotation, but do not rely on that — the annotation
+    is the declared contract. Passing the object straight through reaches
     ``float(org_used_mb)`` and raises ``TypeError``) or the door's meter;
     ``org_target_mb`` is the target it wants the org under — the CAP for headroom,
     or a figure **strictly BELOW ``refuse_at``** for the bare minimum that

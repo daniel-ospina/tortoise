@@ -879,8 +879,23 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # WHOLE size, and the boundary leaves the org exactly where it already was —
     # under the stop, so `admits_at_stop_boundary` is True and nothing is shed.
     # Stated here because the field name invites the opposite reading.
-    org_at_stop_boundary = (None if at_stop is None
-                            else round(org_mb - (live_mb - at_stop), 3))
+    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE UNROUNDED FIGURE, AND ONLY THE
+    # PUBLISHED FIGURE IS ROUNDED (review round 12, P2). `hard_stop_mb` is
+    # `cap * HARD_STOP_MULTIPLE`, unrounded; comparing the 3-dp PUBLICATION to it
+    # flips the verdict at a fractional cap. At `stage_c_units(23.0, cap_mb=30.1,
+    # retired_mb=45.0)` the boundary target lands the org on exactly
+    # `45.150000000000006` — i.e. ON the stop, where `used >= refuse_at` REFUSES —
+    # while `round(…, 3)` is `45.15`, which sorts strictly below it, so the field
+    # published `admits_at_stop_boundary: true` for a figure nothing admits. Every
+    # pinned cap is an integer (`20.0` / `100.0`) and `measurement.json` predates
+    # these two fields, which is why neither could see it;
+    # `tests/test_13989_eviction_arming.py::
+    # test_the_boundary_verdict_is_computed_on_the_UNROUNDED_org_figure` pins the
+    # fractional case.
+    org_at_stop_boundary_raw = (None if at_stop is None
+                                else org_mb - (live_mb - at_stop))
+    org_at_stop_boundary = (None if org_at_stop_boundary_raw is None
+                            else round(org_at_stop_boundary_raw, 3))
     return {
         "live_graph_mb": live_mb,
         "retired_graph_mb": retired_mb,
@@ -892,8 +907,8 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
         "per_graph_target_mb": at_cap,
         "per_graph_target_at_stop_boundary_mb": at_stop,
         "org_after_at_stop_boundary_mb": org_at_stop_boundary,
-        "admits_at_stop_boundary": (org_at_stop_boundary is not None
-                                    and org_at_stop_boundary < stop),
+        "admits_at_stop_boundary": (org_at_stop_boundary_raw is not None
+                                    and org_at_stop_boundary_raw < stop),
         "reachable": at_cap is not None,
         # `shed_target_mb` returns None exactly when the excess is not strictly
         # smaller than the graph, i.e. when no figure in [0, live) lands the org
