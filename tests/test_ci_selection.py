@@ -13442,6 +13442,117 @@ def _zero_delta_contradiction(header: str) -> str | None:
     return text[lo:hi]
 
 
+#: ⛔ SPLIT A REGEX INTO ITS TOP-LEVEL ALTERNATIVES. Parenthesis-, character-class- and
+#: escape-aware, because `_ZERO_DELTA_CLAIM_RE` uses all three and a naive `pattern.split("|")` cuts
+#: inside a group and produces nonsense. Kept beside the arm it grades, not in a helper module: it
+#: exists for ONE caller and a general-looking utility would invite a second, divergent copy.
+def _top_level_alternatives(pattern: str) -> list[str]:
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            current.append(pattern[index : index + 2])
+            index += 2
+            continue
+        if in_class:
+            current.append(char)
+            if char == "]":
+                in_class = False
+        elif char == "[":
+            in_class = True
+            current.append(char)
+        elif char == "(":
+            depth += 1
+            current.append(char)
+        elif char == ")":
+            depth -= 1
+            current.append(char)
+        elif char == "|" and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    parts.append("".join(current))
+    return parts
+
+
+#: The false blankets the refusal corpus below is drawn from, by their shared delta tail. Every
+#: REFUSAL fixture in this file ends with this clause, which is what makes them all traversable by
+#: the pin check — a fixture that did not carry it would be invisible to the guard below.
+_ZERO_DELTA_FIXTURE_TAIL = "The pool delta over `origin/main` is ONE added `core` registration."
+
+
+def test_every_zero_delta_alternative_is_pinned_by_a_fixture():
+    """⛔ EVERY TOP-LEVEL ALTERNATIVE MUST BE LOAD-BEARING, and nothing checked that.
+
+    The arm's own comment block condemns the alternative that was deleted because "neutralising it
+    reddened NOTHING anywhere, so it bought no coverage". That property was verified BY HAND, in
+    three separate review cycles (10, 12 and 13), and it broke again each time: adding a
+    bare-copula branch in cycle 14 made three fixtures matchable by TWO alternatives, so
+    neutralising `IDENTICAL`, `UNCHANGED` or `row/key for row/key` left the whole suite green — one
+    branch became decoration and the inline claim that a specific fixture pinned `IDENTICAL` ALONE
+    silently became false.
+
+    ⛔ A PER-CYCLE MANUAL SWEEP IS WHAT KEEPS LETTING IT BACK IN. So this test performs the sweep:
+    for each top-level alternative of the live pattern, it neutralises THAT branch to `(?!)` and
+    requires the fixture corpus to notice — at least one false blanket must flip from REFUSED to
+    ACCEPTED. If none does, the branch is decoration (or is fully redundant with another branch,
+    which is the same defect wearing a different name), and the failure names it.
+
+    ⛔ AND IT IS DERIVED, NOT LISTED. The corpus is collected from this file's own source by the
+    shared delta tail, so a fixture added for a new branch is audited with no second edit here, and
+    a fixture deleted stops protecting the branch it used to pin."""
+
+    source = Path(__file__).read_text(encoding="utf-8")
+    corpus = [
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and _ZERO_DELTA_FIXTURE_TAIL in node.value
+    ]
+    assert len(corpus) >= 10, (
+        f"the refusal corpus did not resolve ({len(corpus)} fixtures carrying the shared tail) — a "
+        "pin check over an empty corpus passes vacuously, which is the defect it exists to catch")
+
+    #: The block the delta family must be found in, so `_zero_delta_contradiction` can fire at all.
+    delta_block = (
+        "This lane registers one `core` row, which puts ONE more file in `fast_pool()`.\n"
+    )
+    refused_now = [claim for claim in corpus if _zero_delta_contradiction(delta_block + claim) is not None]
+    assert len(refused_now) >= 10, (
+        f"only {len(refused_now)} of {len(corpus)} refusal fixtures are actually REFUSED — the "
+        "corpus below cannot pin anything it does not red")
+
+    global _ZERO_DELTA_CLAIM_RE
+    original = _ZERO_DELTA_CLAIM_RE
+    decoration: list[int] = []
+    try:
+        branches = _top_level_alternatives(original.pattern)
+        assert len(branches) >= 8, f"the pattern split into {len(branches)} alternatives — a splitter regression"
+        for index in range(len(branches)):
+            neutralised = list(branches)
+            neutralised[index] = "(?!)"
+            _ZERO_DELTA_CLAIM_RE = re.compile("|".join(neutralised), original.flags)
+            if all(
+                _zero_delta_contradiction(delta_block + claim) is not None for claim in refused_now
+            ):
+                decoration.append(index)
+    finally:
+        _ZERO_DELTA_CLAIM_RE = original
+    assert not decoration, (
+        f"zero-delta alternatives {decoration} are DECORATION: with each neutralised to `(?!)` every "
+        "refusal fixture in this file still reds, so that branch is pinned by no test and can be "
+        "deleted — or re-subsumed by a sibling, which is how it broke in the first place. Add a "
+        "false blanket that ONLY that branch matches (compile the branch alone to prove it), or "
+        "delete the branch.")
+
+
 def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     """A block that states a delta cannot also state that nothing differs — and this one did.
 
@@ -13551,8 +13662,24 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # looked aimed at it also carry a tail the `row/key for row/key` alternative matches — so
         # neutralising the `IDENTICAL` branch left the arm GREEN, while `the pool on this tree is
         # IDENTICAL to `main`'s` (no tail) was a FALSE PASS one word away. This sentence is refused
-        # by the `IDENTICAL` alternative ALONE; verified by neutralising every other branch in turn.
+        # by the `IDENTICAL` alternative ALONE — TRUE WHEN WRITTEN, and FALSE one commit later: a
+        # bare-copula branch added afterwards also matched it. The three sentences below restore the
+        # property, and `test_every_zero_delta_alternative_is_pinned_by_a_fixture` now CATCHES a
+        # regression here instead of a reviewer having to sweep for it by hand.
         "the pool on this tree is IDENTICAL to `main`'s. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
+        # ⛔ AND ONE PER BRANCH THE BARE-COPULA ALTERNATIVE RE-SUBSUMED (review cycle 14, P3, also
+        # measured): adding a bare `… is/are `main`'s` branch made three fixtures matchable by TWO
+        # alternatives, so neutralising `IDENTICAL`, `UNCHANGED` or `row/key for row/key` left the
+        # whole suite GREEN — decoration, the state this block condemns for `zero\s+differing`. Each
+        # sentence below is matched by EXACTLY ONE alternative (verified by compiling each branch
+        # alone): the comma breaks the bare copula's word window, the missing `` `main`'s `` gives
+        # that branch nothing to bind, and the missing copula keeps it away from the third.
+        "the pool is IDENTICAL, measured, to `main`'s. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
+        "the pool stays UNCHANGED beside this lane's delta. The pool delta over `origin/main` is "
+        "ONE added `core` registration.\nfast_shards: 11\n",
+        "the fast pool matches `main`'s, row for row. The pool delta over `origin/main` is ONE "
         "added `core` registration.\nfast_shards: 11\n",
         # ⛔ AND THE TWO SPELLINGS CYCLE 12 MEASURED AS STILL-GREEN (P3): both are FALSE at this
         # head — the pool carries one added registration — and both were ACCEPTED, because the
