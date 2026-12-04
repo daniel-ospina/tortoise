@@ -150,7 +150,8 @@ null` and the refusal text apart, so no reader can render them as empty):
 2026-12-04T04:12:41Z: that count was an **unscoped** read through the tenancy boundary.
 `record_projection.TENANT_GUC_SQL` (`record_projection.py:365`) is issued through ONE seam,
 `record_projection.scope_connection` — the two record doors (`replay()` and
-`cache_projection.read_record_view()`) and the `tools/` that drive the same seam — and a
+`cache_projection.read_record_view()`) and the in-tree readers and `tools/` that drive the
+same seam — and a
 missing `app.current_org_id` makes the row-level `USING` predicate
 see NULL — **zero rows, no error**, which is the signature the boundary migration
 (`20261025000001_record_tenancy_role_and_guc.sql`) pins deliberately. The store itself

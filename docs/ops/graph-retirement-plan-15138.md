@@ -36,7 +36,8 @@ tool: PR `#15141`.
 datum is `0` — but not because the record is empty.** `#15170` **corrected
 its own 0-row reading** on 2026-12-04T04:12:41Z: that count was an *unscoped* read through
 the tenancy boundary (the `app.current_org_id` GUC is set through ONE seam,
-`record_projection.scope_connection` — the two record doors and the `tools/` that drive it — so a
+`record_projection.scope_connection` — the two record doors and the in-tree readers and `tools/`
+that drive the same seam — so a
 row-level `USING` predicate reads an unset GUC as "no rows" — silently, by design), while
 the store reports **4,789 applied record writes and 197 `durability.lost`** at
 2026-12-04T04:52:47Z (`record-health-20261204T045247Z.json`, in the census bundle, holds that
@@ -249,8 +250,9 @@ retirement rests on.
 # ⛔ AND `org_{ORG}` BY NAME, SEPARATELY: §1.1 — the sweep enumerates
 #    organizations.graph_name (= team_{ORG}) plus the active `graphs` rows, so the
 #    86 MB namespace the tenant actually writes to is NOT in its list until step 2 lands.
-#    ⛔ And the sweep CANNOT take it even by asking: `run_backup_sweep` has no target
-#       argument (backup_sweep.py:3014-3024) and its list is `_sweep_graph_list`
+#    ⛔ And the sweep CANNOT take it even by asking: `run_backup_sweep` has no
+#       graph/namespace target argument (its parameters are `db`/`registry`/`storage`/
+#       `config`/`org_ids`/`lock_for`/`now`/`mirror`, `backup_sweep.py:3014-3024`) and its list is `_sweep_graph_list`
 #       (`backup_sweep.py:1648`) plus `graph_metadata` (`supabase_control.py:4445`, called at
 #       `backup_sweep.py:1302`), so a namespace with NO row has no entry at all.
 #       The by-name copy is `hosted_backup.create_backup(proj, registry, storage,
