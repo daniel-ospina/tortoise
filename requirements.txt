@@ -388,6 +388,7 @@ httpx2==2.18.0 \
     # via
     #   fastmcp-slim
     #   mcp
+    #   tortoise-graph
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten' \
     --hash=sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60 \
     --hash=sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32

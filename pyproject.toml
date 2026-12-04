@@ -24,6 +24,17 @@ dependencies = [
     # matches httpx 0.28's resolved httpcore line, whose NetworkBackend / sync
     # ConnectionPool API the pin is written against.
     "httpcore>=1.0.9",
+    # httpx2 is imported DIRECTLY by tortoise/mcp_client.py, and it is NOT
+    # interchangeable with `httpx`: fastmcp 4 moved its client transports to this
+    # top-level FORK (`httpx2.Auth is not httpx.Auth`) and the fork's own
+    # constructor refuses an `httpx.Auth` — `Invalid "auth" argument` — which took
+    # every credentialed MCP client down at its first request (PR #15311).
+    # Declared directly (same rule as httpcore/redis above) so it cannot disappear
+    # from the tree behind a fastmcp resolve: `mcp_client` does fall back to `httpx`
+    # when `httpx2` is absent, and that fallback is exactly the broken pairing, so
+    # it must only ever serve the fastmcp-3 `tortoise-client` dist and boxes with no
+    # fastmcp at all — never the engine, whose fastmcp is pinned to 4.x.
+    "httpx2>=2.18",
     "uvicorn>=0.23.0",
     "numpy>=1.24",
     "scipy>=1.10",
