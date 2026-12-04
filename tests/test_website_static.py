@@ -19992,9 +19992,18 @@ class TestHeroVideoFullscreenLetterboxes:
         # mutant restored (`markup_exempt and "<" in structural`), the shape below
         # flips to `contain` — base credits it, this head refuses it. Keep the
         # markup to the doctype (`<` + `!`) so the row REACHES the bang arm.
+        # ⛔ THE TWO ROWS BELOW ARE PINNED BY TWO DIFFERENT GATES — say which,
+        # so this loop is not read as two pins of one guard (#15049 review 36,
+        # FINDINGS 1, MEASURED). Row 0 is the `!` arm's row. Row 1 is NOT a
+        # second pin of the markup exemption: `<` is present either way, so the
+        # per-PRELUDE mutant leaves it `{}` and only the BALANCE gate reds it
+        # (the unclosed `[` refuses it first) — see the sibling
+        # `_unclosed_bracket` assertion below, which is that gate's other row.
         for _fallback_refused in (
+                # Row 0 — reds under the per-PRELUDE exemption mutant.
                 "<!doctype html>Hello! #video:fullscreen "
                 "{ object-fit: contain }",
+                # Row 1 — reds under the `_blocks_balanced` mutant only.
                 "<!doctype html>#video[data-x:fullscreen "
                 "{ object-fit: contain }"):
             assert _fullscreen_object_fit_declarations(
@@ -20132,10 +20141,18 @@ class TestHeroVideoFullscreenLetterboxes:
                 _expected), (
                 "`_FORGIVING_SELECTOR_FN_RE` must accept exactly the frozenset's "
                 f"names; `:{_fn}(` is {'in' if _expected else 'not in'} it.")
+            # ⛔ WHAT REDS THIS IS A HAND-WRITTEN COPY, NOT A RE-COMPILATION.
+            # `re.compile` caches by `(pattern, flags)` and returns THIS object,
+            # so compiling the same pattern again passes — which is why the
+            # guard is identity and not equality. A differently-spelled
+            # equivalent literal (`r":(?:where|is)\("`) is a different object
+            # and is the drift this refuses (#15049 review 36, FINDINGS 3).
             assert _FORGIVING_SELECTOR_ARG_RE is _FORGIVING_SELECTOR_FN_RE, (
                 "the crediting arm must consume the SAME predicate object the "
-                "`!` arm does — a second compilation of the same pattern is one "
-                "assertion run twice, not two owners agreeing.")
+                "`!` arm does — a hand-written copy of the pattern (a differently "
+                "spelled literal, or the same literal with different flags) is a "
+                "second owner that drifts silently; only the shared object is "
+                "one owner.")
         # ⛔ AND THE REMOVAL IS A LIVE CREDENTIAL ON THE PAGE PATH — so this row
         # DISCRIMINATES it (#15049 review 33, F1+F3). The row it replaces drove
         # the `!` arm on bare text, and `_bang_is_fatal` refuses a `:matches(`
