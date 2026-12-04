@@ -61,6 +61,71 @@ _TABLE_READ_SQL = re.compile(r'"?public"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?',
                              re.IGNORECASE)
 
 
+#: A statement that may install the scan bound, keyed on the CALL and not on the
+#: word `statement_timeout` appearing anywhere in the text — a text match both
+#: MISSED the parametrised form (`set_config(%s, %s, true)`, the shape the tool's
+#: own docstring recommends) and MIS-read `current_setting('statement_timeout')`,
+#: which only reads the setting (#15276 review cycle 2).
+_SET_CONFIG_SQL = re.compile(r"\bset_config\s*\(", re.IGNORECASE).search
+
+
+def _bound_kind(sql: str, params) -> str | None:
+    """`"local"`, `"session"` or None — how this statement installs the bound."""
+    text = sql.lower()
+    values = [str(v) for v in (params or ())]
+    if _SET_CONFIG_SQL(sql) is not None:
+        names = [v.lower() for v in values]
+        if "statement_timeout" not in text and "statement_timeout" not in names:
+            return None
+        if len(values) > 2:                      # set_config(name, value, local)
+            local = values[2].lower() in ("true", "t", "1", "on")
+        else:                                    # literal `true)` in the SQL
+            local = "true)" in text.replace(" ", "")
+        return "local" if local else "session"
+    stripped = text.lstrip()
+    if stripped.startswith("set "):
+        return "local" if stripped.startswith("set local ") else "session"
+    return None
+
+
+def _assert_every_record_read_is_bounded(conns: list) -> None:
+    """Every read of a record table is covered by a LIVE, NON-LEAKING bound.
+
+    Called after EVERY measurement, not once: the test issues three runs (the
+    default, an explicit `statement_timeout_ms`, and the CLI flag), and a run on
+    the flag path is a run — a session-level bound on that path shipped green
+    while this check was applied only to the first measurement (#15276 review
+    cycle 2).
+
+    Stated over the fake's MODEL (`bounded_seen`/`local_seen`) rather than over
+    the SQL text: a text-approximated version of this invariant took six review
+    rounds and was still one spelling away from a hole.
+    """
+    assert conns, "the census opened no connection — this pin would be vacuous"
+    reads = 0
+    for h in conns:
+        assert (len(h.bounded_seen) == len(h.local_seen)
+                == len(h.statements)), (
+            "one bound sample per statement — the model and the statement list "
+            f"must stay in step: {len(h.bounded_seen)} vs "
+            f"{len(h.local_seen)} vs {len(h.statements)}")
+        for i, (sql, _p) in enumerate(h.statements):
+            if _TABLE_READ_SQL.search(sql) is None:
+                continue
+            reads += 1
+            assert h.bounded_seen[i], (
+                "a record-table read ran UNBOUNDED — no live scan timeout "
+                "covered it on this handle (an `autocommit` handle discards a "
+                "transaction-local `set_config`, and a `rollback()`/`commit()` "
+                f"ends it): {sql!r}")
+            assert h.local_seen[i], (
+                "a record-table read was covered only by a SESSION-level bound: "
+                "it holds for this handle but the handle is POOLED, so the "
+                "setting leaks to the next borrower — use "
+                f"`set_config(..., true)`: {sql!r}")
+    assert reads, "no record-table read was issued — this pin would be vacuous"
+
+
 def _tables_named(statements: list[str]) -> list[str]:
     """The record tables `statements` name, IN ORDER and WITH REPEATS.
 
@@ -115,6 +180,13 @@ class _Cursor:
         self._conn.autocommit_seen.append(self._conn.autocommit)
         #: …and whether the transaction the bound lives in was still open then.
         self._conn.transaction_ends_before.append(self._conn.transaction_ends)
+        #: …and the bound model, computed BEFORE this statement's own effect so a
+        #: `set_config` never covers itself.
+        self._conn.bounded_seen.append(
+            self._conn.local_bound or self._conn.session_bound)
+        self._conn.local_seen.append(
+            self._conn.local_bound and not self._conn.session_bound)
+        self._conn._apply_bound(sql, params)
 
     def fetchone(self):
         sql, _params = self._conn.statements[-1]
@@ -175,6 +247,48 @@ class _Conn:
         #: set_config left all 35 tests green, and so did inserting a `commit()`
         #: there), so the transaction's SURVIVAL is pinned per statement too.
         self.transaction_ends_before: list[int] = []
+        #: ── The BOUND MODEL (#15276 review cycle 2) ──────────────────────────
+        #: Six review rounds established that every TEXT-level approximation of
+        #: "this scan is bounded" was one spelling away from a hole — an
+        #: autocommit handle, a session-level `SET`, `FROM ONLY (...)`, a `JOIN`,
+        #: a quoted identifier, `count(1)`, a parametrised `set_config`. So the
+        #: bound is no longer matched in the SQL: it is MODELLED here, the way the
+        #: handle really behaves, and the assertions read the model.
+        #:   * a transaction-local `set_config(..., true)` (or `SET LOCAL`) on a
+        #:     NON-autocommit handle covers the statements after it until the
+        #:     transaction ends;
+        #:   * on an AUTOCOMMIT handle it is DISCARDED with that statement's own
+        #:     implicit transaction, so it covers nothing;
+        #:   * a session-level `SET`/`set_config(..., false)` DOES cover what
+        #:     follows — it is a LEAK on a pooled handle, not a no-op.
+        self.session_bound = False
+        self.local_bound = False
+        #: Per executed statement (see `_Cursor.execute`): was a timeout COVERING
+        #: this statement live, and was the covering timeout transaction-local
+        #: (i.e. not a leak)? Both are computed BEFORE the statement's own effect,
+        #: so a `set_config` never covers itself.
+        self.bounded_seen: list[bool] = []
+        self.local_seen: list[bool] = []
+
+    def _apply_bound(self, sql: str, params) -> None:
+        """Update the model for a statement that may install the scan bound."""
+        kind = _bound_kind(sql, params)
+        if kind is None:
+            return
+        if kind == "session":
+            self.session_bound = True
+        elif self.autocommit:
+            #: Discarded with this statement's own implicit transaction.
+            #: (`local_bound` is deliberately left alone: an already-live local
+            #: bound belongs to an earlier transaction that is still open.)
+            return
+        else:
+            self.local_bound = True
+
+    def _end_transaction(self) -> None:
+        #: A transaction END kills the LOCAL setting; a session-level one survives
+        #: it (that is exactly what makes it a leak).
+        self.local_bound = False
 
     def scoped_for(self, sql: str) -> int:
         """The scoped count for the table this statement names."""
@@ -193,6 +307,7 @@ class _Conn:
     def rollback(self) -> None:
         self.rolled_back += 1
         self.transaction_ends += 1
+        self._end_transaction()
 
     def commit(self) -> None:
         #: The OTHER transaction end. `record_writer`'s pooled handle forwards
@@ -202,6 +317,7 @@ class _Conn:
         #: counter that only counted rollbacks could not see it (measured on
         #: #15206: inserting `conn.commit()` there left all 35 tests green).
         self.transaction_ends += 1
+        self._end_transaction()
 
     def close(self) -> None:
         self.closed += 1
@@ -896,123 +1012,41 @@ def test_each_census_statement_is_bounded(armed):
     # review — the guard was unreachable while the appending call created the key).
     conns = armed["conns"]
     assert conns, "the census opened no connection — this assertion would be vacuous"
-    #: The bound is checked on EVERY handle that COUNTED, not on `armed["conn"]`
-    #: alone: a handle opened earlier and made to run an unbounded `count(*)` would
-    #: be invisible to a check that reads only the newest one — measured on #15206
-    #: (a second handle opened FIRST, issuing an unscoped `count(*)` with no
-    #: `set_config` on it, left all 35 tests green). A handle that issued no count
-    #: needs no bound: a census may take a second handle for a non-census read, and
-    #: the mode/end folds below are scoped to `counting` for the same reason —
-    #: requiring a health-check `SELECT 1` handle to be non-autocommit would be a
-    #: block on a shape this file has no opinion about (#15206 review cycle 4).
-    #: The match is spelling-tolerant: a literal `"count(*)"` substring let an
-    #: uppercase `COUNT(*)` on a stray handle ride unseen (measured, same cycle).
-    #: The bound is installed ONCE per handle and the pin below reads it per
-    #: statement — a handle that never counted is not `counting`, so it is guarded
-    #: by the TABLE-READ pin immediately below instead (see there).
-    for h in conns:
-        # ⛔ NO handle may read a record table BEFORE the bound is installed on
-        # that same handle. Stated over the TABLE READS, not over the count
-        # shape: a pin keyed on the count function cannot see an unrelated scan,
-        # and a scan with no bound on it is unbounded whatever it counts —
-        # measured on #15271 review cycle 3: a `SELECT SUM(1) FROM public.point`
-        # (or `SELECT *`) placed before `set_config(..., true)` left all 35 green,
-        # on the census handle itself and on a stray one, because `assert counting`
-        # passes (the handle still counts) and `raw_counts` is unchanged. This is
-        # the file's central defect class (#15176), so it is pinned on the read
-        # rather than documented as a residual of the predicate. A handle that
-        # reads NO record table (`SELECT 1` health check) needs no bound and stays
-        # blessed — the fold is scoped to the reads, `conns` is not.
-        #: ⛔ …and the bound only bounds a scan on a NON-AUTOCOMMIT handle and
-        #: only until its transaction ends, so all four conditions are asserted
-        #: at the READ itself, on the handle that issued it. Measured on #15271
-        #: review cycle 4, each green before this block: an autocommit handle with
-        #: a `set_config(..., true)` and then a read (a transaction-local bound on
-        #: an autocommit handle bounds NOTHING — its own transaction ends with the
-        #: setting), a SESSION-level `SET statement_timeout` then a read (the
-        #: pooled-handle leak `#15176` P3 is about), and a `rollback()` between the
-        #: bound and the read. A pin that folds over `counting` cannot see any of
-        #: them, because none of those handles issues a count.
-        #: BEFORE anything indexes them: the reads below address the two sample
-        #: lists BY STATEMENT INDEX, so a dropped append must report its own cause
-        #: here rather than die as an `IndexError` inside the loop (#15206 review
-        #: cycle 4, and again at #15271 review cycle 4 where the reads moved
-        #: ahead of the older guard).
-        assert (len(h.transaction_ends_before) == len(h.autocommit_seen)
-                == len(h.statements)), (
-            "one sample per statement — the per-statement lists must stay in step "
-            "with the statement list, or the pins below have nothing to compare: "
-            f"{len(h.transaction_ends_before)} vs {len(h.autocommit_seen)} vs "
-            f"{len(h.statements)}")
-        _bound_at_stmt = [i for i, (s, _p) in enumerate(h.statements)
-                          if "statement_timeout" in s]
-        for _i, (_sql, _p) in enumerate(h.statements):
-            if _TABLE_READ_SQL.search(_sql) is None:
-                continue
-            assert _bound_at_stmt and min(_bound_at_stmt) < _i, (
-                "a record-table read ran BEFORE this handle's bound "
-                "(statement_timeout_ms > 0 requests one; the disable mode is "
-                "owned by test_a_disabled_scan_bound_is_printed_and_never_silent): "
-                "the transaction-local `set_config` was not installed yet, so that "
-                f"scan is unbounded — exactly the #15176 defect: {_sql!r}")
-            _b = min(_bound_at_stmt)
-            assert h.statements[_b][0].rstrip().endswith("true)"), (
-                "the bound before a record-table read must be TRANSACTION-local: "
-                "a session-level SET hands this run's bound to the next pooled "
-                f"borrower, and bounds nothing here: {h.statements[_b][0]!r}")
-            #: ⛔ The mode AT THE BOUND, not only at the read: a bound installed
-            #: while the handle was autocommit is DISCARDED with that statement's
-            #: implicit transaction, so flipping `autocommit` off before the read
-            #: afterwards bounds nothing — measured green before this line
-            #: (#15276 review, and the same mechanism the reader above states).
-            assert h.autocommit_seen[_b] is False, (
-                "the bound before a record-table read was installed on an "
-                "AUTOCOMMIT handle: that transaction-local `set_config` was "
-                "discarded with its own implicit transaction, so the read that "
-                f"follows is unbounded: {h.statements[_b][0]!r}")
-            assert h.autocommit_seen[_i] is False, (
-                "a record-table read ran on an AUTOCOMMIT handle: a "
-                "transaction-local `set_config` bounds NOTHING there — its own "
-                "implicit transaction ends with the statement — so the read is "
-                f"unbounded whatever the SQL says: {_sql!r}")
-            assert (h.transaction_ends_before[_i]
-                    == h.transaction_ends_before[_b]), (
-                "a transaction END (rollback or commit) ran between this handle's "
-                "bound and its record-table read: the `true` in "
-                "`set_config(..., true)` is bounded BY THE TRANSACTION, so the "
-                "read that follows is unbounded: "
-                f"{h.transaction_ends_before[_b:_i + 1]!r}")
+    # ⛔ The CENTRAL pin — stated over the READS on EVERY handle, not over the
+    # count shape and not only on `armed["conn"]`: a pin keyed on the count
+    # function cannot see an unrelated scan, and a handle opened earlier stays
+    # invisible to a check that reads only the newest one. Measured, each GREEN
+    # before this pin: a stray handle's unbounded `count(*)` (#15206), a stray
+    # handle's `SUM(1)`/`SELECT *` (#15271), `FROM ONLY (public.point)` and
+    # `JOIN public.point` (#15276), a bound installed while `autocommit` was True
+    # and therefore discarded, a session-level `SET` (it covers, but LEAKS on a
+    # pooled handle), and a `rollback()`/`commit()` between the bound and the read.
+    #: The invariant is read off the fake's bound MODEL (`bounded_seen` /
+    #: `local_seen`) instead of being matched in the SQL text: six review rounds
+    #: showed every text approximation was one spelling away from the next hole
+    #: (#15276 review cycle 2). A handle that reads NO record table (`SELECT 1`
+    #: health check) needs no bound and stays blessed — opened BEFORE the census
+    #: handle, since several assertions below read the fixture's newest handle,
+    #: `armed["conn"]`.
+    #: Declared residual: a read made unqualified under `SET search_path TO public`
+    #: (`SELECT SUM(1) FROM point`) names no schema, so the table matcher cannot
+    #: see it. The tool never does this; a `search_path` fallback would misfire on
+    #: the fake's own unqualified SQL.
+    _assert_every_record_read_is_bounded(conns)
     counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
-    bound_at: dict[int, int] = {}
+    #: What is left here is the VALUE claim the model does not make: the run
+    #: installed the default constant. Boundedness, transaction-locality and the
+    #: transaction's survival moved into the model, so their text-level copies are
+    #: gone rather than kept as assertions that can no longer fire (measured dead
+    #: at #15276 review cycle 2). `params` is searched as a TUPLE of strings so a
+    #: parametrised `set_config(%s, %s, true)` — the shape the tool's own docstring
+    #: recommends — is not refused for putting the value in a different slot.
     for h in counting:
-        stmts = h.statements
-        #: The in-step guard for these sample lists lives in the per-read block
-        #: ABOVE, which runs for every handle in `conns` before any of them is
-        #: indexed; `counting ⊆ conns`, so a copy here could never be the one that
-        #: fires (measured dead at #15276 review, and a dead assertion whose
-        #: comment names a role is worse than none).
-        timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
-                    if "statement_timeout" in sql]
-        assert timeouts, (
-            "no statement_timeout was set on a handle that counted — an unbounded "
-            f"handle is exactly the #15176 defect: {stmts[:2]!r}")
-        assert min(i for i, _s, _p in timeouts) < next(
-            i for i, (s, _p) in enumerate(stmts) if _COUNTS_SQL(s)), (
-            "the bound must be installed BEFORE the first scan, or it bounds nothing")
-        # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
-        # POOLED and `close()` returns it, so a session-level SET hands this run's
-        # 30 s bound to the next borrower (#15176 review P3).
-        for _i, sql, params in timeouts:
-            assert sql.rstrip().endswith("true)"), (
-                "the bound must be transaction-local; a session-level SET leaks "
-                f"onto the next pooled borrower: {sql!r}")
-            assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
-        #: The transaction end-count AS OF the bound — the baseline the pin below
-        #: compares against. An end BEFORE the bound is harmless and must stay
-        #: green (verified: a `commit()` right after connect reddened a
-        #: compare-against-zero pin with a cause that was not true of that run).
-        bound_at[id(h)] = h.transaction_ends_before[min(i for i, _s, _p in timeouts)]
+        _values = [str(v) for _s, params in h.statements for v in (params or ())]
+        assert str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS) in _values, (
+            "the default scan bound never reached a counting handle's statement: "
+            f"{str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)!r} not in {_values[:8]!r}")
     # …and the PRECONDITION that makes `true` cover the census: on an autocommit
     # handle it bounds NOTHING (its own implicit transaction ends with the
     # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
@@ -1032,59 +1066,40 @@ def test_each_census_statement_is_bounded(armed):
     # the bounded one) the pin reddens, and reverting the fold to
     # `conns = [armed["conn"]]` turns it green again — the pre-fold pin cannot
     # see the stray handle at all.
-    seen = [mode for c in counting for mode in c.autocommit_seen]
-    assert seen, (
-        "the census issued no statements, or the fake recorded no per-statement "
-        "samples — either way this assertion would be vacuous")
-    assert not any(seen), (
-        "every census statement must run on a NON-autocommit handle: on an "
-        "autocommit one, `set_config(..., true)` bounds NOTHING — its own implicit "
-        "transaction ends with the statement — so the unscoped counts run unbounded")
+    #: …and the handle is left in a state the pool can reuse. Per-STATEMENT mode is
+    #: the model's job (`local_seen`); THIS is the exit state, which the model does
+    #: not speak to (`_park_connection` normalises on release,
+    #: `record_writer.py:1714-1718`).
     assert all(c.autocommit is False for c in counting), (
         "the measurement must not leave (or put) a counting handle in autocommit mode")
-    # ⛔ …and the transaction the bound lives in must still be OPEN when the counts
-    # run. `set_config(..., true)` dies with its transaction, so a `rollback()` OR
-    # a `commit()` placed between the bound and the census leaves every statement
-    # on a NON-autocommit handle and every one of them unbounded — a false PASS the
-    # mode pin alone cannot see. Both ends were measured green over on this PR
-    # before this pin existed: moving `measure()`'s single tail `rollback()` up to
-    # just after the `statement_timeout` set_config (35 passed), and inserting a
-    # `commit()` there (35 passed). `transaction_ends` counts BOTH kinds — a
-    # rollback-only counter would have left `commit()` unseeable, which is what the
-    # #15206 review caught in the first cut of this block — so "no transaction end
-    # before this statement" is one integer per statement rather than a guess about
-    # the tool's control flow. The one legitimate end is the RELEASE after the last
-    # count, which no statement sees.
-    # …compared AGAINST THE BOUND, not against zero: only an end at or after the
-    # `set_config` discards the setting, and a pin that refused a transaction end
-    # BEFORE it would over-block a legitimate defensive release at connect time.
-    for h in counting:
-        start = next(i for i, (s, _p) in enumerate(h.statements)
-                     if "statement_timeout" in s)
-        base = bound_at[id(h)]
-        assert all(n == base for n in h.transaction_ends_before[start:]), (
-            "no census statement may run after a transaction end that FOLLOWS the "
-            "bound: the `true` in `set_config(..., true)` is bounded BY THE "
-            "TRANSACTION, so a ROLLBACK or a COMMIT between the bound and the "
-            "counts unbounds every statement that follows it — even though the "
-            "handle is still non-autocommit: "
-            f"{h.transaction_ends_before[start:]!r} vs bound at {base}")
+    # ⛔ The transaction the bound lives in must still be OPEN when the counts run.
+    # That IS the model's `local_seen`: a `rollback()` or a `commit()` clears
+    # `local_bound`, so the read that follows is unbounded and the pin above fires.
+    # The former per-handle `bound_at` integer comparison was a SECOND definition
+    # of the same rule and is gone rather than kept as an assertion that can no
+    # longer fire (#15276 review cycle 2).
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
     # above compares the default constant with itself, so a tool that ignored
     # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
     # it) stayed green — measured on a /tmp copy (#15196 review cycle 2).
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES,
                 statement_timeout_ms=1234)
-    assert any("statement_timeout" in sql and params == ("1234",)
-               for sql, params in armed["conn"].statements), (
+    assert any("1234" in [str(v) for v in (params or ())]
+               for _s, params in armed["conn"].statements), (
         "an explicit bound must reach the statement, not be replaced by the "
         "default")
+    #: ⛔ A run on the FLAG PATH is a run: measured at #15276 review cycle 2, a
+    #: session-level (pool-leaking) bound, and a bound installed while autocommit,
+    #: both shipped green on this path alone while this check covered only the
+    #: first measurement.
+    _assert_every_record_read_is_bounded(armed["conns"])
     rc = _run(armed, scoped_rows=1, graph_resident=1,
               argv_extra=("--statement-timeout", "777"))
     assert rc == rtc.EXIT_OK
-    assert any("statement_timeout" in sql and params == ("777",)
-               for sql, params in armed["conn"].statements), (
+    assert any("777" in [str(v) for v in (params or ())]
+               for _s, params in armed["conn"].statements), (
         "the CLI flag must reach the statement")
+    _assert_every_record_read_is_bounded(armed["conns"])
 
 
 def test_scope_connection_is_the_only_scoper():
