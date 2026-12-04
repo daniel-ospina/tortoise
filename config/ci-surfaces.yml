@@ -192,8 +192,9 @@ version: 1
 # ⛔ THE `+0.8 s` THIS SENTENCE USED TO CREDIT TO AN ADDED REGISTRATION WAS FALSE: measured on
 # `#15147`'s base `76f477571c`, that registration ALONE emits `793.0 / 793.1` (+0.1 s), and only the
 # `10.0` `durations` row beside it reaches `793.7 / 793.8` — the registration supplies the membership
-# and the +0.1 s, the WEIGHT the remaining +0.7 s, which is what the row's own note further down
-# this file says. ⛔ THIS CLAUSE'S SPAN IS THE
+# and the +0.1 s, the WEIGHT the remaining +0.7 s. ⛔ THE NOTE ON THAT ROW STILL QUOTES `+0.8 s`, which
+# is the base→head TOTAL of those two shares and NOT the weight's own: this clause states the split,
+# and that note is left as `main`'s record of the combined move rather than re-cut here. ⛔ THIS CLAUSE'S SPAN IS THE
 # `set(fast_pool(head)) - set(fast_pool(main))` ONE, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
@@ -582,7 +583,7 @@ version: 1
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
 # ⛔ `#13989`'S LANDING WAS NOT THE LAST MOVE BEFORE `#15147`'S — MEASURED, THERE WAS ONE MORE HOP:
 # `#13989`'s landing (`e525e5995d`, `#15135`) added `tests/test_13989_eviction_arming.py` (`core`, no
-# `durations` row) and took the split from `792.5 / 792.6` to `792.8 / 792.7`; `#15178`'s landing
+# `durations` row) and took the split from `792.5 / 792.6` to `792.7 / 792.8`; `#15178`'s landing
 # (`76f477571c`) then registered `tests/test_10893_last_used_not_in_the_path.py` (`core`+`api`, no
 # `durations` row) and took it to `792.9 / 793.0`, which is the base `#15147` landed on; before
 # `#13989`, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
