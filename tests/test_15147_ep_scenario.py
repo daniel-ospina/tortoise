@@ -909,7 +909,7 @@ def test_the_operand_scale_register_is_keyed_by_operator(sdk_factory, monkeypatc
         assert nary, (
             "no write originated in `_update_nary_factor` — the register-read "
             f"path was never exercised (callers seen: {sorted({e[4] for e in seen})})")
-        for claim_id, scale, own_entry, bare_entry, _caller in seen:
+        for claim_id, _scale, _own_entry, bare_entry, _caller in seen:
             # The WRITE half: the register must only ever hold (operator, claim)
             # keys, so a bare entry here means the key shape regressed.
             assert bare_entry is None, (
