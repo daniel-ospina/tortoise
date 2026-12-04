@@ -247,16 +247,18 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (ONE added
-# `core` registration, reverse difference empty binding). A second statement of the same span is how this
+# `core` registration, reverse difference EMPTY). A second statement of the same span is how this
 # block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
 # class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
 # files this PR RETIRES" — that row and those four retirements are `main`'s (`#14916`), measured:
-# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` nine
-# times and the four retired files are absent from `tests/` entirely; the reverse difference is
-# empty, not four. The other said "EMPTY at this head, in BOTH directions: this lane adds no test
+# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` ONCE,
+# on `api` (`grep -cE '^\s+- test_11609_p12_query_destination'` -> 1; the raw-string count of 18
+# is MENTIONS, which is not a registration count — the "nine" an earlier cut carried here was an
+# occurrence reading of a different tree) and the four retired files are absent from `tests/`
+# entirely; the reverse difference is empty, not four. The other said "EMPTY at this head, in BOTH directions: this lane adds no test
 # file", which is `main`'s reading and false here. A POSESSIVE IS NOT A MEASUREMENT: name the row
 # the set difference returns, or do not state a delta. ⚠️ An earlier cut named
 # `tests/test_5058_provider_silent_cost.py` as "the registration THIS PR adds": TRUE on #14855's own
@@ -265,8 +267,11 @@ version: 1
 # it is on BOTH sides and is not this delta — measured, not assumed, by the same set difference.
 # ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `27 m`
 # cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
-# same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE
-# and the headroom are identical on every spelling.
+# same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four. ⛔ The MINUTE is
+# identical across the recent spellings (27 m) while the HEADROOM is NOT — `1620 / worst shard`
+# reads **1.95** for the `six at 829.1 / five at 829.0` era, **2.05** for the `791.9/792.0`
+# readings named above, and **2.04** here (1620 / 793.1 = 2.0426) — so the pairing is stated,
+# never assumed from the rounded minute.
 # ⛔ No pool SIZE is restated BY THIS RE-DERIVATION, and the reason is a recorded ruling rather
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to

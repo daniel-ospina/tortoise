@@ -1716,8 +1716,15 @@ def _data_graph_name(org: dict) -> str | None:
         )
 
         try:
+            # ⛔ `.get`, not a subscript: this branch's contract is "`None` = the
+            # binding did not resolve → fail CLOSED (403)", and an `org` dict
+            # carrying `graph_id`/`graph_namespace` without `org_id` would
+            # otherwise raise KeyError out of the admission gate and
+            # `_capture_session_key` as an unclassified 500. The id is used only
+            # in the refusal message (`assert_tenant_locator` needs it for prose,
+            # never for the decision).
             return assert_tenant_locator(
-                name, org_id=org["org_id"], graph_id=org.get("graph_id"),
+                name, org_id=org.get("org_id"), graph_id=org.get("graph_id"),
                 where="_data_graph_name")
         except GraphIdentityError as exc:
             # ⛔ ONCE per (org, graph), and at WARNING: this runs on the request
