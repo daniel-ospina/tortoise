@@ -511,9 +511,11 @@ version: 1
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to
 # move, so restating it is the decay this docstring warns about; the derivation pointer is the
-# durable form". Any test file landing on `main` moves a count once it is REGISTERED — a file added
-# with no row contributes NOTHING to `fast_pool()`, which is the `#15170` case this block records (added
-# at `c6d6ac1b56` with no registration; the pool was 1371 before and after) — so the set
+# durable form". A test file landing on `main` moves a count only if it becomes a POOL MEMBER, which a
+# registration neither guarantees nor is required for — a file added with no row contributes NOTHING
+# (`#15170`'s suite landed at `c6d6ac1b56` and the pool was 1371 before and after), while a registered
+# file in `carve_out`/`slow_files`/`on_demand` is still outside the pool and a `tier1`-only file is
+# inside with no registration — so the set
 # difference is the durable form and a count is not. ⛔ THE HISTORY PARAGRAPHS BELOW DO QUOTE POOL
 # COUNTS, and that is not the same claim: each is written in the past tense OF THE FOLD THAT
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
@@ -631,8 +633,9 @@ version: 1
 # first-parent history carries self-merges there is no sound mechanical reading of “the fold this
 # head carries”, so the RULE survives and the label is re-pointed by hand on each fold — a residual
 # named on the artifact, which is the convention this block uses BELOW for the row-exemption class.
-# ⛔ EVERY file named above EXISTS on `main` — meaning THE ONES THE DERIVATION LIST BELOW NAMES, not
-# every name in this block: the four `#14916` retired suites named further up are absent from `tests/`
+# ⛔ EVERY file named above EXISTS on `main` — meaning THE ONES THE DERIVATION LIST ABOVE NAMES, not
+# every name in this block (that list sits at “THIS TREE'S DERIVATION CARRIES:” further up; the only
+# list below this marker is the `durations` ROW enumeration): the four `#14916` retired suites named further up are absent from `tests/`
 # at BOTH revisions and are named EXACTLY because they are retired. The claim over that list is that
 # none is a file this change ADDS,
 # and NOT that none is touched. The two are different, and the earlier wording collapsed them: the
@@ -860,8 +863,10 @@ version: 1
 # the gate), so re-measure the delta on the tree you are merging INTO rather than carrying this
 # sentence's figure.
 # ⛔ A POOL CENSUS IS NOT A LIVE CLAIM, and stating it as one is how this block went stale twice.
-# `fast_pool()`'s FILE COUNT moves with every merge that REGISTERS a test file (an unregistered one
-# adds no member: `#15170`'s suite landed at `c6d6ac1b56` and the count did not move), so a live figure here
+# `fast_pool()`'s FILE COUNT moves with every landing that changes pool MEMBERSHIP — a registration is
+# neither sufficient (a registered file in `carve_out`/`slow_files`/`on_demand` adds no member) nor
+# necessary (`tier1` alone puts a file in), and an unregistered one adds nothing
+# (`#15170`'s suite landed at `c6d6ac1b56` and the count did not move) — so a live figure here
 # would red every such fold — and a figure that reds gets carried rather than re-derived, which is
 # the rot `#11576`'s paragraph above already records. The census is also PR-SCOPED: "one more than
 # `main`" is zero more the moment the branch merges, so it cannot be a standing claim about this
@@ -894,8 +899,9 @@ version: 1
 # ⛔ THE LIVE CENSUS THIS CLAUSE USED TO CARRY — one `fast_pool()` file count "at this head" beside
 # a second one "on `origin/main` `ff10fb328891`", with a claimed delta of ONE entry naming this
 # PR's own `tests/test_14582_creation_hook.py` — is DELETED rather than re-pointed (#14587 review
-# P3-1), for the two reasons the paragraph above states: the file count moves with every merge that
-# REGISTERS a test file (a bare addition moves nothing), and the "more than `main`" half is zero once the branch merges. Its successor
+# P3-1), for the two reasons the paragraph above states: the file count moves whenever pool
+# MEMBERSHIP changes (not merely on an addition: a registration can be cancelled by `carve_out`, and a
+# `tier1` entry needs none), and the "more than `main`" half is zero once the branch merges. Its successor
 # states no figure at all, because there is no tree this block could name for one to be true at.
 # ⛔ HISTORICAL-POOL-CENSUS-BEGIN
 # (measured at `1c3e433cc5b0`: `fast_pool()` held 1341 files. The two copies before it are named by
@@ -950,14 +956,16 @@ version: 1
 # derivations and the guard then reads `<est stated twice>` / `<ceil stated 2 times>`. ⛔ NOT on
 # every fold, and the quantifier matters: `union` fires on a CONFLICTING hunk, so a fold with this
 # block changed on ONE side applies that one derivation and cannot splice it. The copies
-# disagree on the FIGURES, and every base this lane has folded emits a DIFFERENT partition —
-# measured by loading each base's OWN manifest through `fast_pool()` and `push_legs()` — and the
+# disagree on the FIGURES, and the bases this lane has folded do NOT all emit distinct partitions —
+# measured by loading each base's OWN manifest through `fast_pool()` and `push_legs()`: two
+# FIRST-PARENT CONSECUTIVE bases emit the SAME one (`bbef0b884` and `e29f954f4` both nine at 827.4 s /
+# two at 827.5 s, shard→file membership identical), and five of the `a0cea31078`…`0204a219aa90` line
+# emit one partition between them (827.6 s on all eleven, membership-equal) — and the
 # figures that measurement yields are NOT stated here, on purpose (#14587 review cycle 13, P2: this
 # sentence carried one pool count per base, in the verb `packs`, which the graded guard cannot read —
-# the same unfenced-census class cycle 12 removed two sentences above). What is stated is the durable
-# fact: each base emits a DIFFERENT partition from the two around it — the
-# `a0cea31078`…`0204a219aa90` line differs from both bases before it, and those two differ from each
-# other — so no carried copy
+# the same unfenced-census class cycle 12 removed two sentences above). ⛔ SO "EACH BASE DIFFERS FROM
+# ITS NEIGHBOURS" IS NOT THE DURABLE FACT EITHER — it was measured and is false; what IS durable is that
+# a carried copy names a tree whose own manifest produced it, so no carried copy
 # can be right about the tree being folded, which is why neither side is picked: both are DELETED
 # and the re-derivation above is computed with `--emit-push-matrix` on this tree. Each
 # earlier fold's figures live on the commit that measured them (`git log`), which is where a
