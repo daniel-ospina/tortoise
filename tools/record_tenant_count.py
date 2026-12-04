@@ -319,12 +319,21 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         # statement for exactly that reason (`record_backup.py:1079`,
         # `record_serve.py:1075`); this is the same `set_config`, which takes a
         # bind parameter where `SET` cannot (#15176 review P2).
+        # ⛔ TRANSACTION-local (`true`), not session-local (`false`): the handle
+        # is POOLED (`_PooledConnection`, #9558) and `close()` RETURNS it to the
+        # pool, so a session-level SET is inherited by the next borrower — a
+        # 30 s statement timeout silently imposed on whatever runs next, the
+        # same leak class the pool's own `autocommit` normalisation exists for
+        # (`record_writer.py:1675`). `tools/record_runner.py:433-437` is the
+        # sibling idiom, and it is transaction-local for this reason. The
+        # connection is not autocommit (normalised False on borrow), so `true`
+        # covers every statement of this measurement.
         bound_ms = (DEFAULT_STATEMENT_TIMEOUT_MS if statement_timeout_ms is None
                     else statement_timeout_ms)
         if bound_ms:
             timeout_cur = conn.cursor()
             timeout_cur.execute(
-                "SELECT set_config('statement_timeout', %s, false)",
+                "SELECT set_config('statement_timeout', %s, true)",
                 (str(int(bound_ms)),))
         cur = conn.cursor()
         # ── raw: no tenant GUC. This is the operator's ad-hoc psql, exactly.
@@ -403,16 +412,34 @@ def _non_data_tables(result: dict[str, Any]) -> list[str]:
             if n > 0 and t not in data]
 
 
-def _render(result: dict[str, Any]) -> str:
+def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
+    """Render a `measure()` result — the residency is a PARAMETER, not a key.
+
+    It used to be read out of `result["graph_resident"]`, a key only `main()`
+    sets, so the natural library path (`measure()` → `verdict_for()` →
+    `_render()`) printed a verdict computed WITH the residency and a trailing
+    line claiming none was given — the output contradicting itself, plus a first
+    line starting `None —` (#15176 review P3).
+    """
     if result["verdict"] == VERDICT_NOT_ARMED:
         return (f"{VERDICT_NOT_ARMED}: {result['note']}")
     data_scoped = result["rows_data_scoped"]
-    resident = result.get("graph_resident")
+    resident = graph_resident
+    #: One row per node exactly, so this is the only reading on this line that is
+    #: dimensionally comparable to `--graph-resident` (a node count).
+    nodes = result.get("rows_nodes_scoped")
     # The resident count is on the ALWAYS-ON line, not only in the warning: an
     # eviction lane comparing the pair must not have to trigger a warning to see
-    # what it is comparing `data rows` against (#15176 review round 3 nit).
+    # what it is comparing NODES against (#15176 review round 3 nit). `data rows`
+    # is labelled as the ROW SUM it is, so the two figures beside each other
+    # cannot be read as one reconciled pair — a healthy record holds ~2 rows per
+    # node plus one per edge, so 12,000 rows beside 10,000 nodes is not a
+    # surplus (#15176 review P3).
     counts = (f"  scoped rows: {result['rows_scoped']}  "
-              f"(data rows: {data_scoped}  unscoped rows: {result['rows_raw']}")
+              f"(data rows, all data tables: {data_scoped}  "
+              f"unscoped rows: {result['rows_raw']}")
+    if nodes is not None:
+        counts += f"  node rows: {nodes}"
     if resident is not None:
         counts += f"  graph resident: {resident}"
     lines = [
@@ -515,12 +542,14 @@ def main(argv: list[str] | None = None) -> int:
 
     result["verdict"] = verdict_for(result, args.graph_resident)
     if args.graph_resident is not None:
+        # `--json` carries the residency; the TEXT render takes it as a
+        # parameter, so the two surfaces cannot disagree about what was given.
         result["graph_resident"] = args.graph_resident
 
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
-        print(_render(result))
+        print(_render(result, args.graph_resident))
 
     if result["verdict"] == VERDICT_NOT_ARMED:
         return EXIT_NOT_ARMED
