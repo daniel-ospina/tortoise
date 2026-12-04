@@ -253,8 +253,10 @@ version: 1
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` — are in BOTH pools
 # here, so no set difference can name them; the `#15125` paragraph below records their provenance.
-# ⛔ THIS HEAD CARRIES NO MERGE COMMIT (measured: `git log --merges origin/main..HEAD` is empty),
-# AND EVERY PASSAGE ABOVE IS `main`'S RECORD, NOT THIS LANE'S. ⛔ THE RELATION IS STATED AS THE
+# ⛔ THIS HEAD CARRIES ONE MERGE COMMIT OF `origin/main` (`59d02ea90c`, parents `650eaf7c7b` /
+# `82abff1638`; measured with `git log --merges origin/main..HEAD`), AND EVERY PASSAGE ABOVE IS
+# STILL `main`'S RECORD, NOT THIS LANE'S — that merge brings `main`'s rows in, which does not make
+# them this lane's. ⛔ THE RELATION IS STATED AS THE
 # OPERATION, never as an equality to `origin/main`: that ref advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
@@ -301,7 +303,9 @@ version: 1
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
-# ⛔ THIS IS THE ONLY EMISSION CLAUSE IN THIS BLOCK, on purpose. `merge=union` (#5373) applies both
+# ⛔ THIS IS THE ONLY GRADED EMISSION CLAUSE IN THIS BLOCK, on purpose: it is the copy
+# `test_the_fast_shards_header_block_states_the_measured_emission` reads, while the re-derivations
+# elsewhere in the block are RECORDS bound to their own revisions. `merge=union` (#5373) applies both
 # parents' hunks with NO conflict marker, so a fold of two re-derivations SPLICES both clauses into
 # this block while every arithmetic reader still finds one it agrees with — the decay
 # `test_the_fast_shards_header_block_states_no_span_twice` exists to catch. That is what the
@@ -678,7 +682,7 @@ version: 1
 # row as its delta, one cut against `origin/main` `4b2fba3e8a` with `#14607`'s two rows attributed
 # to that lane. Neither describes this head, and the copies disagreed on every figure. Neither side
 # is picked: the sentences above are a fresh re-derivation with `--emit-push-matrix` on THIS tree
-# (not on a merge this branch carries — it carries none), and both parents' copies are deleted
+# (not on the ONE merge this branch carries — `59d02ea90c`), and both parents' copies are deleted
 # rather than re-pointed. Each fold's own figures stay
 # on the commit that measured them — `git log` holds them, and restating one here is what produced
 # the duplicated spellings in the first place.
