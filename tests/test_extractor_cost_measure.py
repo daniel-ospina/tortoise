@@ -1162,8 +1162,9 @@ def test_the_documented_reproduce_command_regenerates_the_committed_bundle(
     monkeypatch.delenv("TORTOISE_REFERENTIALITY", raising=False)
     # ⛔ The FIFTH is a PATH knob, not a posture flag, which is why the four
     # above named only flags. `TORTOISE_PACKS_DIR` pointing at a valid
-    # alternative pack tree renders a different `master_list` (3,187 → 2,601)
-    # and `memory_granularity` (923 → 845), so a shell carrying it reds this pin
+    # alternative pack tree renders a different `master_list` (measured at the
+    # time: 3,187 → 2,601 — the in-tree side has since moved to 3,218 with the
+    # `indicator` kind, #15118) and `memory_granularity` (923 → 845), so a shell carrying it reds this pin
     # with the same false-red "the artifact rotted" message the other four were
     # pinned for (measured, review cycle 6: the set was instrumented and this
     # was the one name of the nine it consults that still reached the pin).

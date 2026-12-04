@@ -3149,3 +3149,78 @@ def test_stale_payload_does_not_change_the_title_shape():
     assert title == "[DR] STALE — team_a", title
     assert incident_title_matches(title, "STALE", "team_a")
     assert not incident_title_matches(title, "STALE", "team_b")
+
+
+# ── #14984: a SHORT eligibility read must not silence a live org ────────────
+
+
+class _ShortEligibilitySeam:
+    """A Supabase-dialect source serving 1 of `total` eligible rows.
+
+    `query`'s first parameter is named `table`, which is the dialect
+    discriminator (`_is_supabase_source`), and `query_with_total` states the
+    count the deployment WOULD have sent — i.e. a PostgREST page truncated at
+    `max_rows` while the total still says the real size (#5388).
+    """
+
+    def __init__(self, rows, total):
+        self.rows = rows
+        self.total = total
+
+    def query(self, table, *, select=None, filters=None, method="GET",
+              json_body=None, order=None, limit=None, timeout=None):
+        return list(self.rows)
+
+    def query_with_total(self, table, *, select=None, filters=None,
+                         method="GET", json_body=None, order=None, limit=None,
+                         count_exact=False, timeout=None):
+        return list(self.rows), self.total
+
+
+def test_short_eligibility_read_cannot_silence_a_live_org():
+    """#14984 — the end-to-end shape, through the REAL enumerator.
+
+    A short-but-overlapping page is the worst read this gate can be handed: it
+    passes `_eligible_set`'s credibility check (that check only requires the set
+    to name SOME org we watch), so every org it omitted is classified
+    `not_eligible` — and `not_eligible` RESOLVES an org's `STALE` /
+    `NEVER_BACKED_UP` / `METADATA_LOST` / `BACKUP_SET_MISSING` and opens
+    nothing. The org keeps an aging archive and stops alarming.
+
+    The enumerator now REFUSES that page (it cannot be certified against the
+    stated total), which the watcher already handles as a failed eligibility
+    read: `eligible_degraded`, and — with no last-known-good set — the gate
+    opens, so the org is still asserted. Pinned end-to-end because the two
+    halves are what make the class unreachable: the refusal without the
+    watcher's fail-open would still classify, and the fail-open without the
+    refusal never runs.
+    """
+    from tortoise.backup_sweep import enumerate_eligible_orgs
+
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)  # stale (>90m)
+    _seed_state(storage, "team_a")
+    # `team_anchor` is in the census and HEALTHY, so the only alarm in this test
+    # can be `team_a`'s — the one the truncated page omits.
+    _seed_archive(storage, "team_anchor", 0.5)
+    _seed_state(storage, "team_anchor")
+    # `team_a` is the org the truncated page OMITS: the seam serves
+    # `team_anchor` (a real, watched org — so the read is "credible") out of a
+    # stated 2, and the census holds both.
+    seam = _ShortEligibilitySeam(
+        [{"id": "team_anchor", "graph_name": "org_anchor", "tier": "pro",
+          "backup_enabled": True}], total=2)
+
+    w = _watcher(storage, ch, orgs=("team_a", "team_anchor"),
+                 eligible_provider=lambda: enumerate_eligible_orgs(seam))
+    status = w.poll()
+
+    assert status["per_team"]["team_a"] == "stale", status["per_team"]
+    assert status["per_team"]["team_a"] != "not_eligible"
+    # The alarm survived: the omission did not resolve the org's staleness.
+    assert list(ch.issues.values()) == ["[DR] STALE — team_a"], ch.issues
+    # And the degradation is DISCLOSED rather than silent, which is what lets
+    # the driver's scope gate fail open instead of trusting the labels.
+    assert status["eligible_degraded"] is True
+    assert ch.telegram != []

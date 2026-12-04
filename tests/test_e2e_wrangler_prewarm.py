@@ -2004,3 +2004,570 @@ def test_every_repo_package_install_step_heals_the_pip_prefix_first() -> None:
                 )
                 healed += 1
     assert healed, f"no `pip install -e` step in any of {PIP_HEAL_WORKFLOWS} — the sweep is wrong"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The `pricing-artifact` install step: a REQUIRED check must not blame the runner
+# for an egress failure, and a shell `echo` must never EXECUTE its own message
+# (#15106).
+#
+# MEASURED 2026-12-03, job 144557765597 — the required `pricing-artifact` context
+# at PR #15106's head. pip's index read for `/simple/falkordblite/` timed out five
+# times at pip's 15 s default; the step took the `--ignore-installed` FALLBACK, and
+# its own log shows what that fallback does:
+#
+#   WARNING: Retrying … ReadTimeoutError("…read timeout=15") … /simple/falkordblite/
+#   ERROR: Could not find a version that satisfies the requirement falkordblite>=0.10
+#   …/ca9b6e8d….sh: line 2: --ignore-installed: command not found
+#   ##[warning]pip could not uninstall the pre-existing tortoise-graph … its recovery hint is
+#   …the same five timeouts again…  ->  Process completed with exit code 1.
+#
+# Two defects on one line. The backticks around the recovery hint are bash COMMAND
+# SUBSTITUTION, so bash ran `--ignore-installed` as a program and the warning
+# printed the hint as an empty hole — agent-infra#672's class, in a workflow. And
+# the fallback fired on a NETWORK failure, so the diagnostic blamed a runner
+# corrupt-distribution that the `pip-wedge` heal in the step above had just
+# reported clean (`NO-STALE-STATE`), while re-running the same doomed install took
+# another 99.6 s against the same dead index (job 144557765597: 20:10:09.28 -> 20:11:48.87).
+#
+# These arms EXECUTE the step's own shell against a stub `pip`, so they grade the
+# behaviour rather than the prose: the same script is run three ways, once per
+# failure class, and each way has one demanded outcome.
+# ─────────────────────────────────────────────────────────────────────────────
+
+PRICING_ARTIFACT_JOB = "pricing-artifact"
+PRICING_ARTIFACT_INSTALL_STEP = "Install package (parity check imports tortoise.pricing)"
+
+#: pip's own words for the two classes the step separates. Quoted from the log the
+#: failing job printed, so the fixtures are the measured shape.
+MEASURED_PIP_TIMEOUT = (
+    "WARNING: Retrying (Retry(total=4)) after connection broken by "
+    "'ReadTimeoutError(\"HTTPSConnectionPool(host='pypi.org', port=443): Read timed out. "
+    "(read timeout=15)\")': /simple/falkordblite/"
+)
+# ⛔ THE LINES AND THEIR ORDER ARE THE JOB'S, not a paraphrase (#15106 review round 10,
+# P2). Job 138208901025 (`legal-e2e`, 2026-11-24T04:09:32Z) prints `error:
+# uninstall-no-record-file` FIRST and then the pip-vs-pip `× Cannot uninstall …` line; it
+# does not print an `ERROR: Cannot uninstall` line at all (measured `grep -c` -> 0 in both
+# cited jobs). The step greps only `uninstall-no-record-file`, so this is provenance
+# rather than behaviour — which is exactly why it must not claim to be quoted.
+MEASURED_PIP_WEDGED = (
+    "Found existing installation: tortoise-graph None\n"
+    "error: uninstall-no-record-file\n"
+    "\n"
+    "  × Cannot uninstall tortoise-graph None\n"
+    "  ╰─> The package's contents are unknown: no RECORD file was found for tortoise-graph."
+)
+
+
+def _pricing_artifact_install_run() -> str:
+    doc = _load(WORKFLOWS / "ci.yml")
+    job = (doc.get("jobs") or {}).get(PRICING_ARTIFACT_JOB)
+    assert job, f"ci.yml has no `{PRICING_ARTIFACT_JOB}` job — this arm is aimed at the wrong tree"
+    for step in job.get("steps") or []:
+        if (step or {}).get("name") == PRICING_ARTIFACT_INSTALL_STEP:
+            return _run(step)
+    raise AssertionError(
+        f"the `{PRICING_ARTIFACT_JOB}` job has no `{PRICING_ARTIFACT_INSTALL_STEP}` step — "
+        "the parity check imports tortoise.pricing, so it needs the package installed and "
+        "this arm has nothing to execute"
+    )
+
+
+def _execute_install_step(
+    tmp_path: Path, pip_outcomes: list[str], body: str | None = None
+) -> tuple[subprocess.CompletedProcess, list[str], str]:
+    """Run the step's OWN `run:` body with a stub `pip` and a no-op `sleep`.
+
+    `pip_outcomes[i]` is what the i-th `pip` invocation prints and fails with; the
+    empty string means "succeed". Returns the process, every argv the stub
+    received, and the script's combined output.
+    """
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    outcomes = tmp_path / "outcomes"
+    # One FILE per invocation: a stub message can be multi-line (pip's wedged failure
+    # is three lines), so a line-per-record file would silently truncate it.
+    outcomes.mkdir()
+    for index, message in enumerate(pip_outcomes, start=1):
+        (outcomes / str(index)).write_text(message, encoding="utf-8")
+    calls = tmp_path / "calls"
+    argv_log = tmp_path / "argv"
+    script = tmp_path / "step.sh"
+    script.write_text(body if body is not None else _pricing_artifact_install_run(), encoding="utf-8")
+
+    pip_stub = bin_dir / "pip"
+    pip_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'calls="{calls}"\n'
+        f'printf "%s :: %s\\n" "$*" >> "{argv_log}"\n'
+        'n=$(( $(cat "$calls" 2>/dev/null || echo 0) + 1 ))\n'
+        'printf "%s" "$n" > "$calls"\n'
+        f'[ -s "{outcomes}/$n" ] || exit 0\n'
+        f'code="$(cat "{outcomes}/$n")"\n'
+        # A synthetic SIGKILL: 128+9, with no output — the shape `--kill-after` produces
+        # and the shape an OOM kill / runner shutdown ALSO produces (#15106 round 8).
+        '[ "$code" = EXIT137 ] && exit 137\n'
+        f'cat "{outcomes}/$n" >&2\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    pip_stub.chmod(0o755)
+    # A no-op `sleep`: the retry arm must not cost the suite the real backoff.
+    (bin_dir / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (bin_dir / "sleep").chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run(
+        ["bash", "-e", str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.exists() else []
+    return proc, argv, proc.stdout + proc.stderr
+
+
+def test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distribution(
+    tmp_path: Path,
+) -> None:
+    """The measured 2026-12-03 red: egress, not a runner defect, and not the fallback.
+
+    All three attempts time out, so the step must fail CLOSED — but with pip's own
+    words and a transient diagnosis, having NEVER run `--ignore-installed` (which
+    repairs a RECORD-less distribution and cannot repair a dead index).
+    """
+    proc, argv, output = _execute_install_step(
+        tmp_path, [MEASURED_PIP_TIMEOUT, MEASURED_PIP_TIMEOUT, MEASURED_PIP_TIMEOUT]
+    )
+    assert proc.returncode != 0, f"a step that never installed cannot exit 0\n{output}"
+    assert not any("--ignore-installed" in call for call in argv), (
+        "the fallback ran on a NETWORK failure — `--ignore-installed` repairs a "
+        f"RECORD-less distribution, not an unreachable index; calls: {argv}"
+    )
+    # The fallback's CLAIM, not the word: the transient warning itself says
+    # "not a corrupt distribution", and that sentence is the one we want.
+    assert "carries a corrupt distribution" not in output, (
+        f"a transient index failure was reported as a runner corrupt-distribution\n{output}"
+    )
+    assert "transient pip index/network failure" in output, output
+    assert "ReadTimeoutError" in output, f"pip's own words were swallowed\n{output}"
+    assert len(argv) == 3, f"expected the bounded 3 attempts, got {len(argv)}: {argv}"
+    # ⛔ `--timeout 60` is the headline of defect (a) and was graded by NOTHING:
+    # measured, deleting it left all 47 tests green (#15106 review round 5, P2).
+    assert all("--timeout 60" in call for call in argv), (
+        "the raised index timeout is not on every install — 15 s is what timed out on "
+        f"the measured run, so reverting it silently restores the defect; calls: {argv}"
+    )
+
+
+def test_the_retry_budget_fits_inside_the_job_cap() -> None:
+    """The retry loop must leave room to fail CLOSED inside `timeout-minutes`.
+
+    ⛔ P1 (#15106 review round 6): `--timeout` is pip's SOCKET timeout — connect AND
+    read (`pip install --help`: "Set the socket timeout (default 15 seconds)") — NOT a
+    wall clock — a transfer that is slow but never silent
+    is bounded by nothing — so no `--timeout`/`--retries` pair is a bound on the step,
+    and the job cap could still fire before `cat "$log"`, concluding the job `cancelled`
+    (non-red) with no diagnostic. The attempt is therefore bounded by coreutils
+    `timeout`, and THIS arm derives the arithmetic from that deadline.
+
+    ⛔ And the fallback is an install too (#15106 review round 6, P2): the
+    `uninstall-no-record-file` arm runs `pip_install --ignore-installed`, so the model
+    counts `attempts + fallbacks` installs. Without that term a plausible `--retries 3`
+    edit overflowed the cap while all 48 tests stayed green.
+
+    ⛔ WHAT THIS PIN DOES NOT COVER, stated with its direction (#15106 review round 9,
+    P2): the 900 s job cap is SHARED with checkout, setup-python, the `pip-wedge` heal,
+    `pricing.json present` and the parity step, and this model charges only the install
+    step. `740 + 192` (this repo's recorded worst checkout) `= 932 > 900`, so the
+    fail-closed path holds only while those other steps stay under ~2 min 40 s (160 s) — against
+    a measured whole-job max of 44 s. Over-reporting the budget would be the wrong fix
+    (it would false-red a healthy step); the honest fix is a pinned allowance constant,
+    which is a decision, so it is declared instead.
+    """
+    run = _pricing_artifact_install_run()
+    # ⛔ A CONTINUATION REWRAP IS SHELL-IDENTICAL, and the structural matchers below must
+    # not red on it while claiming the construct is ABSENT (#15106 review round 10, P2).
+    # The arithmetic matchers keep using `run`, because they are line-anchored by design.
+    norm = re.sub(r"[ \t]*\\\r?\n[ \t]*", " ", run)
+    job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
+    cap_minutes = job["timeout-minutes"]
+    budgets = [int(b) for b in re.findall(r"attempt_budget=(\d+)", run)]
+    assert len(budgets) == 1, (
+        "exactly one `attempt_budget=<n>` may appear — `pip_install` reads the variable at CALL "
+        f"time, so a second assignment rewrites the real deadline while the model keeps the first: {budgets}"
+    )
+    # ⛔ ANCHORED ON THE GUARD ITSELF (#15106 review round 7, P2). This used to take the
+    # FIRST `-lt <n>` anywhere in the step body, so an unrelated earlier comparison
+    # re-anchored the whole model: measured, `-lt 6` alone REDs, but the same `-lt 6`
+    # beside `[ "$rc" -lt 1 ]` parsed as `[1, 6]`, modelled `attempts = 1`, and returned
+    # GREEN over a 7 x 150 + 50 = 1100 s budget against a 900 s cap — a false PASS in the
+    # one pin that exists to reject an over-budget loop.
+    # `[ "$attempt" -le 2 ]` is `-lt 3`; both spell the same loop.
+    attempt_bounds = [
+        int(t) for t in re.findall(r'"\$attempt"\s+-lt\s+(\d+)', run)
+    ] + [int(t) + 1 for t in re.findall(r'"\$attempt"\s+-le\s+(\d+)', run)]
+    backoffs = [int(s) for s in re.findall(r"^\s*sleep\s+(\d+)", run, re.M)]
+    retries = [int(t) for t in re.findall(r"--retries[=\s]+(\d+)", run)]
+    timeouts = [int(t) for t in re.findall(r"--timeout[=\s]+(\d+)", run)]
+    # The KILL grace is part of every install's worst case, not decoration (#15106 review
+    # round 7): `timeout` sends the signal at the deadline and only KILLS at deadline + N.
+    # ⛔ EVERY EQUIVALENT SPELLING (#15106 review round 8, P2): the grace is either an
+    # assignment or inline on the `timeout` call, and `--kill-after=$v` / a literal are both
+    # the same shell. Parsing only `kill_after=<digits>` made a shell-identical rewrite RED
+    # with a message claiming the flag was ABSENT.
+    # The set is DISTINCT values, so "exactly one" means one VALUE rather than one textual
+    # occurrence: an inline literal (`--kill-after=30`) adds a second match for the same
+    # number and must not red, while a real disagreement (assignment `30`, inline `45`) must:
+    # measured -> `the --kill-after grace is declared inconsistently … [30, 45]`.
+    kill_afters = sorted(
+        {
+            int(a or b)
+            for a, b in re.findall(r"(?m)^\s*kill_after=(\d+)|--kill-after=(\d+)\b", run)
+        }
+    )
+    # The `uninstall-no-record-file` arm is a further install with the same budget.
+    fallbacks = len(re.findall(r"^\s*pip_install --ignore-installed", run, re.M))
+
+    assert budgets, (
+        "no wall-clock `attempt_budget`: `--timeout` is pip's SOCKET timeout — connect AND "
+        "read (`pip install --help`: \"Set the socket timeout (default 15 seconds)\") — not a "
+        "wall clock, so a slow-but-never-silent transfer bounds nothing and the job cap can fire "
+        "before `cat \"$log\"` — the fail-closed path becomes unreachable"
+    )
+    deadline = re.search(
+        r'timeout\s+--signal=TERM\s+--kill-after=(?:"\$\{?kill_after\}?"|\$\{?kill_after\}?|\d+)\s+'
+        r'(?:"\$\{?attempt_budget\}?"|\d+)\s+pip\s+install',
+        norm,
+    )
+    # ⛔ THE CLOCK MUST BE PER-ATTEMPT (#15106 review round 9, P3): both SIGKILL arms
+    # exercise attempt 1 only, and BOTH stay GREEN if `started=$SECONDS` is hoisted out
+    # of the loop — after which attempt 2/3's `elapsed` includes the earlier attempts and
+    # a foreign SIGKILL is re-classified as egress, re-opening the round-8 defect for
+    # attempts 2-3 with no red. A behavioural row cannot see it (the stub's attempts are
+    # instantaneous), so the SHAPE is asserted.
+    starts = [m.start() for m in re.finditer(r"^\s*started=\$\{?SECONDS\}?\s*$", norm, re.M)]
+    assert len(starts) == 1, (
+        f"`started=$SECONDS` must appear exactly once (it is the per-attempt clock): {run[:400]}"
+    )
+    loop_body = re.search(r"while :; do\n(.*?)\ndone", norm, re.S)
+    assert loop_body, f"the retry loop is not a `while :; do ... done`: {run[:400]}"
+    assert loop_body.start(1) <= starts[0] < loop_body.end(1), (
+        "`started=$SECONDS` must be INSIDE the retry loop body — hoisted out, `elapsed` spans the "
+        f"earlier attempts and a foreign SIGKILL is re-classified as egress: {run[:400]}"
+    )
+    assert deadline, (
+        "the install is not wrapped in a bounded `timeout --signal=… --kill-after=N` around `$attempt_budget`: "
+        "Without `--kill-after` the deadline only SENDS the signal and then WAITS, so a child that "
+        "ignores TERM outlives its budget indefinitely (measured, coreutils 9.4: a `trap '' TERM` "
+        "child ran 30 s on a 2 s budget and returned 124 only when it chose to). Without the wrapper "
+        "at all, pip's flags bound READS, not the attempt, and a slow-but-never-silent transfer is "
+        f"bounded by nothing: {run[:400]}"
+    )
+    assert re.search(r"started=\$\{?SECONDS\}?", norm) and re.search(
+        r"elapsed=\$\(\(\s*SECONDS\s*-\s*started\s*\)\)", norm
+    ), (
+        "the elapsed stamp is gone, so `137` cannot be told apart from a foreign SIGKILL: "
+        "unset `started` makes `elapsed` the whole shell's uptime, which reads a peer's KILL on "
+        f"a later attempt as the deadline: {run[:400]}"
+    )
+    assert len(timeouts) == 1, (
+        f"exactly one `--timeout` may appear on the install — a second can shadow it: {timeouts}"
+    )
+    assert len(retries) == 1, (
+        f"pip's `--retries` must stay pinned explicitly so the READ budget is deliberate: {retries}"
+    )
+    assert len(attempt_bounds) == 1, (
+        "the retry loop's attempt bound must be EXACTLY ONE `\"$attempt\" -lt <n>`; with a "
+        "second (or a re-anchored) comparison the arithmetic grades the wrong number and an "
+        f"over-budget loop can pass GREEN: {attempt_bounds}"
+    )
+    assert kill_afters, (
+        f"the install's `--kill-after=<n>` grace is gone, so the deadline only SENDS a signal: {run[:400]}"
+    )
+    assert kill_afters[0] >= 1, (
+        f"`kill_after=0` DISABLES the escalation instead of bounding it — that IS \"without "
+        "it\", the round-7 defect: `timeout` then only SENDS TERM at the deadline and WAITS, so "
+        "a child that ignores the signal outlives its budget. Measured (coreutils 9.4, 2 s "
+        "budget): kill_after=0 -> rc=124 after 25 s; kill_after=1 -> rc=137 after 3 s. The "
+        f"arithmetic is a CEILING check and cannot see this: {kill_afters}"
+    )
+    assert len(kill_afters) == 1, (
+        f"the `--kill-after` grace is declared inconsistently — one number, or the arithmetic below "
+        f"cannot be trusted: {kill_afters}"
+    )
+    assert fallbacks, (
+        "the `--ignore-installed` fallback install is gone — if it was removed deliberately, drop "
+        "the term from this arithmetic too, do not leave the model claiming a path that cannot run"
+    )
+    attempts = attempt_bounds[0]
+    installs = attempts + fallbacks
+    # Worst case per install is deadline + KILL grace: `timeout` returns only after the
+    # child dies, and it may need the KILL — so one attempt can spend the budget AND the
+    # escalation window, and both terms belong in the model.
+    worst = installs * (budgets[0] + kill_afters[0]) + sum(backoffs) * (attempts - 1)
+    assert worst < cap_minutes * 60, (
+        f"the retry budget ({worst}s = {installs} installs ({attempts} attempts + {fallbacks} "
+        f"fallback) x ({budgets[0]}s deadline + {kill_afters[0]}s KILL grace) + backoff) does not "
+        f"fit inside the {cap_minutes}-minute "
+        "job cap, so the cap fires FIRST and the step ends `cancelled` — non-red, no "
+        "`cat \"$log\"`, no diagnostic — instead of failing CLOSED with pip's own words"
+    )
+
+
+def test_a_foreign_sigkill_is_not_called_egress_and_is_not_retried(tmp_path: Path) -> None:
+    """137 BEFORE the deadline is somebody else's SIGKILL — an OOM kill or a runner shutdown.
+
+    ⛔ (#15106 review round 8, P2) 137 is 128+SIGKILL and is produced BOTH by
+    `--kill-after`'s escalation and by an unrelated OOM/shutdown, so the exit code alone
+    cannot support "this is runner egress" — a rule this repo already records in
+    `tests/test_pytest_attribution.py` and `tools/test_lane.py`. ELAPSED is the
+    discriminator: only a 137 that used its whole clock is the deadline.
+    """
+    proc, argv, output = _execute_install_step(tmp_path, ["EXIT137"])
+    assert proc.returncode != 0, output
+    assert len(argv) == 1, f"a SIGKILL from outside the step was retried: {argv}"
+    assert "SIGKILL from OUTSIDE this step" in output, output
+    assert "transient pip index/network failure" not in output, (
+        f"a foreign SIGKILL was diagnosed as network egress\n{output}"
+    )
+
+
+def test_a_sigkill_at_the_deadline_is_the_transient_class(tmp_path: Path) -> None:
+    """The same 137, but with the clock run out, IS `--kill-after` — and must be retried.
+
+    Without this arm, deleting the `[ "$rc" -eq 137 ]` clause left the entire file green
+    (#15106 review round 8, P2): the hardest hang — the exact case `--kill-after` exists
+    for — silently reverted to a single hard red.
+    """
+    body = _pricing_artifact_install_run().replace("attempt_budget=150", "attempt_budget=0")
+    proc, argv, output = _execute_install_step(tmp_path, ["EXIT137", "EXIT137", "EXIT137"], body=body)
+    assert proc.returncode != 0, output
+    assert len(argv) == 3, f"a deadline SIGKILL was not retried: {argv}"
+    assert output.count("transient pip index/network failure") == 2, output
+
+
+def test_the_wedged_prefix_still_takes_the_ignore_installed_fallback(tmp_path: Path) -> None:
+    """The state the fallback exists for (#14407) must keep behaving as documented.
+
+    `uninstall-no-record-file` is the only failure `--ignore-installed` repairs, and
+    gating on it must not have removed the recovery.
+    """
+    proc, argv, output = _execute_install_step(tmp_path, [MEASURED_PIP_WEDGED, ""])
+    assert proc.returncode == 0, f"the documented recovery no longer recovers\n{output}"
+    assert len(argv) == 2, f"expected a plain install then the fallback, got {argv}"
+    assert "--ignore-installed" not in argv[0], argv
+    assert "--ignore-installed" in argv[1], argv
+    assert "carries a corrupt distribution" in output, output
+
+
+def test_a_real_install_failure_is_surfaced_once_and_not_retried(tmp_path: Path) -> None:
+    """A deterministic resolve/build failure is not a flake.
+
+    It must reach the log unchanged (it is the only thing that explains the red) and
+    must not be retried or pushed through the fallback.
+    """
+    genuine = "ERROR: No matching distribution found for frobnicate>=1.0"
+    proc, argv, output = _execute_install_step(tmp_path, [genuine])
+    assert proc.returncode != 0, output
+    assert genuine in output, f"the real cause never reached the log\n{output}"
+    assert len(argv) == 1, f"a deterministic failure was retried: {argv}"
+    assert not any("--ignore-installed" in call for call in argv), argv
+
+
+def _quote_state_at(line: str, index: int) -> str:
+    """The shell QUOTING in force at `index`: `''` (bare), `"'"`, or `'"'`.
+
+    ⛔ A test on the character immediately before the token is not a quoting test
+    (#15106 review round 6, P2): `echo 'note'::warning::`id`` is valid bash that closes a
+    single-quoted span and then word-concatenates a LIVE substitution, and a heuristic
+    keyed on `prefix.endswith("'")` cleared it. This walks the line instead, so the
+    DECISION is about the token's position, not about an adjacent byte.
+    """
+    quote = ""
+    i = 0
+    while i < index:
+        ch = line[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = ""
+        else:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+        i += 1
+    return quote or "''"
+
+
+def _logical_lines(body: str) -> list:
+    """`body` split into LOGICAL lines, with `\\`+newline continuations joined.
+
+    ⛔ A backslash-newline continuation is REMOVED by bash and the message simply
+    continues on the next physical line — so a per-line scan puts the token on one
+    line and its executed backtick on the next and reports GREEN.
+    """
+    out: list = []
+    buffer = ""
+    start = 1
+    for number, text in enumerate(body.splitlines(), start=1):
+        if not buffer:
+            start = number
+        stripped = text.rstrip()
+        if stripped.endswith("\\"):
+            buffer += stripped[:-1]
+            continue
+        buffer += text
+        out.append((start, buffer))
+        buffer = ""
+    if buffer:
+        out.append((start, buffer))
+    return out
+
+
+def _scan_annotation_lines(pairs) -> tuple:
+    """Offenders, tokens seen, tokens in shell-text position, for (number, text) pairs."""
+    offenders: list = []
+    seen = 0
+    examined = 0
+    for number, text in pairs:
+        # A COMMENT tail is not shell text; `_cut_comment` honours quoting, so a `#`
+        # inside a double-quoted message stays data.
+        code = _cut_comment(text)
+        # KEYED ON THE TOKEN, not on `echo "::`: `echo -e "::warning::…` and
+        # `printf "::warning::…` were in no population the older key examined.
+        for match in re.finditer(r"::(?:warning|error|notice)::", code):
+            seen += 1
+            # A SINGLE-quoted span is literal shell text: `printf '::error::%s\n'` is
+            # clean and must not be flagged.
+            if _quote_state_at(code, match.start()) == "'":
+                continue
+            examined += 1
+            if re.search(r"(?<!\\)`", code[match.end() :]):
+                offenders.append((number, text.strip()[:160]))
+    return offenders, seen, examined
+
+
+def _annotation_offenders(body: str) -> tuple:
+    """Union of the PHYSICAL-line and JOINED-line scans of one `run:` body.
+
+    ⛔ BOTH, AND UNIONED (#15106 review round 8, P2). Joining alone is NOT strictly safer:
+    `_cut_comment` applied to a joined string erases a `#`-comment line whose continuation
+    reaches a real `echo`, so a shape the per-line scan caught became GREEN — a false
+    negative introduced by the fix for a false negative. A union can only ADD detections,
+    so neither scan can hide what the other sees.
+    """
+    physical = list(enumerate(body.splitlines(), start=1))
+    joined = _logical_lines(body)
+    p_off, p_seen, p_exam = _scan_annotation_lines(physical)
+    j_off, j_seen, j_exam = _scan_annotation_lines(joined)
+    merged: dict = {}
+    for number, text in p_off + j_off:
+        merged.setdefault(text, number)
+    return [(n, txt) for txt, n in merged.items()], max(p_seen, j_seen), max(p_exam, j_exam)
+
+
+def test_the_sweep_sees_a_continuation_wrapped_message() -> None:
+    """A `\\`+newline continuation puts the token and its backtick on different lines.
+
+    Bash removes the continuation, so the backtick IS executed. A per-physical-line scan
+    sees neither fence (#15106 review round 7, P2). Caught by the JOINED scan.
+    """
+    body = 'echo "::warning::hint is \\\n`--ignore-installed`"\n'
+    offenders, _seen, _examined = _annotation_offenders(body)
+    assert offenders, f"a continuation-wrapped executed backtick was reported clean: {body!r}"
+
+
+def test_the_sweep_sees_a_comment_line_continuation_into_a_real_echo() -> None:
+    """A `#` line whose continuation reaches a real `echo` must still be caught.
+
+    ⛔ REGRESSION ARM (#15106 review round 8, P2). Joining first and THEN cutting the
+    comment erases the joined line at the `#`, so this shape — which the per-line scan
+    caught — became GREEN once joining was added. The union of both scans is what keeps
+    it RED; without the union this test is the only thing that notices.
+    """
+    body = (
+        "# the documented recovery form is \\\n"
+        'echo "::warning::hint is `--ignore-installed`"\n'
+    )
+    offenders, _seen, _examined = _annotation_offenders(body)
+    assert offenders, (
+        "a comment-line continuation into a real echo was reported clean — joining before "
+        f"cutting the comment has hidden a live substitution: {body!r}"
+    )
+
+
+def test_the_sweep_exempts_literal_quoting_and_comment_tails() -> None:
+    """The false-RED direction: legal lines must not be flagged."""
+    clean = [
+        # single-quoted span: the backtick is literal, not executed
+        "printf '::error::the form is `--retries 1`\\n'\n",
+        # a real comment tail after a closed, well-formed annotation
+        'echo "::warning::msg"  # the literal form is `--retries 1`\n',
+        # fully-commented documentation
+        '# `::warning::` is passed through unchanged\n',
+    ]
+    for body in clean:
+        offenders, _seen, _examined = _annotation_offenders(body)
+        assert not offenders, f"a legal line was reported as an executed backtick: {body!r} -> {offenders}"
+
+
+def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
+    """A `::warning::`/`::error::`/`::notice::` message in DOUBLE quotes is shell text.
+
+    An unescaped backtick inside it is COMMAND SUBSTITUTION: bash runs the span as a
+    program and prints the hole it left. Measured on this repo — ci.yml's
+    `pricing-artifact` warning printed `recovery hint is ` (empty) and logged
+    `--ignore-installed: command not found` (job 144557765597). The fix everywhere is
+    `\\`` — which every other annotation line here already does, so this arm has no
+    baseline to excuse.
+    """
+    offenders = []
+    seen = 0
+    examined = 0
+    for path in _workflow_paths():
+        doc = _load(path)
+        for job_name, step in _document_steps(doc):
+            found, step_seen, step_examined = _annotation_offenders(_run(step))
+            seen += step_seen
+            examined += step_examined
+            offenders += [
+                f"{path.name}:{job_name}:{number}: unescaped backtick at `{text}`"
+                for number, text in found
+            ]
+    # ⛔ NON-VACUITY (#15106 review round 5, P2): without this floor the arm passes
+    # GREEN when it examines NOTHING — measured, a matcher narrowed to match no token
+    # at all left this test `1 passed`. Every sibling arm in this file refuses that
+    # shape (`boots == 5`, `checked >= 4`, `uploads_seen`). The floors are set well
+    # under the MEASURED population — `COUNTS 367 335` at this head (367 tokens in
+    # code position after cutting comment tails, 335 of them in shell-text quoting) —
+    # precisely so a legitimate trim does not false-red. Set
+    # `ANNOTATION_SWEEP_COUNTS=1` to re-print them. (An earlier draft quoted 417/28;
+    # those were raw grep counts INCLUDING comment lines, i.e. the wrong population
+    # for a floor this arm has to satisfy, and the arm's own counters refuted them.)
+    if os.environ.get("ANNOTATION_SWEEP_COUNTS"):
+        print(f"COUNTS {seen} {examined}")
+    assert seen >= 100, (
+        f"only {seen} annotation token(s) found across {len(_workflow_paths())} workflow/action "
+        "files — the sweep is examining nothing and would report compliance it never measured"
+    )
+    assert examined >= 50, (
+        f"only {examined} of {seen} annotation tokens were in shell-text position — the quoting "
+        "test is examining nothing (a single-quoted span is literal; almost all are not)"
+    )
+    assert not offenders, (
+        "an annotation's own text is executed by the shell it is written in — escape the "
+        "backtick (\\`) or drop it:\n  " + "\n  ".join(offenders)
+    )

@@ -1464,10 +1464,10 @@ def test_measure_e6_reports_an_unloadable_registry_as_a_named_gap(tmp_path, monk
 def test_e6_reads_the_population_from_the_packs_and_written_from_the_artifact(tmp_path):
     """The two halves come from DIFFERENT inputs, and the row must show both (#11695 F4e).
 
-    At this head the committed census artifact carries the same `declared` (45) the head
+    At this head the committed census artifact carries the same `declared` (48) the head
     re-derives, so an arm that compared the two could not tell a re-derivation from an artifact
     read. Here they are driven to DIVERGE: one pack is removed from the packs copy while the
-    artifact still declares 45, so the population can only come from the packs.
+    artifact still declares 48, so the population can only come from the packs.
     """
     packs = tmp_path / "packs"
     shutil.copytree(_REPO / "packs", packs)
@@ -1476,9 +1476,9 @@ def test_e6_reads_the_population_from_the_packs_and_written_from_the_artifact(tm
     assert e6["error"] is None, e6["error"]
     assert e6["packs"] == 6 and e6["declared"] == 31, (e6["packs"], e6["declared"])
     artifact = json.loads((_REPO / measure.E6_CENSUS).read_text())
-    assert artifact["population"]["declared"] == 45, (
+    assert artifact["population"]["declared"] == 48, (
         "this pin's non-vacuity rests on the artifact declaring more rows than the reduced "
-        "pack set — if the committed census stops carrying 45, re-derive it")
+        "pack set — if the committed census stops carrying 48, re-derive it")
     # The beside column covers the HEAD's rows only: the removed pack is not in the
     # population, so it is not counted (nor silently carried as an artifact cell).
     assert sum(e6["written"].values()) == e6["declared"], e6["written"]

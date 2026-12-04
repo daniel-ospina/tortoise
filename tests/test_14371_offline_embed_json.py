@@ -692,7 +692,18 @@ def test_the_offline_measurement_reproduces_the_recorded_cells(
             - solve["story_re_sent_per_call"]
             - solve["untrusted_envelope_per_call"]) == pytest.approx(
                 doc["embed_region_per_s4_call"], abs=0.2)
-    assert "− `2,109.5`" in rendered or "- `2,109.5`" in rendered
+    #: Derived, not a literal, on purpose: `story_re_sent_per_call` moves whenever
+    #: the pack-derived S1 story does (it did, by −31 tokens, when `indicator` became
+    #: a core Object kind in #15118), and a hard-coded copy of it here rotted exactly
+    #: as this module's docstring predicts — the pin reddened the tree without any
+    #: serialization or corpus change. What this assertion is FOR is that the
+    #: document PRINTS every term of the solve (the defect it replaced printed an
+    #: equation with a term omitted), so it is checked against the payload the
+    #: document was rendered from — a renderer edit that drops the term still reds.
+    assert (f"− `{solve['story_re_sent_per_call']:,}`" in rendered
+            or f"- `{solve['story_re_sent_per_call']:,}`" in rendered), (
+        "the S1 story term is missing from the printed solve — a reader cannot "
+        "re-derive the region from the document alone")
 
 
 def test_a_second_arm_is_refused_rather_than_mixed(clean_posture):

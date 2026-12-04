@@ -109,8 +109,15 @@ jobs:
     # but never from one that has not (measured on that run: while the deploy job was parked, `jobs`
     # came back as `deploy, deploy-dashboard` and neither verify job existed). The moment the job
     # concluded, both were created 2 seconds later and both passed, which is the mechanism this
-    # bound leans on: a deadline CONVERTS "both gates withheld, silently" into "both gates run
-    # against live production". It does NOT turn the park itself into a red — a job killed at its cap
+    # bound leans on: a deadline CONVERTS "withheld, silently" into "run against live production".
+    # ⛔ BOTH ARE RELEASED, BUT ONLY ONE IS A GATE: `verify-legal` is a gate; `verify-blog` is
+    # `continue-on-error: true` — "a signal, not a gate", the phrase recorded ~770 lines below in
+    # this same job's IndexNow comment (`:884`), NOT in `verify-blog`'s job comment, which says
+    # "warn-only — the deploy is already live" — so this bound restores one blocking verdict and one
+    # warn-only signal, not "both gates". (An earlier revision of this comment and of the test class
+    # said "both gates"; the artifact refutes it, and a claim a reader can check against the same
+    # file is the defect class this workflow already names. #15069 post-merge review.)
+    # It does NOT turn the park itself into a red — a job killed at its cap
     # concludes `cancelled` — so the visible half stays the annotation and the missing steps.
     #
     # The floor is 15, and the ceiling 30; `deploy-dashboard` deliberately gets a DIFFERENT number

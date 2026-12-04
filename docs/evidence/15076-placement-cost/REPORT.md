@@ -17,7 +17,7 @@ module-private helpers (`_tag_between`, `_relabel_tags`) and one module constant
 **Behaviour:** unchanged order. **Cost:** `O(1)` per placement (`O(n²/64)` only on fan-in, where a
 relabel re-spaces the list).
 **Tests:** `tests/test_14721_superseded_never_outranks.py` (already registered on `ep`, already
-hermetic) grew 15 → 23 cases; no new file, so no registration home is needed.
+hermetic) grew 15 → 26 cases; no new file, so no registration home is needed.
 **Evidence script:** `docs/evidence/15076-placement-cost/measure.py` — re-runs every claim below.
 
 ---
@@ -70,18 +70,23 @@ The two tag helpers exist to make two **order-invisible** defects pinnable:
 
 ```text
 differential: 20000 seeded random pages
-  mismatches=0 (pages with page_limit=10961) in 2.2s
+  mismatches=0 (pages with page_limit=10961) in 1.9s
 
 cost at the widest reachable pool (n=30000), via StateRanker.rerank:
-  chain        0.291s  ok  (bound 10s)
-  scattered    0.265s  ok  (bound 10s)
-  fan_in       1.037s  ok  (bound 10s)
+  chain        0.298s  ok  (bound 10s)
+  scattered    0.230s  ok  (bound 10s)
+  fan_in (hub mid-page)   0.965s  ok  (bound 10s)
+  fan_in (hub last)   0.979s  ok  (bound 10s)
 
 deterministic work bounds (n=100 / n=200):
   _row_id calls: 100 (bound 3n = 300; shipped was 19 801)
   positional calls: 0 {'index': 0, 'pop': 0, 'insert': 0} (bound 5; shipped was 995)
+
 ALL CLAIMS HOLD
 ```
+
+Pasted literally, including the script's own column widths, from a clean run of the committed
+`measure.py` in this directory — those columns are what a reader diffing their own run will see.
 
 The generator is fixed (module-constant seed, `n <= 40`, `>= 20 000` pages asserted in-test) and covers
 chains, cycles, self-naming rows, absent successors, duplicate and empty ids, and
@@ -92,10 +97,49 @@ first design got wrong.
 
 | mutant | result |
 |---|---|
-| **shipped body** (Task 1 reverted) | **7 red / 16 green.** Red are exactly the new mechanism pins: fan-in key uniqueness, relabel count, `_tag_between` tail, `_tag_between` bisection, 30 000-row timing (160.96 s chain), `_row_id` count (19 801 > 300), positional count (995 > 5). Green include the **14 pre-existing behavioural pins** and the differential (which is trivially green when shipped == reference). |
+| **shipped body** (Task 1 reverted) | **8 red / 18 green.** Red are exactly the new mechanism pins: fan-in key uniqueness, relabel count, relabel list-order, `_tag_between` tail, `_tag_between` bisection, 30 000-row timing (160.96 s chain), `_row_id` count (19 801 > 300), positional count (995 > 5). Green include the **14 pre-existing behavioural pins**, the differential (trivially green when shipped == reference), the float-`page_limit` pin and the infinite-`page_limit` pin (both sides are then the shipped body, which accepted reals — and `±inf` — natively), and the evidence-probe test. |
 | **relabel branch neutralised** (duplicate key, no relabel, no retry) | **2 red:** relabel-call-count pin and fan-in key-uniqueness pin. **Differential GREEN on all 20 000 pages** — the defect is order-silent, which is why the call count exists. |
-| **tail branch deleted** | **12 red.** It is *not* order-silent in this build: 0 order mismatches over 2 000 generated pages, but **386/2 000 raise** (the exhausted retry trips a fail-closed guard). So the tail unit pin is written on the fixture where the mutant's value is provably wrong (measured), not merely `> tag[s]`. |
-| **hoist-only variant** (synced id list, positional moves kept) | **4 red:** positional count **1 393** ≠ 0 (the intended discriminator), 30 000-chain timing **24.2 s**, plus the two pins whose helpers that shape does not have. ⛔ The `_row_id` count pin is **GREEN** on it (100 ≤ 300) — measured, and exactly why the c_call bound was added. |
+| **tail branch deleted** | **15 red** (re-measured at this head): 0 order mismatches over 2 000 generated pages, but **386/2 000 raise** (the exhausted retry trips a fail-closed guard), plus this round's fan-in tail arm, the real-valued `page_limit` pin, and the infinite-`page_limit` pin (that pin post-dates the 14-red measurement). So the tail unit pin is written on the fixture where the mutant's value is provably wrong (measured), not merely `> tag[s]`. |
+| **hoist-only variant** (synced id list, positional moves kept) | **4 red at the pre-review head:** positional count **1 393** ≠ 0 (the intended discriminator), 30 000-chain timing **24.2 s**, plus the two helper-dependent pins that shape does not have. ⛔ **Not re-executed since**, and the arithmetic has moved: the round-2 round added a THIRD helper-dependent pin (`_relabel_tags` list-order), which this shape also lacks, so this row would be **5 red** — stated as the row's own arithmetic, not as a measurement. ⛔ The `_row_id` count pin is **GREEN** on it (100 ≤ 300) — measured, and exactly why the c_call bound was added. |
+| **array-order relabel** (`for i in range(len(tag))`, not `nxt` from `head`) | **2 red** after the code-review round: the new `_relabel_tags` list-order unit pin and the fan-in key-uniqueness pin (the relabel leaves duplicate keys once `head` has moved). Before that round it red **none** — see §5. |
+| **truncation** (`int(page_limit) - 1` instead of `ceil`) | **1 red:** the real-valued `page_limit` pin (`2.5` serves positions 0..2, so the edge is 2, not 1). |
+| **`±inf` normalised instead of answered** (`ceil` applied to every real — what this branch's round-2 head shipped) | **1 red:** the infinite-`page_limit` pin. The exact regression the round-3 review measured against `origin/main`: the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`. |
+| **tail branch deleted, successor LAST** | reds the fan-in key pin — this arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls). |
+
+## 5. What the code-review round found (all applied, all re-measured)
+
+1. **P1 — the differential never reached the relabel branch**, and `_relabel_tags`'s defining property
+   was unpinned: an **array-order** relabel passed all 23 pins while corrupting the invariant it exists
+   to protect (measured by the reviewer on a 171-row fan-in page: the replaced row ended ABOVE its own
+   successor). Cause: the generator caps `n` at 40 and a gap needs ~64 same-slot inserts. Fixed with a
+   direct unit pin on a fixture whose list order is deliberately not its array order —
+   `_relabel_tags([0,0,0,0], head=2, nxt=[3,-1,0,1]) == [SPACE, 3*SPACE, 0, 2*SPACE]` — which now reds
+   the array-order mutant (measured), together with the fan-in key pin.
+2. **P2 — the fan-in key pin was VACUOUS for the tail defect its name is about.** With the successor
+   mid-page, `nx == -1` is never reached (measured 0 of 101 calls), so the tail mutant passed it. The
+   fixture is now parameterised over the successor mid-page AND last, and the last-page arm asserts the
+   tail branch WAS entered — measured: the tail mutant now reds it.
+3. **P2 — a real-valued `page_limit` raised** `TypeError: list indices must be integers or slices, not
+   float` where the shipped loop answered: `edge = page_limit - 1` was used as an index, while the
+   shipped guard compared a POSITION against it (`there >= page_limit`) and accepted any real. The route
+   is the IN-PROCESS one, not JSON-RPC — `tortoise_recall` annotates `limit: int | None` and
+   `FunctionTool.from_function` validates with pydantic, which coerces `2.0` to `2` and refuses `2.5`
+   (`int_from_float`); it is `_recall_state(limit=…)`, whose only gate is the `1 … 10000` range check
+   (that admits `2.5`), or a direct `StateRanker.rerank(page_limit=…)` caller. Fixed with
+   `last_served = math.ceil(page_limit) - 1`, and the
+   "whole page served" arm now compares the CEILING against `n` (leaving `edge` at `n - 1` lets the
+   pop-step walk it to `-1` and alias `tag[-1]`). Pinned against the shipped body for
+   `0.5 / 2.0 / 2.5 / 3.0 / 5.5`; the truncation mutant reds it.
+4. **P2 — that fix then narrowed `±inf`, a real the shipped guard ANSWERED** (round 3). `math.ceil(inf)`
+   raises `OverflowError` where `main` served all of `inf` (`inf >= n` → no page cut) and none of
+   `-inf` (`-inf <= 0` → nothing served), so the hunk that exists to accept any real regressed two of
+   them. `isinf` is now answered explicitly before the ceiling, and
+   `test_an_infinite_page_limit_is_served_like_the_shipped_guard` pins both arms against the shipped
+   body — measured **1 red** when the arm is removed. `nan` is unordered and is REFUSED before and
+   after: `origin/main` raised `TypeError` (`tag[nan]`), this branch raises `ValueError`. That is a
+   deliberate deviation from the pre-#15076 shipped body (the test file's reference), whose SINGLE
+   `there >= page_limit` guard falls through for `nan` and serves the whole page, identically to
+   `page_limit=None` (measured) — an accident of an unordered comparison, not a meaning anyone pinned.
 
 Two false-PASS shapes were found and closed **during** PROVE, not assumed:
 
@@ -105,7 +149,7 @@ Two false-PASS shapes were found and closed **during** PROVE, not assumed:
 2. the plan's original tail pin (`> tag[s]`, fixture unspecified) passes the tail mutant whenever `s`
    is not the last index — verified numerically and corrected to an equality on `s = len(tag) - 1`.
 
-## 5. Not verified (stated, not claimed)
+## 6. Not verified (stated, not claimed)
 
 - production frequency of long chains and of fan-in pages: the pins protect the BOUND, not a claim about
   how often it is spent;

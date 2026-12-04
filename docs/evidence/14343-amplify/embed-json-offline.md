@@ -3,7 +3,7 @@ title: "#14371 — the S4 embed-list saving, measured offline"
 type: evidence
 domain: platform
 doc_status: final
-created: 2026-11-23
+created: 2026-12-03
 subjects.team: epistemic-team
 aboutSubjects: "extractor v2 S4 prompt embed-list serialization; TORTOISE_S4_EMBED_JSON"
 aboutObjects: "#14371, #14343, #14365, #14295, #14277, #14275, #7949"
@@ -45,7 +45,7 @@ The layout seam resolved to **`indent`** — this measurement counts BOTH layout
 
 The arithmetic, in the order it is applied:
 
-1. the re-sent embed region is **solved** from the corpus per S4 call: `23,176.0` (provider `prompt_tokens` per call) − `8,562` (the S4 static render) − `2,109.5` (S1's story, re-sent) − `93` (the #10311 untrusted-data envelope) = **12,411.5** tokens — the bundle prints `12,412`, the same solve at whole-token precision. Every term is subtracted because each is charged to its OWN row in the decomposition; omitting the last two gives 14,614.0, which is not this region.
+1. the re-sent embed region is **solved** from the corpus per S4 call: `23,176.0` (provider `prompt_tokens` per call) − `8,593` (the S4 static render) − `2,078.5` (S1's story, re-sent) − `93` (the #10311 untrusted-data envelope) = **12,411.5** tokens — the bundle prints `12,412`, the same solve at whole-token precision. Every term is subtracted because each is charged to its OWN row in the decomposition; omitting the last two gives 14,583.0, which is not this region.
 2. S4 takes **1.14** calls per document (50 documents), so the region is `12,411.5 × 1.14` = **14,149.1 tokens/document**;
 3. the measured share — `25,215 / 77,561` = 32.5099% — applied to that region: `0.325099 × 14,149.1` = **4,599.9 tokens/document** (4,035.0 per call);
 4. the median document is `48,461 in + 16,338 out` = **64,799 tokens**, so after = `64,799 − 4,599.9` = **60,199.1** (**−7.1%**).

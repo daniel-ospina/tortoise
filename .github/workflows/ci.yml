@@ -737,11 +737,121 @@ jobs:
         # default: the plain install stays the primary path, so a genuine uninstall
         # problem is still an error here. The warning names the runner so the state
         # gets cleaned instead of being absorbed silently.
+        #
+        # ⛔ THE FALLBACK IS GATED ON THE FAILURE IT REPAIRS, AND THE OTHER FAILURE
+        # CLASS IS RETRIED (#15106). Measured 2026-12-03 on THIS job (job
+        # 144557765597, required `pricing-artifact` at PR #15106's head): pip's index
+        # read timed out five times at pip's 15 s default —
+        #
+        #     WARNING: Retrying … ReadTimeoutError("…read timeout=15") … /simple/falkordblite/
+        #     ERROR: Could not find a version that satisfies the requirement falkordblite>=0.10
+        #
+        # — the `pip-wedge` heal above had just reported `NO-STALE-STATE`, and the
+        # fallback still fired: it blamed a runner corrupt-distribution for a pure
+        # egress failure, re-ran the same doomed install (99.6 s against the same dead
+        # index), and its own `echo` EXECUTED the message, because the backticks it
+        # set around the recovery hint are bash COMMAND SUBSTITUTION (agent-infra#672's
+        # class, in a workflow):
+        #
+        #     …/ca9b6e8d….sh: line 2: --ignore-installed: command not found
+        #     ##[warning]pip could not uninstall the pre-existing tortoise-graph … pip's own recovery hint is
+        #
+        # So: only `uninstall-no-record-file` takes the fallback, a network class is
+        # retried (bounded, then fails CLOSED with pip's own words), and no `echo` in
+        # this step carries a backtick. `--timeout 60` is the pip-side half — the
+        # index page for one dependency is a single read, and 15 s is not enough on a
+        # runner whose egress is slow.
+        #
+        # ⛔ AND THE RETRY BUDGET IS SIZED INSIDE THIS JOB'S OWN CAP (#15106 review
+        # round 5, P1). `--timeout` is pip's SOCKET timeout — connect AND read, per
+        # `pip install --help` ("Set the socket timeout (default 15 seconds)") — not a
+        # wall clock: a transfer that is slow but never SILENT is bounded by nothing,
+        # so no `--timeout`/`--retries` pair is a bound on the step and the job cap can
+        # still fire before `cat "$log"` — concluding the job `cancelled` (non-red) with
+        # no diagnostic, which is the outcome this whole paragraph exists to prevent.
+        # So the attempt is bounded by coreutils `timeout` — a real deadline, and
+        # `--kill-after` is what makes it one (#15106 review round 7, P2): without it
+        # `timeout` only SENDS the signal at the deadline and then WAITS, so a child that
+        # ignores TERM outlives its budget indefinitely (measured, coreutils 9.4: a
+        # `trap '' TERM` child ran 30 s on a 2 s budget and returned 124 only when it
+        # chose to; with `--kill-after` it was killed at 4 s). The arithmetic is derived
+        # from THAT, not from pip's flags:
+        #
+        #     attempts (3) + the `--ignore-installed` fallback (1) = 4 installs
+        #     4 x (150 s deadline + 30 s KILL grace) + 2 x 10 s backoff = 740 s,
+        #     160 s inside the 900 s cap.
+        #
+        # ⛔ THAT 160 s IS SHARED, and the residual is stated rather than absorbed
+        # (#15106 review round 9, P2): the same 900 s also carries checkout,
+        # setup-python, the `pip-wedge` heal, `pricing.json present` and the parity
+        # step. This job's measured whole-job max is 0.73 min / 44 s (`:697`), and this
+        # repo's own recorded worst single checkout is 192 s, so the fail-closed path
+        # is guaranteed only while those other steps stay under ~2 min 40 s (160 s). Charging
+        # them as a pinned term is a new constant — a decision, not this pin's business.
+        #
+        # ⛔ 137 IS ALSO WHAT A FOREIGN SIGKILL PRODUCES (#15106 review round 8, P2): an
+        # OOM kill and a runner shutdown both surface as 128+SIGKILL, so the exit code
+        # alone cannot support "this is runner egress" — this repo already records that
+        # (`tests/test_pytest_attribution.py`, `tools/test_lane.py`). The ELAPSED time is
+        # the discriminator: 137 AT the deadline is `--kill-after`, 137 well before it is
+        # somebody else's signal. Only the former is retried, and the latter gets its own
+        # wording instead of being called a network failure.
+        #
+        # `--retries 1` is NOT the bound (pip's default is 5 RETRIES = 6 reads, so flag
+        # arithmetic was never the guarantee); it shapes how much patience one attempt
+        # spends before the deadline is the thing that fires. Exit 124 is the deadline,
+        # and it is classified transient like a read timeout.
+        # `tests/test_e2e_wrangler_prewarm.py` executes this script against a stub
+        # `pip`, asserts every one of these behaviours, and grades this arithmetic.
         run: |
-          if ! pip install -e . --quiet; then
-            echo "::warning::pip could not uninstall the pre-existing tortoise-graph — the runner's shared tool-cache site-packages carries a corrupt distribution (no RECORD file; pip's own recovery hint is `--ignore-installed`). Installing over it so the parity check can run. This is a RUNNER defect (see this step's comment, job 138211937683), not a pricing drift."
-            pip install -e . --quiet --ignore-installed
-          fi
+          attempt_budget=150
+          # The escalation window is part of the deadline: one attempt can take
+          # budget + kill_after, and the cap arithmetic below must include it.
+          kill_after=30
+          pip_install() { timeout --signal=TERM --kill-after="$kill_after" "$attempt_budget" pip install -e . --quiet --timeout 60 --retries 1 "$@"; }
+          log="$(mktemp)"
+          attempt=1
+          while :; do
+            rc=0
+            started=$SECONDS
+            pip_install >"$log" 2>&1 || rc=$?
+            elapsed=$((SECONDS - started))
+            if [ "$rc" -eq 0 ]; then
+              exit 0
+            fi
+            if grep -q 'uninstall-no-record-file' "$log"; then
+              echo "::warning::pip could not uninstall the pre-existing tortoise-graph — the runner's shared tool-cache site-packages carries a corrupt distribution (no RECORD file). Installing over it, pip's own documented recovery, so the parity check can run. This is a RUNNER defect (see this step's comment, job 138211937683), not a pricing drift."
+              rc=0
+              pip_install --ignore-installed >"$log" 2>&1 || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                exit 0
+              fi
+              cat "$log"
+              exit 1
+            fi
+            # 124 is the `timeout` deadline; 137 is 128+SIGKILL, which `--kill-after`
+            # produces when it escalates — but ALSO what an unrelated OOM or a runner
+            # shutdown produces, so it is only the deadline class when the attempt
+            # actually ran out its clock (elapsed >= budget). The rest are pip/urllib3's
+            # own transient words, compared lower-case because urllib3's exhausted STATUS
+            # retry surfaces as `connection broken by 'ResponseError(…)'` — it never says
+            # `ConnectionError`, and the 5xx class is the one a bad egress day adds.
+            if [ "$rc" -eq 137 ] && [ "$elapsed" -lt "$attempt_budget" ]; then
+              echo "::warning::pip exited 137 after only ${elapsed}s of a ${attempt_budget}s budget — that is a SIGKILL from OUTSIDE this step (an OOM kill, or a runner shutdown), not egress and not a corrupt distribution"
+              cat "$log"
+              exit 1
+            fi
+            if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -qiE 'ReadTimeoutError|Read timed out|ConnectTimeoutError|ConnectionError|Connection broken|RemoteDisconnected|Temporary failure in name resolution|ResponseError|too many [0-9]+ error responses' "$log"; then
+              if [ "$attempt" -lt 3 ]; then
+                echo "::warning::transient pip index/network failure (attempt $attempt of 3) — retrying; this is runner egress, not a property of this tree and not a corrupt distribution"
+                attempt=$((attempt + 1))
+                sleep 10
+                continue
+              fi
+            fi
+            cat "$log"
+            exit 1
+          done
       - name: pricing.json present
         run: test -f product/pricing.json || { echo "product/pricing.json missing — canonical pricing artifact (#682)"; exit 1; }
       - name: parity (billing table == pricing.json)
