@@ -450,7 +450,7 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
     assert len(_PINS) == 37, (
-        f"_PINS carries {len(_PINS)} rows, not 36 — a re-pointed cite was added or dropped without "
+        f"_PINS carries {len(_PINS)} rows, not 37 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
