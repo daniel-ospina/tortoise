@@ -752,7 +752,12 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
         elif isinstance(node, ast.ExceptHandler):
             if node.name == name:
                 return True
-        elif isinstance(node, ast.With):
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            # ⛔ `ast.AsyncWith` IS A DISTINCT NODE CLASS (review cycle 7, MEASURED):
+            # grading only `ast.With` let `async with cm() as _bounded_server_socket_kwargs`
+            # rebind the RESOLVER's name unseen, and the scan certified an unbounded
+            # client for both the local-spread and the direct-spread shape. The `for`
+            # branch above already pairs `For`/`AsyncFor`; this is its missing twin.
             if any(_target_binds(item.optional_vars, name)
                    for item in node.items if item.optional_vars is not None):
                 return True
@@ -814,6 +819,54 @@ def _own_scope_nodes(scope: ast.AST):
                                   ast.Lambda, ast.ClassDef)):
                 continue            # a nested scope binds its own names
             stack.append(child)
+
+
+def _nested_scopes(scope: ast.AST):
+    """Every scope nested INSIDE ``scope``.
+
+    ⛔ ``_own_scope_nodes`` never YIELDS a nested scope node — it skips it — so the
+    nested scopes are the skipped CHILDREN of its own nodes, not a filter over its
+    output. Filtering its output (the first cut of this helper) yields nothing and
+    silently grades no nested scope at all.
+    """
+    for node in _own_scope_nodes(scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda, ast.ClassDef)):
+                yield child
+
+
+def _nested_scope_binds(scope: ast.AST, name: str) -> bool:
+    """Does ``scope`` itself bind ``name`` (so its reads refer to its own value)?"""
+    if isinstance(scope, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = scope.args
+    else:
+        args = None
+    if args is not None:
+        params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        if any(param.arg == name for param in params):
+            return True
+        if (args.vararg is not None and args.vararg.arg == name) or \
+                (args.kwarg is not None and args.kwarg.arg == name):
+            return True
+    for node in _own_scope_nodes(scope):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            if any(_target_binds(target, name) for target in targets):
+                return True
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension,
+                               ast.NamedExpr)):
+            if _target_binds(node.target, name):
+                return True
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            if any(_target_binds(item.optional_vars, name)
+                   for item in node.items if item.optional_vars is not None):
+                return True
+        elif (isinstance(node, ast.ExceptHandler) and node.name == name) or (isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names) or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                               ast.ClassDef)) and node.name == name):
+            return True
+    return False
 
 
 def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
@@ -892,6 +945,30 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     for node in _own_scope_nodes(scope):
         if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
             return False        # replaceable from another scope
+    # ⛔ A NESTED SCOPE CAN MUTATE OUR DICT, AND ITS READ IS THE MUTATION ROUTE
+    # (review cycle 7, MEASURED). `_own_scope_nodes` excludes nested bodies so a
+    # nested STORE cannot prove the outer scope — but the exclusion is symmetric,
+    # so a nested scope's READ of the name was never graded at all. Three shapes
+    # certified BOUNDED while the constructor received bounds with the read timeout
+    # stripped (`{'host': 'h', 'socket_timeout': None, …}`) or none at all:
+    #
+    #     def f():
+    #         socket_kwargs = _bounded_server_socket_kwargs()
+    #         class C:                                  # executes at definition time
+    #             socket_kwargs["socket_timeout"] = None   # LOAD_CLASSDEREF
+    #         guarded_client(F, host='h', **socket_kwargs)  # scan said BOUNDED
+    #
+    # and the closure forms `def g(): socket_kwargs.pop(...)` / `g()`. The
+    # `Global`/`Nonlocal` scan above is own-scope only and does not fire on an
+    # UNDECLARED closure. Nothing legitimate is lost: every production call site
+    # resolves and spreads inside ONE function, so a nested reader of the dict is
+    # exactly the thing this guard must not certify.
+    for nested in _nested_scopes(scope):
+        if _nested_scope_binds(nested, name):
+            continue        # it rebinds the name locally; its reads are its own
+        if any(isinstance(inner, ast.Name) and inner.id == name
+               for inner in _own_scope_nodes(nested)):
+            return False
     # ⛔ A DEFAULT ARGUMENT BINDS THE DICT INTO ANOTHER SCOPE, and the OWN-SCOPE census
     # cannot see it: `def g(d=socket_kwargs)` sits syntactically inside the nested
     # `FunctionDef`, whose body `_own_scope_nodes` excludes, so the mention is neither
@@ -1039,7 +1116,7 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
     #         return (host, port, ssl)
     #
     # The tree is NOT affected today (the only `def` of that name is
-    # `tortoise/projection/__init__.py:435` and it COPIES before popping), but an
+    # `tortoise/projection/__init__.py:450` and it COPIES before popping), but an
     # exemption keyed on a name is not a guarantee, so any module that defines,
     # assigns or imports a consumer name from somewhere other than the resolver's
     # home refuses outright.
@@ -1494,6 +1571,48 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
             f"    guarded_client(F, host='h', **socket_kwargs{tail})\n"), \
             f"{why} must be refused: the guard grades the whole keyword list"
 
+    # ⛔ A NESTED SCOPE CAN MUTATE OUR DICT, AND ITS READ IS THE MUTATION ROUTE
+    # (review cycle 7, MEASURED). The own-scope census excludes nested bodies, and
+    # the exclusion was symmetric: the nested READ was never graded, so a closure —
+    # or a CLASS BODY, which executes at definition time — could strip the bound and
+    # the construction still certified BOUNDED.
+    for src, why in (
+        ("    def g():\n"
+         "        socket_kwargs.pop('socket_timeout', None)\n"
+         "    g()\n",
+         "a nested closure"),
+        ("    class C:\n"
+         "        socket_kwargs['socket_timeout'] = None\n",
+         "a CLASS BODY, which executes at definition time"),
+    ):
+        assert not _bound_in(
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            f"{src}"
+            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+            f"{why} reading the dict must refuse — the read is the mutation route"
+    # …and nested scopes that do NOT touch the dict still pass, so the rule is not
+    # satisfied by refusing every closure.
+    assert _bound_in(
+        "def f():\n"
+        "    from tortoise.projection import _bounded_server_socket_kwargs\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def g():\n"
+        "        return 1\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a nested function that never mentions the dict does not block the spread"
+    # ⛔ `ast.AsyncWith` IS A DISTINCT NODE CLASS from `ast.With` (review cycle 7,
+    # MEASURED): grading only the sync node let `async with … as
+    # _bounded_server_socket_kwargs` rebind the RESOLVER's name unseen.
+    assert not _bound_in(
+        "async def f():\n"
+        "    async with cm() as _bounded_server_socket_kwargs:\n"
+        "        pass\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("an ASYNC with-target that rebinds the resolver must refuse — `ast.AsyncWith` "
+         "is its own node class and the sync arm does not cover it")
+
     # ⛔ A DEFAULT ARGUMENT IS EVALUATED IN OUR SCOPE BUT CARRIED INTO ANOTHER, and
     # the own-scope census excludes the nested `def`'s body, so the mention was
     # neither counted nor graded (review cycle 6 follow-up, MEASURED: the scan
@@ -1706,16 +1825,27 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         "guarded_client(F, host='h', **_TCP)\n"), \
         ("the module-scope-helper spelling is refused too — the most plausible of the four, and "
          "the one a reviewer reproduced end-to-end through the live scan")
-    # …and a nested READ is still a read, so this is not a blanket refusal of nested scopes.
-    assert _bound_in(
+    # ⛔ A NESTED READ IS REFUSED — INCLUDING A HARMLESS COPY, AND THAT OVER-BLOCK IS
+    # DELIBERATE (review cycle 7). An earlier cut of this arm asserted that
+    # `return dict(socket_kwargs)` in a nested function must PASS, on the theory that
+    # "only sinks refuse". Grading WHICH nested call is a sink and which is a copy is the
+    # deny-list trap this predicate has already lost four cycles to: `dict()` copies,
+    # `x.update()`, `x.pop()`, `x.setdefault()` and an arbitrary helper do not, and the
+    # difference is not visible in the node type. So the rule is fail-closed — a nested
+    # scope that names the dict refuses — and the collateral damage is stated here rather
+    # than left to be discovered: a nested helper that only INSPECTS the bounds is
+    # refused too. No production call site has that shape (every one resolves and
+    # spreads in a SINGLE function, which is what the whole-tree scan proves), so the
+    # cost today is zero and the alternative is a guard that certifies a mutation.
+    assert not _bound_in(
         "def f():\n"
         "    socket_kwargs = _bounded_server_socket_kwargs()\n"
         "    def _peek():\n"
         "        return dict(socket_kwargs)\n"
         "    _peek()\n"
         "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a nested READ that copies the dict still passes — only sinks refuse, so a helper that "
-         "inspects the bounds is not collateral damage")
+        ("a nested READ refuses even when it only copies — the guard cannot tell a copy "
+         "from a mutation without a deny-list, so it refuses")
 
     # ⛔ A `global` REBINDING, the arm that had NO fixture (review cycle 6, MEASURED): removing the
     # `global`/`nonlocal` refusal left this whole test GREEN, yet it is load-bearing — without it
