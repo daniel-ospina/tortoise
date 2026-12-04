@@ -272,9 +272,15 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
         seen.append(rel_type)
         return real_read(self, op_id, claim_id, rel_type)
 
-    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL"):
+    # #15223: forward the writer's keyword surface instead of restating it. #15151
+    # gave `_write_message` `raw=`/`scale=` (`ep.py:977-981`), and the factor
+    # passes them at the call site this pin watches (`ep.py:1464`), so a spy
+    # frozen to #12067's five positional arguments raised TypeError before the
+    # assertion could run. The spy's claim — which `rel_type` reaches the storage
+    # edge — is unchanged by those kwargs; only the signature had drifted.
+    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kw):
         seen.append(rel_type)
-        return real_write(self, op_id, claim_id, ma, mb, rel_type)
+        return real_write(self, op_id, claim_id, ma, mb, rel_type, **kw)
 
     monkeypatch.setattr(TortoiseEP, "_read_message", _spy_read)
     monkeypatch.setattr(TortoiseEP, "_write_message", _spy_write)
