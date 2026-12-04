@@ -462,14 +462,9 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
     concurrent construction to the open — which is exactly what reddened `main`
     at 5aa5ea49506e.
     """
-    from tortoise.projection import FalkorProjection
-
-    # Warm the graph so the measured open takes the schema-current fast path —
-    # the shape every request after the first one takes in production.
-    warm = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
-    warm.g.query("RETURN 1")
-
     import redis.connection as rc
+
+    from tortoise.projection import FalkorProjection
 
     #: (command, argument, POOL OBJECT) — three elements because the open is
     #: attributed to its own pool; see `_sends_on_pool`.
@@ -498,6 +493,25 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
 
     monkeypatch.setattr(rc.ConnectionPool, "make_connection", make_connection)
     monkeypatch.setattr(rc.Connection, "send_command", counting)
+
+    # ⛔ #10893: the shared CONNECTION must be built under the stamps too. An
+    # earlier test in this process may already have cached this endpoint's
+    # client, whose connections predate `make_connection` — `reset_...` drops it
+    # so the pool below is created inside the stamped window. (This is the seam
+    # #10893 added for exactly this: a test that needs a FRESH pool.)
+    from tortoise.projection import reset_shared_server_clients
+    reset_shared_server_clients()
+
+    # The WARM projection is built AFTER the two stamps, on purpose.
+    # The graph CONNECTION is now per-endpoint per process, so the measured
+    # projection reuses the warm one's pool — and `make_connection` only stamps
+    # connections it creates. Warming first left every connection of the shared
+    # pool unstamped, so the attribution below found no command on its own pool
+    # and this arm could not measure the open it names. The warm step still runs
+    # first in LOGICAL order (the measured open is steady-state); it just runs
+    # inside the stamped window, and `before_open` is taken after it.
+    warm = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
+    warm.g.query("RETURN 1")
 
     before_open = len(sent)
     proj = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)

@@ -12419,7 +12419,19 @@ class FalkorProjection(
         # no-ops. The finalizer reuses the #1371 seam (ephemeral fast-close
         # gating + last-client guard), so explicit close()/__exit__ paths
         # and the atexit seam are unchanged.
-        register_gc_close(self, self.db)
+        #
+        # ⛔ #10893: NOT for a SHARED client, and the reason is the opposite of
+        # the sentence above. The host lane's whole safety argument for
+        # registering a finalizer was "the captured weakref derefs to None when
+        # the owner is collected" — a shared client IS held for the life of the
+        # process by `_SHARED_SERVER_CLIENTS`, so the referent stays LIVE and
+        # that argument evaporates. Today's no-op would then come only from an
+        # unrelated guard inside `_gc_close` (`socket_file is None`), which is
+        # one refactor away from running a disconnect on a pool every in-flight
+        # request is using. A shared client has no per-projection GC work to do:
+        # the process-wide `atexit` hook ends it.
+        if not getattr(self, "_db_shared", False):
+            register_gc_close(self, self.db)
 
     # ── Ops safety (#428): health check + transparent recovery ────────────
 

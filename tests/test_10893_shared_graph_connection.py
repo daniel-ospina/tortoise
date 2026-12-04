@@ -325,7 +325,10 @@ def test_two_endpoints_construct_CONCURRENTLY_never_serialised(monkeypatch):
     """
     import threading
 
-    barrier = threading.Barrier(2, timeout=5.0)
+    # 30 s, not 5: a barrier TIMEOUT is indistinguishable from the defect
+    # this pins (the lock held across the constructor), so a loaded shard
+    # must not be able to turn slowness into a false red.
+    barrier = threading.Barrier(2, timeout=30.0)
     breaches = []
 
     def factory(base, *args, **kwargs):
@@ -349,7 +352,7 @@ def test_two_endpoints_construct_CONCURRENTLY_never_serialised(monkeypatch):
     for t in threads:
         t.start()
     for t in threads:
-        t.join(10)
+        t.join(45)
     assert not errors, errors
     assert breaches == [], (
         "a construction for one endpoint blocked a construction for another: "
