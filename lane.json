@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15138-topo-1796340389-p3154683-3ab7d0e3",
+  "_sha": "f90608551c025d7245972b9e6a0bd411af68ab9c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15138-topo.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15138-graph-topology"
+    },
+    {
+      "kind": "sha",
+      "value": "42e6e29e201fa700141f8b76f9d8913c06881f79"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15138-topo"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4874,
+  "ended_at": 1796345263,
+  "exit_code": 0,
+  "heartbeat_at": 1796345263,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15138-topo-1796340389-p3154683-3ab7d0e3",
+  "lease_until": 1796381863,
+  "pid": 3154683,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796340389,
+  "state": "DONE",
+  "tag": "15138-topo",
+  "worktree": "/home/cmux/tortoise/.worktrees/15138-topo"
+}
