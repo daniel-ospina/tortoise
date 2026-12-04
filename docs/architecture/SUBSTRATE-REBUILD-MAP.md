@@ -501,39 +501,15 @@ prints its refusal and raises `SystemExit(2)` rather than `SystemExit(<message>)
 because the latter exits `1`, which this tool reserves for `drifted` and would
 report *"the document and the tree disagree"* about a document never read.
 
-The ancestry question is asked in **two probes, because one conflates two
-different things**. `git cat-file -e` asks whether the object is *in this store*
-— the only probe that can fetch the object it *asks about* — and is **bounded at
-10 s**; a locally-present sha answers in 7 ms, an absent one can cost ~24 s on a
-partial clone while git attempts a lazy fetch, so that bound is what stops a CI
-gate hanging on a typo. A non-zero answer ends the check there: in a complete
-clone a typo is refused in milliseconds, and on a partial clone it is refused at
-the 10 s bound instead of waiting out a fetch it cannot complete.
-`git merge-base --is-ancestor` then asks the actual question, which is a LOCAL
-walk once presence is proved **and the object's ancestors are present** — a
-present object whose *parents* this store does not carry still makes it fetch,
-which is exactly why it is guarded at 120 s: a runaway guard, not a race against
-the box.
-
-⛔ The split is not tidying: a single bound on the ancestry probe scored
-SLOWNESS as ABSENCE, and on run 47317375426 the REQUIRED `docs` job reported
-`cannot be verified here` about a claim that was **true** because a loaded runner
-took more than 10 s for a 0.35 s local walk (the same job's sibling `python3
-tools/...` steps took 20 s and 34 s for work that takes ~2 s). Presence is what
-decides whether git can fetch THAT OBJECT; it does not decide whether every fetch
-is possible, and slowness alone never is evidence of absence.
-
-A probe that hits either bound is reported as `UNVERIFIED`, exit `2`, with the
-cause NAMED — "git is trying to fetch an object it does not have" for the
-presence probe, and for the walk BOTH of the causes still open to it: a local
-walk the box could not finish, or a lazy fetch for ANCESTORS this store does not
-carry. Proving the object is here rules out the object-missing cause and nothing
-more — its *parents* can be absent too, and then the walk fetches for them, which
-is why it carries its own bound rather than being treated as inherently free.
-Both unverified arms carry the
-same report token (*"… cannot be verified here"*), so a caller reading the output
-or the tests reading `measure()` cannot mistake one arm for a different verdict.
-It is
+The ancestry probe is **bounded at 10 s**, and the bound is classified with the
+status arm rather than against it: a locally-present sha answers in 7 ms, an
+absent one costs ~24 s on a partial clone while git attempts a lazy fetch, so the
+bound exists to stop a CI gate hanging on a typo. A probe that hits it is
+therefore *"could not answer"* — the same absent-object condition as git's
+error status, arriving slowly — and is reported as `UNVERIFIED`, exit `2`. Both
+unverified arms carry the same report token (*"… cannot be verified here"*), so a
+caller reading the output or the tests reading `measure()` cannot mistake one arm
+for a different verdict. It is
 never `1`: `--is-ancestor` exits `0` (ancestor) / `1` (not an ancestor) / a
 non-zero status that is not `1` (error), and a timeout is not a git status at
 all, so scoring it as drift would hand an operator *"the document and the tree

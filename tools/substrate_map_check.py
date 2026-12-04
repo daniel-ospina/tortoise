@@ -116,33 +116,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "architecture" / "SUBSTRATE-REBUILD-MAP.md"
 INDEX = ROOT / "docs" / "00_index.md"
 
-#: The bound on the ONE git probe that can reach the NETWORK FOR THE OBJECT IT
-#: ASKS ABOUT (§5) — `git cat-file -e`, asked first. Measured: 7 ms for a locally-present object,
-#: 24 s for an absent one on a partial clone (git attempts a lazy fetch). The
-#: bound exists so a typo'd sha cannot hang a CI gate, and it is a bound on a
-#: probe that CAN answer slowly, which is what makes it meaningful.
+#: The bound on the one git probe (§5). Measured: 7 ms for a locally-present
+#: object, 24 s for an absent one on a partial clone — see the docstring.
 ANCESTRY_TIMEOUT_S = 10
-
-#: The bound on the LOCAL ancestry walk, applied only AFTER `cat-file -e` has
-#: proved the object is in this store.
-#:
-#: ⛔ It is deliberately NOT the same number, and that split is the fix for a
-#: measured FALSE RED. A wall-clock bound on a probe that cannot answer slowly is
-#: a bound on the BOX: on a loaded runner `merge-base --is-ancestor` (0.35 s on an
-#: idle box) exceeded 10 s with the object PRESENT and the walk purely local, so
-#: the REQUIRED `docs` job reported "cannot be verified here" about a claim that
-#: was TRUE — PR #15204, run 47317375426 on 2026-12-04, where the same job's
-#: sibling `python3 tools/...` steps took 20 s and 34 s for work that takes ~2 s.
-#: Presence is the fact that decides whether git can fetch THE OBJECT it asks
-#: about — it does not decide whether every fetch is POSSIBLE, because the walk
-#: can still fetch for PARENTS this store does not carry. Slowness
-#: alone is NOT absence, and scoring it as `UNVERIFIED` fails a correct document
-#: closed on the one gate that is supposed to prove it.
-#:
-#: It is still a runaway guard, not an unbounded wait: a present object whose
-#: PARENTS are missing (a partial clone) can make even this walk lazy-fetch, and
-#: that is bounded here rather than left to hang.
-ANCESTRY_WALK_TIMEOUT_S = 120
 
 #: (symbol, file it is declared in) — the interface-map claims (§5 of the doc).
 #: Each must ALSO appear by name in the document; a symbol the doc stops naming
@@ -605,38 +581,6 @@ def _is_shallow_clone() -> bool | None:
     return None
 
 
-def _absent_object_report(sha: str, proc: subprocess.CompletedProcess) -> str:
-    """The state error for an object this checkout does not carry.
-
-    A problem-free verdict is withheld deliberately: an absent object says nothing
-    about the document. `actions/checkout` fetches one commit by default, so in the
-    `test` job this is the normal state of a perfectly correct map. Scoring it as
-    drift handed the reader the wrong instruction — "the document and the tree
-    disagree, do not delete the row to make this green" — so it is reported as the
-    state error it is: unverified, exit 2, never a pass (#5086 review P1-1, P2-2).
-
-    The hint names the CAUSE so the reader is not sent to the document: a shallow
-    checkout is the common one, and it names the job that WILL prove the claim.
-    """
-    detail = (proc.stderr or proc.stdout).strip().splitlines()
-    why = detail[0] if detail else "git gave no detail"
-    shallow = _is_shallow_clone()
-    if shallow:
-        hint = (
-            "this checkout is SHALLOW (depth 1), so the object is absent by "
-            "construction — the REQUIRED `docs` job runs this check at "
-            "fetch-depth: 0, and that is where the claim is proved"
-        )
-    elif shallow is False:
-        hint = (
-            "this clone is not shallow but does not carry the object (a "
-            "partial clone, or a sha that does not exist at all)"
-        )
-    else:  # pragma: no cover - git answered the presence probe but not this
-        hint = "git could not say whether this checkout is shallow"
-    return f"measured_at_commit {sha} cannot be verified here: {why} ({hint})"
-
-
 def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
     """`measured_at_commit` is an ancestor of HEAD — the map names its tree.
 
@@ -645,40 +589,16 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
     object is absent — a shallow or partial clone), which is a state error and
     never a drift: the document may be perfectly correct.
 
-    ⛔ **Two probes, because one conflates two questions.** `cat-file -e` asks
-    whether the object is IN THIS STORE (the only probe that can fetch the object
-    it ASKS ABOUT); `merge-base --is-ancestor` then asks the actual question,
-    which is a local walk once presence is proved **and the object's ancestors are
-    present** — it can STILL fetch, for parents this store does not carry, which is
-    why its bound is a runaway guard and not a race against the box. Asking the
-    ancestry question directly scored SLOWNESS as ABSENCE: on a loaded runner a
-    present object's local walk exceeded 10 s and the REQUIRED `docs` job reported
-    "cannot be verified here" about a TRUE claim (PR #15204, run 47317375426 —
-    where the same job's `python3 tools/...` siblings took 20 s and 34 s for work
-    that takes ~2 s). Presence decides whether git can fetch THE OBJECT it asks
-    about; slowness alone never does — and it is not the only thing that can make
-    git fetch, which is why the walk below carries a bound of its own.
-
-    ⛔ **Each probe carries the bound its own failure mode needs.**
-    `git cat-file -e` is the probe that can fetch THE OBJECT it asks about: it is
-    ~7 ms for an object that is present locally, but it attempts a lazy fetch for
-    one that is not — on this box's partial clone an unknown sha took **24 s** and
-    a network round trip to the promisor remote (measured, `GIT_NO_LAZY_FETCH=1`
-    does not avoid it — the cost is CPU in ref enumeration, not the socket). An
-    unbounded probe inside a CI gate is a hang waiting for a typo, so THIS probe
-    — the NETWORK-CAPABLE one — is **bounded at `ANCESTRY_TIMEOUT_S`**, and the
-    bound is classified with the status arm, not against it: a timeout is the 128
-    condition arriving slowly (the same absent object, the same lazy fetch), so it
-    is UNVERIFIED, exit 2, never a pass and never drift (#5086 review P2, cycle
-    4).
-
-    `git merge-base --is-ancestor` then asks the actual question — ~0.35 s on an
-    idle box for an object this store carries — and it is a LOCAL walk once
-    presence is proved. It can still fetch, but only for PARENTS this store does
-    not carry (a partial clone), so it is guarded at `ANCESTRY_WALK_TIMEOUT_S`
-    instead: a runaway guard, not a race against the box. Giving this walk the 10 s
-    network bound is the #15204 false red — a loaded runner's local walk exceeded
-    it with the object PRESENT.
+    ⛔ **Bounded on purpose.** `git merge-base --is-ancestor` is ~7 ms for an
+    object that is present locally, but it attempts a lazy fetch for one that is
+    not: on this box's partial clone an unknown sha took **24 s** and a network
+    round trip to the promisor remote (measured, `GIT_NO_LAZY_FETCH=1` does not
+    avoid it — the cost is CPU in ref enumeration, not the socket). An unbounded
+    ancestry probe inside a CI gate is a hang waiting for a typo, so it is
+    **bounded** — and the bound is classified with the status arm, not against
+    it: a timeout is the 128 condition arriving slowly (the same absent object,
+    the same lazy fetch), so it is UNVERIFIED, exit 2, never a pass and never
+    drift (#5086 review P2, cycle 4).
 
     The split keys on git's own STATUS, which is what the platform guarantees:
     `--is-ancestor` *"exit[s] with status 0 if true, or with status 1 if not.
@@ -721,68 +641,18 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
     if not match:
         return (["frontmatter carries no `measured_at_commit: <sha>`"], [])
     sha = match.group(1)
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
-
-    # ── 1. IS THE OBJECT IN THIS STORE? ────────────────────────────────────────
-    # The CHEAP question first, and asked FIRST for a reason: its answer is what
-    # decides whether git can fetch THE OBJECT. An absent object makes the walk a
-    # lazy fetch for it (~24 s on a partial clone) — the hang the bound exists to
-    # stop; a present one removes ONLY that cause, because the walk can still fetch
-    # for PARENTS this store does not carry (which is why the walk has a bound of
-    # its own rather than being free by construction).
-    #
-    # ⛔ Asking the ancestry question directly CONFLATES the two. A timeout there
-    # cannot be told apart from an absent object, so a loaded runner reds a TRUE
-    # claim on a required check (#15204) — and the same confusion costs a genuine
-    # typo the full lazy-fetch wait to produce a verdict this probe answers in
-    # ~7 ms. Split, both cases get the right answer at the right cost.
-    try:
-        present = subprocess.run(
-            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=ANCESTRY_TIMEOUT_S,
-            env=env,
-        )
-    except subprocess.TimeoutExpired:
-        # The object is not reachable in bounded time — the lazy-fetch case, which
-        # is the absent-object condition arriving slowly. UNVERIFIED, never drift
-        # and never a pass.
-        return (
-            [],
-            [
-                f"measured_at_commit {sha} cannot be verified here: could not be "
-                f"verified within {ANCESTRY_TIMEOUT_S}s (git is trying to fetch an "
-                "object it does not have, so this checkout cannot answer the claim)"
-            ],
-        )
-    except OSError as exc:  # pragma: no cover - git absent is a state error
-        raise _state_error(f"git unavailable ({exc})") from exc
-    if present.returncode != 0:
-        # ABSENT, and now known to be absent — so the ancestry walk is not run at
-        # all. On a partial clone that walk is the 24 s lazy fetch, i.e. the gate
-        # hang; refusing here is both faster AND more honest than waiting for a
-        # timeout that would report the same verdict without naming the cause.
-        return ([], [_absent_object_report(sha, present)])
-
-    # ── 2. THE WALK — the object is here, so this guards a RUNAWAY: a box too slow
-    #        to finish the walk, or PARENTS it must still fetch.
     try:
         proc = subprocess.run(
             ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
             cwd=ROOT,
             capture_output=True,
             text=True,
-            timeout=ANCESTRY_WALK_TIMEOUT_S,
-            env=env,
+            timeout=ANCESTRY_TIMEOUT_S,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"},
         )
     except subprocess.TimeoutExpired:
-        # Not drift: the claim was never adjudicated. The object IS here (§1
-        # above), so this is NOT the absent-object case — see the ⛔ block below,
-        # which names both causes that survive presence. Same VERDICT as the
-        # absent arm (unverified, exit 2); a different cause, and the report says
-        # so rather than borrowing a reason this probe has ruled out.
+        # Not drift: the claim was never adjudicated. Same cause as the status-128
+        # arm below, arriving slowly — see this function's docstring.
         #
         # ⛔ ONE reporting shape across both unverified arms: the token
         # "cannot be verified here" is what a caller (and the CLI's stdout) is
@@ -790,21 +660,12 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
         # leaving two wordings for one verdict — the integration tests asserted
         # only the 128 wording and therefore FAILED (not skipped) the moment the
         # bound tripped (#5086 review P2, cycle 6).
-        #
-        # ⛔ The hint differs from the presence probe's on purpose: the object IS
-        # here (§1 above), so "git is trying to fetch an object it does not have"
-        # would be false. ⛔ But it must NOT rule a fetch out: a present object whose
-        # PARENTS are missing still makes this walk fetch (the reason
-        # `ANCESTRY_WALK_TIMEOUT_S` exists at all), so this names BOTH causes rather
-        # than blaming the box alone — still UNVERIFIED, still never drift.
         return (
             [],
             [
                 f"measured_at_commit {sha} cannot be verified here: could not be "
-                f"verified within {ANCESTRY_WALK_TIMEOUT_S}s (the object IS in this "
-                "store, so this is either a local walk the box could not finish or "
-                "a lazy fetch for ancestors this store does not carry — either way "
-                "this checkout cannot answer the claim)"
+                f"verified within {ANCESTRY_TIMEOUT_S}s (git is trying to fetch an "
+                "object it does not have, so this checkout cannot answer the claim)"
             ],
         )
     except OSError as exc:  # pragma: no cover - git absent is a state error
@@ -847,20 +708,30 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
             ],
         )
     if proc.returncode != 0:
-        # An ERROR from the walk about an object this store DOES carry (§1 proved
-        # it) — a corrupt object, or a `HEAD` that does not resolve. That says
-        # nothing about the document, so it is the state error it is: unverified,
-        # exit 2, never a pass (#5086 review P1-1, P2-2).
+        # 128 = git does not HAVE the object. That says nothing about the
+        # document: `actions/checkout` fetches one commit by default, so in the
+        # `test` job this is the normal state of a perfectly correct map. Scoring
+        # it as drift handed the reader the wrong instruction — "the document and
+        # the tree disagree, do not delete the row to make this green" — so it is
+        # reported as the state error it is: unverified, exit 2, never a pass
+        # (#5086 review P1-1, P2-2).
         detail = (proc.stderr or proc.stdout).strip().splitlines()
         why = detail[0] if detail else "git gave no detail"
-        return (
-            [],
-            [
-                f"measured_at_commit {sha} cannot be verified here: {why} (the "
-                "object IS in this store, so this is not an absent-object case — "
-                "the walk itself could not be completed)"
-            ],
-        )
+        shallow = _is_shallow_clone()
+        if shallow:
+            hint = (
+                "this checkout is SHALLOW (depth 1), so the object is absent by "
+                "construction — the REQUIRED `docs` job runs this check at "
+                "fetch-depth: 0, and that is where the claim is proved"
+            )
+        elif shallow is False:
+            hint = (
+                "this clone is not shallow but does not carry the object (a "
+                "partial clone, or a sha that does not exist at all)"
+            )
+        else:  # pragma: no cover - git answered the ancestry probe but not this
+            hint = "git could not say whether this checkout is shallow"
+        return ([], [f"measured_at_commit {sha} cannot be verified here: {why} ({hint})"])
     return ([], [])
 
 

@@ -450,46 +450,22 @@ def _ancestry_is_verifiable_here() -> bool:
     complete. Without this mirror the oracle would expect `CLEAN` from a run that
     correctly said `UNVERIFIED` and fail in both branches.
 
-    ⛔ **Bounded with the tool's own bounds, probe for probe.** Unbounded, this
-    oracle ran the exact probe the tool deliberately caps: on a partial clone
+    ⛔ **Bounded with the tool's own bound** (`smc.ANCESTRY_TIMEOUT_S`). Unbounded,
+    this oracle ran the exact probe the tool deliberately caps: on a partial clone
     whose absent object costs ~24 s of lazy fetch it could finish and answer
     "verifiable" AFTER the tool had already given up at 10 s, so the two
     disagreed about which arm to expect and both integration tests failed in
     both branches (#5086 review P2, cycle 6). A probe that cannot answer within
     the tool's own bound is not verifiable HERE — the tool will say the same.
-
-    ⛔ **The mirror is TWO probes, because the tool asks two questions with two
-    different bounds.** Asking the ancestry question alone is what let a loaded
-    runner read as an absent object (#15204): presence is asked first at
-    `ANCESTRY_TIMEOUT_S` (the only probe that can fetch the object it ASKS ABOUT),
-    and the local walk that follows is bounded at `ANCESTRY_WALK_TIMEOUT_S` — it
-    is local only while this store also holds the object's ancestors, and can
-    still fetch for missing parents, which is why its bound is a runaway guard. An
-    oracle still capped at 10 s for the walk would answer "not verifiable" on a
-    slow-but-correct box and then demand `UNVERIFIED` from a tool that correctly
-    said `CLEAN` — re-creating the disagreement this docstring's previous
-    paragraph exists to prevent, in the opposite direction.
     """
     sha = smc._FRONTMATTER_SHA.search(_doc()).group(1)
-    try:
-        present = subprocess.run(
-            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            timeout=smc.ANCESTRY_TIMEOUT_S,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    if present.returncode != 0:
-        return False
     try:
         probe = subprocess.run(
             ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
             cwd=REPO,
             capture_output=True,
             text=True,
-            timeout=smc.ANCESTRY_WALK_TIMEOUT_S,
+            timeout=smc.ANCESTRY_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
         return False
@@ -500,37 +476,6 @@ def _ancestry_is_verifiable_here() -> bool:
         # tells the two apart, which is exactly what the tool corroborates.
         return _checkout_history_is_complete()
     return False
-
-
-def _stub_two_probe_git(
-    monkeypatch,
-    *,
-    present: int = 0,
-    present_detail: str = "",
-    walk: int = 0,
-    walk_detail: str = "",
-) -> list[list[str]]:
-    """Stub `smc.subprocess.run` as the tool's TWO git probes, addressed by argv.
-
-    The tool asks git twice — `cat-file -e` (is the object in THIS store?) and then
-    `merge-base --is-ancestor` (the walk) — and the two calls do **not** share a
-    status vocabulary: `cat-file -e` exits **1** for ABSENT, while `--is-ancestor`
-    exits **1** for NOT AN ANCESTOR. A blanket stub therefore cannot express
-    either question on its own, and a stub keyed on the status alone silently
-    asserts the WRONG arm (a drift control passing because the tool said
-    "unverified", or the reverse). This keys on the command instead, and returns
-    the argv of every call so a control can assert what was actually run.
-    """
-    calls: list[list[str]] = []
-
-    def _run(argv, **_kwargs):
-        calls.append(list(argv))
-        if "cat-file" in argv:
-            return subprocess.CompletedProcess(argv, present, "", present_detail)
-        return subprocess.CompletedProcess(argv, walk, "", walk_detail)
-
-    monkeypatch.setattr(smc.subprocess, "run", _run)
-    return calls
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -1009,12 +954,12 @@ def test_an_absent_object_is_a_state_error_not_document_drift(monkeypatch) -> No
         "measured_at_commit: 0123456789abcdef0123456789abcdef01234567",
         1,
     )
-    # The presence probe answers 128 (this checkout does not carry the object) —
-    # the same condition `actions/checkout`'s depth-1 clone produces, and the
-    # same stderr git prints for it. Stubbed on `cat-file`, because the absent
-    # case now ends there and never reaches the ancestry walk.
-    _stub_two_probe_git(
-        monkeypatch, present=128, present_detail="fatal: Not a valid commit name"
+    monkeypatch.setattr(
+        smc.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a[0], 128, "", "fatal: Not a valid commit name"
+        ),
     )
     monkeypatch.setattr(smc, "_is_shallow_clone", lambda: True)
     problems, unverified = smc.check_measured_at_commit(doc)
@@ -1037,13 +982,12 @@ def test_a_sha_that_is_not_an_ancestor_is_drift(monkeypatch) -> None:
     The completeness stub states the premise the status alone cannot carry: this
     answer only means drift in a clone that CAN walk its whole history (see
     `test_a_shallow_checkout_cannot_call_an_ancestor_drift` for the other half).
-
-    ⛔ Stubbed per COMMAND: presence answers 0 (the object IS here, which is what
-    makes status 1 mean "not an ancestor" rather than "absent object"), and only
-    the walk answers 1. A blanket status-1 stub would now stop at the presence
-    probe and prove the OTHER arm.
     """
-    _stub_two_probe_git(monkeypatch, present=0, walk=1)
+    monkeypatch.setattr(
+        smc.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "", ""),
+    )
     monkeypatch.setattr(smc, "_is_shallow_clone", lambda: False)
     problems, unverified = smc.check_measured_at_commit(_doc())
     assert any("not an ancestor" in p for p in problems), problems
@@ -1087,12 +1031,12 @@ def test_a_shallow_checkout_cannot_call_an_ancestor_drift(monkeypatch) -> None:
     NOT carry before #10406: it cannot certify drift either, and it must not
     claim the checkout IS shallow. Only a positive `False` may accuse the
     document.
-
-    ⛔ Stubbed per COMMAND, for the same reason as the control above: presence
-    must answer 0 or the tool never reaches the walk whose status this test is
-    about.
     """
-    _stub_two_probe_git(monkeypatch, present=0, walk=1)
+    monkeypatch.setattr(
+        smc.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "", ""),
+    )
     monkeypatch.setattr(smc, "_is_shallow_clone", lambda: True)
     problems, unverified = smc.check_measured_at_commit(_doc())
     assert problems == [], (
@@ -1158,8 +1102,6 @@ def test_an_unreadable_completeness_answer_cannot_certify_drift(monkeypatch) -> 
     # ancestry probe answers status 1 and the completeness probe answers an
     # unreadable exit-0 word, which must land in the state error, not in drift.
     def _unreadable_completeness(argv, **_kwargs):
-        if "cat-file" in argv:
-            return subprocess.CompletedProcess(argv, 0, "", "")
         if "--is-shallow-repository" in argv:
             return subprocess.CompletedProcess(argv, 0, "yes\n", "")
         return subprocess.CompletedProcess(argv, 1, "", "")
@@ -1220,20 +1162,14 @@ def test_status_1_for_a_PRESENT_yet_grafted_commit_is_the_real_git_verdict(
 def test_an_unbounded_ancestry_probe_cannot_hang_the_gate(monkeypatch) -> None:
     """Fails if a slow/hanging git probe is allowed to read as clean — or as drift.
 
-    `_boom` raises on ANY argv, so the probe that times out is whichever runs
-    FIRST — which, now that the split asks presence before ancestry, is the
-    presence probe (`git cat-file -e`). This test therefore pins the PRESENCE
-    probe's timeout arm; the WALK's arm has its own control
-    (`test_a_walk_timeout_does_not_claim_the_object_is_missing`).
-
-    Reachable: measured on this box's partial clone, an absent sha makes the
-    presence probe spend ~24 s attempting a lazy fetch. Without the bound the gate
-    blocks; with the bound as a PASS it would silently certify a tree nobody
-    verified — so the timeout must not be clean. It must not be DRIFT either: the
-    claim was never adjudicated, and "the document and the tree disagree" is a
-    false instruction about a correct document on a slow clone.
+    Reachable: measured on this box's partial clone, an absent sha makes
+    `git merge-base --is-ancestor` spend ~24 s attempting a lazy fetch. Without
+    the bound the gate blocks; with the bound as a PASS it would silently certify
+    a tree nobody verified — so the timeout must not be clean. It must not be
+    DRIFT either: the claim was never adjudicated, and "the document and the tree
+    disagree" is a false instruction about a correct document on a slow clone.
     The split keys on git's own status (`--is-ancestor` errors with "a non-zero
-    status that is not 1"), so the timeout joins the status-128 arm:
+    status that is not 1"), so the timeout joins the status-128 arm below:
     unverified, exactly one entry, exit 2 (#5086 review P2, cycle 4).
     """
     def _boom(*a, **k):
@@ -1249,153 +1185,13 @@ def test_an_unbounded_ancestry_probe_cannot_hang_the_gate(monkeypatch) -> None:
     assert "could not be verified within" in unverified[0], unverified
 
 
-def test_a_present_object_whose_walk_outruns_the_network_bound_is_not_unverified(
-    monkeypatch,
-) -> None:
-    """Fails if a SLOW BOX is scored as an ABSENT OBJECT — the #15204 false red.
-
-    Reachable, and MEASURED: on run `47317375426` (2026-12-04) the REQUIRED `docs`
-    job's `merge-base --is-ancestor` exceeded 10 s with the object PRESENT and the
-    walk purely local, so the tool printed `cannot be verified here` about a claim
-    that was TRUE — the checkout had fetched `--unshallow` + `refs/heads/*`, and
-    `4f68a2aa` is an ancestor of the merge commit (`git merge-base --is-ancestor`
-    exits 0 in this repo). The same job's sibling `python3 tools/...` steps took
-    **20 s and 34 s** for work that takes ~2 s on an idle box, so that bound was
-    measuring the RUNNER, not the claim.
-
-    The stub models exactly that: presence answers at once, and the walk outruns
-    the NETWORK bound but not the runaway guard. ⛔ Non-vacuous: the pre-fix tool
-    asks no presence question, so its single call carries `ANCESTRY_TIMEOUT_S`,
-    the stub raises, and the test observes `UNVERIFIED` where a correct walk would
-    have said CLEAN.
-    """
-    def _slow_walk(argv, **kwargs):
-        seen.append((list(argv), kwargs["timeout"]))
-        if "cat-file" in argv:
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        if kwargs["timeout"] <= smc.ANCESTRY_TIMEOUT_S:
-            raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs["timeout"])
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
-    seen: list[tuple[list[str], float]] = []
-    monkeypatch.setattr(smc.subprocess, "run", _slow_walk)
-    problems, unverified = smc.check_measured_at_commit(_doc())
-    assert problems == [], problems
-    assert unverified == [], (
-        "the object is present and the walk answered — a loaded runner is not an "
-        f"absent object; got unverified={unverified}"
-    )
-    # The property, asserted on what git was actually TOLD rather than on a
-    # constant's value: the local walk must be given more than the bound that
-    # governs the network-capable probe.
-    walk_timeouts = [t for argv, t in seen if "merge-base" in argv]
-    assert walk_timeouts, f"the walk never ran: {seen}"
-    assert walk_timeouts[0] > smc.ANCESTRY_TIMEOUT_S, (
-        f"the local walk was bounded at {walk_timeouts[0]}s — the same wall-clock "
-        "bound as the network probe, which is what made a loaded runner read as "
-        "an absent object"
-    )
-    # ⛔ The OTHER bound, pinned separately: the walk widening is only ONE half of
-    # the split. The presence probe is the one that can lazy-fetch for the object
-    # it ASKS ABOUT, so it must keep the network bound — a test that asserted only
-    # the walk would stay green if this one were widened to
-    # `ANCESTRY_WALK_TIMEOUT_S`, letting a typo hang the required `docs` gate for
-    # the walk's bound instead (#15204 review).
-    presence_timeouts = [t for argv, t in seen if "cat-file" in argv]
-    assert presence_timeouts, f"the presence probe never ran: {seen}"
-    assert presence_timeouts[0] == smc.ANCESTRY_TIMEOUT_S, (
-        f"the presence probe was bounded at {presence_timeouts[0]}s, not "
-        f"ANCESTRY_TIMEOUT_S ({smc.ANCESTRY_TIMEOUT_S}s) — it is the probe that "
-        "can fetch the object it asks about, so widening its bound restores the "
-        "hang-on-a-typo the bound exists to stop"
-    )
-    # …and the ORDER is load-bearing: presence must be asked before the walk, or a
-    # typo pays the lazy-fetch wait to learn what `cat-file -e` answers in ~7 ms.
-    assert ["cat-file" in argv for argv, _ in seen].index(True) < [
-        "merge-base" in argv for argv, _ in seen
-    ].index(True), f"the walk ran before the presence probe: {seen}"
-
-
-def test_an_absent_object_is_refused_without_running_the_ancestry_walk(
-    monkeypatch,
-) -> None:
-    """Fails if the absent case still pays the lazy fetch the split removes.
-
-    On a partial clone the ancestry walk for an object this store does NOT have is
-    the ~24 s lazy fetch — the hang the bound exists to stop, and the reason a
-    typo took 10 s to produce a verdict `cat-file -e` answers in ~7 ms. Presence is
-    therefore asked FIRST, and a non-zero answer ends the check: the walk must
-    never run.
-
-    ⛔ Non-vacuous: the pre-fix tool has no presence probe at all, so `calls`
-    contains no `cat-file` argv and the first assertion fails.
-    """
-    calls = _stub_two_probe_git(monkeypatch, present=1)
-    monkeypatch.setattr(smc, "_is_shallow_clone", lambda: False)
-    problems, unverified = smc.check_measured_at_commit(_doc())
-    assert problems == [], problems
-    assert len(unverified) == 1, unverified
-    assert "cannot be verified here" in unverified[0], unverified
-    assert any("cat-file" in argv for argv in calls), (
-        f"the object's presence was never asked; calls={calls}"
-    )
-    assert not any("merge-base" in argv for argv in calls), (
-        "the ancestry walk ran for an object this store does not have — on a "
-        f"partial clone that IS the lazy fetch the presence probe avoids: {calls}"
-    )
-
-
-def test_a_walk_timeout_does_not_claim_the_object_is_missing(
-    monkeypatch,
-) -> None:
-    """Fails if the walk's timeout reports the presence probe's cause verbatim.
-
-    Both arms are one VERDICT (`UNVERIFIED`, one token) but they are not one
-    CAUSE: a walk that times out has already proved the object is in this store,
-    so "git is trying to fetch an object it does not have" would be a false
-    statement about the checkout — the exact species of wrong-cause reporting this
-    module's docstring exists to avoid.
-
-    ⛔ It does NOT assert the walk cannot fetch: a present object whose PARENTS are
-    missing still makes `merge-base --is-ancestor` fetch, which is why
-    `ANCESTRY_WALK_TIMEOUT_S` is a runaway guard rather than a race. The pinned
-    fact is the narrower one — the OBJECT is not what is absent (review P2 at
-    `be24974e`, where this docstring's earlier "cannot be happening" wording
-    contradicted the constant's own justification).
-
-    ⛔ Non-vacuous: pre-fix there is one probe, so its timeout arm necessarily
-    prints the lazy-fetch cause and the negative assertion fails.
-    """
-    def _stuck_walk(argv, **_kwargs):
-        if "cat-file" in argv:
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        raise subprocess.TimeoutExpired(cmd=argv, timeout=0)
-
-    monkeypatch.setattr(smc.subprocess, "run", _stuck_walk)
-    problems, unverified = smc.check_measured_at_commit(_doc())
-    assert problems == [], problems
-    assert len(unverified) == 1, unverified
-    assert "cannot be verified here" in unverified[0], unverified[0]
-    assert "could not be verified within" in unverified[0], unverified[0]
-    assert "fetch an object it does not have" not in unverified[0], (
-        "the object IS present, so its absence is not the cause — but the walk may "
-        f"legitimately have fetched for missing ancestors: {unverified[0]}"
-    )
-
-
 def test_the_unverified_arm_carries_one_token_whichever_probe_produced_it(
     monkeypatch, capsys
 ) -> None:
     """Fails if the timeout arm's report is worded differently from the status arm's.
 
-    `_boom` raises on ANY argv, so this exercises the probe that runs FIRST — the
-    presence probe (`git cat-file -e`) — and pins that arm's token. The WALK arm's
-    token is pinned by `test_a_walk_timeout_does_not_claim_the_object_is_missing`;
-    the two arms are not asserted here in one shot, because their CAUSES differ
-    while their verdict does not.
-
-    Reachable on a PARTIAL clone: the 10 s presence bound trips (measured ~24 s of
-    lazy fetch on this box), so the timeout arm — not the status-128 arm — produces
+    Reachable on a PARTIAL clone: the 10 s bound trips (measured ~24 s of lazy
+    fetch on this box), so the timeout arm — not the status-128 arm — produces
     the `UNVERIFIED` report. Both arms mean the same thing ("this checkout cannot
     answer the claim"), and every caller keys on the token the 128 arm uses, so
     the timeout arm must carry it too. Before the fix it said only "could not be
