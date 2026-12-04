@@ -19981,10 +19981,14 @@ class TestHeroVideoFullscreenLetterboxes:
         # parked fixture above spells its rule as `<noscript><style>…`, so the
         # rule's PRELUDE carries `<` and `_MARKUP_IN_PRELUDE_RE` refuses it
         # BEFORE the `inert` bucket is ever consulted. Measured: deleting the
-        # `brace`-in-`inert` check left this entire test GREEN, where the same
-        # deletion reds it on `main` — a mechanism presented as the live one
-        # with no assertion behind it, which is the exact class row 6 of this
-        # PR claims to have closed. The fixtures below put an EMPTY BLOCK first,
+        # `brace`-in-`inert` check left this entire test GREEN before these
+        # fixtures existed (1 passed, 333 deselected) — a mechanism presented as
+        # the live one with no assertion behind it, which is the exact class row
+        # 6 of #15115 claims to have closed. (A peer review reported the same
+        # deletion reds it on `main`; re-measured here, `main`'s file answers
+        # 336 passed, because its parked fixtures carry markup in the prelude
+        # too. The cross-reference was the wrong half of that sentence, so it is
+        # dropped rather than repeated.) The fixtures below put an EMPTY BLOCK first,
         # so the walk's prelude for the parked rule begins after its `}`
         # (`"\n#video:fullscreen "`, no markup, no `;`), and only the inert
         # bucket can refuse it.
@@ -20911,9 +20915,10 @@ class TestHeroVideoFullscreenLetterboxes:
         `_region_spans`' single left-to-right text-region pass — an opener found
         inside one is not a tag — so both directions are read correctly. (The
         previous mechanism blanked those contents with `_tag_scannable` before
-        two independent tag scans; this PR deleted it, and this sentence names
-        the pass that replaced it so a maintainer does not go looking for a
-        blanking step that no longer exists.)
+        two independent tag scans; the #15049 region pass (`9d3719b2`, #15115)
+        deleted it, and this sentence names the pass that replaced it so a
+        maintainer does not go looking for a blanking step that no longer
+        exists.)
         """
         css_text = (
             "<style>\n"
