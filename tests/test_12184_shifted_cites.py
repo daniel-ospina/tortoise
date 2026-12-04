@@ -97,6 +97,7 @@ _INDEX = "docs/00_index.md"
 _SE = "tortoise/search_engine.py"
 _CP = "tortoise/cache_projection.py"
 _SDK = "tortoise/sdk.py"
+_MCP = "tortoise/mcp_server.py"
 _LIVE = "tortoise/live.py"
 #: `#14087` review round 7: `00_index.md`'s entity-verdict row points at this file's `:43` in the
 #: PRESENT tense ("the bullet is `entity_verdict.py:43`"), so the address is head-relative.
@@ -211,6 +212,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # it: only the `_AUDIT` rows go. Re-verified by content at the rebased head, not carried.
     (_SUBSTRATE, '`:38320` is the `:Source` line', _SDK, 38320, "D10: a document is a ``:Source``, not a"),
     (_SUBSTRATE, 'opening `:38341`', _SDK, 38341, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
+    # ⛔ CYCLE 4 (P3) — TWO FIGURES IN THIS PARAGRAPH HAD NO ROW AND BOTH WERE WRONG: the
+    # `:Document` line after the `:Source` line above (the merge shifted four of the five
+    # numbers in the clause and left that one), and the `mcp_server.py` retirement prose, which
+    # cannot move at all (`mcp_server.py` is byte-identical base→head) and was still one low.
+    # A figure a reader can grep and no row grades is how a wrong one ships green on the file
+    # whose subject is rotted citations.
+    (_SUBSTRATE, "`_file_human_approval`'s `:38363`", _SDK, 38363, "``:Document`` node)."),
+    (_SUBSTRATE, '`:Document` retirement prose is at `:4657`', _MCP, 4657, "D10 retires :Document"),
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
@@ -262,12 +271,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
     # head it is `28963`, where this branch's own `sdk.py` edits have carried it (`main`'s own `+24`
-    # advance after that base, plus this PR's `+28` block, is the `+52` from `28907` to `28963`). So it was stale on that
+    # advance after that base, plus this PR's `+28` block, plus `main`'s own `+4` comment insert, is the
+    # `+56` from `28907` to `28963`). So it was stale on that
     # base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
-    # this head's `:28635` reads `company to a topic's name appended its decisions to that topic's`
-    # (the id-less-stub comment sits at `:28687`), so what the reader lands in is not the filter either. Same file, a function the
+    # this head's `:28639` reads `company to a topic's name appended its decisions to that topic's`
+    # (the id-less-stub comment sits at `:28691`), so what the reader lands in is not the filter either. Same file, a function the
     # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
@@ -427,8 +437,13 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
-    assert len(_PINS) == 33, (
-        f"_PINS carries {len(_PINS)} rows, not 33 — a re-pointed cite was added or dropped without "
+    # 33 -> 35 at the `origin/main` 0802c983 merge: the `+4`/`+3`/`+32` re-derivation swept the
+    # figures a reader can grep but no row graded, and TWO of them were wrong in that same
+    # paragraph — `:Document` after the `:Source` line, and the `mcp_server.py` retirement
+    # prose (a file the base never touched). Each now has a row, so the next merge reds instead
+    # of shipping a figure that its own neighbours refute.
+    assert len(_PINS) == 35, (
+        f"_PINS carries {len(_PINS)} rows, not 35 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
