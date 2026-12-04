@@ -1046,23 +1046,34 @@ def _same_kind(a: object, b: object) -> bool:
     :func:`_binds_core_work_item` documents for the built-in folds (#11824 S0
     review P2, #11927).
 
-    ⛔ THE ALIAS IS BOUNDED BY A CORE DECLARATION, and that bound is the whole
-    correctness argument. Stripping ``core:`` from BOTH sides would be too wide:
-    a bare spelling is a first-class stored form of a PACK kind too
+    ⛔ THE ALIAS IS BOUNDED BY THE CORE KIND VOCABULARY, and that bound is the
+    whole correctness argument. Stripping ``core:`` from BOTH sides would be too
+    wide: a bare spelling is a first-class stored form of a PACK kind too
     (``status_folds`` registers ``venture:tranche`` AND ``tranche``, which is why
     the fold index is form-widened), so the naive rule says
     ``tranche`` == ``core:tranche`` — and then a caller could bind the pipeline
     key ``core:tranche`` to a venture Object, stamp
     ``pipelineStageKey='core:tranche'``, and permanently inert that kind's own
-    folds (they resolve as ``cross-pipeline`` afterwards). Measured, and it is
-    the reason this function consults the declaration table instead of the
-    string shape alone: a bare/``core:`` pair is ONE pipeline only when CORE
-    DECLARED a pipeline for that kind (``CORE_KIND_STATE_DECLS``), so the alias
-    is exactly as wide as the surface that needs it and no wider.
+    folds (they resolve as ``cross-pipeline`` afterwards). A bare/``core:`` pair
+    is therefore ONE kind only when the bare name IS a core kind —
+    ``pack_registry.CORE_ALIASED_KINDS``, the very set the registry registers
+    ``k ≢ core:k`` for, so this binding agrees with ``expand_kind`` by
+    construction instead of by a second, independently-drifting rule.
+
+    ⛔ NOT ``CORE_KIND_STATE_DECLS``, which is what this function consulted first
+    and which asks the WRONG question. A declaration answers "does this kind have
+    a pipeline", not "is this spelling the same kind" — so bounding on it made
+    the alias 0 kinds wide while the table ships EMPTY, and
+    ``advance_stage(<goal>, 'core:goal', …, declared=<pipeline>)`` began raising
+    ``pipeline 'core:goal' does not apply to …`` on input that works on main. The
+    ``declared=`` and graph-override routes serve a pipeline the table never saw,
+    which is why the alias cannot depend on the table at all.
 
     It is deliberately local rather than an import of
-    ``pack_registry.expand_kind``: ``status_folds`` imports THIS module, and this
-    module must stay free of that direction.
+    ``pack_registry.expand_kind``: ``status_folds`` imports THIS module, so a
+    module-level import of ``pack_registry`` here would close the cycle. The
+    function-local import below reads a module-level FROZENSET, not the
+    registry's lazily-built index, so it needs no instance and no build.
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return False
@@ -1073,8 +1084,33 @@ def _same_kind(a: object, b: object) -> bool:
         if prefixed.startswith(prefix) and bare and ":" not in bare:
             if prefixed[len(prefix):] != bare:
                 return False
-            return _core_declared_pipeline(prefixed) is not None
+            return _is_core_kind_name(bare)
     return False
+
+
+def _is_core_kind_name(name: str) -> bool:
+    """Is ``name`` one of the CORE kinds the ``core:`` alias applies to?
+
+    ``pack_registry`` registers ``_equivalent(kind, f"core:{kind}")`` for every
+    member of ``CORE_ALIASED_KINDS``, unconditionally — that constant is
+    therefore the ONE home of "is this spelling a core kind", and reading it is
+    what makes :func:`_same_kind` agree with ``expand_kind``.
+
+    The import is function-local for the same reason
+    :func:`_core_declared_pipeline`'s is: ``pack_registry`` imports
+    ``status_folds``, which imports THIS module, so the edge exists only at call
+    time. It reads a module-level frozenset, so there is no index to go stale.
+
+    FAILS CLOSED on an import failure: the alias is an ENLARGEMENT of what binds
+    a pipeline, so a binding rule that cannot load its vocabulary must refuse the
+    enlargement rather than grant it. (Unreachable in practice — anything that can
+    import this module can import the registry.)
+    """
+    try:
+        from tortoise.pack_registry import CORE_ALIASED_KINDS
+    except Exception:  # pragma: no cover - import-cycle guard, never expected
+        return False
+    return name in CORE_ALIASED_KINDS
 
 
 def _core_declared_pipeline(pipeline_key: str) -> dict | None:
