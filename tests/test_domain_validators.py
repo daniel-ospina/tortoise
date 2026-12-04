@@ -184,63 +184,119 @@ class TestRegistry:
         assert "product-strategy" in known_domains()
 
     def test_pack_kind_overlap(self):
+        # #15147 S11: `useCase` (and the other three product-strategy
+        # option/state kinds) is an OBJECT kind now, so it does NOT overlap the
+        # compiled pointKind vocabulary — which is exactly the point of the
+        # promotion, and what makes `CommitPayload` refuse a `useCase` Point.
         assert pack_kind_overlap(
             "product-strategy", "pointKind",
-            ["product-strategy:useCase", "statement"]) == 1
+            ["product-strategy:useCase", "statement"]) == 0
         assert pack_kind_overlap(
             "product-strategy", "pointKind", ["statement"]) == 0
+        assert pack_kind_overlap(
+            "product-strategy", "objectKind",
+            ["product-strategy:useCase", "feature"]) == 2
 
     def test_import_time_registrations_present(self):
         """Production validators register at import (domain_validators)."""
         import tortoise.domain_validators  # noqa: F401
         graph_fns = {s["fn"].__name__ for s in domain_validators(
             "product-strategy", surface=SURFACE_GRAPH)}
-        payload_fns = {s["fn"].__name__ for s in domain_validators(
-            "product-strategy", surface=SURFACE_PAYLOAD_LOCAL)}
         assert "validate_chain_integrity" in graph_fns
-        assert "validate_payload_intra_chain" in payload_fns
 
 
-# ── 3. Payload-local rules (no graph I/O) ──────────────────────────────────
+# ── 3. Payload-local surface — RETIRED for product-strategy (#15147 S11) ──
+#
+# The leapfrog rule that used to live here read `payload.points[].pointKind`
+# against the `productDelivery` chain. Every chain kind is an OBJECT kind since
+# the pack amendment, and `Entity` carries no id, so no intra-payload chain edge
+# over entities is expressible. The rule was retired rather than left registered
+# over an empty population (a no-op gate) — see the note in
+# tortoise/domain_validators.py. These tests pin BOTH halves of that decision:
+# the surface is empty, and the shape that used to reach it is now REFUSED at
+# Layer-1 instead of silently passing.
 
 class TestPayloadLocalRules:
-    def test_leapfrog_warns_but_ok(self):
+    def test_no_payload_local_validator_is_registered(self):
+        """The surface is EMPTY for product-strategy, not inertly populated.
+
+        Pins the retirement: if a rule is ever re-registered here it must say
+        what it reads, and this test is where that conversation starts.
+        """
+        import tortoise.domain_validators  # noqa: F401
+        assert domain_validators(
+            "product-strategy", surface=SURFACE_PAYLOAD_LOCAL) == []
+
+    def test_a_chain_kind_point_is_refused_at_layer1(self):
+        """The RETIRED rule's population cannot exist: a `useCase` Point is
+        refused by the closed pointKind vocabulary (it is an objectKind now).
+
+        This is why retiring was correct rather than lazy — the rule did not
+        stop finding violations, it stopped having anything to look at.
+        """
         from tortoise.commit_schema import validate_payload_dict
         raw = _raw_payload(
             [_mk_point(1, "product-strategy:useCase"),
              _mk_point(2, "product-strategy:userJourney")],
             [_impl_op(1, 2)])
-        result, payload = validate_payload_dict(raw)  # noqa: RUF059
-        assert result.ok is True  # warn-first: the write proceeds
-        assert len(result.warnings) == 1
-        w = result.warnings[0]
-        assert w["rule"] == "leapfrog_chain_step"
-        assert w["kind"] == "useCase"
-        assert w["ref"].startswith("pt_")
-        assert "feature" in w["message"]  # skipped intermediate step
-        assert w["fix"]
-        assert w["severity"] == "warn"  # productDelivery enforcement: warn
-
-    def test_adjacent_chain_edge_no_warning(self):
-        from tortoise.commit_schema import validate_payload_dict
-        raw = _raw_payload(
-            [_mk_point(1, "product-strategy:jobToBeDone"),
-             _mk_point(2, "product-strategy:useCase")],
-            [_impl_op(1, 2)])
         result, _ = validate_payload_dict(raw)
-        assert result.ok is True
-        assert result.warnings == []
+        assert result.ok is False
+        assert any("pointKind" in str(errs)
+                   for errs in result.errors.values()), result.errors
 
-    def test_backref_exempt(self):
-        """Later-step → earlier-step operator edges are legitimate (exempt)."""
-        from tortoise.commit_schema import validate_payload_dict
-        raw = _raw_payload(
-            [_mk_point(1, "product-strategy:useCase"),
-             _mk_point(2, "product-strategy:userJourney")],
-            [_impl_op(2, 1)])
-        result, _ = validate_payload_dict(raw)
-        assert result.ok is True
-        assert result.warnings == []
+    @pytest.mark.parametrize("spelling", [
+        "product-strategy:useCase",
+        "product-strategy:jobToBeDone",
+        "product-strategy:userJourney",
+        "product-strategy:valueProposition",
+    ])
+    def test_a_promoted_chain_kind_is_an_object_kind_and_no_longer_a_point_kind(
+            self, spelling):
+        """The PROMOTION, asserted as a pair — the only thing that can red on a revert.
+
+        ⛔ The earlier test here round-tripped a `CommitPayload` carrying these as
+        ``entities[].kind`` and called that "the promoted shape lands". It could not
+        fail: Layer-1 does not gate ``entities[].kind`` at all (#5202; see
+        ``commit_schema.py``'s scope note — ``Entity.kind`` is ``min_length=1`` and the
+        hosted door persists it verbatim, and the only entity gate is namespace
+        approval, which the promotion does not change). Measured under review: every
+        revert of the promotion left it green.
+
+        So this asserts the promotion itself, where it lives: the same spelling is a
+        known **objectKind** AND is no longer a known **pointKind**. Restore
+        ``pointKinds: [jobToBeDone, useCase, userJourney, valueProposition]`` to the
+        pack and this reds on the bucket membership.
+        """
+        from tortoise.domain_loader import kind_is_known
+
+        assert kind_is_known(spelling, "objectKind") is True, (
+            f"{spelling} is not a known objectKind — the pack promotion is gone")
+        assert kind_is_known(spelling, "pointKind") is False, (
+            f"{spelling} is a known pointKind again — the retired claim spelling "
+            "came back")
+
+    def test_a_chain_kind_entity_payload_round_trips(self):
+        """Shape only: a promoted kind is accepted in ``entities[]`` — no promotion claim.
+
+        This is deliberately NOT evidence for the promotion (the entity-kind leg is
+        ungated, #5202, so it passes before and after). It pins that the payload model
+        carries the spelling through, which is the half a schema change would break; the
+        promotion's discriminating assertions are the pair above and the Layer-1 refusal
+        at ``:230``.
+        """
+        from tortoise.commit_schema import CommitPayload
+        payload = CommitPayload.model_validate(_raw_payload(
+            [_mk_point(1, "statement")], [],
+            entities=[
+                {"name": "Alpha", "kind": "Project"},
+                {"name": "As a PM I can see the roadmap",
+                 "kind": "product-strategy:useCase"},
+                {"name": "Plan releases",
+                 "kind": "product-strategy:jobToBeDone"},
+            ]))
+        assert [e.kind for e in payload.entities] == [
+            "Project", "product-strategy:useCase",
+            "product-strategy:jobToBeDone"]
 
     def test_clean_payload_empty_warnings(self):
         from tortoise.commit_schema import validate_payload_dict
@@ -248,16 +304,6 @@ class TestPayloadLocalRules:
         result, _ = validate_payload_dict(raw)
         assert result.ok is True
         assert result.warnings == []
-
-    def test_domain_inference_from_kinds(self):
-        """A payload of product-strategy kinds infers the domain → rules run."""
-        from tortoise.commit_schema import validate_payload_dict
-        raw = _raw_payload(
-            [_mk_point(1, "product-strategy:useCase"),
-             _mk_point(2, "product-strategy:userJourney")],
-            [_impl_op(1, 2)])
-        result, _ = validate_payload_dict(raw)
-        assert result.warnings, "expected inferred-domain leapfrog warning"
 
     def test_layer1_result_warnings_field_defaults_empty(self):
         from tortoise.commit_schema import Layer1Result
@@ -517,6 +563,82 @@ class TestGraphValidators:
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         assert any(v["rule"] == "dangling_workflow_ref"
                    for v in res["violations"]), res["violations"]
+
+    def test_object_use_case_fires_orphan_use_case(self, graph_sdk):
+        """#15147 S11: the chain kinds are OBJECT kinds, so every rule must see
+        an Object-shaped chain node.
+
+        Before the widening these legs matched `(uc:Point)` only, so after the
+        pack promotion they would have gone SILENTLY DEAD over exactly the
+        nodes they exist for — the #7848 failure, four more times.
+        """
+        graph_sdk.create_entity(
+            "object", "object-shaped use case",
+            objectKind="product-strategy:useCase",
+            uc_id="UC-OBJECT-405",
+        )
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        assert any(v["rule"] == "orphan_use_case"
+                   for v in res["violations"]), res["violations"]
+
+    def test_object_user_journey_fires_dangling_use_case_ref(self, graph_sdk):
+        graph_sdk.create_entity(
+            "object", "object-shaped journey",
+            objectKind="product-strategy:userJourney",
+            covered_use_cases="UC-MISSING-405",
+        )
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        assert any(v["rule"] == "dangling_use_case_ref"
+                   for v in res["violations"]), res["violations"]
+
+    def test_object_workflow_fires_dangling_jtbd_ref(self, graph_sdk):
+        """`workflow` was ALREADY a core Object kind, so this leg's Point-only
+        form was dead for every legal write even before the promotion."""
+        graph_sdk.create_entity(
+            "object", "object-shaped workflow",
+            objectKind="workflow",
+            enables_jtbd="JTBD-MISSING-405",
+        )
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        assert any(v["rule"] == "dangling_jtbd_ref"
+                   for v in res["violations"]), res["violations"]
+
+    def test_a_wired_object_use_case_is_not_orphan(self, graph_sdk):
+        """The widened clause must not FALSE-POSITIVE: an Object useCase
+        parented to an Object JTBD by a `composedOf` operator is clean."""
+        jtbd = graph_sdk.create_entity(
+            "object", "object JTBD",
+            objectKind="product-strategy:jobToBeDone", jtbd_id="JTBD-OBJECT-405",
+        )["node"]
+        uc = graph_sdk.create_entity(
+            "object", "wired object use case",
+            objectKind="product-strategy:useCase", uc_id="UC-OBJECT-OK-405",
+        )["node"]
+        graph_sdk._create_operator("composedOf", jtbd["id"], [uc["id"]])
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
+        assert not any(v["ref"] == uc["id"] for v in orphans), orphans
+
+    def test_chain_queries_read_both_labels(self):
+        """A STRUCTURAL pin, for the reason the anchoring test needs one.
+
+        The bucket-widening is invisible on a tiny fixture (a Point-shaped
+        node still matches) and a regression would read as a clean verdict over
+        an Object-only graph, which is now the NORMAL shape. Assert the
+        compiled queries name both labels and both kind properties.
+        """
+        import inspect
+
+        from tortoise import domain_validators as dv
+        src = " ".join(
+            inspect.getsource(dv.validate_chain_integrity).split())
+        for kind in ("uc", "uj", "wf"):
+            assert f"({kind}:Point OR {kind}:Object)" in src, kind
+            assert f"{kind}.pointKind IN" in src and f"{kind}.objectKind IN" in src, kind
+        # the JTBD lookup is pattern-anchored per label, like rule 4's helper
+        assert "(jtbd:Point OR jtbd:Object)" in src
+        assert "(ucp:Point {uc_id: ref})" in src
+        assert "(uco:Object {uc_id: ref})" in src
 
     def test_legacy_dev_requirement_point_still_checked(self, graph_sdk):
         """#7848 regression guard: removing the dev↔ps `equivalentTo` bridge
@@ -861,19 +983,51 @@ class TestCommitEndpointWarnings:
             NARRATIVE_NOT_RECORDED]
         assert body["warnings"][0]["session_id"] == "s1"
 
-    def test_leapfrog_commit_200_with_warnings(self, commit_client):
-        """Warn-first: a leapfrog payload WRITES (200) and carries warnings[]."""
+    def test_a_promoted_chain_kind_commits_as_an_entity(self, commit_client):
+        """The REACHED door: an `entities[]` write carrying the promoted kind is a 200.
+
+        Replaces the retired leapfrog test: a `useCase` is an Object now, so it
+        arrives in `entities[]` (not `points[]`) and the write goes through.
+
+        ⛔ WHAT THIS DOES AND DOES NOT PROVE. It proves the door is reachable with this
+        payload — which is what the deleted leapfrog test was about. It does NOT prove
+        the promotion: `entities[].kind` is ungated at Layer-1 (#5202, see
+        ``commit_schema.py``'s scope note), so this read 200 before the pack moved too.
+        The assertion that CAN vary is the second one below, which reds if the spelling
+        returns to the point bucket — the promotion's real acceptance evidence is the
+        bucket pair asserted in the promotion test above and the Layer-1 refusal at
+        ``test_a_chain_kind_point_is_refused_at_layer1``.
+        """
+        from tortoise.domain_loader import kind_is_known
+
+        spelling = "product-strategy:useCase"
+        raw = _raw_payload(
+            [_mk_point(1, "statement")], [],
+            entities=[
+                {"name": "Alpha", "kind": "Project"},
+                {"name": "As a PM I can see the roadmap", "kind": spelling},
+            ])
+        r = commit_client.post("/v1/sessions/commit", json=raw)
+        assert r.status_code == 200, r.text
+        assert r.json()["duplicate"] is False
+        # The discriminating half: re-open the point bucket and this goes red.
+        assert kind_is_known(spelling, "pointKind") is False, (
+            "the promoted spelling is a known pointKind again — the pack reverted")
+        assert kind_is_known(spelling, "objectKind") is True
+
+    def test_a_chain_kind_point_is_refused_by_the_commit_door(self, commit_client):
+        """…and the RETIRED shape is refused rather than warned about.
+
+        The payload the deleted leapfrog rule used to warn over is now invalid
+        at Layer-1 — which is exactly why the rule was retired instead of left
+        registered over an empty population.
+        """
         raw = _raw_payload(
             [_mk_point(1, "product-strategy:useCase"),
              _mk_point(2, "product-strategy:userJourney")],
             [_impl_op(1, 2)])
         r = commit_client.post("/v1/sessions/commit", json=raw)
-        assert r.status_code == 200
-        body = r.json()
-        assert body["warnings"], "expected leapfrog warnings on the 200"
-        assert body["warnings"][0]["rule"] == "leapfrog_chain_step"
-        # the write went through
-        assert body["duplicate"] is False
+        assert r.status_code == 422, r.text
 
     def test_block_severity_rejects_422(self, commit_client, monkeypatch):
         """Phase B (wired-but-inactive in prod): block-severity warning → 422."""

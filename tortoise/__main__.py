@@ -17887,6 +17887,15 @@ def _cmd_decide(args) -> int:
       - relevance_edges: mitigate the OPERATOR (it's TRUE but matters LESS)
         Uses mitigate_operator with strength in [0.10, 0.50] range.
       - Never NAND an option/criterion point for bad fit — express fit on the operator.
+
+    ⚠️ WHAT THIS DOOR DOES NOT WRITE (#15147 review P3-5). Both doors share
+    `decide_wiring.create_decision_nodes` — the NODE shapes cannot drift — but
+    they do not produce the same MODEL: `graph-scripts/decide.py` also writes the
+    decision `:Event` and the option menu (`aboutObject` edges), and this verb
+    writes neither. It is a ranking verb over the graph's committed belief, so
+    `tortoise decide` alone leaves no decision record and no menu. Use
+    `graph-scripts/decide.py` (or the served Decide skill's flow) when the run
+    IS the decision; use this when you want the ranking.
     """
     import json as _json  # noqa: I001
     import sys as _sys
@@ -17952,20 +17961,16 @@ def _cmd_decide(args) -> int:
     all_operator_ids: list[str] = []
 
     try:
-        # ── Create all points ──
-        all_points: dict[str, str] = {}
-        for pid, content in {**options, **criteria, **findings}.items():
-            kind = (
-                "option" if pid.startswith(("opt:", "option:")) else
-                "criterion" if pid.startswith(("crit:", "criterion:")) else
-                "evidence"
-            )
-            try:
-                p = sdk._create_point(kind, content, dedup=True)
-                all_points[pid] = p["id"]
-                print(f"  ✓ {pid} → {p['id']}")
-            except Exception as e:
-                print(f"  ⚠ {pid}: {e}")
+        # ── The decision's nodes: options are ENTITIES, claims are STATEMENTs ──
+        # #15147 S5 — the SHAPE lives in `tortoise.decide_wiring`, shared with
+        # `graph-scripts/decide.py`; this door used to mint `option` /
+        # `criterion` / `evidence` kinds that the model never declared (#14910).
+        # #9631 is why it is not a copy: this door kept its own per-run edge
+        # cache long after the script was fixed, and a second copy of THIS would
+        # drift the same way.
+        from tortoise.decide_wiring import create_decision_nodes
+        all_points, option_ids, _option_status = create_decision_nodes(
+            sdk, options, criteria, findings, report=print)
 
         # ── Resolve helper: name → point_id ──
         def _resolve(name: str) -> str:
@@ -18140,12 +18145,14 @@ def _cmd_decide(args) -> int:
             print(f"\n✓ EP computed: {result['iterations']} iterations, converged={result['converged']}")
             confs = result.get("confidences", {})
 
+            # The ranking population is the OPTION ENTITIES (#15147 S5), not
+            # every key — a criterion is no longer an option-shaped Point, and
+            # the `opt:` prefix test was the same fiction as the kinds.
             opt_conf: dict[str, float] = {}
-            for pid, cid in all_points.items():
-                if pid.startswith(("opt:", "option:")):
-                    mean = confs.get(cid, {}).get("mean")
-                    if isinstance(mean, (int, float)):
-                        opt_conf[pid] = float(mean)
+            for pid, cid in option_ids.items():
+                mean = confs.get(cid, {}).get("mean")
+                if isinstance(mean, (int, float)):
+                    opt_conf[pid] = float(mean)
 
             if opt_conf:
                 print("\n=== OPTION CONFIDENCE (higher = more supported) ===")
