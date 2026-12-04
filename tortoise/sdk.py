@@ -45844,11 +45844,11 @@ class TortoiseSDK:
             if _pids and not _pstate:
                 # #8487's rule, applied here: the producer emits ONE entry per
                 # requested id and sets ``superseded_by`` to ``None`` when
-                # nothing replaced it (``search_engine.py:7819-7826``), so an
+                # nothing replaced it (``search_engine.py:7993``), so an
                 # EMPTY map for a NON-empty page of ``:Point`` ids means the read
                 # DID NOT RUN — it swallows the failure and returns what it has
-                # (``search_engine.py:7956-7959``). The sibling consumer states
-                # the same rule at ``sdk.py:49861-49865``. Silence would let a
+                # (``search_engine.py:8123-8126``). The sibling consumer states
+                # the same rule at ``sdk.py:49959-49972``. Silence would let a
                 # failed read pass as "nothing was superseded", and the replaced
                 # claim would then lead with no signal at all.
                 _logger.warning(
@@ -45914,7 +45914,7 @@ class TortoiseSDK:
         # #14853: a replaced claim never outranks the claim that replaced it — on
         # THIS door too, and only now: the ordering runs AFTER every pass that
         # re-owns the order (the substring arm's density sort above, the fallback
-        # arm's own confidence sort at ``:45827`` INSIDE the fallback block, and
+        # arm's own confidence sort at ``:45907`` INSIDE the fallback block, and
         # ``graph_ranker.rerank`` on its arm — which sorts by ``final_score`` and
         # does not apply this constraint). Placing it any earlier lets a later
         # sort re-lead the replaced row, which is the same defect with a fix in
@@ -45924,7 +45924,7 @@ class TortoiseSDK:
         # The carrier is an INTERNAL input to that ordering and is popped again —
         # a ``pop``, never a rebuild from the four key names, because the
         # ``graph_ranker`` arm's rows legitimately carry ``graph_ranking``
-        # (``ranking.py:1537-1538``, pinned by ``tests/test_ranking.py:248``).
+        # (``ranking.py:1645``, pinned by ``tests/test_ranking.py:248``).
         from .ranking import _superseded_below_successor as _order_served_page
         results = _order_served_page(results)
         for r in results:
@@ -49825,7 +49825,8 @@ class TortoiseSDK:
                     }
             elif entity_type == "subject":
                 rows = graph.query(
-                    "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, n.subjectKind",
+                    "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, "
+                    "n.subjectKind, n.status, n.supersededBy",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -49833,6 +49834,22 @@ class TortoiseSDK:
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        # #14853 (the SUBJECT arm): the SAME epistemic
+                        # decoration the object arm below carries (`:49898`), and
+                        # for the same two reasons. `_supersede_entity` writes
+                        # `status='superseded'` + `supersededBy=<NAME>` on a
+                        # Subject too (§4.2/§4.3: the stored value is the
+                        # successor's NAME), so WITHOUT these two keys a replaced
+                        # Subject is served with `status=None` and no successor —
+                        # MEASURED before this: the complete view returned
+                        # "ColdPath Logistics" (superseded) above its successor
+                        # "ColdPath Nordic", and the hit said neither that it was
+                        # replaced nor by what (AX #10183). The status folds
+                        # through `live.status_as_reported` exactly as the object
+                        # arm does, so an absent stored status still reads `live`
+                        # rather than `""` (#9974 R1).
+                        "status": status_as_reported(row[3]),
+                        "superseded_by": row[4] or "",
                     }
             elif entity_type == "document":
                 rows = graph.query(
@@ -52075,7 +52092,7 @@ class TortoiseSDK:
         #     search door uses (the incoming CORRECTS edge). The key STAYS on the
         #     returned row: the ``query=`` arm already serves it, so gaining it
         #     here is in-contract (``SearchResult`` shape, present-only —
-        #     ``search_engine.py:2200-2201``).
+        #     ``search_engine.py:2201-2202``).
         if not query and len(ranked) > 1:
             from .search_engine import fetch_point_epistemic_state
             _gids = [r["id"] for r in ranked if r.get("id")]
@@ -52083,11 +52100,11 @@ class TortoiseSDK:
             if _gids and not _gstate:
                 # #8487's rule: the producer emits ONE entry per requested id
                 # (``superseded_by: None`` when nothing replaced it —
-                # ``search_engine.py:7819-7826``), so an EMPTY map for a
+                # ``search_engine.py:7993``), so an EMPTY map for a
                 # NON-empty page of ``:Point`` ids means the read DID NOT RUN;
                 # it swallows the failure and returns what it has
-                # (``search_engine.py:7956-7959``). The sibling consumer states
-                # the same rule at ``sdk.py:49861-49865``. Silence would let a
+                # (``search_engine.py:8123-8126``). The sibling consumer states
+                # the same rule at ``sdk.py:49959-49972``. Silence would let a
                 # failed read pass as "nothing was superseded" and the replaced
                 # claim would lead with no signal at all.
                 _logger.warning(

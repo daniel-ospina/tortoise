@@ -2054,7 +2054,7 @@ class SearchResult:
     # being current) and `source` (the successor's `sessionId` — which document
     # the correction came from) are additive, PRESENT-ONLY keys on this block;
     # `fetch_point_epistemic_state` is the single producer that fills them.
-    superseded_by: dict | None = None  # {id, content_snippet, created_at, superseded_at?, source?} | None
+    superseded_by: dict | str | None = None  # {id, content_snippet, created_at, superseded_at?, source?} | successor NAME (non-Point entity) | None
     supersedes: list[dict] = field(default_factory=list)  # [{id, content_snippet, created_at}]
     # E6 (#1538) D5/D7: promoted validity-window fields — additive, emitted
     # only when present (undated points ⇒ empty string, no marker). Written

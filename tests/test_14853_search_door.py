@@ -850,13 +850,13 @@ def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, capl
 
     ⛔ Not "nothing was superseded": `fetch_point_epistemic_state` emits ONE entry
     per requested id and sets `superseded_by` to `None` when nothing replaced it
-    (`search_engine.py:7819-7826`), so a healthy page with no supersession comes
+    (`search_engine.py:7993`), so a healthy page with no supersession comes
     back NON-empty. `{}` means no requested id matched or the read raised — the
-    producer swallows that failure (`search_engine.py:7956-7959`) and returns
+    producer swallows that failure (`search_engine.py:8123-8126`) and returns
     what it has. A silent door would therefore serve a failed read as "nothing
     was superseded" and let the replaced claim lead with no signal at all. The
     page must be served unchanged AND the failure must be audible — the `#8487`
-    rule the sibling consumer applies at `sdk.py:49827-49831`.
+    rule the sibling consumer applies at `sdk.py:49959-49972`.
 
     ⛔ And a pin that fired on the WRONG reading would be worse than none: warn
     on "no successor found" and every healthy page cries wolf. The producer's
@@ -895,7 +895,7 @@ def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, capl
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# The LAST #14721 door: an :Object's successor is a NAME, not an id (#14853)
+# The OBJECT name arm: an :Object's successor is a NAME, not an id (#14853)
 # ─────────────────────────────────────────────────────────────────────────────
 # `_supersede_entity` stores the successor's NAME, verbatim (§4.2/§4.3): the door
 # takes an ID and stores the name, because every name-keyed reader of
@@ -986,13 +986,29 @@ def _order(rows: list[dict]) -> list[dict]:
 
 
 def test_a_name_carrier_holds_its_row_below_the_row_it_names():
-    """The arm's positive case: one candidate row, mode moves."""
+    """The arm's positive case: one candidate row, mode moves.
+
+    ⛔ The trailing row is LOAD-BEARING, not decoration: with the successor as the
+    LAST row, "directly below its successor" and "moved to the end of the page"
+    are the SAME sequence, so this test passed for a placement that sinks the row
+    to the tail — the "ended sorts last" tier ``ranking.py:761-771`` built,
+    measured and REJECTED because it pushes every replaced row to the bottom.
+    Measured, at this head: against a stable-partition name-arm tail-placement
+    mutant that keeps every resolution rule byte-identical, THIS case is green
+    without the row and red with it — these two files go from 1 red to 2, the
+    extra red being this one (``test_a_chain_of_NAME_carriers…`` catches that
+    mutant either way). Page-wide sink counts are deliberately NOT quoted: they
+    depend on the mutant's formulation (resolved-rows vs any-carrier, skip vs
+    no-skip) and each gives a different total. The row after the successor is
+    what tells a displacement from a re-sort HERE.
+    """
     out = _order([
         {"id": "stale", "content": "the old claim", "superseded_by": "the new claim"},
         {"id": "impostor_other", "content": "unrelated"},
         {"id": "succ", "content": "the new claim"},
+        {"id": "trailing", "content": "served after the successor"},
     ])
-    assert [r["id"] for r in out] == ["impostor_other", "succ", "stale"], out
+    assert [r["id"] for r in out] == ["impostor_other", "succ", "stale", "trailing"], out
 
 
 def test_a_name_naming_TWO_rows_is_left_alone():
@@ -1162,9 +1178,16 @@ def test_a_name_never_resolves_ACROSS_families():
     The write door requires the successor to be a node of the SAME family ("a
     Subject cannot supersede an Object"), so an :Object's recorded name can never
     name a :Subject. Admitting both labels into ONE namespace would let a replaced
-    Object be moved below a same-named Subject on any page that serves both —
-    a latent widening with no reachable benefit (subject rows carry no carrier at
-    all on the search door), so the key is (family, name).
+    Object be moved below a same-named Subject on any page that serves both, so the
+    key is (family, name).
+
+    ⚠️ THE PARENTHETICAL THAT USED TO CLOSE THAT SENTENCE — "subject rows carry no
+    carrier at all on the search door" — was TRUE when the arm shipped and is now
+    FALSE: the subject branch is decorated too (`sdk.py:49852`), so a Subject's
+    carrier is a NAME resolved by this same page-local map. The key's justification
+    no longer rests on the widening being inert; it rests on the write door's own
+    refusal, which is what makes an :Object's name unable to name a :Subject in the
+    first place. Left as a guard, not a latent-widening footnote.
     """
     rows = [
         {"id": "o1", "content": "old commitment", "superseded_by": "NordicFreight",
@@ -1176,3 +1199,84 @@ def test_a_name_never_resolves_ACROSS_families():
     rows.append({"id": "o2", "content": "NordicFreight", "entity_type": "object"})
     out = [r["id"] for r in _order(rows)]
     assert out.index("o2") < out.index("o1"), out
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The SUBJECT arm: same carrier, and it was never even DECORATED (#14853)
+# ─────────────────────────────────────────────────────────────────────────────
+# `_supersede_entity` writes `status='superseded'` + `supersededBy=<NAME>` on a
+# :Subject exactly as it does on an :Object (§4.2/§4.3), but the subject branch of
+# the entity fetch returned `id, name, subjectKind` and nothing else — so a
+# replaced Subject was served with NO status and NO successor, and the ordering
+# constraint had no carrier to resolve. MEASURED on the subject door before the
+# fix: "ColdPath Logistics" (superseded) at index 0 above its successor
+# "ColdPath Nordic" at index 1, with `status=None` on BOTH rows.
+
+SUBJECT_QUERY = "ColdPath Logistics partner"
+SUBJECT_STALE = "ColdPath Logistics"
+SUBJECT_SUCCESSOR = "ColdPath Nordic"
+
+
+def _build_subject_pair(sdk: TortoiseSDK) -> tuple[str, str]:
+    old = sdk._create_subject(SUBJECT_STALE)["id"]
+    new = sdk._create_subject(SUBJECT_SUCCESSOR)["id"]
+    res = sdk.supersede_knowledge(old, new)
+    assert res.get("superseded") is True, res
+    assert res.get("label") == "Subject", res
+    return old, new
+
+
+def test_the_replaced_subject_never_outranks_its_successor():
+    sdk = _sdk()
+    s, n = _build_subject_pair(sdk)
+
+    rows = sdk.search_knowledge(SUBJECT_QUERY, entity_type="subject", limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served, f"the replaced Subject must still be SERVED: {_page(rows)}"
+    assert n in served, f"its successor must be in the same page: {_page(rows)}"
+    assert served.index(n) < served.index(s), (
+        "a replaced Subject outranked the Subject that replaced it: " + _page(rows))
+    # ADJACENCY, because this page cannot tell "below" from "last": the replaced
+    # row is the tail of this fixture, so a tail-sinking placement would satisfy
+    # the pair assertion above. The exact placement ("directly after the
+    # successor", never "to the end of the page") is pinned at the function,
+    # where a trailing row makes the two sequences distinguishable —
+    # ``test_a_name_carrier_holds_its_row_below_the_row_it_names``.
+    assert served.index(s) == served.index(n) + 1, (
+        "the replaced Subject was moved further than directly below its "
+        "successor: " + _page(rows))
+
+
+def test_the_premise_a_replaced_subject_leads_without_the_constraint(_no_constraint):
+    sdk = _sdk()
+    s, n = _build_subject_pair(sdk)
+
+    rows = sdk.search_knowledge(SUBJECT_QUERY, entity_type="subject", limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(s) < served.index(n), (
+        "PREMISE BROKEN: the replaced Subject no longer wins on the retrieval "
+        "legs, so the invariant test measures nothing: " + _page(rows))
+
+
+def test_the_replaced_subject_SAYS_it_was_superseded_and_by_what():
+    """AX (#10183): a stale row must never be served silently — status plus name.
+
+    Before the decoration, BOTH rows on this page carried `status=None` and no
+    successor: a caller could not tell the replaced Subject from its replacement
+    even with the order right.
+    """
+    sdk = _sdk()
+    s, n = _build_subject_pair(sdk)
+
+    rows = sdk.search_knowledge(SUBJECT_QUERY, entity_type="subject", limit=8,
+                                include_retracted=True)
+    stale = next(r for r in rows if r["id"] == s)
+    successor = next(r for r in rows if r["id"] == n)
+    assert stale.get("status") == "superseded", stale
+    # The carrier is the successor's NAME, stored verbatim (§4.2/§4.3).
+    assert stale.get("superseded_by") == SUBJECT_SUCCESSOR, stale.get("superseded_by")
+    assert successor.get("status") == "live", successor
+    assert not successor.get("superseded_by"), successor
