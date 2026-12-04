@@ -40,8 +40,8 @@ different surface from a tool that can touch storage.
 
 ⚠️ A row whose `structure` is `null` is NOT an empty graph. `refusal` says why the
 read did not happen, and a reader who renders `null` as `0` reintroduces exactly
-the "0.0 MB" defect the issue's table already carries for a graph holding 7,388
-**Points**. The JSON keeps the two apart on purpose.
+the "0.0 MB" defect the issue's table already carries for a graph reported at 7,388
+**Points** (subject graph unestablished — see plan §8). The JSON keeps the two apart on purpose.
 
 USAGE
 -----

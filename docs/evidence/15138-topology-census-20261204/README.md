@@ -119,7 +119,7 @@ probe sets `measured_at` once per run, before the first request
 the end. What the
 file adds is those marks and the arithmetic, not a second measurement.
 
-**+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
+**+64 Points in the ≈7 minutes between those two readings (04:01Z → 04:07:52Z, and the end is the
 probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
 the interval is approximate in both directions), and +243 since the in-app reading of
 2026-12-03** (posted 01:58:59Z, so **≥ 2 h 08 m 53 s** — not a six-minute window, and the
@@ -208,8 +208,10 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
    while measured**, which makes a dump-before-retire mandatory rather than tidy — and it is not
    the only row that needs one, nor the only writable one: `live-v5` is writable too (`tk_eb30094`
    still holds `graphs:write` on it, §2), and its content is **unmeasured** — the 7,388-Point
-   reading exists, but the key it was credited to cannot have served it (last used 2026-11-17) and
-   the probe's credential is bound to `live-v4`. Retiring `live-v5` without a dump therefore
+   reading exists, but the key it was credited to carries a `last_used_at` of 2026-11-17 (a lost
+   best-effort bump leaves an old stamp), the reading's own transcript shows its caller refused
+   re-targeting to `live-v5`, a later comment calls the same figures an in-app read, and the
+   probe's credential is bound to `live-v4`. Retiring `live-v5` without a dump therefore
    destroys a graph whose contents no reading recorded here establishes.
 3. **Nothing on this box can enumerate blind spots.** `org_3326…`'s 86 MB is visible only
    because it appears in the MCP listing; a namespace that appears in neither that list

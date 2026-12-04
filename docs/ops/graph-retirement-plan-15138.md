@@ -54,9 +54,9 @@ is a per-graph claim it did not measure — evidence README §4.)
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The fleet's live memory: the only row **observed growing while measured**, which is why losing it is the loss nobody can reconstruct — though the delete is not irreversible *only* here (row 1 holds data too, and `live-v5` is writable by a live key though its content is unmeasured). |
-| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators from a `section="structure"` → `total` call reported in `#15138` comment `7395722046` (2026-12-03T23:34:17Z) as made from this box (its NODE count was not measured), ⛔ **but which graph that call read is NOT established**: phase 1 credited it to `tk_eb30094`, whose `last_used_at` — a most-recent-use stamp, so a 2026-12-03 call would have left one — is **2026-11-17**, 16 days earlier (`census.json` `declared_keys`; the stamp demonstrably works: `tt_e7dbea6` reads 2026-12-04T04:07:53Z). **This PR's probe could not re-read `live-v5` at all**: the credential the probe used is bound to `live-v4` and `#9340` refuses re-targeting (§8) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but no reading recorded here establishes what it holds, so it cannot be called "empty" — the verified dump is what settles it. |
-| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes between those two readings, 04:01Z → 04:07:52Z); the graph the MCP credential in use from this box is bound to (`tt_e7dbea6`; `tk_f397e3f` and `tt_a889230` are bound here too, and `tk_eb30094` is bound to `live-v5`, row 4) | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The fleet's live memory: the only row **observed growing while measured**, which is why losing it is the loss nobody can reconstruct — though the delete is not irreversible *only* here (row 1 holds data too, and `live-v5` is writable by a live key though its content is unmeasured). |
+| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators from a `section="structure"` → `total` call reported in `#15138` comment `7395722046` (2026-12-03T23:34:17Z) as made from this box (its NODE count was not measured), ⛔ **but which graph that call read is NOT established**: phase 1 credited it to `tk_eb30094`, whose `last_used_at` is **2026-11-17**, 16 days earlier (`census.json` `declared_keys`; the bump is a best-effort write, so a lost one leaves an old stamp), and the same comment's own transcript shows its caller *refused* re-targeting to `live-v5` — while a second comment (`7400896004`) calls the same figures an **in-app** reading (§8). **This PR's probe could not re-read `live-v5` at all**: the credential the probe used is bound to `live-v4` and `#9340` refuses re-targeting (§8) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but no reading recorded here establishes what it holds, so it cannot be called "empty" — the verified dump is what settles it. |
+| 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0` **in-app** (comment `7400896004`); the issue **body**'s table has no `acl-verify` row (its one `0.0 MB` is row 4's namespace), and the in-app census gives this namespace `0.0 MB` bytes too (§8). **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 One row is **not** in this table because it is not a graph: the bare
 `g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
@@ -292,7 +292,8 @@ has to be cut at the credential (revoke or re-point its key — step 3) before a
 called verified.
 
 **Why it comes before the dump:** row 3 grew **+47 Points in
-3 minutes** (04:01Z → 04:04Z), and +64 over the ≈7 minutes these readings span — *while being
+3 minutes** (04:01Z → 04:04Z), and +64 over the ≈7 minutes between those two readings
+(04:01Z → 04:07:52Z) — *while being
 measured*; a dump of a moving graph cannot be verified, and a retirement whose projection
 is still being written is a retirement that loses the delta.
 
@@ -421,9 +422,12 @@ content: the fleet simply stops writing to the retired graph and starts writing 
 and whatever `live-v4` holds is preserved by the dump alone.
 
 **Verify:** a fleet write lands in `org_{ORG}` (one ingest, then a read back by namespace),
-and `GET /v1/team/keys` shows **no live key still bound to a graph in the retirement set** —
-each one either re-pointed to `org_{ORG}` or revoked at tombstone, with that disposition
-recorded per key.
+and `GET /v1/team/keys` shows every live key in the retirement set either **re-pointed to
+`org_{ORG}`** or **explicitly recorded as left for revocation at its tombstone**, with that
+disposition logged per key. A key left in place is **not** a cut: it still opens and writes its
+graph until the tombstone, so that graph's verified dump cannot be taken before it — which is why
+every graph that still has a live key bound to it is re-pointed here unless an operator records
+otherwise on `#15138`; leaving one is never a default.
 
 ### Step 4 — TOMBSTONE (one graph at a time, lowest risk first)
 
@@ -608,15 +612,29 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   That the default row's namespace is the **pre-#3543** `team_{org_id}` is therefore an
   inference from the owner-measured table plus `moved_default_namespace`'s documented
   legacy arm — confirm it in the same read that runs step 2's verification.
-- **Row 4's 7,388 Points came from a `section="structure"` call reported in `#15138` comment
-  `7395722046` (2026-12-03T23:34:17Z) as made from this box, but the graph it read is not
-  established** — the key phase 1 credited it to (`tk_eb30094`) carries a most-recent-use stamp of
-  2026-11-17, so a 2026-12-03 call through it would have left a later stamp and did not, and the
-  credential the probe used is bound to `live-v4`. Row 5's `0.0 MB` is the **in-app** figure and was
-  never a node count. What `#9340` blocks is this PR's probe **re-reading** row 4: its credential is
-  bound to `live-v4` and cannot be re-targeted. A caller that needs a fresh number for either row
-  needs a key bound to that graph, or the census tool on a box with the control plane.
-- **The byte figures are the owner's**; this box can read node counts and nothing about
-  memory. `0.0 MB` in the issue's table for the graph phase 1 reported at 7,388 **Points**
-  (attribution unresolved — previous bullet) is still an open measurement question (phase 1 §"What I
-  could NOT establish"), and the census tool is what settles it — not this document.
+- **Row 4's 7,388 Points has no established provenance, and the record disagrees with itself.**
+  Comment `7395722046` (2026-12-03T23:34:17Z) records a `section="structure"` → `total` call — a
+  count of non-operator **Points**, not of all nodes — as made from this box and labelled
+  `live-v5`'s; but its own transcript shows the caller **refused** re-targeting to `live-v5`, and a
+  refusal only a **graph-bound** credential receives while an argument-less read answers that
+  credential's **own** graph (`mcp_auth.py`'s bound-vs-`graph_id` check; `tools/curate_graph.py:_section`).
+  So if the same credential made the read, it answered a graph that is not `live-v5`. Comment
+  `7400896004` calls the same 7,388 / 1,627 an **in-app** read on 2026-12-03, with no transcript —
+  the two comments cannot both be right. `census.json`'s only live-v5-bound key, `tk_eb30094`,
+  records no bump after 2026-11-17, and since the bump is a best-effort write a lost one leaves the
+  old stamp, so that alone settles nothing. **The measurement** must be taken **before step 4's
+  tombstone** (after `status='deleted'` the row stops resolving as a graph target), and the cheap
+  moment is **before step 3 re-points that key**, because after the re-point it no longer opens
+  `live-v5` and the read needs a credential that can **target** an *active* graph — one that is not
+  graph-bound (the in-app read was such a surface), or the census tool on a box with the control
+  plane. Row 5's datum is `0` **in-app** (comment `7400896004`); the issue **body**'s table has no
+  `acl-verify` row — its one `0.0 MB` is row 4's namespace — and the in-app census (comment
+  `7398446108`) gives this namespace `0.0 MB` bytes too. What `#9340` blocks is this PR's probe
+  **re-reading** row 4: the credential the probe used is bound to `live-v4` and cannot be
+  re-targeted.
+- **The byte figures are the owner's**; this box can read Point counts and nothing about
+  memory. The issue **body**'s table carries exactly one `0.0 MB` and it is **row 4's** namespace;
+  the in-app census in comment `7398446108` gives `0.0 MB` for row 4's **and** row 5's namespaces
+  alike. So, on comment `7400896004`'s **in-app** provenance, `0.0 MB` versus 7,388 Points for row 4
+  is still an open measurement question (on comment `7395722046`'s provenance the 7,388 may not be
+  row 4's at all), and the census tool is what settles it — not this document.
