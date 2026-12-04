@@ -755,6 +755,7 @@ version: 1
 # `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
 # `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
 # ⛔ Next it moved at `#15151`'s landing (`c2d7f1111c`), whose
+# ⛔ THE EMISSION LAST MOVED at `#15151`'s landing (`c2d7f1111c`), whose
 # `tests/test_15147_ep_scenario.py` `durations: 10.0` row took
 # `ten at 792.9 / two at 793.0` to `six at 793.7 / six at 793.8` — which is `origin/main`'s split at
 # this head, measured with `--emit-push-matrix` on both trees — and before that at `#15178`'s landing
