@@ -241,7 +241,7 @@ def list_layer(
     # then four of five, and then five of six, under three separate reviewers:
     #
     #   * `projection.FalkorProjection._resolve_entity`
-    #     (`projection/__init__.py:21484`) — behind every by-id route
+    #     (`projection/__init__.py:21546`) — behind every by-id route
     #     (`/v1/objects/{id}`, `/v1/subjects/{id}`, `/v1/sources/{id}`) AND
     #     `/belief`'s own resolution;
     #   * `navigation._resolve_root` (`navigation.py:111`) — behind
