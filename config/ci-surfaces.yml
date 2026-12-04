@@ -573,19 +573,18 @@ version: 1
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
 # ⚠️ AN EARLIER MOVE WAS at `#13989`'s landing (`e525e5995d`, `#15135`), which added
-# `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
-# `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
-# it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
-# `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
-# the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
-# ⛔ THE EMISSION'S HISTORY BEFORE THIS HEAD, re-measured per tree rather than carried: `#15125`'s
-# landing (`e297d88745`) packed `792.4 / 792.5`, `#10893`'s (`1cae28f4b511`) `792.5 / 792.6`, and
-# `#13989`'s (`e525e5995d`, `#15135`) `792.7 / 792.8`; `origin/main` sits at `793.7 / 793.8` and
-# THIS head at `793.9 / 794.0` (stated once, above). ⛔ NONE OF THOSE IS "the last move", and an
-# earlier cut of this clause claiming `#13989`'s landing WAS the last one was already false: each
-# landing that adds a `core` registration raises the pool's total weight and the greedy packer
-# re-packs the bins again, so a successor figure is never promised here. The worst shard stayed at
-# 27 m across all of them, which is why the watchdog moved for none.
+# `tests/test_13989_eviction_arming.py` (`core`, no `durations` row); before it `#10893`'s landing
+# (`1cae28f4b511`, `#15081`) and `#15125`'s (`e297d88745`) each re-packed the bins in turn. ⛔ EVERY
+# FIGURE HERE IS BOUND TO THE REVISION IT WAS MEASURED AT, because the split has moved at each of
+# them and a carried one is this block's own rot class: `792.4 / 792.5` at `e297d88745`,
+# `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.7 / 793.8` on
+# `origin/main` and `793.9 / 794.0` here (the last two stated once, above). ⛔ NONE OF THOSE IS
+# "the last move": each landing that adds a `core` registration raises the pool's total weight and
+# the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
+# cut of this clause spelled `#13989`'s step as `792.5 / 792.6` -> `792.8 / 792.7`, which is not
+# what that tree emits (measured: SIX shards at `792.7`, SIX at `792.8`) — the same
+# bound-to-its-revision rule is why that pair is corrected rather than carried. The worst shard
+# stayed at 27 m across all of them, which is why the watchdog moved for none.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — this head's ONE added `core` row takes
 # the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence above states it.
 # ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
