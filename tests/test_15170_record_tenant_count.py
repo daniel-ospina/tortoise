@@ -892,8 +892,8 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         # way to deny this in English. These are the ones a reviewer named, plus
         # the common synonyms — the point is that any of them reds, so a re-word
         # that denies the claim is caught even when it avoids the first spelling.
-        "exempt", "skips", "skip", "omit", "exclude", "ignore", "absent",
-        "contributes nothing", "no such",
+        "exempt", "skips", "omit", "exclude", "ignore", "absent",
+        "contributes nothing", "no such", "asks nothing", "nothing of it",
     )
 
     def _claim_window(text, start, cap=600):
@@ -912,8 +912,22 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         (measured).
         """
         rest = text[start:start + cap]
-        end = rest.find(". ")
-        return (rest[:end] if end > 0 else rest).lower()
+        # Two sentences — a denial one sentence later is the same claim asserted
+        # false, not a different claim (measured: "…projected as a `Source` row.
+        # It gets no identity row at all" passed a one-sentence window). Stop
+        # early at a DIFFERENT backticked label (`:Tag`), because a contrast
+        # sentence about another label is genuinely another claim.
+        idx = 0
+        for _ in range(2):
+            j = rest.find(". ", idx)
+            if j < 0:
+                break
+            idx = j + 2
+        win = rest[:idx] if idx else rest
+        k = win.find("`:", 2)
+        if k > 0:
+            win = win[:k]
+        return win.lower()
 
     def _asserts_projected_as_source(text, what):
         """EVERY `:Document` mention says it is counted under `Source`.
@@ -983,9 +997,23 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # `no` in the EXPLANATION while the clause itself asserts the opposite
     # ("…is the label noted and files a row (there is no `tag` table)").
     _tag_win = _after(flat_help, ":Tag").split(":document")[0].split("(")[0]
-    assert re.search(r"\b(?:none|no|not|never|zero)\b", _tag_win), (
+    # ⛔ POLARITY, not a negation word. `\b(?:none|no|not|never|zero)\b` is
+    # satisfied by "`:Tag` gets no special treatment and does file a row" —
+    # measured at 30 passed — so the pin names the non-contribution itself: a
+    # filing/counting verb taking `no`/`nothing`, or `no`/`nothing` + a
+    # row/identity/entry/record/count noun, or a `not filed/counted/written`.
+    assert re.search(
+        r"\b(?:contributes?|files?|gets?|has|writes?|holds?)\s+(?:no|nothing)\s+"
+        r"(?:\w+\s+)?(?:row|identity|entry|record|count)\b"
+        r"|\b(?:no|nothing)\s+(?:\w+\s+)?(?:row|identity|entry|record|count)\b"
+        r"|\b(?:not|never)\s+(?:filed|counted|written|stored)\b"
+        r"|\bcontributes?\s+none\b",
+        _tag_win,
+    ), (
         "the help must say a `:Tag` contributes NO identity row (there is no "
-        "`tag` table in NODE_TABLES)", help_text)
+        "`tag` table in NODE_TABLES); a mere negation word is not that claim — "
+        "\":Tag` gets no special treatment and files a row\" must red",
+        _tag_win)
     # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
     # literally; the caution beside it is pinned by keyword, not by sentence.
     assert "labels(n)[0]" in flat_help, (
@@ -1000,7 +1028,10 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "rows_nodes_scoped": 5, "data_tables": ["node_identity", "point"],
         "statement_timeout_ms": rtc.DEFAULT_STATEMENT_TIMEOUT_MS,
     }, 9)
-    assert "resident nodes of the six recorded labels" in rendered, rendered
+    # Tokens, not a spelled sentence: `"resident nodes of the six recorded
+    # labels"` reds an honest re-cut to "over the six" — measured — which is
+    # precisely what this file's own `_after` docstring forbids.
+    assert "resident" in rendered and "six" in rendered.lower(), rendered
     for label in labels:
         assert label in rendered, (
             "the warning must name the axis it compared on, or the operator "

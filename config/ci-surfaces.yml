@@ -293,6 +293,7 @@ version: 1
 # (`tests/test_15170_record_tenant_count.py`, ONE pool member) and NO `durations` row, with an
 # at THIS head the SET DIFFERENCE against `origin/main` is ONE added `core` registration
 # (`tests/test_15147_ep_scenario.py`, ONE pool member) plus ONE `durations` row for it, with an
+# (`tests/test_15170_record_tenant_count.py`, ONE pool member) plus ONE `durations` row for it, with an
 # EMPTY reverse difference — the three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.

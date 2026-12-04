@@ -296,10 +296,13 @@ So the two conclusions do not move:
   least one DATA row", so a graph of 10,000 nodes whose record kept a single `point` row satisfies it.
   It is therefore a **necessary** condition on arming eviction and never a sufficient one: arming still
   requires a reconciliation of the record's population against the graph's. The tool prints the one
-  comparison that is dimensionally sound — the `node_identity` row count (one row per node **of the
-  six labels that index records**: Point, Event, Subject, Object, Source, Session) beside
-  `--graph-resident` counted over those same six — and warns when the record holds FEWER of those node
-  rows than the graph has. ⛔ Both halves of that axis are load-bearing and neither is "every node":
+  comparison that is dimensionally sound — the `node_identity` row count (one row per **(label, key)
+  the projection FILED** under one of the six labels that index records — Point, Event, Subject,
+  Object, Source, Session — which is **not** "one row per node": a node of those six the record
+  never filed has ZERO rows, which is this tool's own premise, and a node filed under two of them
+  has two) beside `--graph-resident` counted over those same six — and warns when the record holds
+  FEWER of those rows than the graph has. ⛔ Both halves of that axis are load-bearing and neither
+  is "every node":
   `node_identity.node_label` is CHECK-restricted to those six
   (`supabase/migrations/20261012000001_record_event_stream.sql:55`) and a graph also holds labels that
   get NO identity row — `:Tag` has no `tag` table in `NODE_TABLES`, so "the record holds no

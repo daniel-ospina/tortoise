@@ -120,8 +120,10 @@ resident: G)` (the `node rows` and `graph resident` fields only when the census 
 `node_identity` / `--graph-resident` was supplied, both of which the invocations in §4 and §5 do), so a
 reader who runs the tool today sees **three** more fields than the `scoped rows: 2  (unscoped rows:
 0)` line above and than the `scoped rows: 0  (unscoped rows: 0)` line in §5. `node rows` is the one
-reading comparable to `graph resident` — `node_identity` holds one row per node **of the six labels
-it indexes** (its CHECK, `supabase/migrations/20261012000001_record_event_stream.sql:55`) — while
+reading comparable to `graph resident` — `node_identity` holds one row per **(label, key) the
+projection FILED**, which is **not** "one row per node of the six": a node of those labels the
+record never filed has zero rows, and a node filed under two of them has two (its CHECK,
+`supabase/migrations/20261012000001_record_event_stream.sql:55`) — while
 `data rows, all data tables` sums ≈2 rows per node plus one per edge, which is why the shortfall
 warning is keyed on the former and the latter is labelled as a row sum (#15176 review P3).
 
