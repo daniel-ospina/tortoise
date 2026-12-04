@@ -1392,8 +1392,11 @@ above remain records of the site they were written at.
 
 ⛔ **THE SITE MOVED A SIXTEENTH TIME — `63659-63755` → `63699-63795`, so the fifteenth entry's address is
 history too.** Cause, measured by content rather than by offset: the `origin/main` advance this branch
-folded (`adab217981`, `#15214` — ONE graph connection per process) added lines to `tortoise/sdk.py`
-ABOVE this method. Re-derived on THIS tree by content, never summed from the ledger:
+folded (`33a6e2739a79`, `#15108` — *"the provenance exemption was a bypass"*) added lines to
+`tortoise/sdk.py` ABOVE this method (`git show --numstat 33a6e2739a79 -- tortoise/sdk.py` → `41 1`;
+⛔ NOT `adab217981`, which touches no `sdk.py` at all — that commit is the one this branch folded, and
+attributing the move to it was a wrong-commit claim, caught by a fresh-context review and corrected
+here rather than carried). Re-derived on THIS tree by content, never summed from the ledger:
 `grep -n 'def _get_owned_entities' tortoise/sdk.py` → `63699`; the declared-orientation arm
 `MATCH (s:Subject {id:$sid})<-[:ownedBy]-(e)` → `63784`; the reverse arm
 `MATCH (s:Subject {id:$sid})-[:ownedBy]->(e)` → `63788`; the last body line
