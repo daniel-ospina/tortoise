@@ -795,9 +795,9 @@ def test_each_census_statement_is_bounded(armed):
     # handle it bounds NOTHING (its own implicit transaction ends with the
     # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
     # and `_apply_tenant_scope`'s docstring state the same rule), so the twelve
-    # UNSCOPED counts
-    # (`measure()` runs them before the scope is installed,
-    # `tools/record_tenant_count.py:350-352`) run unbounded and the scoped half
+    # UNSCOPED counts (the `raw = {...}` comprehension runs them before the
+    # scope is installed) run
+    # unbounded and the scoped half
     # is then refused by the GUC read-back
     # (`record_projection._apply_tenant_scope`). Pinning the SQL spelling alone
     # left `conn.autocommit = True` on the measurement path green (measured,
