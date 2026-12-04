@@ -5063,13 +5063,24 @@ def _terminal_point_sql(alias: str) -> str:
         predicate. `live.py:519-524` makes the same statement about the GRAPH,
         where it is true, and it is not evidence about the journal.
 
-    Without these two arms the record's gate answered
-    the LIFECYCLE axis only while those Cypher arms answered both, so a point
-    ended by `isClosed` (the durable marker, when a door above journalled it) or
-    by a `terminal` pipeline slot read as **live** here and TERMINAL by the gate
-    on the live graph. The gate this predicate feeds is the chain MOVE ("the row
-    at a SUPERSEDED point"), so the divergence was a resurrection the graph
-    deleted and the record kept.
+    ⛔ WHAT THIS ARM CAN AND CANNOT CHANGE — measured, because the honest scope is
+    narrower than "#15116 was a live resurrection" and a reader who believes the
+    stronger claim will plan the wrong follow-up. This predicate feeds the chain
+    MOVE, whose anchor is the descriptor's `src` — the point being superseded —
+    read from `public.point` AS THE RECORD HOLDS IT AT THAT MOMENT. On every
+    PRODUCER-ordered journal the `PointSuperseded` patch has already written
+    `status='superseded'` + `outdated=true` on that row BEFORE the descriptors
+    run (that patch's own literals, and `sdk.supersede_point`'s order), so the
+    LIFECYCLE arm already answers and these `OR` arms — monotone — cannot change
+    the verdict. The arms decide only where the record's anchor is closed on the
+    POSITION axis alone: a journal carrying `superseded_by` without the patch,
+    which no producer emits. `supabase/tests/pglite/validate.mjs`'s
+    `9972-closed` case is exactly that shape, executed against a real database
+    (and its `isClosed: false` twin), so the arms cannot rot into decoration
+    unnoticed. So: the defect was an INCOMPLETE MIRROR (four arms in the Cypher
+    gate, two here) with a fail-open direction, not a measured row loss on a
+    producer journal — and the `props`-carrier arm changes no existing verdict
+    wherever the anchor is already terminal.
     """
     literals = ", ".join(f"'{status}'" for status in _TERMINAL_POINT_STATUSES)
     return (f"({alias}.status IN ({literals}) "
@@ -5077,11 +5088,11 @@ def _terminal_point_sql(alias: str) -> str:
             # The position axis, in the POSITIVE direction — the mirror of
             # `_terminal_expression`'s two `<> false` / `= 'terminal'` arms. A
             # row carrying NEITHER prop coalesces to `(false, '')` and keeps its
-            # verdict; the rows whose verdict changes are exactly the ones
-            # ALREADY carrying a marker in their `props` tail — storable today
-            # through the `update_point` / `PointAdded` passthrough, so this is a
-            # behaviour change on existing records, not only on new ones (the
-            # MOVE re-parents their `public.relation` rows).
+            # verdict. A row that DOES carry one gains a terminal reading where
+            # the lifecycle arm did not already have one — see the docstring: for
+            # a producer-ordered journal the anchor is already terminal, so this
+            # is mirror fidelity there, and a verdict change only on the
+            # `superseded_by`-without-patch shape.
             #
             # ⛔ `<> 'false'::jsonb` on the JSONB VALUE, never `->> = 'true'` on
             # its TEXT (measured): `->>` stringifies, so a
@@ -5149,9 +5160,12 @@ def _supersede_chain_cte(org_id: str, graph_id: str,
     falsy-non-boolean class differently from the Cypher arms (#13034's inherited
     residual, `live.py:184-199`). ⛔ And NOT what the graph's REPLAY materialises:
     `_revise_point` folds no position axis (#15129), so `_src_is_terminal` over a
-    rebuilt node and this column can disagree, and the record's MOVE then fires
-    where a rebuild-driven `_terminal_excluded` would not. This column's
-    commitment is to the CYPHER ARMS on one stored value, nothing further.
+    REVISED-and-rebuilt node and this column can disagree, and the record's MOVE
+    then fires where a rebuild-driven `_terminal_excluded` would not. (That
+    divergence cannot arise through the supersede chain itself: the
+    `PointSuperseded` patch sets `status='superseded'`, which survives a rebuild.)
+    This column's commitment is to the CYPHER ARMS on one stored value, nothing
+    further.
     """
     terminal = _terminal_point_sql("n")
     return (

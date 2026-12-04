@@ -2468,8 +2468,9 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     # pin cannot, and it reds on a harmless re-wrap, so there are none left: this
     # equality entails every one of them). Two additions that each INVERT the rule
     # passed the whole suite before it: an `OR {alias}.status IS NULL` makes every
-    # status-less point terminal (the inverse of `live.py:155-157`, and `PointAdded`
-    # rows carry no `status` column at all), and a presence test
+    # status-less point terminal (the inverse of `live.py:155-157`, and a
+    # `PointAdded` snapshot may carry no `status` VALUE, leaving the column NULL),
+    # and a presence test
     # (`props ? 'isClosed'`) makes `isClosed: false` read TERMINAL — the row-loss
     # the JSONB form exists to avoid. A lowercase `is null` or a `jsonb_exists`
     # rewrite evades any spelling ban, which is why the whole string is compared.
@@ -2671,9 +2672,39 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
     for sql in (delete, insert):
         assert rp._terminal_point_sql("p") in sql, sql
         assert rp._terminal_point_sql("n") in sql, sql
-    assert "p.props" not in rp._terminal_point_sql("n"), (
-        "the alias must be honoured, not hardcoded to `p`")
-    assert "n.props" not in rp._terminal_point_sql("p")
+    # The alias is honoured by EVERY `props` read, not just the two position arms
+    # (a `status`-arm alias hardcoded to `p` reds at runtime with `missing
+    # FROM-clause entry for table "p"` and is invisible to a substring pin).
+    for alias, other in (("p", "n"), ("n", "p")):
+        rendered = rp._terminal_point_sql(alias)
+        assert rendered.count(f"{alias}.props") == 2, rendered
+        assert f"{other}.props" not in rendered, rendered
+    # ⛔ THE STATEMENTS AROUND THE PINNED WINDOW (review cycle 9, measured): the
+    # predicate and the `moved` tail were pinned, so three widenings of the
+    # SURROUNDING text survived every instrument — `graph_id = %s` →
+    # `(graph_id = %s OR true)` (the DELETE hits every graph), the target
+    # conjunction `tgt_label = %s AND tgt_key = …` → `OR` (it hits every target),
+    # and an `AND p.status IS NOT NULL` in the anchor WHERE (the MOVE stops firing
+    # for a status-less row). Each is a contiguous AND-joined run, so matching the
+    # run — whitespace-normalized, on a named tenant/graph — reds all three.
+    flat_delete = " ".join(delete.split())
+    flat_insert = " ".join(insert.split())
+    for flat in (flat_delete, flat_insert):
+        assert ("FROM public.point p WHERE p.org_id = %s AND p.graph_id = %s "
+                "AND p.node_key = %s UNION ALL") in flat, flat
+        assert ("WHERE s.depth < %s AND NOT (n.node_key = ANY (s.path)))") in flat, flat
+    assert ("DELETE FROM public.relation WHERE org_id = %s AND graph_id = %s "
+            "AND rel_type = %s AND src_label = 'Point' AND src_key = "
+            "(SELECT node_key FROM succ WHERE depth = 1) AND tgt_label = %s "
+            "AND tgt_key = ") in flat_delete, delete
+    assert ("INSERT INTO public.relation (org_id, graph_id, rel_type, src_label, "
+            "src_key, tgt_label, tgt_key, idx, props) SELECT %s, %s, %s, 'Point', "
+            "dest.node_key, %s, tgt.node_key, %s, %s FROM (SELECT node_key FROM "
+            "succ WHERE depth = 2) dest, ") in flat_insert, insert
+    assert ("WHERE dest.node_key <> tgt.node_key AND "
+            "(SELECT terminal FROM succ WHERE depth = 1)") in flat_insert, insert
+    for flat in (flat_delete, flat_insert):
+        assert "status IS NOT NULL" not in flat, flat
     # NO SELF-EDGE (E2E-11.6): a chain that collapses the endpoints onto one node
     # must not mint `(X)-[:aboutPoint]->(X)`.
     assert "dest.node_key <> tgt.node_key" in insert, insert
