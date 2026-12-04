@@ -1725,14 +1725,25 @@ def test_the_subtraction_illustration_is_a_RENDER_of_the_artifact():
     # `{st['tokens_per_call_max']:,}` with `1,976` in `render_decompose`) emitted
     # the identical sentence and left the assert GREEN: a constant compared with
     # a constant, dead weight that claims a field is covered (#15145 review, P2).
-    perturbed = json.loads(json.dumps(dec))
-    perturbed["source_transcript"].update({
+    # The rule is ASSERTED below, not just commented: a promise in a comment is
+    # exactly the artifact that let the no-op perturbation live here for a round.
+    perturbations = {
         "documents_with_a_tail": 7,
         "documents": 42,
         "tokens_per_call_max": 1234,
         "story_with_the_tail": 4242.0,
         "story_after_the_subtraction": 4343.0,
-    })
+    }
+    for field, value in perturbations.items():
+        assert value != live[field], (
+            f"the {field!r} perturbation is a NO-OP: {value!r} IS the committed "
+            "artifact's value, so every assertion that follows compares a "
+            "constant with a constant and a renderer literal of that same value "
+            "stays GREEN — which is the defect this whole pin exists to catch "
+            "(#15145 review, P2). Perturb it to a value the artifact does not "
+            f"hold (live: {live[field]!r}).")
+    perturbed = json.loads(json.dumps(dec))
+    perturbed["source_transcript"].update(perturbations)
     rendered = m.render_decompose(perturbed)
     assert "7 of 42 documents carry a SOURCE TRANSCRIPT block" in rendered, (
         f"the counts are not read from the artifact. Rendered:\n{rendered}")
