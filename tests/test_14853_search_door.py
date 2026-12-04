@@ -1194,9 +1194,10 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
     match anything padded.
 
     ⛔ THE GUARDS ARE A PAIR, measured: removing either side alone leaves 70/70
-    green (an empty-key lookup needs a non-empty stripped carrier), removing both
-    reds this test and nothing else. Declared here so the pair reads as the
-    deliberate belt-and-braces it is, not as two independently load-bearing rules.
+    green, because an EMPTY-KEY match needs BOTH a blank carrier AND a blank-named
+    candidate — each guard alone still blocks it — while removing both reds this
+    test and nothing else. Declared here so the pair reads as the deliberate
+    belt-and-braces it is, not as two independently load-bearing rules.
     """
     blank_carrier = [
         {"id": "stale", "content": "old claim", "superseded_by": "   "},
