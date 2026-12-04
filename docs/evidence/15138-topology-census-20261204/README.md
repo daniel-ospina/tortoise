@@ -123,8 +123,8 @@ the interval is approximate in both directions), and +243 since the in-app readi
 2026-12-03** (posted 01:58:59Z, so **≥ 2 h 08 m 53 s** — not a six-minute window, and the
 two figures must not be quoted as one). The graph a retirement plan would
 target is an **active write target right now**; the reading that carries a rate is the
-retirement plan's **§7** (+47 Points in 3 minutes), whose window (04:01Z → 04:04Z) is
-`§1` row 3's and Step 1's. Any plan that begins with "delete the
+retirement plan's **§1 row 3** (+47 Points in 3 minutes, 04:01Z → 04:04Z), repeated in
+**§4 Step 1** — §7 only repeats the figure in passing, in its external-research pass. Any plan that begins with "delete the
 test graphs" begins by deleting live data — which is the second reason the order the plan
 gives is *first copy → freeze → verified dump → declare → re-home → tombstone → verify →
 purge*, and not *delete*.
@@ -180,7 +180,8 @@ does **not** take `--graph-resident` (its flags are
 `--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
 `divergence observed`, not `RECORD-GAP`. A tenant at `RECORD-GAP` loses **everything**, and
 nothing in either artifact excludes it — `#15170`'s own operative sentence is the weaker
-one: *"No graph data may be deleted on the assumption that the record holds it."*
+one (the issue body's contradiction test, quoted verbatim): *"Never delete graph data on the
+assumption the record has it."*
 
 So the state is: **the record is written; its per-graph coverage is not measured here; its
 store-wide loss is.** That is exactly why the plan treats it as a gate rather than an
