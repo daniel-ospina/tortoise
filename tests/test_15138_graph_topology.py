@@ -177,6 +177,45 @@ def test_the_reconcile_gives_the_ACL_the_rows_own_graph_name(monkeypatch):
         f"sites of this claim have drifted (captured: {captured!r})")
 
 
+def test_the_acl_seam_ABSORBS_the_declared_namespace(monkeypatch):
+    """The OTHER END of the two call sites above (#15138 round 10, P2).
+
+    ⛔ The round-8 pair grades the WIRING — that `hosted_api` hands the row's namespace to
+    `create_acl_user`. It does not grade the seam's ABSORPTION of it, and the mutation below
+    measured the gap: deleting `declared=namespace` from `_graph_namespace(...)` inside
+    `create_acl_user` — the most natural "cleanup" of a parameter no test call site passes — left
+    `test_15138_graph_topology.py` + `test_acl_layer_posture_8617.py` + `test_acl_graph_users.py` at
+    49 passed / 14 skipped, and silently restored the pre-#15138 ACL scope on every legacy row.
+
+    Three arms, each measured at this head:
+      * a legacy `team_{org}_{gid}` declaration WINS over the derivation (the fix itself);
+      * no declaration keeps the historical `org_{org}_{gid}` (nothing changes for a fresh row);
+      * a name that is NOT a legal locator for THIS tenant is never absorbed — it falls back rather
+        than granting the ACL a pattern for another tenant's graph.
+
+    The `absent_by_design` path is used deliberately: `result.graph` is filled before any server
+    contact, so this grades the resolution without a client stub that could hide the value.
+    """
+    monkeypatch.setenv(acl_graph_users.ACL_LAYER_ENV, "off")
+    derived = f"org_{ORG}_{GID}"
+    legacy = f"team_{ORG}_{GID}"
+
+    declared = acl_graph_users.create_acl_user(GID, ORG, namespace=legacy)
+    assert declared.status is acl_graph_users.AclStatus.ABSENT_BY_DESIGN, declared
+    assert declared.graph == legacy, (
+        "the ACL seam DISCARDED the row's declared namespace and re-derived one — on a legacy "
+        f"`team_` row that confines the tenant's user to an empty graph (got {declared.graph!r})")
+    assert declared.graph != derived
+
+    assert acl_graph_users.create_acl_user(GID, ORG).graph == derived
+
+    foreign = acl_graph_users.create_acl_user(
+        GID, ORG, namespace=f"team_{'0' * 24}_{GID}")
+    assert foreign.graph == derived, (
+        "a namespace belonging to a DIFFERENT tenant was absorbed — the ACL would then govern "
+        f"another tenant's graph (got {foreign.graph!r})")
+
+
 def test_the_acl_refuses_an_id_shaped_pattern():
     with pytest.raises(acl_graph_users.AclLayerError):
         acl_graph_users._graph_namespace(ORG, GID, declared=GID)

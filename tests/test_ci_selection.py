@@ -13265,19 +13265,27 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: identical to `main`'s" — a matcher without it reds on the repair, which is the false-block half
 #: this arm's own accepted-fixtures list exists to prevent.
 _ZERO_DELTA_CLAIM_RE = re.compile(
-    r"zero\s+differing"
+    # ⛔ THE SHAPES THE BLOCK AND ITS RETRACTION RECORD ACTUALLY USE (#15138 round 10, P2): only
+    # `zero differing` / `compare EQUAL to` / `both maps hold the same keys` matched, so four live
+    # spellings — `zero keys differing` (the sentence at `config/ci-surfaces.yml:301` that this arm
+    # exists to keep deleted), `nothing differs from `main`'s`, `no key differs`, and
+    # ``maps match `main`'s row for row`` — were all accepted beside a stated delta. Each is a
+    # measured no-op, so the count word is OPEN and the subject is generalised: a blanket
+    # zero-delta sentence must not be able to outrun this by rewording its noun.
+    r"zero\s+(?:\w+\s+){0,2}differing"
+    r"|zero\s+differing"
+    r"|nothing\s+differs"
+    r"|no\s+key\s+differs"
     r"|compare\s+EQUAL\s+to\s+`main`'s"
-    r"|both\s+maps\s+hold\s+the\s+same\s+keys", re.IGNORECASE)
-#: The `identical to \`main\`'s` half, read SEPARATELY because its negation cannot be excluded by a
-#: lookbehind (#15138 round 7, P2). A lookbehind is fixed-width, so the first cut enumerated
-#: `NOT `/`not ` and a round-7 review measured the cost: `NEVER identical to \`main\`'s`,
-#: `isn't identical …` and `not byte-identical …` all still RED, i.e. the arm false-blocked truthful
-#: negated prose — and the cheapest repair for a lane that hits it is to reword the TRUE claim, which
-#: is exactly the loop that produced the spelling-bound matcher. So the negation is matched as an
-#: OPEN shape in the ~20 characters BEFORE the phrase, in code, rather than enumerated in a
-#: fixed-width assertion: any of `not` / `never` / `no longer` / `isn't` / `aren't` / `n't` / `non-`
-#: inside that window makes the phrase a NEGATION, not a zero-delta claim.
-_IDENTICAL_TO_MAIN_RE = re.compile(r"identical\s+to\s+`main`'s", re.IGNORECASE)
+    r"|maps?\s+hold\s+the\s+same\s+keys"
+    r"|maps?\s+match\s+`main`'s", re.IGNORECASE)
+#: ⛔ THE `identical to \`main\`'s` HALF IS READ SEPARATELY, because its negation cannot be
+#: excluded by a lookbehind (round 5 first found this; rounds 7-9 fixed it properly — see the note
+#: below the two compiled halves). A lookbehind is fixed-width, so the first cut enumerated
+#: `NOT `/`not ` and round 7 measured the cost: `NEVER identical …`, `isn't identical …` and
+#: `not byte-identical …` all still RED. ⛔ The window this half reads is 140 characters, NOT the
+#: "~20" a cut of this paragraph claimed — a reader trusting the smaller figure would narrow the
+#: window and reintroduce the false block (round 10 measured the stale sentence against the code).
 #: ⛔ NEGATION IS DECIDED BY STRUCTURE, not by enumerating spellings (#15138 rounds 7-9).
 #: Three rounds of widening this taught the same lesson, each measured: a lookbehind enumerated
 #: `NOT`/`not` and false-blocked `NEVER identical` / `isn't identical` / `not byte-identical`; a
@@ -13314,6 +13322,33 @@ _PREDICATE_AFTER_NEGATION_RE = re.compile(
     r"\b(?:different|differs?|differed|differing|fewer|more|equal|equals|same|changed|changes|"
     r"matches?|matched|moved|moves)\b", re.IGNORECASE)
 _SENTENCE_BREAK_RE = re.compile(r"[.;?!]")
+#: The subjects that make an `identical to `main`'s` a PER-KEY reading rather than a blanket claim
+#: about the whole `durations` map. Measured on this tree: both compare equal to `main`'s while the
+#: pool gains two rows, so the pair is true and must not be refused (round 10).
+_PER_KEY_SUBJECT_RE = re.compile(r"\b(?:durations_floors|tier1)\b")
+
+
+def _subject_before(text: str, pos: int, window: int = 140) -> str:
+    """The text of the SENTENCE *pos* sits in, up to *pos* — the claim's own subject."""
+    segment = text[max(0, pos - window):pos]
+    cuts = list(_SENTENCE_BREAK_RE.finditer(segment))
+    return segment[cuts[-1].end():] if cuts else segment
+
+
+def _zero_delta_claim_in(text: str):
+    """The first BLANKET zero-delta claim in *text*, per-key readings skipped.
+
+    ⛔ The skip lives HERE rather than only in `_identical_to_main_stated`, because the same false
+    block arrives through the other alternatives too: "`durations_floors` and `tier1` compare EQUAL
+    to `main`'s — the pool gains TWO rows" and "every `durations_floors` entry and `tier1`, value by
+    value, zero differing — the pool gains TWO rows" are both TRUE and both matched
+    `_ZERO_DELTA_CLAIM_RE`, so a guard that only exempted the `identical` spelling still told the
+    lane to delete the block's own durable sentence (measured 2026-12-04, round 10).
+    """
+    for match in _ZERO_DELTA_CLAIM_RE.finditer(text):
+        if not _PER_KEY_SUBJECT_RE.search(_subject_before(text, match.start())):
+            return match
+    return _identical_to_main_stated(text)
 
 
 def _identical_to_main_stated(text: str):
@@ -13325,12 +13360,17 @@ def _identical_to_main_stated(text: str):
     both directions, including the parenthetical and dash cases.
     """
     for match in _IDENTICAL_TO_MAIN_RE.finditer(text):
-        window = text[max(0, match.start() - 140):match.start()]
-        cuts = list(_SENTENCE_BREAK_RE.finditer(window))
-        segment = window[cuts[-1].end():] if cuts else window
+        segment = _subject_before(text, match.start())
         tokens = list(_NEGATION_TOKEN_RE.finditer(segment))
         if tokens and not _PREDICATE_AFTER_NEGATION_RE.search(segment[tokens[-1].end():]):
             continue  # the negation governs THIS phrase
+        # ⛔ A PER-KEY READING IS NOT A BLANKET CLAIM (#15138 round 10, P2). "`durations_floors` and
+        # `tier1` are identical to `main`'s, value by value — the pool gains TWO rows" is TRUE on
+        # this tree (both pin maps compare equal, and the delta is two rows), and returning it as a
+        # contradiction told the lane to delete the durable sentence the block itself prescribes.
+        # The blanket subject is the `durations` MAP; the two per-key tables are different claims.
+        if _PER_KEY_SUBJECT_RE.search(segment):
+            continue
         return match
     return None
 
@@ -13375,7 +13415,7 @@ def _zero_delta_contradiction(header: str) -> str | None:
     regression … would leave assertion 1 GREEN`).
     """
     text = _unquoted_block(header)
-    zero = _ZERO_DELTA_CLAIM_RE.search(text) or _identical_to_main_stated(text)
+    zero = _zero_delta_claim_in(text)
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
@@ -13456,6 +13496,21 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     # ⛔ THE CLAUSE BOUNDARY, refused direction: a `not` in the PREVIOUS clause does not negate this
     # claim, so each of these IS a zero-delta assertion beside a stated delta and must RED. Round 7
     # read both as negated (measured), i.e. the arm was blind exactly where the prose was wordiest.
+    # ⛔ THE BLANKET SPELLINGS THE BLOCK'S OWN RETRACTION RECORD USES (#15138 round 10, P2): the
+    # sentence at `config/ci-surfaces.yml:301` is `zero keys differing`, and `_ZERO_DELTA_CLAIM_RE`
+    # matched only `zero differing`, so re-shipping it live would have passed this gate.
+    for blanket in (
+        "the two `durations` maps are IDENTICAL row for row, measured, zero keys differing in either direction. The pool gains TWO rows.",
+        "zero rows differing in either direction. The pool gains TWO rows.",
+        "nothing differs from `main`'s. The pool gains TWO rows.",
+        "no key differs from `main`'s. The pool gains TWO rows.",
+        "both `durations` maps match `main`'s row for row. The pool gains TWO rows.",
+        "the `durations` maps hold the same keys. The pool gains TWO rows.",
+    ):
+        assert _zero_delta_contradiction(
+            _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
+            f"a BLANKET zero-delta paragraph was accepted beside its own delta: {blanket!r} — "
+            "the arm cannot fire on this spelling, so a lane could re-ship the retracted sentence")
     for previous_clause in (
         "the durations are not different — identical to `main`'s",
         "the durations are not fewer, they are identical to `main`'s",
@@ -13549,6 +13604,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the map is not — as measured on this tree — identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
         "the map is not, as measured on this tree, identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
         "`durations` doesn't appear identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE ROUND-10 SPELLINGS (#15138 round 10, P2), which the three alternatives did not
+        # match: the block's own RETRACTED sentence (`zero keys differing`), the three other ways a
+        # lane states the same blanket claim, and — in the direction this arm had wrong — the
+        # PER-KEY readings, which are TRUE on this tree and were being refused with an instruction
+        # to delete the durable sentence the block prescribes.
+        "`durations_floors` and `tier1` are identical to `main`'s, value by value — the pool gains TWO rows.\nfast_shards: 11\n",
+        "`durations_floors` and `tier1` compare EQUAL to `main`'s — the pool gains TWO rows.\nfast_shards: 11\n",
+        "every `durations_floors` entry and `tier1`, value by value, zero differing — the pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "

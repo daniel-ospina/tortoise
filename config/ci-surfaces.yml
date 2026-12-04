@@ -133,8 +133,10 @@ version: 1
 # rather than by a hand re-read. ⛔ THESE ARE THIS TREE'S OWN FIGURES, re-emitted with the verb
 # rather than carried: `set(fast_pool(HEAD)) - set(fast_pool(main))` is exactly TWO rows —
 # `tests/test_15138_graph_topology.py` (`api` + `core`, with its flat 2.0 `durations` row) and
-# `tests/test_15170_record_tenant_count.py` (the `core`-only repair of `main`'s unregistered
-# file; the fold paragraph below states its provenance) — with the REVERSE difference EMPTY,
+# `tests/test_15170_record_tenant_count.py` (a `core`-only registration for a file ANOTHER
+# landing added to `main` WITHOUT registering it — `tools/ci_selection.py --integrity` is RED on
+# `origin/main` `82abff16` naming exactly that file, so this lane repairs the inherited drift and
+# claims no authorship of the file) — with the REVERSE difference EMPTY,
 # and the pool below is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
