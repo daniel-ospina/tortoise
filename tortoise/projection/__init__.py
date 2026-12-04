@@ -12136,7 +12136,9 @@ class FalkorProjection(
             _apply_embedded_connect_timeout(self.db, connect_to)
         elif host is not None:
             # Docker FalkorDB
-            from falkordb import FalkorDB  # ponytail: lazy import, only needed for Docker mode
+            # #10893: the vendor import and the construction moved to
+            # `shared_server_client` (the ONE client-construction home for this
+            # lane); this branch only picks the client up.
             # Resolved at CONNECTION time so an env knob covers every CONSUMER
             # of this client (SDK sessions, ingest, hosted) — and, since
             # #3065, every OTHER raw FalkorDB client in `tortoise/` too:
@@ -12196,7 +12198,14 @@ class FalkorProjection(
             # over-cap (uncached) client is this projection's to close, exactly
             # as before #10893 — marking those shared would leak them, since no
             # exit hook holds them.
-            self._db_shared = bool(getattr(self.db, _SHARED_CLIENT_MARKER, False))
+            # ⛔ `is True`, not `bool(...)`: `cypher_guard._GuardedClientProxy`
+            # forwards EVERY attribute to the wrapped client through
+            # `__getattr__`, so on a duck-typed (MagicMock) client it FABRICATES
+            # the marker — and `bool(<Mock>)` is True. Measured: an uncached,
+            # proxy-wrapped client read back as SHARED and `close()` skipped it,
+            # which is the leak this branch exists to avoid. Only the exact value
+            # the publisher wrote counts as the ownership claim.
+            self._db_shared = getattr(self.db, _SHARED_CLIENT_MARKER, False) is True
             # Epic #1647 (cycle-3 P0-1): record the host ON THE PROJECTION so
             # wipe_server/session sweep/tripwire read it instead of the raw
             # client (redis-py 8.1.0 has no .host on the client — the host

@@ -1498,19 +1498,19 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # ⛔ AND A SEVENTH, from #10893 (this branch): its `shared_server_client` seam and
     # comment block are a net **+257** lines in `tortoise/projection/__init__.py`, ALL of
     # it ABOVE all three rows, so `21292`/`21735`/`22177` are
-    # `21549`/`21992`/`22434` here. Re-derived per row on the live file with `grep -nF`,
+    # `21558`/`22001`/`22443` here. Re-derived per row on the live file with `grep -nF`,
     # never by adding 257 to a previous number — the SYMBOLS are unchanged, only the
     # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15077 by the same insertion, re-derived by
+    # capstone probe cites — moved 14820 -> 15086 by the same insertion, re-derived by
     # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
     # TWO carriers and moved TOGETHER, which is the rule the hops above state.
-    ("tortoise/projection/__init__.py", 21549, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21549`"),
-    ("tortoise/projection/__init__.py", 21992, "def _create_fulltext_index(",
-     "`:21992`"),
-    ("tortoise/projection/__init__.py", 22434,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22434`"),
+    ("tortoise/projection/__init__.py", 21558, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21558`"),
+    ("tortoise/projection/__init__.py", 22001, "def _create_fulltext_index(",
+     "`:22001`"),
+    ("tortoise/projection/__init__.py", 22443,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22443`"),
 )
 
 

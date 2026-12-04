@@ -371,6 +371,64 @@ def test_an_uncached_client_is_not_marked_shared(monkeypatch, fake_clients):
     assert getattr(cached, proj_mod._SHARED_CLIENT_MARKER, False) is True
 
 
+def test_an_unmarkable_proxy_client_is_owned_by_its_projection(monkeypatch):
+    """A `__slots__` proxy over a FABRICATING client must read as UNSHARED.
+
+    Cycle 3: `cypher_guard._GuardedClientProxy` forwards EVERY attribute to the
+    wrapped client through `__getattr__`, so a duck-typed client that fabricates
+    attributes (an unspecced `MagicMock`, the shape the seam documents) makes the
+    marker "exist" — and `bool(<Mock>)` is True. A projection on such a client
+    read an UNCACHED, projection-owned client as SHARED and never closed it:
+    the leak the marker exists to prevent, through a different door.
+
+    CAUSAL: the projection is built through the real seam and the assertion is
+    the ownership flag itself. `bool(...)` reds this test; `is True` passes it.
+    """
+    from unittest import mock
+
+    from tortoise.cypher_guard import _GuardedClientProxy
+
+    class _FabricatingClient:
+        """Every attribute "exists" — what a proxy over a duck-typed client does.
+
+        `_t_close` is pinned to None ON THE CLASS so `close()` reaches the real
+        `close` below instead of a fabricated mock (which would grade nothing).
+        """
+
+        _t_close = None
+
+        def __init__(self):
+            self.closed = False
+
+        def __getattr__(self, name):
+            return mock.MagicMock(name=name)
+
+        def select_graph(self, name):
+            return mock.MagicMock(spec=["query"])
+
+        def close(self):
+            self.closed = True
+
+    inner = _FabricatingClient()
+    # `guarded_client(non_class)` returns a FACTORY that CALLS the base, so the
+    # proxy is built directly here to keep `inner` itself the wrapped client.
+    monkeypatch.setattr(proj_mod, "guarded_client",
+                        lambda base, *a, **kw: _GuardedClientProxy(inner))
+    p = _projection("test_shared_conn_proxy", endpoint=_lane())
+    assert type(p.db).__name__ == "_GuardedClientProxy", (
+        "the seam did not return the proxy this test is about")
+    assert p_mod_cached() == 0, "an unmarkable client must not be published"
+    assert p._db_shared is False, (
+        "the marker was read as truthy off a fabricating __getattr__ — an "
+        "uncached client would be leaked")
+    p.close()
+    assert inner.closed is True, "an uncached proxy client must be closed"
+
+
+def p_mod_cached() -> int:
+    return len(proj_mod._SHARED_SERVER_CLIENTS)
+
+
 def test_reset_closes_what_it_forgets(fake_clients):
     """The test seam disconnects, so a swapped store really gets a new client."""
     client = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
