@@ -54,7 +54,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
-| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
+| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators as measured inside the app on 2026-12-03 (`structure`→`total`; its NODE count was not measured there); **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 Two rows are **not** in this table because they are not graphs: the bare
@@ -213,6 +213,10 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #            `count(n)` on any graph that has ever taken a write; comparing it alone would
 #            red a CORRECT dump and push you to re-bind toward the mirror-image error.
 #            Without this leg a dump of `team_{ORG}` labelled `org_{ORG}` passes the others.
+#            ⚠️ AND INTERPRET A MISMATCH: Step 0 runs BEFORE the freeze and a direct write verb
+#            still lands on a frozen graph, so on a graph with a live writer the sum can differ
+#            from `count(n)` on a CORRECT dump. If Step 1's `total` is still moving, a mismatch
+#            means the graph moved — re-take. With `total` unchanged, it means the wrong source.
 #         ⛔ Step 5 DELETES the per-GRAPH prefixes — copy those dumps out of the
 #            product's pool first (Step 5 carries the requirement). `backups/{ORG}/default/…`
 #            is not reachable that way: a default graph can never become a tombstone.
@@ -570,6 +574,6 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   (`#9340` refuses re-targeting). They are labelled as such; a caller that needs a live
   number needs the census tool on a box with the control plane.
 - **The byte figures are the owner's**; this box can read node counts and nothing about
-  memory. `0.0 MB` in the issue's table for a graph holding 7,388 nodes is still an open
-  measurement question (phase 1 §"What I could NOT establish"), and the census tool is
-  what settles it — not this document.
+  memory. `0.0 MB` in the issue's table for a graph whose in-app reading is 7,388 **Points**
+  is still an open measurement question (phase 1 §"What I could NOT establish"), and the
+  census tool is what settles it — not this document.
