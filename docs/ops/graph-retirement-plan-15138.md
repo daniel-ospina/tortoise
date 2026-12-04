@@ -24,15 +24,24 @@ tool: PR `#15141`.
 
 ## 1. The classification — per graph, four facts and a fate
 
-"Reproducible from the record" is the column everything else turns on. **`#15170`
-measured 0 rows in every record table, for every org** — so today the answer is **no**,
-for every graph, and a graph retired today is a graph that cannot be rebuilt.
+"Reproducible from the record" is the column everything else turns on. **The answer is
+still `no`, for every graph — but not because the record is empty.** `#15170` **corrected
+its own 0-row reading** on 2026-12-04T04:12:41Z: that count was an *unscoped* read through
+the tenancy boundary (the `app.current_org_id` GUC is set only by the record doors, so a
+row-level `USING` predicate reads an unset GUC as "no rows" — silently, by design), while
+the store reports **4,789 applied record writes and 197 `durability.lost`** at
+2026-12-04T04:52:47Z (`record-health-20261204T045247Z.json`, in the census bundle, holds that
+read). So a rebuild from the record is **lossy, not impossible**: ≈**4% of
+write attempts** are dropped, and a graph retired without a verified dump loses whatever
+the record dropped. (This also supersedes `#15138`'s `01:58:59Z` comment, which read the
+`live-v4` recreation as proof the record could repopulate a graph from empty: it can
+repopulate most of one, with that measured loss — evidence README §4.)
 
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1661,1700`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+243 Points in 6 min); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the 6 min 52 s the probe ran); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | 0 in the issue's table; **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
@@ -78,10 +87,12 @@ the key is correct.
 
 Not (A) "pick a scheme and migrate the data": there is nothing to migrate *to* — the data
 is already in one namespace (`org_{org_id}`) and the control plane simply does not declare
-it. Not (B) "one clean graph, rebuilt": **impossible today**, and `#15170` is a stronger
-version of phase 1's argument — phase 1 said re-*extraction* was unavailable (no raw text),
-but with **0 rows in every record table** even a re-*projection* is unavailable. (B) is not
-a choice that is expensive; it is a choice that produces an empty graph.
+it. Not (B) "one clean graph, rebuilt": **not impossible — lossy**, and `#15170` is a
+stronger version of phase 1's argument. Phase 1 said re-*extraction* was unavailable (no
+raw text); and the record, corrected, drops ≈**4% of write attempts** (197
+`durability.lost` against 4,789 applied), so even a re-*projection* re-projects a graph with
+holes in it. (B) is not a choice that is expensive; it is a choice that silently loses the
+delta.
 
 **The decision, in four clauses:**
 
@@ -95,9 +106,10 @@ a choice that is expensive; it is a choice that produces an empty graph.
 3. **The pre-#3543 `team_{org_id}` namespace is residue, not a retirement candidate yet.**
    It has no row of its own (the *default* row carries it), and the product refuses to
    tombstone a default; §5.3 says why that is a fence and not an oversight.
-4. **Rebuild is deferred and BLOCKED on `#15170`.** Not "not preferred" — blocked: with an
-   empty record there is no durable side to rebuild *from*, which also means `#13989`'s
-   eviction must stay off (an eviction to an empty record is a deletion).
+4. **Rebuild is deferred, and gated on a verified dump — `#15170` supplies the reason.**
+   With ≈4% of record writes `durability.lost`, the record is a *lossy* durable side: a
+   rebuild from it alone loses data, and `#13989`'s eviction must stay off (evicting into a
+   store that drops ~1 write in 25 is a deletion).
 
 ---
 
@@ -145,7 +157,8 @@ Order is the safety property; each step's verification is the next step's precon
 #    A dump that follows the sweep alone backs up 36 MB of residue and none of the data.
 ```
 
-**Gate:** with `#15170` open, a dump is the **only** copy. ⛔ No graph advances past this
+**Gate:** `#15170` measured the record **lossy, not empty** (197 `durability.lost` of 4,789
+applied — ≈4%), so a dump is the **only faithful copy**. ⛔ No graph advances past this
 step without a **verified** dump — "the sweep ran" is not verification; the artifact and
 the namespace it claims are.
 
@@ -158,9 +171,10 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 ```
 
 This is `set_graph_recording` (`supabase_control.py:5274`) — writes stop reaching the
-graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew +243 Points in
-six minutes *while being measured*; a dump of a moving graph cannot be verified, and a
-retirement whose projection is still being written is a retirement that loses the delta.
+graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew **+47 Points in
+3 minutes** (04:01Z → 04:04Z) — +64 over the 6 min 52 s it was measured — *while being
+measured*; a dump of a moving graph cannot be verified, and a retirement whose projection
+is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
 readings five minutes apart.
@@ -203,8 +217,9 @@ curl -X DELETE "$API/v1/graphs/{GID}?org_id={ORG}" \
 (`hosted_api.delete_graph` → `supabase_control.soft_delete_graph`: `status='deleted'`,
 `deleted_at` stamped, graph keys revoked, ACL user dropped, quota slot freed, name reusable.)
 
-**Verify — this is the verification step between tombstone and delete, and it is the same
-predicate the purge itself will apply:**
+**Verify — this is the operator's verification step between tombstone and delete. The
+purge's own predicate is a SUBSET of it:** the guard does not check `kind` (it reads
+`status` and `purged_at`, below), and `kind` is held at tombstone *creation* instead.
 
 ```sql
 -- the row must be an UNPURGED TOMBSTONE of a NON-default kind
@@ -214,9 +229,13 @@ select id, kind, status, deleted_at, purged_at
 -- and the namespace must be exactly org_{ORG}_{GID} (or team_{ORG}_{GID})
 ```
 
-`backup_sweep._row_still_tombstoned` (`backup_sweep.py:4062`) reads precisely this before
-any drop; a row that does not match it is **skipped**, not dropped. A `restore` inside the
-grace window flips it back to `active` and the purge skips it.
+`backup_sweep._row_still_tombstoned` (`backup_sweep.py:4062`) re-verifies the row before
+any drop, and it reads `id` / `org_id` / `status='deleted'` / `purged_at IS NULL` — **not
+`kind`**. Kind is enforced one step earlier, at tombstone *creation*: `soft_delete_graph`'s
+PATCH carries `kind != 'default'` and `delete_graph` 403s on the default, so a default row
+cannot become a deleted tombstone for the predicate to read. A row that does not match the
+predicate is **skipped**, not dropped; a `restore` inside the grace window flips it back
+to `active` and the purge skips it.
 
 ### Step 5 — PURGE (after the grace window — the only step that erases bytes)
 
@@ -247,11 +266,11 @@ derives from that graph id, and that is an operator question, not a retry.
    `kind='custom'` only; `restore_graph` refuses `kind='default'`). So `team_{org_id}`
    (row 2) **cannot be retired by this path while the default row points at it** — step 2
    moves the pointer off it first, and what remains is §5.4's problem.
-4. ⛔ **Retiring anything while the record is empty and the dump is unverified.** `#15170`.
-   A graph retired today is a graph that cannot be rebuilt; the record cannot rebuild it
-   either.
-5. ⛔ **Arming eviction (`#13989`) to make room.** With an empty record, eviction is
-   deletion. (Phase 1's `#15135` measured what arming it would do, and did not arm it.)
+4. ⛔ **Retiring anything while the record is lossy and the dump is unverified.** `#15170`.
+   A graph retired today is a graph whose rebuild is missing the ≈4% the record dropped, and
+   a dump nobody verified cannot say which 4% that is.
+5. ⛔ **Arming eviction (`#13989`) to make room.** With a record that drops ~1 write in 25,
+   eviction is deletion. (Phase 1's `#15135` measured what arming it would do, and did not arm it.)
 
 ### 5.4 The residual this plan does NOT close
 
@@ -269,7 +288,7 @@ deleted it and the row was never there to stop it coming back".
 
 | gate | blocks | owner |
 |---|---|---|
-| `#15170` (record store empty) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild may not proceed at all | `#15170` |
+| `#15170` (record store lossy — 197 `durability.lost` of 4,789 applied, ≈4%) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild from the record alone loses ~4% and may not proceed at all | `#15170` |
 | A **verified dump** per graph | steps 4–5 for that graph | operator (step 0) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |

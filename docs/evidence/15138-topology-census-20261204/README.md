@@ -38,8 +38,8 @@ is still decision-grade.
 
 ## What could be measured (`census.json`, produced by `probes/census_via_hosted.py`)
 
-Provenance: `measured_at` in `census.json` (`2026-12-04T04:04Z`), branch base
-`e525e5995d` (`origin/main` at dispatch). Re-run with:
+Provenance: `measured_at` in `census.json` (`2026-12-04T04:07:52Z` — the same reading §3's
+last row carries), branch base `e525e5995d` (`origin/main` at dispatch). Re-run with:
 
 ```bash
 set -a; . ~/keys.env; set +a
@@ -87,14 +87,24 @@ to (`#9340` refuses re-targeting, so every other row is a refusal — see `censu
 
 | reading | `total` | `operators` |
 |---|---|---|
-| 2026-12-03 (issue comment, inside the app) | 11,331 (Points) | — |
+| 2026-12-03, in-app (comment posted 2026-12-04T01:58:59Z) | 11,331 (Points) | — |
 | 2026-12-04T04:01Z | 11,510 | 2,598 |
 | 2026-12-04T04:02Z | 11,517 | 2,600 |
 | 2026-12-04T04:04Z | 11,557 | 2,604 |
-| 2026-12-04T04:07Z (`census.json`) | **11,574** | **2,608** |
+| 2026-12-04T04:07:52Z (`census.json`) | **11,574** | **2,608** |
 
-**+243 Points in six minutes.** The graph a retirement plan would
-target is an **active write target right now**. Any plan that begins with "delete the
+Every reading above, with its timestamp and its source, is in `readings.json` — including
+the intermediate ones and the window each delta covers, so the growth claim this section
+rests on is **auditable** from the artifact and not only from this table. The intermediate
+readings are a transcription of that probe's console output (the artifact says so); what
+the file adds is the timestamps and the arithmetic, not a second measurement.
+
+**+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z; at most 6 min 52 s,
+because the start reading is minute-precision), and +243 since the in-app reading of
+2026-12-03** (posted 01:58:59Z, so **≥ 2 h 08 m 53 s** — not a six-minute window, and the
+two figures must not be quoted as one). The graph a retirement plan would
+target is an **active write target right now**; the reading that carries a rate is the
+retirement plan's §7 (+47 Points in 3 minutes, 04:01Z → 04:04Z). Any plan that begins with "delete the
 test graphs" begins by deleting live data — which is the second reason the order below is
 *freeze → dump → tombstone → verify → purge*, and not *delete*.
 
@@ -110,10 +120,34 @@ null` and the refusal text apart, so no reader can render them as empty):
 
 ### 4. The record store
 
-Not re-measured here (`#15170` owns it, measured inside the app: **0 rows in every
-table, for every org**). It is load-bearing for the plan, so the plan treats it as a
-gate rather than an assumption: **while it holds, nothing is reproducible and no
-retirement can complete.**
+**Not empty — written, and lossy.** `#15170` corrected its own 0-row reading on
+2026-12-04T04:12:41Z: that count was an **unscoped** read through the tenancy boundary.
+`record_projection.TENANT_GUC_SQL` (`record_projection.py:365`) is issued only by the
+record doors, and a missing `app.current_org_id` makes the row-level `USING` predicate
+see NULL — **zero rows, no error**, which is the signature the boundary migration
+(`20261025000001_record_tenancy_role_and_guc.sql`) pins deliberately. The store itself
+reports committed record writes:
+
+| instant | `record_writes_applied` | `durability.lost` |
+|---|---|---|
+| 2026-12-04T03:53:51Z (`#15170`'s re-measurement) | 3,099 | 161 |
+| 2026-12-04T04:52:47Z (`GET /health`, `.record`, this box) | **4,789** | **197** |
+
+The second row is the read this lane took to check the first, and it is committed as
+`record-health-20261204T045247Z.json` beside this file (method, fields and the re-read
+command are in it).
+
+So the answer to the rebuild question is neither `#15138`'s 01:58:59Z inference (*"the
+record store retains enough to repopulate a graph from empty"*) nor "the record is empty":
+it holds enough to repopulate **most** of a graph, with a measured loss of **≈4% of write
+attempts** (197 `durability.lost` against 4,789 applied — 3.95%; that 3,099 → 4,789 between
+the two readings is itself the evidence that the store is live, not stalled). A rebuild
+from the record alone
+is therefore **lossy, not impossible**, and that is why the plan treats it as a gate
+rather than an assumption: a **verified dump is the only faithful copy**, and `#13989`'s
+eviction must stay off — an eviction into a store that drops ~1 write in 25 is a deletion.
+⛔ The earlier reading should not be quoted as "0 rows in every table": rendered that way
+it is a `null` dressed as a `0`, the same defect this section's table is careful about.
 
 ## What this measurement changed
 
