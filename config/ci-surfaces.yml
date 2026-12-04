@@ -188,18 +188,13 @@ version: 1
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
 # (`#14916`) — this change retires nothing.
 #
-# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `ten at 792.4 / two at 792.5` here, which is the same pair `main`'s own copy of this
-# clause now states: the registrations are identical on both trees, so no repack is owed and the
-# worst shard stays at 27 m (`--emit-push-matrix` on THIS tree; `main`'s pair read from its copy of
-# the clause rather than inferred, and an earlier cut of this sentence claimed a +0.5 s repack
-# against a `ten at 791.9 / two at 792.0` that `main` no longer states).
-# ⛔ `main`'s SPELLING NOW DESCRIBES THIS TREE — the pool it was derived from and this one hold the
-# same registrations — and the SPAN is stated ONCE, above, in the
-# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: the pool difference between the two trees re-packs the greedy bins by +0.1 to +0.2 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
-# ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
+# The emission figures are re-derived on THIS tree with the verb rather than carried — the graded
+# clause above IS that re-derivation, and `main`'s own copy of it states the same pair, measured on
+# BOTH trees: the registrations are identical on both sides, so no repack is owed and the worst
+# shard stays at 27 m. ⛔ An earlier cut of this sentence stated a pair whose worst group read
+# `792.4` s, which NEITHER tree emits — that figure appears in no `--emit-push-matrix` — and an
+# earlier cut still claimed a +0.5 s repack against figures `main` no longer states. ⛔ NEITHER
+# PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
 # `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately
@@ -284,9 +279,6 @@ version: 1
 # An earlier cut of this sentence claimed the map delta was EMPTY as well — that was the other half of
 # the same error, because a registered file with no key leaves a `durations` hole the map cannot show,
 # and the LOWERING those two rows prevent is the whole reason they are here. `tests/test_11609_p12_query_destination.py` and
-# fold's reading; at THIS head the pool gains ONE `core` row (stated once, above) and it
-# carries no `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
-# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
