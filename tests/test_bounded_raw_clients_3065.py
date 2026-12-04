@@ -561,6 +561,30 @@ def _target_binds(target: ast.AST | None, name: str) -> bool:
     return False
 
 
+def _binds_through_an_import(tree: ast.AST, name: str) -> bool:
+    """Does an import in ``tree`` bind ``name``?
+
+    ⛔ AN IMPORT ALIAS EMITS NO `ast.Name` (review cycle 5, MEASURED). `import a as socket_kwargs`
+    and `from mod import EMPTY as socket_kwargs` bind through `ast.alias`, so the "exactly ONE
+    store" census — which walks `ast.Name` nodes — counted one store and the aliased `{}` reached
+    the constructor. `import a.b` binds the ROOT name (`a`), which is why the first component is
+    what is compared.
+
+    A `from x import *` binds no specific name, so it is not this arm's business; the resolver's
+    own binding is graded by its SOURCE module in ``_binds_without_an_import``, and a spread's
+    name would have to be spelled by the star import to matter.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any((alias.asname or alias.name.split(".")[0]) == name
+                   for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            if any((alias.asname or alias.name) == name for alias in node.names):
+                return True
+    return False
+
+
 def _binds_through_a_pattern(tree: ast.AST, name: str) -> bool:
     """Does a `match` pattern in ``tree`` bind ``name``?
 
@@ -823,6 +847,18 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     # absent from `mentions` and `len(stores) == 1` still holds while the pattern's own `{}` reaches
     # the constructor. Same family as the `for`/`with`/`except` targets above, refused the same way.
     if _binds_through_a_pattern(scope, name):
+        return False
+    # ⛔ AN IMPORT ALIAS IS THE THIRD BINDING THIS WALK CANNOT SEE (review cycle 5, MEASURED):
+    # `from imphelper import EMPTY as socket_kwargs` and `import empty as socket_kwargs` bind through
+    # `ast.alias`, which emits NO `ast.Name`, so `len(stores) == 1` held and the constructor received
+    # the helper's `{}`. Measured through the live call path before this arm existed:
+    #
+    #     socket_kwargs = _bounded_server_socket_kwargs()
+    #     from imphelper import EMPTY as socket_kwargs   # a second binding, invisible
+    #     guarded_client(F, host='h', **socket_kwargs)   # scan said BOUNDED
+    #
+    # A legit caller never aliases an import to the spread's name, so refusing is free.
+    if _binds_through_an_import(scope, name):
         return False
     store = stores[0]
     assigned_from_resolver = False
@@ -1512,6 +1548,38 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         "    guarded_client(F, host='h', **socket_kwargs)\n"), \
         ("a `match` binding some OTHER name is not a rebinding of ours — the arm grades the NAME, "
          "not the presence of a pattern, so legitimate code is not pushed into avoiding `match`")
+
+    # ⛔ AN IMPORT ALIAS IS THE THIRD INVISIBLE BINDING (review cycle 5, MEASURED). `ast.alias`
+    # emits no `ast.Name`, so the "exactly ONE store" census counted one store and the aliased
+    # `{}` reached the constructor.
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    from imphelper import EMPTY as socket_kwargs\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a `from … import … as <spread name>` rebinding is refused — the alias binds through "
+         "`ast.alias`, which is invisible to a `Name` walk, so the census saw one store")
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    import empty as socket_kwargs\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a plain `import … as <spread name>` rebinding is refused the same way"
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    import socket_kwargs.sub\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a DOTTED import binds its ROOT name, so `import socket_kwargs.sub` rebinds the spread "
+         "and is refused — the first component is what Python binds")
+    # …and imports that do not alias to the spread's name still pass, so the arm cannot be
+    # satisfied by refusing every import.
+    assert _bound_in(
+        "def f():\n"
+        "    import os\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "an unrelated import is not a rebinding of the spread's name"
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
