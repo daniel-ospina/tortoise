@@ -157,10 +157,16 @@ rollbacks (`hosted_api.py:40985`, `:20307`, `:7829`), the restore drill's scratc
 whatever graph its resolved port serves), `tools/ask_shape_rate.py` (`:838`), and
 `tortoise.subject_binding`'s `select_graph(…).delete()` (`:700`). The one to keep away from
 these graphs is `tools/reap_empty_test_graphs.py --execute`: it drops a namespace with **no
-tombstone at all**, and it is built for the exact population §2 retires — a reap of
+tombstone at all**, and it is built for the EMPTY part of the population §2 retires (its
+precondition is a zero-node graph, so `live-v4`'s 11,574 Points are not a candidate —
+`acl-verify-20261027` is) — a reap of
 `acl-verify-20261027` looks like the cheapest step on the board and is the one no row would
-survive. (`projection_eviction_shadow --execute` is the second, which is why §5 item 5
-exists.)
+survive. ⛔ And the sharpest of these, because it targets a LIVE namespace rather than
+scratch and carries **no name guard**: the fork-free promotion and the disaster-recovery
+swap in `hosted_backup` call `live_g.delete()` (`hosted_backup.py:2993` "re-delete, then
+confirm emptiness"; `:3738` "delete live graph then promote the verified temp graph").
+(`projection_eviction_shadow --execute` is the second-closest to this plan, which is why §5
+item 5 exists.)
 
 ---
 
@@ -335,7 +341,7 @@ deleted it and the row was never there to stop it coming back".
 | gate | blocks | owner |
 |---|---|---|
 | `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare, re-home, tombstone and purge may proceed once a **post-freeze** dump is verified; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
-| A **verified dump** per graph | steps 4–5 for that graph | operator (step 0) |
+| A **verified dump** per graph | steps 4–5 for that graph | operator (**step 1's Verify** — the step 0 copy is insurance, not the gate's artifact) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
 
