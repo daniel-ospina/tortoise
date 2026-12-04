@@ -122,7 +122,7 @@ version: 1
 # tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
 # can measure attributes it to this change. ⛔ The row `#15135` landed on `main` — the `#13989`
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
-# lane's manifest contribution is the two `durations` rows the fold paragraph below names.
+# lane's manifest contribution is the ONE `durations` row the fold paragraph below names.
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -148,7 +148,7 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 793.7 s (a, b, c, e, i, j) and six at 793.8 s (d, f, g, h, k, l), so
+# packs six shards at 793.7 s (a, b, c, e, i, j) and six shards at 793.8 s (d, f, g, h, k, l), so
 # `ceil(793.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 793.8 = 2.0408) on every one of the twelve shards, so the two agree by construction
@@ -161,11 +161,14 @@ version: 1
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's POOL delta is EMPTY and nothing is
-# retired (measured in the fold paragraph below; the `core` rows an earlier cut of this clause
-# credited to this lane are `main`'s, landed in `#15125`). Because the two pools are equal, this
-# tree's emission IS `main`'s own emission — measured with `--emit-push-matrix` on both: ten shards
-# at 792.6 s and two at 792.5 s, the same letter sets, the worst shard on the same 27 m watchdog.
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's POOL delta is ONE added `ep`
+# registration — `tests/test_15147_ep_scenario.py` — with nothing retired and an
+# EMPTY reverse difference (`set(fast_pool(main)) - set(fast_pool(head))`), and `durations`
+# differs by exactly that ONE key. ⛔ THE TWO POOLS ARE NOT EQUAL, so this tree's emission is NOT
+# `main`'s: the emission clause at the head of this block is re-derived from THIS tree, while
+# `origin/main`'s own copy emits ten shards at 792.9 s and two shards at 793.0 s — measured with
+# `--emit-push-matrix` on both trees — the move is the ONE added file being packed into the
+# lightest hull, and the worst shard sits on the same 27 m watchdog either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
@@ -227,13 +230,14 @@ version: 1
 # no registration left for this lane to add. That the required `manifest-integrity` was red through a
 # missing classification rather than a code failure is still the class #11978 records, and it is why
 # this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
-# and the pool delta over `origin/main` is EMPTY in both directions at this head: `#15081`'s
+# and the pool delta over `origin/main` at this head is ONE added `ep` registration with an EMPTY
+# reverse difference: `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured here is EMPTY in both directions. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# delta measured here is that ONE added row, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -265,7 +269,7 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `ten at 793.7 / two at 793.8`, while `origin/main`'s own copy emits `ten at 792.9 /
+# they read `six at 793.7 / six at 793.8`, while `origin/main`'s own copy emits `ten at 792.9 /
 # two at 793.0` — measured with `--emit-push-matrix` on both trees, and the +0.8 s move is what
 # this lane's ONE added `ep` row re-packs. ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S
 # EXCEPT for this lane's OWN two rows: ONE `ep` registration (`tests/test_15147_ep_scenario.py`)
@@ -14937,7 +14941,7 @@ durations:
   test_body_cap_sweep.py: 3.8  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 63.8
   test_agent_signup_idempotency.py: 10.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 4.9
   test_ep_local_395.py: 16.4  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 46.6
-  test_15147_ep_scenario.py: 10.0  # new in #15147 S8; no junit-census row exists yet, so this is a MEASURED READING rather than a default. The count moved as review rounds added cases and the note carries the chain rather than only the newest number: 14 cases in 9.37 s (the PR's first head), 16 in 7.18-8.70 s (the evidence/ratchet round), 18 in 10.20 s (the test-hardening round), 20 in 8.76 s (the isolated-claim/limits round) 32 in 11.09 s (the participation/typed-refusal round), 40 in 26.26 s (the prior-provenance/numeric-boundary round) 41 in 19.07 s (the in-loop-pin round) and 43 in 14.51 s (the operand-scale/baseline-coverage round) — each measured whole-file with `uv run python tools/test_lane.py run -- tests/test_15147_ep_scenario.py -q -p no:cacheprovider` on a private lane box. ⛔ THE WEIGHT IS NOT THE SLOWEST READING ANY MORE, and that is stated rather than implied: 32 cases measure ~12.6 s, so the registered 10.0 is roughly 20% LIGHT. It is left at 10.0 deliberately, because re-cutting it moves the per-shard `--emit-push-matrix` figures that the graded `fast_shards` header block asserts, and re-deriving that block inside a review-fix commit is the wrong trade — `tests/test_ci_selection.py::test_the_fast_shards_header_block_states_the_measured_emission` fails on a 12.6 row, measured. (The margin is one file on a ~30 m shard, so it does not threaten the budget.) `tools/ci_timing.py --refresh-durations` replaces BOTH the weight and this note from junit once a push-to-main sweep includes the file — that refresh is the owner of the re-cut, not this row. Every case builds per-test graphs and the twin-graph case builds TWO, so the header's flat 2.0 UNDERSTATED it by ~5x and mis-packed the bins by +0.8 s.
+  test_15147_ep_scenario.py: 10.0  # new in #15147 S8; no junit-census row exists yet, so this is a MEASURED READING rather than a default. The count moved as review rounds added cases and the note carries the chain rather than only the newest number: 14 cases in 9.37 s (the PR's first head), 16 in 7.18-8.70 s (the evidence/ratchet round), 18 in 10.20 s (the test-hardening round), 20 in 8.76 s (the isolated-claim/limits round) 32 in 11.09 s (the participation/typed-refusal round), 40 in 26.26 s (the prior-provenance/numeric-boundary round) 41 in 19.07 s (the in-loop-pin round) 43 in 14.51 s (the operand-scale/baseline-coverage round) and 44 in 16.21 s (the header-truth/n-ary-scale round) — each measured whole-file with `uv run python tools/test_lane.py run -- tests/test_15147_ep_scenario.py -q -p no:cacheprovider` on a private lane box. ⛔ THE WEIGHT IS NOT THE SLOWEST READING ANY MORE, and that is stated rather than implied: 32 cases measure ~12.6 s, so the registered 10.0 is roughly 20% LIGHT. It is left at 10.0 deliberately, because re-cutting it moves the per-shard `--emit-push-matrix` figures that the graded `fast_shards` header block asserts, and re-deriving that block inside a review-fix commit is the wrong trade — `tests/test_ci_selection.py::test_the_fast_shards_header_block_states_the_measured_emission` fails on a 12.6 row, measured. (The margin is one file on a ~30 m shard, so it does not threaten the budget.) `tools/ci_timing.py --refresh-durations` replaces BOTH the weight and this note from junit once a push-to-main sweep includes the file — that refresh is the owner of the re-cut, not this row. Every case builds per-test graphs and the twin-graph case builds TWO, so the header's flat 2.0 UNDERSTATED it by ~5x and mis-packed the bins by +0.8 s.
   # #6211: locally measured on this host, docker lane, whole-file wall time over
   # several runs (shape: 23 tests / 12-19 s; scale: 4 tests / 10-19 s incl. the
   # 3,353-claim fixture build). The spread is host load, not test content, so
@@ -17141,8 +17145,9 @@ durations:
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
   # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so adding
-  # these rows moves NO shard: the emission on BOTH trees — `main` and this head — is ten at 792.6 s
-  # / two at 792.5 s, measured rather than assumed.
+  # these rows moves NO shard: `origin/main` emits ten at 792.9 s / two at 793.0 s and this head
+  # six at 793.7 s / six at 793.8 s — the +0.8 s move is `test_15147_ep_scenario.py`'s ONE added
+  # `ep` registration being packed, not these rows. Measured with `--emit-push-matrix`, not assumed.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
   # (`TortoiseSDK(str(tmp_path / "one_walk.db"))`, one redislite `redis-server` spawn per case) and

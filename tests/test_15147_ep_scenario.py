@@ -688,6 +688,53 @@ def test_the_delivery_test_is_classified_on_the_operand_scale():
     assert ep._message_informs("scn-c", 1.0, 0.0, scale=501.0) is True
 
 
+def test_every_factor_path_hands_the_delivery_test_its_operands(sdk_factory,
+                                                                monkeypatch):
+    """The `raw=`/`scale=` plumbing itself is graded, not just the classifier.
+
+    ⛔ Deleting both kwargs from the call sites left the suite green before this
+    test (measured: 42 passed, identical to the unmutated run), because the
+    classifier's unit test calls `_message_informs` directly and no scenario run
+    inspected what `_write_message`/`_write_back_message` actually received.
+    A delivery classified on the cache fallback is the fabrication class the
+    operand scale exists to close, so "every pass-time caller passes the
+    operands" is asserted here, on the real call paths.
+
+    A CLEAR — the `(0.0, 0.0)` write that holds a `->` / `<-` direction — is
+    exempt: it has no subtraction behind it and classifies as null either way.
+    """
+    from tortoise.ep import TortoiseEP as _EP
+
+    seen: list[tuple[tuple[float, float], object, object]] = []
+    for name in ("_write_message", "_write_back_message"):
+        orig = getattr(_EP, name)
+
+        def spy(self, *args, _orig=orig, **kwargs):
+            # (msg, raw, scale) — positional are msg plus rel_type/labels.
+            msg = (args[2], args[3])
+            seen.append((msg, kwargs.get("raw"), kwargs.get("scale")))
+            return _orig(self, *args, **kwargs)
+
+        monkeypatch.setattr(_EP, name, spy)
+
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        ids = _build_graph(proj)
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        result = ep.scenario([ids["mid"], ids["dft"]])
+        assert result["nodes"], "the scenario computed nothing"
+    finally:
+        sdk.close()
+
+    delivered = [c for c in seen if c[0] != (0.0, 0.0)]
+    assert delivered, f"no non-clear message was written at all: {seen!r}"
+    missing = [c for c in delivered if c[1] is None or c[2] is None]
+    assert not missing, (
+        "a factor path classified a delivery WITHOUT the operand scale, so it "
+        f"fell back to the live node magnitude: {missing!r}")
+
+
 # ── 7. Honest reporting ──────────────────────────────────────────
 
 

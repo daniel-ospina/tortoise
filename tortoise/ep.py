@@ -1281,6 +1281,14 @@ class TortoiseEP:
                       abs(cav_eta_a[0]), abs(cav_eta_a[1]), 1.0)
         scale_b = max(abs(new_eta_b[0]), abs(new_eta_b[1]),
                       abs(cav_eta_b[0]), abs(cav_eta_b[1]), 1.0)
+        # A n-ary factor calls this per PAIR and then writes the SUMMED message
+        # once, so the sum's own magnitude is not the scale of any subtraction
+        # it performed. Record the per-claim operand scale (max over the pairs
+        # in this pass) for `_update_nary_factor` to classify with (#15151 r6).
+        _pass_scales = getattr(self, '_pass_scales', None)
+        if _pass_scales is not None:
+            for _cid, _sc in ((id_a, scale_a), (id_b, scale_b)):
+                _pass_scales[_cid] = max(_pass_scales.get(_cid, 1.0), _sc)
 
         d = self.damping
         if direct:
@@ -1446,10 +1454,15 @@ class TortoiseEP:
                           d * new_eta[1] + (1 - d) * old_eta[1])
             else:
                 damped = new_eta  # graph mode: no damping base available
-            # Same operand-scale discipline as `_update_factor`: the residue is
-            # the accumulated pair message, so ITS magnitude is the scale.
+            # Same operand-scale discipline as `_update_factor`. ⛔ NOT the
+            # accumulated message's own magnitude: `acc` is a SUM of pair
+            # messages, so `max(|ea|, |eb|, 1.0)` would degenerate to an absolute
+            # floor for any arity whose sum is below 1 — the exact failure an
+            # absolute floor caused (#15151 r6). `_update_factor` records the
+            # scale of each subtraction it actually performed; use that.
+            _scales = getattr(self, '_pass_scales', None) or {}
             self._write_message(op_id, c, *damped, _rel_c, raw=new_eta,
-                                scale=max(abs(ea), abs(eb), 1.0))
+                                scale=_scales.get(c, max(abs(ea), abs(eb), 1.0)))
 
     def _update_claim_posterior(self, claim_id: str,
                                  run_evidence: dict | None = None) -> None:
@@ -3427,6 +3440,9 @@ class TortoiseEP:
                     prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
                             for cid in live_interior}
                     rng.shuffle(factors)
+                    # Per-pass operand-scale register for the n-ary delivery
+                    # test; `_update_factor` fills it as it does the arithmetic.
+                    self._pass_scales = {}
                     for op_id, op_type, input_ids, weight, label, direction in factors:
                         self._update_factor(op_id, op_type, input_ids, weight,
                                             label, direction)
@@ -3557,6 +3573,7 @@ class TortoiseEP:
             # they are gone. Stated as what it is rather than as "assertable"
             # (#15151 round 6, P2).
             self._scenario_touched = None
+            self._pass_scales = None
             self._clear_caches()
 
         ep_after = self._graph_ep_version()
