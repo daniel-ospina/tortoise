@@ -17868,22 +17868,58 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                     while run_before_end >= 0 and (
                             structural[run_before_end].isalnum()
                             or not structural[run_before_end].isascii()
-                            or structural[run_before_end] in "-_\\"):
+                            or structural[run_before_end] in "-_\\"
+                            # ⛔ AN ESCAPED `!` IS AN IDENT CODE POINT, not a
+                            # delimiter (#15110 review, P1, MEASURED): `.a0\!b`
+                            # is the class `a0!b`, so a run that stops at its `!`
+                            # looks like the bare ident `b` and the compound
+                            # test then refuses a shape Chrome KEEPS
+                            # (`.a0\!b>\!x` is n=1). Walk over it, and over the
+                            # backslash that escapes it.
+                            or (structural[run_before_end] == "!"
+                                and not _is_raw_bang_at(
+                                    structural, run_before_end))):
                         run_before_end -= 1
                     run_before = structural[run_before_end + 1:cursor_before + 1]
                     starts_ident = False
                     if run_before:
                         first_before = run_before[0]
                         second_before = run_before[1:2]
+                        third_before = run_before[2:3]
                         starts_ident = bool(
                             first_before.isalpha() or first_before == "_"
                             or first_before == "\\"
                             or not first_before.isascii()
                             or (first_before == "-" and bool(second_before) and (
                                 second_before.isalpha() or second_before in "-_"
-                                or not second_before.isascii())))
+                                or not second_before.isascii()
+                                # §4.3.9's THIRD sub-clause: `-` followed by a
+                                # VALID ESCAPE starts an ident too. `-\a >\!x`
+                                # and `-\31 >\!x` are Chrome n=1 and the base
+                                # credited them.
+                                or (second_before == "\\"
+                                    and bool(third_before)
+                                    and third_before not in "\n\r\f"))))
                     if not starts_ident:
                         starts_ident = bool(before) and before in ")]*&"
+                    # ⛔ THE RUN MUST ALSO **START A TOKEN** (#15110 review, P1,
+                    # MEASURED). "Starts like an ident" is necessary and NOT
+                    # sufficient: a TYPE selector is legal only at the START of a
+                    # compound, so a run that CONTINUES an already-invalid one is
+                    # not an ident at all. `*a1` (universal + type), `[data-x]a1`
+                    # (attribute + type) and `:is(.x)a1` (pseudo-class + type) are
+                    # all Chrome `n=0`, and crediting them certified `contain`
+                    # over a sheet with no rule — the fail-OPEN direction this
+                    # class exists to prevent. The run therefore needs a genuine
+                    # compound start to its left: prelude start, whitespace, a
+                    # combinator, `,`, `(`, or a SIGIL that begins a compound
+                    # (`.`, `#`, `:`, `[`, `&`, `|`). `*`, `]` and `)` do NOT
+                    # qualify — those are what made `*a1`/`]a1`/`)a1` invalid.
+                    if starts_ident and run_before:
+                        starts_ident = bool(
+                            run_before_end < 0
+                            or structural[run_before_end] in " \t\n\r\f>+~|,("
+                            or structural[run_before_end] in ".#:[&|")
                 elif had_space:
                     starts_ident = continues_ident or (
                         bool(previous) and previous in "),](&*")
@@ -19355,7 +19391,7 @@ class TestHeroVideoFullscreenLetterboxes:
     THOUGH (`_bang_is_fatal`): inside a FORGIVING `:is()`/`:where()` only the bad
     MEMBER is dropped and the rule is still BUILT, so such a rule is RETAINED —
     measured BOTH WAYS (dropping it certified a live crop AND REDded a correct
-    page). So that family is CLOSED rather than a residual, bounded by eight
+    page). So that family is CLOSED rather than a residual, bounded by nine
     DECLARED limits:
 
     * a `!` inside a quoted attribute value is a `<string-token>`, so the
@@ -19423,9 +19459,21 @@ class TestHeroVideoFullscreenLetterboxes:
     * ⚠️ A DIGIT-FINAL COMPOUND (`h1`, `.a0`) IS CREDITED and a DIMENSION (`1a`)
       is refused — the ident-TOKEN test decides, not the last character. A
       compound that is ITSELF invalid for grammar reasons this reader does not
-      model (`.0a >\\!x`, a class name starting with a digit) is still credited:
-      PRE-EXISTING, a selector-grammar gap rather than this arm's. Every one of
-      these is a REFUSAL when wrong, never a false PASS.
+      model (`.0a >\\!x`, a class name starting with a digit) is REFUSED on the
+      COMBINATOR path, which is the safe direction. ⛔ BUT THE TOKEN-START RULE
+      IS APPLIED ON THAT PATH ONLY: the same invalid compound on the DESCENDANT
+      path is still CREDITED — `*a1 \\!x`, `[data-x]a1 \\!x`, `:is(.x)a1 \\!x`
+      and `[a]b \\!x` are Chrome n=0 and this reader credits them. That IS a
+      false PASS (certifying `contain` over a sheet with no rule), it is
+      PRE-EXISTING and identical at base, and it is #15156 — so "every residual
+      here is a refusal" is NOT true of this family, and #15156 exists to close
+      it. `::before \\!x` is a further false PASS from a different root
+      (pseudo-element placement), declared there too.
+    * ⚠️ AN ESCAPED SPACE BEFORE A COMBINATOR IS REFUSED although Chrome KEEPS
+      the rule: `\\ >\\!x` and `-\\ >\\!x` are n=1, and the run walk stops at the
+      escaped space, so the escape is judged dangling. The DESCENDANT form is
+      credited correctly (`\\ \\!x`, `-\\ \\!x` are n=1 and CREDITED), so this is
+      confined to the combinator look-back. It is a REFUSAL, never a false PASS.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
@@ -19794,6 +19842,30 @@ class TestHeroVideoFullscreenLetterboxes:
         # (`#video: \!x`, `= \!x` are n=0) while `[data-x] \!x`, `* \!x`,
         # `& \!x` and `.a + \!x` are all KEPT.
         for _prefix, _member, _expect_credit in (
+                # ⛔ "STARTS LIKE AN IDENT" IS NECESSARY, NOT SUFFICIENT (#15110
+                # review, P1, MEASURED): a TYPE selector is legal only at the
+                # START of a compound, so a run that CONTINUES an already-invalid
+                # compound is not an ident. `*a1` (universal + type),
+                # `[data-x]a1` / `[a]b` (attribute + type) and `:is(.x)a1`
+                # (pseudo-class + type) are all Chrome `n=0` and were CREDITED —
+                # certifying `contain` over a sheet with no rule. Pinned both
+                # ways: the three invalid compounds refuse, `h1 >\!x` below
+                # still credits.
+                ("#video:fullscreen, ", "*a1 >\\!x", False),
+                ("#video:fullscreen, ", "[data-x]a1 >\\!x", False),
+                ("#video:fullscreen, ", ":is(.x)a1 >\\!x", False),
+                ("#video:fullscreen, ", "[a]b >\\!x", False),
+                # ⛔ AND AN ESCAPED `!` LEFT OF THE COMBINATOR IS AN IDENT CODE
+                # POINT (#15110 review, P1, MEASURED): `.a0\!b` is the class
+                # `a0!b`, so the compound IS valid and Chrome keeps the rule
+                # (`n=1`). A run walk that stops at the `!` sees a bare `b` and
+                # refuses it — the over-block direction.
+                ("#video:fullscreen, ", ".a0\\!b >\\!x", True),
+                # ⛔ AND §4.3.9's THIRD `-` SUB-CLAUSE (#15110 review, P2,
+                # MEASURED): `-` followed by a VALID ESCAPE starts an ident,
+                # so `-\a >\!x` and `-\31 >\!x` are Chrome `n=1`.
+                ("#video:fullscreen, ", "-\\a >\\!x", True),
+                ("#video:fullscreen, ", "-\\31 >\\!x", True),
                 ("", "\\!x, #video:fullscreen", True),     # prelude start
                 ("#video:fullscreen, ", "\\!x", True),    # after a comma
                 ("#video:fullscreen, ", ".a + \\!x", True),   # combinator after a compound
