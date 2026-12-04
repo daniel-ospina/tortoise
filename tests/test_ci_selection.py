@@ -15598,6 +15598,11 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs, so a
     # file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
     "test_14904_pi_loader_path.py",
+    # #15170 (PR #15210) — the tenant-count census tool's own suite. Its ONLY `durations:`
+    # row is the flat `DEFAULT_FAST_WEIGHT` one that PR adds, and `--integrity` stays green
+    # over an ABSENT row (measured), so without this entry deleting the row would red
+    # nothing at all. Named here so the entry-rule pin sees it.
+    "test_15170_record_tenant_count.py",
 )
 
 
