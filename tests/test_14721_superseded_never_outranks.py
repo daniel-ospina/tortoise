@@ -889,17 +889,32 @@ def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
 
     ⛔ THE REGRESSION THIS PINS: a normalisation that converts the limit to a
     float BEFORE comparing it against the page re-opens the `±inf` bug one value
-    class over. Both `math.isinf()` and `math.ceil()` convert through
-    `PyFloat_AsDouble`, so `10**400` — a perfectly ordinary `int`, and the
-    declared type of `StateRanker.rerank(page_limit=…)` — raises
-    `OverflowError` where `origin/main`'s `page_limit >= n` (an int↔int
-    comparison) answered. Measured on the round-3 head: `origin/main` returned
-    `None` for `10**400` and `-2` for `-10**400`; the `ceil`-only head raised for
+    class over. `math.isinf()` AND `float()` convert through `PyFloat_AsDouble`,
+    so `10**400` — a perfectly ordinary `int`, and the declared type of
+    `StateRanker.rerank(page_limit=…)` — raises `OverflowError` where
+    `origin/main`'s `page_limit >= n` (an int↔int comparison) answered. Measured
+    on the round-3 head: `origin/main` returned `None` for `10**400` and `-2` for
+    `-10**400`, while that head (which called `math.isinf()` first) raised for
     both.
+
+    ⛔ ``math.ceil()` IS NOT IN THAT FAMILY, and this docstring said it was in an
+    earlier revision — a false statement a reader would act on. Measured
+    (Python 3.12):
+
+        math.ceil(10**400)   -> 10**400 as an int, NO error (`int.__ceil__`)
+        math.isinf(10**400)  -> OverflowError
+        float(10**400)       -> OverflowError
+
+    So a `ceil`-ONLY body does NOT raise here — the round-2 head passed this pin,
+    and only the `±inf` pin reded on it. What breaks is `isinf`/`float`, which is
+    why a `float()` guard added "to protect `ceil`" is the exact way to
+    reintroduce the bug. The lesson is ORDERING (bounds first), not the choice of
+    normaliser.
 
     Pinned against the shipped body (this file's reference), not against our own
     guard — a pin on our own arithmetic would only restate it. The mutant that
-    reds this is "normalise with `isinf`/`ceil` before comparing the bounds".
+    reds this is "converts the limit with `float()`/`isinf()` before comparing
+    the bounds" (measured: 1 red, and this is the only pin that catches it).
     """
     rows = _page(6, shape="chain")
     for page_limit in (10**400, -(10**400)):
@@ -914,9 +929,9 @@ def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
 def test_an_unordered_page_limit_is_refused_rather_than_served():
     """`nan` is REFUSED — a stated deviation, so it needs its own pin.
 
-    The deviation is stated in three places (`tortoise/ranking.py`'s comment, the
-    `±inf` pin's docstring above, and the plan) and was enforced by NO test: a
-    later refactor that restored "whole page for `nan`" — by reordering the guard
+    The deviation is stated in four places (`tortoise/ranking.py`'s comment, the
+    `±inf` pin's docstring above, the plan, and REPORT.md §5) and was enforced by
+    NO test: a later refactor that restored "whole page for `nan`" — by reordering the guard
     arms, which is exactly the change
     `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard`
     invites — would pass every other test while silently reversing a decision.
