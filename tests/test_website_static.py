@@ -19492,15 +19492,17 @@ class TestHeroVideoFullscreenLetterboxes:
       credited correctly (`\\ \\!x`, `-\\ \\!x` are n=1 and CREDITED), so that
       half is confined to the combinator look-back. ⛔ AND THE `-`/`\\` FAMILY IS
       WIDER THAN ONE SHAPE ON THE DESCENDANT PATH: that walk's character set
-      has NO `\\`, so the run is cut AT the backslash and `run[0]` is the
-      ESCAPED CODE POINT's first character rather than the ident's start — a
-      letter passes (`-\\a \\!x`, Chrome n=1, CREDITED) while a digit does not
-      (`-\\31 \\!x`, `-\\4a \\!x`, `\\61 \\!x`, `\\# \\!x` — all Chrome n=1, all
-      REFUSED; several are newly refused relative to `origin/main`, which
-      CREDITED them). The combinator branch treats `\\` as an ident start
-      (`\\61 >\\!x` is CREDITED), which is why the two paths disagree. Every
-      member is a REFUSAL, never a false PASS, and the family is enumerated in
-      #15156 rather than here.
+      has NO `\\`, so the run is cut AT the backslash and `run[0]` is the first
+      character AFTER it — for a HEX escape that is its first hex DIGIT, NOT the
+      code point the escape denotes. So `-\\a \\!x` credits (`a`) while
+      `-\\31 \\!x`, `-\\4a \\!x` and `\\61 \\!x` refuse (`3`, `4`, `6`) even
+      though `\\61` IS the letter `a` — the WRITTEN first character decides, not
+      the escaped meaning. `\\# \\!x` refuses for a DIFFERENT reason: `#` is
+      outside the walk's set, so no run exists at all. All are Chrome n=1; some
+      are newly refused relative to `origin/main`, which CREDITED them. The
+      combinator branch treats `\\` as an ident start (`\\61 >\\!x` is CREDITED),
+      which is why the two paths disagree. Every member is a REFUSAL, never a
+      false PASS, and the family is enumerated in #15156 rather than here.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
