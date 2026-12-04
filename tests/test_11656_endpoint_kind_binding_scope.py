@@ -1409,11 +1409,12 @@ class TestTheInventoryTheScopeCites:
         """The number the brief's §2.1 write-path table and the epic's `04-plan.md` §5.3a point 3 both state:
         which write paths each declaration binds.
 
-        ⚠️ **Not the same 36 as §1.1's.** §1.1's 36 is the **direct-shape** population (complement: the 2
-        Point-involved rows); this pin's 35 is the **operator-path-only** population (complement:
-        `hasPart`/`dependsOn`/`ownedBy`, which ALSO bind the structural path). The two sets differ on five
-        rows, so citing §1.1 here would send a lane building pin 14's fixture to the wrong set — and omit
-        exactly the two Point-bearing rows §1.1's own paragraph requires that arm to cover.
+        ⚠️ **Not the same 40 as §1.1's.** §1.1's 40 is the **direct-shape** population (complement: the ONE
+        Point-involved row, `agent-ops:groundedIn`); this pin's 38 is the **operator-path-only** population
+        (complement: `hasPart`/`dependsOn`/`ownedBy`, which ALSO bind the structural path). The two sets
+        differ on four rows, so citing §1.1 here would send a lane building pin 14's fixture to the wrong
+        set — and omit exactly the one Point-bearing row (`agent-ops:groundedIn`, `Object→Point`) §1.1's own
+        paragraph requires that arm to cover.
 
         `relation_write_paths()` is the real routing predicate — the `mechanism` counts above are only a
         proxy for it. Measured at this head: 38 declarations bind the OPERATOR path alone, and exactly 3
