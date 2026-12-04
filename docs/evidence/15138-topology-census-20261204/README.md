@@ -101,7 +101,10 @@ to (`#9340` refuses re-targeting, so every other row is a refusal — see `censu
 
 Every reading above, with its timestamp and its source, is in `readings.json` — including
 the intermediate ones and the window each delta covers, so the growth claim this section
-rests on is **auditable** from the artifact and not only from this table. Each of the three
+rests on is auditable from the artifact and not only from this table. What is auditable is
+the **arithmetic and the windows**; the three intermediate readings' console output is
+**not committed** (only the last run's report is, as `census.json`), and `readings.json`
+says so. Each of the three
 intermediate readings is the **console output of its own invocation** of
 `probes/census_via_hosted.py` (the probe reports **one** `structure` reading per run), and
 the instant beside it is the minute-resolution mark the operator recorded for that run: the
@@ -119,8 +122,9 @@ two figures must not be quoted as one). The graph a retirement plan would
 target is an **active write target right now**; the reading that carries a rate is the
 retirement plan's **§7** (+47 Points in 3 minutes), whose window (04:01Z → 04:04Z) is
 `§1` row 3's and Step 1's. Any plan that begins with "delete the
-test graphs" begins by deleting live data — which is the second reason the order below is
-*first copy → freeze → verified dump → tombstone → verify → purge*, and not *delete*.
+test graphs" begins by deleting live data — which is the second reason the order the plan
+gives is *first copy → freeze → verified dump → declare → re-home → tombstone → verify →
+purge*, and not *delete*.
 
 The other four namespaces are **refusals, not zeros** (`census.json` keeps `structure:
 null` and the refusal text apart, so no reader can render them as empty):

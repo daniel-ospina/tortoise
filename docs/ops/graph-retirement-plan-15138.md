@@ -147,15 +147,20 @@ re-implementing them:**
 
 **One component of the retirement path deletes storage: the purge.** Nothing in this plan
 issues a storage-level drop (`GRAPH.DELETE`, `select_graph(ns).delete()`) — a hand drop is
-what the incident did, and it left the fence (the row) intact. ⛔ The tree holds four OTHER
-drops, none of which is a retirement path and none of which may be pointed at these graphs:
-the mint/signup/provision rollbacks (`hosted_api.py:40985`, `:20307`, `:7829`), the restore
-drill's scratch cleanup (`hosted_api.py:52620`), the org-delete path
-(`hosted_api._drop_org_graph_impl`, `hosted_api.py:39927`), and
-`tools/reap_empty_test_graphs.py --execute` (`:843`) — which drops a namespace with **no
-tombstone at all**, and is built for the exact population §2 retires. That last one is the
-one to keep away from these graphs: a reap of `acl-verify-20261027` looks like the cheapest
-step on the board and is the one no row would survive.
+what the incident did, and it left the fence (the row) intact. ⛔ **The tree holds other
+drops besides the purge — this is not a complete census of them** — and none of them is a
+retirement path, and none may be pointed at these graphs: the mint/signup/provision
+rollbacks (`hosted_api.py:40985`, `:20307`, `:7829`), the restore drill's scratch cleanup
+(`hosted_api.py:52620`), the org-delete path (`hosted_api._drop_org_graph_impl`,
+`hosted_api.py:39927`), `tools/reap_empty_test_graphs.py --execute` (`:843`),
+`tools/projection_eviction_shadow.py --graph … --execute` (`:1377`, which `GRAPH.DELETE`s
+whatever graph its resolved port serves), `tools/ask_shape_rate.py` (`:838`), and
+`tortoise.subject_binding`'s `select_graph(…).delete()` (`:700`). The one to keep away from
+these graphs is `tools/reap_empty_test_graphs.py --execute`: it drops a namespace with **no
+tombstone at all**, and it is built for the exact population §2 retires — a reap of
+`acl-verify-20261027` looks like the cheapest step on the board and is the one no row would
+survive. (`projection_eviction_shadow --execute` is the second, which is why §5 item 5
+exists.)
 
 ---
 
@@ -218,7 +223,7 @@ Set the org's default pointer and the `kind='default'` row's `namespace` to
 changes behaviour**; the change is that the meter, the sweep and the ACL stop naming
 `team_{ORG}` and start naming the graph the data is actually in (§1.1).
 
-**Do this before step 0's sweep is trusted again** — until it lands, `run_backup_sweep`
+**Do this before any sweep's output is trusted as the gate** — until it lands, `run_backup_sweep`
 backs up the residue and misses the data, and the storage meter under-reports the tenant.
 
 **Verify (all four must name `org_{ORG}`):** `backup_sweep._sweep_graph_list(cp, ORG)`,
@@ -230,12 +235,18 @@ still be a backup of nothing.
 
 ### Step 3 — RE-HOME the fleet credential
 
-`tt_a889230` / `tt_e7dbea6` are bound to `live-v4` (evidence README §2). A retired graph's
-keys are revoked at tombstone, so the fleet must be re-pointed **before** step 5 — and
-after step 0 proved `live-v4`'s content is dumped or re-homed into `org_{ORG}`.
+**Every live graph-bound key in the retirement set is in scope — not only the fleet's two.**
+`census.json`'s `declared_keys` shows four: `tt_a889230`, `tt_e7dbea6` and `tk_f397e3f`
+bound to `live-v4` (`g_2b7e4c9d1a6f8035`), and `tk_eb30094` (`graphs:read`/`graphs:write`,
+last used 2026-11-17) bound to `live-v5` (`g_311d79c684de4d0e8953d189ed`) — which is what
+`live_bound_graph_ids` lists. A retired graph's keys are revoked at tombstone, so **all of
+them** must be re-pointed (or knowingly left to be revoked) **before step 4** — and after
+the post-freeze dump proved `live-v4`'s content is dumped or re-homed into `org_{ORG}`.
 
 **Verify:** a fleet write lands in `org_{ORG}` (one ingest, then a read back by namespace),
-and `GET /v1/team/keys` shows no live key bound to a graph in the retirement set.
+and `GET /v1/team/keys` shows **no live key still bound to a graph in the retirement set** —
+each one either re-pointed to `org_{ORG}` or revoked at tombstone, with that disposition
+recorded per key.
 
 ### Step 4 — TOMBSTONE (one graph at a time, lowest risk first)
 
@@ -289,7 +300,8 @@ derives from that graph id, and that is an operator question, not a retry.
 
 1. ⛔ **`GRAPH.DELETE` on a namespace whose row is active.** That is the incident: the row
    stays a rebuild target and the graph returns. Tombstone first, always.
-2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (rows 1 and 2). There is nothing to
+2. ⛔ **`GRAPH.DELETE` on a namespace with no row** (row 1 today; row 2 only once step 2
+   has moved the default off it). There is nothing to
    tombstone, so nothing verifies, and nothing prevents a rebuild. A namespace with no row
    is **adopted or archived**, never dropped.
 3. ⛔ **Tombstoning the default row.** The product refuses it (`403`), and by construction:
@@ -322,7 +334,7 @@ deleted it and the row was never there to stop it coming back".
 
 | gate | blocks | owner |
 |---|---|---|
-| `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
+| `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare, re-home, tombstone and purge may proceed once a **post-freeze** dump is verified; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
 | A **verified dump** per graph | steps 4–5 for that graph | operator (step 0) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
