@@ -19870,8 +19870,20 @@ class TestHeroVideoFullscreenLetterboxes:
         # credited these, which is the fail-OPEN direction. Refusing is the
         # declared direction, and the doctype-only row stays credited because
         # its `<` is markup and its text is otherwise a valid selector.
+        #
+        # ⛔ THE PROSE-`!` ROW CARRIES NO `<tag>`, AND THAT IS LOAD-BEARING
+        # (#15049 review @ `8649929703f`, P2, MEASURED). `_MARKUP_IN_PRELUDE_RE`
+        # matches `<` + a letter or `/`, and `_hero_video_rules` drops such a
+        # prelude BEFORE `_blocks_balanced` and before `_bang_is_fatal` ever run.
+        # So the earlier `<!doctype html><p>Hello!</p>…` shape returned `{}` at
+        # BASE as well as at this head, and was unchanged under all 18 mutants of
+        # this diff: a dead assertion whose comment claimed a fail-OPEN direction
+        # base did not actually take. Measured with the per-PRELUDE exemption
+        # mutant restored (`markup_exempt and "<" in structural`), the shape below
+        # flips to `contain` — base credits it, this head refuses it. Keep the
+        # markup to the doctype (`<` + `!`) so the row REACHES the bang arm.
         for _fallback_refused in (
-                "<!doctype html><p>Hello!</p>#video:fullscreen "
+                "<!doctype html>Hello! #video:fullscreen "
                 "{ object-fit: contain }",
                 "<!doctype html>#video[data-x:fullscreen "
                 "{ object-fit: contain }"):
