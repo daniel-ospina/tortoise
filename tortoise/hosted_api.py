@@ -26582,7 +26582,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # with the SDK receipt, through the ONE measurement home
         # (`tortoise.filing_quality`), so the two lanes cannot disagree about
         # what "points only" means. The shape is read back from the graph over
-        # the ids THIS capture minted (index-bounded, never a label scan), so the
+        # the ids THIS capture minted (seeded by the indexed :Point(id), bounded by the produced set), so the
         # receipt describes what landed. Additive and ALWAYS present; ⛔ it never
         # blocks the write (#13989 — curate, don't refuse). A replay / keyless
         # capture ran no extraction, so it reports measured=False with that

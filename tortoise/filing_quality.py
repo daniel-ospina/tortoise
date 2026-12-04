@@ -45,8 +45,14 @@ the #3778/#2949 rule: *the reply describes the graph*.
 
 Two entry points, deliberately different in cost:
 
-* :func:`measure` takes the **ids the ingest just wrote**, so every query is an
-  index seek on ``:Point(id)`` — this is the per-capture path.
+* :func:`measure` takes the **ids the ingest just wrote**, so every query is
+  seeded by ``n.id IN $ids`` against a ``:Point(id)`` RANGE index (verified:
+  ``CALL db.indexes()`` lists it).  The WORK is bounded by the produced set, not
+  by the graph — this is the per-capture path.
+  ⚠️ RESIDUAL, stated rather than implied: whether FalkorDB's planner actually
+  takes that index for an ``IN`` list is the planner's decision and is NOT
+  asserted here (``PROFILE`` on this shape returns an opcode list, not a plan).
+  What is stated is the bound the query EXPRESSES, not a measured plan.
 * :func:`measure_for_session` starts from ``source_session``, which is a scanned
   property (it has no index).  It is the **census** path — right for a report
   over a bounded window, wrong to run on every request.
@@ -257,8 +263,9 @@ def measure(proj: Any, ids: Iterable[Any], *,
     """Count what the ingest's produced set actually holds.
 
     ``ids`` are the node ids the ingest returned (minted Points + operator ids).
-    Every query below is seeded by ``n.id IN $ids`` — an index seek on
-    ``:Point(id)`` — so this is safe to run on the capture path.
+    Every query below is seeded by ``n.id IN $ids`` against the ``:Point(id)``
+    RANGE index, so the work is bounded by ``ids`` rather than by the graph.
+    See the module docstring's residual: the plan itself is not asserted.
 
     Never raises: a store error is returned as ``measured=False`` with the
     reason, because the caller is a receipt writer whose contract is fail-soft.

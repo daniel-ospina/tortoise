@@ -20643,7 +20643,7 @@ class TortoiseSDK:
         # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
         # ingest actually produced, and whether the extractor wired it. The
         # shape is READ BACK from the graph over the ids this capture minted
-        # (index-bounded, never a label scan), so the receipt describes what
+        # (seeded by the indexed :Point(id), bounded by the produced set), so the receipt describes what
         # landed rather than what the extractor intended. Additive and ALWAYS
         # present: "we measured and it was fine" must be distinguishable from
         # "this lane never ran the control". ⛔ It never blocks the write — a
