@@ -828,6 +828,11 @@ def test_an_isolated_committed_claim_is_not_flattened_to_uniform(sdk_factory):
         assert node["alpha"] == pytest.approx(9.0), node
         assert node["beta"] == pytest.approx(1.0), node
         assert node["confidence"] == pytest.approx(0.9), node
+        # ⛔ And it must SAY it was not computed. Every node used to carry
+        # `basis: "scenario"`, so a stored belief was indistinguishable from a
+        # derived one and a caller flattening the result read a claim as
+        # "insensitive to the scope" when it was never recomputed at all.
+        assert node["basis"] == "scenario-committed", node
         # ...and an explicit prior still OUTRANKS the committed fallback, so the
         # fallback cannot masquerade as evidence the caller did not supply.
         higher = TortoiseEP(_proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
@@ -976,5 +981,39 @@ def test_the_boundary_clamp_reads_the_posterior_not_the_prior(sdk_factory):
             params={"id": bnd},
         ).result_set
         assert after == [[9.0, 1.0]], after
+    finally:
+        sdk.close()
+
+
+def test_a_node_no_message_reaches_is_marked_not_computed(sdk_factory):
+    """The fallback is "no MESSAGE reached it", not "forms no factor".
+
+    A node can be a factor PARTICIPANT and still receive nothing: `_update_factor`
+    writes a message only to the TARGET of a `direction='->'` factor — the common
+    option->outcome wiring — so its SOURCE receives nothing at all. Gated on
+    "forms no factor", that source was priced as a computation and returned a
+    bare 0.5 with `factors: 1` and nothing in the result saying so.
+    """
+    sdk, proj, _unused, _ids = _open(sdk_factory)
+    try:
+        proj.g._query(
+            "CREATE (o:Point {id:'scn-opt', is_operator:false, status:'live', "
+            "confidence:0.9, baseline_set:false, ep_alpha:9.0, ep_beta:1.0, "
+            "posterior_alpha:9.0, posterior_beta:1.0})")
+        proj.g._query(
+            "CREATE (t:Point {id:'scn-out', is_operator:false, status:'live', "
+            "confidence:0.2, baseline_set:false, ep_alpha:2.0, ep_beta:8.0, "
+            "posterior_alpha:2.0, posterior_beta:8.0})")
+        proj.g._query(
+            "MATCH (t:Point {id:'scn-out'}) "
+            "CREATE (op:Point {id:'scn-dir', op_type:'IMPL', is_operator:true, "
+            "direction:'->', status:'live'})-[:IMPL {idx:0}]->(t)")
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-opt", "scn-out"])
+        opt = res["nodes"]["scn-opt"]
+        assert opt["basis"] == "scenario-committed", opt
+        assert opt["confidence"] == pytest.approx(0.9), opt
+        # The TARGET did receive a message, so it IS a computation.
+        assert res["nodes"]["scn-out"]["basis"] == "scenario", res["nodes"]
     finally:
         sdk.close()

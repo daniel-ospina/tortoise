@@ -3147,26 +3147,6 @@ class TortoiseEP:
                 for cid in self._evidence
                 if cid in interior_set
             }}
-            # A scope id that participates in NO factor has nothing to recompute
-            # FROM: `_update_claim_posterior` rebuilds from messages alone and
-            # lands on Beta(1,1) = 0.5, silently discarding the belief the graph
-            # commits — the #5566 drift ("recompute that node from empty natural
-            # parameters as Beta(1,1) and discard its persisted prior") this arm
-            # already refuses for `baseline_set` claims. Measured before this
-            # fix: a committed `confidence 0.9` / `(9,1)` in-scope claim with no
-            # operator came back as `0.5` / `(1,1)` with `factors: 0` and nothing
-            # in the result saying the number was not derived from the graph.
-            # So it gets the SAME treatment as a baseline: its committed belief
-            # (posterior-first, the same read the clamp uses) re-applied as
-            # in-memory evidence, at the LOWEST precedence so an explicit prior
-            # or an immutable baseline still outranks it. A read, never a write.
-            isolated = [cid for cid in live_interior if cid not in participants]
-            if isolated:
-                _committed = self._read_committed_beliefs(isolated)
-                prior_evidence = {**{
-                    cid: (float(_a), float(_b))
-                    for cid, (_a, _b) in _committed.items()
-                }, **prior_evidence}
             rng = random.Random(seed)  # NEVER the module-global stream
             if live_interior:
                 for _iteration in range(self.max_iter):
@@ -3197,11 +3177,50 @@ class TortoiseEP:
                 else:
                     converged = False
 
+            # A node is UNCOMPUTED when no message reached it from any factor
+            # this call assembled AND nothing else speaks for it (an explicit
+            # prior, an immutable baseline). `_update_claim_posterior` would
+            # rebuild such a node from messages alone, land on Beta(1,1) = 0.5,
+            # and silently discard the belief the graph commits — the #5566
+            # drift ("recompute that node from empty natural parameters as
+            # Beta(1,1) and discard its persisted prior") this arm already
+            # refuses for `baseline_set` claims. Those report the committed
+            # belief instead, at the LOWEST precedence so an explicit prior or
+            # an immutable baseline still outranks it. A read, never a write.
+            #
+            # ⛔ The test is "no MESSAGE reached it", not "forms no factor". A
+            # node can be a factor PARTICIPANT and still receive nothing: a
+            # single-input operator is appended as a factor and `_update_factor`
+            # returns immediately, and a `direction='->'` factor writes a message
+            # only to its TARGET (the common option->outcome wiring), so its
+            # SOURCE receives nothing at all — `'-'` and n-ary `'-'` write to
+            # neither end. Gating on "forms no factor" missed every one of those
+            # and MEASURED a bare 0.5 for a committed 0.9 option: `participants`
+            # is built from the assembled factors, not from "factors that
+            # actually moved this node". The two caches ARE that record —
+            # `_msg_cache` keys and `_back_cache` SOURCES are the two write
+            # paths that can move a node.
+            #
+            # Applied AFTER the solve, because "did anything move this node" is
+            # only knowable then: injecting the committed belief as EVIDENCE
+            # before the loop let a leftover persisted message ride along with
+            # it, which is neither the committed belief nor a number any
+            # assembled factor produced.
+            messaged = {cid for (_o, cid, _r) in self._msg_cache}
+            messaged |= {src for (src, _t, _r) in self._back_cache}
+            uncomputed = [cid for cid in live_interior
+                          if cid not in messaged and cid not in prior_evidence]
+            if uncomputed:
+                for cid, (_a, _b) in self._read_committed_beliefs(
+                        uncomputed).items():
+                    self._node_cache[cid] = (_a, _b)
+
             draft_ids = self._filter_draft_ids(set(live_interior))
             nodes = {}
             for cid in live_interior:
                 a, b = self._node_cache.get(cid, (1.0, 1.0))
                 total = a + b
+                computed = cid in messaged or cid in prior_evidence
                 nodes[cid] = {
                     # The same mean `_flush_cache` mirrors into
                     # `n.confidence`; here it is a number in a dict and goes
@@ -3212,7 +3231,14 @@ class TortoiseEP:
                     "effective_n": total,
                     "draft": cid in draft_ids,
                     # Per-node so flattening a result cannot lose it.
-                    "basis": "scenario",
+                    # `"scenario"` = derived by this calculation;
+                    # `"scenario-committed"` = no factor reached the node, so
+                    # this is the belief the graph already commits, reported as
+                    # a baseline for a what-if that had nothing to compute.
+                    # Without the distinction a stored belief was
+                    # indistinguishable from a derived one — MEASURED: every
+                    # node said `"scenario"`, including one nothing reached.
+                    "basis": "scenario" if computed else "scenario-committed",
                 }
         finally:
             # Prove the in-memory working set does not survive the call. The
