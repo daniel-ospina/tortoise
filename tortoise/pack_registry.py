@@ -322,11 +322,16 @@ def validate_core_kind_state_decls():
     without re-validating — it cannot, for the same import reason") stopped being
     true when #11927 added the core ``pipeline`` leg. ``status_folds`` imports
     ``pipeline.validate_pipeline_decl`` directly (``pipeline`` is not this
-    module), so the builder re-validates THAT leg and SKIPS an entry whose
-    pipeline is malformed — the pack route's own rule, "a pack with a manifest
-    error is dropped". Every OTHER axis this function checks (kind ownership,
-    fold events, fold statuses) still needs the vocabularies above and has no
-    hot-path equivalent, so for those the test remains the only gate.
+    module), so the builder re-validates THAT leg and refuses the malformed
+    AXIS: an entry whose pipeline is malformed is skipped when it declares no
+    ``statuses`` axis (the pack route's own rule, "a pack with a manifest error
+    is dropped"), and otherwise compiled with the ``pipeline`` key DROPPED —
+    the statuses axis is valid and independent, the kind keeps owning its state
+    rather than silently falling back to the built-in connector fold, and a
+    stage fold on it refuses later via ``apply_stage_fold``'s ``no-pipeline``.
+    Every OTHER axis this function checks (kind ownership, fold events, fold
+    statuses) still needs the vocabularies above and has no hot-path equivalent,
+    so for those the test remains the only gate.
     """
     return validate_core_state_decls(
         CORE_KIND_STATE_DECLS,

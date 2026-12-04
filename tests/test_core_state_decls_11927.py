@@ -223,7 +223,10 @@ class TestCoreDeclarationValidation:
         gets. ⛔ It is not the ONLY gate on the hot path: ``status_folds``
         imports ``pipeline.validate_pipeline_decl`` (``pipeline`` is not
         ``pack_registry``), so ``build_status_fold_index`` re-checks the
-        ``pipeline`` leg itself and skips an entry whose pipeline is malformed.
+        ``pipeline`` leg itself and drops that AXIS when it is malformed — the
+        whole entry is skipped only when there is no ``statuses`` axis to keep,
+        because dropping a valid statuses axis would compile ``owns_state``
+        false and hand the kind back to the connector fold.
         What it CANNOT re-check is every axis that needs the vocabularies here
         (kind ownership, fold events, fold statuses) — those live only in this
         assertion."""
