@@ -10626,16 +10626,21 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # (demonstrated: ``anyio.BrokenResourceError`` when the session's
 # incoming-message stream is already broken) is ALSO answered with this exact
 # ``-32602`` / ``data: ""``, for a perfectly well-formed request, with no
-# validator involved. That arm is reproduced at the SDK-session level (see
+# validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2. The v1 session it
+# was reproduced against no longer exists -- v2 deleted `BaseSession` /
+# `_receive_loop` / `ServerSession._handle_incoming` (`mcp/shared/session.py`
+# has none of them) -- so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
-# test_second_arm_of_the_signature_is_a_broken_incoming_stream), where the
-# session's write stream is alive and the error IS written back; it is NOT
-# reproduced through the HTTP surface, and nothing here shows the transport can
-# reach that state -- so whether it is client-visible on ``/mcp`` is
-# unestablished. It is therefore reported rather than papered over -- there is
-# no "member" to name in that arm, and inventing one would be a lie. The
-# underlying defect there is the SDK's, not tortoise's: an internal failure is
-# reported as INVALID_PARAMS.
+# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS, and
+# fails loudly if the seam returns; re-deriving it is tortoise#15318. The
+# SUBSTANCE survives at v2's two request-agnostic producer sites --
+# `mcp/shared/direct_dispatcher.py` (the exception -> error-data mapping) and
+# `mcp/server/runner.py` (params re-validation) -- but nothing here shows the
+# transport can reach that state, so whether it is client-visible on ``/mcp`` is
+# unestablished. It is reported rather than papered over: there is no "member" to
+# name in that arm, and inventing one would be a lie. The underlying defect
+# there is the SDK's, not tortoise's -- an internal failure is reported as
+# INVALID_PARAMS.
 #
 # The fix runs the SDK's OWN model for the ENVELOPE VERDICT, so an envelope is
 # never refused that the session would serve. That guarantee is exact for the
@@ -10666,20 +10671,28 @@ def _tools_call_rejection(raw: Any, *,
        rejection reason and is handled by gate 3). Without this gate the guard
        would replace that body's 202 with a ``-32602`` -- the over-strict
        direction, which breaks a working caller.
-    3. ``mcp_types.methods.validate_client_request(method, version, params)``
-       -- the SDK's own per-method surface check, the one the server's request
-       path runs before any handler (`mcp/server/runner.py`). Its ``loc`` paths
-       are already the member paths this guard renders (``params.name``,
-       ``params.arguments``), so no second, concrete-variant pass is needed.
+    3. ``mcp_types.methods.parse_client_request(method, version, params)`` --
+       the SDK's own TWO-STAGE composition, which is what a v2 request path
+       actually runs (`mcp/server/runner.py`): stage 1 validates against the
+       per-version SURFACE model, stage 2 against the MONOLITH params model
+       (``entry.params_type``, e.g. ``mcp_types.CallToolRequestParams``). EITHER
+       stage raising becomes the same ``-32602`` / ``data: ""``, so the guard has
+       to run both or it stays blind to one of them. Its ``loc`` paths are
+       already the member paths this guard renders.
 
-    ⛔ GATE 3 IS DELIBERATELY THE SURFACE FUNCTION AND NOT THE MONOLITH MODEL.
-    Validating with ``client_request_adapter`` / ``CallToolRequest`` (the
-    ``mcp_types._types`` models) made this guard REJECT payloads the installed
-    server serves, because those models carry fields the per-version surface
-    model does not declare: measured, ``meta.progressToken`` given a mapping or
-    a float, ``meta`` as a string, ``requestState``, ``inputResponses`` -- all
-    ADMITTED by ``validate_client_request('tools/call', …)`` and rejected by the
-    monolith. That is the over-strict direction, which breaks a working caller.
+    ⛔ GATE 3 MUST BE THE COMPOSITION, NOT EITHER STAGE ALONE (measured against
+    the installed mcp 2.3.0). Stage 1 alone ADMITS payloads the server refuses:
+    ``{"name": …, "inputResponses": {"a": 1}}`` and ``{"name": …,
+    "requestState": 5}`` both pass ``validate_client_request`` (the surface
+    ignores extras and does not declare ``requestState``) and are then rejected
+    by stage 2 -- so a surface-only guard leaves #3656's opaque ``-32602`` /
+    ``data: ""`` in place for a real, client-reachable body. Judging the
+    envelope with the monolith REQUEST model alone (``client_request_adapter``)
+    is the other mistake: it carries no per-version surface at all. A previous
+    revision of this docstring claimed the surface admitted a mapping/float
+    ``_meta.progressToken`` -- measured, it REJECTS both (``progressToken`` is
+    ``str | int``), and it admits ``meta`` only because that misspelling is an
+    ignored extra. The claim is recorded here in its corrected form.
 
     Gate 3 is also the producer of the arm this guard names (the receive loop is
     the one exception SITE, and it has a second arm this guard cannot reach --
@@ -10708,14 +10721,26 @@ def _tools_call_rejection(raw: Any, *,
         return None
 
     def _errors(exc) -> list[dict[str, Any]]:
-        return [
-            {
-                "loc": [str(part) for part in err.get("loc", ())],
+        # ⛔ FIRST ERROR PER TOP-LEVEL MEMBER. `parse_client_request`'s stage 2
+        # validates ``inputResponses`` against a UNION of response types, so one
+        # bad value fans out into one error per member (measured: 4 errors, all
+        # ``params.inputResponses.a.CreateMessageResult…``). Rendering the fan-out
+        # would bury the member a client can actually fix under its own union
+        # variants, so the first error per ``params.<member>`` is kept and
+        # distinct members are never collapsed.
+        rendered, seen = [], set()
+        for err in exc.errors():
+            loc = [str(part) for part in err.get("loc", ())]
+            key = tuple(loc[:2]) if loc[:1] == ["params"] else tuple(loc[:1])
+            if key in seen:
+                continue
+            seen.add(key)
+            rendered.append({
+                "loc": loc,
                 "msg": str(err.get("msg", "invalid")),
                 "type": str(err.get("type", "value_error")),
-            }
-            for err in exc.errors()
-        ]
+            })
+        return rendered
 
     try:
         # ⛔ MCP SDK v2 made `JSONRPCMessage` and `ClientRequest` UnionType
@@ -10735,13 +10760,20 @@ def _tools_call_rejection(raw: Any, *,
     except Exception:
         return None  # the transport owns this failure; do not pre-empt it
     try:
-        _methods.validate_client_request(
+        # ⛔ TWO STAGES, not one: `parse_client_request` runs the per-version
+        # SURFACE model and then the MONOLITH params model, which is the pair
+        # `mcp/server/runner.py` runs before any handler. Stage 1 alone admits
+        # `inputResponses` and a numeric `requestState` that stage 2 then refuses
+        # with the same opaque `-32602` / `data: ""` (measured).
+        _methods.parse_client_request(
             message.method,
             version or DEFAULT_NEGOTIATED_VERSION,
             message.params)
     except KeyError:
-        # (method, version) is absent from that version's surface: the SDK's
-        # answer is -32601 "Method not found", which is not a shape error.
+        # (method, version) is absent from that version's surface (measured:
+        # `parse_client_request('nope/nope', …)` raises
+        # `KeyError(('nope/nope', '2025-11-25'))`): the SDK's answer is -32601
+        # "Method not found", which is not a shape error.
         return None
     except _PydanticValidationError as exc:
         return _errors(exc)
@@ -10835,22 +10867,28 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     # module name made THIS whole `try` raise, so the guard returned False for every
     # request — the #3656 middleware became inert and the opaque `-32602` /
     # `data: ""` came back, which is the exact regression the tests in
-    # `tests/test_mcp_http.py::TestToolCallAdmissionBoundary` red on. Composing both
-    # lists is a SNAPSHOT of the versions v2 knows: a known version proceeds (the
-    # guard may name the rejected member), an unknown one returns False and the SDK
-    # answers — the documented safe direction.
+    # `tests/test_mcp_http.py::TestToolCallAdmissionBoundary` red on.
+    #
+    # ⛔ HANDSHAKE ONLY, NOT THE UNION. This predicate reproduces the LEGACY
+    # transport, and v2 routes every version outside `HANDSHAKE_PROTOCOL_VERSIONS`
+    # to `handle_modern_request` (`mcp/server/streamable_http_manager.py`), whose
+    # gates are a DIFFERENT ladder — the `_meta` envelope pair, `Mcp-Method` /
+    # `Mcp-Name` matching, `-32020` — answered as JSON with a mapped status, not
+    # the SSE/200 framing this predicate's answer belongs to. Including MODERN
+    # versions made the guard answer for requests the legacy transport never
+    # dispatches, in the wrong framing; and with gate 3 now the SDK's two-stage
+    # composition it would also judge those bodies against a surface requiring a
+    # `_meta` envelope that only the arm the SDK handles itself carries. An
+    # ABSENT header is fine: the transport substitutes
+    # `DEFAULT_NEGOTIATED_VERSION` ('2025-03-26'), which IS in HANDSHAKE.
     try:
         from mcp.server.streamable_http import CONTENT_TYPE_JSON, CONTENT_TYPE_SSE
         from mcp.server.streamable_http_manager import DEFAULT_MAX_REQUEST_BODY_SIZE
         from mcp.types import DEFAULT_NEGOTIATED_VERSION
-        from mcp_types.version import (
-            HANDSHAKE_PROTOCOL_VERSIONS,
-            MODERN_PROTOCOL_VERSIONS,
-        )
+        from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
     except Exception:  # pragma: no cover - never pre-empt on an import failure
         return False
-    known_protocol_versions = (*HANDSHAKE_PROTOCOL_VERSIONS,
-                               *MODERN_PROTOCOL_VERSIONS)
+    known_protocol_versions = frozenset(HANDSHAKE_PROTOCOL_VERSIONS)
     if path != endpoint:  # ── the route: anything else is the router's 404
         return False
     # ── the transport's own gates, in its own order ──

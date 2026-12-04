@@ -2567,15 +2567,22 @@ class TestToolCallAdmissionBoundary:
     So the invariant is exact: ``/mcp`` answers ``-32602`` for a ``tools/call``
     **iff the transport would dispatch it AND** the SDK's own message decode
     (``jsonrpc_message_adapter``), request-envelope check (``JSONRPCRequest``)
-    and method-surface validation (``mcp_types.methods.validate_client_request``,
-    what ``mcp/server/runner.py`` calls before any handler) reject it -- and when
-    it does, the reason names the rejected member. The equivalence is pinned
-    against those SDK functions driven with the raw body
-    (``_sdk_session_verdict``) -- not a re-statement of the SDK's expressions --
-    so a change to any of them makes that test disagree with the SDK
-    instead of silently drifting. The HTTP-level decision matrix separately
-    asserts the middleware fires where those same expressions reject. See
-    ``mcp_server._tools_call_rejection``.
+    and params validation (``mcp_types.methods.parse_client_request``, the
+    two-stage surface+monolith composition ``mcp/server/runner.py`` runs before
+    any handler) reject it -- and when it does, the reason names the rejected
+    member.
+
+    ⛔ WHAT THE EQUIVALENCE PIN CAN AND CANNOT SEE (measured, and stated because
+    the earlier wording overclaimed). ``_sdk_session_verdict`` calls the SAME SDK
+    functions the guard calls, so an SDK-side change moves BOTH sides identically
+    and the test stays green -- by construction. What it really pins is the
+    guard's USE of the SDK: the right function, the right version argument, and
+    every gate present. Those are the ways this guard can break on its own, and
+    each one makes it disagree with the oracle. The HTTP-level decision matrix
+    separately asserts the middleware fires where those same expressions reject.
+    A gate-3 shape that separates surface-only from the composition IS in the
+    case list (``inputResponses``, a numeric ``requestState``), so reverting to
+    either half reds. See ``mcp_server._tools_call_rejection``.
 
     Dispatched calls use ``tortoise_list_namespaces`` deliberately: these tests
     bound ADMISSION, and a tool that computes embeddings would drag the
@@ -2672,13 +2679,16 @@ class TestToolCallAdmissionBoundary:
         stateless=True)``). v2 redesigned that class — it takes a
         ``DispatchContext`` + ``Connection``, the stream pair is gone, and
         raw-body admission moved into the method surface table. The equivalent
-        call is the SDK's OWN, the one the server's request path makes before
-        any handler runs (`mcp/server/runner.py`:295 →
-        ``_methods.validate_client_request(method, version, params)``), with the
-        SDK's own exception→wire mapping
+        call is the SDK's OWN, the pair the server's request path makes before
+        any handler runs (`mcp/server/runner.py`: the per-version surface
+        validation and then the monolith params re-validation) — which is
+        exactly ``_methods.parse_client_request(method, version, params)`` —
+        with the SDK's own exception→wire mapping
         (``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``).
-        Both calls are the SDK's; nothing here restates its expressions, so a
-        change to the SDK's validation still moves this oracle.
+
+        ⛔ WHAT THIS CANNOT DETECT, said plainly: because it calls the same SDK
+        functions the guard calls, an SDK-side change moves both sides the same
+        way. It pins the guard's use of the SDK, not the SDK's own behaviour.
         """
         from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
         from mcp.types import DEFAULT_NEGOTIATED_VERSION
@@ -2692,7 +2702,7 @@ class TestToolCallAdmissionBoundary:
             # answered 202, so the SDK has no error to emit for it.
             if not isinstance(message, JSONRPCRequest):
                 return None
-            _methods.validate_client_request(
+            _methods.parse_client_request(
                 message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
         except KeyError:
             return None  # method absent from the surface table: not a shape error
@@ -2734,6 +2744,16 @@ class TestToolCallAdmissionBoundary:
              "params": {"name": 7, "arguments": {}}},
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": cheap, "arguments": ["x"]}},
+            # ⛔ These two are the ONLY class that separates the SDK's stage-2
+            # params model from its stage-1 surface model: the surface ignores
+            # both (extras are dropped, `requestState` is undeclared there) and
+            # the monolith params model refuses both, so a guard built on the
+            # surface alone leaves #3656's opaque signature in place for them.
+            # Measured against mcp 2.3.0: surface ADMIT / composition REJECT.
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "inputResponses": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "requestState": 5}},
         ]
         for raw in shapes:
             live = self._sdk_session_verdict(raw)
@@ -2813,7 +2833,6 @@ class TestToolCallAdmissionBoundary:
         """
         from tortoise.mcp_server import _tools_call_rejection
         assert _tools_call_rejection(self.ISSUE_REQUEST) is None
-        assert self._sdk_session_verdict(self.ISSUE_REQUEST) is None
         assert self._sdk_session_verdict(self.ISSUE_REQUEST) is None
 
     def test_a_hidden_tool_is_not_an_admission_error(
@@ -3025,7 +3044,9 @@ class TestToolCallAdmissionBoundary:
         many shapes at the wire level, including the naive
         "widen the validator" fix for #3656.
         """
-        from mcp.types import client_request_adapter, jsonrpc_message_adapter
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION, jsonrpc_message_adapter
+        from mcp_types import methods as _methods
+        from pydantic import ValidationError
 
         def sdk_rejects(raw) -> bool:
             try:
@@ -3034,10 +3055,20 @@ class TestToolCallAdmissionBoundary:
                 # raised AttributeError here -- which this `except` read as
                 # "the SDK rejects everything", making the matrix vacuous.
                 message = jsonrpc_message_adapter.validate_python(raw)
-                dumped = message.model_dump(by_alias=True, mode="json",
-                                           exclude_none=True)
-                client_request_adapter.validate_python(dumped)
             except Exception:
+                return True  # the transport owns a body it cannot decode
+            try:
+                # The SDK's real admission path (`mcp/server/runner.py`):
+                # per-version surface, then the monolith params model. Judging
+                # the dumped envelope with `client_request_adapter` instead was
+                # neither stage and admitted/rejected the wrong shapes.
+                _methods.parse_client_request(
+                    message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
+            except KeyError:
+                # Method absent from that surface: the SDK answers -32601, which
+                # is not a shape error (and not what this matrix posts).
+                return False
+            except ValidationError:
                 return True
             return False
 
@@ -3063,6 +3094,13 @@ class TestToolCallAdmissionBoundary:
              "params": {"name": cheap, "arguments": None}},
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": cheap, "arguments": {"bogus": 1}}},
+            # ⛔ Stage-2-only rejects: the surface ADMITS both, the monolith
+            # params model refuses them, so they are the shapes that separate a
+            # surface-only guard from the SDK's real composition.
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "inputResponses": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "requestState": 5}},
         ]
         tc = self._client(tmp_path, monkeypatch)
         with tc:

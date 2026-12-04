@@ -963,8 +963,47 @@ def _client(provider: _BearerProvider):
     (graceful degradation for scripts).
     """
     from fastmcp.client import Client
+    from fastmcp.client.transports import http as _fastmcp_http_transport
     from fastmcp.client.transports.http import StreamableHttpTransport
     from mcp.types import Implementation
+
+    # ⛔ THE AUTH BASE IS CHOSEN BY AN IMPORTABLE-MODULE TEST, SO CHECK THE PAIRING
+    # HERE, WHERE fastmcp IS IMPORTED. The module-level `try: import httpx2` picks
+    # the base from what is INSTALLED, not from the fastmcp that will VALIDATE it —
+    # and those can disagree: the `tortoise-client` dist pins `fastmcp-slim==3.4.6`
+    # (which uses `httpx`), so a box carrying that dist plus an `httpx2` from
+    # anything else gets `_BearerProvider(httpx2.Auth)` handed to a fastmcp 3
+    # transport, which refuses it at CONNECT with `Invalid "auth" argument` — the
+    # opaque error this provider exists to have removed. Asserting here turns that
+    # into a named, immediate failure at construction. `getattr` on the transport
+    # module reads whichever fork that fastmcp itself imported.
+    _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
+                        or getattr(_fastmcp_http_transport, "httpx", None))
+    if _transport_httpx is None and _client_httpx.__name__ == "httpx2":
+        # ⛔ FAIL CLOSED. Both probes above are `getattr(…, None)`, so a fastmcp
+        # whose `transports/http.py` binds NEITHER module name (it imports names
+        # rather than modules) would leave `_transport_httpx` None and skip the
+        # check entirely -- restoring the opaque `Invalid "auth" argument` on
+        # precisely the mismatched box this check exists for. The two forks are
+        # not interchangeable (`httpx2.Auth is not httpx.Auth`), so if WE chose
+        # the fork and cannot tell which one fastmcp validates against, say so
+        # instead of guessing.
+        raise RuntimeError(
+            "tortoise.mcp_client: cannot determine which httpx fork the installed "
+            "fastmcp validates `Client(auth=…)` against "
+            f"(fastmcp.client.transports.http binds neither `httpx2` nor `httpx`, "
+            f"but _BearerProvider subclasses {_client_httpx.__name__}.Auth). "
+            "Refusing to connect rather than risk `Invalid \"auth\" argument`.")
+    if _transport_httpx is not None and not isinstance(provider, _transport_httpx.Auth):
+        raise RuntimeError(
+            "tortoise.mcp_client: _BearerProvider subclasses "
+            f"{type(provider).__mro__[1].__module__}.Auth, but the installed "
+            f"fastmcp/environment validates `Client(auth=…)` against "
+            f"{_transport_httpx.__name__}.Auth — the provider would be refused with "
+            "`Invalid \"auth\" argument` on the first connect. This is the "
+            "fastmcp↔httpx pairing mismatch (fastmcp 4 ships `httpx2`; fastmcp 3 "
+            "uses `httpx`): install the pairing the engine pins, or teach "
+            "mcp_client._client() the installed shape.")
 
     transport = StreamableHttpTransport(url=provider.url)
     raw = Client(
