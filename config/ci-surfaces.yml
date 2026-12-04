@@ -159,9 +159,10 @@ version: 1
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), beside `main`'s
 # own `tests/test_15170_record_tenant_count.py` (`core`, #15198 — the `#15170`
 # tenant-count artifact: the file had no classification at all, which is the
-# `manifest-integrity` drift the registration repairs), and beside THIS head's own
-# `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
-# pin; it holds NO `durations` entry, so it takes the header default) — the verb
+# `manifest-integrity` drift the registration repairs), and beside `tests/test_10893_shared_graph_connection.py`
+# (`core`, `#15214` — the shared-connection lane's pin, and `main`'s OWN row at this head:
+# measured, the `surfaces` set difference against `origin/main` is EMPTY in both directions; it
+# holds NO `durations` entry, so it takes the header default) — the verb
 # packs ten shards at 794.1 s (a, b, c, d, f, g, h, j, k, l) and two shards at 794.0 s (e, i), so
 # `ceil(794.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
@@ -297,9 +298,11 @@ version: 1
 # `core` row added HERE; that described the PRE-FOLD base, and at this head the row it named is
 # `main`'s own and sits on both sides — the absolute pair also moves with `durations:`, which is why
 # the claim is the EQUALITY and the seconds are bound to this head.
-# ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S EXCEPT for this head's OWN row: ONE `core`
-# registration (`tests/test_10893_shared_graph_connection.py`) added, and NO `durations` row
-# on either side (measured: the `durations` delta is empty in both directions, so the
+# ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S, with NO exception at this head: the ONE
+# `core` registration an earlier cut of this clause credited HERE
+# (`tests/test_10893_shared_graph_connection.py`) is `main`'s own `#15214` landing and sits on BOTH
+# sides (measured: the `surfaces` delta is empty in both directions), and it carries NO `durations`
+# row on EITHER side (measured: the `durations` delta is empty in both directions, so the
 # file takes the header default); nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
@@ -620,21 +623,22 @@ version: 1
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
-# landing changed is `surfaces`, by those three `core` registrations only (this head's
-# `surfaces` are `main`'s PLUS one row, measured: the only per-surface difference against
-# `origin/main` is `core` -> `test_10893_shared_graph_connection.py`) — and `main`'s `#14858` triple
+# landing changed is `surfaces`, by those three `core` registrations only (at THIS head the
+# per-key parse reports EQUALITY: every per-surface difference against
+# `origin/main` is empty in both directions — `core` -> `test_10893_shared_graph_connection.py` is
+# `main`'s own `#15214` row and sits on BOTH sides) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
 # found it false again, and the PRE-FOLD head of THIS lane found it false for a THIRD reason — that
-# head registered a `core` row `main` lacked. ⛔ THIS head ALSO finds the blanket word FALSE, for
-# that same reason: this lane registers
-# `tests/test_10893_shared_graph_connection.py` on `core`, which `main` does not carry, so
-# `surfaces` is NOT `main`'s row for row. What IS durable is the FORM — MEASURED per
-# key at this head: `surfaces` differs by exactly ONE `core` row, while `durations`,
+# head registered a `core` row `main` lacked. ⛔ At THIS head the per-key parse is EQUAL on every
+# key: `main`'s `#15214` landing carries
+# `tests/test_10893_shared_graph_connection.py` on `core` too, so `surfaces` IS `main`'s row for row
+# (the clause above measured it). What IS durable is the FORM — MEASURED per
+# key at this head: every registry key (`surfaces`, `durations`,
 # `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
-# `durations_captured_at`, `durations_held_equal` and `on_demand` each compare EQUAL to `main`'s,
+# `durations_captured_at`, `durations_held_equal` and `on_demand`) each compare EQUAL to `main`'s,
 # key for key and value for value. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
 # "row for row" — the BLANKET word, which a later head falsified — which is why the per-key parse is
 # the form kept even where it reports equality).
