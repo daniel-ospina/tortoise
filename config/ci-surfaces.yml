@@ -70,10 +70,6 @@ version: 1
 # reader of the prose can see. On THIS tree — a FOLD of `origin/main` (measured: `git log --merges
 # origin/main..HEAD` is NON-EMPTY; its newest entry folds the `origin/main` tip this block is read
 # against), so the
-# reader of the prose can see. On THIS tree — a REBASE onto `origin/main` (measured: `git log --merges
-# origin/main..HEAD` is EMPTY, so the history is linear and there is no fold of two parents to
-# inherit a claim from; never a merge sha restated here, because a rebase moves every one of them), so the
-# origin/main..HEAD` is NON-EMPTY; its newest entry folds `1a4d2c111c`), so the
 # emission and pool claims below are
 # re-measured here rather than inherited from a fold, and the relation to the base is stated as the
 # OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
@@ -111,9 +107,6 @@ version: 1
 # head-delta paragraph below (this branch's `sdk` registration and its THREE head-only `durations`
 # keys); the ONE `core` row this lane had also queued (`tests/test_15170_record_tenant_count.py`)
 # is `main`'s own `#15198` landing and sits in BOTH manifests here. ⛔ THE
-# head-delta paragraph below (this branch's `api` registration and its `durations` row); the ONE
-# row this lane had also queued (`tests/test_15170_record_tenant_count.py`) is `main`'s own
-# `#15198` landing and sits in BOTH manifests here. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
 # that one added row came with `main` (`#14916`), and they do NOT all land the same way — the ONE
@@ -135,9 +128,6 @@ version: 1
 # head's manifest contribution is stated ONCE, in the head-delta paragraph below (one `sdk`
 # registration, with its `durations` row, plus two further head-only `durations` rows) — the ONE
 # `core` registration this lane had also queued is `main`'s own `#15198` landing — the two rows an earlier cut credited here belong to
-# head's manifest contribution is stated ONCE, in the head-delta paragraph below (one `api`
-# registration, with its `durations` row) — the ONE `core` registration this lane had also queued
-# is `main`'s own `#15198` landing — the two rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
@@ -172,8 +162,6 @@ version: 1
 # pin; it holds NO `durations` entry, so it takes the header default) — the verb
 # packs ten shards at 795.2 s (a, b, d, e, f, h, i, j, k, l) and two at 795.3 s (c, g), so
 # `ceil(795.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# packs ten shards at 794.8 s (a, b, c, e, f, g, i, j, k, l) and two at 794.7 s (d, h), so
-# `ceil(794.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 795.3 = 2.0370) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
@@ -560,8 +548,6 @@ version: 1
 # where a lane that registered a row carried it. On THIS head the per-key reading is the one the
 # head-delta paragraph above states (`sdk` gains this branch's row and `durations` three head-only
 # keys; the remaining keys are unchanged), so it is stated once, there, and is
-# head-delta paragraph above states (`api` gains this branch's row; every other key compares
-# equal), so it is stated once, there, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
