@@ -200,7 +200,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > - **One remaining §5 vocabulary restatement** — the problem-family note at `docs/ONTOLOGY.md:1044`
 >   ("the claim point is superseded/retracted") — now reads `superseded/deprecated`. A one-word correction
 >   inside the same section the table governs, not a new rule.
-> - **§10.5's decision row** (`docs/ONTOLOGY.md:1529`, the "potentially invalidated" comparison) no longer
+> - **§10.5's decision row** (`docs/ONTOLOGY.md:1665`, the "potentially invalidated" comparison) no longer
 >   restates the six-word set; it names the four and marks the other three as read-side legacy. Its original
 >   point — belief is measured by posterior variance, not by a status word — is unchanged.
 >
@@ -279,7 +279,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 >   rather than rewriting it.
 >
 > **Three residues this edit leaves, named so the owner sees them rather than inheriting them silently:**
-> §5's *Point Status Vocabulary* table and a §10.5 decision row (`docs/ONTOLOGY.md:1529`) still present the retired six words as the
+> §5's *Point Status Vocabulary* table and a §10.5 decision row (`docs/ONTOLOGY.md:1665`) still present the retired six words as the
 > model vocabulary. They fall outside the six approved hunks, and the CRITICAL RULE at
 > `docs/ONTOLOGY.md:41` forbids editing them without the owner's approval of that exact text, so
 > they are left untouched here and apply only once that approval is given on #11824.
