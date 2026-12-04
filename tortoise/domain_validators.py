@@ -18,9 +18,16 @@ Registered surfaces:
     from the overlay pack's own declarations. Without a rule, a domain's
     ``validate`` verdict is ``([], [])`` — a green light over nothing — which is
     why this list exists.
-  - ``payload_local`` (commit path): **none for `product-strategy` since
-    #15147 S11.** The one rule it carried (``validate_payload_intra_chain``,
-    the deterministic intra-payload leapfrog check) read
+  - ``payload_local`` (commit path): **no domain registers one at this head.**
+    `product-strategy` lost the only one it carried in #15147 S11
+    (``validate_payload_intra_chain``, the deterministic intra-payload leapfrog
+    check), and no other domain ever registered one — measured at that head,
+    the only registered validators are the two ``SURFACE_GRAPH`` rules below.
+    So ``validate_domain_rules``, ``_infer_payload_domain`` and
+    ``domain_block_warnings`` are inert everywhere until a domain registers a
+    rule; the dispatcher still exists and still runs, which is why the surface
+    needs a pin (``test_no_payload_local_validator_is_registered``) rather than
+    a reader's assumption that something is watching. The retired rule read
     ``payload.points[].pointKind`` against the `productDelivery` chain — and
     that population no longer exists: the chain's kinds
     (`jobToBeDone`/`useCase`/`userJourney`/`feature`/`requirement`/…)

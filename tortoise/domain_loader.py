@@ -59,6 +59,12 @@ log = logging.getLogger(__name__)
 # subtracted in `_POINT_KINDS_REMOVED` below for exactly #7848's reason — a
 # kind promoted in the manifest while still listed here is a half-promotion,
 # and the write gate would go on accepting the point spelling it retired.
+# ⚠️ `valueProposition` is the one member of that four where the subtraction
+# removes NOTHING: it never appeared in `_BASE_KINDS` (nor in any legacy
+# manifest `kind_values`), so it left the point bucket via the pack side alone.
+# It is listed in `_POINT_KINDS_REMOVED` defensively — a future flat-registry
+# entry must not be able to resurrect it — not because a subtraction here is
+# doing work for it today.
 _BASE_KINDS: set[str] = {
     "statement", "decision", "vision", "strategy",
     "plan", "goal", "target", "observation", "hypothesis",
