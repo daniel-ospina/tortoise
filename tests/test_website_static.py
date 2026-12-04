@@ -19345,7 +19345,7 @@ class TestHeroVideoFullscreenLetterboxes:
     THOUGH (`_bang_is_fatal`): inside a FORGIVING `:is()`/`:where()` only the bad
     MEMBER is dropped and the rule is still BUILT, so such a rule is RETAINED —
     measured BOTH WAYS (dropping it certified a live crop AND REDded a correct
-    page). So that family is CLOSED rather than a residual, bounded by seven
+    page). So that family is CLOSED rather than a residual, bounded by eight
     DECLARED limits:
 
     * a `!` inside a quoted attribute value is a `<string-token>`, so the
@@ -19712,22 +19712,16 @@ class TestHeroVideoFullscreenLetterboxes:
             "the only raw `!` here is the markup `<!doctype` one, so the `!` "
             "arm must not drop the rule — got "
             f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
-        # ⛔ AND A CDO IS NOT A STRAY `<` (#15049 review 33, P3, MEASURED). `<!--`
-        # is legal at the top level of a stylesheet and is consumed and ignored
-        # (§5.5.1), so a sheet opening with one BUILDS its rule (Chrome: n=1) —
-        # and `_css_blanked` leaves it in the text when it never closes. Without
-        # the markup scoping turned this correct credit into a RED, and a CDO is
-        # blanked only where §5.5.1 ignores it (leading, top level — the blanking
-        # is NESTING-BLIND and that is a DECLARED residual: inside `@media { … }`
-        # a CDO is reconsumed into the prelude and the selector-list fails, while
-        # this arm still strips it).
-        _unclosed_cdo = ("<style><!--\n#video:fullscreen "
-                         "{ object-fit: contain }\n</style>")
-        assert _fullscreen_object_fit_declarations(_unclosed_cdo) == {
-            ":fullscreen": ("contain", None)}, (
-            "a leading CDO is legal and ignored, so the rule is live and must be "
-            "credited — got "
-            f"{_fullscreen_object_fit_declarations(_unclosed_cdo)}.")
+        # ⛔ A CDO IS NOT A STRAY `<` (#15049 review 33, P3, MEASURED) — pinned
+        # ONCE, by the `_cdo` loop below, which owns BOTH directions (leading
+        # credited, mid-prelude refused). It was also asserted HERE, byte for
+        # byte with the loop's first tuple — two owners for one shape, so the
+        # local copy was removed (#15049 review @ `6cdd54ad16c67`, P3).
+        # `_css_blanked` leaves a never-closed CDO in the text, and §5.5.1
+        # ignores one only at the TOP LEVEL of a sheet — the blanking is
+        # NESTING-BLIND and that is a DECLARED residual: inside `@media { … }` a
+        # CDO is reconsumed into the prelude and the selector-list fails, while
+        # this arm still strips it.
         # ⛔ AND AN ESCAPED `!` THAT CONTINUES AN IDENT IS A REAL SELECTOR
         # (#15049 review 35, P2, MEASURED). A blanket "escaped `!` at bracket
         # depth 0 is fatal" over-blocked four valid shapes; the defect is the
@@ -19876,8 +19870,9 @@ class TestHeroVideoFullscreenLetterboxes:
         # matches `<` + a letter or `/`, and `_hero_video_rules` drops such a
         # prelude BEFORE `_blocks_balanced` and before `_bang_is_fatal` ever run.
         # So the earlier `<!doctype html><p>Hello!</p>…` shape returned `{}` at
-        # BASE as well as at this head, and was unchanged under all 18 mutants of
-        # this diff: a dead assertion whose comment claimed a fail-OPEN direction
+        # BASE as well as at this head, and was invariant under every mutant in
+        # this diff's pin table (M1–M17 plus the respelled-copy mutant M2b): a
+        # dead assertion whose comment claimed a fail-OPEN direction
         # base did not actually take. Measured with the per-PRELUDE exemption
         # mutant restored (`markup_exempt and "<" in structural`), the shape below
         # flips to `contain` — base credits it, this head refuses it. Keep the
