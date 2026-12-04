@@ -138,7 +138,7 @@ version: 1
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the fold
+# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: this tree's bins are
 # `origin/main`'s own, verb for verb, because every row either landing named is on both sides now,
