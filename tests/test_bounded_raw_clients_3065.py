@@ -566,12 +566,18 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
       allowed explicitly (``_READ_ONLY_BOUNDS_CONSUMERS``).
 
     So: exactly ONE store, whose value is the resolver call; and every other
-    mention must be a plain read that is not a sink — not a store target, not an
-    attribute-call receiver (``x.update(...)``), not an alias (``d = x``), not
-    an argument to any call except the key consumer. A name whose bounds cannot
-    be proven is REFUSED: the failure this prevents is silent, because a
-    construction site with no read bound parks ``recv()`` forever on a stalled
-    server (#3065).
+    mention must be a plain read that is not a sink — not a store target, not a
+    subscript target (whose `Name` is a *Load*), not an ATTRIBUTE access at all
+    (``p = socket_kwargs.pop`` extracts a bound mutator), not an alias, not a
+    DEFAULT ARGUMENT (``def g(d=socket_kwargs)``), not an argument to any call
+    except the key consumer, and not a name the scope declares ``global`` or
+    ``nonlocal`` (which lets it be replaced from elsewhere).
+
+    ⛔ THE RESIDUAL, STATED RATHER THAN IMPLIED: this is a STATIC scan, so it
+    cannot see a mutation performed through a string-keyed dynamic write
+    (``globals()["socket_kwargs"] = {}``, ``sys.modules``, ``eval``) or through
+    C. Every shape the AST exposes is refused; those are not, and no fixture
+    here claims otherwise. The enumerated class is the contract.
     """
     if scope is None:
         return False
@@ -579,6 +585,9 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     for parent in ast.walk(scope):
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
+    for node in ast.walk(scope):
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+            return False        # replaceable from another scope
     mentions = [node for node in ast.walk(scope)
                 if isinstance(node, ast.Name) and node.id == name]
     if not mentions or not any(node is use_node for node in mentions):
@@ -600,18 +609,23 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
         if node is store or node is use_node:
             continue
         parent = parents.get(node)
+        # ⛔ ANY attribute access is a refusal, not just one whose Attribute is
+        # a Call's `func`: `p = socket_kwargs.pop` then `p('socket_timeout')`
+        # extracts a bound mutator, and the narrower check could not see it
+        # because the Name's parent is the Attribute and the Attribute's parent
+        # is the ASSIGN, not a Call.
+        if isinstance(parent, ast.Attribute):
+            return False
+        # a DEFAULT ARGUMENT binds the dict into another scope: `def g(d=socket_kwargs)`
+        ancestor = parent
+        while ancestor is not None:
+            if isinstance(ancestor, ast.arguments):
+                return False
+            ancestor = parents.get(ancestor)
         # ``socket_kwargs["socket_timeout"] = None`` / ``del socket_kwargs[...]``
-        # ⛔ THE NAME UNDER A SUBSCRIPT IS A *Load*, so the store/`del` check above
-        # cannot see it: the ctx belongs to the Subscript, not to the Name.
         if isinstance(parent, ast.Subscript) and parent.value is node:
             return False
-        # ``socket_kwargs.update(...)`` / ``.pop`` / ``.setdefault``
-        if (isinstance(parent, ast.Attribute) and parent.value is node
-                and isinstance(parents.get(parent), ast.Call)
-                and parents[parent].func is parent):
-            return False
-        # an ALIAS: ``d = socket_kwargs`` (and tuple-unpack, aug-assign, return
-        # of it is harmless but indistinguishable from the alias we must refuse)
+        # an ALIAS: ``d = socket_kwargs``
         if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.AugAssign,
                                ast.Return, ast.Tuple, ast.List)):
             return False
