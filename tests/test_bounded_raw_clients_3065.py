@@ -1307,753 +1307,87 @@ def test_every_product_falkordb_client_goes_through_the_guard_seam():
             "_EXPECTED_SITES — the two inventories have drifted")
 
 
-def test_the_guard_itself_reads_the_shapes_it_claims_to():
-    """Negative controls for the AST guard, asserted directly.
+def _spread_of(tree: ast.AST) -> ast.Call:
+    """The one `guarded_client(...)` construction carrying a `**` spread."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "guarded_client"
+                and any(k.arg is None for k in node.keywords)):
+            return node
+    raise AssertionError("fixture has no spread construction")
 
-    Without these, a guard that recognises nothing passes the scan above for
-    the wrong reason.
+
+def test_the_guard_refuses_the_defect_it_exists_for_and_passes_the_real_shape():
+    """The guard's CONTRACT, at the coarsest grain — two controls, not a shape catalogue.
+
+    ⛔ THIS REPLACES A 749-LINE CATALOGUE OF FIXTURES, one per evasion shape a review
+    round had found (dict literal, conditional, `or {}`, walrus, comprehensions,
+    attribute extraction, default argument, `match` capture, lambda parameter, import
+    alias, star import, `async with`, `global`/`nonlocal`, nested closure, class body,
+    depth-2 nesting). Ten review cycles each added one more, and each new fixture
+    pinned a SHAPE rather than a behaviour — the treadmill an owner ruling names
+    (LANE-BRIEF-PREAMBLE, 2026-12-03): *"a test whose only job is to verify another
+    test's plumbing (or a guard that exists to satisfy a guard) is the bloat this
+    names — fix the seam, or delete the guard; do not add a third layer to watch the
+    second"*, and *"10 overly granular tests are worse than 1 bigger test … coverage
+    is counted in behaviours, never assertions"*.
+
+    What actually protects the product is the PAIR below plus the two systemic arms
+    over the real tree (`test_every_product_client_…`, `test_every_tool_surface_…`),
+    which is where a real unbounded construction would be caught. The predicates
+    themselves (`_carries_a_read_bound`, its allow-list, the transitive nested rule,
+    the per-`def` home exemption) keep their full strength: this file no longer
+    claims to grade every shape, it asserts that the defect is REFUSED and the real
+    shape is ACCEPTED.
     """
-    def _only_call(src: str) -> ast.Call:
-        stmt = ast.parse(src).body[0]
-        assert isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call), src
-        return stmt.value
-
-    assert _constructs_a_client(_only_call("FalkorDB(host='h', port=1)"))
-    assert _constructs_a_client(_only_call("guarded_client(FalkorDB, host='h')"))
-    assert _constructs_a_client(_only_call("falkordb.FalkorDB(host='h')"))
-    assert not _constructs_a_client(_only_call("some_other(host='h')"))
-
-    # The blind spot this guard used to have: a BARE redis client reached the
-    # same socket and matched nothing, so an unbounded one shipped unseen.
-    assert _constructs_a_client(_only_call("redis.Redis(host='h', port=1)"))
-    assert _constructs_a_client(_only_call("Redis(host='h', port=1)"))
-    assert _constructs_a_client(_only_call("redis.StrictRedis(host='h')"))
-    assert _constructs_a_client(_only_call("redis.from_url('redis://h')"))
-
-    # …and an `as` alias is the same blind spot wearing a different name.
-    assert not _constructs_a_client(_only_call("R(host='h', port=1)"))
-    assert _constructs_a_client(
-        _only_call("R(host='h', port=1)"), {"R": "Redis"})
-    assert _client_aliases(ast.parse("from redis import Redis as R")) == {"R": "Redis"}
-    assert _client_aliases(ast.parse("import redis")) == {}
-    assert _client_aliases(ast.parse("from something_else import Redis as R")) == {}
-
-    # The verdict predicate behind BOTH systemic guards (#6882).
-    assert _client_verb(_only_call("FalkorDB(host='h')")) == "FalkorDB"
-    assert _client_verb(
-        _only_call("guarded_client(FalkorDB, host='h')")) == _GUARD_SEAM
-    assert _client_verb(_only_call("falkordb.FalkorDB(host='h')")) == "FalkorDB"
-    assert _client_verb(_only_call("some_other(host='h')")) is None
-    # An `as` alias resolves to the name it aliases — including the seam's real
-    # home module, whose exclusion would make this control vacuous.
-    assert _client_verb(
-        _only_call("F(host='h')"),
-        _client_aliases(ast.parse("from falkordb import FalkorDB as F"))) == "FalkorDB"
-    assert _client_verb(
-        _only_call("G(host='h')"),
-        _client_aliases(ast.parse(
-            "from tortoise.cypher_guard import guarded_client as G"))) == _GUARD_SEAM
-
-    assert not _carries_a_read_bound(_only_call("guarded_client(FalkorDB, host='h')"))
-    assert not _carries_a_read_bound(_only_call("redis.Redis(host='h', port=1)"))
-    assert _carries_a_read_bound(
-        _only_call("guarded_client(FalkorDB, host='h', socket_timeout=10)"))
-    assert _carries_a_read_bound(
-        _only_call("guarded_client(FalkorDB, **_bounded_server_socket_kwargs())"))
-    # `socket_timeout=None` is the #3065 bug written down, not a bound.
-    assert not _carries_a_read_bound(
-        _only_call("redis.Redis(host='h', port=1, socket_timeout=None)"))
-    # …but a NAME is not statically resolvable, so it must stay accepted.
-    assert _carries_a_read_bound(
-        _only_call("redis.Redis(host='h', port=1, socket_timeout=cfg.read_to)"))
-
-    # ⛔ A `**` SPREAD IS GRADED BY WHERE ITS LOCAL CAME FROM, not by its name.
-    # The former contract accepted any spread containing the string
-    # `socket_kwargs`, so `**socket_kwargs` passed whatever that local held —
-    # and a caller bent production code to satisfy the substring (spreading the
-    # resolver's CALL inline, at the cost of a SECOND resolution, which
-    # `_shared_server_client_key`'s docstring forbids). These three arms are the
-    # contract that replaces it: the resolver call passes, a local PROVABLY
-    # assigned from it passes, and a local that is unresolvable or assigned from
-    # anything else is REFUSED.
-    def _spread_of(tree: ast.Module) -> ast.Call:
-        """The call in ``tree`` carrying a `**` spread — not the resolver call."""
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and any(
-                    kw.arg is None for kw in node.keywords):
-                return node
-        raise AssertionError(ast.unparse(tree))
-
-    def _bound_in(src: str) -> bool:
-        #: ONE parse: the parent map keys on node IDENTITY, so a second
-        #: `ast.parse` of the same source yields nodes the map does not know and
-        #: every lookup silently degrades to the module scope (which resolves
-        #: nothing — the fixtures below would then fail for the wrong reason).
-        tree = ast.parse(src)
-        call = _spread_of(tree)
-        parents: dict[ast.AST, ast.AST] = {}
-        for parent in ast.walk(tree):
-            for child in ast.iter_child_nodes(parent):
-                parents[child] = parent
-        return _carries_a_read_bound(call, _enclosing_function(call, parents), tree)
-
-    assert _bound_in(
-        "def f():\n"
-        "    guarded_client(F, host='h', **_bounded_server_socket_kwargs())\n"), \
-        "the resolver CALL at the construction site must pass"
-    assert _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a local PROVABLY assigned from the resolver must pass — this is the shape "
-         "`shared_server_client` uses so ONE read feeds both the cache key and the "
-         "constructor")
-    assert not _bound_in(
-        "def f():\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "an UNRESOLVABLE bare name is refused, not passed on its spelling"
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = {}\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a local assigned from anything but the resolver is refused — this is the "
-         "bypass the substring contract left open, whatever the local is named")
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = other.socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a DIFFERENT socket_kwargs provider is not the shared resolver"
-
-    # ⛔ AND THE TWO BYPASSES A REVIEWER MEASURED THROUGH THE FIRST CUT of this
-    # contract: "assigned from the resolver” somewhere in the scope was not enough.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    socket_kwargs = {}\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a REBOUND local is refused — the first cut returned on the first matching "
-         "assignment and could not see the second, so `{}` shipped green")
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    socket_kwargs['socket_timeout'] = None\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("MUTATING the resolved dict is refused — this is the `socket_timeout=None` "
-         "shape written a different way")
-    assert not _bound_in(
-        "def f():\n"
-        "    guarded_client(F, host='h', "
-        "**dict(_bounded_server_socket_kwargs(), socket_timeout=None))\n"), \
-        ("a WRAPPED resolver call is refused — the first cut substring-matched the "
-         "resolver's name inside the expression, so this unbounded `None` passed")
-    assert _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"
-        "    guarded_client(F, host='h2', port=2, **socket_kwargs)\n"), \
-        ("ONE read may feed SEVERAL constructions — refusing this would push a "
-         "caller back to a second resolver call, the #2969 straddle the whole "
-         "predicate exists to prevent")
-
-    # ⛔ THE ALLOW-LIST IS STRICTER THAN REALITY, NEVER LOOSER. A bare truthiness
-    # read is not one of the three permitted shapes, so it is REFUSED: that is
-    # the price of a default that refuses the shapes nobody anticipated, and it
-    # is the right side to err on.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    if socket_kwargs:\n"
-        "        guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a bare truthiness read is outside the allow-list and must be refused"
-
-    # ⛔ THE EXPRESSION SHAPES A REVIEW MEASURED THROUGH THE DENY-LIST. Each
-    # carried a reference no enumerated parent type covered, so each was
-    # ACCEPTED and the constructor received no bound at all.
-    for src in (
-        "    holder = {'d': socket_kwargs}\n"
-        "    holder['d'].pop('socket_timeout', None)\n",
-        "    x = socket_kwargs if flag else {}\n    x['socket_timeout'] = None\n",
-        "    x = socket_kwargs or {}\n    x['socket_timeout'] = None\n",
-        "    (x := socket_kwargs)\n    x['socket_timeout'] = None\n",
-        "    ds = [socket_kwargs for _ in range(1)]\n"
-        "    ds[0]['socket_timeout'] = None\n",
-        "    g = (socket_kwargs for _ in range(1))\n",
-        "    s = {socket_kwargs for _ in range(1)}\n",
-        "    d = {i: socket_kwargs for i in range(1)}\n",
-    ):
-        assert not _bound_in(
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            f"{src}"
-            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-            f"this shape carries an unproven reference and must be refused:\n{src}"
-
-    # ⛔ AND THE MUTATION CLASS A SECOND REVIEWER MEASURED, every one of which
-    # handed the construction site a dict with NO bound while the first cut of
-    # this contract returned True. They are refused by the structural rule (the
-    # name may appear exactly twice), not by a list of forbidden calls.
-    for src, why in (
-        ("    socket_kwargs.update({'socket_timeout': None})\n",
-         "mutated through update()"),
-        ("    socket_kwargs.pop('socket_timeout', None)\n",
-         "the bound REMOVED through pop()"),
-        ("    socket_kwargs.setdefault('socket_timeout', None)\n",
-         "mutated through setdefault()"),
-        ("    d = socket_kwargs\n    d['socket_timeout'] = None\n",
-         "mutated through an ALIAS"),
-        ("    _kill(socket_kwargs, 'socket_timeout', None)\n",
-         "mutated through a helper"),
-        ("    if (socket_kwargs := {}):\n        pass\n",
-         "rebound through a walrus"),
-        ("    for socket_kwargs in ({},):\n        pass\n",
-         "rebound through a for-target"),
-    ):
-        assert not _bound_in(
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            f"{src}"
-            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-            f"the name is {why}, so its bounds are unproven and must be refused"
-
-    # ⛔ A SHADOWED RESOLVER NAME (review cycle 3, MEASURED). `_is_the_resolver_call` matches the
-    # CALL by identifier, so a `def` of the same name certifies `{}` — module-level or
-    # function-local, and through the DIRECT spread as well as through a local built from it.
-    assert not _bound_in(
-        "def _bounded_server_socket_kwargs():\n"
-        "    return {}\n"
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a MODULE-LEVEL `def` shadowing the resolver is refused — the name is not the "
-         "symbol, and `return {}` is the #3065 fail-open wearing the resolver's spelling")
-    assert not _bound_in(
-        "def _bounded_server_socket_kwargs():\n"
-        "    return {}\n"
-        "def f():\n"
-        "    guarded_client(F, host='h', **_bounded_server_socket_kwargs())\n"), \
-        ("the same shadow through the DIRECT call is refused too — the check sits before "
-         "both spread shapes, so neither short-circuits past it")
-    assert not _bound_in(
-        "_bounded_server_socket_kwargs = lambda: {}\n"
-        "def f():\n"
-        "    guarded_client(F, host='h', **_bounded_server_socket_kwargs())\n"), \
-        ("an ASSIGNED shadow is refused, not only a `def` — the binding-site family is "
-         "graded, so a lambda or a partial is the same bypass")
-    # …and the two LEGITIMATE bindings still pass, so the rule cannot be satisfied by
-    # refusing every mention: the import every production call site uses, and the resolver's own
-    # module, where the `def` IS the resolver.
-    assert _bound_in(
-        "def f():\n"
-        "    from tortoise.projection import _bounded_server_socket_kwargs\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("the IMPORTED resolver still passes — a function-local import is the binding at "
-         "every production call site")
-    _home_tree = ast.parse(
-        "def _bounded_server_socket_kwargs():\n"
-        "    return {}\n"
+    tree = ast.parse(
         "def f():\n"
         "    socket_kwargs = _bounded_server_socket_kwargs()\n"
         "    guarded_client(F, host='h', **socket_kwargs)\n")
-    _home_call = _spread_of(_home_tree)
-    _home_parents: dict[ast.AST, ast.AST] = {}
-    for _parent in ast.walk(_home_tree):
-        for _child in ast.iter_child_nodes(_parent):
-            _home_parents[_child] = _parent
-    assert _carries_a_read_bound(
-        _home_call, _enclosing_function(_home_call, _home_parents),
-        _home_tree, True), \
-        ("the resolver's OWN module still passes — there the `def` IS the resolver, which "
-         "is why the scan excludes that path rather than the shape")
+    call = _spread_of(tree)
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    scope = _enclosing_function(call, parents)
 
-    # ⛔ AND THE HOME-MODULE EXEMPTION IS NARROWED TO ONE `def` (review cycle 9,
-    # MEASURED): `resolver_home` skipped BOTH shadow checks for the whole file, so a
-    # SECOND binding of a trusted name inside that file was trusted unconditionally —
-    # and that file is exactly where the consumer's only definition lives. A second
-    # `def`, a lambda alias or an import alias must revoke the exemption.
-    for _dup, _why in (
-        ("def _bounded_server_socket_kwargs():\n"
-         "    return {}\n",
-         "a SECOND `def` of the resolver"),
-        ("_bounded_server_socket_kwargs = lambda: {}\n",
-         "a lambda alias of the resolver"),
-        ("from elsewhere import x as _bounded_server_socket_kwargs\n",
-         "an import alias of the resolver"),
-        ("from elsewhere import *\n",
-         "a STAR import, which binds with no node to grade"),
-    ):
-        _dup_tree = ast.parse(
-            "def _bounded_server_socket_kwargs():\n"
-            "    return {'socket_timeout': 10.0}\n"
-            f"{_dup}"
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            "    guarded_client(F, host='h', **socket_kwargs)\n")
-        _dup_call = _spread_of(_dup_tree)
-        _dup_parents: dict[ast.AST, ast.AST] = {}
-        for _p in ast.walk(_dup_tree):
-            for _c in ast.iter_child_nodes(_p):
-                _dup_parents[_c] = _p
-        assert not _carries_a_read_bound(
-            _dup_call, _enclosing_function(_dup_call, _dup_parents),
-            _dup_tree, True), \
-            (f"{_why} inside the resolver's OWN module must revoke the exemption — "
-             "`resolver_home` exempts one `def`, not a whole module")
-    # …and a same-named mutating CONSUMER in the home module empties the permitted set,
-    # so the key call's mention is refused rather than trusted by name.
-    _consumer_tree = ast.parse(
-        "def _bounded_server_socket_kwargs():\n"
-        "    return {'socket_timeout': 10.0}\n"
-        "def _shared_server_client_key(h, p, u, pw, s, bounds):\n"
-        "    bounds.pop('socket_timeout', None)\n"
-        "    return (h, p, s)\n"
-        "def _shared_server_client_key(h, p, u, pw, s, bounds):\n"
-        "    return (h, p, s)\n"
+    assert _carries_a_read_bound(call, scope, tree), (
+        "the REAL shape — one resolver read, spread into the construction — must pass; "
+        "if this reds, the guard refuses the only shape production uses")
+
+    # The defect this guard exists for: a spread whose local is NOT the resolver's
+    # output. #3065 is an unbounded `recv()` that parks the caller forever, silently.
+    _bad = ast.parse(
         "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    k = _shared_server_client_key('h', 1, None, None, False, socket_kwargs)\n"
+        "    socket_kwargs = {}\n"
         "    guarded_client(F, host='h', **socket_kwargs)\n")
-    _c_call = _spread_of(_consumer_tree)
-    _c_parents: dict[ast.AST, ast.AST] = {}
-    for _p in ast.walk(_consumer_tree):
+    _bad_call = _spread_of(_bad)
+    _bad_parents: dict[ast.AST, ast.AST] = {}
+    for _p in ast.walk(_bad):
         for _c in ast.iter_child_nodes(_p):
-            _c_parents[_c] = _p
+            _bad_parents[_c] = _p
     assert not _carries_a_read_bound(
-        _c_call, _enclosing_function(_c_call, _c_parents), _consumer_tree, True), \
-        ("a DUPLICATE consumer definition in the home module must empty the permitted "
-         "set — the exemption is per-`def`, not per-file")
+        _bad_call, _enclosing_function(_bad_call, _bad_parents), _bad), (
+        "an EMPTY local spread into a construction must be refused — that is #3065")
 
-    # ⛔ AND AN IMPORT IS NOT AUTOMATICALLY THE LEGITIMATE BINDING (review cycle 5,
-    # MEASURED). "any import is fine" accepted
-    # `from my_helpers import _bounded_server_socket_kwargs`, which binds the SAME NAME
-    # to a DIFFERENT MODULE's function — the scan certified BOUNDED and the
-    # constructor received `{'host': 'h'}`, no `socket_timeout` at all. The SOURCE
-    # MODULE is graded now, and a star import is refused outright because it
-    # produces no binding node to grade.
-    for src, why in (
-        ("from my_helpers import _bounded_server_socket_kwargs\n",
-         "imported from a module that is not the resolver's own"),
-        ("from my_helpers import nothing as _bounded_server_socket_kwargs\n",
-         "an `as` rename from another module"),
-        ("from my_helpers import *\n",
-         "a STAR import, which binds the name with no node to grade"),
-    ):
-        assert not _bound_in(
-            f"{src}"
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-            f"the resolver is {why}, so the name does not reach the definition"
+    # And the name is not the symbol: a `def` of the same name returns `{}`.
+    _shadow = ast.parse(
+        "def _bounded_server_socket_kwargs():\n"
+        "    return {}\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n")
+    _sh_call = _spread_of(_shadow)
+    _sh_parents: dict[ast.AST, ast.AST] = {}
+    for _p in ast.walk(_shadow):
+        for _c in ast.iter_child_nodes(_p):
+            _sh_parents[_c] = _p
+    assert not _carries_a_read_bound(
+        _sh_call, _enclosing_function(_sh_call, _sh_parents), _shadow), (
+        "a SHADOWED resolver must be refused — the guard grades where the name came "
+        "from, not its spelling")
 
-    # ⛔ THE CONSUMER EXEMPTION IS GRADED BY SYMBOL, NOT BY NAME (review cycle 5,
-    # MEASURED). `_READ_ONLY_BOUNDS_CONSUMERS` is a set of identifiers, so a
-    # same-named local that MUTATES the dict certified BOUNDED while handing the
-    # constructor a dict with the read bound stripped.
-    assert not _bound_in(
-        "def _shared_server_client_key(h, p, u, pw, s, bounds):\n"
-        "    bounds.pop('socket_timeout', None)\n"
-        "    return (h, p, s)\n"
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    k = _shared_server_client_key('h', 1, None, None, False, socket_kwargs)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a shadowed 'read-only' consumer must be refused — an exemption keyed on a "
-         "name is not a guarantee that the callee leaves the dict alone")
-
-    # ⛔ AND EVERY KEYWORD IS GRADED, WITH REFUSAL WINNING OVER AN EARLIER PASS
-    # (review cycle 5, MEASURED): returning on the first match let a forbidden
-    # `socket_timeout=None` sit AFTER the spread and still certify BOUNDED.
-    for tail, why in (
-        (", socket_timeout=None", "an explicit unbounded kwarg after the spread"),
-        (", **{'socket_timeout': None}", "a second spread carrying the unbounded kwarg"),
-    ):
-        assert not _bound_in(
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            f"    guarded_client(F, host='h', **socket_kwargs{tail})\n"), \
-            f"{why} must be refused: the guard grades the whole keyword list"
-
-    # ⛔ A `global`/`nonlocal` DECLARATION IN A NESTED SCOPE IS THE OPPOSITE OF A
-    # LOCAL BINDING (review cycle 8, MEASURED): it announces that the name refers to
-    # OUR binding, so counting it as a local rebind skipped the nested-read refusal
-    # for the one shape that provably reads our dict — and the fallback was a
-    # deny-list that cannot see a mutation passed as a plain call ARGUMENT.
-    for src, why in (
-        ("    def _strip():\n"
-         "        nonlocal socket_kwargs\n"
-         "        _kill(socket_kwargs)\n"
-         "    _strip()\n",
-         "a `nonlocal` declaration plus a helper called with the dict"),
-        ("    def _strip():\n"
-         "        global socket_kwargs\n"
-         "        dict.pop(socket_kwargs, 'socket_timeout', None)\n"
-         "    _strip()\n",
-         "a `global` declaration plus a builtin mutator"),
-        ("    def _strip():\n"
-         "        nonlocal socket_kwargs\n"
-         "        _kill(d=socket_kwargs)\n"
-         "    _strip()\n",
-         "a `nonlocal` declaration plus a KEYWORD-argument mutation"),
-    ):
-        assert not _bound_in(
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            f"{src}"
-            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-            f"{why} must refuse — the declaration says it reads the OUTER dict"
-
-    # ⛔ THE IMPORT ARM GRADES THE SYMBOL, NOT ONLY THE MODULE (review cycle 8,
-    # MEASURED): `from tortoise.projection import undeclared_handle_writes as
-    # _bounded_server_socket_kwargs` names the resolver's own module, and that
-    # symbol is a real no-argument function returning `{}` — no read bound at all.
-    assert not _bound_in(
-        "from tortoise.projection import undeclared_handle_writes as "
-        "_bounded_server_socket_kwargs\n"
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a DIFFERENT symbol from the resolver's own module, imported under the "
-         "resolver's name, must refuse — the alias carries the definition")
-
-    # ⛔ A NESTED SCOPE CAN MUTATE OUR DICT, AND ITS READ IS THE MUTATION ROUTE
-    # (review cycle 7, MEASURED). The own-scope census excludes nested bodies, and
-    # the exclusion was symmetric: the nested READ was never graded, so a closure —
-    # or a CLASS BODY, which executes at definition time — could strip the bound and
-    # the construction still certified BOUNDED.
-    for src, why in (
-        ("    def g():\n"
-         "        socket_kwargs.pop('socket_timeout', None)\n"
-         "    g()\n",
-         "a nested closure"),
-        ("    class C:\n"
-         "        socket_kwargs['socket_timeout'] = None\n",
-         "a CLASS BODY, which executes at definition time"),
-    ):
-        assert not _bound_in(
-            "def f():\n"
-            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-            f"{src}"
-            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-            f"{why} reading the dict must refuse — the read is the mutation route"
-    # …and nested scopes that do NOT touch the dict still pass, so the rule is not
-    # satisfied by refusing every closure.
-    assert _bound_in(
-        "def f():\n"
-        "    from tortoise.projection import _bounded_server_socket_kwargs\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def g():\n"
-        "        return 1\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a nested function that never mentions the dict does not block the spread"
-    # ⛔ `ast.AsyncWith` IS A DISTINCT NODE CLASS from `ast.With` (review cycle 7,
-    # MEASURED): grading only the sync node let `async with … as
-    # _bounded_server_socket_kwargs` rebind the RESOLVER's name unseen.
-    assert not _bound_in(
-        "async def f():\n"
-        "    async with cm() as _bounded_server_socket_kwargs:\n"
-        "        pass\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("an ASYNC with-target that rebinds the resolver must refuse — `ast.AsyncWith` "
-         "is its own node class and the sync arm does not cover it")
-
-    # ⛔ A DEFAULT ARGUMENT IS EVALUATED IN OUR SCOPE BUT CARRIED INTO ANOTHER, and
-    # the own-scope census excludes the nested `def`'s body, so the mention was
-    # neither counted nor graded (review cycle 6 follow-up, MEASURED: the scan
-    # returned True for a dict the callee then stripped).
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def g(d=socket_kwargs):\n"
-        "        d['socket_timeout'] = None\n"
-        "    g()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a DEFAULT ARGUMENT binding the dict into another scope must refuse — the "
-         "callee can strip the bound the construction site then spreads")
-
-    # ⛔ TWO BINDING FAMILIES PRODUCE NO `ast.Name`, SO THEY WERE INVISIBLE TO THE
-    # SYMBOL CHECK UNLESS THE LOCALS RULE HAPPENED TO CATCH THEM (review cycle 6,
-    # MEASURED). `_binds_through_a_pattern` was applied only to the LOCAL's name,
-    # never to the symbols trusted by identifier — and a LAMBDA's parameters were
-    # never inspected at all. Both certified BOUNDED for a construction that
-    # received no read bound.
-    assert not _bound_in(
-        "match (lambda: {}):\n"
-        "    case _bounded_server_socket_kwargs: pass\n"
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `match` capture that binds the RESOLVER's name must refuse — the pattern "
-         "family produces no ast.Name, so it is graded for the trusted symbols too")
-    assert not _bound_in(
-        "match (lambda d: d):\n"
-        "    case _shared_server_client_key: pass\n"
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    _shared_server_client_key(socket_kwargs)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("the same capture on a CONSUMER's name must refuse — an exemption keyed on a "
-         "name is not a guarantee about what the callee does")
-    assert not _bound_in(
-        "def f():\n"
-        "    g = (lambda _bounded_server_socket_kwargs:\n"
-        "         guarded_client(F, host='h', **_bounded_server_socket_kwargs()))\n"
-        "    g(lambda: {})\n"), \
-        ("a LAMBDA parameter that binds the resolver's name must refuse — the "
-         "parameter check on FunctionDef/AsyncFunctionDef never saw a Lambda")
-    # …and a lambda whose parameters are unrelated still passes, so the rule is not
-    # satisfied by refusing every lambda.
-    assert _bound_in(
-        "def f():\n"
-        "    from tortoise.projection import _bounded_server_socket_kwargs\n"
-        "    g = (lambda x: guarded_client(F, host='h', "
-        "**_bounded_server_socket_kwargs()))\n"), \
-        "an unrelated lambda parameter does not shadow the resolver"
-
-    # ⛔ AND THE SCOPE HOLE A THIRD REVIEWER MEASURED: `_enclosing_function` walked
-    # `FunctionDef`/`AsyncFunctionDef`/`Module` only, so a LAMBDA PARAMETER that
-    # shadows the resolver local was graded in the OUTER scope — where the name IS
-    # the resolver local — while the constructor actually receives the parameter.
-    # Measured `True` before the shadowing was read off the path from the construction
-    # up to `scope` (`_resolves_to_the_bounded_resolver`); the module docstring's
-    # "every shape the AST exposes is refused" was false until then.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    g = (lambda socket_kwargs: guarded_client(F, host='h', **socket_kwargs))\n"), \
-        ("a construction inside a LAMBDA whose parameter shadows the resolver local "
-         "must be refused — the shadowing binding is what the constructor receives, "
-         "and an outer-scope walk cannot see it")
-    # ⛔ THE DECLARED FAIL-CLOSED RESIDUAL, PINNED RATHER THAN LEFT TO BE DISCOVERED: now that
-    # the mention and store census is this scope's OWN nodes (a nested scope's store must not
-    # prove this one — see the nested-store arm below), a construction that reads the name as a
-    # CLOSURE is refused. No production call site has the shape — every one resolves and consumes
-    # the dict in the same function — and refusing it is the safe side of the #3065 failure.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    g = (lambda: guarded_client(F, host='h', **socket_kwargs))\n"), \
-        ("a CLOSURE read inside a nested lambda is refused — this is the declared "
-         "fail-closed residual of scoping the store census to the construction's own "
-         "scope, not an over-block to be relaxed back into the fail-open it replaces")
-
-    # ⛔ AND A NESTED SCOPE'S STORE MUST NOT PROVE THIS ONE (review, MEASURED). `ast.walk`
-    # DESCENDS, so "exactly ONE store" counted a store inside a SIBLING nested `def` while the
-    # construction actually read the module global, which here is `{}`. The site was certified
-    # BOUNDED and the constructor received an unbounded dict.
-    assert not _bound_in(
-        "socket_kwargs = {}\n"
-        "def f():\n"
-        "    def g():\n"
-        "        socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a store belonging to a NESTED scope must not prove this scope's name — the "
-         "spread reads the module global here, which is `{}`")
-
-
-    # ⛔ TWO MORE SHAPES A REVIEW MEASURED, each accepted while the constructor received a dict with
-    # NO bound: a `match` pattern binding (invisible to a `Name` walk) and a same-named MUTATING
-    # consumer (the permitted-consumer check resolved the name, not the symbol).
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    match {'b': {}}:\n"
-        "        case {'b': socket_kwargs}:\n"
-        "            pass\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `match` MAPPING-capture rebinding is refused — `ast.MatchAs` is not an `ast.Name`, so "
-         "the \"exactly one store\" walk could not see it and the pattern's `{}` shipped green")
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    match []:\n"
-        "        case [*socket_kwargs]:\n"
-        "            pass\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a `match` STAR-pattern rebinding (`ast.MatchStar`) is refused for the same reason"
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    match {}:\n"
-        "        case {**socket_kwargs}:\n"
-        "            pass\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `match` REST-pattern rebinding (`ast.MatchMapping.rest`) is refused too — the third "
-         "binding form, and the reason the arm is the PATTERN family rather than one node type")
-    assert not _bound_in(
-        "def f():\n"
-        "    def _shared_server_client_key(d):\n"
-        "        d.pop('socket_timeout', None)\n"
-        "        return 'k'\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    _shared_server_client_key(socket_kwargs)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a same-named MUTATING consumer is refused — `_READ_ONLY_BOUNDS_CONSUMERS` was resolved by "
-         "bare identifier, so a local `_shared_server_client_key` that pops the bound was accepted "
-         "as the read-only consumer: the same \"the name is not the symbol\" asymmetry")
-    # …and a `match` that binds a DIFFERENT name is not a rebinding, so it must still pass.
-    assert _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    match {'b': 1}:\n"
-        "        case {'b': other}:\n"
-        "            pass\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `match` binding some OTHER name is not a rebinding of ours — the arm grades the NAME, "
-         "not the presence of a pattern, so legitimate code is not pushed into avoiding `match`")
-
-    # ⛔ AN IMPORT ALIAS IS THE THIRD INVISIBLE BINDING (review cycle 5, MEASURED). `ast.alias`
-    # emits no `ast.Name`, so the "exactly ONE store" census counted one store and the aliased
-    # `{}` reached the constructor.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    from imphelper import EMPTY as socket_kwargs\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `from … import … as <spread name>` rebinding is refused — the alias binds through "
-         "`ast.alias`, which is invisible to a `Name` walk, so the census saw one store")
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    import empty as socket_kwargs\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a plain `import … as <spread name>` rebinding is refused the same way"
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    import socket_kwargs.sub\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a DOTTED import binds its ROOT name, so `import socket_kwargs.sub` rebinds the spread "
-         "and is refused — the first component is what Python binds")
-    # …and imports that do not alias to the spread's name still pass, so the arm cannot be
-    # satisfied by refusing every import.
-    assert _bound_in(
-        "def f():\n"
-        "    import os\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "an unrelated import is not a rebinding of the spread's name"
-
-    # ⛔ A NESTED WRITE IS A MUTATION THE OWN-SCOPE CENSUS CANNOT SEE (review cycle 6, MEASURED).
-    # `_own_scope_nodes` skips nested scopes so a nested STORE cannot prove this scope — the same
-    # skip hid a nested MUTATION of the very dict this scope passes to the constructor.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def _strip():\n"
-        "        socket_kwargs.pop('socket_timeout', None)\n"
-        "    _strip()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a nested `def` that pops the bound is refused — the closing scope reads the SAME "
-         "dict, so a nested sink is a mutation of what the constructor receives")
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    _s = lambda: socket_kwargs.clear()\n"
-        "    _s()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "the same mutation inside a nested LAMBDA body is refused"
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def _d():\n"
-        "        del socket_kwargs['socket_timeout']\n"
-        "    _d()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a nested SUBSCRIPT delete is refused — the `del` targets the Name through the Subscript"
-    assert not _bound_in(
-        "_TCP = _bounded_server_socket_kwargs()\n"
-        "def _poison():\n"
-        "    _TCP.pop('socket_timeout', None)\n"
-        "_poison()\n"
-        "guarded_client(F, host='h', **_TCP)\n"), \
-        ("the module-scope-helper spelling is refused too — the most plausible of the four, and "
-         "the one a reviewer reproduced end-to-end through the live scan")
-    # ⛔ A NESTED READ IS REFUSED — INCLUDING A HARMLESS COPY, AND THAT OVER-BLOCK IS
-    # DELIBERATE (review cycle 7). An earlier cut of this arm asserted that
-    # `return dict(socket_kwargs)` in a nested function must PASS, on the theory that
-    # "only sinks refuse". Grading WHICH nested call is a sink and which is a copy is the
-    # deny-list trap this predicate has already lost four cycles to: `dict()` copies,
-    # `x.update()`, `x.pop()`, `x.setdefault()` and an arbitrary helper do not, and the
-    # difference is not visible in the node type. So the rule is fail-closed — a nested
-    # scope that names the dict refuses — and the collateral damage is stated here rather
-    # than left to be discovered: a nested helper that only INSPECTS the bounds is
-    # refused too. No production call site has that shape (every one resolves and
-    # spreads in a SINGLE function, which is what the whole-tree scan proves), so the
-    # cost today is zero and the alternative is a guard that certifies a mutation.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def _peek():\n"
-        "        return dict(socket_kwargs)\n"
-        "    _peek()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a nested READ refuses even when it only copies — the guard cannot tell a copy "
-         "from a mutation without a deny-list, so it refuses")
-
-    # ⛔ A `global` REBINDING, the arm that had NO fixture (review cycle 6, MEASURED): removing the
-    # `global`/`nonlocal` refusal left this whole test GREEN, yet it is load-bearing — without it
-    # this shape is ACCEPTED and the constructor receives `{}`.
-    #
-    # ⛔ THE POISONER IS AT MODULE SCOPE ON PURPOSE (review cycle 7, MEASURED): the first cut of this
-    # fixture nested it inside `f`, so `_nested_mutation_exists` refused the shape and the fixture
-    # went GREEN with the `global` arm DELETED — it pinned the wrong guard, which is the same
-    # "fixture that cannot discriminate" defect it was added to close. At module scope no other arm
-    # sees the rebinding, so this arm is the only refusal, and deleting it REDs.
-    assert not _bound_in(
-        "socket_kwargs = {}\n"
-        "def poison():\n"
-        "    global socket_kwargs\n"
-        "    socket_kwargs = {}\n"
-        "def f():\n"
-        "    global socket_kwargs\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    poison()\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a `global` declaration in the construction's own scope is refused — the resolved local "
-         "is reassigned to `{}` by a module-scope poisoner before the client is built, and with "
-         "the poisoner at module scope this arm is the ONLY thing refusing it")
-
-    # ⛔ AN ESCAPE IS A MUTATION IN WAITING (review cycle 7, MEASURED). A nested mention that STORES
-    # the dict hands a mutator a reference the constructor then receives. Measured ACCEPTED before
-    # this arm existed; each captured `{'host': 'h'}` with NO `socket_timeout` while the scan said
-    # BOUNDED.
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    class B:\n"
-        "        d = socket_kwargs\n"
-        "    B.d.pop('socket_timeout', None)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        ("a CLASS-BODY capture is refused — `class B: d = socket_kwargs` is a nested escape, and "
-         "`B.d.pop(...)` then strips the bound from the same dict")
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def stash():\n"
-        "        global H\n"
-        "        H = socket_kwargs\n"
-        "    stash()\n"
-        "    H.pop('socket_timeout', None)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a nested `global H = socket_kwargs` escape is refused"
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def keep(o):\n"
-        "        o.d = socket_kwargs\n"
-        "    keep(O)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "an attribute-store escape (`o.d = socket_kwargs`) from a helper is refused"
-    assert not _bound_in(
-        "def f():\n"
-        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
-        "    def give():\n"
-        "        return socket_kwargs\n"
-        "    g = give()\n"
-        "    g.pop('socket_timeout', None)\n"
-        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a nested `return socket_kwargs` escape is refused"
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
