@@ -169,11 +169,12 @@ version: 1
 #
 # ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE: the pool's
-# delta over `origin/main` is EMPTY. This branch added `tests/test_14984_certified_census.py`,
-# `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` when `main` had none of
-# them; `main` has since registered all three itself, so the fold ADOPTS `main`'s rows and DROPS the
-# duplicates a `merge=union` fold of the two lists leaves behind (`--integrity` reds a duplicate
-# entry, and it redded here before this fold deduped them) rather than crediting them to this lane.
+# delta over `origin/main` is EMPTY. This branch's OWN registration was
+# `tests/test_15097_one_walk.py` (`4baad377cd`); the sibling rows
+# `tests/test_14984_certified_census.py` and `tests/test_core_state_decls_11927.py` are `main`'s
+# (`#15125`, `e297d88745`), so the fold ADOPTS `main`'s rows and DROPS the duplicates a
+# `merge=union` fold of the two lists leaves behind (`--integrity` reds a duplicate entry, and it
+# redded here before this fold deduped them) rather than crediting them to this lane.
 # `#15097` / `#11927` landed on `main` with no registration at all, which left the required
 # `manifest-integrity` red on `main` and on every PR through a missing classification, not a code
 # failure; that class is #11978's, recorded there, and `main` is where the repair landed.
@@ -231,7 +232,10 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (EMPTY: `main`
-# registers all three of the rows this lane had added, so `set(fast_pool(head)) - set(fast_pool(main))`
+# carries ALL THREE registrations itself — `e297d88745` (`#15125`) added the
+# `test_14984_certified_census.py` and `test_core_state_decls_11927.py` rows, and the
+# `test_15097_one_walk.py` row is this branch's own `4baad377cd` — so
+# `set(fast_pool(head)) - set(fast_pool(main))`
 # is `[]` in both directions and this fold ADOPTS `main`'s rows). A second statement of the same span
 # is how this block came to assert one delta twice, in disagreement, with no arm grading either: the
 # exact rot class it polices, so it is not restated here.
@@ -14911,7 +14915,7 @@ durations:
   # `durations` coverage below the 90% floor (#3400). Do NOT substitute a
   # measured-on-this-box timing; the weight is a shard-layout input that must
   # model CI, not this box.
-  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ The `core` REGISTRATION above is `main`'s (`#15125`); the row THIS PR adds is the weight, because a registered file with no `durations` key lowers coverage below the 90% floor. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
+  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ The `core` REGISTRATION above is `main`'s (`#15125`); the row THIS PR adds is the WEIGHT, because a registered fast file carrying no `durations` key is packed at the header default while the map states no reading for it — the row is where that reading will land. (Not a coverage-floor rescue: measured on `origin/main`'s manifest the map is at 98.76 % with this file row-less, against a `DURATION_COVERAGE_MIN` of 0.9, so nothing was under the floor.) `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_status_folds_2729.py: 3.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.9
   test_pack_state.py: 7.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 7.6
   # #9068: this row is REQUIRED, not cosmetic — the file is new to the fast pool
