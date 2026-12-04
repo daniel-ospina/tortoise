@@ -1496,22 +1496,29 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # re-derived per row on the live file with `grep -nF`, never by adding to a
     # previous number — the SYMBOLS are unchanged, only the lines.
     # ⛔ AND A SEVENTH, from #10893 (this branch): its `shared_server_client` seam, its
-    # comment block and the shared-client skip in `register_gc_close` are a net **+285**
+    # comment block, the fork hook and the shared-client skip in `register_gc_close` are
+    # a net **+324**
     # lines ABOVE all three rows (a further +9 lands BELOW them, in `close()`), so the
-    # rows moved +285 while the file total moved +294 (24149 -> 24443); `21292`/`21735`/`22177` are
-    # `21581`/`22024`/`22466` here. Re-derived per row on the live file with `grep -nF`,
-    # never by adding 285 to a previous number — the SYMBOLS are unchanged, only the
-    # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15109 by the same insertion, re-derived by
+    # rows moved +324 while the file total moved +333 (24149 -> 24482); `21292`/`21735`/`22177` are
+    # `21616`/`22059`/`22501` here. Re-derived per row on the live file with `grep -nF`,
+    # never by adding 324 to a previous number — the SYMBOLS are unchanged, only the
+    # lines. ⛔ An earlier cut of THIS paragraph stated `+285` / `+294 (24149 -> 24443)`,
+    # which is a CARRIED figure rather than a measured one: the three deltas are
+    # `21616-21292`, `22059-21735` and `22501-22177` = 324 each, and the totals
+    # `git show HEAD:… | wc -l` minus `git show origin/main:… | wc -l` = 24482 - 24149
+    # = 333. The PINNED values were right and are unchanged; only the arithmetic beside
+    # them was stale, which is this paragraph's own rot class. The fourth fragment
+    # — the `# Ensure pointKind is present` comment the
+    # capstone probe cites — moved 14820 -> 15144 by the same insertion, re-derived by
     # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
     # TWO carriers and moved TOGETHER, which is the rule the hops above state.
-    ("tortoise/projection/__init__.py", 21581, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21581`"),
-    ("tortoise/projection/__init__.py", 22024, "def _create_fulltext_index(",
-     "`:22024`"),
-    ("tortoise/projection/__init__.py", 22466,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22466`"),
+    ("tortoise/projection/__init__.py", 21616, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21616`"),
+    ("tortoise/projection/__init__.py", 22059, "def _create_fulltext_index(",
+     "`:22059`"),
+    ("tortoise/projection/__init__.py", 22501,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22501`"),
 )
 
 

@@ -455,7 +455,13 @@ def _live_uri():
 #: "ONE command of slack" this note used to claim: it now leaves seven, and it is
 #: deliberately NOT tightened, because tightening it would red an engine that
 #: answers the vector procedure differently (the reason it was 12) on the very
-#: shape that is now legitimate. What this arm still guarantees is the property
+#: shape that is now legitimate. ⛔ THE FRESH-CLIENT SHAPE IS NOT LEFT TO THAT
+#: ARGUMENT: the arm below resets the cache and measures a NEW client against
+#: `_GRAPH` ONCE IT EXISTS, bounded by `_FRESH_CLIENT_OPEN_MAX` — the shape a
+#: restarted process pays on its first request, which is the one #10893 moved
+#: (the 40 in the enumeration is a BRAND-NEW graph and is INDEX CREATION, so it
+#: is recorded rather than bounded here). What this arm still
+#: guarantees is the property
 #: it was written for and the one #10893 must not regress: the open stays
 #: GRAPH-BOUNDED (no unbounded fan-out per request) and the read stays ONE round
 #: trip. The "a fresh client per request" regression is pinned where it belongs,
@@ -474,6 +480,24 @@ def _live_uri():
 #: the bound cannot be misread as "a projection open does no graph-proportional
 #: work".
 _OPEN_ROUND_TRIPS_MAX = 12
+
+#: Bound on the FRESH-CLIENT open — a `reset_shared_server_clients()` then a new
+#: construction against a graph that ALREADY EXISTS — which is the shape a
+#: restarted process pays on its first request. MEASURED on this lane: **10** wire
+#: commands, `CLIENT`×2 + `INFO`×2 + `MODULE` + `GRAPH.QUERY`×5. The bound is 16 to
+#: leave ~60% headroom for an engine whose index probe issues a different number of
+#: `GRAPH.QUERY`s, which is the same reason `_OPEN_ROUND_TRIPS_MAX` is not 5.
+#:
+#: ⛔ IT GRADES THE FRESH CLIENT, DELIBERATELY NOT A BRAND-NEW GRAPH. That shape is
+#: **40** commands and is dominated by INDEX CREATION for a graph that does not
+#: exist yet — engine work paid once per graph's LIFETIME, not per process, and
+#: measuring it here would make this arm depend on whether an earlier test in the
+#: module had already created `_GRAPH` (measured: the same code path answers 10 on
+#: an existing graph and 40 on a new one). A bound that flips with test ORDER is
+#: exactly the order-dependent flake this file has been burned by, so the arm is
+#: pinned to the deterministic shape and the enumeration above keeps the 40 as
+#: the RECORD it is.
+_FRESH_CLIENT_OPEN_MAX = 16
 
 
 @pytest.mark.skipif(not FALKORDB_AVAILABLE,
@@ -575,6 +599,28 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
     assert offending == [], (
         "a projection open issued an aggregating graph query, which scans the "
         f"tenant's whole graph on every request: {offending!r}")
+
+    # ⛔ THE FRESH-CLIENT SHAPE IS GRADED TOO, and it is placed HERE on purpose:
+    # `_GRAPH` is warm and EXISTS by this point (the arms above queried it), so the
+    # count below is deterministic rather than dependent on whether an earlier test
+    # in this module happened to create the graph. See `_FRESH_CLIENT_OPEN_MAX`.
+    reset_shared_server_clients()
+    fresh_before = len(sent)
+    fresh = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
+    fresh_pool = fresh.db.connection.connection_pool
+    fresh_sends = _sends_on_pool(sent[fresh_before:], fresh_pool)
+    assert fresh_sends, (
+        "the attribution found NO command on the fresh client's own pool, so this "
+        "arm cannot measure the shape it names (the same empty-open class the "
+        "steady-state arm guards above). Pools in the window were "
+        f"{sorted({id(s[2]) for s in sent[fresh_before:]})!r} and the "
+        f"projection's is {id(fresh_pool)}.")
+    assert len(fresh_sends) <= _FRESH_CLIENT_OPEN_MAX, (
+        f"a FRESH-CLIENT projection open (new client, EXISTING graph) issued "
+        f"{len(fresh_sends)} wire commands (bound {_FRESH_CLIENT_OPEN_MAX}): "
+        f"{[s[0] for s in fresh_sends]!r}. Measured at 10 on this lane — the "
+        "protocol prefix once, then the graph-bounded work; growth here is the "
+        "per-request transport cost coming back (#10893, #13722).")
 
 
 #: The two node counts of the SCALING differential, and the two graphs they

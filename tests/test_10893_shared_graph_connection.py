@@ -28,6 +28,8 @@ could corrupt data rather than merely fail:
 * the SOCKET BOUND — a client built under another lane's `socket_timeout` would
   silently apply someone else's budget (#2969's property).
 """
+import os
+
 import pytest
 
 from tortoise import projection as proj_mod
@@ -446,3 +448,45 @@ def test_reset_closes_what_it_forgets(fake_clients):
     assert client.closed is True, "reset must disconnect what it forgets"
     assert proj_mod.shared_server_client("graph.example", 6379,
                                          ssl=False) is not client
+
+
+# ── #10893 review cycle 9, P2-4: the cache lock is fork-safe ────────────────
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX only — no os.fork")
+def test_a_forked_child_is_not_blocked_by_an_inherited_cache_lock():
+    """A child forked while a peer thread held the lock must still construct.
+
+    Without `os.register_at_fork(after_in_child=…)` the child inherits
+    `_SHARED_SERVER_LOCK` LOCKED with no owner in the new process, and the
+    `acquire()` under it has no timeout — so every host-mode
+    `FalkorProjection.__init__` in the child blocks forever. This arm holds the
+    lock across `os.fork()` and asserts the child can take it, which is the
+    only shape that discriminates: replacing the lock on a lock nobody holds
+    would pass whether or not the hook exists.
+
+    Child exit codes: `0` took the lock · `3` timed out on it (the defect) ·
+    `4` raised. The parent asserts on the code rather than on `_exit` output,
+    because a forked child must not run pytest's own teardown.
+
+    The map is NOT cleared by the hook and is not asserted empty here — see
+    that hook's docstring: `redis.connection.ConnectionPool._checkpid` (7.4.1)
+    already `reset()`s an inherited pool on the first `get_connection()` in the
+    child, so an inherited client cannot drive the parent's socket.
+    """
+    proj_mod._SHARED_SERVER_LOCK.acquire()
+    try:
+        pid = os.fork()
+        if pid == 0:                             # pragma: no cover - child
+            try:
+                os._exit(0 if proj_mod._SHARED_SERVER_LOCK.acquire(timeout=5) else 3)
+            except BaseException:
+                os._exit(4)
+        _, status = os.waitpid(pid, 0)
+    finally:
+        proj_mod._SHARED_SERVER_LOCK.release()
+    code = os.waitstatus_to_exitcode(status)
+    assert code == 0, (
+        "the forked child could not acquire the shared-client lock (exit "
+        f"{code}: 3 = timed out, 4 = raised). A child forked while a peer "
+        "thread held it inherits the lock LOCKED, so every host-mode "
+        "projection in the child blocks forever — register an "
+        "`os.register_at_fork(after_in_child=…)` hook that REPLACES it.")

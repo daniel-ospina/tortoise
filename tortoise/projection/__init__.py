@@ -376,6 +376,41 @@ def _no_server_retry():
 # lock, CONSTRUCT outside it, then publish first-wins under the lock.
 _SHARED_SERVER_CLIENTS: dict[tuple, Any] = {}
 _SHARED_SERVER_LOCK = threading.Lock()
+
+
+def _reinit_shared_server_lock_after_fork() -> None:
+    """Replace the cache lock in a forked child (#10893 review cycle 9, P2-4).
+
+    A child forked while a peer thread held `_SHARED_SERVER_LOCK` inherits it
+    LOCKED, with no owner in the new process — and `Lock.acquire()` here has no
+    timeout, on `FalkorProjection.__init__`'s host path, so every host-mode
+    projection in the child would block FOREVER. Replaced rather than acquired:
+    the thread holding it did not survive the fork.
+
+    This is the convention every other module-level lock in this repo already
+    follows — `projection_worker._WORKER_LOCK` (whose docstring prices exactly
+    this hazard), `log.py`, `monitoring.py`, `embedded_lifecycle.py` — and
+    `tests/test_5612_journal_append_serialization.py` pins the class.
+
+    ⛔ THE MAP IS DELIBERATELY NOT CLEARED, and that is a MEASUREMENT rather
+    than an omission. An inherited client cannot drive the parent's sockets:
+    `redis.connection.ConnectionPool._checkpid` (redis 7.4.1) compares the
+    pool's pid to `os.getpid()` on every `get_connection()` and `reset()`s the
+    pool when they differ, so the child makes all-new connections; and
+    `Connection.disconnect` gates `conn_sock.shutdown()` on
+    `os.getpid() == self.pid`, so a child closing an inherited connection only
+    closes its own fd. redis-py even guards its own `_fork_lock` against the
+    inherited-locked-lock hazard above with a 5 s timeout and
+    `ChildDeadlockedError` — which is this defect, recognised one layer down.
+    Clearing the map would rebuild a cache the vendor already re-derives
+    safely, so the hook touches the lock only.
+    """
+    global _SHARED_SERVER_LOCK
+    _SHARED_SERVER_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):         # pragma: no branch - platform
+    os.register_at_fork(after_in_child=_reinit_shared_server_lock_after_fork)
 #: Set on a client the cache PUBLISHED. A projection built on one leaves its
 #: pool open (`close()`), because the pool outlives the request.
 _SHARED_CLIENT_MARKER = "_tortoise_shared_pool"
