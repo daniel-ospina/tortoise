@@ -157,6 +157,45 @@ def test_the_sweep_refuses_an_id_shaped_org_pointer():
         org_graph_name(_FakeSource(org_graph_name=GID, graphs=[]), ORG)
 
 
+def test_the_sweep_default_pointer_states_the_embedded_id_residual():
+    """The DEFAULT pointer claims no graph id, so the embedded-id refusal does
+    not apply there — and the CUSTOM arm, which DOES claim one, refuses.
+
+    ⛔ BOTH HALVES ARE PINNED TOGETHER, and that is the point. The default arm's
+    comment used to claim the embedded-foreign case was "refused by the same
+    call"; it is not, because `org_graph_name` passes `graph_id=None` and
+    `assert_tenant_locator` returns before its embedded check. It cannot be
+    applied honestly there: the pointer is SYNTHESIZED for orgs with no
+    `kind='default'` row at all (pre-`#2083`), and for a post-#3543 tenant the
+    legitimate default IS `org_{org}_{gid}` (`moved_default_namespace`), so with
+    no claimed id the guard cannot tell this tenant's own embedding from a
+    foreign one. Asserting only the custom refusal would let that comment drift
+    back to claiming a guard it does not apply; asserting only the acceptance
+    would read as a fail-open instead of a deliberate, bounded residual. So the
+    two arms are asserted against the SAME namespace, and the difference between
+    them is exactly the claimed id.
+    """
+    from tortoise.backup_sweep import _sweep_graph_list, org_graph_name
+
+    foreign = "org_othertenant_g_ffffffffffffffff"
+    # 1. The default pointer: ACCEPTED, because no graph id is claimed here.
+    assert org_graph_name(
+        _FakeSource(org_graph_name=foreign, graphs=[]), ORG) == foreign
+    # 2. The SAME namespace on a custom row: REFUSED, because the row claims `GID`
+    #    and the name embeds a different one.
+    source = _FakeSource(org_graph_name=f"org_{ORG}",
+                         graphs=[{"graph_id": GID, "kind": "custom",
+                                  "namespace": foreign}])
+    rows = _sweep_graph_list(source, ORG)
+    custom = [r for r in rows if r.get("graph_id") == GID]
+    assert custom and custom[0].get("_invalid") is True
+    assert custom[0]["graph_name"] == ""
+    # 3. And the default row the list ships is the seam's own value, unreplaced —
+    #    the sweep never guesses a name for a pointer it cannot validate.
+    default_row = [r for r in rows if r.get("graph_id") == "default"]
+    assert default_row and default_row[0]["graph_name"] == f"org_{ORG}"
+
+
 # ── helpers ────────────────────────────────────────────────────────────────
 class _Const:
     """A one-value stand-in for a ContextVar (`.get()` only)."""

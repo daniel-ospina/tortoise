@@ -1277,8 +1277,23 @@ def org_graph_name(source, org_id: str) -> str:
         # write path could open — otherwise the backup archives a graph nobody
         # reads (or, worse, is refused for a graph the fleet does read). Fail
         # closed: a control-plane value that is a graph ID is a row defect for a
-        # human, never a dump target. A namespace that EMBEDS a DIFFERENT graph's
-        # id is the same class of defect and is refused by the same call.
+        # human, never a dump target.
+        # ⛔ The EMBEDDED-foreign-id refusal is deliberately NOT applied here, and
+        # an earlier cut of this comment claimed it was "refused by the same call",
+        # which is false: `graph_id=None` makes `assert_tenant_locator` return
+        # before its embedded check. It cannot be applied HONESTLY at this seam,
+        # because this pointer claims no graph id — it is synthesized for orgs that
+        # have no `kind='default'` row at all (pre-`#2083`), while for a post-#3543
+        # tenant the legitimate default IS `org_{org}_{gid}` (see
+        # `supabase_control.moved_default_namespace`). Without a claimed id the
+        # guard cannot tell this tenant's own embedding from a foreign one, so
+        # refusing "any embedded id" here would refuse live tenants to close a
+        # defect that is repaired in the row. That residual is stated in
+        # `graph_identity.assert_tenant_locator`'s own docstring ("a foreign
+        # locator with an ABSENT or MATCHING id, and a foreign bare default, are
+        # not refused here") and pinned by
+        # `tests/test_15138_graph_topology.py::test_the_sweep_default_pointer_states_the_embedded_id_residual`.
+        # The CUSTOM arm below DOES refuse it, because there the row claims a gid.
         return _assert_dumpable_namespace(str(graph_name), org_id=org_id,
                                           graph_id=None)
     return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id, graph_id=None)
@@ -2890,7 +2905,8 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     if invalid_seen:
         raise ValueError(
             f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
-            f"not a storage name (it is shaped like a graph ID), so the sweep "
+            f"not a storage name for THIS graph (it is either shaped like a graph "
+            f"ID or it embeds another graph's id), so the sweep "
             f"cannot dump or measure it -- repair that row first (#15138)")
     raise ValueError(
         f"graph {graph_id!r} is not an active graph of team {org_id} "

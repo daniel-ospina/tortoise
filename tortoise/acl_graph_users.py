@@ -232,8 +232,17 @@ def _graph_namespace(org_id: str, graph_id: str, *,
                     declared: str | None = None) -> str:
     """The FalkorDB graph name the ACL pattern must match.
 
-    ONE derivation (`tortoise.graph_identity`), shared with the write path, the
-    backup sweep and the storage meter (#15138). Before this, the ACL DERIVED
+    ONE derivation of the locator (`tortoise.graph_identity`), used HERE first
+    (#15138). ⛔ This docstring used to say it was "shared with the write path, the
+    backup sweep and the storage meter", which is false and is the overclaim the
+    runbook §7 item 1 also carried: `namespace_for` has exactly ONE production
+    caller — this function — while the write path resolves through
+    `supabase_control._graph_namespace_for`, the sweep's default pointer reads
+    `organizations.graph_name` itself, and those seams share the module's
+    *guards*, not its derivation. Unifying the call sites is §7.5's outstanding
+    work, not a claim this module can make.
+
+    Before this, the ACL DERIVED
     `org_{org_id}_{graph_id}` while the write path READ `graphs.namespace` — the
     two agree on every row this repo mints and disagree on a stored pre-#3543
     `team_{org_id}_{gid}` row, which `moved_default_namespace` states is still

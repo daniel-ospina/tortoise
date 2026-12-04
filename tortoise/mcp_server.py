@@ -3179,12 +3179,31 @@ def _dispatch_graph_name() -> str:
             or f"org_{_current_org_id.get()}")
     # #15138: the fourth open seam, and the one that names its graph ITSELF for a
     # handler (`tortoise_entity_profile` / `tortoise_traverse` hand this straight
-    # to `navigation`'s `db.select_graph`). Same guard as `_get_org_sdk` and
-    # `hosted_api._data_graph_name`, so a handler cannot address a graph the SDK
-    # would refuse — a name shaped like a graph ID is never a graph.
-    from tortoise.graph_identity import assert_openable_graph_name
+    # to `navigation`'s `db.select_graph`). It takes the SAME guard as
+    # `_get_org_sdk` and `hosted_api._data_graph_name` — `assert_tenant_locator`,
+    # which is BOTH refusals, not the id shape alone. ⛔ The id-only guard that
+    # stood here was still a fail-open one shape over: a namespace that EMBEDS a
+    # DIFFERENT graph's id is not id-shaped, so it passed while the ACL fell back
+    # to this tenant's derived pattern — an MCP write landing on graph A and filed
+    # under graph B. `_current_org_id` / `_current_graph_id` are already imported
+    # above, so the ids this seam needs are in hand (a `None` graph id — the
+    # default-graph context — behaves exactly as before; `assert_tenant_locator`
+    # states that residual).
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
 
-    return assert_openable_graph_name(name, where="mcp_server._dispatch_graph_name")
+    try:
+        return assert_tenant_locator(
+            name, org_id=str(_current_org_id.get() or ""),
+            graph_id=_current_graph_id.get(),
+            where="mcp_server._dispatch_graph_name")
+    except GraphIdentityError as exc:
+        # Refused as an AUTHORIZATION failure for the same reason `_get_org_sdk`
+        # does: the row's namespace is defective, and the sanctioned repair is to
+        # fix the row, never to serve a graph no other surface can name.
+        raise AuthorizationError(
+            "This request names a graph whose stored name is not a storage "
+            f"namespace this workspace may open ({exc}). The graph row needs "
+            "repair before this call can be served.") from exc
 
 
 async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None, *,

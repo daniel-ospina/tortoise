@@ -586,7 +586,8 @@ scheme.**
    Measured: `namespace_for` has exactly ONE production caller today
    (`acl_graph_users._graph_namespace`, `tortoise/acl_graph_users.py:264`); the write path resolves
    through `supabase_control._graph_namespace_for`, the backup sweep's DEFAULT pointer is still its
-   own `organizations.graph_name` reader (§7.4.1), and the census consumes only the id-shape guard
+   own `organizations.graph_name` reader (§7.5's last bullet), and the census consumes only the
+   id-shape guard
    (`is_graph_id_shaped`). What the shared module buys TODAY is that these readers agree on the
    legal SHAPES and refuse an id-shaped name — not that they share one call. The two legal shapes
    are `org_{org_id}` and `org_{org_id}_{gid}`; a name shaped like a graph **id**
@@ -726,7 +727,10 @@ graph name. The decisive rows, so the next lane does not re-derive them:
 - **A third opener exists for `tortoise_entity_profile` / `tortoise_traverse`**:
   `mcp_server._dispatch_graph_name` returns the credential's namespace **verbatim**
   (or `f"org_{org}"`) and `navigation` hands it to `db.select_graph` — a path
-  `_get_org_sdk`'s scoping cannot reach. It now validates through the same guard.
+  `_get_org_sdk`'s scoping cannot reach. It now validates through the same guard,
+  `assert_tenant_locator` (BOTH refusals — an earlier cut of this line said "the
+  same guard" while the code called the id-shape-only one, which let a namespace
+  embedding a FOREIGN graph id through).
 - **`hosted_backup.create_backup` does not compare its `graph_name` argument to
   the projection it dumps** (`tortoise/hosted_backup.py:2396-2402`). The SWEEP is
   coherent (it opens `select_graph(graph_name)` and passes that same name), so the

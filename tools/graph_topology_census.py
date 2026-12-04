@@ -14,7 +14,12 @@ This tool answers the question the decision needs, per graph, with LIVE counts:
     for each graph on the FalkorDB instance:
         is it REACHABLE by the write path's namespace (an owning org)?
         is it in the set `backup_sweep._sweep_graph_list` dumps and meters?
-        how many nodes does it hold, and how much memory?
+        how many nodes does it hold?
+
+    ⛔ NOT "how much memory": FalkorDB has no PER-GRAPH memory figure (only an
+    instance-wide `INFO memory`), so the report carries `instance_used_memory` and
+    NO per-row memory key. This line promised one until the #15138 review caught
+    it — a column nobody could measure reads as a measured zero.
 
 The buckets are named in the vocabulary the decision uses (`SWEPT`,
 `BLIND_SPOT`, `UNRESOLVED`, `SWEEP_UNREADABLE`) and exported, so a test asserts
