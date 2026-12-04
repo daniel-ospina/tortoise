@@ -249,10 +249,19 @@ def _get_org_sdk() -> TortoiseSDK:
             ns = assert_tenant_locator(
                 ns, org_id=org_id, graph_id=gid, where="mcp_auth._get_org_sdk")
         except GraphIdentityError as exc:
+            # ⛔ The REFUSAL is caller-visible (it becomes an `auth_error` result);
+            # the DIAGNOSIS is not. `exc` names the offending namespace verbatim,
+            # and for the embedded-foreign-id row this guard exists to refuse, that
+            # namespace IS another tenant's locator — so echoing it here hands the
+            # caller a name `GET /v1/graphs` never exposes. The operator gets the
+            # full text in the log; the caller gets the column to repair.
+            _logger.error(
+                "mcp_auth._get_org_sdk: this credential's graph locator is not a "
+                "namespace this tenant may open — row repair needed: %s", exc)
             raise AuthorizationError(
                 "This credential is bound to a graph whose stored name is not a "
-                f"storage namespace this tenant may open ({exc}). The graph row "
-                "needs repair before this key can be used.") from exc
+                "storage namespace this tenant may open. The graph row needs "
+                "repair before this key can be used.") from exc
         # #7951 P0: pass the journal so `_get_proj`'s `_bind_journal` ARMS
         # §17.1's guard on THIS lane. Without it the MCP surface built a
         # journal-backed-intent SDK with no `event_log_path`, so the guard was

@@ -39120,11 +39120,18 @@ async def import_org(org_id: str, request: Request,
                 # is a `finally`) as an unclassified 500: the defect is a row a human
                 # must repair, and NOTHING has been restored, swapped or quarantined
                 # at this point (the refusal precedes the temp graph).
+                # ⛔ Same rule as the MCP lanes: the caller is told WHICH COLUMN
+                # is defective, never the value in it — `e` names the stored
+                # namespace, and a row embedding a foreign graph id would hand this
+                # tenant another tenant's locator through a refusal.
+                _logger.error(
+                    "import: organizations.graph_name is not a valid graph "
+                    "locator for %s — row repair needed: %s", org_id, e)
                 raise HTTPException(
                     status_code=409,
                     detail=(
                         "Import cannot resolve this team's graph name: the "
-                        f"control-plane row is not a valid graph locator ({e}). "
+                        "control-plane row is not a valid graph locator. "
                         "Repair public.organizations.graph_name (and the "
                         "graphs.namespace it mirrors); nothing was imported."),
                 ) from e

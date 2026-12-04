@@ -3200,10 +3200,17 @@ def _dispatch_graph_name() -> str:
         # Refused as an AUTHORIZATION failure for the same reason `_get_org_sdk`
         # does: the row's namespace is defective, and the sanctioned repair is to
         # fix the row, never to serve a graph no other surface can name.
+        # ⛔ The REFUSAL is caller-visible; the DIAGNOSIS is not — `exc` names the
+        # offending namespace verbatim, which for a foreign embedded id is another
+        # tenant's locator (see `mcp_auth._get_org_sdk`).
+        _log.error(
+            "mcp_server._dispatch_graph_name: this request names a graph whose "
+            "stored name is not a namespace this workspace may open — row repair "
+            "needed: %s", exc)
         raise AuthorizationError(
             "This request names a graph whose stored name is not a storage "
-            f"namespace this workspace may open ({exc}). The graph row needs "
-            "repair before this call can be served.") from exc
+            "namespace this workspace may open. The graph row needs repair "
+            "before this call can be served.") from exc
 
 
 async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None, *,
