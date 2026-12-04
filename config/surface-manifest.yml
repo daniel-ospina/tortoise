@@ -870,10 +870,12 @@ response_fields:
   emitted_when: 'PRESENT-ONLY, on a non-Point entity hit whose node carries a successor — the successor as the
     WRITE DOOR stored it, which for a non-Point family is its NAME verbatim (§4.2/§4.3: `_supersede_entity`
     takes an id and stores `str(name).strip()`), never an id and never a block. The OBJECT arm has served this
-    since `#15184`; the SUBJECT arm serves it since `#15217`, which also brought the sibling `status` key to
-    the same rows (`live`, or the stored word — the key Points have carried since #1353 D8 and Objects since
-    the object arm), so a replaced Subject is labelled as well as ordered. Absent on a live row and on a
-    Point, whose carrier is already the `superseded_by` block above. #14853'
+    since its status projection (`#1350`) — what `#15184` added was the ORDER resolving a NAME carrier, i.e.
+    the reason the field is useful, not the field. The SUBJECT arm serves it since `#15217`, which also brought
+    the sibling `status` key to the same rows (`live`, or the stored word — a key Points have carried since
+    `#1353` D8 and Objects since `#1350`, read as `live` rather than `""` since `#10524`), so a replaced
+    Subject is labelled as well as ordered. Absent on a
+    live row and on a Point, whose carrier is already the `superseded_by` block above. #14853'
   unchanged_when_off: NO — not flag-gated; the key is present-only, so a live or Point hit is byte-identical
 - response: tortoise_recall
   field: recall_ranking.draft
