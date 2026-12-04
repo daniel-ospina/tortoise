@@ -17854,26 +17854,36 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                            and _is_unescaped_at(structural, cursor_before)):
                         cursor_before -= 1
                     before = structural[cursor_before:cursor_before + 1]
-                    # ⛔ "FOLLOWS A COMPOUND" IS CHECKED, NOT ASSUMED (#15049
-                    # reviews 43/44, P3, MEASURED): a sigil or operator with
-                    # nothing to attach to is NOT a compound end — `# >\!x`,
-                    # `% >\!x`, `= >\!x`, `: >\!x`, `. >\!x`, `- >\!x` and
-                    # `0 >\!x` are all Chrome n=0, while `.a >\!x`,
-                    # `[data-x] >\!x` and `* >\!x` are kept. ⛔ DECLARED LIMIT:
-                    # a compound that is ITSELF invalid for grammar reasons this
-                    # reader does not model (`.0a >\!x`, a class name starting
-                    # with a digit) is still credited — PRE-EXISTING, and a
-                    # selector-grammar gap rather than this arm's.
-                    starts_ident = bool(before) and (
-                        before.isalpha() or not before.isascii()
-                        # A backslash here is the ESCAPED character itself
-                        # (`-\ >\!x`), which is an ident code point.
-                        or before in "_)]*&\\"
-                        or (before == "-" and cursor_before - 1 >= 0
-                            and structural[cursor_before - 1] in "-_"
-                            + "abcdefghijklmnopqrstuvwxyz"
-                            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                            + "0123456789"))
+                    # ⛔ "FOLLOWS A COMPOUND" IS CHECKED BY THE IDENT-TOKEN TEST,
+                    # NOT BY ITS LAST CHARACTER (#15049 reviews 43-45, P1/P2,
+                    # MEASURED). `before` is one character, so `isalpha()` both
+                    # CREDITED `1a >\!x` (a dimension, Chrome n=0) and REFUSED
+                    # `h1 >\!x`, `.a0 >\!x`, `#video2 >\!x` (valid idents, n=1).
+                    # The run is walked back and must START the way an ident
+                    # starts (§4.3.9); a compound that is a NUMBER/DIMENSION does
+                    # not. A `\` in `before` is an ESCAPED character — part of an
+                    # ident only when the token it belongs to starts as one, which
+                    # the same walk decides.
+                    run_before_end = cursor_before
+                    while run_before_end >= 0 and (
+                            structural[run_before_end].isalnum()
+                            or not structural[run_before_end].isascii()
+                            or structural[run_before_end] in "-_\\"):
+                        run_before_end -= 1
+                    run_before = structural[run_before_end + 1:cursor_before + 1]
+                    starts_ident = False
+                    if run_before:
+                        first_before = run_before[0]
+                        second_before = run_before[1:2]
+                        starts_ident = bool(
+                            first_before.isalpha() or first_before == "_"
+                            or first_before == "\\"
+                            or not first_before.isascii()
+                            or (first_before == "-" and bool(second_before) and (
+                                second_before.isalpha() or second_before in "-_"
+                                or not second_before.isascii())))
+                    if not starts_ident:
+                        starts_ident = bool(before) and before in ")]*&"
                 elif had_space:
                     starts_ident = continues_ident or (
                         bool(previous) and previous in "),](&*")
@@ -19410,11 +19420,12 @@ class TestHeroVideoFullscreenLetterboxes:
       and the row goes GREEN with the crop live. PRE-EXISTING (identical before
       this PR) and owned by #15133, whose fix is member-level reduction in the
       CREDITING arm — a different seam from the `!`/escape arm this PR hardens.
-    * ⚠️ A DOUBLE ESCAPE before the escaped `!` is refused although Chrome keeps
-      the rule (#15049 review 44, P3, MEASURED): `-\\ >\\!x` is n=1 and the base
-      credited it, but the look-back stops at the escaped character and judges
-      the escape dangling. It is the one shape this arm makes STRICTER than the
-      engine, and it is a refusal — never a false PASS.
+    * ⚠️ A DIGIT-FINAL COMPOUND (`h1`, `.a0`) IS CREDITED and a DIMENSION (`1a`)
+      is refused — the ident-TOKEN test decides, not the last character. A
+      compound that is ITSELF invalid for grammar reasons this reader does not
+      model (`.0a >\\!x`, a class name starting with a digit) is still credited:
+      PRE-EXISTING, a selector-grammar gap rather than this arm's. Every one of
+      these is a REFUSAL when wrong, never a false PASS.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
@@ -19830,6 +19841,9 @@ class TestHeroVideoFullscreenLetterboxes:
                 # kept.
                 ("#video:fullscreen, ", "# >\\!x", False),
                 ("#video:fullscreen, ", "- >\\!x", False),
+                ("#video:fullscreen, ", "1a >\\!x", False),
+                ("#video:fullscreen, ", "h1 >\\!x", True),
+                ("#video:fullscreen, ", ".a0 >\\!x", True),
                 ("#video:fullscreen, ", "0 >\\!x", False),
                 # ⛔ AND THE SPACED SIGILS THE COMMENT NAMES (#15049 review 44,
                 # P3): `# \!x`, `. \!x`, `| \!x` are Chrome n=0 and had no row.
