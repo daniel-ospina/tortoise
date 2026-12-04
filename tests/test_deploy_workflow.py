@@ -11848,8 +11848,9 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 #
 # WHAT IS STILL LEFT TO THE GATE, explicitly — the complete list, so nobody
 # reads this enumeration as "everything else is byte-faithful": (1) the ORDER of
-# package blocks, of `# via` lines within a block, and of `--hash=` lines;
-# (2) blank lines; (3) whitespace and continuation STYLE — `_gate_visible_lines`
+# package blocks and of `--hash=` lines, and of the `# via` comments within a pin
+# line (prose: sorted, so their order does not matter); (2) blank lines;
+# (3) whitespace and continuation STYLE — `_gate_visible_lines`
 # strips indentation, trailing whitespace and the pip line-continuation `\`, so
 # a re-indent or a re-wrapped pin is invisible here even though the gate's
 # `diff -u` reddens on it; (4) HASH-LINE MULTIPLICITY — a duplicated `--hash=`
@@ -11858,9 +11859,11 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # is installed or from where — and the pinned gate still compares them. (A
 # duplicated PIN line IS compared: each pin line is its own entry, so a
 # duplicate name — uv's universal resolution — cannot be collapsed either.) The
-# substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE
-# (so two packages swapping dependents is caught: that is an edge change with
-# identical versions and hashes), and option lines such as `--index-url`.
+# substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE AND
+# PER VARIANT (so two packages — or two variants of one package — swapping
+# dependents is caught: that is an edge change with identical versions and
+# hashes), and option lines such as `--index-url`, IN FILE ORDER (pip applies a
+# requirements file's options in order, so a later `--index-url` wins).
 #
 # A SKIP HERE IS NOT A PASS: no `uv` on PATH means the question cannot be ASKED.
 # Where it matters the tool is there — the `test` job pre-warms the uv env with
@@ -11930,22 +11933,31 @@ def _render_pins(variants: tuple[tuple[str, frozenset[str]], ...] | None) -> str
     return "; ".join(f"{version} hashes={sorted(hashes)}" for version, hashes in variants)
 
 
+def _render_rest(shape: tuple[tuple[str, ...], tuple[str, ...]] | None) -> str:
+    """Readable form of one owner's (comments, option lines); OPTIONS keep order."""
+    if shape is None:
+        return "<absent>"
+    comments, options = shape
+    return "; ".join((*comments, *options)) or "<none>"
+
+
 def _gate_visible_lines(text: str) -> list[str]:
     r"""The lines `deploy-hosted.yml`'s `grep -vE '^#|^\.$'` leaves, trimmed.
 
-    That grep is ANCHORED, so an INDENTED comment — uv's `    # via <dependents>`
-    attribution — SURVIVES it and is compared by the gate's `diff -u`. Re-deriving
-    a weaker predicate here is how a pins-only comparison would read a
-    dependency-EDGE change as no change at all.
+    BOTH patterns are ANCHORED, so the predicate is on the RAW line: an INDENTED
+    comment — uv's `    # via <dependents>` attribution — SURVIVES it and is
+    diffed by the gate's `diff -u`, and so does a dot line carrying whitespace
+    (` .`), which pip reads as a local-directory requirement and fails on in
+    `/app` (requirements.txt's own header says so). Re-deriving a weaker
+    predicate here is how a semantic difference reads as no difference at all.
     """
     kept: list[str] = []
     for raw in text.splitlines():
-        line = raw.rstrip()
-        if not line.strip():  # blank lines carry no dependency fact
+        if not raw.strip():  # blank lines carry no dependency fact
             continue
-        if line.startswith("#") or line.strip() == ".":  # the gate's `^#` / `^\.$`
+        if raw.startswith("#") or raw == ".":  # the gate's `^#` / `^\.$`
             continue
-        kept.append(line.rstrip("\\").strip())  # pip line-continuation
+        kept.append(raw.rstrip("\\").strip())  # pip line-continuation
     return kept
 
 
@@ -11975,8 +11987,8 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
                 f"!= uv.lock=({_render_pins(expected_pins[name])})"
             )
 
-    def _rest(text: str) -> dict[str | None, tuple[str, ...]]:
-        """Gate-visible non-pin lines, grouped under the pin LINE they annotate.
+    def _rest(text: str) -> dict[str | None, tuple[tuple[str, ...], tuple[str, ...]]]:
+        """Gate-visible non-pin lines per pin line: (sorted `#` lines, ordered options).
 
         Keyed by the whole pin line (name AND version/marker), not by the bare
         name: `uv`'s universal resolution can emit one package once per
@@ -11984,8 +11996,12 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
         lines into one sorted list, so two VARIANTS swapping their dependents
         keeps the multiset identical and reads as no change — the same false
         green one level down from the package-level swap, and the gate's
-        `diff -u` reds on it. Within a pin line the lines are sorted, so their
-        order still does not matter.
+        `diff -u` reds on it.
+
+        Two tolerances, both stated above: the ORDER of `#` comments carries no
+        pip semantics (prose, so sorted), while the ORDER of OPTION lines does —
+        pip applies a requirements file's options in file order, so a later
+        `--index-url` wins — so options are compared in order.
         """
         grouped: dict[str | None, list[str]] = {}
         current: str | None = None
@@ -11996,7 +12012,13 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
                 current = line  # the whole pin line: name + version/marker
                 continue  # graded by the pin comparison above
             grouped.setdefault(current, []).append(line)
-        return {owner: tuple(sorted(lines)) for owner, lines in grouped.items()}
+        return {
+            owner: (
+                tuple(sorted(line for line in lines if line.startswith("#"))),
+                tuple(line for line in lines if not line.startswith("#")),
+            )
+            for owner, lines in grouped.items()
+        }
 
     committed_rest = _rest(committed)
     expected_rest = _rest(expected)
@@ -12005,8 +12027,8 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
             where = f"under {owner}" if owner else "before any pin"
             detail.append(
                 f"gate-visible lines {where}: requirements.txt="
-                f"{list(committed_rest.get(owner, ()))} != uv.lock export="
-                f"{list(expected_rest.get(owner, ()))}"
+                f"({_render_rest(committed_rest.get(owner))}) != uv.lock export="
+                f"({_render_rest(expected_rest.get(owner))})"
             )
     return detail
 
@@ -12018,9 +12040,19 @@ def _uv_version() -> str:
     unpinned, so a disagreement may be the CLI's rather than the pins'. Quoting
     the version is what tells the next reader which of the two to look at.
     """
-    proc = subprocess.run(
-        ("uv", "--version"), capture_output=True, text=True, timeout=_PARITY_TIMEOUT_S
-    )
+    try:
+        proc = subprocess.run(
+            ("uv", "--version"), capture_output=True, text=True, timeout=_PARITY_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired:
+        # The same reason `_run_parity_cmd` catches it: a hung `uv` must report
+        # ITSELF, not surface as a bare traceback. This is the FIRST subprocess
+        # the test makes, so an uncaught hang here hides every later diagnostic.
+        pytest.fail(
+            f"`uv --version` did not finish within {_PARITY_TIMEOUT_S}s. A hung uv "
+            "cannot be told apart from a slow one, and the parity question cannot "
+            "be asked around it — fix the CLI rather than skipping the gate."
+        )
     return (proc.stdout or proc.stderr).strip() or "<uv version unreadable>"
 
 
@@ -12072,8 +12104,11 @@ def test_gate_uv_pin_reads_the_uv_version_not_the_python_version() -> None:
 def test_requirements_txt_is_the_export_of_uv_lock() -> None:
     """Both halves of the deploy parity gate, exercised before the merge."""
     # Premise: the workflow still runs the commands this test replicates, with the
-    # same normalisation. If the gate moved, grade the NEW gate — never keep
-    # grading a command the deploy no longer runs (that would be a vacuous green).
+    # same normalisation, AND its uv pin is still READABLE (that pin is what lets
+    # the `uv lock --check` diagnostic separate a CLI disagreement from a stale
+    # lock; a re-spelled pin would silently revert it to prescribing `uv lock`).
+    # If the gate moved, grade the NEW gate — never keep grading a command the
+    # deploy no longer runs (that would be a vacuous green).
     workflow = _WORKFLOW.read_text(encoding="utf-8")
     for required in (
         "uv lock --check",
@@ -12087,6 +12122,14 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "the gate's current command (or delete it with the gate) rather than "
             "leaving it green."
         )
+    # `3.12` is the step's `python-version:` — reading it as the uv pin was a real
+    # bug this file shipped and fixed, so the assertion names it.
+    assert _gate_uv_pin(workflow) not in (None, "3.12"), (
+        "the uv pin on deploy-hosted.yml's `astral-sh/setup-uv` step can no "
+        "longer be read (re-spelled, unquoted, or moved), so the `uv lock --check` "
+        "diagnostic would silently revert to prescribing `uv lock` on a CLI "
+        "disagreement."
+    )
 
     uv = shutil.which("uv")
     if uv is None:
@@ -12182,6 +12225,26 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "sorted list, so the multiset is unchanged — the same false green as "
             "the package-level swap, one level down (the gate reds on it)",
             id="dupname-attribution-swap-between-variants",
+        ),
+        pytest.param(
+            "aaa==1.0.0\n .\n",
+            "aaa==1.0.0\n",
+            "requirements.txt=(.)",
+            "a DOT line carrying whitespace (` .`) is KEPT by the gate's ANCHORED "
+            "`^\\.$` and is a local-directory requirement to pip — a broader dot "
+            "filter reads it as no change at all",
+            id="dot-line-whitespace-variant",
+        ),
+        pytest.param(
+            "--index-url https://a.invalid/simple\n"
+            "--index-url https://b.invalid/simple\naaa==1.0.0\n",
+            "--index-url https://b.invalid/simple\n"
+            "--index-url https://a.invalid/simple\naaa==1.0.0\n",
+            "before any pin",
+            "option lines are applied by pip IN FILE ORDER (a later `--index-url` "
+            "wins), so swapping them changes where the image installs FROM — a "
+            "sorted comparison reads it as no change",
+            id="option-line-order-is-compared",
         ),
         pytest.param(
             "aaa==1.0.0\n",
