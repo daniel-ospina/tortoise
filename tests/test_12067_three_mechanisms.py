@@ -268,9 +268,14 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
     real_read = TortoiseEP._read_message
     real_write = TortoiseEP._write_message
 
-    def _spy_read(self, op_id, claim_id, rel_type="IMPL"):
+    # `**kwargs` on BOTH seams: `ep.py`'s write side grew `raw=`/`scale=`, and the same
+    # hazard applies to any future keyword on the read side — a spy with a CLOSED keyword set
+    # raises TypeError inside the factor rather than merely failing to observe the new argument,
+    # so this pin would red on a signature change that is not its subject. `rel_type` stays
+    # EXPLICIT on both because it is the property under test.
+    def _spy_read(self, op_id, claim_id, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_read(self, op_id, claim_id, rel_type)
+        return real_read(self, op_id, claim_id, rel_type, **kwargs)
 
     # `**kwargs` on purpose: `_write_message` grew `raw=`/`scale=` for the
     # #15151 non-persisting arm, and a spy with a CLOSED keyword set does not
