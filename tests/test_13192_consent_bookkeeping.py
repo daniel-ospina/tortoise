@@ -871,6 +871,16 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     else:
                         _depth += 1             # a real subshell / `$(` opens one
                         if _pat_sub:
+                            # ⛔ DECLARED UNOBSERVABLE (#15098 review round 10, P3 —
+                            # MEASURED): deleting this half leaves the whole suite green
+                            # (`185 passed`), so no row separates it from its mirror, the `)`
+                            # closer declared below. `_pat_sub` is a COUNT, not a stack, so the
+                            # open half and the close half are ONE accounting: the level a `(`
+                            # opens inside a pattern substitution is taken back by the matching
+                            # `)`, and this branch states the open. Kept and declared, like the
+                            # two sibling halves above, rather than deleted — this same round
+                            # learned that a "no divergence" sweep is only as good as its
+                            # corpus, and here the deletion was not the thing measured.
                             _pat_sub += 1       # …and one nested inside it takes it back
                         _cmd = True
                     k += 1
@@ -10725,8 +10735,12 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         the `_cmd` gate is what stops the shape. The `await_in` exclusion is kept as the
         explicit statement of the phase rule (bash has no `esac` closer before `in`), and is
         DECLARED ungraded-independently here rather than credited with a grading it does not
-        have. Reverting the WHOLE condition to `_cases[-1] != "pattern" or _first` reds TWO
-        rows.
+        have. Reverting the WHOLE condition to `_cases[-1] != "pattern" or _first` reds THREE
+        rows (#15098 review round 10, P2 — MEASURED: `3 failed, 182 passed`): this row,
+        `test_esac_as_an_argument_never_closes_the_case`, and
+        `test_an_arithmetic_pattern_inside_a_case_keeps_the_extent` (which reds on the
+        `case esac in $((case))|y` shape, `43 == 53`). An earlier form of this sentence said
+        TWO, which was true before that shape existed.
 
         A body may also be terminated by `esac` (or `;`) with NO `;;`, and both are
         `bash -n` rc 0 — measured — so the branch keeps `body`, and keeps a pattern list at
