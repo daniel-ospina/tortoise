@@ -584,6 +584,17 @@ class TestCoreKindBinding:
         ("venture:tranche", "core:tranche", False),
         ("core:tranche", "venture:tranche", False),
         ("goal", "target", False),
+        # ⛔ THE LEGS' OWN EQUALITY GUARDS, one pair each (#15215 review round 5).
+        # Without these two rows neither guard is pinned: the pack-kind grid at
+        # the bottom of the next test reds only on the VOCABULARY bound, so
+        # deleting leg 1's ``prefixed[len(prefix):].lower() != bare.lower()`` or
+        # leg 3's ``stripped.lower() != b[len(prefix):].lower()`` left the whole
+        # file green — measured — and leg 3's deletion let a row stored
+        # ``core:goal`` be advanced through ``core:target`` end to end.
+        ("goal", "core:target", False),
+        ("core:goal", "target", False),
+        ("core:goal", "core:target", False),
+        ("core:target", "core:goal", False),
         # ⛔ THE MIXED-CASE PAIRS (#15213). The diagonal — each spelling against
         # the ``core:`` form of ITSELF — passes while these answer False, which
         # is how the equality half of the fold shipped case-sensitive.
@@ -654,12 +665,14 @@ class TestCoreKindBinding:
         # ⛔ THE KIND LIST CARRIES MIXED-CASE MEMBERS ON PURPOSE. For an
         # all-lowercase kind (``goal``) the four forms collapse to TWO distinct
         # strings — ``kind == kind.lower()`` and ``core:kind == core:kind.lower()``
-        # — so four of the five kinds below exercise a 2x2 grid and a mutation
-        # that broke only the casing legs would still be caught by ``WorkItem``
+        # — so an all-lowercase kind exercises a 2x2 grid, and a mutation that
+        # broke only the casing legs would still be caught by ``WorkItem``
         # alone. ``AgentSession``/``Project``/``Subject`` are mixed-case members of
         # ``CORE_ALIASED_KINDS``, so with them the grid is a true 4x4 for FOUR of
-        # the eight kinds; the all-lowercase ones are kept because they are the
-        # spellings the extractor actually mints.
+        # the eight kinds below; the all-lowercase ones are kept because they are
+        # the spellings the extractor actually mints.
+        # ⛔ A 4x4 IS STILL ONE KIND'S FORMS, so it cannot pin an equality guard
+        # BETWEEN two kinds — ``test_same_kind``'s cross-kind rows do that.
         for kind in ("goal", "target", "indicator", "deployment", "WorkItem",
                      "AgentSession", "Project", "Subject"):
             forms = (kind, kind.lower(), f"core:{kind}", f"core:{kind.lower()}")

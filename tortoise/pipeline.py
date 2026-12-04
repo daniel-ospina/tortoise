@@ -1108,8 +1108,9 @@ def _same_kind(a: object, b: object) -> bool:
     ``CORE_KIND_STATE_DECLS``'s key — a mismatch fails closed with ``no pipeline
     is configured`` rather than binding something else.
 
-    ⛔ THAT LAST SENTENCE DESCRIBES THE TABLE ROUTE ONLY, and the ``declared=``
-    route is the exception (measured on this head: with the table empty,
+    ⛔ THAT LAST SENTENCE DESCRIBES THE TABLE ROUTE ONLY, and there are TWO
+    routes it does not cover. The first is ``declared=`` (measured on this head:
+    with the table empty,
     ``advance_stage(sdk, 'G1', 'Goal', 'achieved', declared=GOAL_PIPELINE)``
     applies and stamps ``pipelineStageKey='Goal'`` — the caller's spelling — where
     before this fold it raised ``pipeline 'Goal' does not apply``). That is not a
@@ -1117,10 +1118,27 @@ def _same_kind(a: object, b: object) -> bool:
     verbatim, which is why the tested intended form of it is the non-canonical
     ``core:goal`` (see
     ``test_a_core_kind_binds_under_the_core_spelling_with_no_declaration``). The
-    second leg simply makes one more spelling of one core kind reachable there.
-    Nothing strands on the stamped spelling, because every later comparison goes
-    through this same function — but the PERSISTED key is the caller's, not the
-    registry's, so a caller that cares about the stored spelling must pass it.
+    second is a graph ``:Pipeline`` override, which ``effective_pipeline`` reads
+    FIRST and keys on the caller's EXACT ``pipeline_key`` (``_read_override``,
+    ``MATCH (p:Pipeline {pipelineKey:$k})``) — so a row stored ``'Goal'`` resolves
+    an override spelled ``'Goal'`` with no ``declared=`` at all. The second leg
+    simply makes one more spelling of one core kind reachable on those two
+    routes.
+
+    ⛔ THE PERSISTED KEY IS THE CALLER'S, NOT THE REGISTRY'S, and this is where a
+    reader will otherwise assume the fold makes the stored spelling harmless.
+    It does not: this function is the BINDING rule, and at least three later
+    comparisons do NOT go through it — ``_core_declared_pipeline``'s
+    ``CORE_KIND_STATE_DECLS.get(kind)`` (case-SENSITIVE), ``_read_override``'s
+    exact ``pipelineKey`` match, and ``_binds_core_work_item``'s
+    ``cur.get("pipelineKey") == CORE_WORK_ITEM_PIPELINE_KEY``. Measured on this
+    head: with the table seeded ``{"goal": GOAL_DECL}``, a ``declared=`` move that
+    stamps ``pipelineStageKey='Goal'`` is followed by a declared-less move under
+    that SAME stamped spelling which raises ``no pipeline is configured for
+    'Goal'``, while ``'goal'`` applies. So the persisted spelling costs nothing
+    only while the caller keeps passing ``declared=`` or uses the table's own
+    spelling; a caller that cares about the stored key must pass the canonical
+    one.
 
     ⛔ BOTH SIDES PREFIXED IS A THIRD LEG, not a variant of the loop below. The
     loop's ``":" not in bare`` guard exists to keep a NAMESPACED operand from
