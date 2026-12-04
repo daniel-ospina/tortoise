@@ -178,8 +178,9 @@ item 5 exists.)
 ## 4. The ordered plan
 
 Order is the safety property; each step's verification is the next step's precondition.
-`{ORG}` = `3326a01ea34ae595d84de5d8f9`. Run every step with an operator credential — a
-`team:manage` key plus `graphs:delete` (the MCP key on a lane box holds neither).
+`{ORG}` = `3326a01ea34ae595d84de5d8f9`. Steps 0–4 run with an operator credential — a
+`team:manage` key plus `graphs:delete` (the MCP key on a lane box holds neither); step 5
+needs the separate internal key (`$INTERNAL_KEY`, `_check_internal`).
 
 ### Step 0 — DUMP (blocking, and not a formality)
 
@@ -243,10 +244,14 @@ pre-freeze copy, is the artifact Step 0's gate names and the one the tombstone r
 ### Step 2 — DECLARE the canonical namespace (one org, no data moved)
 
 Make the org's default pointer — and the row that ends up `kind='default'` — name
-`org_{ORG}`, the string `_data_graph_name` already opens, so **no read or write path
-changes behaviour**; the change is that the meter and the sweep stop naming
+`org_{ORG}`, the string `_data_graph_name` already opens, so **no DATA-PLANE read or write
+path changes behaviour**; the change is that the meter and the sweep stop naming
 `team_{ORG}` and start naming the graph the data is actually in (§1.1). ⛔ The ACL is the
-fourth leg and it does **not** follow yet — see the verify below.
+fourth leg and it does **not** follow yet — see the verify below. ⛔ **And the RECORD tenant
+does change with the row**: a promotion moves `default_graph_id` to the promoted row's id,
+so an org-wide credential's record writes start filing under the NEW graph while every
+pre-step-2 row stays under the old id (`hosted_api.promote_graph`'s docstring — *nothing is copied,
+moved or replayed*).
 
 **Do this by minting the canonical row and promoting it — never by rewriting the default
 row's namespace in place.** An in-place edit would strip `team_{ORG}` of its only row, drop
@@ -257,9 +262,10 @@ verb lets you **set an existing** default row's `namespace` to a value of your c
 and a rename never touches it (`set_graph_name`, `supabase_control.py:5152`). The verbs that
 DO write one (`ensure_default_graph_row`, and `set_graph_name` / `set_graph_recording`'s
 create-on-demand arm) insert it from `organizations.graph_name` (`supabase_control.py:4677`,
-`:5237`) — §1.1's own fact — which is why the **pointer** must move first and the promote is
+`:5235`) — §1.1's own fact — which is why the **pointer** must move first and the promote is
 what moves it; and every custom mint derives `org_{org_id}_{gid}` (`hosted_api._provision_graph`), so
-the bare `org_{ORG}` row is the one an operator writes.
+the bare `org_{ORG}` row is the one an operator writes (with `kind='custom'`,
+`status='active'` — the promote will only promote an active target).
 
 ⚠️ And **a rename is not this path** (the namespace is never touched by one). The shape that
 *does* work, with one operator row-write first: create a `graphs` row whose `namespace` is
@@ -279,8 +285,26 @@ takes no declared-namespace argument and always answers `org_{org}_{gid}`, so
 `_reconcile_acl_users_sync` mints an ACL user over a namespace that holds no data. The seam
 that fixes it is the **open** PR `#15141`'s `declared=` argument; until that lands, record
 this as a known divergence — do not open the four-way agreement on paper and then verify it
-away. It is the runbook check for the live instance. Then confirm the sweep's own artifact
-names `org_{ORG}` — a green three-way agreement and a
+away. It is the runbook check for the live instance.
+
+⛔ **A fourth leg the three above cannot see: cut the new default row over on the RECORD
+lane.** The record cursor is provisioned by the creation doors
+(`record_writer.provision_graph_record`, reached from `_provision_graph`,
+`ensure_default_graph_row` and the two `kind='default'` mint arms) — **a raw operator
+`graphs` row-write is not one of them**, so the promoted row can be born UNCUT: no
+`record_cursor` row, every record the graph writes refused `cursor_not_active`, fail-soft,
+and nothing reds (`record_writer.py:3546-3562`). The remedy is the ARM, not a bare
+`backfill`, which only seeds (`record_writer.uncut_graph_remedy`, `:3279-3332`):
+
+```bash
+uv run python tools/record_allocator_cli.py backfill --org-id {ORG} --arm --acknowledge-cutover
+# single graph instead: … arm --org-id {ORG} --graph-id {new} --acknowledge-cutover
+```
+
+**Verify it:** `/health`'s `.record.armed_but_uncut` no longer lists the new graph id, and a
+scoped record count names the NEW tenant — the old id's rows are pre-step-2 history and will
+not appear in a count keyed on the new one. Then confirm the sweep's own artifact
+names `org_{ORG}` — a green three-leg agreement and a
 dump of the old name is still a backup of nothing. (PR `#15141`'s test asserts three of these
 legs — sweep, ACL and the REST data path — and not the `graph_metadata` default-row leg; do
 not read "the test asserts it" as covering all four.)
@@ -335,7 +359,8 @@ to `active` and the purge skips it.
 ### Step 5 — PURGE (after the grace window — the only step that erases bytes)
 
 ⛔ **This verb is STORE-WIDE: it is not the per-graph purge §4's order implies.** It erases
-every expired tombstone — `deleted_at` older than `grace_days`, default 7 — across **every
+every expired tombstone — `deleted_at` older than `grace_days`, default 7, **plus every
+tombstone with no usable `deleted_at` (the legacy class, past-grace by definition)** — across **every
 enumerable org**, and the HTTP path accepts no graph and no org parameter at all
 (`hosted_api.backups_purge`; `run_graph_purge`'s `org_ids` is
 what narrows a run, `backup_sweep.py:4125-4152`, and the endpoint never passes it —
@@ -351,11 +376,13 @@ tombstone is to shorten the window in the request**: `grace_days` below
 (`hosted_api.backups_purge`). So **send no body** — as the command below does — and record
 that: no `grace_days`, no `confirm_short_grace`.
 
-⛔ **It also deletes the graph's DUMP — the copy Step 0 verified.** `_purge_tombstone` calls
+⛔ **It also deletes the DUMPS of every graph it purges — including the one this plan made.**
+`_purge_tombstone` calls
 `_purge_graph_storage` (`backup_sweep.py:3867`, called at `:4041`), which removes every key
 under `backups/{ORG}/{GID}/` and `ops/teams/{ORG}/graphs/{GID}/` (`:3894-3906`) — the exact
-prefix Step 0's verify names. ⛔ **So before this step, copy the verified dump OUT of the
-product's backup pool and record where it lives.** Otherwise the retirement's last step
+prefix Step 0's verify names, and it runs unconditionally for every purged tombstone in
+every org. ⛔ **So before this step, copy the dump out of the product's backup pool and
+record where it lives.** Otherwise the retirement's last step
 erases the only verified faithful copy, and §2 clause 4's deferred rebuild has no basis
 left — which would also break `#15138`'s own acceptance line ("nothing deleted until its
 classification and its durable copy are both established").
