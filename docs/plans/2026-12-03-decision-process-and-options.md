@@ -18,8 +18,8 @@ governingAgreement: "#15147"
 carries the subtasks that build it.
 
 **⚠️ Authority note.** This note **reverses** an owner-approved position
-(`docs/plans/2026-11-15-state-lifecycle-and-pipelines.md` §2/§3/§8, #11824 with
-#11825 / #12108) and **#13100 (S7)**, which shipped it. **§1.1 is the authority for
+(`docs/plans/2026-11-15-state-lifecycle-and-pipelines.md` §2/§3/§8 — #11824
+with #11825 / #12108) and **#13100 (S7)**, which shipped it. **§1.1 is the authority for
 that reversal**, and the two `OVERRIDES` lines it carries are recorded on **#15147**
 (S1) and pointed at from #13100 — that issue is closed and cannot hold them.
 
@@ -445,7 +445,6 @@ Everything §12 states above was re-read, and two facts are ADDED because the ch
   `_record_structural_edge` declines to journal one (`sdk.py`), and `SET r += $attrs` exists only on the
   operator-less `IMPL`/`NAND` direct edge (`sdk.py:37570`). **This is the one item §10.3 cannot settle
   on its own**: it needs an owner ruling on the carrier before the role can be written.
-
 
 ## 13. What this implies on the tracker — all three resolved to #15147
 

@@ -315,10 +315,23 @@ def validate_core_kind_state_decls():
     only ever changed by a code edit in ``status_folds``, so the load-time
     manifest gate has no equivalent here. ``tests/test_core_state_decls_11927.py``
     asserts this returns no errors, and that test is what a bad declaration has
-    to get past. ``build_status_fold_index`` compiles the table without
-    re-validating (it cannot, for the same import reason), so an invalid entry
-    would compile into the index rather than being skipped — the test is the
-    only gate, and it is a real one because it runs in CI.
+    to get past — a real gate, because it runs in CI.
+
+    ⛔ AND THE HOT PATH RE-CHECKS ONE LEG, not "all of them": the premise this
+    paragraph used to state (``build_status_fold_index`` "compiles the table
+    without re-validating — it cannot, for the same import reason") stopped being
+    true when #11927 added the core ``pipeline`` leg. ``status_folds`` imports
+    ``pipeline.validate_pipeline_decl`` directly (``pipeline`` is not this
+    module), so the builder re-validates THAT leg and refuses the malformed
+    AXIS: an entry whose pipeline is malformed is skipped when it declares no
+    ``statuses`` axis (the pack route's own rule, "a pack with a manifest error
+    is dropped"), and otherwise compiled with the ``pipeline`` key DROPPED —
+    the statuses axis is valid and independent, the kind keeps owning its state
+    rather than silently falling back to the built-in connector fold, and a
+    stage fold on it refuses later via ``apply_stage_fold``'s ``no-pipeline``.
+    Every OTHER axis this function checks (kind ownership, fold events, fold
+    statuses) still needs the vocabularies above and has no hot-path equivalent,
+    so for those the test remains the only gate.
     """
     return validate_core_state_decls(
         CORE_KIND_STATE_DECLS,
