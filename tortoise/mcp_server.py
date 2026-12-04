@@ -32,6 +32,17 @@ from tortoise.sdk import (TortoiseSDK, _type_text,
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
 # keeping a second copy that could drift from the `recall=True` arm's resolution.
 from tortoise.sdk import RECALL_STATE_PRESET
+# ⛔ THE b13-last-door ARCHIVE'S RESTORE DEPENDENCIES (#14919). The frozen handler at
+# `archive/mcp-tools/b13-last-door/tortoise_ingest.py` carries the banner
+# `# ── verbatim from tortoise/mcp_server.py`, and the archive's restore recipe re-inserts
+# it HERE — so the three module-level names it reads must keep resolving in this module
+# even though no live door uses them any more. `tests/test_archive.py::
+# test_every_free_name_in_a_frozen_handler_resolves_in_its_module` grades exactly that:
+# an archive whose restore recipe raises NameError on its first call is not restorable,
+# and `verify-anchors` (byte-identity only) cannot see it.
+from tortoise.sdk import (  # noqa: F401  (b13-last-door restore dependencies)
+    INGEST_GRANULARITIES, INGEST_PROMOTION_POLICIES, _first_non_draft_status,
+)
 from tortoise import monitoring
 # #9494: the loaded-module snapshot — used by `_safe` so a symbol failure on a
 # STALE process is answered with the measurement instead of a symbol name.
