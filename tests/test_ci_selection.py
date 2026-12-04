@@ -13343,15 +13343,18 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # contradicts itself with — a FALSE RED on true prose, the exact direction the accepted-list note
     # at the bottom of this test condemns. Forbidding `not`/`never` inside the gap closes it: no
     # backtracking path can then place `empty` behind a negation.
-    # ⛔ AND BOTH WINDOWS EXCLUDE `durations`/`map` TOO, not just a negation (measured 2026-12-04):
-    # the bare `[^.\n]{0,40}` refused four TRUE sentences of the shape "the pool's `durations` delta
-    # is empty" / "the pool delta in `durations` is empty" — `durations` IS empty in both directions
-    # at a head where the pool is not — and the negation set was `not|never` only, so `NOT`, `no` and
-    # `isn't` still slipped through and read a DELTA sentence ("the pool difference is NOT empty")
-    # as a zero one. Both are the false-red class the `IDENTICAL`/`row for row`/`NO rows`
-    # alternatives were narrowed for, closed the same way and pinned in both directions below.
-    r"|(?:fast_pool|pool)(?:(?!\breverse\b|\bdurations\b|\bmaps?\b)[^.\n]){0,80}(?:difference|delta)"
-    r"(?:(?!(?i:not|no|never)\b|n't\b|\bdurations\b|\bmaps?\b)[^.\n]){0,40}"
+    # ⛔ AND A `durations`-QUALIFIED DELTA IS EXCUSED — but ONLY IN ITS QUALIFYING POSITION, never
+    # by the token's mere presence (measured 2026-12-04, twice). The first cut excluded
+    # `durations`/`map` from BOTH windows, which closed the false red and opened a FALSE PASS one
+    # word wide: the exclusion fires at every position in the gap, so a PARENTHETICAL that WIDENS
+    # the claim suppressed the match — "the pool delta (`durations` included) is empty" and "the
+    # pool delta in the map is empty" were both ACCEPTED, and each is the whole-pool blanket this
+    # alternative exists to refuse. So the two TRUE shapes are excused by NAME — `\`durations\`
+    # delta` and `delta/difference in \`durations\`` — and nothing else: any other occurrence of
+    # the token leaves the sentence REFUSED. Both directions are pinned below.
+    r"|(?![^.\n]*(?:`durations`\s+(?:difference|delta)|(?:difference|delta)\s+(?:in|for)\s+`?durations`?)[^.\n]{0,40}(?:is\s+|:\s*|—\s*)?empty)"
+    r"(?:fast_pool|pool)(?:(?!\breverse\b)[^.\n]){0,80}(?:difference|delta)"
+    r"(?:(?!(?i:not|no|never)\b|n't\b)[^.\n]){0,40}"
     r"(?:is\s+|:\s*|—\s*)?empty\b"
     # (the verb is a SET, not `gains`: `the pool has NO added row` is the same claim with a
     # different verb and it survived `gains`-only — measured, review cycle 9)
@@ -13495,7 +13498,10 @@ _DELTA_CLAIM_RE = re.compile(
     # `registration` read NEITHER — so this arm stayed GREEN over a block asserting both families,
     # the no-op-gate class its own note above names, one word wide. `row` is the block's own noun for
     # a pool registration; a FALSE blanket spelled with it is pinned below so the alternative stays
-    # load-bearing (`test_every_zero_delta_alternative_is_pinned_by_a_fixture` enforces that).
+    # load-bearing. ⚠️ The pin is that FIXTURE, not the meta-test: `test_every_zero_delta_
+    # alternative_is_pinned_by_a_fixture` walks `_ZERO_DELTA_CLAIM_RE` only, and this set lives in
+    # `_DELTA_CLAIM_RE`, which no pin test iterates — reverting the set to `registration` alone
+    # makes that fixture ACCEPTED, which is what makes it load-bearing.
     r"|set\(fast_pool\(head\)\)\s*-\s*set\(fast_pool\(main\)\)`?\s+returns", re.IGNORECASE)
 
 
@@ -13862,6 +13868,17 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # a false blanket spelled with it is the shape the narrowing must still refuse.
         "every surface list compares EQUAL to `main`'s, zero differing. The pool delta over "
         "`origin/main` is ONE added `core` row.\nfast_shards: 11\n",
+        # ⛔ AND THE THREE FALSE BLANKETS THE FIRST `durations` NARROWING ACCEPTED (measured
+        # 2026-12-04, the false-PASS direction): excluding the TOKEN anywhere in the gap let a
+        # parenthetical that WIDENS the claim suppress the match, so each of these whole-pool
+        # blankets went green. The excuse is now the two QUALIFYING shapes by name, and these are
+        # what keeps it from being re-widened into a hole.
+        "the pool delta (`durations` included) is empty. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
+        "the pool's delta (`durations` included) is empty. The pool delta over `origin/main` is "
+        "ONE added `core` registration.\nfast_shards: 11\n",
+        "the pool delta in the map is empty. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
