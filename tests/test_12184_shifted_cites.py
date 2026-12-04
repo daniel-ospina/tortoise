@@ -781,14 +781,17 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 #
 # Every locus is named `file:line`. At birth (`06886cb639`, #14592) all thirteen were right; at
 # `origin/main` `f4e40147fc` all thirteen were WRONG — +16, +35, +92, +276, +408, +438, +452, +530,
-# ten distinct deltas across four files, because inserts landed at several points. A reader
-# following `sdk.py:38239` for `_raw_entry_for_point`'s minting read landed 438 lines away.
+# EIGHT distinct deltas across four files, because inserts landed at several points (the largest
+# group sharing a delta is four, so a single-N shortcut is wrong for at least nine of the thirteen).
+# A reader following `sdk.py:38239` for `_raw_entry_for_point`'s minting read landed 438 lines away.
 #
 # ⛔ WHY THESE ARMS GRADE STRUCTURE AND NOT THE NUMBER — the same call this file's header records
-# for the 208-cite document loop it cut. A `(file, line, verbatim fragment)` table over
-# `sdk.py`/`ep.py`/`navigation.py`/`projection/__init__.py` re-opens ~45 runner-hours/day of
-# re-derivation: every insert above these addresses, in four large and frequently-edited files,
-# would red a lane that never touched this comment. So the rows assert what the prose actually
+# for the document loop it cut. A `(file, line, verbatim fragment)` table over
+# `sdk.py`/`ep.py`/`navigation.py`/`projection/__init__.py` would pin a number that every insert
+# above it moves, so it would red a lane that never touched this comment. (The ~45 runner-hours/day
+# this file's header records belongs to THAT loop — a 208-cite document table — and is NOT a
+# measurement of this thirteen-row one; the cost argument here is structural, not a figure.)
+# So the rows assert what the prose actually
 # claims — THE ADDRESS FALLS INSIDE THE LOCUS THE COMMENT NAMES — resolved from the file's AST.
 # That catches the shipped defect exactly (an address that has drifted out of its function, or
 # before its `def`) and stays green through inserts that stay INSIDE the named function, which is
@@ -796,7 +799,7 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 #
 # Two arms, and they fail in opposite directions:
 #   * an address that has left the function the comment names, and
-#   * a repair that moved the comment's numbers but not this table (or the reverse), which would
+#   * a repair that moved the comment's addresses but not this table (or the reverse), which would
 #     leave two copies grading different rulers with both reading green.
 #
 # ⛔ The table is NOT a second source of truth for the numbers: it MIRRORS the comment, and the
@@ -805,7 +808,16 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 
 _ENTITY_READS = "tortoise/entity_reads.py"
 
-#: `(module path, cited line, the dotted locus the comment names for it)`.
+#: `(module path, cited line, the EXACT dotted locus the comment names for it)`.
+#: ⛔ `locus` is the innermost scope, not the outermost: only the cache-arm row lands in a nested
+#: helper (`TortoiseSDK._get_point._cache_answer`), and it is graded against THAT locus rather than
+#: its parent, so the row cannot be satisfied by pointing anywhere else in `_get_point`. An earlier
+#: cut accepted `found.startswith(f"{locus}.")`, which made the nested distinction unenforceable
+#: (a coordinated re-anchor of comment AND table to any line inside the parent stayed green).
+#: ⛔ HONEST RESIDUAL, so the guarantee is not overclaimed: these arms grade ADDRESSES against the
+#: CLAIMS this table makes. An edit that moves an address AND rewrites its row's `locus` to a
+#: shallower one is a change of the graded claim, not a mis-cite, and no self-consistent table can
+#: catch that — the reviewer of such a diff can, which is why the locus strings are spelled exactly.
 _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
     ("tortoise/projection/__init__.py", 21191, "FalkorProjection._resolve_entity"),
     ("tortoise/navigation.py", 111, "_resolve_root"),
@@ -813,7 +825,7 @@ _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
     ("tortoise/ep.py", 839, "TortoiseEP._read_node"),
     ("tortoise/sdk.py", 32087, "TortoiseSDK._list_sources"),
     ("tortoise/sdk.py", 30908, "TortoiseSDK._get_point"),
-    ("tortoise/sdk.py", 30993, "TortoiseSDK._get_point"),
+    ("tortoise/sdk.py", 30993, "TortoiseSDK._get_point._cache_answer"),
     ("tortoise/sdk.py", 38677, "TortoiseSDK._raw_entry_for_point"),
     ("tortoise/sdk.py", 38694, "TortoiseSDK._provenance"),
     ("tortoise/sdk.py", 38726, "TortoiseSDK._provenance"),
@@ -832,8 +844,9 @@ def _entity_reads_scopes(path: Path) -> list[tuple[int, int, str]]:
     """`(first line, last line, dotted name)` for every function/method, nesting included.
 
     The dotted name carries the enclosing scopes (`TortoiseSDK._get_point._cache_answer`), because
-    two rows deliberately land on a nested helper: the cache arm IS the locus, and grading it
-    against its parent method alone would not distinguish it from that method's other reads.
+    ONE row lands on a nested helper — the cache arm IS the locus, and grading it against its parent
+    method alone would not distinguish it from that method's other reads. (Measured by resolving all
+    thirteen rows: `sdk.py:30993` is the only one deeper than its table locus.)
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[tuple[int, int, str]] = []
@@ -872,9 +885,9 @@ def test_the_entity_reads_route_cites_fall_inside_the_locus_the_comment_names() 
         if module not in by_file:
             by_file[module] = _entity_reads_scopes(REPO / module)
         found = _entity_reads_locus(by_file[module], line)
-        # A cite may name a method while the address sits in a nested helper of it
-        # (`_get_point` → `_cache_handle().g.query`); the comment says so in words.
-        if found is None or not (found == locus or found.startswith(f"{locus}.")):
+        # EXACT innermost locus: the cache-arm row names `_get_point._cache_answer` and must not be
+        # satisfied by any other line in `_get_point`.
+        if found != locus:
             wrong.append(f"{module}:{line} should be inside `{locus}` but resolves to `{found}`")
 
     assert not wrong, (
@@ -883,16 +896,55 @@ def test_the_entity_reads_route_cites_fall_inside_the_locus_the_comment_names() 
 
 
 def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> None:
-    """`#15229` arm 2: a repair that moves one copy and not the other leaves two rulers."""
+    """`#15229` arm 2: a repair that moves one copy and not the other leaves two rulers.
+
+    Grades `(FILE, line)` PAIRS, not bare numbers. ⛔ An earlier cut reduced each cite to its line
+    number and compared sets of ints, which left the file component ungraded: re-pointing
+    `projection/__init__.py:21191` to `navigation.py:21191` (a file with 811 lines, so the address
+    cannot resolve at all) stayed 13-of-13 green.
+
+    A bare `:NNN` continuation cite inherits the last `*.py` named before it, because that is what
+    the comment's own prose does (`ep.py:825`, then "the `self.g.query` at `:839`").
+    """
     source = (REPO / _ENTITY_READS).read_text(encoding="utf-8")
     start = source.index(_ENTITY_READS_BLOCK_START)
     block = source[start:source.index(_ENTITY_READS_BLOCK_END, start)]
 
-    named_in_comment = {int(m) for m in re.findall(r"(?:[A-Za-z_/]+\.py)?:(\d{2,})", block)}
-    in_table = {line for _, line, _ in _ENTITY_READS_ROUTE_CITES}
+    named_in_comment: set[tuple[str, int]] = set()
+    current_file: str | None = None
+    #: The comment cites BASENAMES (`sdk.py:44226`) while the table carries repo-relative paths
+    #: (`tortoise/sdk.py`), so each cited name is resolved to the ONE table module it suffixes —
+    #: and a name matching no module, or more than one, is itself a finding. That keeps the FILE
+    #: component graded (the hole an int-only set left open) without letting an ambiguous
+    #: `__init__.py` silently resolve to whichever module the table happened to list first.
+    table_modules = {module for module, _, _ in _ENTITY_READS_ROUTE_CITES}
+    ambiguous: list[str] = []
+
+    def _resolve(cited: str) -> str:
+        hits = [m for m in table_modules if m == cited or m.endswith(f"/{cited}")]
+        if len(hits) != 1:
+            ambiguous.append(f"`{cited}` matches {sorted(hits) or 'no table module'}")
+            return cited
+        return hits[0]
+
+    for file_part, line_part, bare_line in re.findall(
+        r"([A-Za-z_][A-Za-z_/.\-]*\.py):(\d{2,})|:([0-9]{2,})(?![\d])", block
+    ):
+        if file_part:
+            current_file = _resolve(file_part)
+            named_in_comment.add((current_file, int(line_part)))
+        elif current_file is not None:
+            named_in_comment.add((current_file, int(bare_line)))
+
+    assert not ambiguous, (
+        "the comment cites a file this table cannot resolve to exactly one module: "
+        + "; ".join(ambiguous)
+    )
+
+    in_table = {(module, line) for module, line, _ in _ENTITY_READS_ROUTE_CITES}
 
     assert in_table <= named_in_comment, (
-        "these addresses are graded by this table but no longer appear in the comment "
+        "these (file, line) pairs are graded by this table but no longer appear in the comment "
         f"(a re-anchoring moved the comment and not the table): {sorted(in_table - named_in_comment)}"
     )
     assert named_in_comment <= in_table, (
