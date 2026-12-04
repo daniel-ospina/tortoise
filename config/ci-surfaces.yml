@@ -258,6 +258,7 @@ version: 1
 # in BOTH pools at this head — it is `main`'s.) The three `core` rows an earlier cut
 # delta over `origin/main` is ONE added `core` registration — `set(fast_pool(head)) -
 # set(fast_pool(main))` returns `['test_15170_record_tenant_count']`, and the reverse returns
+# set(fast_pool(main))` returns `['test_15170_record_tenant_count.py']`, and the reverse returns
 # `[]`. The three `core` rows an earlier cut
 # of this sentence credited to this lane (`tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py`, `tests/test_core_state_decls_11927.py`) are `main`'s: `#15125`
