@@ -2100,21 +2100,6 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # Pinned by
              # tests/test_ci_selection.py::test_record_wiring_check_tool_change_selects_core_not_tier1.
              "tools/record_wiring_check.py",
-             # #15209 (the #15176 follow-up): tools/record_tenant_count.py owns
-             # tests/test_15170_record_tenant_count.py, registered `core` by the
-             # same PR. Adding the REGISTRATION alone was not enough — `tools/` is
-             # a flat NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row matches
-             # the tool, so a census-tool-only diff filtered to `changed == []`,
-             # took the docs-only early return and fell back to tier-1 smoke,
-             # where the suite is NOT registered. Measured before this entry:
-             # `select(["tools/record_tenant_count.py"])` -> surfaces=[], full=False,
-             # and `test_15170_record_tenant_count.py` ABSENT from `test_files` —
-             # so a PR editing only the instrument (exit codes, the data-table
-             # verdict, the scan bound) ran none of its 27 pins. Same
-             # #1349/#3332/#3616/#6388/#9790 silent-drop class as the entries
-             # above. Pinned by
-             # tests/test_ci_selection.py::test_record_tenant_count_tool_change_selects_core_not_tier1.
-             "tools/record_tenant_count.py",
              # #9790 review P1: tools/batch_review.py owns
              # tests/test_batch_review.py (registered `core`), but `tools/` is a
              # flat NON_PYTHON_PREFIXES entry and NO SOURCE_PATTERNS row matches
