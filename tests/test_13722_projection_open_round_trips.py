@@ -423,14 +423,32 @@ def _live_uri():
 #:    10 GRAPH.QUERY  CALL db.idx.vector.createNodeIndex(…)
 #:    11 GRAPH.QUERY  CREATE VECTOR INDEX FOR (p:Point) …
 #:
-#: i.e. 6 protocol commands + 5 `GRAPH.QUERY` = 11 on the docker lane, where the
-#: URI carries a password and every `from_uri` builds a fresh client — so `AUTH`
-#: is on the wire, and the recorder counts it (the #13722 enumeration was taken
-#: on a lane whose connection was already authenticated, which is the other 10).
-#: A second open of the same graph costs the same 11 (measured, same enumeration).
-#: The bound is 12 so an engine that answers the vector procedure differently is
-#: not a red — that is ONE command of slack; a SECOND net-new graph-wide statement
-#: per open (11 → 13) still reds.
+#: i.e. 6 protocol commands + 5 `GRAPH.QUERY` = 11 on a COLD open of the docker
+#: lane, where the URI carries a password and `from_uri` built a fresh client — so
+#: `AUTH` was on the wire, and the recorder counts it (the #13722 enumeration was
+#: taken on a lane whose connection was already authenticated, which is the other
+#: 10).
+#:
+#: ⛔ #10893 SPLIT THAT ENUMERATION, and the split is measured on this head: the
+#: graph CONNECTION is now per-endpoint per PROCESS, so commands 1–6 are paid ONCE
+#: (on the connection's first use) instead of once per open. Measured with the
+#: same recorder on this lane:
+#:
+#:     cold open, fresh client   : 41 wire commands (graph creation included)
+#:     warm open, shared pool    :  5 — all `GRAPH.QUERY`
+#:     per-request client (cap 0): 10 (the pre-#10893 shape)
+#:
+#: The WARM number is what a hosted request pays, and it is the five
+#: graph-bounded statements — the protocol prefix is gone from the per-request
+#: path, which is the point of #10893. The bound of 12 is therefore no longer the
+#: "ONE command of slack" this note used to claim: it now leaves seven, and it is
+#: deliberately NOT tightened, because tightening it would red an engine that
+#: answers the vector procedure differently (the reason it was 12) on the very
+#: shape that is now legitimate. What this arm still guarantees is the property
+#: it was written for and the one #10893 must not regress: the open stays
+#: GRAPH-BOUNDED (no unbounded fan-out per request) and the read stays ONE round
+#: trip. The "a fresh client per request" regression is pinned where it belongs,
+#: by `test_10893_shared_graph_connection.py::test_one_client_is_built_for_many_projections`.
 #:
 #: ⛔ WHAT THIS ENUMERATION DOES NOT MEAN — THE OPEN IS NOT O(1). Command 8 is
 #: still GRAPH-PROPORTIONAL: `_ARRAY_FTS_PROP_PROBE` (`projection/__init__.py`) is
@@ -537,9 +555,10 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
         f"{[s[0] for s in read_sends]!r}")
     assert len(open_sends) <= _OPEN_ROUND_TRIPS_MAX, (
         f"a projection open issued {len(open_sends)} wire commands (bound "
-        f"{_OPEN_ROUND_TRIPS_MAX}): {[s[0] for s in open_sends]!r}. Every "
-        "hosted request pays this — URI mode builds a fresh SDK per request — "
-        "so growth here is a per-request latency multiplier (#13722).")
+        f"{_OPEN_ROUND_TRIPS_MAX}): {[s[0] for s in open_sends]!r}. Since "
+        "#10893 the per-request path shares the connection, so what is measured "
+        "here is the GRAPH-bounded work each request still pays — growth is a "
+        "per-request latency multiplier (#13722).")
 
     offending = _aggregating_graph_sends([(n, c) for (n, c, _p) in open_sends])
     assert offending == [], (

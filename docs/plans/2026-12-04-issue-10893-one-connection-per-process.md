@@ -67,6 +67,21 @@ commands per request, but one connect).
 - **the socket bound** — a client built under another lane's `socket_timeout`
   must not serve it (#2969's property).
 
+## Residual this change introduces, stated rather than implied
+
+The pool KEEPS the sockets it opens. Pre-change every request opened one and
+dropped it at request end; now one `ConnectionPool` per endpoint retains every
+connection up to the process's peak concurrency for the life of the process
+(redis-py keeps released connections in `_available_connections`; only the
+`atexit` hook disconnects them). `max_connections` is left at redis-py's
+default, so the bound is the hosted lane's own concurrency (the `graph` offload
+pool width), not a number this change sets. That is a real reduction in
+connection churn and a real increase in held sockets, and FalkorDB Cloud plans
+cap connections — so if a deployment's concurrency ceiling ever exceeds its
+plan's connection allowance, the place to fix it is one `max_connections` in
+`shared_server_client`, NOT a narrower cache. Not pinned by a test: no
+measurement of the plan's allowance exists here.
+
 ## Precedent, not a reversal
 
 This is the discipline #4661 recorded for the registry probe: *"Only the
