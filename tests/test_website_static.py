@@ -19980,14 +19980,19 @@ class TestHeroVideoFullscreenLetterboxes:
         # A MARKUP-FREE FIXTURE OF ITS OWN (#15115 review, MEASURED). Every
         # parked fixture above spells its rule as `<noscript><style>…`, so the
         # rule's PRELUDE carries `<` and `_MARKUP_IN_PRELUDE_RE` refuses it
-        # BEFORE the `inert` bucket is ever consulted. Measured: deleting the
-        # `brace`-in-`inert` check left this entire test GREEN, where the same
-        # deletion reds it on `main` — a mechanism presented as the live one
-        # with no assertion behind it, which is the exact class row 6 of this
-        # PR claims to have closed. The fixtures below put an EMPTY BLOCK first,
-        # so the walk's prelude for the parked rule begins after its `}`
-        # (`"\n#video:fullscreen "`, no markup, no `;`), and only the inert
-        # bucket can refuse it.
+        # BEFORE the `inert` bucket is ever consulted. Measured by mutation:
+        # deleting the `brace`-in-`inert` check reds this test (1 failed) with
+        # the markup-free fixtures below in place, and leaves it GREEN
+        # (1 passed) once those two fixtures are removed — a mechanism
+        # presented as the live one with no assertion behind it, which is the
+        # exact class row 6 of #15115 claims to have closed. `main` is NOT the
+        # comparison: it holds none of these fixtures, so the same deletion is
+        # green there for the same reason it was green here, and the `inert`
+        # bucket was the only refusal for a parked rule only BEFORE
+        # `_MARKUP_IN_PRELUDE_RE` landed (`9d3719b2d26`, #15115). The fixtures
+        # below put an EMPTY BLOCK first, so the walk's prelude for the parked
+        # rule begins after its `}` (`"\n#video:fullscreen "`, no markup, no `;`),
+        # and only the inert bucket can refuse it.
         for container in ("noscript", "template"):
             markup_free_parked = f"{competitor}\n<{container}>x{{}}\n{live}"
             assert _fullscreen_object_fit_declarations(markup_free_parked)[
@@ -20911,9 +20916,10 @@ class TestHeroVideoFullscreenLetterboxes:
         `_region_spans`' single left-to-right text-region pass — an opener found
         inside one is not a tag — so both directions are read correctly. (The
         previous mechanism blanked those contents with `_tag_scannable` before
-        two independent tag scans; this PR deleted it, and this sentence names
-        the pass that replaced it so a maintainer does not go looking for a
-        blanking step that no longer exists.)
+        two independent tag scans; **#15115** deleted it in `9d3719b2d26` — not
+        this PR, whose diff removes no such helper — and this sentence names the
+        pass that replaced it so a maintainer does not go looking for a blanking
+        step that no longer exists.)
         """
         css_text = (
             "<style>\n"

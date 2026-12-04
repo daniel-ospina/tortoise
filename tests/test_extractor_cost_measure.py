@@ -11,6 +11,7 @@ re-run without spending money to check itself.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -1688,6 +1689,89 @@ def test_the_source_transcript_tail_is_subtracted_before_the_per_call_medians():
         f"the published S2 per-call prompt ({dec['per_call']['s2']['prompt']}) "
         f"is not below the raw median ({raw}) — the transcript tail is back "
         f"inside the story row, which is the misattribution this pins out")
+
+
+def test_the_subtraction_illustration_is_a_RENDER_of_the_artifact():
+    """⛔ A DERIVED PAIR WHOSE ONLY PINS ARE ARTIFACT-TO-CODE IS STILL UNPINNED
+    (#15145 review, P3-3). `story_with_the_tail` / `story_after_the_subtraction`
+    ARE derived in `decompose` (the construction `_per_call` uses, with the tail
+    left in for the "before" term), but the only assertions that touched them
+    were `regenerated == committed` and the markdown equality. Both compare the
+    artifact TO THE CODE that produced it, so a re-introduced literal satisfies
+    both: `story_with_the_tail = 2625.0` in `decompose` re-emits the committed
+    2,625, and a hardcoded `"2,625 → 2,078"` in `render_decompose` re-emits the
+    committed sentence. The retired literal lived in the GENERATOR for exactly
+    that reason — every regeneration re-emitted it faithfully while the
+    regenerate-the-bundle pin stayed green (the defect `4412b63a61f` fixed).
+
+    This is the code-to-truth half, as a metamorphic check: the RENDER must
+    track the artifact's own fields, so a render that reads
+    `dec["source_transcript"]` prints the perturbed values and a literal of any
+    value cannot. Its sibling `test_the_source_transcript_tail_is_subtracted…`
+    is the same shape for the solved row (review cycle 7, P1: "artifact-to-code,
+    never code-to-truth" was found insufficient there for the same reason).
+    """
+    dec = json.loads((_REPO_ROOT / "docs" / "evidence" / "14343-amplify"
+                      / "decomposition.json").read_text())
+    live = dec["source_transcript"]
+    assert live["story_with_the_tail"] > live["story_after_the_subtraction"], (
+        "the subtraction no longer moves the story row — the tail is either "
+        "not being counted or is being subtracted twice")
+    # Perturb every field the sentence prints. A render that reads the artifact
+    # follows all five; a literal follows none, whatever its value.
+    perturbed = json.loads(json.dumps(dec))
+    perturbed["source_transcript"].update({
+        "documents_with_a_tail": 7,
+        "documents": 42,
+        "tokens_per_call_max": 1976,
+        "story_with_the_tail": 4242.0,
+        "story_after_the_subtraction": 4343.0,
+    })
+    rendered = m.render_decompose(perturbed)
+    assert "7 of 42 documents carry a SOURCE TRANSCRIPT block" in rendered, (
+        f"the counts are not read from the artifact. Rendered:\n{rendered}")
+    assert "up to 1,976 tokens per call" in rendered, (
+        "the tail's own size is not read from the artifact")
+    assert "measured: 4,242 → 4,343 tokens per S2 call" in rendered, (
+        "the before/after pair is not a render of "
+        "`source_transcript.story_with_the_tail` / "
+        "`.story_after_the_subtraction` — a literal in `render_decompose` "
+        "re-emits the committed sentence no matter what the artifact says, "
+        f"which is the defect this pins out. Rendered:\n{rendered}")
+
+
+def test_the_derived_pair_moves_with_the_measurements():
+    """⛔ A LITERAL EQUALS TODAY'S DERIVATION, so nothing that reads the
+    committed artifact can tell them apart — not even the sibling render pin
+    (#15145 review, P3-3, the `decompose` half). `story_with_the_tail = 2625.0`
+    hardcoded in `decompose` is indistinguishable from the derivation while the
+    corpus holds, and it is what the retired literal was.
+
+    The relation that separates them is METAMORPHIC: both terms are medians of
+    the same per-document S2 prompt means, so a `delta`-token bump to EVERY
+    document's per-call mean must raise BOTH terms by exactly `delta` — a
+    literal raises neither, and a term recomputed from something other than the
+    rows (a fit, a stale receipt) moves by a different amount.
+    """
+    delta = 500.0
+    rows = m.load_rows(_REPO_ROOT / "docs" / "evidence" / "14277-extractor-cost"
+                       / "measurements.jsonl")
+    receipts = (_REPO_ROOT / "tests" / "eval" / "write_path" / "receipts"
+                / "7947-arms-2026-10-18")
+    plain = m.decompose(rows, receipts=receipts)["source_transcript"]
+    bumped_rows = copy.deepcopy(rows)
+    for row in bumped_rows:
+        s2 = (row.get("stages") or {}).get("s2")
+        if s2 and s2.get("calls"):
+            # per CALL, so every document's mean moves by exactly `delta`
+            s2["prompt_tokens"] += int(delta * s2["calls"])
+    bumped = m.decompose(bumped_rows, receipts=receipts)["source_transcript"]
+    for field in ("story_with_the_tail", "story_after_the_subtraction"):
+        assert bumped[field] - plain[field] == pytest.approx(delta, abs=0.11), (
+            f"`source_transcript.{field}` did not move with the corpus: "
+            f"{plain[field]} -> {bumped[field]} for a {delta:+.1f}/call bump. "
+            "A derived term moves by exactly the bump; a hardcoded literal "
+            "moves by nothing, which is the retired defect this pins out.")
 
 
 
