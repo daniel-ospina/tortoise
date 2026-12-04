@@ -264,3 +264,36 @@ Wiring it to an alert is deliberately NOT done here: the surface it hangs off (`
 already publishes `ok`, `degraded_reasons`, `record_last_write_at` and `record_writes_applied`, and
 choosing the pager is an operational decision this lane does not own. What was missing was the
 *question*, and it now has one executable answer.
+
+---
+
+## 7. External confirmation — this is a known failure mode, with a known instrument
+
+One rung-2 search (`web_search`, `model="sonar"`; rung 1 unavailable — `Unknown MCP Server
+'seo-intelligence'`) on how a durable-store + derived-projection pair is made observable. It returned,
+independently of anything in this repo, both halves of the finding:
+
+> *"**RLS trap:** `SELECT count(*)` is evaluated through the caller's row-level-security policy. If the
+> role has no visible rows, it returns `0` even when rows physically exist; therefore a naive
+> application-side count can falsely suggest an empty projection. Run reconciliation with a controlled
+> privileged role or **explicitly compare authorized and bypass-RLS counts**."*
+
+and the standard observables `§5` reached for:
+
+> *"**Cursor/watermark:** expose the projection's last applied source offset per partition/tenant …
+> alert when it stops advancing or exceeds an age threshold. **Row-count divergence:** compare source and
+> projection counts over the same scope/time boundary, ideally also by partition or tenant … equal counts
+> do not prove equal contents. **Row-level reconciliation:** periodically sample source IDs and verify
+> projection presence."*
+
+Two consequences for what this lane built:
+
+- `tools/record_tenant_count.py`'s `raw` / `scoped` pair **is** the recommended instrument ("compare
+  authorized and bypass-RLS counts"), measured on one connection so it cannot be two different databases.
+- The alert condition the standard names — per-tenant watermark age **and** per-tenant count divergence —
+  is the one `§5` item 2 asks for and this deployment does not have. What it has is a process-wide
+  counter that was already red.
+
+⚠️ Single external source (one search, one engine) — recorded as **single-source** per the research
+skill's confidence tiers. It is corroboration of an argument already closed from this repo's own
+migration, policy and test, not the basis of it.
