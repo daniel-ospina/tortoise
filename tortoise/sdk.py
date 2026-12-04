@@ -20640,6 +20640,36 @@ class TortoiseSDK:
             # distinguishable from "this lane never ran the control".
             "capture_redactions": _capture_redactions,
         }
+        # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
+        # ingest actually produced, and whether the extractor wired it. The
+        # shape is READ BACK from the graph over the ids this capture minted
+        # (index-bounded, never a label scan), so the receipt describes what
+        # landed rather than what the extractor intended. Additive and ALWAYS
+        # present: "we measured and it was fine" must be distinguishable from
+        # "this lane never ran the control". ⛔ It never blocks the write — a
+        # refusal on filing quality would be the cap-refusal mistake the owner
+        # rejected (#13989); the value is the signal, not a gate.
+        #   A replay / keyless capture ran no extraction, so it has no shape: it
+        # reports measured=False with that reason rather than a clean zero.
+        try:
+            from tortoise import filing_quality as _filing
+
+            if meta.get("mode") in ("replayed", _CAPTURE_NO_PROVIDER_MODE):
+                _filing_shape = _filing.FilingShape(
+                    session_id=session_id, measured=False,
+                    reason=f"{meta.get('mode')} — no extraction ran")
+            else:
+                _filing_shape = _filing.measure(
+                    proj,
+                    list(_capture_minted_ids(extracted))
+                    + list(meta.get("operator_ids") or []),
+                    session_id=session_id)
+            resp["filing"] = _filing.receipt_block(_filing_shape)
+        except Exception as exc:  # a receipt must never break a capture
+            resp["filing"] = {
+                "verdict": "unmeasurable", "measured": False,
+                "reason": f"measurement failed: {type(exc).__name__}",
+            }
         # #1530 D8: extraction_provider reports the configured provider when a
         # route was resolved (the v2 path); the M2 path has no route/provider.
         if meta.get("route"):

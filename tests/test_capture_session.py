@@ -356,6 +356,46 @@ def test_capture_session_shape(sdk):
     assert isinstance(res["warnings"], list)
 
 
+def test_capture_receipt_carries_filing_quality(sdk):
+    """#15138: the capture path RECORDS what it filed, on the day it files it.
+
+    The block is additive and always present, and it is measured from the graph
+    over the ids this capture minted — so the number describes what landed. The
+    verdict for the offline mock's own extraction is asserted by CLASS, not by a
+    hard-coded string: a mock that stops wiring operators must flip the verdict
+    to a flagged one, which is exactly the regression this signal exists to
+    surface (and the reason this test asserts membership in the flagged set
+    only when the counts say no structure exists).
+    """
+    from tortoise import filing_quality as fq
+
+    res = sdk._capture_session(CONV)
+    block = res["filing"]
+    for key in ("verdict", "points", "operators", "objects", "subjects",
+                "sources", "edges", "reason"):
+        assert key in block, block
+    assert block["verdict"] in fq.VERDICTS
+    assert "measured" not in block  # measured=True is omitted, by contract
+    assert block["points"] >= 1
+    # The verdict must AGREE with the counts it reports — the block cannot say
+    # "structured" over a zero-operator, zero-entity shape.
+    shape = fq.FilingShape(points=block["points"],
+                           operators=block["operators"],
+                           objects=block["objects"],
+                           subjects=block["subjects"])
+    assert block["verdict"] == fq.classify(shape)[0]
+
+
+def test_replay_capture_reports_filing_as_not_measured(sdk):
+    """A replay runs no extraction — it must not report a clean zero (#15138)."""
+    res = sdk._capture_session(CONV)
+    sid = res["session_id"]
+    replay = sdk._capture_session(CONV, session_id=sid)
+    assert replay["extraction_mode"] == "replayed"
+    assert replay["filing"]["measured"] is False
+    assert "no extraction ran" in replay["filing"]["reason"]
+
+
 def test_capture_v2_persists_passthrough_props_on_node(sdk, monkeypatch):
     """#2813: the four E3 fields the v2 extractor emits (quote / when /
     search_keys / source_turn_id) must land as NODE properties — not merely
