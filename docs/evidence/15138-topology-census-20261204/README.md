@@ -119,7 +119,8 @@ probe sets `measured_at` once per run, before the first request
 the end. What the
 file adds is those marks and the arithmetic, not a second measurement.
 
-**+64 Points in the ≈7 minutes between those two readings (04:01Z → 04:07:52Z, and the end is the
+**+64 Points from `04:01Z` to the last reading (`04:07:52Z`, ≈7 minutes — not "between those two
+readings", which is the `04:01Z → 04:04Z` pair and +47; the end is the
 probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
 the interval is approximate in both directions), and +243 since the in-app reading of
 2026-12-03** (posted 01:58:59Z, so **≥ 2 h 08 m 53 s** — not a six-minute window, and the
