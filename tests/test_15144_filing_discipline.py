@@ -147,6 +147,32 @@ def test_contradiction_needs_the_marker_on_exactly_one_side(sdk):
     assert any(row["relation"] == "IMPL" for row in stored["supports"])
 
 
+def test_two_marked_claims_agree_rather_than_contradict(sdk):
+    """The OTHER half of the XOR — the case the change is FOR (#15163 P2-5).
+
+    ⛔ THE MUTANT THIS ROW EXISTS FOR: reverting `row_neg != call_neg` to
+    `row_neg or call_neg` left every assertion in the row above GREEN — the
+    negated twin still reported NAND (its own mark), the positive twin still
+    IMPL — so the changed half of the heuristic had no discriminating test at
+    all. A marker on BOTH sides is AGREEMENT (two negations agree), which the
+    code's own comment says and no row built.
+    """
+    subject = _uniq("the nightly compaction")
+    sdk.create_entity(
+        "point", f"{subject} never loses the journal tail.",
+        pointKind="statement")
+    claim = sdk.create_entity(
+        "point", f"{subject} does not lose the journal tail.",
+        pointKind="statement")
+    stored = claim["connections"]["stored"]
+
+    assert stored["contradicts"] == [], (
+        "both claims are marked negative, so they AGREE on the negation — a "
+        "contradiction here is the `or` heuristic the change exists to remove")
+    assert [row["relation"] for row in stored["supports"]], (
+        "the agreeing twin is still a stored-graph connection (IMPL)")
+
+
 def test_ingest_nudges_are_not_keyed_on_the_word_related(sdk):
     """The #11796 pin, verbatim from that issue.
 
@@ -234,12 +260,61 @@ def test_an_unsourced_entity_write_returns_a_structured_gap(sdk):
 
 
 def test_an_unaddressable_source_is_recorded_not_refused(sdk):
-    """I2: a failure holds the item or records the loss — never a silent drop."""
-    out = sdk.create_entity("object", _uniq("Thing"), objectKind="dev:api",
-                            source={"quote": "a span with no url"})
-    assert out["node"]["id"], "the write must still land"
-    assert out["provenance_gaps"][0]["code"] == "source_unaddressable"
-    assert out["provenance_gaps"][0]["remedy"]["shape"]["url"] == "<url>"
+    """I2: a failure holds the item or records the loss — never a silent drop.
+
+    ⛔ THE POINT/DIARY ARMS TOO (#15163 review P2-4): those arms RETURN EARLY
+    out of `create_entity`, and `_absorbed_point_result` built a fixed dict with
+    no `provenance_gaps`, so `create_entity("point", …, source={"quote": …})`
+    dropped the supplied source in silence — the one failure policy I2 forbids,
+    on the type S6 is mostly about.
+    """
+    for type_, kwargs in (
+            ("object", {"objectKind": "dev:api"}),
+            ("point", {"pointKind": "statement"}),
+            ("diary", {"authoredBy": "core:agent"})):
+        out = sdk.create_entity(type_, _uniq("Thing"),
+                                source={"quote": "a span with no url"}, **kwargs)
+        assert out["node"]["id"], "the write must still land"
+        assert out["provenance_gaps"][0]["code"] == "source_unaddressable", (
+            f"type={type_!r} dropped the unaddressable source instead of "
+            "recording the loss (I2)")
+        assert out["provenance_gaps"][0]["remedy"]["shape"]["url"] == "<url>"
+        assert "provenance" not in out, (
+            "nothing was wired, so a `provenance` block would claim a link")
+
+
+def test_a_point_with_both_refs_reports_the_one_it_wrote(sdk):
+    """The receipt describes the WRITE, not the argument (#15163 review P2-3).
+
+    `extractedFrom` is wired by the point door and the inline envelope is
+    translated into that SAME slot only when the caller declared no ref of its
+    own — so with both supplied the envelope's url was never attached, while the
+    receipt claimed `edge: extractedFrom` for it. A false statement about what
+    the graph holds, on the door whose whole value is that its receipts can be
+    trusted.
+    """
+    declared = f"session:{uuid.uuid4().hex[:8]}"
+    envelope = f"https://example.com/doc-{uuid.uuid4().hex[:8]}"
+    out = sdk.create_entity(
+        "point", _uniq("The queue drains at dawn."), pointKind="statement",
+        extractedFrom=declared,
+        source={"url": envelope, "quote": "drains at dawn"})
+    node = out["node"]
+
+    assert out["provenance"]["linked"] is None, (
+        "the envelope's url was NOT attached to this node, so the receipt must "
+        "not say it was")
+    gap = out["provenance"]["gap"]
+    assert gap["code"] == "source_superseded_by_extractedFrom"
+    assert declared in gap["message"] and envelope in gap["message"], (
+        "the gap must name both refs, so the caller can see which one won")
+    # …and the graph really does hold only the declared ref.
+    wired = sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$i})-[:extractedFrom]->(s) RETURN s.url",
+        params={"i": node["id"]}).result_set
+    assert wired == [[declared]]
+    assert node.get("quote") is None, (
+        "the envelope's span is not stored either when the translation is skipped")
 
 
 # ── transfer 4 — §9 pack business logic, on the link door ────────────────
@@ -281,6 +356,98 @@ def test_an_undeclared_pair_names_the_verbs_that_are_declared(sdk):
     message = str(exc.value)
     assert "refused" in message
     assert "relation=" in message, "the repair must be stated"
+
+
+def test_an_ambiguous_pair_names_BOTH_candidate_verbs(sdk):
+    """The candidate-list arm, which no row drove (#15163 review P3-6).
+
+    The row above is named for this branch but drives the UNRESOLVED-IDS path, so
+    the branch that lists two declared verbs — the one place the door must not
+    pick a meaning for the caller — was covered by nothing. `venture:asset ->
+    venture:program` declares exactly two (`producedBy`, `protects`), read from
+    the shipped packs rather than a fixture.
+    """
+    asset = sdk.create_entity("object", _uniq("Fund"),
+                              objectKind="venture:asset")
+    program = sdk.create_entity("object", _uniq("Program"),
+                                objectKind="venture:program")
+    with pytest.raises(ValueError) as exc:
+        sdk.link_entities("", asset["node"]["id"], program["node"]["id"])
+    message = str(exc.value)
+
+    assert "2 relations" in message, "the refusal must say how many it found"
+    assert "producedBy" in message and "protects" in message, (
+        "Rule 2: a refusal between two declared verbs must name both, or the "
+        "caller cannot perform the third part")
+    assert "relation=" in message
+
+
+def test_a_missing_id_is_refused_for_the_ID_not_the_relation(sdk):
+    """The id guard runs BEFORE the inference (#15163 review P3-6).
+
+    Inference answers "which verb does THIS pair declare", and a blank id is not
+    a pair — `_endpoint_kind_map` answers `(None, None)` for it — so inferring
+    first refused with the no-declared-relation message and sent the caller to
+    change `relation`, which cannot fix a missing id. They only reached
+    `from_id and to_id are required` on the SECOND round trip (AX Rule 2's
+    admission test, asked of the advice).
+    """
+    with pytest.raises(ValueError) as exc:
+        sdk.link_entities("", "", "")
+    message = str(exc.value)
+
+    assert "from_id and to_id are required" in message
+    assert "relation=" not in message, (
+        "the refusal must not send the caller to change the relation when the "
+        "ids are what is missing")
+
+
+def test_a_document_reports_the_edge_it_actually_wired(sdk):
+    """The document arm's provenance shape, untested before (#15163 P3-7).
+
+    The self-provenance branch that stood in `_wire_inline_source` could never
+    fire (the document arm mints its own url-key, so no create call can name
+    it), and it read as covered behaviour while the ONE reachable shape was
+    unpinned. Asserted against the GRAPH rather than the receipt alone — a
+    receipt nobody verifies is how the false-link class survives.
+    """
+    envelope = f"https://example.com/doc-{uuid.uuid4().hex[:8]}"
+    out = sdk.create_entity("document", _uniq("Linked"),
+                            documentKind="dev:spec",
+                            source={"url": envelope})
+    assert out["provenance"]["linked"]["edge"] == "references"
+    assert out["provenance"]["linked"]["url"] == envelope
+    wired = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$u})-[:references]->(e) WHERE e.id = $i "
+        "RETURN count(*)",
+        params={"u": envelope, "i": out["node"]["id"]}).result_set
+    assert wired == [[1]], (
+        "the receipt claims a `references` link, so the graph must hold it")
+    # A document created WITHOUT an inline source gets the `no_source` advisory
+    # instead of a receipt — the two shapes are distinguishable.
+    bare = sdk.create_entity("document", _uniq("Bare"),
+                             documentKind="dev:spec")
+    assert "provenance" not in bare
+    assert "no_source" in [a["code"] for a in bare.get("advisories") or []]
+
+
+def test_the_identity_basis_does_not_claim_a_fresh_node_on_adopt(sdk):
+    """`identity.basis` names the FLAG, not a conclusion (#15163 review P3-8).
+
+    `created=True` covers the #3590 ADOPT path — one live id-less legacy holder
+    gets the minted id, so a live node DID carry the name — and the basis said
+    "no live Subject carried this name (an id was minted)" anyway. The two
+    shapes are not separable from the flag (`resolve_or_mint` returns
+    `(id, created)`), so the honest reply names the flag and both shapes rather
+    than asserting the one it cannot see.
+    """
+    out = sdk.create_entity("subject", _uniq("Grace Hopper"),
+                            subjectKind="core:naturalPerson")
+    basis = out["identity"]["basis"]
+    assert "no live Subject carried this name" not in basis, (
+        "that claim is false on the ADOPT path, which `created=True` also covers")
+    assert "ADOPT" in basis and "created=True" in basis, (
+        "the basis must name the flag and the shape it cannot separate")
 
 
 def test_a_declared_structural_verb_still_takes_the_plain_edge(sdk):

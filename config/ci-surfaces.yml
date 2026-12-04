@@ -117,10 +117,10 @@ version: 1
 # measured by the set difference below, not this PR's — and `tests/test_record_verb.py`
 # (`#14938`, dual `core`+`api`, no `durations` row) is on BOTH sides too, measured: it is in the pool
 # here and on `origin/main`, so it is not this delta either — the verb
-# packs ten shards at 792.4 s (a, b, d, f, g, h, i, j, k, l) and two at 792.5 s (c, e), so
-# `ceil(792.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
+# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.5 = 2.0442) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -183,9 +183,10 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `ten at 792.4 / two at 792.5` here and `ten at 791.9 / two at 792.0` in `main`'s own
-# copy: three added `core` rows re-pack the greedy bins by +0.5 s without moving the worst shard off
-# 27 m (measured, `--emit-push-matrix` on both trees).
+# they read `two at 792.5 / ten at 792.6` here and `ten at 791.9 / two at 792.0` in `main`'s own
+# copy: three `core` rows `main` carries late plus `#15144`'s OWN added `sdk` row
+# (`tests/test_15144_filing_discipline.py`, 2.0 s) re-pack the greedy bins by +0.6 s without moving
+# the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -12296,6 +12297,18 @@ surfaces:
   # skip is inside the `sdk` FIXTURE (`_skip_unless_live_uri()`), so the module still
   # COLLECTS on a URI-less leg — `uri_requiring` is for modules that skip at IMPORT.
   - test_14560_operator_vectors.py
+  # #15144 (the five transfers into the MCP doors): the `sdk` subject exactly —
+  # `create_entity` / `link_entities` / `write_knowledge_batch` and the
+  # provenance writer they now reach. ⛔ REGISTERED BECAUSE `--integrity` REDS
+  # WITHOUT IT (#15163 review P1-1), and the expensive half is the second
+  # consequence: `select()` computes `test_files` FROM the surfaces, so the
+  # behaviour this PR adds ran in NO CI leg at all — measured on this head,
+  # `tools/ci_selection.py --integrity` printed
+  # `manifest drift: ['test_15144_filing_discipline.py']`. The file takes the
+  # module's own `sdk` fixture (a throwaway embedded FalkorDB per test), which a
+  # lane with `TORTOISE_DB_URI` redirects to that server; it is NOT
+  # `uri_requiring` (it collects URI-less).
+  - test_15144_filing_discipline.py
   classify:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   # Issue #1695 (extractor-v3 classify-later): the kind-classification and
@@ -14323,6 +14336,7 @@ durations:
   # pool's own size. The weight covers DB-free routing tests only.
   test_5140_d10_code_half_residuals.py: 0.3  # What the weight covers: 7 cases, ALL SEVEN taking the URI-aware `sdk_factory` graph fixture — a throwaway embedded FalkorDB each (the tier-2 PR legs this file is registered in are URI-empty BY DESIGN, so that is how it runs there; only a leg that DOES set `TORTOISE_DB_URI` redirects the graph to that server, under `TORTOISE_TEST_MODE=1` + `TORTOISE_DB_URI`); no Postgres, no network, no model; ⚠️ The counterfactual below is a SNAPSHOT OF A MOVING DENOMINATOR, not a current requirement, and the SHA matters — at this branch's PRE-REBASE head `ed33730a0` (base `ee9edbffc`), `--integrity` reported `❌ manifest drift: … 925/1028 … below the 90% floor` WITHOUT it. At the rebased head that ADDS the row (`99e4e472c`, base `90fe82ea4`) the pool had grown to 1030 and WITHOUT the row coverage was 927/1030 = 0.900000, i.e. `duration_coverage_issues()` was `[]` — already green with ZERO headroom, so a claim that the row is REQUIRED at that head is false. `tools/ci_selection.py --integrity` is the authority, and one file of headroom is not headroom. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.5
   test_4282_phase2_merges.py: 0.4  # new in #4282 (phase 2.2, PR #10053): the same #3400/#4348 trap as its phase-2.3 sibling above; The row has to EXIST, not merely default: registering the file on the `sdk` surface puts it in `fast_pool()`, and `--integrity`'s duration-coverage floor is measured against that pool's own size. What the weight covers: DB-free, graph-free, network-free and model-free — every case is either a pure substitution of the narrow doors on an instance from `TortoiseSDK.__new__` (no projection, no connection) or a stub of `_get_proj` / `_get_ep` / `_graph_write_with_retry` that records the write parameters. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.2
+  test_15144_filing_discipline.py: 2.0  # new in #15144 (this PR); ⛔ THE ROW OPENED AT THE FLAT DEFAULT, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on the `sdk` surface above puts it in `fast_pool()`, and a file in no surface reds the required `manifest-integrity` leg besides running in no leg at all (#15163 review P1-1). What the weight covers: GRAPH-TOUCHING — the module's own `sdk` fixture builds a throwaway embedded FalkorDB per test (`TortoiseSDK(<tmp>/filing.db, …)`), which a lane with `TORTOISE_DB_URI` + `TORTOISE_TEST_MODE=1` redirects to that server (`tests/_embedded.py`), plus one document case that reads the edge back out of the graph on purpose (a receipt nobody verifies is how the false-link class survives). No network, no model, no `gh`. ⚠️ A LOCAL whole-file reading is quoted as CONTEXT FOR A HUMAN, deliberately NOT as the weight (a shard-layout input taken from a contended fixer box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_15144_filing_discipline.py -q` → 23 passed in 138.32 s in the embedded carve-out lane, where every case pays its own daemon start. ⛔ The CASE COUNT is deliberately not quoted as an input — this file gained cases in its review rounds, which is exactly how a hand-written count re-stales (`tools/ci_selection.py --integrity` is the authority). `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it.
   test_4282_dated_retraction_durability.py: 1.9  # new in #10053 (#4282 phase 2.2 durability, PR #10053): the same #3400/#4348 trap as its sibling row above; Registers REAL work (~2.5 min measured locally, embedded FalkorDB per test), but the shard-layout input must come from the junit sweep, not from this note: `tools/ci_timing.py --refresh-durations` re-bases it after the next push-to-main sweep — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 1.6
   test_10191_record_move_doc_pin.py: 0.1  # new in #10244 (the #10191 doc relay): same #3400/#4348 trap; What the weight covers: DB-free, graph-free, network-free and model-free — it reads two `docs/` files, one epic artifact pair, and emits one plan through `record_projection._structural_repoint_statements`; no fixture, no URI. The row has to EXIST, not merely default: registering the file on `core` + `tier1` puts one more fast file in `fast_pool()`, and `--integrity`'s duration-coverage floor is measured against the pool's own size. `tools/ci_timing.py --refresh-durations` replaces it from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-11-02 (run 41375596528); was 2.0
   test_4282_memory_graph_surface.py: 0.9  # new in #4282 (phase 2.3); What the weight covers: 17 cases — 13 taking the derived `sdk` graph fixture (a team created and torn down per test; EMBEDDED locally, redirected by `tests/_embedded.py` to the docker/server lane under `TORTOISE_TEST_MODE=1` + `TORTOISE_DB_URI`, so the flat weight is the same either way) and 4 that need no graph (the retirement hint, the class check, the tool-name check, and one source scan of EVERY tracked `*.py` for retired call sites, deliberately wider than `tortoise/` because `graph-scripts/` held a live caller) — no Postgres, no network, no model. The row has to EXIST, not merely default: one more unweighted fast file moves the coverage ratio, and `--integrity`'s duration-coverage issue list is measured against the pool's own size. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.8

@@ -735,9 +735,14 @@ class TestDoors:
         issue = _obj(sdk, "I", "dev:issue")
         # ⚠️ #15144 RETARGETED: a DECLARED verb (including a re-spelled one) is
         # now written through its declaration and never reaches this refusal, so
-        # the token-echo property is pinned on an UNDECLARED verb — the only
-        # shape that still refuses.
-        for asked in ("FROBNICATE", "QUUXES"):
+        # the token-echo property is pinned on the shapes that STILL refuse.
+        # ⛔ `ONBOARD` is the load-bearing one (#15163 review P3-9): it is a
+        # DECLARED spelling (`canonical_predicate('ONBOARD') == 'onBoard'`) whose
+        # declaration has no write path, so it reaches this refusal with the
+        # caller's token already RESOLVED — exactly the resolve-then-echo bug
+        # this row was written for, which an UNdeclared word could never
+        # reproduce. `FROBNICATE` stays as the undeclared control.
+        for asked in ("ONBOARD", "FROBNICATE"):
             with pytest.raises(ValueError) as exc:
                 sdk.link_entities(asked, epic, issue)
             message = str(exc.value)

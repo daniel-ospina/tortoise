@@ -23134,6 +23134,19 @@ class TortoiseSDK:
         ``link_source_to_entity`` answers ``None`` and the other arms answer a
         ``dict``, hence the honest ``dict | None`` annotation.
         """
+        # ⛔ THE ID GUARD RUNS **BEFORE** THE INFERENCE (#15163 review P3-6).
+        # Inference answers "which verb does THIS pair declare", and a blank id
+        # is not a pair: `_endpoint_kind_map` answers `(None, None)` for it, so
+        # inferring first refused with the NO-DECLARED-RELATION message and sent
+        # the caller to change `relation` — a third part that cannot fix a
+        # missing id, which only reached `from_id and to_id are required` on the
+        # SECOND round trip (AX Rule 2's admission test, asked of the advice and
+        # not just of its performability).
+        if not from_id or not to_id:
+            raise ValueError(
+                "link_entities: from_id and to_id are required — the two nodes "
+                "to connect, by their graph ids (the id a write returned). "
+                "Resubmit with both.")
         rel = (relation or "").strip()
         if not rel:
             # ── #15144: infer the verb from the pair, or refuse with the list ──
@@ -23146,11 +23159,6 @@ class TortoiseSDK:
             _inferred = True
         else:
             _inferred = False
-        if not from_id or not to_id:
-            raise ValueError(
-                "link_entities: from_id and to_id are required — the two nodes "
-                "to connect, by their graph ids (the id a write returned). "
-                "Resubmit with both.")
         # `_inferred_relation` returns the verb; a refill of the caller's own
         # spelling goes through here so both paths share one normalisation.
         rel = (rel or "").strip()
@@ -55317,6 +55325,34 @@ class TortoiseSDK:
         return resolve_or_mint(self._get_proj().g, label, name,
                                explicit_id=explicit_id)
 
+    def _identity_basis(self, label: str, created: bool) -> str:
+        """Why the S3 RESOLVE step answered as it did (``#15144`` / I1).
+
+        ⛔ ``created is True`` is NOT "a fresh node was minted", and saying so
+        was a falsehood of the same family as the provenance receipt this PR
+        fixes (#15163 review P3-8). ``resolve_or_mint`` answers ``True`` on the
+        ``#3590`` ADOPT path too: ONE live id-less legacy holder of the name is
+        stamped with the minted id, so a live node DID already carry the name and
+        the caller's write folds onto it.
+
+        The two shapes are not separable from this flag — ``resolve_or_mint``
+        returns ``(id, created)`` only, and a third state is a change to a
+        function three other surfaces depend on (stated as a residual on the PR
+        rather than attempted here). So the basis names the FLAG and the two
+        shapes it stands for, which is the honest answer, instead of claiming a
+        fresh node.
+        """
+        if not created:
+            return (f"a live {label} already carried this name, so the write "
+                    "RESOLVED onto it (I1)")
+        return (
+            f"resolve_or_mint answered created=True for this {label}, so an id "
+            "was minted. ⚠️ That flag covers the #3590 ADOPT path too: when ONE "
+            "live id-less holder already carried the name, the minted id was "
+            "stamped onto that existing node — so this write may have folded "
+            "onto a live node rather than minting beside it, and this flag "
+            "does not separate the two.")
+
     def _assert_supersession_names_a_successor(self, id_val: str, props: dict,
                                                point_ids) -> None:
         """ONTOLOGY §4.3's invariant at the WRITE door (#12592).
@@ -58266,8 +58302,18 @@ class TortoiseSDK:
         # supplied none — that is the case the structured `no_source` gap
         # reports.
         _source_spec, _source_gap = self._read_inline_source(props)
+        # Does the envelope reach the POINT arms' own `extractedFrom` slot on
+        # THIS write? The receipt in `_wire_inline_source` must describe what
+        # was actually wired, so the answer is measured here (where the
+        # translation happens) rather than re-derived from `props` later, where
+        # a caller-declared ref and a translated one are indistinguishable.
+        # ⛔ `False` on a point/diary write that declared its OWN
+        # `extractedFrom`: the block below is skipped, so NEITHER the envelope's
+        # url NOR its span reached the node (#15163 review P2-3).
+        _source_envelope_applied = False
         if (_source_spec and not props.get("extractedFrom")
                 and t in ("point", "diary")):
+            _source_envelope_applied = True
             # The POINT arms wire a declared `extractedFrom` themselves (#3263),
             # so translating the envelope into that one slot is how the easy
             # default reaches the existing materialisation instead of a second
@@ -58463,10 +58509,7 @@ class TortoiseSDK:
                     "id": _subject_id,
                     "node": "Subject",
                     "name": name,
-                    "basis": ("no live Subject carried this name (an id was "
-                              "minted)" if _subject_created else
-                              "a live Subject already carried this name, so "
-                              "the write RESOLVED onto it (I1)"),
+                    "basis": self._identity_basis("Subject", _subject_created),
                 }
                 # ⛔ #12047 round-3 P1: the SELF-EDGE refusal runs HERE — after
                 # the role's id is resolved and BEFORE `_create_entity` writes
@@ -58576,10 +58619,7 @@ class TortoiseSDK:
                     "id": _obj_target,
                     "node": "Object",
                     "name": name,
-                    "basis": ("no live Object carried this name (an id was "
-                              "minted)" if _obj_created else
-                              "a live Object already carried this name, so "
-                              "the write RESOLVED onto it (I1)"),
+                    "basis": self._identity_basis("Object", _obj_created),
                 }
                 # ⛔ THE SAME QUESTION THE `lands` THUNK ASKS, asked ONCE so the
                 # two guards cannot disagree (#12869): does this call's declared
@@ -58860,7 +58900,8 @@ class TortoiseSDK:
             # line deciding anything.
             return self._absorbed_point_write(
                 t, name, props, is_episodic=is_episodic, guard=_guard,
-                inline_source=_source_spec)
+                inline_source=_source_spec, source_gap=_source_gap,
+                source_envelope_applied=_source_envelope_applied)
         else:
             raise ValueError(
                 f"create_entity: unknown type {type!r} — must be one of "
@@ -59207,15 +59248,30 @@ class TortoiseSDK:
         return spec, None
 
     def _wire_inline_source(self, node: dict, entity_type: str,
-                            spec: dict | None) -> dict | None:
+                            spec: dict | None,
+                            *, envelope_applied: bool = False) -> dict | None:
         """Attach a caller's inline ``source`` to the node just written (S6).
 
         A Point has already been wired by its own door (the envelope is
         translated into ``extractedFrom`` + the span props before the write, so
         the existing #3263 materialisation does the work — one writer, not two).
         For the entity labels this uses the PROVENANCE writer
-        (``link_source_to_entity``), which is the only one whose edge carries the
-        ``sourceVersion`` anchor, and it reports what it did.
+        (``link_source_to_entity``), which is the one that can carry a
+        ``sourceVersion`` anchor — but ⛔ only through its DEPRECATED ``Document``
+        alias: this door passes ``Source``, i.e. referential containment, which
+        carries no anchor by design (that writer's own docstring says so). The
+        receipt below therefore reports ``references`` for an entity and makes no
+        anchor claim.
+
+        ⛔ THE RECEIPT DESCRIBES THE WRITE, NEVER THE ARGUMENT (#15163 review
+        P2-3). For a Point the translation is CONDITIONAL — a caller that also
+        declared ``extractedFrom`` skips it — so an unconditional
+        ``{"linked": {"url": spec["url"], "edge": "extractedFrom"}}``
+        asserted a link for an url that was never written. ``envelope_applied``
+        is the measurement taken where the translation happens; when it is
+        ``False`` this returns a GAP naming the ref the graph did link instead.
+        The same rule governs the span: it is read back off the NODE, because
+        ``props.setdefault`` lets a caller-supplied span win over the envelope's.
 
         ⛔ A verbatim QUOTE is a claim's property, not an entity's: the ontology
         has no span slot on a Subject/Object/Event. Rather than drop it silently
@@ -59225,21 +59281,39 @@ class TortoiseSDK:
         if not spec:
             return None
         if entity_type in ("point", "diary"):
+            if not envelope_applied:
+                _declared = node.get("extractedFrom")
+                return {"linked": None, "gap": {
+                    "code": "source_superseded_by_extractedFrom",
+                    "message": (
+                        "this write declared both `extractedFrom` and an inline "
+                        "`source`; the point door wires the DECLARED ref, so the "
+                        f"`source` url {spec['url']!r} was NOT attached and its "
+                        "span was not stored. The node's provenance is the "
+                        f"declared ref ({_declared!r})."),
+                    "remedy": {"argument": "extractedFrom",
+                               "shape": {"extractedFrom": spec["url"]}},
+                }}
+            _span = {k: node[k] for k in
+                     ("quote", "span_start", "span_end") if k in node}
             return {"linked": {"url": spec["url"],
                                "edge": "extractedFrom",
-                               "span": {k: spec[k] for k in
-                                        ("quote", "span_start", "span_end")
-                                        if k in spec} or None}}
+                               "span": _span or None}}
         label = {"subject": "Subject", "object": "Object",
                  "event": "Event", "document": "Source"}.get(entity_type)
         node_id = node.get("id") or node.get("eventId")
-        if entity_type == "document" and node_id == spec["url"]:
-            # A document IS the :Source keyed by its url (D10) — the node is its
-            # own provenance, so there is no edge to wire and none is missing.
-            return {"linked": {"url": spec["url"], "edge": None,
-                               "note": ("this write IS the :Source (a document "
-                                        "is keyed by its url), so its provenance "
-                                        "is the node itself")}}
+        # ⛔ NO SELF-PROVENANCE BRANCH — DELETED, not rescued (#15163 review
+        # P3-7). The branch that stood here returned "this write IS the :Source"
+        # for a document whose key equalled the envelope's url, and it could
+        # never fire: the document arm mints its own url-key (`did =
+        # self._ulid()`, which the graph stores AS `url`), so a create call
+        # cannot name that key — a comparison against `node_id` and one against
+        # `node["url"]` are the same unreachable test. Keeping it read as
+        # covered behaviour while the ONE reachable shape (a document plus a
+        # distinct source url → a `references` containment link) went untested;
+        # that shape is now pinned against the graph itself. The projection
+        # writer's own self-loop guard is untouched and still refuses a
+        # collapsed provenance write at its choke point.
         if not label:
             return {"linked": None, "gap": {
                 "code": "source_unwired",
@@ -59302,8 +59376,7 @@ class TortoiseSDK:
         }]}
 
     def _provenance_advisory(self, node: dict, props: dict,
-                             *, entity_type: str | None = None,
-                             sourced: bool = False) -> dict:
+                             *, entity_type: str | None = None) -> dict:
         """Advisory for a provenance gap this door can report.
 
         ``no_source`` for a document write that declared no materializable
@@ -59338,10 +59411,6 @@ class TortoiseSDK:
         """
         _ref = props.get("extractedFrom")
         _source_label = self._ENTITY_SOURCE_LABELS.get(entity_type or "")
-        if sourced:
-            # The door wired the caller's inline `source` on this write; there is
-            # no gap to report (#15144).
-            return {}
         if _ref and _source_label:
             return {}
         if _ref:
@@ -59651,7 +59720,9 @@ class TortoiseSDK:
     def _absorbed_point_write(self, t: str, name: str, props: dict, *,
                               is_episodic: bool | None = None,
                               guard: object | None = None,
-                              inline_source: dict | None = None) -> dict:
+                              inline_source: dict | None = None,
+                              source_gap: dict | None = None,
+                              source_envelope_applied: bool = False) -> dict:
         """The `type="point"` and `type="diary"` arms of `create_entity` (#11609).
 
         `tortoise_create_point` and `tortoise_diary_write` retire FORWARD into
@@ -59798,12 +59869,16 @@ class TortoiseSDK:
         _point_identity["id"] = _point_identity.get("id") or point.get("id")
         return self._absorbed_point_result(
             point, name, guard, identity=_point_identity,
-            provenance=self._wire_inline_source(point, t, inline_source))
+            provenance=self._wire_inline_source(
+                point, t, inline_source,
+                envelope_applied=source_envelope_applied),
+            provenance_gaps=[source_gap] if source_gap else None)
 
     def _absorbed_point_result(self, point: dict, text: str,
                                guard: object | None = None,
                                identity: dict | None = None,
-                               provenance: dict | None = None) -> dict:
+                               provenance: dict | None = None,
+                               provenance_gaps: list[dict] | None = None) -> dict:
         """The container's reply for a POINT-shaped arm (#11609).
 
         The two arms that relay to `create_point` (`type="point"` and
@@ -59839,6 +59914,12 @@ class TortoiseSDK:
             **_kind_guard_payloads(guard),
             **({"identity": identity} if identity else {}),
             **({"provenance": provenance} if provenance else {}),
+            # ⛔ THREADED, not dropped (#15163 review P2-4): the entity arm has
+            # always rendered this key, but the point/diary arm RETURNS EARLY
+            # out of `create_entity`, so a point write with an unaddressable
+            # `source` lost the `source_unaddressable` record entirely — I2's
+            # silent drop, on the type S6 is mostly about.
+            **({"provenance_gaps": provenance_gaps} if provenance_gaps else {}),
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
             **({"advisories": advisories} if advisories else {}),
