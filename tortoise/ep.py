@@ -2970,6 +2970,14 @@ class TortoiseEP:
         (#11934): ranking is the caller's read over the per-node values.
         """
         interior = list(dict.fromkeys(scope))
+        # Resolve the limits ONCE, before either exit, so the empty-scope basis
+        # reports the limits THIS CALL ran under instead of the engine's
+        # defaults. (Measured before this fix: `scenario([], max_iter=5,
+        # tol=1e-2)` reported 50 and 1e-06 while the non-empty path reported
+        # 5 and 0.01 — two calls differing only in their limits were
+        # indistinguishable in the very fields a reuse cache keys on.)
+        run_max_iter = self.max_iter if max_iter is None else max_iter
+        run_tol = self.tol if tol is None else tol
         if not interior:
             ep_before = self._graph_ep_version()
             ep_after = self._graph_ep_version()
@@ -2988,7 +2996,7 @@ class TortoiseEP:
                     "ep_version_stable": ep_before == ep_after,
                     "scope_key": None, "seed": seed,
                     "iterations": 0, "converged": True, "factors": 0,
-                    "max_iter": self.max_iter, "tol": self.tol,
+                    "max_iter": run_max_iter, "tol": run_tol,
                     "invalidates_on": self.SCENARIO_INVALIDATES_ON,
                     "does_not_invalidate_on": self.SCENARIO_DOES_NOT_INVALIDATE_ON,
                 },
@@ -3002,8 +3010,8 @@ class TortoiseEP:
         # written, and no later mutation of this engine's map can reach a sibling.
         work = TortoiseEP(
             self.proj, damping=self.damping, n_quad=self.n_quad,
-            max_iter=self.max_iter if max_iter is None else max_iter,
-            tol=self.tol if tol is None else tol,
+            max_iter=run_max_iter,
+            tol=run_tol,
             evidence=dict(self._evidence), emit=None,
         )
         return work._scenario_compute(interior, seed=seed)
@@ -3083,6 +3091,26 @@ class TortoiseEP:
                 for cid in self._evidence
                 if cid in interior_set
             }}
+            # A scope id that participates in NO factor has nothing to recompute
+            # FROM: `_update_claim_posterior` rebuilds from messages alone and
+            # lands on Beta(1,1) = 0.5, silently discarding the belief the graph
+            # commits — the #5566 drift ("recompute that node from empty natural
+            # parameters as Beta(1,1) and discard its persisted prior") this arm
+            # already refuses for `baseline_set` claims. Measured before this
+            # fix: a committed `confidence 0.9` / `(9,1)` in-scope claim with no
+            # operator came back as `0.5` / `(1,1)` with `factors: 0` and nothing
+            # in the result saying the number was not derived from the graph.
+            # So it gets the SAME treatment as a baseline: its committed belief
+            # (posterior-first, the same read the clamp uses) re-applied as
+            # in-memory evidence, at the LOWEST precedence so an explicit prior
+            # or an immutable baseline still outranks it. A read, never a write.
+            isolated = [cid for cid in live_interior if cid not in participants]
+            if isolated:
+                _committed = self._read_committed_beliefs(isolated)
+                prior_evidence = {**{
+                    cid: (float(_a), float(_b))
+                    for cid, (_a, _b) in _committed.items()
+                }, **prior_evidence}
             rng = random.Random(seed)  # NEVER the module-global stream
             if live_interior:
                 for _iteration in range(self.max_iter):

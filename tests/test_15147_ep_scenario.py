@@ -80,6 +80,10 @@ def _build_graph(proj) -> dict:
         # of an explicit baseline (a factor-bearing baseline is pulled by its
         # own neighbourhood, which is correct EP — not what that test asks).
         {"id": "scn-iso", "status": "live", "a": 7.0, "b": 1.0, "baseline": True},
+        # No edges AND no baseline: an ordinary claim the graph commits a belief
+        # for, which no factor constrains. In scope it must keep that belief
+        # rather than be rebuilt from messages alone (Beta(1,1) = 0.5).
+        {"id": "scn-lone", "status": "live", "a": 9.0, "b": 1.0, "baseline": False},
     ]
     g._query(
         "UNWIND $rows AS r "
@@ -134,6 +138,7 @@ def _build_graph(proj) -> dict:
         "other": "scn-other",
         "far": "scn-far",
         "iso": "scn-iso",
+        "lone": "scn-lone",
         # `op1` is used by `test_the_basis_states_what_the_epoch_does_NOT_
         # invalidate` (the model-shape write); `op4` by the control-arm test.
         "op1": "scn-op1",
@@ -681,5 +686,54 @@ def test_the_basis_states_what_the_epoch_does_NOT_invalidate(sdk_factory):
             "advances the epoch, the limitation text is stale and must be "
             "re-derived rather than left asserting a gap that closed."
         )
+    finally:
+        sdk.close()
+
+
+# ── 10. Two defects the THIRD review round measured ──────────────
+#
+# Both are on `67bb450c68a` (the tree that merged the evidence fix): an
+# unconstrained committed claim was rebuilt into a fabricated uniform, and the
+# empty-scope basis reported the ENGINE's limits instead of the call's.
+
+
+def test_an_isolated_committed_claim_is_not_flattened_to_uniform(sdk_factory):
+    """A claim no factor constrains keeps the belief the graph commits.
+
+    Rebuilding it from messages alone lands on Beta(1,1) = 0.5 and presents a
+    fabricated uniform as the claim's belief — the #5566 drift ("recompute that
+    node from empty natural parameters as Beta(1,1) and discard its persisted
+    prior") this arm already refuses for `baseline_set` claims. `scn-lone` is
+    committed at (9,1) with NO edge and no baseline.
+    """
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        res = ep.scenario([ids["lone"]])
+        node = res["nodes"][ids["lone"]]
+        assert res["basis"]["factors"] == 0, res["basis"]
+        assert node["alpha"] == pytest.approx(9.0), node
+        assert node["beta"] == pytest.approx(1.0), node
+        assert node["confidence"] == pytest.approx(0.9), node
+        # ...and an explicit prior still OUTRANKS the committed fallback, so the
+        # fallback cannot masquerade as evidence the caller did not supply.
+        higher = TortoiseEP(_proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
+                            evidence={ids["lone"]: (1.0, 9.0)})
+        assert higher.scenario([ids["lone"]])["nodes"][ids["lone"]][
+            "confidence"] == pytest.approx(0.1)
+    finally:
+        sdk.close()
+
+
+def test_the_empty_scope_basis_reports_the_limits_this_call_ran_under(sdk_factory):
+    """The basis must state the limits PASSED, not the engine's defaults."""
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        empty = ep.scenario([], max_iter=5, tol=1e-2)
+        assert empty["basis"]["max_iter"] == 5, empty["basis"]
+        assert empty["basis"]["tol"] == pytest.approx(1e-2), empty["basis"]
+        # The non-empty path already reported these; the two must agree.
+        nonempty = ep.scenario([ids["mid"]], max_iter=5, tol=1e-2)
+        assert nonempty["basis"]["max_iter"] == 5, nonempty["basis"]
+        assert nonempty["basis"]["tol"] == pytest.approx(1e-2), nonempty["basis"]
     finally:
         sdk.close()
