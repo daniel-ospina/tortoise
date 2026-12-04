@@ -34,8 +34,12 @@ artifact impossible to repeat silently.
 
 WHY A COUNT AND NOT `read_record_view`. The question is "is this tenant's
 record empty?", not "what is in it": a per-table `count(*)` is two round trips
-and no row materialisation, so it is safe to run against production and safe to
-run on a schedule. The scoping is NOT re-implemented here — it comes from
+and no row materialisation — and every one of those statements is BOUNDED
+(`DEFAULT_STATEMENT_TIMEOUT_MS`, overridable with `--statement-timeout`),
+because the connect bound is not a scan bound and twelve unbounded counts over the
+whole record is not "safe on a schedule". With both bounds in place it is safe to
+run against production and safe to run on a schedule. The scoping is NOT
+re-implemented here — it comes from
 `record_projection.scope_connection`, the one declaration, which also refuses a
 connection whose role bypasses RLS (a bypassing DSN would make `scoped == raw`
 and the whole measurement meaningless).
@@ -55,18 +59,21 @@ Usage
 
 Exit codes
 ----------
-    0  DATA rows present for this tenant, or the scope is empty and no graph
-       residency was given (a count, not a verdict). A row in a bookkeeping
-       table (`record_cursor`) or a derived feed does NOT count — see below.
+    0  DATA rows present for this tenant AND a residency was supplied (or the
+       record is populated, so nothing is being judged). A row in a bookkeeping
+       table (`record_cursor`) or a feed does NOT count — see below.
     3  RECORD-GAP: the graph has rows for this tenant and the record's DATA
        tables have none
     4  the record is NOT ARMED (no `TORTOISE_RECORD_DSN`) — a named state, and
        emphatically not a zero
+    5  EMPTY-SCOPE-UNJUDGED: the record is empty and NO residency was given, or
+       the graph is empty too. Its own code on purpose — see `EXIT_UNJUDGED`:
+       exit 0 must never mean "not measured" on an eviction precondition
     2  usage: a tenant half was empty, `--graph-resident` was negative, or
        `record_dsn()` REFUSED the DSN it was given (a typo'd scheme, a hostless
        paste, raw whitespace)
     1  the record could not be read — a connect or posture refusal, a statement
-       error, or an armed deployment with no Postgres driver installed
+       error or timeout, or an armed deployment with no Postgres driver installed
 
 ⛔ Never report exit 0 from this tool as "the record is healthy" without reading
 the printed counts: `RECORD-PRESENT` means at least one row in at least one
@@ -77,8 +84,9 @@ every table in `THE_RECORD_TABLES` (twelve), which includes `record_cursor` —
 the per-graph POSITION ALLOCATOR's own row, which exists for every graph that
 was ever seeded or is allocating (`record_allocator.SEED_SQL`;
 `supabase/migrations/20261116000001_record_cursor_allocator.sql` grants the app
-role SELECT on it and scopes it) — plus the derived feeds (`journal_event`,
-`graph_event`, `session_narrative`). A verdict answering `PRESENT` on any of
+role SELECT on it and scopes it) — plus the journal's own record copy
+(`journal_event`), the change feed built from it (`graph_event`) and the
+narrative sidecar (`session_narrative`). A verdict answering `PRESENT` on any of
 those answers it for a record holding **no node data at all**, which makes
 `RECORD-GAP` unreachable for exactly the population this tool exists to check.
 So the verdict rests on `_data_tables()` ALONE. The other rows are still counted
@@ -110,6 +118,21 @@ EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_GAP = 3
 EXIT_NOT_ARMED = 4
+#: `EMPTY-SCOPE-UNJUDGED` gets its OWN code, not 0. Exit 0 must mean "measured
+#: and present", because this tool is a PRECONDITION for irreversible graph
+#: eviction (#13989): a shell consumer of the documented `if …; then evict; fi`
+#: shape would otherwise arm deletion on a state that was never measured — the
+#: exact "not-measured filed as a zero" collapse `#15170` is about, one layer
+#: out from the count (#15176 review P2).
+EXIT_UNJUDGED = 5
+
+#: Bounds the census statements, not just the connect. Twelve `count(*)` scans
+#: (twelve more unscoped) over a production record with no bound is not "safe on
+#: a schedule", whatever the round-trip count says — every sibling record reader
+#: bounds its own statement (`record_backup.record_row_counts:1079`,
+#: `record_serve.py:1075`). Same mechanism they use: `set_config`, which takes a
+#: bind parameter, never a formatted `SET`.
+DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
 
 
 def _non_negative_int(text: str) -> int:
@@ -163,6 +186,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    metavar="S",
                    help="seconds to wait for the record (default: the door's "
                         "own CONNECT_TIMEOUT_SECONDS)")
+    p.add_argument("--statement-timeout", type=int, default=None,
+                   metavar="MS",
+                   help="bound each census statement, in milliseconds "
+                        f"(default: {DEFAULT_STATEMENT_TIMEOUT_MS}). The "
+                        "connect bound does not bound a scan, and this tool "
+                        "runs twelve `count(*)` scans over the whole record.")
     return p
 
 
@@ -176,11 +205,19 @@ def _data_tables() -> tuple[str, ...]:
     """The tables a `RECORD-PRESENT` verdict may REST on — the tenant's DATA.
 
     Deliberately NOT all of `THE_RECORD_TABLES`. That tuple also names the
-    allocator's bookkeeping row (`record_cursor`), the derived feeds
-    (`journal_event`, `graph_event`) and the narrative sidecar
-    (`session_narrative`) — none of which is node data, and all of which can be
-    non-empty over a record that holds no node at all. Deciding `PRESENT` on one
-    of those is how `RECORD-GAP` becomes unreachable (#15176 review P1).
+    allocator's bookkeeping row (`record_cursor`), the journal's own record copy
+    (`journal_event`) and the change feed built FROM it (`graph_event`), plus the
+    narrative sidecar (`session_narrative`) — none of which is node data, and all
+    of which can be non-empty over a record that holds no node at all. Deciding
+    `PRESENT` on one of those is how `RECORD-GAP` becomes unreachable (#15176
+    review P1).
+
+    ⚠️ `journal_event` is excluded for a different reason from `graph_event`:
+    it is not DERIVED, it is the journal itself as the record holds it and the
+    thing `replay()` materialises nodes FROM. It is excluded here because the
+    verdict asks whether the tenant's NODE data reached the record, and a
+    journal-only record has not projected any — the fail-closed direction for a
+    deletion guard.
 
     The node half is NOT re-spelled here: it is `record_projection.NODE_TABLES`
     — the one declaration of which table materialises which label — plus
@@ -198,12 +235,18 @@ def _count(cur: Any, table: str, *, scoped: bool,
            org_id: str, graph_id: str) -> int:
     """`count(*)` for one table, filtered by the tenant when `scoped`.
 
-    The filter is spelled HERE and not composed from caller input: `measure()`
-    refuses any table that is not in `THE_RECORD_TABLES` before the census runs,
-    so the identifier interpolation below cannot be reached by an undeclared
-    name — not from the CLI, and not from a future caller that reads a config
-    file.
+    The filter is spelled HERE and not composed from caller input, and so is the
+    GUARD: this function refuses an undeclared table itself, at the layer that
+    does the interpolation. A guard one frame up (in `measure()`) is a promise
+    about a DIFFERENT function — a future caller of `_count` would inherit the
+    f-string under a comment saying it was impossible, which is the same
+    wrong-layer guarantee this change fixed one level up (#15176 review P3).
     """
+    if table not in _tables():
+        raise ValueError(
+            f"not a declared record table: {table!r} — the census may only "
+            f"count `THE_RECORD_TABLES`, because each name is interpolated into "
+            f"the SQL")
     if scoped:
         cur.execute(
             f"SELECT count(*) FROM public.{table}"
@@ -217,6 +260,7 @@ def _count(cur: Any, table: str, *, scoped: bool,
 
 
 def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
+            statement_timeout_ms: int | None = None,
             tables: Iterable[str] | None = None) -> dict[str, Any]:
     """Count `raw` (no GUC) and `scoped` (through the boundary) per table.
 
@@ -267,6 +311,21 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
 
     conn = record_writer._default_connect(dsn, connect_timeout=connect_timeout)
     try:
+        # Bound the STATEMENTS, not just the connect. `_default_connect` bounds
+        # connect/idle-in-transaction only, so without this the twelve census
+        # scans (and their twelve unscoped twins) run unbounded over the whole
+        # record — on the hosted app the unscoped `journal_event` count is an
+        # all-tenants sequential scan. Every sibling record reader bounds its own
+        # statement for exactly that reason (`record_backup.py:1079`,
+        # `record_serve.py:1075`); this is the same `set_config`, which takes a
+        # bind parameter where `SET` cannot (#15176 review P2).
+        bound_ms = (DEFAULT_STATEMENT_TIMEOUT_MS if statement_timeout_ms is None
+                    else statement_timeout_ms)
+        if bound_ms:
+            timeout_cur = conn.cursor()
+            timeout_cur.execute(
+                "SELECT set_config('statement_timeout', %s, false)",
+                (str(int(bound_ms)),))
         cur = conn.cursor()
         # ── raw: no tenant GUC. This is the operator's ad-hoc psql, exactly.
         raw = {t: _count(cur, t, scoped=False,
@@ -300,6 +359,13 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         "tables_raw": raw,
         "rows_scoped": total_scoped,
         "rows_data_scoped": total_data,
+        # `node_identity` holds EXACTLY one row per node (PK is
+        # `(org_id, graph_id, node_label, node_key)`), so this is the only
+        # reading here dimensionally comparable to `--graph-resident`, which is
+        # a NODE count. Comparing the data-row SUM against it was wrong by
+        # construction — see `_render` (#15176 review P2).
+        "rows_nodes_scoped": (scoped.get("node_identity")
+                              if "node_identity" in scoped else None),
         "data_tables": [t for t in data_tables if t in scoped],
         "rows_raw": total_raw,
         "rls_hid_rows": total_raw == 0 and total_scoped > 0,
@@ -354,22 +420,31 @@ def _render(result: dict[str, Any]) -> str:
         f"graph_id={result['graph_id']}",
         counts + ")",
     ]
-    if result["rows_scoped"] > data_scoped:
-        # Shown, never silently absorbed: the reader must be able to see WHY a
-        # record with rows in it is not PRESENT.
+    if result["verdict"] != VERDICT_PRESENT and result["rows_scoped"] > data_scoped:
+        # ⛔ Only where it is a REASON, never beside a PRESENT. Under a PRESENT
+        # verdict this line said rows "do not satisfy RECORD-PRESENT" on a
+        # healthy, actively-written tenant (one data row plus any journal row
+        # was enough) — the verdict contradicting itself one line later, which is
+        # the very class this PR fixed for the EMPTY-SCOPE parenthetical and then
+        # reintroduced here (#15176 review P1).
         lines.append(
             f"  ⚠️ {result['rows_scoped'] - data_scoped} row(s) are in "
             f"bookkeeping/feed tables only ({', '.join(_non_data_tables(result))}"
-            f") — a cursor or a feed row is not node DATA and does not satisfy "
-            f"RECORD-PRESENT.")
-    if (resident is not None and result["verdict"] == VERDICT_PRESENT
-            and data_scoped < resident):
-        # PRESENT is a FLOOR. Printing the shortfall is what stops an eviction
-        # lane reading it as "the record has everything".
+            f") — a cursor or a feed row is not node DATA and cannot satisfy "
+            f"RECORD-PRESENT, which is why this record reads {result['verdict']}.")
+    nodes = result.get("rows_nodes_scoped")
+    if (resident is not None and nodes is not None
+            and result["verdict"] == VERDICT_PRESENT and nodes < resident):
+        # PRESENT is a FLOOR, and this is the ONE reading dimensionally
+        # comparable to `--graph-resident`: `node_identity` holds exactly one row
+        # per node. Comparing the SUM of eight data tables against a node count
+        # (the first version) could not fire until the record was below roughly
+        # half the graph — an inert warning in the dangerous direction, on an
+        # eviction gate (#15176 review P2).
         lines.append(
-            f"  ⚠️ data rows ({data_scoped}) < the graph's resident nodes "
+            f"  ⚠️ node rows ({nodes}) < the graph's resident nodes "
             f"({resident}) — PRESENT is a FLOOR, not a reconciliation: this "
-            f"tenant's record is missing rows.")
+            f"tenant's record is missing nodes.")
     if result.get("rls_hid_rows"):
         lines.append(
             "  ⚠️ the unscoped count is 0 while the scoped count is not — this "
@@ -427,7 +502,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = measure(org_id=org_id, graph_id=graph_id,
-                         connect_timeout=args.connect_timeout)
+                         connect_timeout=args.connect_timeout,
+                         statement_timeout_ms=args.statement_timeout)
     except RecordWriteError as exc:
         print(f"record_tenant_count: the record could not be read ({exc})",
               file=sys.stderr)
@@ -450,6 +526,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_NOT_ARMED
     if result["verdict"] == VERDICT_GAP:
         return EXIT_GAP
+    if result["verdict"] == VERDICT_EMPTY_UNJUDGED:
+        return EXIT_UNJUDGED
     return EXIT_OK
 
 

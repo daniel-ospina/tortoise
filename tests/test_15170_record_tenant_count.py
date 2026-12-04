@@ -193,7 +193,7 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed):
                   if "count(*)" in s and "WHERE org_id = %s" not in s]
     scoped_counts = [i for i, s in enumerate(stmts)
                      if "WHERE org_id = %s AND graph_id = %s" in s]
-    guc = [i for i, s in enumerate(stmts) if "set_config" in s]
+    guc = [i for i, s in enumerate(stmts) if "app.current_org_id" in s]
     assert raw_counts, "the unscoped counts must run at all"
     assert guc, "the scope must be installed"
     assert max(raw_counts) < min(guc), (
@@ -211,9 +211,16 @@ def test_an_empty_record_with_graph_residency_is_a_gap(armed):
 
 
 def test_an_empty_record_without_residency_is_unjudged_not_healthy(armed):
-    """A count is a fact about one store. Emptiness is a fact about two."""
+    """A count is a fact about one store. Emptiness is a fact about two.
+
+    ⛔ UNJUDGED has its OWN exit code (5), never 0: exit 0 must mean "measured and
+    present", or a shell consumer of the documented `if …; then evict; fi` shape
+    arms irreversible deletion on a state nobody measured — #15170's own collapse,
+    moved from the count to the exit status (#15176 review P2).
+    """
     rc = _run(armed, scoped_rows=0, graph_resident=None, argv_extra=("--json",))
-    assert rc == rtc.EXIT_OK
+    assert rc == rtc.EXIT_UNJUDGED
+    assert rc != rtc.EXIT_OK, "an unmeasured state may never look present"
     assert rtc.verdict_for(
         {"verdict": None, "rows_data_scoped": 0}, None) == \
         rtc.VERDICT_EMPTY_UNJUDGED
@@ -228,7 +235,7 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     own output contradicting itself in a reachable state (#15176 review round 4).
     """
     rc = _run(armed, scoped_rows=0, graph_resident=0)
-    assert rc == rtc.EXIT_OK
+    assert rc == rtc.EXIT_UNJUDGED
     text = capsys.readouterr().out
     assert "graph resident: 0" in text, text
     assert "no --graph-resident given" not in text, (
@@ -239,7 +246,7 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
 
     # …and the no-residency message must still appear when it is true.
     rc = _run(armed, scoped_rows=0)
-    assert rc == rtc.EXIT_OK
+    assert rc == rtc.EXIT_UNJUDGED
     text = capsys.readouterr().out
     assert "no --graph-resident given" in text, text
 
@@ -353,16 +360,18 @@ def test_a_shortfall_against_the_graph_resident_is_printed(armed, capsys):
     reads — otherwise the only place the comparison exists is `--json`
     (#15176 review rounds 2 and 3).
     """
-    rc = _run(armed, scoped_by_table={"point": 1}, graph_resident=10)
+    rc = _run(armed, scoped_by_table={"point": 1, "node_identity": 1},
+              graph_resident=10)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
     assert rtc.VERDICT_PRESENT in text, text
     assert "FLOOR" in text, (
-        "a record holding fewer rows than the graph has nodes must warn", text)
+        "a record holding fewer nodes than the graph has must warn", text)
 
     # …and the warning must NOT fire when there is no shortfall, or it becomes
     # noise nobody reads.
-    rc = _run(armed, scoped_by_table={"point": 1}, graph_resident=1)
+    rc = _run(armed, scoped_by_table={"point": 1, "node_identity": 1},
+              graph_resident=1)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
     assert "graph resident: 1" in text, (
@@ -408,7 +417,100 @@ def test_a_negative_residency_is_a_usage_error(armed):
     assert "conn" not in armed, "a refused residency must not open a connection"
     # 0 stays legal: an empty graph is a coherent pair, not a usage error.
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
-                     "--graph-resident", "0"]) == rtc.EXIT_OK
+                     "--graph-resident", "0"]) == rtc.EXIT_UNJUDGED
+
+
+def test_the_bookkeeping_warning_never_contradicts_a_present_verdict(armed, capsys):
+    """The warning is a REASON for a non-present verdict, never a footnote to a
+    present one.
+
+    It briefly printed beside `RECORD-PRESENT` (one data row + any journal row
+    was enough — i.e. every healthy, actively-written tenant), saying rows "do
+    not satisfy RECORD-PRESENT" one line under a verdict that said they did.
+    That is the self-contradiction class this PR fixed for the EMPTY-SCOPE
+    parenthetical, reintroduced in a new branch (#15176 review P1).
+    """
+    rc = _run(armed,
+              scoped_by_table={"point": 1, "node_identity": 1,
+                               "journal_event": 5},
+              graph_resident=1)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert rtc.VERDICT_PRESENT in text
+    assert "cannot satisfy RECORD-PRESENT" not in text, (
+        "a PRESENT verdict may not be followed by a line denying it", text)
+
+    # …and it MUST still appear where it IS the reason, or the exclusion above
+    # could be satisfied by deleting the branch.
+    rc = _run(armed, scoped_by_table={"record_cursor": 1, "journal_event": 2},
+              graph_resident=10)
+    assert rc == rtc.EXIT_GAP
+    text = capsys.readouterr().out
+    assert "cannot satisfy RECORD-PRESENT" in text, text
+
+
+def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
+    """`--graph-resident` is a node count, so only a node count may be compared.
+
+    The first version compared the SUM of eight data tables (≈ 2×nodes + edges)
+    against the resident node count, so a record missing two thirds of its nodes
+    still satisfied `sum >= resident` and printed no warning — an inert warning
+    in the dangerous direction, on an eviction gate (#15176 review P2).
+    """
+    # 100 nodes recorded, 100 points, 100 identity rows, 100 edges: the row SUM
+    # (300) equals the resident count, but 200 of 300 nodes are MISSING.
+    rc = _run(armed,
+              scoped_by_table={"node_identity": 100, "point": 100,
+                               "relation": 100},
+              graph_resident=300)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "node rows (100)" in text and "FLOOR" in text, (
+        "the comparison must be on node rows, or it cannot see a 2/3 shortfall",
+        text)
+
+    # …and a complete record must not warn.
+    rc = _run(armed, scoped_by_table={"node_identity": 300, "point": 300,
+                                     "relation": 900},
+              graph_resident=300)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "FLOOR" not in text, text
+
+
+def test_data_tables_is_the_declaration_not_a_hand_kept_list():
+    """`_data_tables()` must derive from `NODE_TABLES`, not restate it.
+
+    Nothing pinned this: an implementation returning only `("point",)` would
+    have left every test green while quietly narrowing a deletion guard.
+    """
+    from tortoise.record_projection import NODE_TABLES, THE_RECORD_TABLES
+
+    data = rtc._data_tables()
+    assert set(data) == {"node_identity", "relation", *NODE_TABLES}
+    assert set(data) <= set(THE_RECORD_TABLES), (
+        "every decisive table must be a real record table")
+    for excluded in ("record_cursor", "journal_event", "graph_event",
+                     "session_narrative"):
+        assert excluded not in data, (
+            f"{excluded} is not node data and may not satisfy PRESENT")
+
+
+def test_each_census_statement_is_bounded(armed):
+    """The connect bound does not bound a scan — the statement must be bounded.
+
+    Twelve `count(*)` scans (twelve more unscoped) ran unbounded inside one
+    transaction; on the hosted record the unscoped `journal_event` count is an
+    all-tenants sequential scan. Every sibling record reader bounds its own
+    statement (#15176 review P2).
+    """
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    stmts = [s for s, _ in armed["conn"].statements]
+    timeouts = [i for i, s in enumerate(stmts) if "statement_timeout" in s]
+    assert timeouts, "no statement_timeout was set"
+    first_count = next(i for i, s in enumerate(stmts) if "count(*)" in s)
+    assert min(timeouts) < first_count, (
+        "the bound must be installed BEFORE the first scan, or it bounds nothing")
 
 
 def test_scope_connection_is_the_only_scoper():
@@ -451,11 +553,17 @@ def test_scope_connection_is_the_only_scoper():
             calls.append(node.func.attr)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             calls.append(node.func.id)
-    executable = " ".join(literals)
-    assert "set_config" not in executable, (
-        "the tenant GUC is installed by record_projection.scope_connection(); "
-        "a literal set_config(...) here would be a second definition of the "
-        "boundary")
+    # The assertion is about the TENANT GUC, not about `set_config` in general:
+    # this tool legitimately bounds its own statements with
+    # `set_config('statement_timeout', …)` (the scan bound), and a blanket ban
+    # would fail on that while proving nothing about the tenancy boundary. What
+    # must never appear is a SECOND definition of `app.current_org_id`.
+    tenant_setters = [s for s in literals
+                      if "set_config" in s and "current_org_id" in s]
+    assert not tenant_setters, (
+        "the tenant GUC is installed by record_projection.scope_connection(); a "
+        f"literal set_config('app.current_org_id', …) here would be a second "
+        f"definition of the boundary: {tenant_setters!r}")
     assert "set_config" not in calls, calls
     assert "scope_connection" in calls, (
         "the scoped count must go through the one declaration")

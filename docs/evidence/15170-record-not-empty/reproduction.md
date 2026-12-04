@@ -12,7 +12,7 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
    redacted one. Nothing else differs between the invocation and what ran.
 2. **Parent rows, seeded before step 1 and not shown.** Every record row foreign-keys into
    `public.organizations(id)` and `public.graphs(org_id, id)`
-   (`supabase/migrations/20261012000001_record_event_stream.sql:53,70`;
+   (`supabase/migrations/20261012000001_record_event_stream.sql:54,71`;
    `20261012000003_record_epistemic.sql:183`), so the scratch database carried those two parent rows
    already. They are omitted because they are uninteresting, **not** because they were absent — the
    inserts in step 1 below would abort with `23503` without them. No migration seeds a `graphs` row

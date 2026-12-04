@@ -57,10 +57,18 @@ Live, 2026-12-04T03:53:51Z, `GET https://api.premiselabs.co/health` → `.record
 a reading, and §4 cites two of the elided keys from the same response.
 
 **`record_writes_applied: 3099`, and `record_last_write_at` is the instant of the request.** The
-process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` also rules out
-the other "never attempted" shape — the journal-less lane
-(`sdk._record_write_without_journal`, `tortoise/sdk.py:16849`), which would be the only way the door
-were skipped before any socket.
+process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` rules out
+one specific skip shape — the journal-less lane (`sdk._record_write_without_journal`,
+`tortoise/sdk.py:16849`) — **but on its own it does NOT establish that no pre-socket skip occurred**,
+and a first draft of this record claimed it did. Four other tokens in `LIVE_WRITE_REFUSALS`
+(`tortoise/record_writer.py:2766-2769`: `malformed_dsn`, `no_tenant`, `no_tenant_carried`,
+`circuit_open`) are refused before any socket and are counted in `record_write_failures`, **not** in
+`record_non_journal_skips`. A deployment carrying `circuit_open: 40` prints
+`record_non_journal_skips: {}` and that argument would still read green.
+
+The datum that actually carries the claim is the **reason breakdown**: `record_write_failures` is
+`{"write_failed": 161}` and nothing else, so no pre-socket refusal fired in the window. §4 is where
+those 161 are explained. This correction is #15176 review P2.
 
 So the distinction the issue asks for is answered **against the issue**: this is neither
 "never attempted" nor "attempted and silently dropped". It is attempted, committed, and **then measured
@@ -253,7 +261,8 @@ would have saved:
    populated record is the `#15170` reading beside its correction. `--graph-resident N` turns the count
    into a verdict: `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record's
    **data** tables have none (a `record_cursor` or feed row does not count — see §6),
-   `EMPTY-SCOPE-UNJUDGED` (exit `0`) when no residency was supplied — because a count is a fact about
+   `EMPTY-SCOPE-UNJUDGED` (exit `5`, deliberately not `0` — an exit status a runner acts on must never
+   mean "not measured") when no residency was supplied — because a count is a fact about
    one store and emptiness is a fact about two (`#13082`'s shape, literally). Verified against a real
    PostgreSQL 16 with these migrations: `RECORD-PRESENT` on a seeded row, `RECORD-GAP` after deleting
    it (`reproduction.md` §§4-5).
@@ -278,13 +287,18 @@ So the two conclusions do not move:
   tenant whose graph is over the cap. That verdict is decided on the **data** tables only
   (`node_identity`, `relation`, and `record_projection.NODE_TABLES`) — never on `record_cursor` or a
   derived feed, because the allocator's own row exists on any armed deployment, and a deletion guard
-  that a bookkeeping row satisfies is not a guard (#15176 review P1).
+  that a bookkeeping row satisfies is not a guard (#15176 review P1). (`journal_event` is excluded
+  for a different reason from `graph_event`: it is the journal's own record copy — the thing
+  `replay()` materialises nodes FROM — and a journal-only record has projected no nodes. The verdict
+  asks whether the tenant's NODE data reached the record.)
   ⛔ **`RECORD-PRESENT` is a FLOOR, not a reconciliation.** It states "this tenant's record holds at
   least one DATA row", so a graph of 10,000 nodes whose record kept a single `point` row satisfies it.
   It is therefore a **necessary** condition on arming eviction and never a sufficient one: arming still
-  requires a reconciliation of the record's population against the graph's — the tool now prints the
-  comparison (`data rows` beside `--graph-resident`) and warns when the record holds fewer rows than
-  the graph has nodes, but it does not and cannot prove equality (#15176 review P2).
+  requires a reconciliation of the record's population against the graph's. The tool prints the one
+  comparison that is dimensionally sound — `node_identity` row count (exactly one row per node) beside
+  `--graph-resident` — and warns when the record holds FEWER node rows than the graph has nodes. Its
+  **absence is not proof of completeness**: it fires only on a shortfall in that one reading, and
+  nothing here reconciles edges, payloads or per-label populations (#15176 review P2).
 - **No graph data may be deleted** on the assumption that the record holds it.
 
 The only thing `#15170`'s correction changes is *which* problem to fix first: not "build the record",
@@ -305,7 +319,7 @@ and the record's connecting role is documented under `## Secrets Matrix` at `doc
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
     --graph-resident "$(<the graph's node count for this tenant>)"
-# exit 0 RECORD-PRESENT / EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
+# exit 0 RECORD-PRESENT · 5 EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
 ```
 
 Wiring it to an alert is deliberately NOT done here: the surface it hangs off (`/health` → `.record`)
@@ -336,8 +350,14 @@ and the standard observables `§5` reached for:
 
 Two consequences for what this lane built:
 
-- `tools/record_tenant_count.py`'s `raw` / `scoped` pair **is** the recommended instrument ("compare
-  authorized and bypass-RLS counts"), measured on one connection so it cannot be two different databases.
+- `tools/record_tenant_count.py`'s `raw` / `scoped` pair is the **shape** the recommended instrument
+  asks for ("compare authorized and bypass-RLS counts"), with one honest difference: `raw` is the
+  authorized count with the GUC UNSET, taken on the same non-bypassing role — it is not a bypass-RLS
+  count, and `scope_connection()` would refuse a bypassing role outright
+  (`record_projection.py:7992-8055`). So the pair shows the boundary's effect (`raw 0 / scoped N`),
+  which is what `#15170` needed; it does not and cannot supply the instrument's privileged second leg.
+  The same source's **per-tenant** framing is the part that transfers, and it is what §5 item 2 asks
+  for.
 - The alert condition the standard names — per-tenant watermark age **and** per-tenant count divergence —
   is the one `§5` item 2 asks for and this deployment does not have. What it has is a process-wide
   counter that was already red.
