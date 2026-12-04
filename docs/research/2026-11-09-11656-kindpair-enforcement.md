@@ -138,7 +138,7 @@ relations `36→39`, kind-bearing `35→38`, `Object↔Object` `28→30`, `Objec
 (`0802c9836a`) moved the **AXIS of exactly ONE relation, not the population**: `useCase` — the
 `fromKind` of `product-strategy:addresses` (`useCase→feature`) — went from that pack's `pointKinds`
 into its `objectKinds`, so `Object↔Object` went `33→34` and Point-involved `2→1` while the totals
-held at 42 relations / 41 kind-bearing / 40 `IMPL` + 1 `NAND`. ⚠️ An earlier cut of THIS note restated it as `28 / 3 / 2`, which drops the `Object→Event` and `Event→Object` rows and so sums to 33 rather than the 35 kind-bearing of that era; that render is retired here rather than re-cited. The PUBLISHED paragraph summed correctly — 28 + 5 + 2 = 35 — so it was STALE, not short, and calling it short was a second defect invented by this note. The surviving Point-involved declaration is
+held at 42 relations / 41 kind-bearing / 40 `IMPL` + 1 `NAND`. ⚠️ The `28 / 3 / 2` shorthand was introduced by THIS note's OWN earlier revision — `git log -S'28 / 3 / 2' -- docs/research/2026-11-09-11656-kindpair-enforcement.md` names only this branch's commits and NO earlier cut carried it — and it drops the `Object→Event` and `Event→Object` rows, so read as a partition it sums to 33; that render is retired here rather than re-cited. The PUBLISHED paragraph summed correctly — 28 + 5 + 2 = 35 — so it was STALE, not short, and calling it short was a second defect invented by this note. The surviving Point-involved declaration is
 the ONE `agent-ops:groundedIn` (`Object→Point`). Kind-bearing declarations are **41**, a total
 `#15150` neither added to nor retired from. The counts are re-derived on every run by
 `tests/test_11656_endpoint_kind_binding_scope.py`, which now reads
