@@ -259,10 +259,6 @@ version: 1
 # those landings added attributed to `main`. A second statement of the same span is how this
 # block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
 # class it polices, so it is not restated here.
-# pools here, and the delta at THIS head is the fold paragraph's, above — `[]` in both directions,
-# with this fold ADOPTING `main`'s rows. A second statement of the same span
-# is how this block came to assert one delta twice, in disagreement, with no arm grading either: the
-# exact rot class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
