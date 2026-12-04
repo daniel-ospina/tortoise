@@ -816,11 +816,20 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
     # must be composed FROM the data: each arm's verdict is emitted beside its own
     # `admitted` flag, and a test builds the expected token from that flag so the
     # two cannot disagree again.
+    # ⛔ THREE STATES, NOT TWO (review round 13, P2-2). Round 12 added
+    # `admitted: None` for the gate's fail-closed `QuotaCheckError` — "nothing was
+    # refused, the gate could not be asked" — and this composition tests TRUTHINESS,
+    # so `None` fell into the REFUSES branch and the sentence went on to narrate a
+    # refusal ("the bytes the graph gained between the sweep and the refusal") for
+    # two arms whose own `admitted` is `null`. Composing from a two-valued reading
+    # of a three-valued field is how a check that could not be asked becomes the
+    # measurement's answer, which is the class `mechanism` exists to stop.
     verdicts = "".join(
-        f"{label}="
-        + ("ADMITS" if outcomes[label].get("admitted") else "REFUSES")
-        + f" ({round(float(outcomes[label]['meter_mb']), 3)} MB); "
+        f"{label}={_verdict_token(outcomes[label])}"
+        f" ({round(float(outcomes[label]['meter_mb']), 3)} MB); "
         for label in ("today_reader", "delta_refresh"))
+    unasked = [label for label in ("today_reader", "delta_refresh")
+               if outcomes[label].get("admitted") is None]
     outcomes["mechanism"] = (
         "both arms REPLACE tortoise.metering.get_graph_storage_reading with a "
         "fixed gauge (unittest.mock.patch) and re-run the gate. `meter_mb` is the "
@@ -830,7 +839,10 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
         f"backup sweep to have written one). MEASURED HERE: {verdicts}"
         f"the delta figure ({round(derived, 3)} MB) understates the true org "
         f"figure by {round(growth, 3)} MB, the bytes the graph gained between the "
-        f"sweep and the refusal.")
+        f"sweep and the moment the gate was asked."
+        + (f" ⛔ {', '.join(unasked)} could not be asked at all (admitted: null, "
+           f"see its `error`): that arm's verdict is NOT a refusal."
+           if unasked else ""))
     outcomes["delta_refresh"].update({
         "recorded_after": derived,
         "true_org_now_mb": round(figure + growth - freed, 3),
@@ -1091,6 +1103,20 @@ def _reading(proj: Any) -> Any:
     from tortoise.graph_storage import measure_projection_storage
 
     return measure_projection_storage(proj)
+
+
+def _verdict_token(arm: dict) -> str:
+    """One of three, because ``admitted`` has three values.
+
+    ⛔ ``None`` IS NOT ``False`` (review round 13, P2-2): it is the gate's
+    fail-closed arm, `QuotaCheckError` — the check itself failed, so nothing was
+    refused and nothing was admitted. Rendering it as `REFUSES` publishes an
+    instrument failure as a verdict.
+    """
+    admitted = arm.get("admitted")
+    if admitted is None:
+        return "COULD-NOT-ASK"
+    return "ADMITS" if admitted else "REFUSES"
 
 
 def _unmeasured_reason(reading: Any) -> str | None:

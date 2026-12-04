@@ -1064,7 +1064,8 @@ def test_the_units_stage_DERIVES_the_stop_from_the_gates_band(monkeypatch):
     assert moved["org_excess_over_stop_mb"] == pytest.approx(-40.0), moved
 
 
-def test_the_B_reread_mechanism_cannot_contradict_what_the_arms_MEASURED():
+def test_the_B_reread_mechanism_cannot_contradict_what_the_arms_MEASURED(
+        monkeypatch):
     """⛔ THE SENTENCE EXISTED TO PREVENT OVERCLAIMING AND THEN MADE ONE (P2-2).
 
     `mechanism` asserted the gate "…accepts a delta-refreshed one" while the same
@@ -1082,7 +1083,7 @@ def test_the_B_reread_mechanism_cannot_contradict_what_the_arms_MEASURED():
     assert refused["delta_refresh"]["admitted"] is False, refused
     mechanism = refused["mechanism"]
     for label in ("today_reader", "delta_refresh"):
-        verdict = "ADMITS" if refused[label]["admitted"] else "REFUSES"
+        verdict = tool._verdict_token(refused[label])
         assert f"{label}={verdict}" in mechanism, mechanism
     assert "accepts" not in mechanism, (
         "the mechanism string claims an outcome the arms did not produce: "
@@ -1096,8 +1097,31 @@ def test_the_B_reread_mechanism_cannot_contradict_what_the_arms_MEASURED():
     assert admitted["today_reader"]["admitted"] is False, admitted
     assert admitted["delta_refresh"]["admitted"] is True, admitted
     for label in ("today_reader", "delta_refresh"):
-        verdict = "ADMITS" if admitted[label]["admitted"] else "REFUSES"
+        verdict = tool._verdict_token(admitted[label])
         assert f"{label}={verdict}" in admitted["mechanism"], admitted["mechanism"]
+
+    # ⛔ AND THE THIRD STATE IS NOT A REFUSAL (review round 13, P2-2). Round 12 made
+    # `QuotaCheckError` publish `admitted: None` — "the gate could not be asked" —
+    # while this composition still tested truthiness, so both arms rendered as
+    # REFUSES and the sentence narrated "the bytes … between the sweep and the
+    # refusal" for a check that never answered. The token is derived from the
+    # field, so this arm reddens on the falsy reading.
+    from tortoise.quota import QuotaCheckError
+
+    def boom(*_a, **_k):
+        raise QuotaCheckError("allowance unreadable")
+
+    monkeypatch.setattr("tortoise.allowance_gate.enforce_allowances", boom)
+    unasked = tool.stage_b_reread(
+        org_id="o", cap_mb=20.0, org_recorded_mb=70.0, sweep_live_mb=25.0,
+        now_live_mb=29.0, after_live_mb=23.0)
+    for label in ("today_reader", "delta_refresh"):
+        assert unasked[label]["admitted"] is None, unasked[label]
+        assert f"{label}=COULD-NOT-ASK" in unasked["mechanism"], (
+            "a check that could not be asked was published as a refusal: "
+            + unasked["mechanism"])
+        assert f"{label}=REFUSES" not in unasked["mechanism"], unasked["mechanism"]
+    assert "NOT a refusal" in unasked["mechanism"], unasked["mechanism"]
 
 
 # ── 6. the tool's WRITE gate and its PORT (review round 4) ─────────────────────
