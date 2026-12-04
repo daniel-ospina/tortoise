@@ -1230,10 +1230,14 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
     Why it is needed at all: ``run_vector_query`` bounds the GRAPH branches at
     500 ms while this leg inherited ``record_serve``'s 15 s statement bound and a
-    10 s connect bound — and the fused read JOINS its workers
+    10 s connect bound. The fused read used to JOIN its workers
     (``degradation_chain``'s ``ThreadPoolExecutor.__exit__``), so the read's own
-    cap could not bound it. One slow record read turned a 500 ms search into a
-    multi-second one AND recorded ``timeout``, discarding rows it may have had.
+    cap could not bound the caller either; #10893 removed that join, which
+    removes the CALLER's cost but not this bound's reason — the statement bound
+    is what stops an abandoned leg holding a record-door slot (and a graph
+    worker) for 15 s after the read moved on. Historically: one slow record read
+    turned a 500 ms search into a multi-second one AND recorded ``timeout``,
+    discarding rows it may have had.
 
     ⚠️ CALLERS MUST PASS THE BUDGET THEY GIVE ``run_vector_query`` /
     ``degradation_chain``, or the leg is back on the door's 15 s: ``None`` (the
@@ -39032,7 +39036,9 @@ class TortoiseSDK:
         # #11691: ONE budget for this read — the graph branches' `timeout_ms` and
         # the RECORD leg's statement bound. The record leg is constructed HERE,
         # per call, with that budget, so it can no longer run to the record
-        # door's 15 s inside a 500 ms read (the fused read JOINS its workers).
+        # door's 15 s inside a 500 ms read (the fused read used to JOIN its
+        # workers on the way out; #10893 removed that join, so what this bound
+        # still protects is the ABANDONED leg's own door slot).
         _budget_ms = VECTOR_LEG_BUDGET_MS
         for pid, meta in pool.items():
             vec = embeddings.get(pid)

@@ -2532,11 +2532,13 @@ def searcher(
     Why it has to be bound at all: ``run_vector_query`` gives the GRAPH branches
     500 ms (``graph.query(..., timeout=timeout_ms)``) while this leg inherited
     ``record_serve.RECORD_STATEMENT_TIMEOUT_MS`` = **15 s** plus a 10 s connect
-    bound — a 30x mismatch. The fused read then JOINS its workers
+    bound — a 30x mismatch. The fused read then JOINED its workers
     (``ThreadPoolExecutor.__exit__``, ``search_engine.degradation_chain``), so the
-    cap does not save the caller: one slow record query turned a 500 ms search
+    cap did not save the caller: one slow record query turned a 500 ms search
     into a multi-second one and the leg was recorded as ``timeout``, discarding a
-    result it may have had. With the budget bound here the statement timeout is
+    result it may have had. #10893 removed that join, so the caller no longer
+    pays — this bound still earns its keep by bounding the ABANDONED leg's own
+    store work, and by keeping the graph branch's remainder meaningful. With the budget bound here the statement timeout is
     ``min(RECORD_STATEMENT_TIMEOUT_MS, record_statement_ms(timeout_ms, statements))``
     — the door's ceiling, tightened, and then DIVIDED by the count of statements
     THIS label's arm issues (``statements`` is decided in :func:`vector_search`,
