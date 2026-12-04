@@ -259,7 +259,22 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
         "a residency WAS given; the output may not say otherwise", text)
     # …and the replacement sentence must actually be there. Asserting only the
     # ABSENCE above lets the whole else-branch be deleted and stay green.
-    assert "the graph holds no node for this tenant either" in text, text
+    #
+    # ⛔ It must not turn the supplied IDENTITY-ROW figure into a claim about
+    # NODES: the branch says "the graph holds no node for this tenant either"
+    # from `resident == 0`, but a graph of `:Tag` nodes (no `tag` table in
+    # `NODE_TABLES`) or `:GraphEvent` nodes has nodes and still files no identity
+    # row (`record_projection.py:5579-5581`, `event_record.py:36-38`) — the same
+    # one-figure-two-units error this PR fixed on the counts line, on the one
+    # branch it did not touch (#15208 review round 9, P1).
+    assert "the graph holds no node" not in text, (
+        "0 identity rows is not 0 nodes; the branch may not say the graph holds "
+        "no node", text)
+    assert "identity-row figure" in text, (
+        "the branch must name what was actually supplied", text)
+    assert "is NOT 0 nodes" in text, (
+        "and it must warn that the two zeroes differ, since that is the reading "
+        "that silences a shortfall", text)
 
     # …and the no-residency message must still appear when it is true.
     rc = _run(armed, scoped_rows=0)
@@ -275,9 +290,12 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     assert "node count for this tenant" not in text, (
         "the UNJUDGED hint prescribes a node count, the under-count operand",
         text)
-    # Tokens, not a spelled sentence: a case-only re-cut of the correct sentence
-    # red the suite when this read `"IDENTITY-ROW count"` (measured, round 8 P2).
-    assert "identity-row" in text.lower() and "count" in text.lower(), (
+    # A WORD, not a spelled sentence and not one hyphenation: `"IDENTITY-ROW
+    # count"` red a case-only re-cut (round 8), and `"identity-row"` still red the
+    # honest "the graph's identity rows on the six recorded labels" — the exact
+    # wording the render line and the FLOOR warning print (#15208 review round 9).
+    # `identity[- ]rows?\b` accepts every form this file actually uses.
+    assert re.search(r"identity[- ]rows?\b", text.lower()), (
         "the hint must name the operand on the record's axis (identity rows), not "
         "a node count", text)
 
@@ -1011,7 +1029,13 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         # A REGEX over the family, not three literals: round 8 measured that
         # inserting the noun this file uses everywhere else ("one IDENTITY row
         # per node") passed the literal list on both surfaces.
-        for match in re.finditer(r"one (?:[\w-]+ )?row per (?:graph )?node", low):
+        # Separators are `[\s-]`, not a literal space: round 9 measured that
+        # "holds one-row-per-node (label, key) the PROJECTION filed" — the
+        # affirmative falsehood this arm exists for — passed GREEN, because the
+        # compact form has no spaces to match.
+        for match in re.finditer(
+                r"one[\s-](?:[\w'-]+[\s-])?row[\s-]per[\s-](?:graph'?s?[\s-])?node",
+                low):
             phrase, i = match.group(0), match.start()
             # The negation may be separated by up to three words
             # ("not in practice one row per node") but not by a clause break, so
@@ -1107,23 +1131,30 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         ), (
             f"{what} must say a `:Tag` contributes NO identity row (there is no "
             "`tag` table in NODE_TABLES)", window)
-        # The affirmation is graded on the `:Tag` CLAUSE — up to the explanatory
-        # parenthetical, because a TRUE sentence about ANOTHER label lives there
-        # ("(no `tag` table) -- only a Point files one", measured RED by a wider
-        # arm). Two arms, because neither is complete alone:
+        # Three arms, because a take-back has three shapes and each arm alone
+        # was measured wrong in BOTH directions by round 9:
         #
-        #  * an affirmative FILING (verb + article/possessive + a row noun) …
-        #  * … and an ADVERSATIVE marker anywhere in the claim. A take-back is
-        #    nearly always marked ("…, but the record files one for it ANYWAY",
-        #    "… NONETHELESS", "… STILL"). Round 8 measured that a `;`-joined
-        #    take-back ("… no identity row of its own; the record files one for it
-        #    anyway") passed the first arm, because the second clause has no row
-        #    noun of its own.
+        #  * ARM 1 — an affirmative FILING inside the `:Tag` clause (up to the
+        #    explanatory parenthetical, because a TRUE sentence about ANOTHER
+        #    label lives there: "(no `tag` table) -- only a Point files one").
+        #  * ARM 2 — a filing whose subject is THE RECORD, anywhere in the claim.
+        #    This is the `;`-joined take-back ("… no identity row of its own; the
+        #    record files one for it anyway"), which arm 1 cannot see (no row noun
+        #    in its own clause) and which a bare-adversative arm missed because
+        #    `anyway` TRAILS the filing. Requiring "the record" as subject is what
+        #    spares the true "only a Point files one".
+        #  * ARM 3 — an adversative that INTRODUCES a filing ("…, but the record
+        #    files a `Tag` identity row", "…, yet the record contributes its
+        #    identity row anyway"). A bare adversative is NOT graded: round 9
+        #    measured that flagging any `still`/`anyway` red the true "a claim
+        #    that still holds when the node carries another label", and that a
+        #    `but`-take-back rode through unscathed. The arm now requires the
+        #    adversative and the filing to be in one sentence.
         #
-        # The residual is stated rather than papered over: a take-back phrased
-        # with NEITHER a row noun NOR an adversative ("…) is not detectable by a
-        # token rule, and the claim's truth rests on review against
-        # `record_projection.py:5578-5581`, not on this list.
+        # Residual, stated rather than papered over: a take-back carrying NEITHER
+        # a filing verb NOR an adversative-before-filing is not token-detectable,
+        # and that claim's truth rests on review against
+        # `record_projection.py:5579-5581`, not on this list.
         clause = window.split("(")[0]
         assert not re.search(
             r"\b(?:files?|writes?|holds?|has|gets?)\s+"
@@ -1133,11 +1164,21 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
             f"{what} takes the `:Tag` claim back with an AFFIRMATIVE filing in "
             f"the same clause — the record contradicts it", clause)
         assert not re.search(
-            r"\b(?:anyway|nonetheless|nevertheless|even so|still)\b",
-            window.split(":document")[0],
+            r"\bthe record\b[^.;]{0,48}\b(?:files?|writes?|records?|contributes?|holds?|has)\b"
+            r"[^.;]{0,24}\b(?:row|identity|one)\b",
+            window,
         ), (
-            f"{what} marks a TAKE-BACK ({what}'s adversative) after stating the "
-            f"`:Tag` claim — the record contradicts the take-back", window)
+            f"{what} files a `:Tag` row WHOSE SUBJECT IS THE RECORD, after "
+            f"denying one exists — the take-back contradicts the claim", window)
+        assert not re.search(
+            r"\b(?:but|yet|however|though|although|nonetheless|nevertheless|anyway|"
+            r"in any case|either way|even so|still)\b"
+            r"[^.;]{0,80}\b(?:files?|writes?|records?|contributes?|holds?|has)\b"
+            r"[^.;]{0,24}\b(?:row|identity|one)\b",
+            window,
+        ), (
+            f"{what} introduces a `:Tag` FILING with an adversative ({what}'s "
+            f"'but'/'yet'/'anyway') — the take-back contradicts the claim", window)
 
     def _tag_windows(text):
         """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
@@ -1176,9 +1217,13 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # TWICE (scoped + unscoped). The help said "twelve `count(*)` scans" while
     # this file's own comment said twenty-four — two numbers for one figure
     # (#15208 review round 8, P3).
-    assert "twenty-four" in flat_help, (
-        "the help must state the statement count the bound bounds: twelve tables "
-        "x scoped+unscoped = twenty-four", help_text)
+    # Pin the OPERANDS (twelve tables, counted twice) rather than one numeral's
+    # spelling: `24` is the same claim and red the suite while this read
+    # `"twenty-four"` (measured, round 9).
+    assert "twelve tables" in flat_help, (
+        "the help must name the table count the bound bounds", help_text)
+    assert re.search(r"\b(?:twenty-four|24)\b", flat_help), (
+        "…and the statement count: twelve tables x scoped+unscoped", help_text)
     assert "twelve `count(*)` scans" not in flat_help, (
         "that spelling understates the work by 2x", help_text)
 

@@ -362,7 +362,7 @@ migrations deliberately do not do.
 # rule for that reason — `hosted_api.py:16405-16419`, #14593); the second counts a
 # multi-label node once per matching label, and multi-label nodes are REAL rather than a
 # lone raw-Cypher artifact — `cache_eviction.py:954-956` measures three (`(n:Point:Object)`,
-# `(e:Object:Event)`, `(n:Document:Source)`) and `hosted_api.py:16374-16376` names four more
+# `(e:Object:Event)`, `(n:Document:Source)`) and `hosted_api.py:16394-16397` names four more
 # (`(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`, `(:Subject:Source)`) — while the
 # identity insert is emitted ONCE per journal record under that record's single
 # `node.label` (`record_projection.py:4174-4196`). `cache_eviction.py:956-980` names

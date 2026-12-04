@@ -73,9 +73,9 @@ Exit codes
     5  EMPTY-SCOPE-UNJUDGED: the record is empty and NO residency was given, or
        the graph is empty too. Its own code on purpose — see `EXIT_UNJUDGED`:
        exit 0 must never mean "not measured" on an eviction precondition
-    2  usage: a tenant half was empty, `--graph-resident` or
-       `--statement-timeout` was negative, or `record_dsn()` REFUSED the DSN it
-       was given (a typo'd scheme, a hostless paste, raw whitespace)
+    2  usage: a tenant half was empty, `--graph-resident`, `--connect-timeout`
+       or `--statement-timeout` was negative, or `record_dsn()` REFUSED the DSN
+       it was given (a typo'd scheme, a hostless paste, raw whitespace)
     1  the record could not be read — a connect or posture refusal, a statement
        error or timeout, or an armed deployment with no Postgres driver installed
 
@@ -268,7 +268,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "(`hosted_api.py:16405-16419`, #14593).")
 
     p.add_argument("--json", action="store_true",
-                   help="one JSON object on stdout (for a scheduled runner)")
+                   help="one JSON object on stdout (for a scheduled runner). "
+                        "`rows_nodes_scoped` is the `node_identity` ROW count — "
+                        "the field comparable to `--graph-resident`, and not a "
+                        "node count, which is smaller")
     p.add_argument("--connect-timeout", type=_non_negative_seconds,
                    default=None,
                    metavar="S",
@@ -367,7 +370,7 @@ def identity_labels() -> tuple[str, ...]:
     it counts a multi-label node once per matching label, and multi-label nodes
     are REAL here rather than a lone raw-Cypher artifact
     (`cache_eviction.py:954-956` measures three — `(n:Point:Object)`,
-    `(e:Object:Event)`, `(n:Document:Source)` — and `hosted_api.py:16374-16376`
+    `(e:Object:Event)`, `(n:Document:Source)` — and `hosted_api.py:16394-16397`
     names four more, `(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`,
     `(:Subject:Source)`), while the identity insert is emitted ONCE per journal
     record under that record's single `node.label`
@@ -710,9 +713,12 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
                 "RECORD-GAP or a clean scope.)")
         else:
             lines.append(
-                f"  (the graph holds no node for this tenant either (resident "
-                f"{resident}) — an empty record with an empty graph is a "
-                f"coherent pair, not a gap.)")
+                f"  (the identity-row figure supplied is {resident}, so it "
+                f"says nothing is resident for the record to be missing — an "
+                f"empty record beside that is a coherent pair, not a gap. "
+                f"\u26a0 0 identity rows is NOT 0 nodes: a `:Tag` node files no "
+                f"identity row of its own, so if you passed a node count, re-run "
+                f"with the identity-row figure.)")
     return "\n".join(lines)
 
 
