@@ -1459,9 +1459,14 @@ class TestTheInventoryTheScopeCites:
         non-`Subject` non-Object rows, and two of those are Point-involved. `_point_mediated_route` reifies
         only on `:Point` (`sdk.py::TortoiseSDK._point_mediated_route`), so the direct-shape population is "not Point-involved", which
         is 40 at this head (39 before #15150 promoted the four `product-strategy` point kinds to objectKinds,
-        36 when that correction was recorded, 33 before it, 30 before #11001). An implementer building pin 14's fixture from the richest documented predicate
-        (`addresses`, 8 declarations) would pick the `useCase→feature` row, watch it reify, and conclude the
-        direct door is not the dominant shape.
+        36 when that correction was recorded, 33 before it, 30 before #11001). An implementer building pin 14's
+        fixture from the richest documented predicate (`addresses`, 8 declarations) used to pick the
+        `useCase→feature` row and watch it reify; #15150 moved that row's `fromKind` (`useCase`) into the
+        pack's `objectKinds`, so it takes the direct shape now, and the declaration that still reifies is
+        the ONE Point-involved row, `agent-ops:groundedIn` (`Object→Point`). Building the fixture from THAT
+        row alone would conclude the direct door is not the dominant shape — which is exactly the
+        mis-conclusion this paragraph exists to prevent: 40 of the 41 kind-bearing declarations are
+        direct-shape.
         """
         partition = _axis_partition()
 
@@ -1481,11 +1486,12 @@ class TestTheInventoryTheScopeCites:
             ("event", "object"): 1,
             ("object", "point"): 1,
         }, f"the direct-shape partition moved: {dict(partition)}"
-        # ⛔ NO `assert direct_shape == 40` here. That sum is ARITHMETIC over the five cells asserted above
-        # (34 + 4 + 1 + 1), so it could not fail once the dict assert passed — the F3 class this file
-        # deletes elsewhere, and round-27 P3 measured it (`_LAYER_AXES['Subject'] = 'object'` reds the dict
-        # assert while the sum still computes 40, so the line was dead weight, not a second claim). The `40`
-        # figure is still pinned, INDEPENDENTLY, where it is published: the ledger row below derives
+        # ⛔ NO `assert direct_shape == 40` here. That figure is ARITHMETIC over four of the five cells
+        # asserted above (34 Object↔Object + 4 Object→Subject + 1 Object→Event + 1 Event→Object), so it
+        # could not fail once the dict assert passed — the F3 class this file deletes elsewhere, and
+        # round-27 P3 measured the dead-weight shape (mutating `_LAYER_AXES['Subject']` reds the dict
+        # assert while such a sum keeps computing), so the line was not a second claim. The `40` figure is
+        # still pinned, INDEPENDENTLY, where it is published: the ledger row below derives
         # `direct_shape` from a fresh partition and holds the scope doc and the index to it.
 
     def test_the_layer_axis_table_buckets_each_layer_and_leaves_the_guard_reachable(self):
