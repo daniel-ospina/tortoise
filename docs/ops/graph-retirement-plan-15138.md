@@ -53,8 +53,8 @@ is a per-graph claim it did not measure — evidence README §4.)
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
-| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators as measured inside the app on 2026-12-03 (`structure`→`total`; its NODE count was not measured there); **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The one row where a delete is irreversible *today*. |
+| 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators as measured inside the app on 2026-12-03 (`structure`→`total`; its NODE count was not measured there); **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
 Two rows are **not** in this table because they are not graphs: the bare
@@ -190,8 +190,9 @@ legacy full-access key or a session passes). Step 5 needs the separate internal 
 ⛔ **This is the FIRST copy, and it is taken BEFORE the freeze — it is not the dump the gate
 trusts.** The graph is 11,574 Points and growing (+47 in 3 minutes, §1 row 3), so a copy now
 bounds what a bad week costs; but a dump of a moving graph cannot be *verified*, so Step 1
-freezes and the **verified** dump is re-taken after it. Two dumps, two purposes: this one is
-insurance, the post-freeze one is the artifact the retirement rests on.
+freezes and the **verified** dump is re-taken after Step 3 has cut the writers a freeze does not
+gate. Two dumps, two purposes: this one is insurance, the post-cut one is the artifact the
+retirement rests on.
 
 ```bash
 # per graph, from inside the app or a box holding the data-plane handle:
@@ -252,10 +253,12 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 
 **Gate:** `#15170` measured the record **written but store-wide lossy** (197 `durability.lost`
 of 4,986 attempts) and **per-graph coverage unmeasured** — so a dump is the **only verified
-faithful copy**. ⛔ No graph advances past this
-step without a **verified** dump — "the sweep ran" is not verification; the artifact and
+faithful copy**. ⛔ No graph is **TOMBSTONED** (or purged) on a copy taken before Step 3's
+cut — "the sweep ran" is not verification; the artifact and
 the namespace it claims are. The dump that satisfies this gate is the one re-taken after
-Step 1's freeze (below), not the pre-freeze copy above.
+Step 1's freeze **and** Step 3's credential cut (below), not the pre-freeze copy above; §6's
+first row is the same statement — the copy taken here is what lets the declare and the re-home
+proceed, and step 1's Verify is why the cut sits in that chain.
 
 ### Step 1 — FREEZE (stop the bleed before the dump is trusted)
 
@@ -283,8 +286,11 @@ measured*; a dump of a moving graph cannot be verified, and a retirement whose p
 is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
-readings five minutes apart — **and then re-take the dump.** That re-taken dump, not the
-pre-freeze copy, is the artifact Step 0's gate names and the one the tombstone rests on.
+readings five minutes apart. ⛔ **This check is what the freeze is graded on, and it moves no
+step:** the verified dump is taken after step 3 cuts every remaining writer either way, so a
+`total` that still moves is the evidence the cut was needed, never a licence to call a moving
+copy verified. That post-cut dump, not the pre-freeze copy, is the artifact Step 0's gate names
+and the one the tombstone rests on.
 
 ### Step 2 — DECLARE the canonical namespace (one org, no data moved)
 
@@ -385,8 +391,11 @@ not read "the test asserts it" as covering all four.)
 bound to `live-v4` (`g_2b7e4c9d1a6f8035`), and `tk_eb30094` (`graphs:read`/`graphs:write`,
 last used 2026-11-17) bound to `live-v5` (`g_311d79c684de4d0e8953d189ed`) — which is what
 `live_bound_graph_ids` lists. A retired graph's keys are revoked at tombstone, so **all of
-them** must be re-pointed (or knowingly left to be revoked) **before step 4** — and after
-the post-freeze dump proved `live-v4`'s content is dumped or re-homed into `org_{ORG}`.
+them** must be re-pointed (or knowingly left to be revoked) **before step 4** — and this cut is
+what makes the dump verifiable: it stops the writes the freeze does not gate (step 1's Verify),
+so the verified dump is taken after this step rather than before it. ⛔ Re-pointing moves no
+content: the fleet simply stops writing to the retired graph and starts writing to `org_{ORG}`,
+and whatever `live-v4` holds is preserved by the dump alone.
 
 **Verify:** a fleet write lands in `org_{ORG}` (one ingest, then a read back by namespace),
 and `GET /v1/team/keys` shows **no live key still bound to a graph in the retirement set** —
@@ -529,8 +538,8 @@ back".
 
 | gate | blocks | owner |
 |---|---|---|
-| `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare, re-home, tombstone and purge may proceed once a **post-freeze** dump is verified; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
-| A **verified dump** per graph | step 4 for that graph (step 5 is one store-wide call) | operator (**step 1's Verify** — the step 0 copy is insurance, not the gate's artifact) |
+| `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare and re-home may proceed on the **pre-freeze insurance copy**; **tombstone and purge may not** — they wait on a dump re-taken and verified on a graph nothing writes to (the next row is that gate). A rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
+| A **verified dump** per graph | steps 4 and 5 for that graph (step 5 is one store-wide call) — and reaching it needs step 3's credential cut first, because step 1's Verify cannot pass on a graph a write verb still reaches | operator (**step 1's Verify**, on the dump re-taken after step 3 — the step 0 copy is insurance, not the gate's artifact) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
 

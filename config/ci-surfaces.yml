@@ -699,11 +699,14 @@ version: 1
 # and the re-derived sentence above states this tree's split.
 # ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ⛔ THE EMISSION LAST MOVED at `#13989`'s landing (`e525e5995d`, `#15135`), which added
+# ⛔ ONE LINK IN THAT CHAIN IS `#13989`'s landing (`e525e5995d`, `#15135`), which added
 # `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
 # `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
+# ⛔ It is NOT the last link, and this sentence used to say it was: later landings this block does
+# not attribute took `main` from `792.8 / 792.7` to the `793.7 / 793.8` it reads today.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — `main` reads `793.7 / 793.8`, and this
 # head's `#15170` `core` registration takes it to `793.9 / 794.0` — and the re-derived sentence
 # above states it. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED

@@ -39,7 +39,7 @@ different surface from a tool that can touch storage.
 ⚠️ A row whose `structure` is `null` is NOT an empty graph. `refusal` says why the
 read did not happen, and a reader who renders `null` as `0` reintroduces exactly
 the "0.0 MB" defect the issue's table already carries for a graph holding 7,388
-nodes. The JSON keeps the two apart on purpose.
+**Points**. The JSON keeps the two apart on purpose.
 
 USAGE
 -----
@@ -127,7 +127,11 @@ def mcp_call(mcp_url: str, key: str, name: str, arguments: dict) -> dict:
     try:
         return {"value": json.loads(text)}
     except Exception:
-        return {"value": text}
+        # ⛔ A reply that is neither an error nor JSON is NOT a measurement. Returning it as
+        # `value` used to make it count as a measured row, because `counts` counted any
+        # non-`None` `structure` — and `tortoise_graph_overview` answers `structure` with an
+        # object, never prose, so prose here is a refusal wearing a value's shape.
+        return {"refusal": f"reply was not JSON: {text[:200]}"}
 
 
 def get_json(url: str, key: str) -> dict:
@@ -171,8 +175,11 @@ def main(argv: list[str] | None = None) -> int:
         "cannot_measure_here": [
             "GRAPH.LIST — refused to a per-graph tenant key (#11113), so the "
             "server-wide graph population is not enumerable from this box",
-            "Supabase control plane — TORTOISE_RECORD_DSN / Supabase settings are "
-            "absent, so tools/graph_topology_census.py exits 2",
+            "Supabase control plane — `tools/graph_topology_census.py` is `#15141`'s file and "
+            "is absent at this head, so the tool cannot run here at all (Python exits 2, "
+            "`can't open file`); on a tree carrying `#15141` it refuses with exit 2 for a "
+            "DIFFERENT reason — no Supabase control plane configured. The two `2`s are not "
+            "one measurement",
             "per-graph BYTES — GRAPH.MEMORY USAGE needs the store handle; the "
             "hosted surface exposes no per-graph memory read",
         ],
@@ -227,8 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     report["rows"] = rows
     report["counts"] = {
         "names": len(names),
-        "measured": sum(1 for r in rows if r["structure"] is not None),
-        "unmeasurable_from_this_box": sum(1 for r in rows if r["structure"] is None),
+        # A `structure` that is not an OBJECT cannot be graded as measured: prose and lists
+        # alike are refusals that carried text (see `mcp_call`), so the count reads the SHAPE
+        # rather than mere non-`None`-ness.
+        "measured": sum(1 for r in rows if isinstance(r["structure"], dict)),
+        "unmeasurable_from_this_box": sum(1 for r in rows if not isinstance(r["structure"], dict)),
     }
 
     text = json.dumps(report, indent=1, sort_keys=True, default=str)

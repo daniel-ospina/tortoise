@@ -114,7 +114,7 @@ of the three intermediate readings is the **console output of its own invocation
 the instant beside it is the minute-resolution mark the operator recorded for that run, whose
 own sub-minute stamp was lost with the output. Each run's report DID carry that stamp: the
 probe sets `measured_at` once per run, before the first request
-(`probes/census_via_hosted.py:168`), and prints the whole report once at the end. What the
+(`probes/census_via_hosted.py:172`), and prints the whole report once at the end. What the
 file adds is those marks and the arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
@@ -126,8 +126,9 @@ target is an **active write target right now**; the reading that carries a rate 
 retirement plan's **§1 row 3** (+47 Points in 3 minutes, 04:01Z → 04:04Z), repeated in
 **§4 Step 1** — §7 only repeats the figure in passing, in its external-research pass. Any plan that begins with "delete the
 test graphs" begins by deleting live data — which is the second reason the order the plan
-gives is *first copy → freeze → verified dump → declare → re-home → tombstone → verify →
-purge*, and not *delete*.
+gives is *first copy → freeze → declare → re-home → verified dump → tombstone → verify →
+purge*, and not *delete* — the verified dump sits after the re-home because a graph a write verb
+still reaches cannot be dumped onto a quiet tree (the plan's step 1 Verify).
 
 The other four namespaces are **refusals, not zeros** (`census.json` keeps `structure:
 null` and the refusal text apart, so no reader can render them as empty):
