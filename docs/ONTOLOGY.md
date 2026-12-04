@@ -89,13 +89,9 @@ Each layer answers a different question. All four are live mechanisms.
 > reasons"*. The decision dimension stays queryable as a timeline (events),
 > but decisions are NOT first-class Points. Point kinds `decision`/`vision`/
 > `strategy`/`plan`/`goal`/`target`/`observation`/`hypothesis`/`humanApproval`/
-> `event` are LEGACY write kinds (§5). **What the extractor emits is an
-> inventory of LAYERS, not a list of point kinds** — and it is this: `statement`
-> Points (the only point kind it writes), `:Event` nodes, `:Object` nodes
-> (`extractor_v2.CORE_OBJECT_KEYS`, including the commitment-state kinds),
-> `:Subject` nodes (`extractor_v2.SUBJECTS`) and `:Source` nodes (a document is
-> a `:Source`, §4.4), plus the lifecycle writes on Objects. State confidence is
-> derived at
+> `event` are LEGACY write kinds (§5) — extraction emits `statement` Points only,
+> Event nodes, and
+> lifecycle writes on Objects. State confidence is derived at
 > read time from the attached Points' EP confidence (§11) — never stored
 > independently on the Object.
 
@@ -541,15 +537,7 @@ records *that something happened*. The current state of the thing it concerns
 lives on the Object (or Subject) it names, never on the Event: the projection
 declares **no Event `status` field and no Event state fold** — a later Event
 does not rewrite an earlier one, and the consistency gate compares `status` only
-for the Object/Subject families.
-
-> ⚠️ **One eventKind is declared an exception, and only one: `decision`.** A
-> deliberation is a PROCESS whose pre-open, open, concluded and called-off
-> states must read through the same id, so its `status` word and its `outcome`
-> slot ARE state the model owns over the record. The declaration — with the
-> table of legal `(endedAt, outcome, word)` combinations — is in **§5, Event
-> Kind Vocabulary**. Nothing above changes for any other eventKind; for every
-> other event this section stands as written. The Event MERGE handles a declared field set and
+for the Object/Subject families. The Event MERGE handles a declared field set and
 the projection's extras lane carries the rest of the payload as **content the
 writer supplied** — a prop lane, never a projection-owned state lane. A
 writer-supplied `status` prop is therefore not projection-owned, but it is **not
@@ -1068,22 +1056,10 @@ indicator                       # a measured quantity — a DEFINITION: it names
 > carries the state (Point supersession is Point→Point; Object creation is separate).
 > **State-centric alignment (2026-08-12):** `strategy`/`plan`/`goal`/`target`
 > are STATE objects (superseded when a new commitment lands — the old strategy
-> is deprecated, the new one promoted). **The four `product-strategy`
-> option/state kinds — `useCase`, `userJourney`, `jobToBeDone`, `valueProposition`
-> — are objectKinds, declared by the pack** (they are pack kinds, so they are
-> not listed in this block: expansion-pack kinds live in `packs/*/manifest.yaml`,
-> §9). They are states the business **has** and moves through a lifecycle, not
-> beliefs: they carry an Object `status` and derived confidence (§11), never an
-> `ep_alpha`/`ep_beta` of their own.
->
-> ⚠️ **A stored `pointKind: product-strategy:<k>` node keeps its old label and is
-> READ as the state kind.** The re-declaration is not a migration: a node
-> written before the change is not rewritten, and it must never be read as a
-> claim — its `pointKind` is a historical spelling, not an assertion about the
-> layer. New writes of the point spelling are refused. The precedent for the
-> pattern (and for keeping the legacy spelling out of the point-bucket
-> validator) is `requirement`'s move from a `dev` pointKind to a
-> `product-strategy` objectKind, `LEGACY_KIND_ALIASES` in `pack_registry.py`.
+> is deprecated, the new one promoted). Pack pointKinds used as options
+> (product-strategy: useCase, userJourney, jobToBeDone, valueProposition) are
+> OPTION/STATE kinds — pack-mapping item: promote to objectKinds (near-miss
+> convention until the pack amendment).
 >
 > **Goal state (`goalState`) — achievement is a SEPARATE axis (#7856).** The
 > commitment-state kinds (`goal`/`target`/`strategy`/`plan`) carry two
@@ -1123,48 +1099,6 @@ occurrence, turn    # state-centric (2026-08-12): occurrence = generic extracted
 > writes on the state objects); `occurrence` covers extracted happenings;
 > `turn` covers capture turn records. The Episodic layer is the truth for
 > lifecycle: Object status is a fold cache over its event stream — never authoritative on its own (§2).
->
-> **`decision` is a LIFECYCLE-BEARING event — the process, not the instant of
-> choosing.** A deliberation opens, is worked, and closes; the record exists
-> before the work does. It carries `startedAt`/`endedAt` and an **`outcome` slot**
-> (the selected option's id, or the literal `none`), and its `status` word is one
-> of the four lifecycle words (§5 Point Status Vocabulary): `draft` (planned, not
-> opened), `live` (open, or concluded), `deprecated` (called off),
-> `superseded` (replaced by a later decision). **The table of legal
-> `(endedAt, outcome, status)` combinations is the authority, and any other
-> combination is refused at the write door rather than classified**:
->
-> | the decision is… | `endedAt` | `outcome` | word |
-> |---|---|---|---|
-> | planned, not opened | absent | absent | `draft` |
-> | open | absent | absent | `live` |
-> | concluded | set | an option id, or `none` | `live`, or `superseded` once replaced |
-> | called off | set | absent | `deprecated` |
-> | replaced before it concluded | set | absent | `superseded` |
->
-> The reads are stated in terms of those two FIELDS, never the word: **not
-> finished** = `endedAt` absent; **finished** = `endedAt` set; **concluded** =
-> `endedAt` set **and** an outcome recorded; **ended without an outcome** = set
-> and no outcome, whether called off or replaced before concluding. The word
-> cannot tell a concluded decision from an open one — both read `live`.
->
-> **A decision's options are ordinary entities, never a kind** (see §5's Object
-> Kind Vocabulary note and §2's rule that reasons never hang off the decision):
-> an option is whatever entity plays that role, and a candidate that does not
-> exist yet is a `draft` entity. The role the entity played **in this decision**
-> — weighed, selected, passed over — is per-decision and is never a global flag
-> on the entity; `live` never implies "selected here". Design and its reasoning:
-> `docs/plans/2026-12-03-decision-process-and-options.md`.
->
-> ⚠️ **The `decision` lifecycle is a departure from `An Event is a dated fact`
-> (§4.5), declared deliberately**: a deliberation is one record whose pre-open,
-> open, concluded and called-off states must read through the same id, and the
-> alternative — a planned-occurrence plan plus a second event created when it
-> happens — splits the conclusion and the selection off the deliberation that
-> produced them. A decision is revised by writing a NEW decision event; a
-> correction never rewrites the payload or `startedAt`. The one write a
-> replacement makes to an earlier decision is the lifecycle word (and `endedAt`
-> if unset), because a replaced decision must be findable *as replaced*.
 >
 > **#909 §4.3 #1:** `AgentSession` (EXACT code spelling — capital A; sdk.py `ingest_corpus`/session_indexer.py) is the canonical kind for session-capture Events; `sessionCaptured` (the core kind written by the regex capture path) is an **alias of the same concept** — both remain valid kinds, **no migration**.
 
