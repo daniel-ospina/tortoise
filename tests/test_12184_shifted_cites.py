@@ -120,7 +120,11 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # base `:29521` (`if label not in declared:`) with 13 (the narrowed `undeclared_relation`
     # exemption), i.e. `+12`. So every address in `(14261 … 29521]` rotates `+28` and every
     # address ABOVE `29521` rotates `+28+12 = +40`, which is this branch's WHOLE net insert:
-    # `git show <base>:tortoise/sdk.py | wc -l` -> 64747 and `tortoise/sdk.py` -> 64787.
+    # `git show <base>:tortoise/sdk.py | wc -l` -> 64747; at THIS head `tortoise/sdk.py` reads
+    # 64908, because `main`'s own `_whole_limit` block (and its other landings) sits below this
+    # branch's insert — ⛔ NOT `+40`: the branch's two bands are 28 and 12, and the rest came with
+    # the merge, which is why every row BELOW is anchored by CONTENT and this paragraph only
+    # explains the direction.
     # ⛔ `main`'s OWN inserts are already INSIDE that base — `main`'s `+4` at `:1230` reached it
     # before this merge — so adding them again would double-count them. (That is exactly the
     # error two earlier cuts of this note made: one said `+57` and blamed 13 lines of inherited
@@ -356,8 +360,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
     # measured here — `#15142` re-pointed it to `:31388`, which IS `def list_knowledge(` at that
-    # head, and THIS tree carries it one band further: the `+40` this PR inserts into `sdk.py`
-    # puts the def at `:31428` (`grep -n 'def list_knowledge(self, kind: str = "claim", *,'`),
+    # head, and THIS tree carries it further still — the `+28` this PR inserts plus `main`'s
+    # `_whole_limit` block put the def at `:31462` (`grep -n 'def list_knowledge(self, kind: str =
+    # "claim", *,'` at this head),
     # so the row is pinned there. Pinned by content so the next re-point reds instead of shipping.
     (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31462`)", _SDK, 31462,
      'def list_knowledge(self, kind: str = "claim", *,'),
