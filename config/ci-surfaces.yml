@@ -150,6 +150,9 @@ version: 1
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
 # stated ONCE, there: EMPTY in both directions.
+# stated ONCE, there: ONE added `core` registration and NO `durations` row.
+# stated ONCE, there — quoted with the figures it was measured at, in the head-delta paragraph
+# below.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -210,14 +213,14 @@ version: 1
 # difference (`set(fast_pool(main)) - set(fast_pool(head))`), and NO `durations` row added, removed
 # or changed (the added file takes the flat default). ⛔ `tests/test_15147_ep_scenario.py` and its
 # `durations` row were this delta on an earlier cut and are `main`'s now (`#15151`, `c2d7f11`),
-# so every
-# "ONE added `ep`" statement below is a RECORD OF THAT CUT and not this head's delta.
+# so the `ep` spelling belongs to that cut, never to this head's delta — the sites that carried it
+# now point here instead of restating a figure that was not theirs.
 # ⛔ AUTHORITY: the paragraph above is the ONE live statement of this head's delta. Every other
-# delta spelling in this block (`ONE added `ep` registration`, `ONE `durations` row`, `durations`
-# differs by exactly ONE key`, `this head's `surfaces` are `main`'s`) is a RECORD OF THE CUT THAT
-# WROTE IT, kept rather than deleted so the block's own history stays readable — rewriting them
-# wholesale is a 9-site prose edit on a block whose stated failure mode is exactly that kind of
-# carried sentence. Measured at `#15209`: forward `['test_15170_record_tenant_count.py']`, reverse
+# delta spelling in this block (`ONE `durations` row`, `durations` differs by exactly ONE key`,
+# `this head's `surfaces` are `main`'s`) is a RECORD OF THE CUT THAT WROTE IT, kept rather than
+# deleted so the block's own history stays readable. ⛔ The `ep` spellings are the exception: those
+# sentences asserted their figure AS this head's measurement, so each now POINTS at this paragraph
+# instead of restating a figure that was never this head's. Measured at `#15209`: forward `['test_15170_record_tenant_count.py']`, reverse
 # `[]`, `durations` 0 added / 0 removed / 0 changed.
 # ⛔ THE TWO POOLS ARE NOT EQUAL, so this tree's emission is NOT
 # `main`'s: the emission clause at the head of this block is re-derived from THIS tree, while
@@ -318,6 +321,11 @@ version: 1
 # this lane's registration commits existed at all — they were overtaken by `main`'s own repair
 # (`#15198`), and the pool delta over `origin/main` at this head is EMPTY with an EMPTY reverse
 # difference, `[]` — `#15081`'s
+# this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
+# and the pool delta over `origin/main` at this head is ONE added `core` registration with an EMPTY
+# reverse difference, `['test_15170_record_tenant_count.py']` — `#15081`'s
+# and the pool delta over `origin/main` at this head is the one the head-delta paragraph below
+# measures, its reverse difference EMPTY: `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
@@ -341,6 +349,8 @@ version: 1
 # at THIS head the SET DIFFERENCE against `origin/main` is EMPTY in both directions — no added
 # `core` registration and no added `durations` key, with an
 # EMPTY reverse difference — the three
+# at THIS head the SET DIFFERENCE against `origin/main` is the one the head-delta paragraph above
+# records, figures included, its reverse difference EMPTY — the three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
@@ -674,6 +684,12 @@ version: 1
 # equality is a MEASUREMENT of this delta, never the blanket word carried from another tree), and
 # it is NOT "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of
 # this sentence, which credited `#14916`'s rows to this lane). Those `#14916`
+# head-delta paragraph above — ⛔ measured on this tree, and it is neither
+# with an EMPTY reverse difference; at THIS head that difference is the ONE registration the head-delta
+# paragraph above names — ⛔ measured on this tree, and it is neither
+# "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
+# sentence, which credited `#14916`'s rows to this lane) nor
+# "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
 # rows and retirements ARE `main`'s, but they do not both sit in BOTH pools: the retired files are
 # absent from `tests/` on both sides, so `fast_pool()` holds none of them, while the one added row
 # is in both — either way no set difference at this delta is theirs.
