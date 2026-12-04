@@ -2233,6 +2233,13 @@ surfaces:
   - test_fork_slot_wedge_3845.py
   - test_graphcopy_boolean_index_3154.py
   - test_hosted_api.py
+  # #14919: the REST ingest door (`POST /v1/graphs/{graph_id}/ingest`) lives in
+  # `tortoise/hosted_api.py`, which SELECTS the `api` surface — so without this
+  # row a hosted_api.py-only PR would run no test that exercises the route.
+  # `test_hosted_api.py` above is the same family and owns to `api` for the same
+  # reason. Embedded graph via `_http_fixtures.patched_tortoise_sdk` + a fake
+  # control plane: no docker lane, no network, no model call.
+  - test_14919_rest_ingest.py
   # #3849: the eval-only ask-lane surface contract. Its N4/N5 assertions pin
   # the ABSENCE of a /v1/ask route on BOTH the hosted app (api-owned) and the
   # self-host router, so a hosted_api.py-only PR must run it — dual-registered
@@ -16985,6 +16992,7 @@ durations:
   # sentence claims.
   test_14904_pi_loader_path.py: 2.0
   test_recall_neighborhood.py: 1.6
+  test_14919_rest_ingest.py: 8.4  # new in #14919; The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local timing and no CASE COUNT are quoted here on purpose — a figure beside a weight re-stales against the run it came from. What the weight covers: the route's write contract (the SAME `write_knowledge_batch` → `_ingest` call the archived `tortoise_ingest` door made, re-send folds on content hash), the P0 tenant rule (the record files under the SAME `(org_id, graph_id)` the write landed in, with the `"default"` sentinel footgun asserted FIRST so the naive pair is documented as wrong), the two cross-tenant refusals, the no-tenant-from-body refusals, and the 409-partial-commit / 422-vocabulary refusal contract. ⚠️ It is NOT a pure-unit file: each case spins an EMBEDDED graph through `_http_fixtures.patched_tortoise_sdk` and a fake control plane. What it does NOT do: no docker lane, no network, no model call.
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge
