@@ -1265,12 +1265,14 @@ def test_a_total_pack_catalog_failure_is_visible_in_the_census(monkeypatch):
     # resolves by its prefix, so a carried-and-FILED POINT does exist:
     #     row(node_type='point', kind='product-strategy:jobToBeDone')
     #         -> carry / product-strategy
-    # A SOURCE (`productSpec`) is also carried and filed, but it moves the arm OFF
-    # the axis the census is dominated by — and there `rows_without_pack` is
-    # `== carried_rows` for EVERY carried-Point population whatever the catalog
-    # says, which is the round-29 defect this test exists to catch, reinstated.
-    # Both arms were measured; only the point arm can still LOSE its pack
-    # attribution, so only it proves the census reports that loss.
+    # A SOURCE (`productSpec`) is also carried and filed, and it DOES lose its pack
+    # attribution when the catalog dies (measured: `rows_without_pack` 0 -> 1), so it
+    # catches total catalog loss just as this arm does. What it cannot catch is a
+    # regression on the POINT axis ITSELF: with a source fixture the test stays green
+    # even when every namespaced POINT kind stops resolving — measured, by dropping
+    # the namespaced-prefix resolution for the `pointKind` bucket only — because the
+    # source path never consults that bucket. Points are the population the census is
+    # dominated by, so only the point arm covers that regression.
     healthy_mapping, healthy_note = C.load_pack_kind_map()
     assert healthy_note is None, f"this test needs a loadable catalog, got: {healthy_note!r}"
     assert C.pack_for("product-strategy:jobToBeDone", "point", healthy_mapping) == "product-strategy"
