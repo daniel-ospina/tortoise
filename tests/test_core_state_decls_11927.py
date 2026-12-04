@@ -584,6 +584,35 @@ class TestCoreKindBinding:
         ("venture:tranche", "core:tranche", False),
         ("core:tranche", "venture:tranche", False),
         ("goal", "target", False),
+        # ⛔ THE LEGS' OWN EQUALITY GUARDS, one pair each (#15215 review round 5).
+        # Without these two rows neither guard is pinned: the pack-kind grid at
+        # the bottom of the next test reds only on the VOCABULARY bound, so
+        # deleting leg 1's ``prefixed[len(prefix):].lower() != bare.lower()`` or
+        # leg 3's ``stripped.lower() != b[len(prefix):].lower()`` left the whole
+        # file green — measured — and leg 3's deletion let a row stored
+        # ``core:goal`` be advanced through ``core:target`` end to end.
+        ("goal", "core:target", False),
+        ("core:goal", "target", False),
+        ("core:goal", "core:target", False),
+        ("core:target", "core:goal", False),
+        # ⛔ THE MIXED-CASE PAIRS (#15213). The diagonal — each spelling against
+        # the ``core:`` form of ITSELF — passes while these answer False, which
+        # is how the equality half of the fold shipped case-sensitive.
+        ("WorkItem", "core:workitem", True),
+        ("core:workitem", "WorkItem", True),
+        ("workitem", "core:WorkItem", True),
+        ("core:WorkItem", "workitem", True),
+        # The prefixed↔prefixed leg: the pair a row STORED ``core:WorkItem`` hits
+        # when it is advanced under this module's ``core:workitem`` key.
+        ("core:WorkItem", "core:workitem", True),
+        ("core:workitem", "core:WorkItem", True),
+        # The bare↔bare casing leg, bounded the same way.
+        ("WorkItem", "workitem", True),
+        ("workitem", "WorkItem", True),
+        # …and the bound held in both new legs: a pack kind is not a member
+        # under any casing, bare or prefixed.
+        ("Tranche", "tranche", False),
+        ("core:tranche", "core:Tranche", False),
     ])
     def test_same_kind(self, a, b, expected):
         from tortoise.pipeline import _same_kind
@@ -628,6 +657,28 @@ class TestCoreKindBinding:
             for spelling in {kind, kind.lower()}:
                 assert _same_kind(spelling, f"core:{spelling}") is True, spelling
                 assert _same_kind(f"core:{spelling}", spelling) is True, spelling
+        # ⛔ THE WHOLE GRID, not the diagonal (#15213). The diagonal above stayed
+        # green while the MIXED pair answered False, so the defect the fold
+        # exists for was untested. All four stored forms of a core kind name ONE
+        # kind, in every direction they can be compared: bare↔bare casing,
+        # bare↔prefixed alias, and prefixed↔prefixed.
+        # ⛔ THE KIND LIST CARRIES MIXED-CASE MEMBERS ON PURPOSE. For an
+        # all-lowercase kind (``goal``) the four forms collapse to TWO distinct
+        # strings — ``kind == kind.lower()`` and ``core:kind == core:kind.lower()``
+        # — so an all-lowercase kind exercises a 2x2 grid, and a mutation that
+        # broke only the casing legs would still be caught by ``WorkItem``
+        # alone. ``AgentSession``/``Project``/``Subject`` are mixed-case members of
+        # ``CORE_ALIASED_KINDS``, so with them the grid is a true 4x4 for FOUR of
+        # the eight kinds below; the all-lowercase ones are kept because they are
+        # the spellings the extractor actually mints.
+        # ⛔ A 4x4 IS STILL ONE KIND'S FORMS, so it cannot pin an equality guard
+        # BETWEEN two kinds — ``test_same_kind``'s cross-kind rows do that.
+        for kind in ("goal", "target", "indicator", "deployment", "WorkItem",
+                     "AgentSession", "Project", "Subject"):
+            forms = (kind, kind.lower(), f"core:{kind}", f"core:{kind.lower()}")
+            for left in forms:
+                for right in forms:
+                    assert _same_kind(left, right) is True, (left, right)
         # The vocabulary a row is actually stored with: the extractor mints
         # ``workitem``, and the connector pipeline key is ``core:workitem``.
         assert _same_kind("workitem", "core:workitem") is True
@@ -637,6 +688,18 @@ class TestCoreKindBinding:
         for kind in ("tranche", "investment", "contract"):
             assert _same_kind(kind, f"core:{kind}") is False, kind
             assert _same_kind(f"core:{kind}", kind) is False, kind
+        # ⛔ …and the same bound holds under EVERY casing, in each of the three
+        # legs the fold now covers — bare↔bare, bare↔prefixed, prefixed↔prefixed.
+        # A pack kind is never a member of ``CORE_ALIASED_KINDS``, so no casing
+        # of it can be admitted (#15213).
+        for kind in ("tranche", "investment", "contract"):
+            forms = (kind, kind.title(), kind.upper(),
+                     f"core:{kind}", f"core:{kind.title()}")
+            for left in forms:
+                for right in forms:
+                    if left == right:
+                        continue
+                    assert _same_kind(left, right) is False, (left, right)
 
     def test_a_core_kind_binds_under_the_core_spelling_with_no_declaration(
             self, shipped_empty_decl_table):
@@ -659,6 +722,45 @@ class TestCoreKindBinding:
                                  declared=GOAL_PIPELINE)
             assert move.applied is True, move.reason
             assert _stage_state(sdk, "G9")[0] == "achieved"
+        finally:
+            sdk.close()
+
+    def test_a_persisted_noncanonical_key_costs_the_table_lookup(
+            self, declared_goal):
+        """The BINDING folds; the LOOKUP does not — the other half of the
+        docstring's "the persisted key is the caller's" sentence, pinned so the
+        limitation cannot be read back as a guarantee.
+
+        ``advance_stage`` stamps the caller's ``pipeline_key`` verbatim on the
+        ``declared=`` and graph-override routes, while ``_core_declared_pipeline``
+        reads ``CORE_KIND_STATE_DECLS`` case-SENSITIVELY. So the row is ADMITTED
+        and stamped ``'Goal'``, and the very next declared-less move under that
+        same spelling fails closed with ``no pipeline is configured`` while
+        ``'goal'`` applies. Measured on this head before it was written down; if
+        a future change makes the declared-less move apply, that is a widening
+        and should meet this pin rather than happen silently.
+        """
+        from tortoise.pipeline import advance_stage
+
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G7", objectKind="goal")
+            stamped = advance_stage(sdk, "G7", "Goal", "achieved",
+                                    declared=GOAL_PIPELINE)
+            assert stamped.applied is True, stamped.reason
+            rows = sdk._get_proj().g.query(
+                "MATCH (o:Object {name:'G7'}) RETURN o.pipelineStageKey"
+            ).result_set
+            assert rows[0][0] == "Goal", "the caller's spelling is what is stored"
+
+            # The table's own spelling reaches the declaration ...
+            sdk.create_entity("object", "G8", objectKind="goal")
+            assert advance_stage(sdk, "G8", "goal", "achieved").applied is True
+
+            # ... and the persisted non-canonical one does not.
+            sdk.create_entity("object", "G10", objectKind="goal")
+            with pytest.raises(ValueError, match="no pipeline is configured"):
+                advance_stage(sdk, "G10", "Goal", "achieved")
         finally:
             sdk.close()
 
@@ -696,6 +798,46 @@ class TestCoreKindBinding:
             with pytest.raises(ValueError, match="does not apply to"):
                 advance_stage(sdk, "T9", "core:tranche", "active",
                               declared=GOAL_PIPELINE)
+        finally:
+            sdk.close()
+
+    def test_a_row_stored_prefixed_binds_under_the_connector_key(
+            self, shipped_empty_decl_table):
+        """⛔ THE PREFIXED↔PREFIXED LEG, end to end (#15213 acceptance 3).
+
+        ``core:WorkItem`` is the dominant PREFIXED spelling of ``WorkItem`` —
+        #5202's production census counts **159** of them, against 8 for the
+        off-vocabulary ``core:workItem`` — and this module's own connector key is
+        the lowercase ``core:workitem``. That census itemises 6 of its 59 kinds and
+        never counts the bare ``workitem`` mint, so it cannot rank the bare form;
+        what it does establish is that the canonical prefixed spelling dominates
+        the off-vocabulary one, which is the population that was refused. Both
+        operands carry the ``core:`` prefix, so the alias loop (whose
+        ``":" not in bare`` guard
+        exists to keep a NAMESPACED operand from being read as a bare name)
+        matched NEITHER orientation and the pair answered False: a row carrying
+        that spelling with no ``pipelineStageKey`` yet was refused with
+        ``pipeline 'core:workitem' does not apply``. ⛔ NOT every such row was:
+        a row the built-in connector fold ALREADY stamped ``core:workitem`` is
+        admitted by ``_binds_core_work_item``, so the refusal is the UNSTAMPED
+        route. Measured on ``82abff163863`` — the stamped row applied, the
+        unstamped one raised — which is also why the census above cannot say how
+        many rows took which route: it counts ``objectKind`` only.
+
+        Measured on ``82abff163863``: this exact call raised. The BARE stored
+        spelling is already pinned by
+        ``test_a_core_kind_binds_under_the_core_spelling_with_no_declaration``;
+        this pins the other stored form of the same kind, which that test cannot
+        reach.
+        """
+        from tortoise.pipeline import advance_stage
+
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "W7", objectKind="core:WorkItem")
+            move = advance_stage(sdk, "W7", "core:workitem", "in_progress")
+            assert move.applied is True, move.reason
+            assert _stage_state(sdk, "W7")[0] == "in_progress"
         finally:
             sdk.close()
 
