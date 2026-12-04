@@ -890,46 +890,48 @@ class TortoiseEP:
     #: of the arithmetic that produced it — a RELATIVE bound on the addressed
     #: node's own natural-parameter magnitude.
     #:
-    #: ⛔ RELATIVE, and that is the whole point. The null message is not exactly
-    #: zero: `_update_factor` computes `raw_eta = new_eta - cav_eta`, and when the
-    #: potential is flat (`weight: 0.0`) both sides are the node's own natural
-    #: parameters, so the residue is CANCELLATION — it scales with the node's
-    #: magnitude, moves with `n_quad`, and is NOT a constant. MEASURED on a
-    #: `weight: 0.0` direct edge at `n_quad=12` it is `7.3e-14` at `(9, 1)`,
-    #: `1.9e-12` at `(19, 1)`, `1.1e-12` at `(41, 5.1)` and `2.5e-10` at
-    #: `(101, 1)` — non-monotone in the belief, which is exactly why an absolute
-    #: floor cannot work: on the first version of this guard (`1e-12` absolute),
-    #: `(9, 1)` was correct while `(19, 1)` republished a committed `0.95` as a
-    #: fabricated `0.5`.
+    #: ⛔ RELATIVE, because the null message is not a constant. With a flat
+    #: potential (`weight: 0.0`) `_update_factor`'s `raw_eta = new_eta - cav_eta`
+    #: subtracts the node's own natural parameters from themselves, so what
+    #: remains is CANCELLATION. MEASURED on a `weight: 0.0` direct edge at
+    #: `n_quad=12`, `damping=0.5`, target `(15, 1)`: `6.0e-14` at `(9, 1)`,
+    #: `1.7e-12` at `(19, 1)`, `1.1e-12` at `(41, 5.1)`, `2.5e-10` at `(101, 1)`
+    #: — non-monotone in the belief, so no constant can bound it. That is why an
+    #: absolute floor failed: on the first version of this guard (`1e-12`
+    #: absolute) `(9, 1)` was correct while `(19, 1)` republished a committed
+    #: `0.95` as a fabricated `0.5`.
     #:
-    #: `1e-9` is set from MEASURED margins on BOTH sides.
+    #: `1e-9` is set from measured margins on BOTH sides. Every figure below is a
+    #: reading of that one configuration, not a model of it: the block deliberately
+    #: states no functional form, because the quantity is noise-dominated.
     #:
-    #: The NULL side bounds it from below, which is the non-obvious part. The ratio
-    #: of residue to floor is not a smooth function of the belief — it is
-    #: noise-dominated, and it is not even monotone step-to-step — but it stays far
-    #: below 1 across the whole reachable range: MEASURED `9.3e-5` at `(19, 1)`,
-    #: `2.7e-5` at `(41, 5.1)`, `2.5e-3` at `(101, 1)`, `1.7e-3` at `(201, 1)` and
-    #: `1.7e-2` at `(401, 1)` — a ~59x margin at the largest belief the quadrature
-    #: can still evaluate. That ceiling is not a tuning choice: `gauss_jacobi_01`
-    #: (`quadrature.py`) overflows for `alpha + beta + 1 > 1024` (`exp` past
-    #: 709.78), MEASURED as a non-finite moment from `alpha = 1025` upward on a
-    #: `(alpha, 1)` node — so the magnitudes at which this ratio could reach the
-    #: floor are magnitudes at which the engine produces no number at all.
-    #: Tightening the constant therefore does not buy real-message margin for free;
-    #: it shrinks that already-narrow reachable band.
+    #: NULL side (residue as a fraction of the floor; it must stay below 1):
+    #: `7.4e-6` at `(9, 1)`, `9.3e-5` at `(19, 1)`, `2.0e-5` at `(28, 3.5)`,
+    #: `2.7e-5` at `(41, 5.1)`, `2.5e-3` at `(101, 1)`, `1.7e-3` at `(201, 1)`,
+    #: `1.7e-2` at `(401, 1)`, `1.1e-1` at `(900, 1)`, `9.1e-2` at `(1024, 1)`.
+    #: This side is what bounds the constant from BELOW: the tightest measured
+    #: margin anywhere the guard can run is ~8.8x (at `(900, 1)`, ~11x at
+    #: `(1024, 1)`), and larger beliefs are not a regime it is consulted in —
+    #: MEASURED, the moment is finite at `(1024, 1)` and not finite at
+    #: `(1025, 1)`, so above that the engine returns no number to classify.
+    #: Tightening the constant shrinks that already-narrow band rather than
+    #: buying real-message margin for free.
     #:
-    #: The REAL side is far from the floor at every ordinary shape: ~3.1e4x for a
-    #: 999-input star at `damping=0.5` and ~2.6e4x for a 50-input star at
-    #: `damping=0.02`. Its tightest measured approach is ~1.7x, for a deliberately
-    #: extreme 4999-input star at `damping=0.02` — recorded because it is the
-    #: closest approach found, not because it is reachable in practice.
+    #: REAL side: the smallest information-bearing message measured is ~3.1e4x
+    #: the floor (a 999-input star at `damping=0.5`; ~2.6e4x for a 50-input star
+    #: at `damping=0.02`). The tightest approach found is ~1.7x, for a
+    #: deliberately extreme 4999-input star at `damping=0.02` — recorded because it
+    #: is the closest approach found, not because it is reachable in practice.
     #:
     #: ⛔ What is NOT claimed: that a message under this floor is below the
-    #: arithmetic's RESOLUTION. It is not — the relative noise is ~1e-13 and the
-    #: floor is ~1e-9, so a message between them is resolved fine and is filtered by
-    #: the engine's own notion of a CHANGE instead: `_update_factor`'s damping and
-    #: this arm's convergence test (a RELATIVE change against `tol`, engine default
-    #: `1e-4`) both treat a move this small as no move.
+    #: arithmetic's RESOLUTION. It is not. The residue is `7.4e-15` of the node's
+    #: magnitude at `(9, 1)` and `9.1e-11` at `(1024, 1)`, so a message under the
+    #: (much larger) floor is resolved fine and moves the node by exactly that
+    #: much. It is filtered because a move that small is not a CHANGE under the
+    #: engine's own convergence notion: `_update_factor`'s damping and this arm's
+    #: convergence test (a RELATIVE change against `tol`, engine default `1e-4`)
+    #: both treat it as no move. ⛔ Do not tighten this toward the residue level;
+    #: that re-opens the fabricated uniform at `(19, 1)`.
     SCENARIO_MESSAGE_RTOL = 1e-9
 
     def _message_informs(self, claim_id: str,
@@ -945,12 +947,13 @@ class TortoiseEP:
         one to the endpoint a `->` / `<-` direction does NOT reach so that the
         direction holds. A write that is null by this class's criterion is treated
         the same way — as a clear. ⛔ That criterion is NOT "below the arithmetic's
-        resolution": the floor is ~1e-9 relative while the noise is ~1e-13, so a
+        resolution": the residue spans `7.4e-15` … `9.1e-11` of the node's
+        magnitude across the measured range, all far below the `1e-9` floor, so a
         message under the floor IS resolved and does move the node by exactly that
         much. It is filtered because a move that small is not a change under the
         engine's own convergence notion (see `SCENARIO_MESSAGE_RTOL`) — read that
         constant for the measurements and do NOT tighten this floor toward the
-        noise level; that re-opens the fabricated-uniform defect at `(19, 1)`.
+        residue level; that re-opens the fabricated-uniform defect at `(19, 1)`.
         """
         _cache = getattr(self, '_node_cache', None)
         a, b = _cache.get(claim_id, (1.0, 1.0)) if _cache else (1.0, 1.0)
