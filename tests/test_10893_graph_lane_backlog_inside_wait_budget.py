@@ -56,12 +56,17 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 
 #: The part of the caller's 10 s budget this pin does NOT model, charged back
 #: explicitly so the pin cannot certify a depth that only fits if the overhead is
-#: free: ``pre_handler`` 0.148 s (measured p50 at rest, the 401 probe) plus the
-#: post-submission retrieval <= 0.92 s (measured). ⛔ Without this term the pin's
+#: free: ``pre_handler`` plus the post-submission retrieval <= 0.92 s (measured).
+#: ⛔ The ``pre_handler`` term is the AT-REST reading (0.152 s), not the smaller
+#: during-burst one (0.148 s) the header above also quotes: this is a charge for
+#: overhead the pin does not model, so it takes the pessimistic of the two —
+#: labelled here because the two figures sit one screen apart and "0.148 s at
+#: rest" was wrong in both directions (it is the burst reading).
+#: ⛔ Without this term the pin's
 #: own 1 s convention could hold at the LANE level while the REQUEST total
 #: exceeded the budget — a narrow band of drain floors, but exactly the false PASS
 #: this file exists to prevent.
-_PER_REQUEST_OVERHEAD_S = 0.148 + 0.92
+_PER_REQUEST_OVERHEAD_S = 0.152 + 0.92
 
 #: Minimum lane-level headroom the worst admitted submission must leave inside
 #: the caller's 10 s budget — and it must be at least ``_PER_REQUEST_OVERHEAD_S``,
@@ -173,6 +178,26 @@ def test_graph_backlog_admits_a_burst_of_one_submission_per_worker():
         f"backlog {monitoring.CONTROL_PLANE_GRAPH_BACKLOG} is below the lane's "
         f"{monitoring.CONTROL_PLANE_GRAPH_WORKERS} workers: a one-per-worker "
         f"burst would be refused at admission")
+
+    # ⛔ AND THE BLAST RADIUS IS PINNED HERE, because it is a COST and a cost that
+    # lives only in prose drifts silently. Measured against the REAL pool class
+    # (``workers=8``, 40 submissions, arrivals 0-10 ms apart): the lane admits at
+    # most ``workers + backlog`` = 24 in flight (16 when the arrivals are strictly
+    # simultaneous, because no worker has taken a slot yet) and refuses the rest
+    # at EVERY service time tried — 0.1, 0.7 and 1.5 s — where the pre-#10893
+    # depth admitted all 40 with a worst wait of 0.5 / 3.5 / 7.5 s, all inside
+    # the 10 s budget. So the refusal is UNCONDITIONAL on cost, not the
+    # cheap-burst edge the constant's docstring used to describe it as; this
+    # number is what the post-deploy re-measure has to re-derive, and a depth
+    # change that widens it has to move the prose beside the constant too.
+    assert (monitoring.CONTROL_PLANE_GRAPH_WORKERS
+            + monitoring.CONTROL_PLANE_GRAPH_BACKLOG) == 24, (
+        f"the lane's in-flight ceiling is now "
+        f"{monitoring.CONTROL_PLANE_GRAPH_WORKERS + monitoring.CONTROL_PLANE_GRAPH_BACKLOG}, "
+        f"not the 24 the measured blast-radius reading (0.1/0.7/1.5 s service, "
+        f"40-way) was taken at: re-derive that reading AND "
+        f"``CONTROL_PLANE_GRAPH_BACKLOG``'s cost paragraph before trusting the "
+        f"new depth (#10893)")
 
 
 def test_the_graph_pool_is_built_with_the_bounded_backlog(monkeypatch):
