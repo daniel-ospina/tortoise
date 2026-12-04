@@ -5,11 +5,14 @@ branches the read's budget — ``graph.query(..., timeout=timeout_ms)``, 500 ms 
 default — while the record leg it replaced them with inherited
 ``record_serve.RECORD_STATEMENT_TIMEOUT_MS`` (15 s) plus a 10 s connect bound: a
 30x mismatch between two legs of the SAME read. And the read's own cap did not
-save the caller, because the fused read JOINS its workers on the way out
-(`degradation_chain`'s ``ThreadPoolExecutor.__exit__``, ``search_engine.py``:
-*"the caller therefore pays a straggler's own latency, never the cap"*). So one
-slow record query turned a 500 ms search into a multi-second one AND recorded
-``reason=timeout``, discarding rows it may have had.
+save the caller, because the fused read used to JOIN its workers on the way out
+(`degradation_chain`'s ``ThreadPoolExecutor.__exit__``, ``search_engine.py``: the
+caller *"pays a straggler's own latency, never the cap"*). #10893 has since
+removed that join, so the caller no longer pays — but the bound is still needed
+and this file still pins it: it bounds the ABANDONED leg's own store work, so a
+straggler cannot hold a record-door slot (and a graph worker) for 15 s after the
+read moved on. Historically: one slow record query turned a 500 ms search into a
+multi-second one AND recorded ``reason=timeout``, discarding rows it may have had.
 
 THE CONTRACT, and why it is a construction parameter rather than a call argument
 (owner decision, option A — `#11691`): the leg is a callable whose FOUR-argument
@@ -810,17 +813,20 @@ def _binds_the_read_budget(
 #: The budgets a fused-read call site may fall back to when the caller gave
 #: none, and WHY that statement is allowed a number other than the read's own.
 #:
-#: `VECTOR_LEG_BUDGET_MS` is the read's: every leg the fused read JOINS runs on
-#: it, because `degradation_chain` waits on its workers' exit, so a leg on
-#: another budget is a leg the cap cannot bound.
+#: `VECTOR_LEG_BUDGET_MS` is the read's: every leg the fused read runs gets it.
+#: Pre-#10893 a leg on another budget was a leg the cap could not bound, because
+#: `degradation_chain` waited on its workers' exit; that join is gone, so the
+#: rule now has a second reason rather than less of one — a leg on another
+#: budget keeps doing store work after the read has abandoned it.
 #:
 #: ⛔ A SECOND MEMBER IS ADMITTED ONLY FOR A STATEMENT THAT IS NOT JOINED
 #: (`#13302` review F1). `tortoise/ended.py`'s `ENDED_SCAN_BUDGET_MS` bounds the
 #: family-wide `MATCH … OPTIONAL MATCH … collect() … ORDER BY … LIMIT` that
 #: `tortoise_fts_query`'s ended arm issues, and that arm RETURNS before the
 #: retrieval machinery — so the hazard the read's budget exists to prevent (the
-#: read JOINS a straggler, and the caller pays its latency) cannot reach it:
-#: there is no sibling to straggle against, and the scan is bounded on its own
+#: read used to JOIN a straggler and make the caller pay its latency — #10893
+#: removed that join) cannot reach it: there is no sibling to straggle against,
+#: and the scan is bounded on its own
 #: (`GRAPH.QUERY … TIMEOUT <ms>` terminates the statement). What 500 ms DID do
 #: there is degrade the population the arm exists for to an empty answer
 #: (measured: 50k-ended points returned `[]` + `incomplete` at a 500 ms bound;
@@ -842,7 +848,7 @@ def _binds_the_read_budget(
 #: the admission is keyed on the STATEMENT, not on the name.
 #:
 #: The first version of this register keyed on the name alone, and that was
-#: measured as a hole: retargeting the bm25 arm — a leg the fused read JOINS,
+#: measured as a hole: retargeting the bm25 arm — a leg the fused read runs,
 #: whose latency the caller pays — from the read's 500 ms budget to
 #: `ENDED_SCAN_BUDGET_MS` (10 000 ms) left the whole suite green. A name-scoped
 #: admission in a site-scoped guard protects only the site that already has its
@@ -850,15 +856,17 @@ def _binds_the_read_budget(
 DECLARED_LEG_BUDGETS: dict[str, tuple[str, str, tuple[str, str] | None]] = {
     "VECTOR_LEG_BUDGET_MS": (
         "tortoise.search_engine",
-        "the fused read's own budget — every leg it JOINS runs on it",
+        "the fused read's own budget — every leg it runs gets it",
         None),
     "ENDED_SCAN_BUDGET_MS": (
         "tortoise.ended",
         "the ended-scope scan, which returns BEFORE the retrieval machinery, so "
-        "it is not a leg the fused read joins (#13302 review F1)",
+        "there is no sibling leg to straggle against and the read's cap has "
+        "nothing to bound here (#13302 review F1)",
         # `if ended_scope:` inside `tortoise_fts_query`, the arm that RETURNS
         # before the retrieval machinery runs. Pinned to the statement, so the
-        # same name at any joined site is an offender rather than a pass.
+        # same name at any site that reaches the retrieval machinery is an
+        # offender rather than a pass.
         # #12901 FINAL batch: `tortoise_fts_query` was PRIVATISED to
         # `_tortoise_fts_query` (body unchanged, public spelling a tombstone). The
         # ADMISSION is keyed to the enclosing `def`, so it moves with the def.
@@ -1063,8 +1071,10 @@ def test_no_leg_in_the_fused_read_carries_its_own_budget_literal():
     bm25 arm is an offender while the same name at `tortoise_fts_query`'s
     `_ended_bound` is the fix. Before that, the name alone bought any site off.
 
-    `search_engine.py` states the rule this protects: "the fused read JOINS its
-    workers, so a leg on a different budget is a leg the cap cannot bound." The
+    `search_engine.py` states the rule this protects: "the fused read used to
+    JOIN its workers on the way out …, so a leg on a different budget was a leg
+    the cap could not bound". (Quoted at #10893, which removed that join — the
+    rule stands on the abandoned leg's own store work now.) The
     per-site pins above cannot see the rest of them — measured at this head, the
     two site-specific pins left FOUR copies of the same expression in the same
     method (the bm25 leg, the structural leg, the readiness probe and the

@@ -44,14 +44,23 @@ domains:
     # routing and warnings don't change. Do NOT add new kinds here — declare
     # them in the pack manifests (pack_registry validates them).
     kind_values:
+      # ⚠️ #15147 S11 moved `useCase` / `jobToBeDone` / `userJourney` OUT of this
+      # bucket: the pack declares them as objectKinds now, and the point spelling is
+      # refused at the write gate (`_POINT_KINDS_REMOVED` in `tortoise/domain_loader.py`
+      # — which is what makes that refusal load-order independent, since
+      # `load_manifest` feeds every `kind_values` entry into the flat registry
+      # regardless of bucket). They stay listed under `objectKind` below only so a
+      # reader of this LEGACY file is not left believing they are point kinds.
       pointKind:
-        - useCase
-        - jobToBeDone
-        - userJourney
         - workflow
         - policy
         - concept
         - issue
+      objectKind:
+        - useCase
+        - jobToBeDone
+        - userJourney
+        - valueProposition
     event_types:
       - PointAdded
       - OperatorAdded
@@ -64,11 +73,16 @@ domains:
       - useCases
       - workflows
       - requirements
+    # The object arm must carry the promoted kinds or a `useCase` OBJECT matches
+    # neither arm (the half-promotion #15147 S11 exists to remove; `requirement` was
+    # added to that arm for the same reason in #7848). No live caller reads this
+    # template at this head — see #15147's review P3-1 — so this is consistency, and
+    # a caller that appears later starts from the post-promotion shape.
     cypher_template: >-
       MATCH (p)
       WHERE (p:Point OR p:Object)
-        AND (p.pointKind IN ['useCase', 'jobToBeDone', 'userJourney', 'workflow', 'requirement', 'policy', 'concept', 'issue']
-             OR p.objectKind IN ['requirement', 'product-strategy:requirement'])
+        AND (p.pointKind IN ['workflow', 'requirement', 'policy', 'concept', 'issue']
+             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'useCase', 'jobToBeDone', 'userJourney', 'valueProposition'])
       RETURN p ORDER BY p.createdAt DESC LIMIT 50
     relationship_types:
       - composedOf

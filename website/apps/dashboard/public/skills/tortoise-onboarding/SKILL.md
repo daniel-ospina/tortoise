@@ -1127,16 +1127,16 @@ connection):
    Use stable ids (returned ids or your own) — the graph is edge-based and
    the ranking reads the wiring.
 
-   The local `tortoise-decide` skill labels the SAME option nodes
-   `pointKind: option` (its anti-pattern list forbids storing the decision
-   itself as a Point). `option` is an SDK-registered kind
-   (`tortoise/sdk.py`), not an ONTOLOGY §5 canonical one, and
-   `tortoise_create_entity(type="point", props={"pointKind": ...})` stores it verbatim
-   — so both labels are accepted,
-   and the server OBSERVES both: the onboarding `decide-completed` step fires
-   on either `decision` or `option` (`tortoise/mcp_server.py`
-   `DECISION_SHAPED_POINT_KINDS`, #3916). Follow whichever protocol you have —
-   never re-label the nodes to unblock a step that looks open.
+   ⚠️ **`option`, `criterion` and `evidence` are ROLES, not kinds** (#14910),
+   and the current `tortoise-decide` skill does not write them: an option is an
+   ordinary entity there, a criterion or a finding is a `statement` Point, and
+   the decision is an `eventKind: decision` Event. This onboarding flow still
+   files the parts as Points because the `decide-completed` step OBSERVES that
+   shape (`tortoise/mcp_server.py` `DECISION_SHAPED_POINT_KINDS`, #3916) — a
+   point spelling here is what the step detects, never a claim that the graph
+   models an option kind. Follow this protocol if you are running the onboarding
+   walkthrough, and the `tortoise-decide` skill's if you are deciding for real.
+   Never re-label the nodes to unblock a step that looks open.
 
    **Calibration is automatic (#2199) — no promote/calibrate chores.**
    Decision parts are HUMAN-authored judgment, so they are born LIVE with an

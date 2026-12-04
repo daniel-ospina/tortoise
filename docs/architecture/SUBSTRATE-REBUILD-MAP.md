@@ -312,18 +312,18 @@ map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4656`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4657`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38264` and `_file_human_approval`'s `:38306`, one line each in a file this population already
+`tortoise/sdk.py:38277` and `_file_human_approval`'s `:38319`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4548` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4549` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4656`; `sdk.py:37764` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37795`
+`:Document` retirement prose is at `:4657`; `sdk.py:37777` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37808`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38264` in `record_decision` (opening `:38244`;
-`:38263` is the `:Source` line immediately above it) and `:38306` in `_file_human_approval`
-(opening `:38284`)**), whose
+`:Document` docstring lines are `:38277` in `record_decision` (opening `:38257`;
+`:38276` is the `:Source` line immediately above it) and `:38319` in `_file_human_approval`
+(opening `:38297`)**), whose
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
