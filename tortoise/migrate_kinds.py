@@ -147,10 +147,26 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # ⛔ AND THE ROWS DO NOT RELOCATE A LEGACY `:Point`. This is #7848's rule,
     # restated because it is the part that looks like an omission: `_do_migrate`
     # SETs a kind property and cannot move a node between labels, so a stored
-    # `:Point {pointKind: 'useCase'}` is left AS-IS and is read through the
-    # legacy alias (`pack_registry.LEGACY_KIND_ALIASES`). Deciding whether any
-    # legacy point→object relocation should happen at all is #2786's cross-layer
-    # work, not a migration row's.
+    # `:Point {pointKind: 'useCase'}` is left AS-IS.
+    #
+    # ⛔ WHAT KEEPS IT READABLE IS *NOT* `LEGACY_KIND_ALIASES` (this comment
+    # claimed that until #15173's review F1, and the claim was false in the
+    # dangerous direction: it named a mechanism as the reassurance for a gap it
+    # does not cover). That dict has exactly three entries — `requirement`,
+    # `product-strategy:requirement`, `deployment` — and NONE of the four kinds
+    # moved here is one of them. The mechanism that does reach the legacy row is
+    # the BARE-SPELLING rule in `PackRegistry.expand_kind`/`read_filter_kinds`:
+    # `expand_kind('useCase')` returns `['useCase', 'product-strategy:useCase']`
+    # because `bare_inherits` maps a bare kind to its namespaced forms.
+    # ⛔ AND THAT RULE IS ONE-DIRECTIONAL ON PURPOSE (#6146; the comment on
+    # `bare_inherits` in `pack_registry.py` calls the asymmetry the negative
+    # control's anchor): the namespaced bucket gains nothing back, so
+    # `expand_kind('product-strategy:useCase')` is that spelling alone. So a read
+    # keyed on the PACK spelling does NOT see the stored bare `pointKind`, and an
+    # Object-family read does not either — the legacy row carries `pointKind`
+    # (never `objectKind`) and is labelled `:Point`. The legacy point therefore
+    # SURVIVES but is visible only to bare-spelling reads; whether that gap should
+    # be repaired is #2786's cross-layer work, not a migration row's.
     ("useCase",      "product-strategy:useCase",      "object"),
     ("jobToBeDone",  "product-strategy:jobToBeDone",  "object"),
     ("userJourney",  "product-strategy:userJourney",  "object"),

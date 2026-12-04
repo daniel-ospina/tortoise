@@ -110,8 +110,8 @@ class TestTheMenuIsOnePredicate:
         predicate, declared in both sets the drift tests read."""
         from tortoise.decide_wiring import PARTICIPATION_PREDICATE
         from tortoise.projection.edges import (
-            RECORD_CARRIED_STRUCTURAL_RELS,
             _VALID_EDGE_PREDICATES,
+            RECORD_CARRIED_STRUCTURAL_RELS,
         )
 
         assert PARTICIPATION_PREDICATE == "consideredIn"

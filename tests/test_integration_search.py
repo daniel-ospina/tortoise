@@ -389,8 +389,15 @@ class TestMigrationScript:
 
         Two claims, both about the MODEL, not about this run's counters:
           1. a legacy `:Point {pointKind:'useCase'}` is NOT re-typed — precedent
-             #7848 (`requirement`): a legacy point is not relocated, it is read
-             through the legacy alias (#2786 owns relocation);
+             #7848 (`requirement`): a legacy point is not relocated and stays in
+             the graph. ⛔ It is NOT reached through
+             `pack_registry.LEGACY_KIND_ALIASES` (that dict holds `requirement`,
+             `product-strategy:requirement` and `deployment`, none of the four
+             kinds here); it is reached only by the BARE spelling, because
+             `bare_inherits` is one-directional — `read_filter_kinds('useCase')`
+             returns both spellings while
+             `read_filter_kinds('product-strategy:useCase')` returns itself
+             alone. #2786 owns whether that gap is repaired;
           2. after a migration, NO `:Point` in the graph carries one of the four
              pack spellings.
         """
@@ -415,8 +422,9 @@ class TestMigrationScript:
             fetched = sdk._get_point(point_id)
             assert fetched.get("pointKind") == "useCase", (
                 "a legacy :Point was re-typed — a kind-property SET cannot "
-                "relocate a node, and #7848's precedent is to leave it and read "
-                f"it through the legacy alias (got {fetched.get('pointKind')!r})")
+                "relocate a node, and #7848's precedent is to leave it (it "
+                "stays readable through the BARE spelling only, and #2786 owns "
+                f"that gap; got {fetched.get('pointKind')!r})")
 
             # (2) no Point anywhere carries the retired spelling.
             rows = sdk._get_proj().g.query(
@@ -429,6 +437,49 @@ class TestMigrationScript:
             if point_id:
                 _cleanup_sdk(sdk, point_id)
             del sdk
+
+    def test_a_legacy_promoted_point_is_visible_only_through_the_bare_spelling(self):
+        """#15173 review F1: the corrected `migrate_kinds` sentence is GRADED here.
+
+        `migrate_kinds` told a reader that a legacy `:Point {pointKind:'useCase'}`
+        "is read through the legacy alias (`LEGACY_KIND_ALIASES`)". That is
+        FALSE — the dict holds `requirement`, `product-strategy:requirement` and
+        `deployment` only — and the mechanism that does reach the row is
+        NARROWER than the alias claim implies: `bare_inherits` is
+        one-directional, so the bare spelling reaches the namespaced rows while
+        a read keyed on `product-strategy:useCase` never reaches a stored bare
+        `pointKind`. Pinned so a pack change that widens or narrows that
+        visibility reds HERE rather than silently falsifying a comment a future
+        reader trusts (#2786 owns whether the gap should be repaired).
+
+        No graph is touched: this is a registry fact, and it is the fact the
+        comment now states.
+        """
+        from tortoise.pack_registry import LEGACY_KIND_ALIASES, PackRegistry
+
+        promoted = {"useCase", "jobToBeDone", "userJourney", "valueProposition"}
+        aliased = set(LEGACY_KIND_ALIASES) | {
+            old for olds in LEGACY_KIND_ALIASES.values() for old in olds}
+        assert promoted.isdisjoint(aliased), (
+            "a promoted kind now IS in LEGACY_KIND_ALIASES, so the F1 correction "
+            "in `tortoise/migrate_kinds.py` (which states it is not) is stale — "
+            f"re-read it: {sorted(promoted & aliased)}")
+
+        registry = PackRegistry(Path(__file__).resolve().parents[1] / "packs")
+        registry.load_all()
+        for kind in sorted(promoted):
+            namespaced = f"product-strategy:{kind}"
+            bare_reads = set(registry.read_filter_kinds(kind))
+            pack_reads = set(registry.read_filter_kinds(namespaced))
+            assert bare_reads == {kind, namespaced}, (
+                f"the BARE spelling `{kind}` no longer reaches both spellings "
+                f"({sorted(bare_reads)}) — the `migrate_kinds` comment says a "
+                "legacy point stays readable through it")
+            assert pack_reads == {namespaced}, (
+                f"a read keyed on `{namespaced}` now reaches "
+                f"{sorted(pack_reads - {namespaced})}, i.e. `bare_inherits` is no "
+                "longer one-directional — the `migrate_kinds` comment's F1 "
+                "correction (and #2786's framing) must be re-read")
 
     def test_migrate_is_idempotent(self):
         """Running migrate twice on already-migrated objects produces 0 updates."""
