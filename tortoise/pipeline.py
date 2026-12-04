@@ -1074,17 +1074,62 @@ def _same_kind(a: object, b: object) -> bool:
     module-level import of ``pack_registry`` here would close the cycle. The
     function-local import below reads a module-level FROZENSET, not the
     registry's lazily-built index, so it needs no instance and no build.
+
+    ⛔ THE EQUALITY IS CASE-FOLDED TOO, NOT ONLY THE MEMBERSHIP, and the two
+    spellings of ONE kind must agree in every direction they can be compared.
+    Folding only the membership left the alias False for the MIXED pair
+    ``('WorkItem', 'core:workitem')`` — the registry casing on the bare side
+    against this module's own lowercase connector key — which is exactly the
+    situation this docstring motivates the fold with (measured on
+    ``82abff163863``; #15213). All four forms therefore name one kind:
+    ``kind``, ``kind.lower()``, ``core:kind``, ``core:kind.lower()``, in both
+    directions. The bound is untouched: the pair must still name a member of
+    ``CORE_ALIASED_KINDS``, so ``tranche``/``investment``/``contract`` stay
+    refused under every casing (a pack kind is never a member).
+
+    ⛔ SAME NAME, BARE, DIFFERENT CASING is the second leg (``'WorkItem'`` vs
+    ``'workitem'``). It is bounded the same way — the name must BE a core kind —
+    so a pack kind's casings stay refused (``'Tranche'`` vs ``'tranche'`` is
+    ``False``). What it removes is the BINDING refusal for a caller who passes a
+    bare pipeline key for a row stored in the other casing; whether a core
+    declaration is then FOUND is ``_core_declared_pipeline``'s case-SENSITIVE
+    lookup, so the caller's spelling still has to match
+    ``CORE_KIND_STATE_DECLS``'s key — a mismatch fails closed with ``no pipeline
+    is configured`` rather than binding something else.
+
+    ⛔ BOTH SIDES PREFIXED IS A THIRD LEG, not a variant of the loop below. The
+    loop's ``":" not in bare`` guard exists to keep a NAMESPACED operand from
+    being read as a bare name, so two ``core:`` spellings match neither
+    orientation and fall through to ``False``. That is the pair a caller hits
+    with a row STORED as ``core:WorkItem`` (the canonical prefixed spelling, 159
+    rows in #5202's production census) advanced under this module's connector
+    key ``core:workitem``: it answered False on ``82abff163863`` and the move was
+    refused as ``does not apply``, i.e. the same stranded route by a different
+    leg. Decision, recorded rather than left implicit: the two prefixed forms of
+    one core kind ARE the same kind, folded exactly as the bare forms are and
+    bounded by the same vocabulary.
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return False
     if a == b:
         return True
     prefix = "core:"
+    # SECOND LEG — same name, bare, different casing. Bounded by the vocabulary
+    # exactly as the alias is, so a pack kind's casings stay refused.
+    if a.lower() == b.lower() and _is_core_kind_name(a):
+        return True
     for prefixed, bare in ((a, b), (b, a)):
         if prefixed.startswith(prefix) and bare and ":" not in bare:
-            if prefixed[len(prefix):] != bare:
+            if prefixed[len(prefix):].lower() != bare.lower():
                 return False
             return _is_core_kind_name(bare)
+    if a.startswith(prefix) and b.startswith(prefix):
+        # BOTH PREFIXED — see the third leg in the docstring. The bound is the
+        # same vocabulary, so ``core:tranche`` vs ``core:Tranche`` stays False.
+        stripped = a[len(prefix):]
+        if stripped.lower() != b[len(prefix):].lower():
+            return False
+        return _is_core_kind_name(stripped)
     return False
 
 
