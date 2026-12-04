@@ -80,8 +80,8 @@ from .live import _terminal_expression
 #: carriers (an Object's label is its ``name``, a Point's is its ``content``),
 #: and ``about`` is the edge its occurrences are wired with — so the enumeration
 #: reads each family by ITS OWN spellings instead of one family's, generalised.
-#: Only knowledge kinds are here: an Event has no lifecycle (design §8) and an
-#: Operator/Source has no ending this model defines.
+#: Only knowledge kinds are here: an Event's `status`/`endedAt` IS the decision
+#: lifecycle (#15147), read by its own surface; an Operator/Source has no ending.
 FAMILIES: dict[str, dict[str, str]] = {
     "point": {
         "label": "Point",

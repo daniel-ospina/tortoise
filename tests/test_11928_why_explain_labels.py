@@ -1085,15 +1085,18 @@ def test_the_supersession_line_renders_by_the_labels_own_status_rule(
     ⛔ THE REVIEWER'S PROPOSED FIX WAS NOT APPLIED, and the reason is a recorded
     rule, not a preference: it proposed omitting the view entirely for a non-Point.
     But ``status_as_reported`` (``tortoise/live.py``) is the ONE recorded rendering
-    rule — an ABSENT status READS ``live`` on the status-carrying layers and ``""``
-    on ``:Event`` — and an existing pin in ``test_w4_why_enrichment``
+    rule — an ABSENT status READS ``live`` on every status-carrying layer — and an
+    existing pin in ``test_w4_why_enrichment``
     (``test_supersession_fetch_failure_degrades_honestly``) asserts the absent case
     defaults to ``live``/``None``. So ``live`` on an ``:Object`` is the recorded
-    rule, not a fabrication; the defect was only the ``:Event`` conflation, which
-    is what changed.
+    rule, not a fabrication; what the reviewer was right about was the ``:Event``
+    CONFLATION, and #15147 answered it by giving the label its own lifecycle rather
+    than by withholding the word.
 
-    Measured as a mutant: restore the blanket ``or "live"`` and the ``:Event``
-    rows below report ``'live'``.
+    Measured as a mutant: restore the blanket ``or "live"`` and every leg below
+    still reports ``'live'``, so the lines that discriminate are the ones whose
+    EXPECTED value is not ``live`` — the ``:Document``/``:Source`` ``""`` witness,
+    and ``:Point``'s stored word.
     """
     from tortoise import why as why_module
 

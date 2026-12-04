@@ -2897,8 +2897,8 @@ def _compare_entities(journal_entities, graph_entities,
                         })
         # #7936: the BELIEF leg — every reference-fold label, `Event` included
         # (the belief fold matches it on its `id` property exactly like the
-        # other three, and an Event has no lifecycle for this leg to model,
-        # #13100). Presence-conditional from the JOURNAL side, like the Point
+        # other three; this leg models BELIEF, never the lifecycle, so #15147's
+        # Event lifecycle does not reach it). Presence-conditional from the
         # leg: only a key the journal's own fold carries can state an
         # expectation, and a journal-side `None` is "absent" rather than a
         # value (`_canonical_point_fields`'s rule — the writer cannot persist a
