@@ -249,6 +249,20 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
     from tortoise.backup_sweep import enumerate_orgs
 
     all_orgs = [str(o) for o in enumerate_orgs(cp)]
+    if not all_orgs:
+        # ⛔ A CONFIRMED-EMPTY ORG CENSUS IS NOT "no tenant graphs". `enumerate_orgs`
+        # documents `Confirmed-empty returns []` as a LEGAL return, and the two are
+        # distinguishable only by what the store still holds: with no org entering the
+        # ownership index EVERY graph classifies UNRESOLVED, `blind-spot` reads 0 and the
+        # run exits 0 — over a store that still holds the unrowed `team_{org}` graphs this
+        # census exists to find. That is the restored-empty / mis-scoped control plane the
+        # migration runbook is written for (§7.4 step 1 dumps them FIRST), so a zero here
+        # silently cancels the one action the report is supposed to force. Same family as
+        # the two refusals below: a run that measured NOTHING is a tool failure.
+        raise RuntimeError(
+            "the control plane returned ZERO organizations — nothing could be "
+            "compared against the sweep set, so no graph can be called a blind spot "
+            "(or cleared of being one); nothing was classified")
     if org_filter:
         orgs = [o for o in all_orgs if o == org_filter]
         if not orgs:
@@ -274,7 +288,9 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
     # blind spot is the bucket a human is meant to ACT on (#15141 review, P2), so
     # the filter narrows the ROWS below, never the inputs to the classification.
     sweep_index, failed = _sweep_index(all_orgs, source=cp)
-    if all_orgs and len(failed) == len(all_orgs):
+    if len(failed) == len(all_orgs):
+        # `all_orgs` is non-empty here — the zero-org case is refused above — so this
+        # is "no org's sweep list could be produced" rather than "there are no orgs".
         # The docstring's own contract: if not one org's sweep list could be
         # produced, every graph would land in SWEEP_UNREADABLE and `main` would
         # still exit 0. A run that measured NOTHING is a tool failure.

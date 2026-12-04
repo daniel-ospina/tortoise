@@ -396,6 +396,51 @@ def test_the_census_refuses_an_empty_graph_list_as_unmeasured(monkeypatch):
     assert "GRAPH.LIST" in str(excinfo.value)
 
 
+def test_a_census_over_a_zero_org_control_plane_is_a_tool_failure(monkeypatch):
+    """`enumerate_orgs` -> [] is a REFUSED census, not "this store has no blind spots".
+
+    `enumerate_orgs` documents `Confirmed-empty returns []` as a LEGAL return
+    (`tortoise/backup_sweep.py:1178`), so this state is reachable — a restored-empty or
+    mis-scoped control plane, which is exactly the DR/migration state this census is run
+    for. With no org entering the ownership index EVERY graph falls to `unresolved`,
+    `blind-spot` reads 0 and the run exits 0, over a store that still holds the unrowed
+    `team_{org}` graphs `docs/ops/multi-graph-migration-runbook.md` §7.4 step 1 says to
+    dump FIRST ("they are currently unprotected"). Measured before the guard, against the
+    real `_namespace_index`/`classify` with only the store reads faked:
+
+        orgs_censused: 0 | graphs_total: 2
+        counts: {'blind-spot': 0, 'unresolved': 2}
+
+    so the live `team_3326…` blind spot reported `unresolved` and the forced durability
+    action was silently skipped. This is the third member of the "a run that measured
+    NOTHING is a tool failure" family here — beside the empty `GRAPH.LIST` refusal above
+    and the all-sweeps-unreadable one below — and it was the one with no arm.
+    """
+    from tools import graph_topology_census as census
+
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: True, raising=False)
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs",
+                        lambda source: [])
+    # ⛔ THE REACHABLE STATE, not the masked one: the control plane READS but answers no
+    # org rows, so `_namespace_index` returns `{}` and does NOT raise — which is what makes
+    # this a fail-open rather than an already-refused arm. Patching it to raise here would
+    # grade the sibling refusal instead (measured: with only `enumerate_orgs` faked, the
+    # unfixed code reds on "namespace index unreadable" and this arm passes for the wrong
+    # reason). Everything below is fed so the UNFIXED code returns a report.
+    monkeypatch.setattr(census, "_namespace_index", lambda cp: {})
+    monkeypatch.setattr(census, "_sweep_index", lambda orgs, source=None: ({}, []))
+    monkeypatch.setattr(census, "_node_count", lambda proj, name: 7388)
+    monkeypatch.setattr(census, "_used_memory", lambda proj: 36 * 1024 * 1024)
+    # The two shapes such a store answers: the unrowed legacy blind spot and a
+    # namespaced tenant graph. Neither may be reported over an unmeasured census.
+    monkeypatch.setattr(census, "_list_graphs",
+                        lambda proj: [f"team_{ORG}", f"org_{ORG}"])
+    with pytest.raises(RuntimeError) as excinfo:
+        census.build_report(cp=_EmptyCp(), proj=object())
+    assert "ZERO organizations" in str(excinfo.value)
+
+
 class _EmptyCp:
     def query(self, *a, **k):
         return []
