@@ -168,14 +168,24 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # it. Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
     # 38306→38357, 37764→37815, 37795→37846, 38244→38295, 38263→38314, 38284→38335.
-    (_SUBSTRATE, 'tortoise/sdk.py:38315', _SDK, 38315, "``:Document`` node)."),
-    (_SUBSTRATE, '`:38357` in `_file_human_approval`', _SDK, 38357, "``:Document`` node)."),
+    # ⛔ THEN THE WHOLE BLOCK ROTATED +80 AT `#15158` (`8b19a3887b`, the `sdk.py` `+88/−8` fold whose
+    # hunks sit at `:31909` / `:31923` / `:31964` — above every §5 / `write_knowledge_batch`
+    # address here, and below the sdk.py rows that therefore do NOT move (`:22406`'s `_INDEX` row,
+    # the `:28969`/`:29328`/`:29333` cluster, and `:31422`'s `list_knowledge` row). Re-derived BY
+    # CONTENT at that head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
+    # line that carries it — the uniform `+80` is the CHECK on that answer, never the method: 38315→38395,
+    # 38357→38437, 37815→37895, 37846→37926, 38295→38375, 38314→38394, 38335→38415, 35959→36039.
+    # The `:38395`/`:38437` pair is the ONE place the fragment repeats (` ``:Document`` node).` occurs
+    # twice, in `record_decision` then in `_file_human_approval`), so those two numbers are separated by
+    # ORDER — the same order these rows state — not by a distinct fragment.
+    (_SUBSTRATE, 'tortoise/sdk.py:38395', _SDK, 38395, "``:Document`` node)."),
+    (_SUBSTRATE, '`:38437` in `_file_human_approval`', _SDK, 38437, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
     # to `:38025`) was the `:Source` line above the second `:Document` line, so the pair was one high on
     # one side while every neighbouring row stayed green — the file's own "green pins over a wrong
     # sentence" shape. The row below grades the pair AS A PAIR (its token spans both the owner and the
     # number), because two unpinned mentions in one sentence is how the first one survived review.
-    (_SUBSTRATE, "`_file_human_approval`'s `:38357`", _SDK, 38357, "``:Document`` node)."),
+    (_SUBSTRATE, "`_file_human_approval`'s `:38437`", _SDK, 38437, "``:Document`` node)."),
     # ⛔ And §5's #11928 move names `tortoise/live.py` with NO row at all, which is how the cites drifted
     # +58 past a re-point that was correct when it was written (`:1313,1323` -> `:1371,1381`).
     (_SUBSTRATE, 'tortoise/live.py:1390', _LIVE, 1390, "``epistemic_disjunction``. A ``:Document``/``:Source`` kind read through"),
@@ -188,8 +198,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
     # "re-measured at this head" (`:37126` -> `:37483`, `:37366` -> `:37514`). A negative claim is not
     # weaker than a positive one: a reader sent to the wrong line cannot check it at all.
-    (_SUBSTRATE, '`sdk.py:37815` is a', _SDK, 37815, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
-    (_SUBSTRATE, '`:37846`', _SDK, 37846, 'conds.append("o.label IS NULL")'),
+    (_SUBSTRATE, '`sdk.py:37895` is a', _SDK, 37895, "`[a, a, b]` was answered with the `[a, b, b]` operator"),
+    (_SUBSTRATE, '`:37926`', _SDK, 37926, 'conds.append("o.label IS NULL")'),
     # ⛔ Review cycle 2 (P1): these were RE-POINTED and left with no content pin, so a one-line
     # regression shipped green — MEASURED by mutating each destination by one line and watching the
     # whole suite stay at `31 passed`. A re-point nobody grades is the `#13854` class this file exists for.
@@ -204,14 +214,17 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "def declared_relation_predicates("),
     (_PLAN_04, '`:721`', "tortoise/pack_registry.py", 721,
      'declared |= {r.get("predicate")'),
-    (_SUBSTRATE, 'opening `:38295`', _SDK, 38295, "def record_decision(self, approver_id: str, artifact_id: str,"),
+    # ⛔ `main`'s side of the `#15189` re-derivation, kept: `def record_decision(` measures `:38375`
+    # at THIS tree (`grep -n 'def record_decision(self, approver_id' tortoise/sdk.py` -> 38375), so
+    # this branch's `:38295` was the PRE-`#15189` value and is DROPPED rather than carried.
+    (_SUBSTRATE, 'opening `:38375`', _SDK, 38375, "def record_decision(self, approver_id: str, artifact_id: str,"),
     # ⛔ ADOPTED at the `origin/main` rebase (`#14416`'s fold): `main` added this row for the `:Source`
     # line BETWEEN the two `opening` defs, after a merge resurrected the `+21`-era siblings
     # (`(opening :37548` = a kwarg line) while the two graded headlines stayed right — green pins over
     # a wrong sentence (`#14038` review, cycle 2). It grades a SURVIVING document, so this cut keeps
     # it: only the `_AUDIT` rows go. Re-verified by content at the rebased head, not carried.
-    (_SUBSTRATE, '`:38314` is the `:Source` line', _SDK, 38314, "D10: a document is a ``:Source``, not a"),
-    (_SUBSTRATE, 'opening `:38335`', _SDK, 38335, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
+    (_SUBSTRATE, '`:38394` is the `:Source` line', _SDK, 38394, "D10: a document is a ``:Source``, not a"),
+    (_SUBSTRATE, 'opening `:38415`', _SDK, 38415, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
     # one of them) — re-derived by CONTENT at this head, fragment by fragment, not by arithmetic.
@@ -336,7 +349,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "writer=C.IngestWriter(_live_call_tool),"),
     (_BLOCKERS, "(`:1098` → `tortoise.mcp_client.call_tool`)", "tools/curate_graph.py", 1098,
      "def _live_call_tool(name: str"),
-    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:35959`", _SDK, 35959,
+    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:36039`", _SDK, 36039,
      "def write_knowledge_batch(self, bundle: dict"),
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
@@ -673,7 +686,8 @@ def test_the_token_span_arm_reds_on_a_row_that_grades_another_line() -> None:
     The synthetic rows name `_SUBSTRATE` rather than `_AUDIT` (the deleted document) because
     `_rows_outside_their_token` reads only the token, target and line; the doc field is carried for
     the error message. The `:37534` row below is the REAL shipped one, from the surviving
-    `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed the address to `:37877`, which
+    `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed that address — `:37877` at
+    `#14381`, `:37930` at `#14428`, `:38437` at this head — which
     is why the control's token is synthetic and reads no document.
     """
     stale = (_SUBSTRATE, "`:31496`", _SDK, 31551, "MATCH (p:Point)-[:TAGGED]->(t:Tag {name:$tag})")

@@ -1726,6 +1726,17 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # seam docstring counts up to 8; its OAuth twin is ``to_thread``'d
             # for exactly this reason). Left untouched here — a separate defect,
             # not a claim of this change.
+            # ⛔ BOUND BEFORE THE ``try`` (#10893 review cycle 8, P3): the
+            # ``except`` arm below releases the window by ``_key_id``, so an
+            # assignment that happened INSIDE the ``try`` would make that arm
+            # raise ``UnboundLocalError`` — a telemetry hiccup turning a
+            # SUCCEEDED authentication into a request failure on the one path
+            # whose contract is "telemetry must NEVER gate auth". Unreachable
+            # for a plain dict, which is why it was never observed; binding it
+            # here costs nothing and makes the ``except`` arm total. Guarding the
+            # release instead does NOT close this: ``if _key_id:`` reads the same
+            # name, so an assignment that raised still leaves it unbound.
+            _key_id: str | None = None
             try:
                 _key_id = org.get("key_id")
                 if _key_id and last_used_due(_key_id):
@@ -1753,7 +1764,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 # telemetry — auth already succeeded. #10893: release the
                 # coalescing window so the next resolution retries immediately
                 # instead of sitting out a window in which nothing was written.
-                release_last_used(_key_id)
+                # ``_key_id`` is bound above the ``try``, so this arm is total:
+                # a release with nothing to release is a no-op, never a raise.
+                if _key_id:
+                    release_last_used(_key_id)
             # #308 (R5): durable suspension check — the sole rejection
             # authority. Pop the LRU entry so a re-resolution is required
             # after un-suspension; clear the signal when the fresh

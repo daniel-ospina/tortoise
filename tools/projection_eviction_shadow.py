@@ -16,7 +16,7 @@ per-ORG while eviction is per-GRAPH, (3) arming needs a live per-graph
 measurement, which had only ever been run by hand inside the Fly app.
 
 This tool turns those three statements into **measurements**, on a lane-local
-FalkorDB (never production, never `live-v5`), in four stages:
+FalkorDB (never production, never `live-v5`), in five stages:
 
     A  the SEAM: does the eviction actually remove the coldest nodes from a real
        graph, hold the hot/pinned ones back, and leave every evicted key
@@ -27,6 +27,8 @@ FalkorDB (never production, never `live-v5`), in four stages:
     C  the UNITS: what a per-org budget means for a per-graph pass, on the shape
        `#13989` measured in production (a data-rich live graph beside a retired
        one whose bytes are still counted in the org's figure).
+    E  the SIGNAL: can the SANCTIONED ranking signal (`usage_signal`) rank the
+       same pool the ledger fold does — or is the fold the only thing that can?
     D  the SHADOW: with the policy's real inputs, what WOULD it evict — and what
        does it see on a deployment with the defaults (no usage signal anywhere)?
 
@@ -206,11 +208,21 @@ def _row_for(label: str, key: str) -> dict[str, Any]:
     A single id-shaped row passed for every label is exactly the defect the
     policy's own review found, so the fixture must not reproduce it.
     """
+    # ⛔ ONLY THE RECORD'S OWN COLUMNS (review round 14, P1-1). This used to add
+    # `sourceKind` / `objectKind` — the GRAPH's property names, which are not
+    # columns on `public.source` / `public.object` and are not classified by the
+    # placement table — so `record_serve.read_node` raised `UnknownRecordColumn`
+    # for every Source/Object row the fixture claimed to hold. Two measured
+    # consequences: the executor's probe answered `False` for rows the record DOES
+    # hold (published as "the record cannot serve them"), and the evidence loop's
+    # unguarded read raised out of the stage, so a legitimate READ-ONLY run of the
+    # tool against its own fixture exited 3 with no verdict. The fixture's job is
+    # to be a plausible ROW, not to mirror the graph.
     base = {"node_key": key, "org_id": "", "graph_id": "", "props": {}}
     if label == "Source":
-        return {**base, "url": key, "sourceKind": "web"}
+        return {**base, "url": key}
     if label == "Object":
-        return {**base, "id": key, "name": f"hub {key}", "objectKind": "entity"}
+        return {**base, "id": key, "name": f"hub {key}"}
     return {
         **base,
         "id": key,
@@ -383,11 +395,16 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         return measure_projection_storage(proj)
 
     before = measure()
+    # ⛔ THE MAIN PASS'S PROBE IS KEPT, NOT THROWN AWAY (review round 14, P1-1):
+    # it was built inline as an argument, so its `raised` list — the round-11 fix
+    # for "a probe that raised is not a probe that said no" — was never read on the
+    # pass whose errors ARE the published verdict.
+    probe = record_probe(record, org_id, graph_id)
     report = make_room(
         target_handle,
         target_mb=target_mb,
         measure=measure,
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=probe,
         folded=folded,
         tenant=None,
         batch=1000,
@@ -428,16 +445,47 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         # the absence predates it. Publish BOTH readings under names that cannot be
         # mistaken for each other, so a read-only run cannot be read as a pass.
         "absent_from_graph": len(gone),
-        "evicted_by_this_run": len(gone) if execute else None,
+        # ⛔ A CAPPED PROBE IS NOT A DELETION COUNT (review round 13, P3).
+        # `_evicted_coordinates` reads one key per Cypher and is bounded at
+        # `limit=200`, so `len(gone)` reads **200** on the artifact's own 2,000-node
+        # sweep while the executor's own `removed` reads **2,000** — two figures
+        # under one name, and the smaller one is a ceiling nobody published. The
+        # field carries the EXECUTOR's figure, and the ceiling is published beside
+        # the reading so a reader can see the probe is a sample.
+        # ⛔ AND THE RUN'S DELETIONS ARE NOT ONE PASS'S DELETIONS (review round 17,
+        # P3) — carried here from `#15174`, which is what this section's rebase must
+        # not drop: the non-vacuity arm runs a SECOND `make_room(dry_run=False)`
+        # (one node) and its own `removed` is added below, once that arm has run —
+        # see `evicted_by_this_run`. This is the MAIN pass's figure alone.
+        "evicted_main_pass": (
+            getattr(report, "removed", None) if execute else None),
+        "evicted_probe_limit": _EVICTED_PROBE_LIMIT,
         "checked_record_rows": 0,
         "missing_from_record": 0,
     }
+    # ⛔ A READ THAT RAISED IS NOT A ROW THAT IS MISSING (review round 14, P1-1).
+    # This loop called `record_serve.read_node` unguarded, so a column the reader
+    # refuses (or any transport fault) raised OUT of the stage: a read-only run of
+    # the tool against its own fixture exited 3 with no verdict at all. A failed
+    # read is now counted and named, and it does NOT increment
+    # `missing_from_record` — which would have published "the record lost this
+    # node" for a record nobody could read.
+    evicted_readable["record_read_failures"] = 0
+    read_errors: list[str] = []
     for label, key in gone:
+        try:
+            row = record_serve.read_node(
+                record, org_id=org_id, graph_id=graph_id, label=label, key=key)
+        except Exception as exc:
+            evicted_readable["record_read_failures"] += 1
+            read_errors.append(f"{label}/{key}: {type(exc).__name__}: {exc}")
+            continue
         evicted_readable["checked_record_rows"] += 1
-        row = record_serve.read_node(
-            record, org_id=org_id, graph_id=graph_id, label=label, key=key)
         if row is None:
             evicted_readable["missing_from_record"] += 1
+    # `checked_record_rows + record_read_failures == absent_from_graph`, so the
+    # denominators are additively checkable instead of silently short.
+    evicted_readable["record_read_errors"] = read_errors or None
     # NON-VACUITY: a node the record does NOT hold must be HELD BACK. Measured,
     # not asserted — the probe is the real `record_serve.read_node`.
     #
@@ -454,6 +502,16 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         held = {"checked": 0, "held": 0,
                 "cause": ("no-evicted-candidate" if execute
                           else "not-run-read-only")}
+    # ⛔ THE RUN'S DELETIONS ARE NOT ONE PASS'S DELETIONS (review round 17, P3).
+    # The non-vacuity arm runs a SECOND `make_room(dry_run=False)` over one node,
+    # and publishes that pass's own count under `non_vacuity.removed` — so
+    # `report.removed` alone understates what this run deleted by exactly that arm's
+    # number on any `--execute` run that reaches it. The field is the SUM, and both
+    # addends are published beside it so the arithmetic is checkable rather than
+    # asserted.
+    evicted_readable["evicted_by_this_run"] = (
+        (getattr(report, "removed", 0) or 0) + (held.get("removed") or 0)
+        if execute else None)
     return {
         "handle": type(target_handle).__name__,
         "execute": execute,
@@ -465,6 +523,8 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         "unmeasured": {k: v for k, v in (("before", before_unmeasured),
                                          ("after", after_unmeasured)) if v} or None,
         "report": report.as_dict(),
+        # Which probes never answered, on the pass whose errors ARE the verdict.
+        "record_probe_errors": list(probe.raised) or None,
         "evidence": evicted_readable,
         "non_vacuity": held,
     }
@@ -526,8 +586,13 @@ def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
             # ⛔ THE EXECUTOR'S OWN HELD COUNT, NOT `still_resident` AS AN INTEGER
             # (review round 6, P3-A). It used to publish `1 if still else 0`, so
             # in the `unresolvable` leg it claimed the record gate withheld a node
-            # the pass never reached — and `tests/…:236` could not tell the two
-            # apart because both fields agreed. `_held_reason` states the count it
+            # the pass never reached — and the assertion pair that pinned this
+            # (in
+            # `tests/test_13989_eviction_arming.py::test_the_non_vacuity_arm_on_the_PROJECTION_handle_is_UNRESOLVABLE`:
+            # `held == 0` beside `still_resident is True`) could not tell the two
+            # apart because both fields agreed. It cited `tests/…:236`, a line
+            # anchor that had ALREADY rotted when it was written (review round 15,
+            # P3) — an anchor rots silently, a test name does not. `_held_reason` states the count it
             # composed the verdict from, so this reads THAT number; the two causes
             # now disagree on `held` exactly where they disagree on `cause`
             # (`tests/test_13989_eviction_arming.py::
@@ -682,8 +747,15 @@ def _one_key_fold(item: Any) -> Any:
         first_written_at=item.first_written_at)})
 
 
+# ⛔ THE PROBE'S CEILING IS A PUBLISHED FACT, NOT A DEFAULT NOBODY RECORDS (review
+# round 13, P3): `len(gone)` used to be published beside the executor's `removed`,
+# which is NOT bounded, and a reader comparing the two had no way to know one was a
+# sample. One constant, so the report cannot drift from the probe.
+_EVICTED_PROBE_LIMIT = 200
+
+
 def _evicted_coordinates(proj: Any, folded: Any,
-                         *, limit: int = 200
+                         *, limit: int = _EVICTED_PROBE_LIMIT
                          ) -> tuple[list[tuple[str, str]], int]:
     """Ranked coordinates the graph no longer holds, searched coldest-first.
 
@@ -877,12 +949,20 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     anyway. It is therefore published as ``per_graph_target_at_stop_boundary_mb``
     and ``admits_at_stop_boundary`` says, **computed** rather than assumed,
     whether that boundary admits. ⛔ **THAT IS THE OVER-BUDGET CASE, AND ONLY
-    THAT ONE (review round 9, P2-5).** An org already at or under the stop has no
+    THAT ONE (review round 9, P2-5).** An org STRICTLY UNDER the stop has no
     excess to shed: ``shed_target_mb`` returns the graph's WHOLE size, the
     boundary leaves the org exactly where it already was — under the stop — and
     ``admits_at_stop_boundary`` is **True**. So the field is not "always False";
     it is whatever the arithmetic says at these inputs, which is why it is
-    published rather than assumed. When the boundary does not admit, what DOES
+    published rather than assumed. ⛔ AND EXACTLY ON THE STOP IS **NOT** THAT
+    CASE (review round 15, P2-3): ``excess = used - target`` is ``0.0`` there, so
+    ``shed_target_mb`` still returns the graph's whole size and the org does not
+    move — but the gate admits only while ``used < refuse_at``, which is strict,
+    so the boundary **refuses** with or without a pass. Measured:
+    ``stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)`` -> org 30 against a stop
+    of 30 -> boundary 20.0, ``admits_at_stop_boundary`` **False**. "At or under"
+    would tell a caller the boundary admits when it does not — an eviction with
+    no admission at the end of it. When the boundary does not admit, what DOES
     is any figure strictly below it, and such a figure exists exactly when the
     retired bytes alone sit strictly under the stop — which is what
     ``reachable_at_stop`` reports.
@@ -901,13 +981,20 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     at_stop = shed_target_mb(live_mb, org_mb, stop)
     # The org figure the boundary target lands on — the stop itself whenever the
     # graph can reach it, which is why it never admits there (`used < refuse_at`).
-    # ⛔ THAT IS THE OVER-BUDGET CASE ONLY. When the org is already at or under
-    # the stop there is no excess to shed, `shed_target_mb` returns the graph's
-    # WHOLE size, and the boundary leaves the org exactly where it already was —
-    # under the stop, so `admits_at_stop_boundary` is True and nothing is shed.
-    # Stated here because the field name invites the opposite reading.
-    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE UNROUNDED FIGURE, AND SO IS THE
-    # FIGURE IT IS PUBLISHED BESIDE (review round 12, P2). `hard_stop_mb` is
+    # ⛔ THAT IS THE OVER-BUDGET CASE ONLY. When the org sits STRICTLY UNDER the
+    # stop there is no excess to shed, `shed_target_mb` returns the graph's WHOLE
+    # size, the boundary leaves the org exactly where it already was — under the
+    # stop — and `admits_at_stop_boundary` is True with nothing shed.
+    # ⛔ AND EXACTLY ON THE STOP IS **NOT** THAT CASE (review round 15, P2-3): the
+    # gate admits only while `used < refuse_at`, so an org equal to the stop is
+    # refused with or without a pass. Measured:
+    # `stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)` -> org 30 against a stop
+    # of 30 -> boundary 20.0 (the graph's whole size), `admits_at_stop_boundary`
+    # **False**. The prose said "at or under", which would have told a caller that
+    # the boundary figure admits when it does not — eviction with no admission at
+    # the end of it.
+    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE ARITHMETIC, NOT ON THE 3-DP
+    # PUBLICATION (review round 12, P2). `hard_stop_mb` is
     # `cap * HARD_STOP_MULTIPLE`, unrounded; comparing a 3-dp PUBLICATION to it
     # flips the verdict at a fractional cap. At `stage_c_units(23.0, cap_mb=30.1,
     # retired_mb=45.0)` the boundary target lands the org on exactly
@@ -923,12 +1010,38 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # Rounding it left the PUBLISHED pair inconsistent with the published verdict:
     # a reader recomputing `org_after_at_stop_boundary_mb < hard_stop_mb` from the
     # JSON got `45.15 < 45.150000000000006` = True, the opposite of the
-    # `admits_at_stop_boundary: false` beside it. Unrounded, the pair is the
-    # arithmetic (`org_after` is exactly `hard_stop_mb` at the boundary) and the
-    # verdict is derivable from what is printed. At every pinned/production cap
-    # the two agree because the cap is integral.
+    # `admits_at_stop_boundary: false` beside it.
+    #
+    # ⛔ AND THE VERDICT IS THE EXACT PREDICATE, NOT A RE-DERIVATION OF THE
+    # PUBLISHED FIGURE (review round 15, P3). `org_at_stop_boundary` is
+    # `org_mb - (live_mb - at_stop)`, and that RECONSTRUCTION carries float noise:
+    # at `stage_c_units(100.0, cap_mb=7.7, retired_mb=0.0)` the stop is `11.55` and
+    # the reconstruction is `11.549999999999997` — one ulp UNDER it — so an org
+    # NINE TIMES over its stop published `admits_at_stop_boundary: true`. A sweep
+    # of 20,000 fractional-cap inputs found 201 such over-budget `true`s. The
+    # boundary figure exists to warn that the stop is a BOUNDARY, never a target,
+    # so the verdict is the semantic predicate the gate itself applies — an org
+    # STRICTLY under its stop admits (nothing needs shedding); an org AT or over it
+    # does not, because `used >= refuse_at` refuses with or without a pass — which
+    # is float-stable and is what `shed_target_mb`'s own branches say. ⛔ THIS
+    # PARAGRAPH USED TO END "the published figure stays the reconstruction, so the
+    # two are one ulp apart in the cases above" — FALSE as of round 17 below, which
+    # replaced the reconstruction with `min(org_mb, stop)`: both are now EXACT, so
+    # the published pair and the verdict agree to the last bit at every input. Read
+    # the paragraph below; this one is the reason the predicate changed, not a
+    # description of what ships.
+    #
+    # ⛔ AND THE PUBLISHED FIGURE IS NOW FLOAT-EXACT TOO (review round 17, P2-1).
+    # Leaving the reconstruction there kept the pair one ulp apart in the OTHER
+    # direction at some fractional caps: `stage_c_units(100.0, cap_mb=7.7,
+    # retired_mb=0.0)` publishes `11.549999999999997` against a stop of `11.55`, so
+    # a reader recomputing `org_after < hard_stop` from the JSON reads TRUE beside
+    # `admits_at_stop_boundary: false` — an org nine times over its stop, told the
+    # boundary admits. `min(org_mb, stop)` is what the arithmetic MEANS and it is
+    # exact: an org over the stop lands ON it, an org under it lands where it
+    # already was. Both operands are inputs, so no subtraction noise can enter.
     org_at_stop_boundary = (None if at_stop is None
-                            else org_mb - (live_mb - at_stop))
+                            else min(org_mb, stop))
     return {
         "live_graph_mb": live_mb,
         "retired_graph_mb": retired_mb,
@@ -940,8 +1053,7 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
         "per_graph_target_mb": at_cap,
         "per_graph_target_at_stop_boundary_mb": at_stop,
         "org_after_at_stop_boundary_mb": org_at_stop_boundary,
-        "admits_at_stop_boundary": (org_at_stop_boundary is not None
-                                    and org_at_stop_boundary < stop),
+        "admits_at_stop_boundary": (at_stop is not None and org_mb < stop),
         "reachable": at_cap is not None,
         # `shed_target_mb` returns None exactly when the excess is not strictly
         # smaller than the graph, i.e. when no figure in [0, live) lands the org
@@ -977,15 +1089,31 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
     labels: dict[str, int] = {}
     for item in ranked:
         labels[item.label] = labels.get(item.label, 0) + 1
+    # ⛔ STAGE D KEEPS ITS PROBES TOO (review round 15, P2-1). Both were built as
+    # inline arguments, so a record transport that RAISED was published as "5 held
+    # (record cannot serve)" with nothing in the report able to tell that from a
+    # record that answered NO — the class round 14 fixed one stage earlier. The
+    # two D reports now carry `record_probe_errors` beside the executor's own
+    # words, so a broken instrument cannot be read as the policy's behaviour.
+    probe = record_probe(record, org_id, graph_id)
     dry = make_room(
         proj.g, target_mb=target_mb,
         measure=lambda: _reading(proj),
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=probe,
         folded=folded, batch=200, max_passes=6, dry_run=True)
     # The DEFAULT deployment, MEASURED rather than assumed: the policy's own fold
     # is asked for its rows through the real reader, and both signal predicates are
-    # recorded beside it. `TORTOISE_READ_LEDGER` gates the WRITER, so with it unset
-    # there is no candidate pool at all.
+    # recorded beside it.
+    # ⛔ `TORTOISE_READ_LEDGER` GATES THE WRITER, NOT THE READER (review round 14,
+    # P2-2). This comment used to conclude "so with it unset there is no candidate
+    # pool at all", which is FALSE: `read_ledger.fold()` never consults `enabled()`
+    # — it reads whatever `ledger_path()` resolves, and returns empty only when
+    # that FILE does not exist. On a box that holds a ledger file (self-hosted, or
+    # one that ran with the flag on before it was turned off) the pool is that
+    # file, and arming would evict against an input `SEARCH-ARCHITECTURE.md` §7
+    # refuses. That is why the rows are READ BESIDE the flags: the flags say what
+    # the deployment would WRITE, and `read_ledger_rows` says what it would RANK,
+    # and they are not the same fact.
     from tortoise import read_ledger, usage_signal
 
     default_fold = read_ledger.fold()
@@ -995,10 +1123,11 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
         "usage_signal_enabled": bool(usage_signal.enabled()),
         "read_ledger_rows": len(default_fold.rows),
     }
+    default_probe = record_probe(record, org_id, graph_id)
     default_dry = make_room(
         proj.g, target_mb=target_mb,
         measure=lambda: _reading(proj),
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=default_probe,
         # ⛔ THE SAME FOLD THE COUNT CAME FROM. A hand-made `LedgerFold()` beside
         # `ranked_keys: len(rank(default_fold))` is two different deployments in
         # one row: on a box where the ledger IS on, `ranked_keys` reports the real
@@ -1019,11 +1148,15 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
             # per-pass verdicts (HELD / REFUSED …), which is where a silent
             # no-op would surface.
             "report": dry.as_dict(),
+            # Which probes never ANSWERED. Without it a raising transport and a
+            # record that said no are the same report (review round 15, P2-1).
+            "record_probe_errors": list(probe.raised) or None,
         },
         "default_deployment": {
             "ranked_keys": len(empty),
             "signals": default_flags,
             "report": default_dry.as_dict(),
+            "record_probe_errors": list(default_probe.raised) or None,
         },
     }
 
@@ -1051,6 +1184,17 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
     from tortoise import read_ledger, usage_signal
 
     served_rows: dict[str, list[dict[str, Any]]] = {}
+    # ⛔ A SKIP THAT NOTHING COUNTS IS A SILENT DROP (review round 16, P2-1). The
+    # `continue` below skips a label outside `read_ledger.KEY_FIELDS` BEFORE
+    # `usage_signal.record_serves` is ever called, so the signal never receives the
+    # row and `reading.unresolved_skips` — which counts rows the signal GOT without
+    # a key — stays 0. The comment used to claim the skip "will show up in
+    # `unresolved_skips` below"; it cannot. So the skip is counted HERE, and it is
+    # published beside it: a non-zero count with a short `served_coordinates` is the
+    # only way a mis-keyed label is visible in the JSON instead of arriving as
+    # "nothing was served" — and the drop inflates `unserved_of_pool` in exactly
+    # the direction that flatters "the sanctioned signal cannot rank this pool".
+    out_of_contract: list[str] = []
     for (_tenant, label, key), row in folded.rows.items():
         if (row.read_count or 0) > 0:
             # ⛔ THE IDENTITY CONTRACT, NOT AN id-SHAPED GUESS (review round 5,
@@ -1065,9 +1209,11 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
             # the same map the reader uses, so the two cannot drift.
             field_name = read_ledger.KEY_FIELDS.get(label)
             if field_name is None:
-                # A label outside the contract has no key this reader can
-                # address; skip it here rather than invent one, and it will show
-                # up in `unresolved_skips` below rather than as a serve.
+                # A label outside the contract has no key this reader can address;
+                # skip it rather than invent one, and COUNT it — see
+                # `out_of_contract` above. (It cannot reach `unresolved_skips`:
+                # that field counts rows the signal received without a key.)
+                out_of_contract.append(f"{label}/{key}")
                 continue
             served_rows.setdefault(label, []).append({field_name: key})
     with tempfile.TemporaryDirectory(dir=str(tmpdir) if tmpdir else None) as td:
@@ -1092,6 +1238,10 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
             # beside a short `served_coordinates` is what makes a mis-keyed label
             # visible in the JSON instead of arriving as "nothing was served".
             "unresolved_skips": int(getattr(reading, "unresolved_skips", 0) or 0),
+            # The labels the contract gives no key: skipped, never shown to the
+            # signal, and therefore invisible to `unresolved_skips`.
+            "out_of_contract_rows": len(out_of_contract),
+            "out_of_contract_examples": out_of_contract[:5] or None,
             "note": (
                 "coldest_first ranks SERVED coordinates only; the never-served "
                 "mass — the population the current policy ranks first — is not "
@@ -1137,15 +1287,61 @@ def _unmeasured_reason(reading: Any) -> str | None:
     return str(getattr(reading, "error", None) or "no reading")[:300]
 
 
-def _publish(report: dict[str, Any], out: str | None) -> None:
-    """Write the report, so a run that could not measure still leaves evidence."""
+def _publish(report: dict[str, Any], out: str | None) -> bool:
+    """Write the report, so a run that could not measure still leaves evidence.
+
+    ⛔ RETURNS WHETHER IT WROTE (review round 14, P3). An unwritable `--out`
+    (`PermissionError`, a full disk, a path through a file) used to escape `main`
+    as a traceback — exit 1, outside this tool's closed vocabulary (0 measured ·
+    2 usage or refusal · 3 could not measure). A destination the tool cannot write
+    is a USAGE refusal (2).
+
+    ⛔ AND A LATE FAILURE STILL EMITS THE MEASUREMENT ON STDOUT (review round 16,
+    P2). This used to print only the OS error and return `False`, so a write that
+    failed at the END — after `--execute` had already `GRAPH.DELETE`d and rebuilt
+    the named graph — threw away the whole artifact while reporting `2` ("usage,
+    nothing happened"). The blob is now printed on stdout on that path too, which
+    is what this docstring always promised; the destination is ALSO pre-flighted
+    before anything dials (`_preflight_out`), so the destructive-then-lose order
+    cannot happen in the first place.
+    """
     blob = json.dumps(report, indent=2, sort_keys=True, default=str)
     if out:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(blob + "\n")
+        try:
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+            Path(out).write_text(blob + "\n")
+        except OSError as exc:
+            print(f"could not write the report to {out}: {exc}", file=sys.stderr)
+            print(blob)
+            return False
         print(f"wrote {out}")
-    else:
-        print(blob)
+        return True
+    print(blob)
+    return True
+
+
+def _preflight_out(out: str | None) -> str | None:
+    """`None` when the destination can be written, else the reason it cannot.
+
+    ⛔ BEFORE ANYTHING DIALS (review round 16, P2). `--out` was the only operator
+    input with no pre-flight: `--port`, `--cap-mb`/`--retired-mb`/`--shed-mb`, the
+    protected name and `--host` are all validated before the first connection, and
+    each is pinned to fire `opened == []`. The destination was first touched at
+    the very end, so an unwritable one let an `--execute` run `GRAPH.DELETE` and
+    rebuild the named graph and THEN lose the entire report — and answered `2`,
+    which reads as "usage error, nothing happened". A re-run would repeat the
+    destructive step. Creates the parent (this tool has always created it) and
+    opens in append mode, which proves writability without truncating anything a
+    previous run left.
+    """
+    if not out:
+        return None
+    try:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).open("a").close()
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
 
 
 # ── entry point ────────────────────────────────────────────────────────────
@@ -1443,6 +1639,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"figure that cannot be one is not a measurement", file=sys.stderr)
             return 2
 
+    # ⛔ THE REPORT DESTINATION IS PRE-FLIGHTED TOO, BEFORE ANYTHING DIALS (review
+    # round 16, P2). It was the only operator input with no guard here, and the
+    # consequence was not a message: an unwritable `--out` let an `--execute` run
+    # `GRAPH.DELETE` and rebuild the named graph FIRST, and then discarded the whole
+    # report at the end while answering 2 ("usage — nothing happened"). A re-run
+    # would repeat the destructive step for the same nothing.
+    out_refusal = _preflight_out(args.out)
+    if out_refusal is not None:
+        print(f"refusing --out {args.out!r} — the report could not be written "
+              f"there ({out_refusal}); refusing BEFORE the run so a destructive "
+              f"--execute cannot happen and then lose its own artifact",
+              file=sys.stderr)
+        return 2
+
     if protected_name(args.graph) and args.mean_it != args.graph:
         print(f"refusing to address {args.graph!r} — it is a protected graph name "
               f"(the literals {sorted(PROTECTED_GRAPHS)} and every "
@@ -1459,7 +1669,24 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    from tortoise.projection import FalkorProjection
+    from tortoise.projection import FalkorProjection, _is_loopback_host
+
+    # ⛔ THE HOST IS THE OTHER HALF OF THE SAME AXIS AS THE PORT (review round 15,
+    # P3). The port gets a named-or-refuse rule because a guessed one can reach a
+    # SIBLING lane's container; the host got nothing, so `--execute --host
+    # 203.0.113.9` reset and rebuilt a graph on any server that answered — the
+    # tool's own docstring says it never touches production, and only the NAME
+    # guard stood between the two. One predicate, already shared by the redirect
+    # and the session tripwire (`tortoise.projection._is_loopback_host`), so a
+    # typo'd or remote box is refused at the same point the port is. Placed after
+    # this import and before ANY construction, so nothing has dialled yet.
+    if args.execute and not _is_loopback_host(args.host):
+        print(f"refusing --execute on {args.host!r} — a mutating run may only "
+              f"reset and rebuild a graph on a LOOPBACK store; this tool measures "
+              f"a lane-local FalkorDB, never a remote or production box. Drop "
+              f"--execute to measure the graph read-only, or point --host at "
+              f"localhost/127.0.0.1/::1.", file=sys.stderr)
+        return 2
 
     # ⛔ THE FLAG PAIR, NOT `--execute` ALONE — the constructor writes for the tool
     # when it is not told otherwise. BOTH constructions used to omit
@@ -1590,6 +1817,10 @@ def main(argv: list[str] | None = None) -> int:
         # WHICH port this measured, and how it was known — so a figure can be
         # audited on the axis that decides whether it is OURS. `"fallback"` can
         # only ever appear on a read-only run (a mutating one is refused above).
+        # ⛔ AND WHICH HOST (review round 15, P3): the port alone cannot tell a
+        # lane-local store from a remote one, so an artifact from another box was
+        # indistinguishable from ours. `host` is the other half of that axis.
+        "host": args.host,
         "port": args.port, "port_source": port_source,
         # What the graph HOLDS (read back) beside what the fixture was asked to
         # create — a failed/partial reset shows up as a gap between them instead
@@ -1735,8 +1966,11 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         proj.close()
 
-    _publish(report, args.out)
-    return 0
+    # ⛔ AN UNWRITABLE `--out` IS A USAGE REFUSAL, not exit 1 (review round 14,
+    # P3). The measurement is complete and the report exists — the operator named a
+    # destination this process cannot write, which is `2`, the same verdict a bad
+    # `--cap-mb` gets. `_publish` reports the OS error on stderr either way.
+    return 0 if _publish(report, args.out) else 2
 
 
 if __name__ == "__main__":
