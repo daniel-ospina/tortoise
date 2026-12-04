@@ -288,9 +288,10 @@ is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
 readings five minutes apart. ⛔ **This check is what the freeze is graded on, and it moves no
-step:** the verified dump is taken after step 3 cuts every remaining writer either way, so a
-`total` that still moves is the evidence the cut was needed, never a licence to call a moving
-copy verified. That post-cut dump, not the pre-freeze copy, is the artifact Step 0's gate names
+step:** the verified dump is taken after step 3 cuts every remaining writer, with §5.4's one
+exception (the rowless `team_{ORG}`, whose copy is verified after the freeze because no live
+key writes it), so a `total` that still moves is the evidence the cut was needed, never a
+licence to call a moving copy verified. That post-cut dump, not the pre-freeze copy, is the artifact Step 0's gate names
 and the one the tombstone rests on.
 
 ### Step 2 — DECLARE the canonical namespace (one org, no data moved)
@@ -532,11 +533,10 @@ path that knowingly keeps the bytes** — and it is the ONE row whose dump may p
 which §4's gate allows only because the gate bars a tombstone on a copy taken while something
 still writes: `census.json`'s `declared_keys` bind every live key to `live-v4` or `live-v5`, so
 `team_{ORG}` has no writer left once step 1's freeze lands, and its copy is taken and verified
-then rather than after a credential cut there is no key to make.
-path that knowingly keeps the bytes**; erasing them needs an operator decision recorded on
-`#15138`, never a hand drop. Naming this is deliberately part of the plan: it is the
-difference between "we retired it" and "we deleted it and no row was there to stop it coming
-back".
+then rather than after a credential cut there is no key to make. Erasing it needs an
+operator decision recorded on `#15138`, never a hand drop. Naming this is deliberately part of
+the plan: it is the difference between "we retired it" and "we deleted it and no row was there
+to stop it coming back".
 
 ---
 
@@ -545,7 +545,7 @@ back".
 | gate | blocks | owner |
 |---|---|---|
 | `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare and re-home may proceed on the **pre-freeze insurance copy**; **tombstone and purge may not** — they wait on a dump re-taken and verified on a graph nothing writes to (the next row is that gate). A rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
-| A **verified dump** per graph | steps 4 and 5 for that graph (step 5 is one store-wide call) — and reaching it needs step 3's credential cut first, because step 1's Verify cannot pass on a graph a write verb still reaches | operator (**step 1's Verify**, on the dump re-taken after step 3 — the step 0 copy is insurance, not the gate's artifact) |
+| A **verified dump** per graph | steps 4 and 5 for that graph (step 5 is one store-wide call) — and reaching it needs step 3's credential cut first, because step 1's Verify cannot pass on a graph a write verb still reaches (§5.4's row 2 is the stated exception: no live key writes `team_{ORG}`, so its copy is verified right after the freeze) | operator (**step 1's Verify**, on the dump re-taken after step 3 — the step 0 copy is insurance, not the gate's artifact) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
 
