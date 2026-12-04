@@ -55,7 +55,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes between those two readings, 04:01Z → 04:07:52Z); the graph the MCP credential in use from this box is bound to (`tt_e7dbea6`; `tk_f397e3f` and `tt_a889230` are bound here too, and `tk_eb30094` is bound to `live-v5`, row 4) | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The fleet's live memory: the only row **observed growing while measured**, which is why losing it is the loss nobody can reconstruct — though the delete is not irreversible *only* here (row 1 holds data too, and `live-v5` is writable by a live key though its content is unmeasured). |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes between those two readings, 04:01Z → 04:07:52Z); the graph the MCP credential in use from this box is bound to (`tt_e7dbea6`; `tk_f397e3f` and `tt_a889230` are bound here too, and `tk_eb30094` is bound to `live-v5`, row 4) | **no** | ⛔ **HELD — not retired by this plan** (owner ruling 2026-11-07, `#11469`; §6's table is the gate): freeze → declare → re-home the fleet may be **prepared**, but that graph's verified dump, tombstone and purge **do not run** until `#10175` step 5 has. The fleet's live memory: the only row **observed growing while measured**, which is why it is the noise sample the new architecture is justified against and the loss nobody can reconstruct — though the delete is not irreversible *only* here (row 1 holds data too, and `live-v5` is writable by a live key though its content is unmeasured). |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators from a `section="structure"` → `total` call reported in `#15138` comment `7395722046` (2026-12-03T23:34:17Z) as made from this box (its NODE count was not measured), ⛔ **but which graph that call read is NOT established**: phase 1 credited it to `tk_eb30094`, whose `last_used_at` is **2026-11-17**, 16 days earlier (`census.json` `declared_keys`; the bump is a best-effort write, so a lost one leaves an old stamp), and the same comment's own transcript shows its caller *refused* re-targeting to `live-v5` — while a second comment (`7400896004`) calls the same figures an **in-app** reading (§8). **This PR's probe could not re-read `live-v5` at all**: the credential the probe used is bound to `live-v4` and `#9340` refuses re-targeting (§8) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but no reading recorded here establishes what it holds, so it cannot be called "empty" — the verified dump is what settles it. |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0` **in-app** (comment `7400896004`); the issue **body**'s table has no `acl-verify` row (its one `0.0 MB` is row 4's namespace), and the in-app census gives this namespace `0.0 MB` bytes too (§8). **not measurable from this box** | **not established** (its only datum is `0`) | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
@@ -118,10 +118,14 @@ a choice that is expensive; it is a choice whose fidelity nobody has measured.
 1. **The canonical graph is `org_{org_id}`** — the namespace the org-wide write path already
    opens — and the control plane must **declare** it rather than derive something else. One
    name, one place, no tenant-data migration, no deletion.
-2. **The retired set is the three custom test graphs** (`live-v4`, `live-v5`,
-   `acl-verify-20261027`), retired by the product's own **tombstone → verify → purge** path,
-   in the order §4 gives, each **only after a verified dump** and a **verified re-home** of
-   whatever reads it.
+2. **The retirable set is TWO of the three custom test graphs** (`acl-verify-20261027`,
+   `live-v5`), retired by the product's own **tombstone → verify → purge** path, in the order
+   §4 gives, each **only after a verified dump** and a **verified re-home** of whatever reads
+   it. ⛔ **`live-v4` is NOT in that set, and this plan does not retire it.** A recorded owner
+   ruling forbids it until `#10175` step 5 — the gate is §6's table, and this clause is only
+   the scope. Retiring it here would reverse that ruling without saying so; the route for
+   anyone who wants it retired sooner is a **reopen on `#11469`** with the evidence in front
+   of the owner, never a silently narrowed reading of this document.
 3. **The pre-#3543 `team_{org_id}` namespace is residue, not a retirement candidate yet.**
    It has no row of its own (the *default* row carries it), and the product refuses to
    tombstone a default; §5 item 3 says why that is a fence and not an oversight.
@@ -362,6 +366,16 @@ exactly `org_{ORG}`, then `POST /v1/graphs/{graph_id}/promote` — its SQL accep
 and moves both the `kind='default'` row and `organizations.graph_name` in one transaction
 (`supabase_control.promote_default_graph`, `:5545`).
 
+⛔ **THIS STEP IS ONE-WAY, and it is stated here rather than left to be discovered later.** The
+row step 2 demotes carries the **bare `team_{ORG}`** namespace, and the promote's own guard refuses
+that spelling: `supabase/migrations/20261102000001_graphs_promote_default.sql:288-296` accepts only
+`NULL`, a bare `org_{org_id}`, `org_{org_id}_…` or `team_{org_id}_…`, and **raises** otherwise —
+`hosted_api.promote_graph`'s docstring says the same (*"Anything else (a bare `team_{org_id}` …) is
+refused"*). So after this step **no product verb can promote that row back**, and the only
+disposition left for it is §5.4's tombstone → purge. The pre-step-2 dump is therefore the last copy
+that row will ever have; take it, and do not treat this step as reversible because the pointer move
+is one SQL statement.
+
 **Do this before any sweep's output is trusted as the gate** — until it lands, `run_backup_sweep`
 backs up the residue and misses the data, and the storage meter under-reports the tenant.
 
@@ -422,16 +436,7 @@ not read "the test asserts it" as covering all four.)
 
 ### Step 3 — RE-HOME the fleet credential
 
-**Every live graph-bound key in the retirement set is in scope — not only the fleet's two.**
-`census.json`'s `declared_keys` shows four: `tt_a889230`, `tt_e7dbea6` and `tk_f397e3f`
-bound to `live-v4` (`g_2b7e4c9d1a6f8035`), and `tk_eb30094` (`graphs:read`/`graphs:write`,
-last used 2026-11-17) bound to `live-v5` (`g_311d79c684de4d0e8953d189ed`) — which is what
-`live_bound_graph_ids` lists. A retired graph's keys are revoked at tombstone, so **all of
-them** must be re-pointed (or knowingly left to be revoked) **before step 4** — and this cut is
-what makes the dump verifiable: it stops the writes the freeze does not gate (step 1's Verify),
-so the verified dump is taken after this step rather than before it. ⛔ Re-pointing moves no
-content: the fleet simply stops writing to the retired graph and starts writing to `org_{ORG}`,
-and whatever `live-v4` holds is preserved by the dump alone.
+**Every live graph-bound key in the retirement set is in scope — not only the fleet's two, and one of them is here by a different clause than the others.** `census.json`'s `declared_keys` shows four: `tt_a889230`, `tt_e7dbea6` and `tk_f397e3f` bound to `live-v4` (`g_2b7e4c9d1a6f8035`), and `tk_eb30094` (`graphs:read`/`graphs:write`, last used 2026-11-17) bound to `live-v5` (`g_311d79c684de4d0e8953d189ed`) — which is what `live_bound_graph_ids` lists. The `live-v4` trio is re-pointed under **decision clause 1** (canonicalise the locator onto `org_{ORG}`), **not** under retirement: that row is held by §6, so re-homing its keys is the only step of §4 that touches it. A retired graph's keys are revoked at tombstone, so **all of them** must be re-pointed (or knowingly left to be revoked) **before step 4** — and this cut is what makes the dump verifiable: it stops the writes the freeze does not gate (step 1's Verify), so the verified dump is taken after this step rather than before it. ⛔ Re-pointing moves no content: the fleet simply stops writing to the retired graph and starts writing to `org_{ORG}`, and what a held or retired graph holds is preserved by its **Step 0 insurance copy** — for `live-v4` that copy is the only one, because §6's hold means its verified dump does not run.
 
 **Verify:** a fleet write lands in `org_{ORG}` (one ingest, then a read back by namespace),
 and `GET /v1/team/keys` shows every live key in the retirement set either **re-pointed to
@@ -443,7 +448,10 @@ otherwise on `#15138`; leaving one is never a default.
 
 ### Step 4 — TOMBSTONE (one graph at a time, lowest risk first)
 
-Order: `acl-verify-20261027` → `live-v5` → `live-v4`.
+Order: `acl-verify-20261027` → `live-v5`. ⛔ **`live-v4` does not follow.** It is held by a
+recorded owner ruling, not by this order (§6), so the sequence **ends at `live-v5`** until that
+gate opens — a tombstone on row 3 is not a lower-priority item, it is an item this plan is
+forbidden to reach.
 
 ```bash
 curl -X DELETE "$API/v1/graphs/{GID}?org_id={ORG}" \
@@ -585,6 +593,7 @@ to stop it coming back".
 |---|---|---|
 | `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare and re-home may proceed on the **pre-freeze insurance copy**; **tombstone and purge may not** — they wait on a dump re-taken and verified on a graph nothing writes to (the next row is that gate). A rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
 | A **verified dump** per graph | steps 4 and 5 for that graph (step 5 is one store-wide call) — and reaching it needs step 3's credential cut first, because step 1's Verify cannot pass on a graph a write verb still reaches (§5.4: a graph no live key is bound to — `team_{ORG}`, `acl-verify-20261027` — is verified right after the freeze) | operator (**step 1's Verify**, on the re-taken dump — after step 3, or right after the freeze for those graphs (§5.4) — the step 0 copy is insurance, not the gate's artifact) |
+| **Owner ruling 2026-11-07** (`#11469`; recorded verbatim in `docs/architecture/CURATION-11469.md:14-19`): *"**keep** the old graph … delete it only after the new extractor has been measured against it (`#10175` step 5)"*, and `#10175`'s own prohibitions: *"Do not delete, prune, backfill or \"clean\" the capped graph … It is the noise sample that justifies the new architecture; it is also the only record of what the old extractor actually did."* | **row 3 (`live-v4`) — and only that row.** Its verified dump, tombstone and purge are all held; so is anything that would free its capacity. `#10175` is **OPEN** and its step 2 ("start a new graph") has not happened, so step 5 cannot have run — the delete is not merely unwise here, it is **forbidden**. The other two rows are unaffected, because the ruling names one graph | the owner (`#11469`) — reopening it is the **only** route off this gate |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
 
