@@ -9754,7 +9754,16 @@ def _emission_block_header(manifest_text: str) -> str:
         "file rather than the block this guard claims to read — fail closed here instead of "
         "silently widening the subject a renamed key would hand it.")
     header = manifest_text[:key.start()]
-    return re.sub(r"\n\s*#\s?", " ", header)
+    # ⛔ THE SEPARATOR IS `[ \t]`, NOT `\s` (#15164). `\s` includes the newline, so a BARE `#`
+    # line — the idiom this block uses to space its paragraphs — had its newline swallowed by the
+    # `\s?` and the NEXT line's `#` left in the joined text as a literal character. That turned the
+    # block's own paragraph breaks into `… at 11. # Raising this trades …`, which
+    # `test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical` then reported as a
+    # severed parenthetical — a FALSE BLOCK on TRUE prose, whatever the block's real splice state
+    # (`origin/main` `76f477571c` fails both splice arms before this change). Only HORIZONTAL
+    # whitespace is consumed, so wrapped comments still JOIN and a bare `#` no longer punches a hole
+    # in the sentence the guard claims to read.
+    return re.sub(r"\n[ \t]*#[ \t]?", " ", header)
 
 
 #: `merge=union` (#5373) applies BOTH parents' hunks with NO conflict marker, so a fold of two
