@@ -35138,7 +35138,8 @@ async def delete_graph(graph_id: str, org_id: str,
 # destination. This route IS that destination (owner-authored #14919, option 1).
 #
 # WHAT IT PRESERVES — measured against `TortoiseSDK.write_knowledge_batch`, which
-# is the SAME call the archived door made (the tool body was
+# ⛔ is the SAME call the STILL-LIVE `tortoise_ingest` door makes TODAY (the door is
+# not archived until #14919's next batch moves its caller; its body is
 # `_safe(_quota_gated(_get_org_sdk()._ingest, …))`):
 #   · BULK GRANULARITY — one coherent pass per call, and the SDK's aggregated
 #     `{granularity, batch_id, created, deduped, ids, nudges, warnings}` envelope
@@ -35217,7 +35218,7 @@ def _ingest_wire_cap() -> tuple[int, str]:
 class GraphIngest(BaseModel):
     """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
 
-    The SAME three fields the archived `tortoise_ingest` door took: `bundle` is the
+    The SAME three fields the still-live `tortoise_ingest` door takes: `bundle` is the
     structured `{points, entities, sources, connections}` payload `_ingest`
     documents, `granularity` is `bulk`/`granular`, and `promotion_policy` is
     `gated`/`auto`.
@@ -35246,8 +35247,8 @@ class GraphIngest(BaseModel):
 async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     """The target graph's `{id, namespace, kind}` row, scope-limited to `org_id`.
 
-    ⛔ THE REF SPELLINGS ARE THE DOOR'S, NOT A NEW SET. The archived MCP door took a
-    `graph` argument resolved by `mcp_auth.resolve_graph_target`, which accepts the
+    ⛔ THE REF SPELLINGS ARE THE DOOR'S, NOT A NEW SET. The MCP door resolves its
+    `graph` argument through `mcp_auth.resolve_graph_target`, which accepts the
     row **id**, its `stable_id` (#10025 identity), its **namespace**, and a **unique
     name** — and `tools/curate_graph.py --target` documents all of them. A route that
     accepted only an id would make the caller's migration a `--target` semantics

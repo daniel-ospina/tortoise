@@ -570,3 +570,77 @@ def test_a_target_row_with_no_namespace_is_refused_before_the_write(sb, monkeypa
     assert "namespace" in detail["message"], detail
     assert detail["fix"]
     assert not seen, "no SDK may be opened for a target with no namespace"
+
+
+# ── 7. The FILTER, not only the resolver ───────────────────────────────────
+
+# ⛔ THESE TWO ARMS TEST THE FUNCTION, NOT THE ENDPOINT, AND THAT IS THE POINT. At
+# the HTTP layer a tombstoned or foreign row is refused TWICE — here by `_active`,
+# and again downstream by `_assert_graph_owned` — so an endpoint-level assertion
+# passes with the filter deleted (measured: `candidates = list(rows)` left the whole
+# file green, #15164 review round 3, P2). Grading the RESOLVER is what makes the
+# filter load-bearing instead of decorative.
+
+def _resolve(ref: str, org_id: str = TEAM):
+    """`_ingest_target_row` synchronously — the resolution only, no HTTP, no write."""
+    import asyncio
+
+    return asyncio.run(ha._ingest_target_row(org_id, ref))
+
+
+def test_a_tombstoned_row_does_not_resolve(sb, monkeypatch):
+    """`_active`'s status rule: a soft-deleted row must stop resolving on the next call.
+
+    The registry lane can carry `status='deleted'` on a node; the reader is patched to
+    return one, because the shipped readers drop it themselves — which is exactly why
+    the rule needs its OWN arm. ⛔ THIS ARM PINS THE RULE, IT DOES NOT DISCRIMINATE
+    THE SPELLING: `!= "deleted"` also refuses a tombstone. The spelling's difference is
+    the ORG predicate (below) and free-text junk statuses (`graphs.status` is free text
+    with no CHECK — `20261028000001` §"status is free text"), so the arm that falsifies
+    a re-spelling is `test_a_foreign_org_row_does_not_resolve`.
+    """
+    _tc, _fake = sb
+    real = ha._registry_graph_list
+
+    def _with_tombstone(org_id: str) -> list[dict]:
+        return [*real(org_id),
+                {"graph_id": "g_14919tombstone", "stable_id": None, "org_id": TEAM,
+                 "name": "tombstoned", "kind": "custom",
+                 "namespace": f"org_{TEAM}_dead", "status": "deleted"}]
+
+    monkeypatch.setattr(ha, "_registry_graph_list", _with_tombstone)
+    for ref in ("g_14919tombstone", f"org_{TEAM}_dead", "tombstoned"):
+        assert _resolve(ref) is None, (
+            f"{ref!r} resolved to a soft-deleted row — the tombstone rule is graded "
+            "by nothing at this call site")
+
+
+def test_a_foreign_org_row_does_not_resolve(sb, monkeypatch):
+    """`_active`'s workspace rule: another org's row is not nameable from here.
+
+    `_active`'s docstring says this predicate exists so a future reader change cannot
+    turn the resolver into the IDOR the decision names. The reader is patched to hand
+    back a foreign row; the resolver must refuse it by id, by namespace AND by name.
+    Falsified: with `candidates = list(rows)` or with the pre-review spelling
+    `status != "deleted"` (which dropped this predicate) all three refs resolve —
+    measured, this arm reds under that spelling.
+    """
+    _tc, _fake = sb
+    real = ha._registry_graph_list
+
+    def _with_foreign(org_id: str) -> list[dict]:
+        return [*real(org_id),
+                {"graph_id": FOREIGN_ID, "stable_id": None, "org_id": OTHER_TEAM,
+                 "name": "foreign-graph", "kind": "custom",
+                 "namespace": f"org_{OTHER_TEAM}_{FOREIGN_ID}", "status": "active"}]
+
+    monkeypatch.setattr(ha, "_registry_graph_list", _with_foreign)
+    for ref in (FOREIGN_ID, f"org_{OTHER_TEAM}_{FOREIGN_ID}", "foreign-graph"):
+        assert _resolve(ref) is None, (
+            f"{ref!r} resolved to ANOTHER workspace's row — a token for this org "
+            "could open and write a graph it does not hold")
+    # …and the ACTIVE, owned row still resolves, so the arm is not passing because
+    # the patched reader broke resolution altogether.
+    assert _resolve(CUSTOM_ID) == {"id": CUSTOM_ID,
+                                   "namespace": f"org_{TEAM}_{CUSTOM_ID}",
+                                   "kind": "custom"}, "the patched reader broke the happy path"

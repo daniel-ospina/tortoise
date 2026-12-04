@@ -257,8 +257,8 @@ routes:
     class: tenant
   - method: POST
     # #14919 / #15164 — the structured RELAY bundle (`bundle` + `granularity` +
-    # `promotion_policy`), the same write the archived `tortoise_ingest` MCP door
-    # made: `TortoiseSDK.write_knowledge_batch`. The org is the credential's and the
+    # `promotion_policy`), the same write the still-live `tortoise_ingest` MCP door
+    # makes: `TortoiseSDK.write_knowledge_batch`. The org is the credential's and the
     # graph is the path's (the route files the record under the graph's REAL id), so
     # declaring it here does not widen the MCP/SDK surface (#3863) — it is the REST
     # destination the owner ruling on #11609 removes the door onto. Caller still moves
