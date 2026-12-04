@@ -77,14 +77,17 @@ graph-bound:
 |---|---|---|---|---|
 | `tk_eb30094` | `g_311d79c684de4d0e8953d189ed` (live-v5) | `graphs:read`, `graphs:write` | 2026-11-13 | 2026-11-17 |
 | `tk_f397e3f` | `g_2b7e4c9d1a6f8035` (live-v4) | `graphs:read` | 2026-10-27 | never |
-| `tt_a889230` | `g_2b7e4c9d1a6f8035` (live-v4) | — (session key) | 2026-09-13 | — |
-| `tt_e7dbea6` | `g_2b7e4c9d1a6f8035` (live-v4) | — (session key) | 2026-09-12 | — |
+| `tt_a889230` | `g_2b7e4c9d1a6f8035` (live-v4) | — (unscoped legacy team key) | 2026-09-13 | never |
+| `tt_e7dbea6` | `g_2b7e4c9d1a6f8035` (live-v4) | — (unscoped legacy team key) | 2026-09-12 | 2026-12-04T04:07:53Z (this probe's own call) |
 
 ⛔ **This corrects a phase-1 statement.** Phase 1 reported the fleet credential as bound
-to `live-v5`. Both exist: `tk_eb30094` is bound to **live-v5**, and the two live MCP keys
-**this box actually uses** (`tt_a889230`, `tt_e7dbea6`) are bound to **live-v4**. The
-divergence is not only "fleet vs customer" — it runs **inside the fleet**: two
-credentials, two different test graphs, and the one in use is `live-v4`.
+to `live-v5`. Both exist: `tk_eb30094` is bound to **live-v5**, and the two `tt_` keys
+(`tt_a889230`, `tt_e7dbea6`) to **live-v4**. The divergence is not only "fleet vs customer"
+— it runs **inside the fleet**: two credentials, two different test graphs, and the one
+in use is `live-v4`. (`tt_` is the prefix the mint gives a key with no scopes AND no graph
+binding — `hosted_api.py:21320` — so these two are unscoped legacy keys, not session keys;
+only `tt_e7dbea6` has ever been used, and that use is this probe's own MCP call, 1.25 s
+after `census.json`'s `measured_at`.)
 
 ### 3. What `live-v4` holds — and that it is being written to *while we measure*
 
@@ -107,12 +110,13 @@ the **arithmetic and the windows**; the three intermediate readings' console out
 says so. Each of the three
 intermediate readings is the **console output of its own invocation** of
 `probes/census_via_hosted.py` (the probe reports **one** `structure` reading per run), and
-the instant beside it is the minute-resolution mark the operator recorded for that run: the
-probe stamps `measured_at` once, at its run start, and prints the whole report once at the
-end, so an intermediate reading carries no sub-minute timestamp of its own — the last one's
-`04:07:52.255680Z` is the probe's own stamp, which is why it is the only reading with
-sub-minute precision. What the file adds is those marks and the
-arithmetic, not a second measurement.
+the instant beside it is the minute-resolution mark the operator recorded for that run,
+because the three intermediate runs' console output was **not retained** (only the last run's
+report is committed, as `census.json`), so for those the operator's mark is all that survives —
+which is also why only the last row carries sub-minute precision. Each run's own report DID
+carry its own `measured_at`: the probe stamps it once per run, before the first request
+(`probes/census_via_hosted.py:139`), and prints it once at the end. What the file adds is
+those marks and the arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
 probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
