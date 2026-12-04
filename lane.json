@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15147-predicate-1796354813-p1662859-ed9e5e63",
+  "_sha": "501056608f4bf1b61f29acf7bf58b67d6a7b8b4b",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15147-predicate.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15147-predicate"
+    },
+    {
+      "kind": "sha",
+      "value": "ed3f6f18071e512f8cdee279b386337ac238e617"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15147-predicate"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6290,
+  "ended_at": 1796361103,
+  "exit_code": 0,
+  "heartbeat_at": 1796361103,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15147-predicate-1796354813-p1662859-ed9e5e63",
+  "lease_until": 1796397703,
+  "pid": 1662859,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796354813,
+  "state": "DONE",
+  "tag": "15147-predicate",
+  "worktree": "/home/cmux/tortoise/.worktrees/15147-predicate"
+}
