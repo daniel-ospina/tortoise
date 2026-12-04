@@ -4529,34 +4529,33 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: false statement. So on THIS lane the backlog is the only guard that can fire
 #: before the caller's own budget does.
 #:
-#: ⛔ The READ lane is the same CLASS of weakness with a smaller constant — and
-#: the two terms this paragraph needs must not be spelled with one word, which is
-#: how an earlier cut of it flipped its own conclusion. Its bound
-#: (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) sits below the transport budget, but
-#: it starts at SUBMISSION (``run_control_plane_call`` takes the clock there,
-#: right after ``submit``), so it lands at ``pre_submit_overhead + 8 s``.
-#: ``pre_submit_overhead`` is the cost BEFORE the lane submits, and the nearest
-#: reading this bundle has is the AUTH-STACK control — a request with an invalid
-#: bearer, refused at 401 before it can reach any graph lane — at 0.148 s p50
-#: during the burst (0.152 s at rest). That puts the read lane at ~8.15 s,
-#: INSIDE the caller's 10 s budget, so on the measured burst its legible refusal
-#: still lands in time. ⛔ The 8.6-10.2 s figure quoted below is NOT this term: it
-#: is the GRAPH lane's own ``pre_handler`` span (queue plus event-loop parking)
-#: under its own 40-way burst, and charging it to the read lane is the error that
-#: made an earlier cut of this paragraph claim the opposite ("even the read lane's
-#: legible refusal can land after the caller has been given the 504"). ⛔ The
-#: discriminating quantity is the BOUND VALUE against the budget (30 s against
-#: 10 s), not the pre-handler. The read lane's margin is still thin:
-#: any pre-submission cost above 2 s pushes its 8 s out of the budget, which is
-#: why bounding its backlog is the same class of fix. And #4055's cold-setup
-#: re-arm re-awaits the same in-flight submission under a FRESH 8 s bound, so the
-#: worst case there is ``pre_submit_overhead + drain + 16 s``. Bounding the READ lane's own
-#: backlog is therefore the same class of fix and is deliberately NOT done here
-#: (it is a different lane, a different bound, and its own measurement) — this
-#: constant does not fix it and must not be read as fixing it. What makes the
-#: graph lane the one to fix FIRST is that it has NO bound that fits inside the
-#: caller's remaining budget: the read lane's 8 s does while the pre-submission
-#: overhead is cheap (8 < 10 - pre_submit_overhead), whereas this lane's is 30 s, and the two call
+#: ⛔ The READ lane is NOT the same problem, but it is not exempt from the class
+#: either, and the reason is a SECOND sequential pool — not the pre-handler cost.
+#: Its bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) sits below the transport
+#: budget, but it starts at SUBMISSION (``run_control_plane_call`` takes the clock
+#: there, right after ``submit``), and the read leg is not the request's first
+#: submission: ``_data_sdk_offloaded(org, attach_projection=True)`` submits to
+#: THIS (graph) pool first — ``_graph_offload``, op ``data_sdk.attach`` — and its
+#: docstring says so in as many words ("the graph lane's SDK open + cold
+#: projection attach is a real WAIT this request owns"). So a read route's
+#: pre-submission cost is a GRAPH-POOL wait, and the depth below is the depth that
+#: wait queues behind. ⛔ TWO SEQUENTIAL WAITS is not a double count: the graph leg
+#: and the read leg are different pools with different bounds, and a read request
+#: pays both. Post-fix worst is therefore ``graph(8.0) + pre_submit_overhead(0.15)
+#: + read(8.0)`` ≈ 16.2 s — still outside the caller's 10 s budget, and NOT what
+#: this constant fixes.  ⛔ The 8.6-10.2 s figure quoted below is that graph-leg
+#: span measured on the 128-deep burst (queue plus event-loop parking);
+#: ``pre_submit_overhead`` is a different, smaller quantity (the handler-side cost
+#: the pin charges, 0.152 s at rest) and the two must not be spelled with one
+#: word. Bounding the READ lane's own backlog is the same class of fix and is
+#: deliberately NOT done here (it is a different lane, a different bound, and its
+#: own measurement) — this constant does not fix the read leg's total, only its
+#: first hop. And #4055's cold-setup re-arm re-awaits the read submission under a
+#: FRESH 8 s bound, so the worst case there is
+#: ``graph + pre_submit_overhead + drain + 16 s``. What makes the graph lane the
+#: one to fix FIRST is that it has NO bound that fits inside the caller's
+#: remaining budget: the read lane's 8 s does while the pre-submission overhead is
+#: cheap (8 < 10 - pre_submit_overhead), whereas this lane's is 30 s, and the two call
 #: sites that DO pass a 10 s override (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still
 #: cannot win, because both bounds start at submission — AFTER the pre-submission
 #: overhead has already spent part of the budget. So the discriminating quantity is the BOUND
@@ -4627,7 +4626,9 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: refused regardless of how cheap it is. In the unit a user feels, a dashboard
 #: Overview load is ~3 graph submissions (``/v1/team``, ``/v1/sessions``,
 #: ``/v1/points``), so **the 9th concurrent Overview load begins losing reads to a
-#: 503** — on work that costs 0.63-0.79 s. The alternative it replaces is stated
+#: 503** — on work that costs 0.63-0.79 s in the second at-rest window this block
+#: quotes (0.60-0.78 s in the first; the same quantity, two windows). The
+#: alternative it replaces is stated
 #: PER REGIME, because one sentence cannot describe both: in the saturated arm the
 #: tail was already failing (2 `504` + 6 `429` of 40 in arm 1, 8 `504` in arm 2),
 #: while a burst that previously drained INSIDE the budget now loses its tail.
@@ -4670,8 +4671,12 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #:
 #: The cost is stated rather than hidden: past this depth the lane answers the
 #: graph 503 (``graph_unavailable``, retryable, and it now carries a
-#: ``Retry-After`` so the excess does not re-enter at once). At the measured
-#: 40-way arm, 24 of 40 are admitted and 16 are refused fast. What those 16 WOULD
+#: ``Retry-After`` so the excess does not re-enter at once). At the arrival
+#: spacing the 40-way arm was reproduced with (strictly simultaneous or ≤10 ms
+#: apart), 24 of 40 are admitted and 16 are refused fast — ⛔ the real arm's
+#: spacing was NOT measured, so its split is bounded by 24/16 … 40/0 rather than
+#: fixed at 24/16; the density paragraph above is where the variation lives. What
+#: those 16 WOULD
 #: have done is an INFERENCE from the two windows, not a measurement of the
 #: counterfactual: in arm 2 eight of the forty ended in a transport 504, so about
 #: that many of the refused would have failed anyway; in arm 1 only two did, so

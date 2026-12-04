@@ -61,13 +61,15 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 #: The part of the caller's 10 s budget this pin does NOT model, charged back
 #: explicitly so the pin cannot certify a depth that only fits if the overhead is
 #: free: ``pre_submit_overhead`` plus the post-submission retrieval <= 0.92 s
-#: (measured). ⛔ ``pre_submit_overhead`` is the HANDLER-SIDE cost before the lane
-#: submits — the nearest reading is the 401 auth-stack control (a request with an
-#: invalid bearer, refused before it reaches any graph lane) — and it is NOT the
-#: 8.6-10.2 s ``pre_handler`` span the header above quotes for the GRAPH lane's
-#: own 40-way burst: that one is queue plus event-loop parking, already inside
-#: ``_worst_caller_wait_s``. Charging both would double-count the queue; charging
-#: neither is the false PASS this term exists to prevent.
+#: (measured). ⛔ ``pre_submit_overhead`` is the HANDLER-SIDE cost (nearest
+#: reading: the 401 auth-stack control — a request with an invalid bearer,
+#: refused before it reaches any graph lane), and it is NOT the 8.6-10.2 s
+#: ``pre_handler`` span the header quotes for the 128-deep burst: that one is a
+#: GRAPH-POOL wait (queue plus event-loop parking), and for a read route it is a
+#: SEQUENTIAL FIRST HOP, not a double count of this term — the read leg submits
+#: after it. Charging the graph leg here would double-count THIS pin's own
+#: subject (one graph submission); charging it nowhere is why the read lane's
+#: total is stated as a residual in ``CONTROL_PLANE_GRAPH_BACKLOG`` instead.
 #: ⛔ The term is the AT-REST reading (0.152 s), not the smaller during-burst one
 #: (0.148 s): this is a charge for overhead the pin does not model, so it takes
 #: the pessimistic of the two — labelled here because the two figures sit one
@@ -79,16 +81,20 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 #: this file exists to prevent.
 _PER_REQUEST_OVERHEAD_S = 0.152 + 0.92
 
-#: ⛔ THERE IS NO SEPARATE "1 s SPARE" CONSTANT, and an earlier cut's `
+#: ⛔ THERE IS NO SEPARATE "1 s SPARE" CONSTANT, and an earlier cut's
 #: ``_MIN_HEADROOM_S = max(1.0, _PER_REQUEST_OVERHEAD_S)`` was a NO-OP: with
 #: ``floor`` = 1.072 the assertion ``budget - worst >= floor`` was algebraically
 #: identical to ``worst + _PER_REQUEST_OVERHEAD_S <= budget`` above, so neither
 #: could fire without the other and the stated ">= 1 s spare" convention graded
-#: nothing. The REQUEST-total assertion IS the headroom rule; the residual it
-#: leaves (10 - 8.0 - 1.072 = 0.93 s) is what the prose beside
-#: ``CONTROL_PLANE_GRAPH_BACKLOG`` calls the "~0.9 s request-level headroom", and
-#: it is asserted as a POSITIVE remainder below rather than as a re-statement of
-#: the ceiling.
+#: nothing. ⛔ AND `> 0.0` WOULD BE THE SAME NO-OP: no integer depth lands on
+#: exact equality, so that spelling differs from the ceiling only in a case that
+#: cannot occur, and it can never be the first assertion to fire. ⛔ The floor
+#: below is therefore set ABOVE zero on purpose, at about HALF the residual the
+#: shipped depth actually leaves (10 - 8.0 - 1.072 = 0.93 s): it fires
+#: INDEPENDENTLY of the ceiling — e.g. at a 2.8/s drain derating, ``worst(16)``
+#: is 8.571 s, the ceiling still passes (9.643 <= 10) while this fires
+#: (0.357 < 0.5). That is what makes the guard two-sided rather than a second
+#: spelling of the first assertion.
 
 
 def _worst_caller_wait_s(backlog: int) -> float:
@@ -117,17 +123,19 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
     that outlives the CALLER's budget, and must leave real headroom inside it.
 
     ⛔ This lane, specifically — but NOT because the read lane is clean. The read
-    lane's 128 is a different constant with a different guard in front of it: its
-    bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) is below the transport budget
-    and fires first, so a queued read there is refused legibly. That bound also
-    starts at SUBMISSION, so it lands at ``pre_submit_overhead + 8 s`` — and the
-    nearest reading for ``pre_submit_overhead`` (the 401 auth-stack control,
-    0.148 s p50 during the burst) puts the read lane at ~8.15 s, INSIDE the 10 s
-    budget. ⛔ The 8.6-10.2 s ``pre_handler`` figure in the header is the GRAPH
-    lane's queue-plus-parking span, NOT that overhead; charging it to the read
-    lane flips the conclusion, which is what an earlier cut of this docstring
-    and of ``CONTROL_PLANE_GRAPH_BACKLOG`` both did. Read lane ≠ exempt; read
-    lane = a smaller constant on the same weakness, not this change's subject.
+    lane's 128 is a different constant with a different guard in front of it
+    (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s, below the transport budget), so a
+    queued read there is refused legibly. ⛔ BUT that bound starts at ITS
+    submission, and the read leg is not the request's first submission:
+    ``_data_sdk_offloaded(org, attach_projection=True)`` submits to the GRAPH pool
+    first (``_graph_offload``, op ``data_sdk.attach``), so a read route's
+    pre-submission cost is a graph-pool wait — the 8.6-10.2 s ``pre_handler`` span
+    in the header is that wait at 128 deep, and it is NOT the handler-side
+    ``pre_submit_overhead`` this pin charges. Two sequential pools, two bounds,
+    both paid: post-fix worst ≈ graph(8.0) + 0.15 + read(8.0) ≈ 16.2 s, still
+    outside the 10 s budget. So the read lane is NOT exempt — it is a different
+    lane with its own first hop, and bounding its first hop's depth (this
+    constant) does not bound its total. Its own backlog is a separate fix.
 
     ⛔ ONE SUBMISSION, not one request — and that is the honest limit of this
     pin. A read request's declared occupancy is exactly one graph submission
@@ -157,16 +165,16 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
 
     # Two-sided on purpose. The first assertion is the ceiling; this one demands
     # that a budget is not spent to its last millisecond — the #10893 failure mode
-    # (p95 10.18 s against a 10.0 s budget). ⛔ It is the RESIDUAL after the
-    # overhead charge, not a second spelling of the ceiling: an earlier cut used
-    # ``max(1.0, overhead)``, which made it algebraically identical to the
-    # assertion above and therefore an inert check. A positive remainder with the
-    # measured value stated is what the prose claims.
-    assert budget - worst - _PER_REQUEST_OVERHEAD_S > 0.0, (
+    # (p95 10.18 s against a 10.0 s budget). ⛔ The floor is 0.5 s, about HALF the
+    # residual the shipped depth leaves (0.93 s), so that it can fire on its own:
+    # `> 0.0` would differ from the ceiling only at an exact equality no integer
+    # depth reaches, and an earlier cut's `max(1.0, overhead)` was algebraically
+    # the ceiling itself (both inert checks).
+    assert budget - worst - _PER_REQUEST_OVERHEAD_S >= 0.5, (
         f"the graph lane's backlog leaves {budget - worst - _PER_REQUEST_OVERHEAD_S:.2f}s "
-        f"of REQUEST-level headroom inside the caller's {budget:.1f}s budget; a depth "
-        f"is admissible only while that remainder is positive, because the drain "
-        f"floor is a derating and not a guarantee (#10893)")
+        f"of REQUEST-level headroom inside the caller's {budget:.1f}s budget, below "
+        f"the 0.5 s floor: the ceiling can still pass while the request total is "
+        f"spent to its last millisecond, which is the #10893 failure mode (#10893)")
 
     # The falsifier: the pre-#10893 value, which this test exists to keep out.
     # ⛔ On failure read BOTH directions before "fixing" the floor: this
