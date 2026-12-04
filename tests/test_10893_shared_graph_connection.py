@@ -544,10 +544,11 @@ def test_a_forked_child_gets_its_own_lock_and_no_inherited_clients(fake_clients)
     cached clients are the mirror hazard: they are the parent's pooled sockets,
     and the child must neither reuse them nor close them.
 
-    The hook is exercised directly rather than by really forking: a fork inside
-    pytest would inherit the test session's own lock state and proves less than
-    this does. `after_in_child` is exactly what CPython invokes in the child, so
-    calling it here runs the same code path on the same state.
+    The hook's BODY is exercised directly here, and this arm earns its place for
+    the one thing a real fork cannot assert from the parent: that the parent's
+    client was NOT closed. (`after_in_child` is exactly what CPython invokes in
+    the child, so calling it here runs the same code path on the same state.)
+    The arm below this one grades the REGISTRATION, which needs a real fork.
     """
     parent_client = proj_mod.shared_server_client("graph.example", 6379, ssl=False)
     parent_lock = proj_mod._SHARED_SERVER_LOCK
@@ -635,8 +636,14 @@ def test_a_REAL_fork_gives_the_child_a_usable_lock(fake_clients):
         "the parent's pooled sockets and the child must not reuse them")
 
 
-def test_the_fork_hook_is_importable_and_registered_where_the_platform_allows():
-    """A rename would silently drop the import-time registration."""
+def test_the_fork_hook_is_importable_and_owned_by_this_module():
+    """A rename would silently drop the import-time registration.
+
+    ⛔ THIS ARM DOES NOT GRADE REGISTRATION, and its name no longer says it does.
+    `callable(hook)` is true with the registration removed, which is precisely
+    why the arm above must really fork; this one only catches a rename (the hook
+    is bound by name at import time) and a hook that is not this module's own.
+    """
     import os
 
     if not hasattr(os, "register_at_fork"):
