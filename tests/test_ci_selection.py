@@ -13328,11 +13328,17 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # ⛔ and the exclusion names the MAP, not two literal words (review cycle 10, P3): "the pool gains
     # NO row in the `durations` map" is TRUE here and was refused by matching only
     # `that`/`the map`.
+    # ⛔ …AND THE EXCLUSION WAS STILL KEYED ON THE WORD `map` (review cycle 15, P3, measured): the
+    # review that prescribed this exclusion gave TWO forms — `in that/the map` **or** `in
+    # `durations`` — and only the first was implemented, so the map's own NAME went unread. "the pool
+    # gains NO row in `durations`" and "… in durations" are TRUE at this head (`durations` is
+    # unchanged; the added registration takes the header default) and both were REFUSED, the false-red
+    # direction. The name is the same claim as the noun phrase, so it is excluded here too.
     # ⛔ …AND THE GAP IS WORD-BOUNDED, because a bare `[^.\n]{0,40}` let "NO POOL SIZE, NO ROW
     # COUNT" read as a pool claim about ROW COUNT (measured: it reded the live block, a false red).
     # `(?:\w+\s+){0,3}` cannot cross the comma in "SIZE,", so the negation must sit on the pool.
     r"|(?:fast_pool|pool)\s+(?:(?!and\b|or\b|nor\b)\w+\s+){0,3}NO\b\s+(?:\w+\s+){0,3}rows?"
-    r"(?!\s+in\s+(?:that|the)\s+(?:`?\w+`?\s+)?map\b)"
+    r"(?!\s+in\s+(?:(?:that|the)\s+(?:`?\w+`?\s+)?map\b|`?durations`?))"
     # ⛔ AND THE TWO SPELLINGS THAT STILL SAID ZERO WITHOUT THE WORD `NO` (review cycle 12, P3,
     # measured): "the pool is `main`'s, row for row" and "the pool gains zero rows" are both FALSE
     # at this head and BOTH were ACCEPTED — the `IDENTICAL` alternative needs its adjective, so
@@ -13351,7 +13357,12 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # POOLS ARE NOT EQUAL`. The subject also admits the possessive/plural forms of the same
     # false claim (`the pool's registrations are `main`'s`, `the pools are `main`'s`), which
     # were FALSE PASSES while the subject was bound to `pool\s+`.
-    r"|(?:fast_pool|pool)(?:'s|s)?\s+(?:(?!not\b|no\b)[\w,']+\s+){0,3}(?:is|are|remains?|stays?)\s+"
+    # ⛔ AND THE PLURAL POSSESSIVE IS A THIRD SPELLING, not a variant of the two above (review
+    # cycle 15, P3, measured): `(?:'s|s)?` reads `pool's` and `pools` but NOT `pools'`, so "the
+    # pools' registrations are `main`'s" and "the fast pools' registrations are `main`'s" stayed
+    # FALSE PASSES — the same false claim the cycle-14 note above claims to have closed, in the one
+    # possessive form it did not enumerate. `s'?` carries both `s` and `s'`.
+    r"|(?:fast_pool|pool)(?:'s|s'?)?\s+(?:(?!not\b|no\b)[\w,']+\s+){0,3}(?:is|are|remains?|stays?)\s+"
     r"(?:(?!not\b|no\b|never\b)[\w,']+\s+){0,2}`main`'s\b"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
@@ -13709,6 +13720,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`core` registration.\nfast_shards: 11\n",
         "the pools are `main`'s. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE PLURAL POSSESSIVE, the third form of that subject (review cycle 15, P3,
+        # measured): `(?:'s|s)?` left both of these ACCEPTED — the cycle-14 widening enumerated
+        # `pool's` and `pools` and stopped there.
+        "the pools' registrations are `main`'s. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
+        "the fast pools' registrations are `main`'s. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
@@ -13756,6 +13774,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the fast pool is not `main`'s. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE NEGATED COUNT THAT NAMES THE MAP INSTEAD OF THE MAP`'s NOUN (review cycle 15,
+        # P3, measured): the exclusion accepted `in that/t the map` but not the map's own name, so
+        # both of these TRUE sentences were REFUSED. `durations` is unchanged at this head.
+        "the pool gains NO row in `durations`. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
+        "the pool gains NO row in durations. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a TRUE sentence about the REVERSE difference: {accepted!r} — "
