@@ -1353,6 +1353,16 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 f"`{module}` now serves {hits} — a REST route for the structured bundle "
                 "clears `tortoise_ingest`'s blocker. Move `tools/curate_graph.py`'s writer "
                 "onto it and archive the door in THIS change")
+            # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
+            # This one is semantic and is the real claim: no route in this module reaches
+            # the approved method or the engine's `_ingest` at all.
+            assert "write_knowledge_batch" not in src, (
+                f"`{module}` calls the approved `write_knowledge_batch` — the REST ingest "
+                "destination this door is held for now EXISTS. Re-measure and archive")
+            assert "sdk._ingest(" not in src, (
+                f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
+                "structured bundle exists that is not a named REST ingest route. Read it "
+                "before concluding the door still needs to exist")
 
     def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
         """Reason 4 — and the one that makes the REST route a DESIGN, not a wrapper.
