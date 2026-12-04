@@ -114,6 +114,7 @@ _BLOCKERS = "docs/architecture/11609-STRUCTURAL-BLOCKERS.md"
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ EVERY `sdk.py` ROW HERE MOVED AGAIN AT #15108 (fix/14924-provenance-guard), together
+<<<<<<< HEAD
     # and for ONE cause, and in TWO bands: that PR inserts 28 lines just after
     # `_GRAPH_BACKENDS` (the `CONSTRAINT_LABEL_PREFIX` block and
     # `is_constraint_provenance_label`), and replaces ONE line — `if label not in declared:` —
@@ -128,6 +129,37 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `wc -l < tortoise/sdk.py` gives the net insert, and
     # `git show <base>:tests/test_12184_shifted_cites.py | grep -oE '_SDK, 3[78][0-9]{3}'`
     # against this table's own pins gives the upper-band rotation.
+||||||| 35509167820b0
+    # and for ONE cause, and in TWO bands: that PR inserts 28 lines at base `sdk.py:14262`
+    # (the `CONSTRAINT_LABEL_PREFIX` block and `is_constraint_provenance_label` — the insertion
+    # point is the line after `_GRAPH_BACKENDS` and its two blanks), and replaces ONE line at
+    # base `:29521` (`if label not in declared:`) with 13 (the narrowed `undeclared_relation`
+    # exemption), i.e. `+12`. So every address in `(14261 … 29521]` rotates `+28` and every
+    # address ABOVE `29521` rotates `+28+12 = +40`, which is this branch's WHOLE net insert:
+    # `git show <base>:tortoise/sdk.py | wc -l` -> 64747 and `tortoise/sdk.py` -> 64787.
+    # ⛔ `main`'s OWN inserts are already INSIDE that base — `main`'s `+4` at `:1230` reached it
+    # before this merge — so adding them again would double-count them. (That is exactly the
+    # error two earlier cuts of this note made: one said `+57` and blamed 13 lines of inherited
+    # staleness; the next said `+44` and blamed 4. Both added a base-side shift to a base→HEAD
+    # rotation.)
+=======
+    # and for ONE cause, and in TWO bands: that PR inserts 28 lines at base `sdk.py:14262`
+    # (the `CONSTRAINT_LABEL_PREFIX` block and `is_constraint_provenance_label` — the insertion
+    # point is the line after `_GRAPH_BACKENDS` and its two blanks), and replaces ONE line at
+    # base `:29521` (`if label not in declared:`) with 13 (the narrowed `undeclared_relation`
+    # exemption), i.e. `+12`. So every address in `(14261 … 29521]` rotates `+28` and every
+    # address ABOVE `29521` rotates `+28+12 = +40`, which is this branch's WHOLE net insert:
+    # `git show <base>:tortoise/sdk.py | wc -l` -> 64747; at THIS head `tortoise/sdk.py` reads
+    # 64908, because `main`'s own `_whole_limit` block (and its other landings) sits below this
+    # branch's insert — ⛔ NOT `+40`: the branch's two bands are 28 and 12, and the rest came with
+    # the merge, which is why every row BELOW is anchored by CONTENT and this paragraph only
+    # explains the direction.
+    # ⛔ `main`'s OWN inserts are already INSIDE that base — `main`'s `+4` at `:1230` reached it
+    # before this merge — so adding them again would double-count them. (That is exactly the
+    # error two earlier cuts of this note made: one said `+57` and blamed 13 lines of inherited
+    # staleness; the next said `+44` and blamed 4. Both added a base-side shift to a base→HEAD
+    # rotation.)
+>>>>>>> refs/remotes/origin/pr15108
     # ⛔ THE TWO BANDS ARE THE POINT: a single flat shift would have left every row in the upper
     # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. Every
     # upper-band row below moved by the SAME one amount, which is why they are graded as a
@@ -357,8 +389,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
     # measured here — `#15142` re-pointed it to `:31388`, which IS `def list_knowledge(` at that
-    # head, and THIS tree carries it one band further: the `+40` this PR inserts into `sdk.py`
-    # puts the def at `:31428` (`grep -n 'def list_knowledge(self, kind: str = "claim", *,'`),
+    # head, and THIS tree carries it further still — the `+28` this PR inserts plus `main`'s
+    # `_whole_limit` block put the def at `:31462` (`grep -n 'def list_knowledge(self, kind: str =
+    # "claim", *,'` at this head),
     # so the row is pinned there. Pinned by content so the next re-point reds instead of shipping.
     (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31462`)", _SDK, 31462,
      'def list_knowledge(self, kind: str = "claim", *,'),
