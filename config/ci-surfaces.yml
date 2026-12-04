@@ -137,6 +137,9 @@ version: 1
 # in `durations` — the two rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
+# arming measurement's pins — is not this lane's either, and it is on both sides of this fold. THIS
+# lane's manifest contribution is the ONE registration the head-delta paragraph below names — it
+# carries no `durations` row of its own.
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -216,11 +219,11 @@ version: 1
 # so the `ep` spelling belongs to that cut, never to this head's delta — the sites that carried it
 # now point here instead of restating a figure that was not theirs.
 # ⛔ AUTHORITY: the paragraph above is the ONE live statement of this head's delta. Every other
-# delta spelling in this block (`ONE `durations` row`, `durations` differs by exactly ONE key`,
-# `this head's `surfaces` are `main`'s`) is a RECORD OF THE CUT THAT WROTE IT, kept rather than
-# deleted so the block's own history stays readable. ⛔ The `ep` spellings are the exception: those
-# sentences asserted their figure AS this head's measurement, so each now POINTS at this paragraph
-# instead of restating a figure that was never this head's. Measured at `#15209`: forward `['test_15170_record_tenant_count.py']`, reverse
+# delta spelling in this block is a RECORD OF THE CUT THAT WROTE IT, kept rather than deleted so
+# the block's own history stays readable — deliberately NOT enumerated here, because an enumeration
+# of stale spellings goes stale the same way the spellings do. ⛔ The exception is the `ep`
+# sentences: those asserted their figure AS this head's measurement, so each now POINTS at this
+# paragraph instead of restating a figure that was never this head's. Measured at `#15209`: forward `['test_15170_record_tenant_count.py']`, reverse
 # `[]`, `durations` 0 added / 0 removed / 0 changed.
 # ⛔ THE TWO POOLS ARE NOT EQUAL, so this tree's emission is NOT
 # `main`'s: the emission clause at the head of this block is re-derived from THIS tree, while
@@ -249,7 +252,7 @@ version: 1
 # watchdog. ⛔ THIS CLAUSE
 # includes" either. ONE bin move happens at this delta: the ONE added `core` REGISTRATION above
 # re-packs the greedy bins 6/6 -> 10/2, and the worst shard moves 793.8 -> 794.0 s (+0.2 s) while
-# staying on the same 27 m watchdog. ⛔ THIS CLAUSE
+# staying on the same 27 m watchdog. ⛔ THIS CLAUSE states the delta as the SET DIFFERENCE
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
@@ -258,8 +261,7 @@ version: 1
 # is where the two splits are measured — not restated here. ⛔ THIS CLAUSE
 # `origin/main`'s own EXCEPT for the ONE added `core` REGISTRATION above, which re-packs them 6/6 ->
 # 10/2 and moves the worst shard 793.8 -> 794.0 s — measured with `--emit-push-matrix` on both
-# trees. ⛔ THIS CLAUSE
-# ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
+# trees. ⛔ THIS CLAUSE ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
 # `origin/main`, measured), so it moved no bin here — and the fold-era spelling of this clause
 # ("in BOTH parents' pools") named trees that do not hold that row at all: it first appears in the

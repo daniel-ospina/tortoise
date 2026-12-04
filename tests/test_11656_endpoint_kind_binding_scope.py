@@ -1481,10 +1481,10 @@ class TestTheInventoryTheScopeCites:
             ("event", "object"): 1,
             ("object", "point"): 1,
         }, f"the direct-shape partition moved: {dict(partition)}"
-        # ⛔ NO `assert direct_shape == 33` here. That sum is ARITHMETIC over the six cells asserted above
-        # (28 + 3 + 1 + 1), so it could not fail once the dict assert passed — the F3 class this file
+        # ⛔ NO `assert direct_shape == 40` here. That sum is ARITHMETIC over the five cells asserted above
+        # (34 + 4 + 1 + 1), so it could not fail once the dict assert passed — the F3 class this file
         # deletes elsewhere, and round-27 P3 measured it (`_LAYER_AXES['Subject'] = 'object'` reds the dict
-        # assert while the sum still computes 33, so the line was dead weight, not a second claim). The `33`
+        # assert while the sum still computes 40, so the line was dead weight, not a second claim). The `40`
         # figure is still pinned, INDEPENDENTLY, where it is published: the ledger row below derives
         # `direct_shape` from a fresh partition and holds the scope doc and the index to it.
 

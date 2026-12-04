@@ -2099,6 +2099,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # #1349/#3332/#3616/#4309 silent-drop class as the entries above.
              # Pinned by
              # tests/test_ci_selection.py::test_record_wiring_check_tool_change_selects_core_not_tier1.
+             "tools/record_wiring_check.py",
              # #15209 (the #15176 follow-up): tools/record_tenant_count.py owns
              # tests/test_15170_record_tenant_count.py, registered `core` by the
              # same PR. Adding the REGISTRATION alone was not enough — `tools/` is
@@ -2114,7 +2115,6 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # above. Pinned by
              # tests/test_ci_selection.py::test_record_tenant_count_tool_change_selects_core_not_tier1.
              "tools/record_tenant_count.py",
-             "tools/record_wiring_check.py",
              # #9790 review P1: tools/batch_review.py owns
              # tests/test_batch_review.py (registered `core`), but `tools/` is a
              # flat NON_PYTHON_PREFIXES entry and NO SOURCE_PATTERNS row matches
