@@ -312,7 +312,7 @@ map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4657`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4667`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
 `tortoise/sdk.py:38395` and `_file_human_approval`'s `:38437`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
