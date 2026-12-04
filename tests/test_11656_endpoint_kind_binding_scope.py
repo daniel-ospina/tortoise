@@ -1451,14 +1451,15 @@ class TestTheInventoryTheScopeCites:
         assert {r["predicate"] for r in semantics_only} == {
             "decomposesInto", "contains", "partOf", "partOfSprint"}, sorted({r["predicate"] for r in semantics_only})
 
-    def test_the_direct_shape_partition_33_object_and_39_non_point(self):
-        """§1.1 / the brief's §2.4: **33** Object↔Object, **39** direct-shape, **2** Point-involved.
+    def test_the_direct_shape_partition_34_object_and_40_non_point(self):
+        """§1.1 / the brief's §2.4: **34** Object↔Object, **40** direct-shape, **1** Point-involved.
 
         ⚠️ This pins a figure that has already been got wrong once: the first revision said "32 of the 35 are
         Object→Object", which is the **non-`Subject`** count (35 − 3) relabelled — it absorbed the four
         non-`Subject` non-Object rows, and two of those are Point-involved. `_point_mediated_route` reifies
         only on `:Point` (`sdk.py::TortoiseSDK._point_mediated_route`), so the direct-shape population is "not Point-involved", which
-        is 39 at this head (36 when that correction was recorded, 33 before it, 30 before #11001). An implementer building pin 14's fixture from the richest documented predicate
+        is 40 at this head (39 before #15150 promoted the four `product-strategy` point kinds to objectKinds,
+        36 when that correction was recorded, 33 before it, 30 before #11001). An implementer building pin 14's fixture from the richest documented predicate
         (`addresses`, 8 declarations) would pick the `useCase→feature` row, watch it reify, and conclude the
         direct door is not the dominant shape.
         """
@@ -1468,13 +1469,17 @@ class TestTheInventoryTheScopeCites:
         # object/object, object/subject, the Point total and the direct-shape total, so reversing
         # `dev:deploysTo` (Object→Event ⇒ Event→Object) left it GREEN while both documents and the ledger
         # still published `1 Object→Event` / `1 Event→Object`. Deriving the Counter makes every cell a claim.
+        # ⛔ The `('point', 'object')` cell is GONE as of #15150, and it is not a lost row: that was
+        # `product-strategy:addresses` (`useCase→feature`), whose `fromKind` `useCase` moved from that
+        # pack's `pointKinds` to its `objectKinds`, so the pair now takes the direct Object↔Object shape.
+        # The row did not retire — the axis it sits on did, which is why this dict lost a cell while
+        # `('object', 'object')` gained one. Total kind-bearing stays 41.
         assert dict(partition) == {
-            ("object", "object"): 33,
+            ("object", "object"): 34,
             ("object", "subject"): 4,
             ("object", "event"): 1,
             ("event", "object"): 1,
             ("object", "point"): 1,
-            ("point", "object"): 1,
         }, f"the direct-shape partition moved: {dict(partition)}"
         # ⛔ NO `assert direct_shape == 33` here. That sum is ARITHMETIC over the six cells asserted above
         # (28 + 3 + 1 + 1), so it could not fail once the dict assert passed — the F3 class this file
@@ -1778,8 +1783,8 @@ class TestTheThirdDoorExists:
         """⚠️ Pins the DOCSTRING, not the behaviour — named so the title cannot promise more.
 
         A mutant that made `_point_mediated_route` reify an `Object↔Object` pair would keep this row green; the
-        behavioural half of §1.1's claim is `test_the_direct_shape_partition_33_object_and_39_non_point` above
-        (33 / 39 / 2). This row exists because §1.1's *reading* of the code is what the scope quotes, and a
+        behavioural half of §1.1's claim is `test_the_direct_shape_partition_34_object_and_40_non_point` above
+        (34 / 40 / 1). This row exists because §1.1's *reading* of the code is what the scope quotes, and a
         silent docstring edit would change what a lane believes without reddening anything else (review P3).
         """
         from tortoise.sdk import TortoiseSDK
@@ -3108,7 +3113,7 @@ class TestTheDocsAreDiscoverableAndResolve:
         Scope, stated rather than implied (round-21 P3 caught the first version claiming more than it read):
         the three figures DERIVED here are asserted as derived strings; the direct-shape figures are held to
         the same integers the scope states, and those integers are pinned against the registry by
-        `test_the_direct_shape_partition_33_object_and_39_non_point` — so the chain is
+        `test_the_direct_shape_partition_34_object_and_40_non_point` — so the chain is
         registry -> scope -> ledger and no link can drift. ⛔ **The row's `19 CI pins` is NOT covered here**:
         that is plan §6's row count, which this file does not derive, and saying otherwise would be the same
         over-claim in a new place.
