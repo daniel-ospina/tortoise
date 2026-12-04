@@ -837,6 +837,64 @@ def test_the_back_message_path_is_spied_too(sdk_factory, monkeypatch):
     assert not missing, f"a path classified a delivery without its operands: {missing!r}"
 
 
+def test_the_operand_scale_register_is_keyed_by_operator(sdk_factory, monkeypatch):
+    """An n-ary write classifies with ITS OWN operator's operand scale.
+
+    ⛔ `_pass_scales` is reset per PASS, not per factor, so a claim-only key lets
+    an EARLIER operator in the same pass contribute the magnitude that a later
+    n-ary factor's write is then classified against — the same class of
+    wrong-magnitude read (#15199) one level up. This pins the KEY, which is
+    otherwise invisible: reverting both sides to the claim-only key leaves the
+    suite green (measured, 46 passed).
+    """
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        ids = _build_graph(proj)
+        # Two operators over MID in ONE pass: `scn-op1` is binary (BND->MID) and
+        # `scn-op5` is n-ary (MID -> DF, OTHER), so MID is written by both.
+        proj.g._query(
+            "MATCH (a:Point {id:$mid}), (b:Point {id:$dft}), (c:Point {id:$other}) "
+            "CREATE (o:Point {id:'scn-op5', op_type:'IMPL', is_operator:true, "
+            "                          direction:'bidirectional', status:'live'}) "
+            "CREATE (o)-[:IMPL {idx:0}]->(a), (o)-[:IMPL {idx:1}]->(b), "
+            "       (o)-[:IMPL {idx:2}]->(c)",
+            params={"mid": ids["mid"], "dft": ids["dft"], "other": ids["other"]},
+        )
+        seen: list[tuple[str, object, object, object]] = []
+        from tortoise.ep import TortoiseEP as _EP
+        orig = _EP._write_message
+
+        def spy(self, op_id, claim_id, ma, mb, rel_type="IMPL", raw=None,
+                scale=None):
+            if op_id == "scn-op5":
+                # The register entry the write MUST have used, read under the
+                # key the fix introduced. A claim-only key makes this `None`
+                # while `scale` still holds something — the difference the
+                # assertion below reds on.
+                reg = getattr(self, "_pass_scales", None) or {}
+                seen.append((claim_id, scale, reg.get((op_id, claim_id)),
+                             reg.get(claim_id)))
+            return orig(self, op_id, claim_id, ma, mb, rel_type,
+                        raw=raw, scale=scale)
+
+        monkeypatch.setattr(_EP, "_write_message", spy)
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=3, tol=1e-6)
+        ep.scenario([ids["mid"], ids["dft"], ids["other"]])
+        assert seen, "the n-ary operator wrote nothing — the shape is wrong"
+        for claim_id, scale, own_entry, bare_entry in seen:
+            assert scale is not None, (claim_id, scale)
+            assert own_entry is not None, (
+                f"{claim_id}: no (op_id, claim) entry in the register — the "
+                f"write classified on something else (bare key held "
+                f"{bare_entry!r})")
+            assert scale == own_entry, (
+                f"{claim_id}: classified with {scale!r} but this operator's own "
+                f"recorded scale is {own_entry!r}")
+    finally:
+        sdk.close()
+
+
 # ── 7. Honest reporting ──────────────────────────────────────────
 
 
