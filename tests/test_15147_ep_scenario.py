@@ -541,7 +541,7 @@ def test_constructor_evidence_beats_a_baseline_on_a_key_collision(sdk_factory):
     """The SDK's canonical hydration lets a CONSTRUCTOR prior beat a baseline.
 
     Authority is the code, not either reading of `run()`: `_hydrate_evidence`
-    (sdk.py:42557-42560) loads the graph's `baseline_set=true` rows with
+    (sdk.py:42673) loads the graph's `baseline_set=true` rows with
     `if pid not in self._evidence`, so a persisted baseline only fills claims the
     CONSTRUCTOR did not already name. The scenario merge must use that same
     precedence, or one engine reports two numbers for one belief.
