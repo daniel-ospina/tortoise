@@ -38,6 +38,15 @@ commands per request, but one connect).
   MARKER, so only a client the cache actually published outlives its
   projection; `close()` leaves such a pool OPEN (a per-request `disconnect()`
   would drop other requests' sockets). One `atexit` hook drains the map.
+- a client whose class cannot hold an attribute (`cypher_guard`'s
+  `_GuardedClientProxy` carries `__slots__`, used when the seam is handed a
+  duck-typed factory) is NOT cached — the marker is the ownership claim, and
+  publishing an unmarkable client would both leak it and raise inside every
+  construction.
+- the constructor spreads a local named `socket_kwargs`, because the #3065
+  static scan recognises a bounded construction only by a literal
+  `socket_timeout=` or a `**` spread whose source names `socket_kwargs`; the
+  value is still the resolver's single output.
 - **the constructor runs OUTSIDE the cache lock.** `guarded_client(...)` →
   `FalkorDB.__init__` → `Is_Sentinel` → `conn.info(section="server")` is a real
   round trip bounded by `socket_timeout` (10 s; 120 s on the eval lane), so a

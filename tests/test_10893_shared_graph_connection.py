@@ -253,12 +253,30 @@ def test_the_retry_policy_does_not_split_the_key(monkeypatch):
     The first shape of this fix keyed on `str()` of the `Retry` object, whose
     default repr embeds its memory address — so every call produced a fresh
     key, the cache missed every time, and the measured transport count stayed
-    at 1.00/request. A wall-clock test cannot see that; this one does.
+    at 1.00/request.
+
+    ⛔ TWO CALLS IN A ROW DO NOT PIN THIS. CPython reuses a freed object's
+    address, so a reverted key returns two EQUAL strings most of the time
+    (measured: 96/300, 290/300 and 97/300 across three processes — a pin that
+    passes on the revert two times in three). The pin below holds EIGHT live
+    policies at once, so their addresses are necessarily distinct, and it grades
+    the structural invariant directly: an address carries `0x`, a policy does
+    not.
     """
     monkeypatch.setenv("TORTOISE_DB_SOCKET_TIMEOUT", "10")
-    a = proj_mod._shared_server_client_key("graph.example", 6379, "u", "p", True)
-    b = proj_mod._shared_server_client_key("graph.example", 6379, "u", "p", True)
-    assert a == b
+    holders = [proj_mod._no_server_retry() for _ in range(8)]
+    keys = set()
+    for retry in holders:                    # all eight stay alive in `holders`
+        socket_kwargs = proj_mod._bounded_server_socket_kwargs()
+        socket_kwargs["retry"] = retry
+        keys.add(proj_mod._shared_server_client_key(
+            "graph.example", 6379, "u", "p", True, socket_kwargs))
+    assert len(keys) == 1, (
+        "the key embeds a live object's address: eight identical retry "
+        "POLICIES produced more than one key")
+    assert "0x" not in repr(next(iter(keys))), (
+        "the key carries a memory address (`0x...`) — that is the defect this "
+        "pin exists for")
 
 
 def test_the_cache_key_carries_no_plaintext_credential():

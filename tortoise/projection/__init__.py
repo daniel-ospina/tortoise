@@ -338,9 +338,13 @@ def _no_server_retry():
 # password must NOT meet on one entry: the second would run its queries on a
 # connection opened with the first's credential. The password is compared by
 # DIGEST so the plaintext is not copied into a second long-lived structure.
-# `db`/protocol/socket bounds are in the key too — a different `db` or a
-# different read bound is a different connection, and reusing one across that
+# The resolved SOCKET bounds (connect / read / retry policy) are in the key too:
+# a different read bound is a different connection, and reusing one across that
 # difference would silently apply another lane's budget (#2969's property).
+# ⛔ `db` and `protocol` are NOT part of the identity, and saying they were
+# (an earlier cut of this comment did) would be coverage that does not exist:
+# the vendor pins `db=0` inside `falkordb.FalkorDB.__init__` and this seam never
+# passes `protocol` at all.
 #
 # ⛔ CLOSING A PROJECTION DOES NOT CLOSE A SHARED CONNECTION. `close()` is a
 # pool `disconnect()`, so a per-request close would drop every other in-flight
@@ -480,8 +484,14 @@ def shared_server_client(host, port, *, username=None, password=None,
     global _EXIT_HOOK_REGISTERED
     from falkordb import FalkorDB
 
-    bounds = _bounded_server_socket_kwargs()
-    key = _shared_server_client_key(host, port, username, password, ssl, bounds)
+    #: ⛔ NOT `bounds`: the #3065 static scan (`tests/test_bounded_raw_clients_3065.py`)
+    #: recognises a bounded construction as a literal `socket_timeout=` or a `**`
+    #: spread whose source names `socket_kwargs`. This spread IS the resolver's
+    #: output, so naming the local for what it is keeps that scan reading the
+    #: site instead of having to be taught about this one.
+    socket_kwargs = _bounded_server_socket_kwargs()
+    key = _shared_server_client_key(host, port, username, password, ssl,
+                                    socket_kwargs)
     with _SHARED_SERVER_LOCK:
         client = _SHARED_SERVER_CLIENTS.get(key)
     if client is not None:
@@ -489,14 +499,28 @@ def shared_server_client(host, port, *, username=None, password=None,
 
     client = guarded_client(FalkorDB, host=host, port=port,
                             username=username, password=password,
-                            ssl=ssl, **bounds)
+                            ssl=ssl, **socket_kwargs)
     with _SHARED_SERVER_LOCK:
         winner = _SHARED_SERVER_CLIENTS.get(key)
         if winner is not None:      # a concurrent miss published first
             _disconnect_quietly(client)
             return winner
         if len(_SHARED_SERVER_CLIENTS) < _SHARED_SERVER_CLIENTS_CAP:
-            setattr(client, _SHARED_CLIENT_MARKER, True)
+            try:
+                setattr(client, _SHARED_CLIENT_MARKER, True)
+            except AttributeError:
+                # ⛔ A `cypher_guard._GuardedClientProxy` carries `__slots__`
+                # (`_client`, `execute_command`, `__weakref__`) and no
+                # `__dict__`, so it CANNOT hold the ownership marker. The seam
+                # returns that proxy whenever the base client is a duck-typed
+                # factory rather than a class (`cypher_guard.guarded_client_class`,
+                # which measured tests exercise with a `MagicMock`). Publishing a
+                # client that cannot be marked would hand the projection a
+                # `_db_shared = False` it cannot read — and, worse, the raise
+                # itself would be a hard error INSIDE every such construction.
+                # Leaving it uncached is the documented over-cap semantics: the
+                # projection owns it, so `close()` disconnects it.
+                return client
             _SHARED_SERVER_CLIENTS[key] = client
             if not _EXIT_HOOK_REGISTERED:
                 atexit.register(_disconnect_all_shared)
