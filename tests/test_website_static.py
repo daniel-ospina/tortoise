@@ -17759,9 +17759,11 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 # `…:fullscreen)\!important` has `)` before it, so it CONTINUES
                 # nothing and starts nothing: Chrome drops the rule, and it is
                 # fatal.
-                # ⛔ AND INSIDE A FORGIVING SCOPE IT IS ALWAYS FATAL (#15049
-                # review 37, P1, MEASURED — an earlier cut exempted the scope and
-                # that was a FALSE PASS). In
+                # ⛔ AND A SCOPE WHOSE ONLY FULLSCREEN MENTION IS MALFORMED LOSES
+                # ITS GATE (#15049 review 37, P1, MEASURED — an earlier cut
+                # exempted the scope unconditionally and that was a FALSE PASS;
+                # see the `malformed and not clean` narrowing below, which is the
+                # whole condition). In
                 # `#video:is(:fullscreen!important, \!x)` Chrome KEEPS `\!x` and
                 # DROPS `:fullscreen` (`cssRules` = `#video:is(\!x)`), so the rule
                 # survives WITHOUT the fullscreen gate and crediting it certifies
@@ -17786,6 +17788,22 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 # P3, MEASURED): `\ \!x` is ONE ident (`" !x"`) and Chrome keeps
                 # the rule, so the skip must test escapeness and an escaped space
                 # counts as an ident continuation.
+                # ⛔ A BLANKED LEADING CDO IS THE PRELUDE'S START, NOT WHITESPACE
+                # (#15049 review 43, P3, MEASURED): the CDO is replaced by spaces,
+                # so `<!--\!x, #video:fullscreen` looked like "space before the
+                # escape" and was refused, while Chrome consumes the CDO and
+                # KEEPS the rule (n=1).
+                _prefix_before = structural[:index].replace("\\", "")
+                if not _prefix_before.strip():
+                    had_space = False
+                    previous = ""
+                    continues_ident = False
+                    starts_ident = True
+                    if brackets == 0 and not starts_ident:
+                        return True
+                    if enclosing:
+                        pass
+                    continue
                 had_space = False
                 escaped_space = False
                 while cursor >= 0 and structural[cursor] in " \t\n\r\f":
@@ -17804,10 +17822,12 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 # way an ident starts (§4.3.9).
                 continues_ident = escaped_space
                 if cursor >= 0 and (structural[cursor].isalnum()
+                                    or not structural[cursor].isascii()
                                     or structural[cursor] in "-_"):
                     run_start = cursor
                     while (run_start >= 0
                            and (structural[run_start].isalnum()
+                                or not structural[run_start].isascii()
                                 or structural[run_start] in "-_")):
                         run_start -= 1
                     run = structural[run_start + 1:cursor + 1]
@@ -17817,7 +17837,10 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                         first.isalpha() or first == "_" or not first.isascii()
                         or (first == "-" and bool(second) and (
                             second.isalpha() or second in "-_"
-                            or not second.isascii())))
+                            or not second.isascii()))
+                        # `-` immediately followed by the ESCAPE is one ident
+                        # (`-\!x` is Chrome n=1). The SPACED form stays fatal.
+                        or (run == "-" and cursor == index - 2))
                 # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 reviews 39,
                 # 40, 41, 42, headless Chrome `cssRules`):
                 #   no space   start of prelude, `,` `(` `#` `.` `|`
@@ -17835,7 +17858,14 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                            and structural[cursor_before] in " \t\n\r\f"):
                         cursor_before -= 1
                     before = structural[cursor_before:cursor_before + 1]
-                    starts_ident = bool(before) and before not in ",>+~("
+                    # ⛔ "FOLLOWS A COMPOUND" IS CHECKED, NOT ASSUMED (#15049
+                    # review 43, P3, MEASURED): a sigil or operator with nothing
+                    # to attach to is NOT a compound end — `# >\!x`, `% >\!x`,
+                    # `= >\!x`, `: >\!x`, `. >\!x` and `- >\!x` are all Chrome
+                    # n=0, while `.a >\!x`, `[data-x] >\!x` and `* >\!x` are kept.
+                    starts_ident = bool(before) and (
+                        before.isalnum() or not before.isascii()
+                        or before in "-_)]*&")
                 elif had_space:
                     starts_ident = continues_ident or (
                         bool(previous) and previous in "),](&*")
@@ -19777,7 +19807,23 @@ class TestHeroVideoFullscreenLetterboxes:
                 # ⛔ AND AN ESCAPED SPACE IS AN IDENT CODE POINT, not whitespace
                 # (#15049 review 42, P3): `\ \\!x` is ONE ident, Chrome keeps the
                 # rule, and skipping it as a combinator REFUSED a valid page.
-                ("#video:fullscreen, ", "\\ \\!x", True)):
+                ("#video:fullscreen, ", "\\ \\!x", True),
+                # ⛔ A BLANKED LEADING CDO IS THE PRELUDE'S START, NOT WHITESPACE
+                # (#15049 review 43, P3): the CDO becomes spaces, so an escape
+                # right after it looked "space-preceded" and was refused while
+                # Chrome consumes the CDO and keeps the rule.
+                ("<!--", "\\!x, #video:fullscreen", True),
+                # ⛔ AND A NON-ASCII IDENT END, plus `-` immediately before the
+                # escape, are ident code points (#15049 review 43, P3): Chrome
+                # keeps `😀\\!x` and `-\\!x`, while the SPACED `- \\!x` is n=0.
+                ("#video:fullscreen, ", "😀\\!x", True),
+                ("#video:fullscreen, ", "-\\!x", True),
+                # ⛔ AND "FOLLOWS A COMPOUND" IS CHECKED (#15049 review 43, P3):
+                # a sigil with nothing to attach to is n=0, a real compound is
+                # kept.
+                ("#video:fullscreen, ", "# >\\!x", False),
+                ("#video:fullscreen, ", ".a >\\!x", True),
+                ("#video:fullscreen, ", "[data-x] >\\!x", True)):
             _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
             _got = _fullscreen_object_fit_declarations(_sheet)
             if _expect_credit:
