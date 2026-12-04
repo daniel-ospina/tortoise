@@ -13286,6 +13286,11 @@ _DELTA_CLAIM_RE = re.compile(
 #: differ/change/move predicate under a `zero|no|none|nothing` quantifier. The two DECISIONS that
 #: used to live in parallel lists — negation and per-key scope — are applied to every candidate by
 #: ONE loop in `_zero_delta_claim_in`, so a claim cannot bypass them by choosing a different verb.
+#: The quantified noun every branch shares: a graph-level countable thing, optionally backticked and
+#: optionally qualified ("keys", "`durations` keys", "shared `durations` entries").
+_QUALIFIED_NOUN = (r"(?:`?\w+`?\s+){0,4}?"
+                   r"(?:keys?|rows?|entries?|values?|nodes?|lines?|registrations?)")
+
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"identical\s+to\s+`?(?:origin/)?main`?'s"
     r"|identical\s+(?:row|value)\s+for\s+(?:row|value)"
@@ -13296,8 +13301,12 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # plus a differ/change predicate, or `no difference(s)` followed by the verb/preposition that
     # makes it a comparison.
     r"|\bno\s+(?:\w+\s+){0,2}?differences?\s+(?:remain|remains|between|in|from|versus|vs)\b"
-    r"|\b(?:zero|no|none)\s+(?:\w+\s+){0,3}?(?:keys?|rows?|entries?|values?|nodes?|lines?)"
-    r"\s+differ(?:s|ing|ed)?\b"
+    # ⛔ ONE QUALIFIED-NOUN GRAMMAR, SHARED (#15138 round 14, P2): the backtick fix was applied to
+    # the `no … has a different value` branch and NOT to this one, so "zero `durations` keys
+    # differing" — the retracted sentence's own family with the noun spelled the way this block
+    # spells it — was accepted while its unbackticked control was refused. Both branches now read
+    # `_QUALIFIED_NOUN`, so they cannot drift apart one edit at a time.
+    rf"|\b(?:zero|no|none)\s+{_QUALIFIED_NOUN}\s+differ(?:s|ing|ed|ent)?\b"
     r"|\bnothing\s+(?:\w+\s+){0,3}?(?:differs?|changed|has\s+changed)\b"
     # ⛔ THE VERB FORM ONLY (#15138 round 12): `none … this change ADDS` is a sentence about file
     # membership, and a bare `chang(e|es|ed)` read its noun as a change claim and refused the LIVE
@@ -13323,11 +13332,13 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # ⛔ AND THE NEGATED-DIFFERENCE SPELLINGS (#15138 round 13, P1): "did not change" and "no key
     # has a different value" ASSERT identity, and a design that vetoes on the presence of a negator
     # can never read them — the arm now reads them as the zero-delta claims they are.
-    r"|\b(?:did|does|do|was|were|is|are|has|have)\s+not\s+(?:change[sd]?|differ(?:ed)?)\b"
+    # ⛔ AND THE ADJECTIVE (#15138 round 14, P3): "are not different from `main`'s" asserts identity,
+    # and `differ(?:ed)?` read only the verb form — one inflection away, the class rounds 12-14 name.
+    r"|\b(?:did|does|do|was|were|is|are|has|have)\s+not\s+(?:change[sd]?|differ(?:ed|ent)?)\b"
     r"|\bnothing\s+(?:`?\w+`?\s+){0,4}?mov(?:ed|es)\b"
     # ⛔ the quantified noun may be BACKTICKED (`no `durations` key`), and `\w+` does not span a
     # backtick — measured: the pattern without it was a no-op on the very fixture it was added for.
-    r"|\bno\s+(?:`?\w+`?\s+){0,4}?(?:key|row|entry|value|node)\s+has\s+a\s+different\s+value\b"
+    rf"|\bno\s+{_QUALIFIED_NOUN}\s+has\s+a\s+different\s+value\b"
     r"|\bno\s+delta\b"
     # the bare `zero differing` tail (no noun between) is the spelling the arm's own live-delta
     # fixture uses — dropping it in the consolidation made that fixture unreadable (measured).
@@ -13374,7 +13385,13 @@ _PER_KEY_QUANTIFIER_RE = re.compile(
 _POOL_SUBJECT_RE = re.compile(r"\b(?:fast_)?pool\b|\bfast_pool\(\)", re.IGNORECASE)
 #: A contrast marker between a per-key table name and the phrase means the table is the YARDSTICK,
 #: not the subject — so the sentence is a blanket claim about the other map.
-_CONTRAST_RE = re.compile(r"\b(?:unlike|but|whereas|while|although|instead)\b", re.IGNORECASE)
+#: ⛔ THE YARDSTICK REGISTER INCLUDES ANALOGY (#15138 round 14, P3): `like`, `as with` and
+#: `just as` put a per-key table in the SAME role as `unlike` — the comparison, with the map as the
+#: sentence's subject — so without them "the `durations` map, like `durations_floors`, is identical
+#: to `main`'s" was exempted as a per-key reading. `\blike\b` cannot match inside `unlike`.
+_CONTRAST_RE = re.compile(
+    r"\b(?:unlike|but|whereas|while|although|instead|like|as\s+with|just\s+as)\b",
+    re.IGNORECASE)
 
 
 def _subject_before(text: str, pos: int, window: int = 140) -> str:
@@ -13574,6 +13591,15 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "nothing about the `durations` weights moved. The pool gains TWO rows.",
         "the weights are untouched from `main`. The pool gains TWO rows.",
         "there is no delta between the two maps. The pool gains TWO rows.",
+        # ⛔ ROUND 14 (#15138): the three holes were all ONE INFLECTION OR REGISTER away from a
+        # spelling already here — the backticked quantified noun (the retracted sentence's own
+        # family), the ADJECTIVE form of a negated difference, and the ANALOGY yardstick, which
+        # plays the same role as `unlike` and so must not exempt a claim about the other map.
+        "zero `durations` keys differing in either direction. The pool gains TWO rows.",
+        "no `durations` key has a different value from `main`'s. The pool gains TWO rows.",
+        "the two `durations` maps are not different from `main`'s. The pool gains TWO rows.",
+        "the `durations` map, like `durations_floors`, is identical to `main`'s row for row. The pool gains TWO rows.",
+        "just as with `durations_floors`, the `durations` map is identical to `main`'s. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
