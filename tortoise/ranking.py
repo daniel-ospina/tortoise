@@ -1055,17 +1055,19 @@ def _superseded_below_successor(ann: list[dict], *,
     # every WHITESPACE-ONLY name collapses onto, and it is the only inert one.
     #
     # ⛔ WHY A REDUNDANT PAIR IS KEPT WHEN THE FAMILY ALLOWLIST WAS DELETED
-    # (asked, so stated): the allowlist protected NOTHING — the key already gives
-    # every family its own namespace, so no input could reach the difference, and a
-    # guard nothing can red is exactly the vacuous pin this module has paid for.
+    # (asked, so stated): the allowlist changed no OUTPUT on any page a read path
+    # can BUILD — the key scopes a match to one family AND nothing writes a string
+    # carrier on a point row (the reason at the top of this block, which is why the
+    # key alone would not have been enough) — so no REACHABLE page reached it. That
+    # is a statement about REACHABILITY on this head, not a rule about guards: the
+    # self-naming guard ~30 lines below is kept while being red-proof over 30 000
+    # random pages, because there it protects against a FUTURE placement body rather
+    # than describing a present one. The distinguishing question is "does its
+    # removal change any OUTPUT, now or under a plausible next body?", not "can a
+    # test red it".
     # This pair DOES move output: remove both and the wrong-row move returns, which
     # is a measured red. Each half here blocks a real match too — it is only the
-    # COMBINATION that is over-determined. ⛔ NOT A GENERAL RULE: ``ranking.py``'s
-    # own self-naming guard, ~30 lines below, is kept while being red-proof over
-    # 30 000 random pages, because there the guard protects against a FUTURE
-    # placement body rather than documenting a present one. The distinguishing
-    # question is "does its removal change any OUTPUT, now or under a plausible next
-    # body?", not "can a test red it".
+    # COMBINATION that is over-determined.
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):
