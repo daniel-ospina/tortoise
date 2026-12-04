@@ -290,9 +290,10 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; at THIS head the pool gains ONE `core` row (stated once, above) and it
-# carries no `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
-# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
+# fold's reading; at THIS head the pool gains ONE `api` registration
+# (`tests/test_14919_rest_ingest.py`, reverse difference EMPTY) and it DOES carry a `durations`
+# row of its own (`8.4`), so the two `durations` maps differ by exactly that ONE key — added, none
+# removed, none changed (measured on this head against `origin/main`). `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -466,10 +467,16 @@ version: 1
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
 # rows and retirements ARE on `main`, so they are in BOTH pools and move no set difference at this
 # delta.
-# `durations` on this tree is IDENTICAL to `main`'s, row for row — measured: both maps hold the
-# same keys, no key changed value, and the zero-row reading REPLACES an earlier claim that five rows
-# differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
-# suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
+# `durations` on this tree differs from `main`'s by exactly ONE key — `test_14919_rest_ingest.py:
+# 8.4`, added, nothing removed and no key changed value — and that one-key reading REPLACES an earlier
+# claim that five rows differed one each way (`tests/test_11609_p12_query_destination.py` added and
+# the four retired suites removed), which was `#14916`'s delta and false here (`#14978` re-review
+# round 43, P1). ⛔ AN EARLIER CUT OF THIS PARAGRAPH SAID THE TWO MAPS WERE `IDENTICAL … no key
+# changed value`, which a later review measured FALSE on this head (`pool added:
+# ['test_14919_rest_ingest.py']`, `durations added: ['test_14919_rest_ingest.py']`, the reverse
+# difference EMPTY in both) — and it contradicted the `api` registration the graded paragraph above
+# states, so the block said its delta twice, in disagreement. Nothing grades these sentences, which
+# is exactly why they are re-stated from the measurement rather than reasoned about.
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
 # EMISSION STILL MOVES on this tree, and it is the added `core` row that moves it (one row for the

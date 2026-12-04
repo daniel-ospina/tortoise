@@ -35424,17 +35424,25 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
 
     Response matrix: no/invalid credential → 401; key lacking `graphs:write` → 403
     INSUFFICIENT_SCOPE; unknown / foreign / not-held graph → 404 GRAPH_NOT_FOUND;
-    credential namespace drift → 403 GRAPH_MISMATCH; body over the wire cap → 413;
-    malformed or out-of-vocabulary body → 422 with the failing field and a fix;
-    Phase-1 bundle violations → 422 ERR_BUNDLE_INVALID listing ALL of them;
-    quota gate → 402; ok graph that resolved to the `"default"` SENTINEL rather than a
-    stable id → 409 INGEST_TARGET_UNRESOLVED (the record's `(org_id, graph_id)` FK
-    cannot hold the sentinel — `POST /v1/graphs/{id}/promote` mints the row; #15164
-    review finding 3); Phase-2 partial commit → 409 INGEST_PARTIAL_COMMIT with the
-    `batch_id` — ⛔ THE TWO 409s ARE NOT INTERCHANGEABLE: `INGEST_TARGET_UNRESOLVED`
-    wrote NOTHING (re-submitting is pointless until the target is promoted), while
-    `INGEST_PARTIAL_COMMIT` wrote PART of the bundle (the caller audits it and
-    re-sends only the remainder); success → 200 with the SDK's own envelope.
+    a ref that matches MORE THAN ONE graph → 409 INGEST_TARGET_AMBIGUOUS carrying
+    `candidates` (nothing written — re-submit with one of those ids/stable ids/
+    namespaces; the route never picks one); credential namespace drift → 403
+    GRAPH_MISMATCH; body over the wire cap → 413; malformed or out-of-vocabulary
+    body → 422 with the failing field and a fix; Phase-1 bundle violations → 422
+    ERR_BUNDLE_INVALID listing ALL of them; quota gate → 402; a graph that resolved
+    to the `"default"` SENTINEL rather than a stable id → 409
+    INGEST_TARGET_UNRESOLVED (the record's `(org_id, graph_id)` FK cannot hold the
+    sentinel — `POST /v1/graphs/{id}/promote` mints the row); the control plane
+    unreadable while resolving the target or while filing the record → 503 (never a
+    silent skip: the write is refused rather than filed under a guessed tenant);
+    the writer refusing the bundle after validation → 422 INGEST_REFUSED with the
+    reason; Phase-2 partial commit → 409 INGEST_PARTIAL_COMMIT with the `batch_id`;
+    ⛔ THREE 409s, AND THEY ARE NOT INTERCHANGEABLE — a client that folds them
+    together takes the wrong next step in two of the three cases:
+    `INGEST_TARGET_AMBIGUOUS` wrote NOTHING and the fix is the `candidates` list;
+    `INGEST_TARGET_UNRESOLVED` wrote NOTHING and the fix is `promote`;
+    `INGEST_PARTIAL_COMMIT` wrote PART of the bundle, so the caller audits it and
+    re-sends only the remainder. Success → 200 with the SDK's own envelope.
     """
     _require_scope(org, "graphs:write", "ingest")
     org_id = org.get("org_id")
