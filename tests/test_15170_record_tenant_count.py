@@ -1688,7 +1688,10 @@ def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
     Nothing else reads this file, which is why it drifted twice; this is the
     leg the comparable (a rustdoc doctest, which executes the fenced example)
     would have provided. Polarity both ways: the comment must name the record
-    axis, and any mention of a node count must FORBID it.
+    axis, and every mention of a node count must be SCOPED to the six labels —
+    an unqualified "a node count is smaller" is the prescribing form the
+    `_FORBIDS` arms elsewhere in this file red (an all-labels count can exceed
+    the record, so the unqualified claim is false half the time).
     """
     readme = (REPO_ROOT / "docs/evidence/15170-record-not-empty/README.md"
               ).read_text(encoding="utf-8")
