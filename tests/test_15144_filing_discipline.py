@@ -267,7 +267,7 @@ def test_the_pack_declared_verb_is_writable(sdk):
 def test_omitting_the_relation_infers_the_one_declared_verb(sdk):
     epic = sdk.create_entity("object", _uniq("Epic"), objectKind="dev:epic")
     issue = sdk.create_entity("object", _uniq("Issue"), objectKind="dev:issue")
-    out = sdk.link_entities(None, epic["node"]["id"], issue["node"]["id"])
+    out = sdk.link_entities("", epic["node"]["id"], issue["node"]["id"])
 
     assert out["relation_inferred"]["relation"] == "decomposesInto"
     assert out["relation_inferred"]["from_kind"] == "dev:epic"
@@ -277,7 +277,7 @@ def test_omitting_the_relation_infers_the_one_declared_verb(sdk):
 def test_an_undeclared_pair_names_the_verbs_that_are_declared(sdk):
     """Rule 2's third part: a refusal that names a correction, not a shrug."""
     with pytest.raises(ValueError) as exc:
-        sdk.link_entities(None, "no-such-node-1", "no-such-node-2")
+        sdk.link_entities("", "no-such-node-1", "no-such-node-2")
     message = str(exc.value)
     assert "refused" in message
     assert "relation=" in message, "the repair must be stated"

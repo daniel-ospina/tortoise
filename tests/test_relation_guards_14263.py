@@ -115,7 +115,12 @@ def _produced_outcomes() -> set[str]:
     return {
         value for name, value in vars(rg).items()
         if name.isupper() and isinstance(value, str)
-        and not name.startswith(("ABSTAIN_", "RULE_"))
+        # `PLAN_*` (#15144) are the DECLARED-WRITE-PLAN states (`declared-writable`
+        # / `declared-no-path` / `declared-ambiguous`) — a *what the declaration
+        # licenses*, not a verdict about a pair — so they are excluded on the same
+        # ground as `ABSTAIN_*`: the contract this pin grades is the PAIR leg's
+        # outcome vocabulary.
+        and not name.startswith(("ABSTAIN_", "RULE_", "PLAN_"))
     }
 
 
@@ -695,17 +700,25 @@ class TestDoors:
         """
         product = _obj(sdk, "P", "product-strategy:product")
         feature = _obj(sdk, "F", "product-strategy:feature")
+        # ⚠️ #15144 RETARGETED this test. It used to call `blocks`, which the
+        # packs DO declare (pm:card -> pm:card, mechanism IMPL): that verb is now
+        # WRITTEN through its declared mechanism, so the case it pinned no longer
+        # refuses. The refusal is still the right answer for a verb the packs do
+        # NOT declare, and that is what is asserted here.
         with pytest.raises(ValueError) as exc:
-            sdk.link_entities("blocks", product, feature)
+            sdk.link_entities("frobnicates", product, feature)
         message = str(exc.value)
         # (2) exactly what failed
-        assert "Unknown predicate: blocks" in message
+        assert "Unknown predicate: frobnicates" in message
         # (3) exactly what to do — the accepted vocabulary …
         assert "hasPart" in message and "dependsOn" in message
-        # … and the doors that record a DOMAIN verb
-        assert "create_operator" in message
-        assert "create_direct_edge" in message
-        assert "label=" in message
+        # … and the door that records a DOMAIN verb. ⛔ NOT `create_operator` /
+        # `create_direct_edge`: both are RETIRED from the approved surface
+        # (#12901), so naming them would be a third part the caller cannot
+        # perform (AX Rule 2's admission test — #15144).
+        assert "link_entities" in message
+        assert "create_operator" not in message
+        assert "create_direct_edge" not in message
 
     def test_the_REFUSAL_names_the_token_the_CALLER_wrote(self, sdk):
         """Round-3 review, P3 — a refusal must quote the caller, not our spelling.
@@ -720,14 +733,18 @@ class TestDoors:
         """
         epic = _obj(sdk, "E", "dev:epic")
         issue = _obj(sdk, "I", "dev:issue")
-        for asked in ("CONTAINS", "BLOCKS"):
+        # ⚠️ #15144 RETARGETED: a DECLARED verb (including a re-spelled one) is
+        # now written through its declaration and never reaches this refusal, so
+        # the token-echo property is pinned on an UNDECLARED verb — the only
+        # shape that still refuses.
+        for asked in ("FROBNICATE", "QUUXES"):
             with pytest.raises(ValueError) as exc:
                 sdk.link_entities(asked, epic, issue)
             message = str(exc.value)
             assert message.startswith(f"Unknown predicate: {asked}"), (
                 f"the refusal must name what the caller wrote, not our "
                 f"spelling of it; got {message.splitlines()[0][:80]!r}")
-            assert "create_operator" in message, (
+            assert "link_entities" in message, (
                 "the corrective tail must survive the token rewrite")
 
     def test_the_direct_edge_door_reads_the_LABEL_not_the_mechanism(self, sdk):

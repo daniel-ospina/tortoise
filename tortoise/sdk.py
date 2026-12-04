@@ -17402,7 +17402,6 @@ class TortoiseSDK:
     def _create_point(self, kind: str, content: str, *, is_episodic: bool | None = None,
                       credibility: str | int | float | None = None,
                       claim_class: str | None = None,
-                      _identity_out: dict | None = None,
                       **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -17900,21 +17899,6 @@ class TortoiseSDK:
                     len(_key_hits), _supplied_key, kind, _key_hits, _key_hits[0])
             if existing_id:
                 pid = existing_id
-                # #15144 / S3: report the FOLD rather than leaving the caller to
-                # infer it. `_identity_out` is a private out-param because a
-                # dedup hit has several return points below and none of them may
-                # lose the fact — the caller sees the id it already had.
-                if _identity_out is not None:
-                    _identity_out.update(
-                        outcome="merged",
-                        id=existing_id,
-                        node="Point",
-                        basis=(
-                            "a Point already held this claim's identity, so the "
-                            "write folded onto it instead of minting a second "
-                            "(#6110: the identity is (pointKind, content_hash), "
-                            "plus (pointKind, key) when a key is supplied)"),
-                    )
                 # ── #7819 + #10368: a dedup hit must not WRITE onto a dead claim
                 # The check sits at the TOP of this branch because the fold has
                 # two write legs and only one of them is `update_point`: the
@@ -23037,8 +23021,7 @@ class TortoiseSDK:
                        "which is PROSE about the mechanism, not a meaning",
     }
 
-    def link_entities(self, relation: str | None = None, from_id: str | None = None,
-                      to_id: str | None = None, *,
+    def link_entities(self, relation: str, from_id: str, to_id: str, *,
                       operator: bool | None = None,
                       direction: str | None = None,
                       confidence: float | None = None,
@@ -23102,10 +23085,14 @@ class TortoiseSDK:
         not perform — the admission test in ``docs/ax/ax-principles.md`` §1 Rule 2.
         The door now routes the verb itself. Two spellings of the same intent:
         name the verb (the declaration fixes mechanism + meaning + path, and the
-        reply echoes ``relation_write``), or OMIT it and name only the two nodes —
-        when the declarations offer exactly ONE verb for the pair it is used and
-        echoed as ``relation_inferred``. An ambiguous or empty pair is refused
-        WITH the candidates named, which is a correction the caller can act on.
+        reply echoes ``relation_write``), or state no verb and name only the two
+        nodes — when the declarations offer exactly ONE verb for the pair it is
+        used and echoed as ``relation_inferred``. An ambiguous or empty pair is
+        refused WITH the candidates named, which is a correction the caller can
+        act on. ⚠️ On a surface whose schema REQUIRES the field (the MCP tool
+        ``tortoise_link_entities`` does), "no verb" is spelled ``relation=""`` —
+        a blank string is the standard spelling of "not stated", and the reply
+        still echoes which verb the declaration supplied.
 
         ``operator`` is the ONE explicit override: it exists because IMPL/NAND is
         the only relation with two legitimate storages (with or without a
@@ -59013,8 +59000,7 @@ class TortoiseSDK:
             **({"provenance_gaps": [_source_gap]} if _source_gap else {}),
             **_merge_advisories(
                 ({} if _source_spec or _source_gap else
-                 self._provenance_advisory(node, props, entity_type=t,
-                                           sourced=False)),
+                 self._provenance_advisory(node, props, entity_type=t)),
                 _kind_layer_advisory(
                     _layer_note, _written_id, name=name)),
         }
@@ -59751,9 +59737,46 @@ class TortoiseSDK:
             # not acquire one: it keeps `create_point`'s default, which is what
             # the door did.
             props.setdefault("dedup", True)
+        # ── #15144 / S3: which did this write do? ─────────────────────────
+        # Asked BEFORE the write, through the SAME resolver the writer uses
+        # (`_resolve_dedup_hit`, #2892), so the reply can say `merged` and the
+        # two can never disagree about the identity rule. ⛔ COST: one indexed
+        # lookup (`content_hash` + pointKind, plus `key` when supplied) on a
+        # write that ASKED for dedup, and none otherwise — deliberately not an
+        # out-param on `_create_point`, because that door's call shape is
+        # itself pinned ("the arm carries the door's own props and invents
+        # nothing"), and one extra indexed read is the cheaper side of that.
+        if props.get("dedup"):
+            _supplied_key = props.get("key")
+            _hit_id = None
+            try:
+                _hit_id, _key_hits = self._resolve_dedup_hit(
+                    name, pointKind=point_kind,
+                    key=(_supplied_key if isinstance(_supplied_key, str)
+                         and _supplied_key.strip() else None))
+            except Exception as _probe_exc:  # noqa: BLE001 — never fail the write
+                # I1: an identity check that did not RUN is not a `minted`.
+                _point_identity.update(
+                    outcome="unresolved",
+                    node="Point",
+                    basis=(
+                        "the identity check could not run "
+                        f"({_probe_exc.__class__.__name__}), so this reply does "
+                        "NOT assert that the write minted a new Point (I1)"),
+                )
+            if _hit_id:
+                _point_identity.update(
+                    outcome="merged",
+                    id=_hit_id,
+                    node="Point",
+                    basis=(
+                        "a Point already held this claim's identity, so the "
+                        "write folded onto it instead of minting a second "
+                        "(#6110: the identity is (pointKind, content_hash), "
+                        "plus (pointKind, key) when a key is supplied)"),
+                )
         point = self._create_point(
-            point_kind, name, is_episodic=is_episodic,
-            _identity_out=_point_identity, **props)
+            point_kind, name, is_episodic=is_episodic, **props)
         # `_point_identity` is filled by the dedup branch; absent means the write
         # minted. Either way the reply SAYS which (I1: an unresolved identity is
         # never asserted new — and a resolved one is never reported as new).

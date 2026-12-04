@@ -149,11 +149,18 @@ class TestTheArmDispatches:
         assert not recorder.calls, "a refused call still wrote"
 
     def test_the_arms_answer_in_the_containers_shape(self, bare_sdk):
-        """`{node, nudges}` — the same reply every other arm gives."""
+        """`{node, nudges}` plus the container's receipts — never a flat dict.
+
+        ⚠️ #15144 ADDED `identity` and `connections` to every write reply (S3
+        says which the door did; S5 carries the two connect jobs as structure),
+        so the exact-key-set pin is widened by exactly those two — and the pin
+        stays exact on purpose: a third key appearing here should still red this
+        test and force a decision.
+        """
         sdk, _recorder = bare_sdk
         for reply in (sdk.create_entity("point", "a claim"),
                       sdk.create_entity("diary", "e", props={"authoredBy": "a"})):
-            assert set(reply) == {"node", "nudges"}, reply
+            assert set(reply) == {"node", "nudges", "identity", "connections"}, reply
             assert reply["node"]["id"] == "pt-fixed"
 
 
