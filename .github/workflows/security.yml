@@ -4,8 +4,8 @@
 #   `python-ci-gate` is already this repo's critical path. Every job here is
 #   INDEPENDENT of the test suite — it needs a checkout and nothing else — so as a
 #   separate workflow it runs in parallel with `python-ci` and adds no serial time
-#   to a PR. It also keeps the security surface reviewable in one 100-line file
-#   instead of a 5,831-line one.
+#   to a PR. It also keeps the security surface reviewable in one file instead of
+#   adding another leg to the 5,831-line `python-ci.yml`.
 #
 # WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
 # REQUIREDNESS BELOW: detecting is not blocking, and NONE of these three jobs can block a

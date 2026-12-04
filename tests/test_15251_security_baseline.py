@@ -1,19 +1,19 @@
-"""#15251: the security baseline's two load-bearing claims, pinned as BEHAVIOUR.
+"""#15251: the security baseline's three load-bearing claims, pinned as BEHAVIOUR.
 
-`.github/workflows/security.yml` carries ~40 lines of executable shell whose whole purpose is to
+`.github/workflows/security.yml` carries the executable shell whose whole purpose is to
 stop a *green scan that looked at nothing*, and `pyproject.toml` carries a band of 22 `S` (bandit)
-ids whose whole purpose is to fire the day the guarded construct reappears. Both were **claims in
-a PR body**, not assertions in the tree: `rg -n 'security\\.yml|gitleaks' tests/ tools/ config/`
+ids whose whole purpose is to fire the day the guarded construct reappears. Both artefacts were
+**claims in a PR body**, not assertions in the tree: `rg -n 'security\\.yml|gitleaks' tests/ tools/ config/`
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-TWO behaviours, so TWO tests (the #15256 granularity rule: one test per functionality, at the
+THREE behaviours, so THREE tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
 
 1. **The scan step's verdict is honest about what it scanned.** The step's own `run:` body is read
    out of the workflow and EXECUTED under `bash -euo pipefail` in a throwaway git repo with a stub
    `gitleaks` on `PATH`, because a substring assertion stays green with
-   `if [ "$scanned" -lt 1 ]; then` changed to `if false; then` — the exact mutation that re-opens
+   `if [ "$commits" -lt 1 ]; then` changed to `if false; then` — the exact mutation that re-opens
    the false PASS. The stub reproduces gitleaks 8.30.1's measured shape (an unusable endpoint and
    an empty range both exit 0 with `0 commits scanned`), and the assertion is on the STEP's exit
    code, message and the range it handed to gitleaks.
