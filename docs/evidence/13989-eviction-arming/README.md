@@ -1,3 +1,14 @@
+---
+title: "#13989 — arming the projection eviction: what would happen, measured"
+type: evidence
+domain: platform
+doc_status: final
+created: 2026-12-03
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph
+aboutObjects: "#13989, `tools/projection_eviction_shadow.py`, `tools/test_lane.py`, projection eviction, `measurement.json`"
+---
+
 # #13989 — arming the projection eviction: what would happen, measured
 
 **Verdict: NOT ARMED.** This directory is the evidence. It was produced on a
