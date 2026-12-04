@@ -120,7 +120,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `is_constraint_provenance_label`), and replaces ONE line — `if label not in declared:` —
     # with 13 (the narrowed `undeclared_relation` exemption), i.e. `+12`. So every address in
     # the band BELOW that replaced line rotates `+28` and every address ABOVE it rotates
-    # `+28+12 = +40`, which is this branch's WHOLE net insert.
+    # `+28+12 = +40`, which is `main`'s `#15108` (`33a6e2739a798`) whole insert — this branch inserts NOTHING into
+    # `tortoise/sdk.py` (`git diff --numstat origin/main...HEAD -- tortoise/sdk.py` prints nothing).
     # ⛔ NO ABSOLUTE LINE NUMBER IS TYPED HERE, and that is deliberate: two earlier cuts of this
     # note did type them and BOTH were refuted within a merge — one said `+57` and blamed 13
     # lines of "inherited staleness", the next said `+44` and blamed 4, because each added a
@@ -404,8 +405,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
     # measured here — `#15142` re-pointed it to `:31388`, which IS `def list_knowledge(` at that
-    # head, and THIS tree carries it further still — the `+28` this PR inserts plus `main`'s
-    # `_whole_limit` block put the def at `:31593` (`grep -n 'def list_knowledge(self, kind: str =
+    # head, and THIS tree carries it further still — the `+28` `main`'s `#15108` (`33a6e2739a798`) inserted plus `main`'s
+    # `_whole_limit` block (`c54317769ed51`, `#15109`) put the def at `:31593` (`grep -n 'def list_knowledge(self, kind: str =
     # "claim", *,'` at this head),
     # so the row is pinned there. Pinned by content so the next re-point reds instead of shipping.
     (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31593`)", _SDK, 31593,
