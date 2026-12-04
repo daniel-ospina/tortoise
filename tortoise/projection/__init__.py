@@ -397,8 +397,23 @@ def _reinit_shared_server_state_after_fork() -> None:
     ⛔ A `threading.Lock` is not reset by `fork()`: a child forked while another
     thread held `_SHARED_SERVER_LOCK` inherits it HELD, with no thread left to
     release it, so the child's first host-lane projection blocks forever. The
-    map is the mirror problem — its entries are the PARENT's pooled sockets, and
-    a child must not reuse or close them (closing would close the parent's).
+    map is the mirror problem — its entries are the PARENT's pooled sockets and
+    a child must not REUSE them.
+
+    ⛔ "OR CLOSE THEM — THAT WOULD CLOSE THE PARENT'S" IS FALSE, and a reviewer
+    measured it (cycle 6): a forked child's `close()` decrements the child's own
+    descriptor and does NOT close the parent's socket (measured with a
+    `socketpair`: the child closed both inherited fds, the parent's send/recv
+    still worked), and redis 7.4.1's `Connection.disconnect` only issues the
+    `shutdown(SHUT_RDWR)` that WOULD reach the parent when
+    `os.getpid() == self.pid` — which is the parent's pid in a child, so it is
+    skipped there too. The map is left alone for the reason that actually holds:
+    closing would take the pool's own lock inside `after_in_child`, which is
+    exactly the fork-held-lock hazard this hook exists to close.
+    ⇒ THE RESIDUAL, STATED: a child inherits up to `_SHARED_SERVER_CLIENTS_CAP`
+    (16) open descriptors for its whole lifetime and never closes them. A child
+    that is long-lived and repeatedly forked should not inherit this pool at all;
+    that is a separate decision from making the fork safe.
 
     Every module-global lock added by this package registers the hook
     (`log.py`, `monitoring.py`, `embedded_lifecycle.py`, `projection_worker.py`);
