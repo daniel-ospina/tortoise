@@ -645,13 +645,41 @@ def test_the_entry_points_rows_keep_their_exact_key_set():
 
 
 def test_a_successor_outside_the_page_does_not_move_the_replaced_row():
-    """Page edge: the replaced row the page contains stays where it is."""
-    sdk = _sdk()
-    s, _n = _entry_point_pair(sdk)
+    """Page edge: a successor OUTSIDE the page must not drag the replaced row out.
 
-    page = sdk._suggest_entry_points(EP_QUERY, limit=1)
-    assert _ids(page) == [s], _page(page)
-    assert set(page[0]) == EP_KEYS, page[0]
+    A multi-row page whose THIRD row is the successor: with `limit=2` the
+    successor is not served, so there is nothing for the replaced claim to sit
+    below and it must keep its position. Move the constraint above the
+    `[:limit]` cut and it pushes the replaced row below a row the caller never
+    receives, then the cut drops it — one silent omission traded for another,
+    the failure `_superseded_below_successor`'s page_limit note names.
+    """
+    sdk = _sdk()
+    s, n = _entry_point_pair(sdk)
+    # A THIRD match, shorter than the successor (higher match density), so the
+    # successor lands third and the pair cannot both fit a two-row page.
+    mid = sdk._create_point("statement", "ColdPath certificate")["id"]
+
+    page = sdk._suggest_entry_points(EP_QUERY, limit=2)
+    assert _ids(page) == [mid, s], _page(page)
+    assert set(page[1]) == EP_KEYS, page[1]
+    assert n not in _ids(page), _page(page)
+
+
+def test_the_page_edge_fixture_puts_the_successor_third(_no_constraint):
+    """PREMISE for the page-edge test: unconstrained, the pair is rows 2 and 3.
+
+    Without this the page-edge assertion above could hold because the fixture
+    never had the successor below the replaced claim in the first place — a
+    constraint applied before the cut would then move nothing and the test would
+    still pass.
+    """
+    sdk = _sdk()
+    s, n = _entry_point_pair(sdk)
+    mid = sdk._create_point("statement", "ColdPath certificate")["id"]
+
+    order = _ids(sdk._suggest_entry_points(EP_QUERY, limit=5))
+    assert order == [mid, s, n], _page(sdk._suggest_entry_points(EP_QUERY, limit=5))
 
 
 def test_the_graph_ranker_arm_cannot_undo_the_order():
@@ -723,10 +751,12 @@ def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
     import tortoise.search_engine as search_engine
 
     calls: list[int] = []
+    sizes: list[int] = []
     real = search_engine.fetch_point_epistemic_state
 
     def _counting(graph, ids):
         calls.append(len(ids))
+        sizes.append(len(ids))
         return real(graph, ids)
 
     monkeypatch.setattr(search_engine, "fetch_point_epistemic_state", _counting)
@@ -756,6 +786,19 @@ def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
         "producer reads per door: "
         f"kind={kind_calls} query={query_calls} "
         f"substring={substring_calls} fallback={fallback_calls}")
+
+    # …and every read is BOUNDED by the page it serves (R1's premise). A read
+    # moved above the pool cut would keep the call count and break this.
+    assert all(n <= 10000 for n in sizes), sizes
+    assert sizes, "the read never ran, so the bound above measured nothing"
+
+    # A ONE-ROW page pays no read at all: `_superseded_below_successor` cannot
+    # act there (`if n < 2: return ann`), and `explore_connections` calls this
+    # door at `limit=1` on every walk. Measured before the gate: 33% of that
+    # call's wall time spent on a page it could never change.
+    calls.clear()
+    sdk._suggest_entry_points(EP_QUERY, limit=1)
+    assert len(calls) == 0, calls
 
 
 def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, caplog):

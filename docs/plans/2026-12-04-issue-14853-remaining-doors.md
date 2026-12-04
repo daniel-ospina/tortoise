@@ -176,12 +176,18 @@ Each step's test fails without its change (PROVE re-measures every row).
    `{id, name, kind, confidence, graph_ranking}` (pre-existing, `tests/test_ranking.py:248` stays
    green). The `_recall_gaps` asymmetry is asserted the other way (the `kind=` arm now carries
    `superseded_by`, the `query=` arm is unchanged); plus
-   `test_a_successor_outside_the_page_does_not_move_the_replaced_row` (page edge).
+   `test_a_successor_outside_the_page_does_not_move_the_replaced_row` (page edge: a
+   THREE-row page whose successor is the third row, cut to two, so the pair cannot
+   both fit) and its premise test.
 7. **Per-arm call count (R1's evidence)**: `test_each_door_reads_the_carrier_once_per_arm` wraps
    `search_engine.fetch_point_epistemic_state` and asserts `_recall_gaps(kind=)` **1**,
    `_recall_gaps(query=)` **1** (unchanged), the suggest substring arm **1**, the suggest fallback arm
-   **1** (its rows come from `_tortoise_fts_query`). This is the test that reds if a page is read
-   twice — e.g. attaching on BOTH gaps arms would take `query=` to 2.
+   **1** (its rows come from `_tortoise_fts_query`), and **0** on a ONE-row page — where
+   `_superseded_below_successor` cannot act (`if n < 2: return ann`) and `explore_connections`
+   calls this door at `limit=1` (measured at 33 % of that call's wall time before the gate was
+   added). It also asserts every recorded read is `<= limit` ids. This is the test that reds if a
+   page is read twice (attaching on BOTH gaps arms takes `query=` to 2) or if the read moves above
+   the pool cut.
 8. **Degradation is not silent** (R4): on the arms that read the carrier, a non-empty page whose map
    comes back **empty** is the producer's failure answer (`search_engine.py:7956-7959` swallows and
    returns a partial/empty map) — the door logs a warning and leaves the order untouched, the
@@ -199,8 +205,10 @@ Each step's test fails without its change (PROVE re-measures every row).
 **Risk surface** — what this change can break, each with the check that would catch it:
 - **R1 — a new read on a hot path, or the same read twice.** → the per-arm count test (§7.7),
   baseline → target: `_recall_gaps(kind=)` 0 → **1**; `_recall_gaps(query=)` 1 → **1**; suggest
-  substring arm 0 → **1**; suggest fallback arm 1 → **1**. No wall-clock leg: the counts bound the
-  I/O, and a timing bound on a shared box is flaky rather than discriminating.
+  substring arm 0 → **1**; suggest fallback arm 1 → **1**; and **0** on a ONE-row page, where the
+  constraint cannot act and `explore_connections` calls this door at `limit=1`. The same pin asserts
+  every recorded read is `<= limit` ids. No wall-clock leg: the counts bound the I/O, and a timing
+  bound on a shared box is flaky rather than discriminating.
 - **R2 — the constraint HIDES the replaced claim instead of reordering it.** → every ordering test
   asserts both ids are still **served** plus an index relation, never presence alone; the page-edge
   pin fails if a row is dragged out of the page. Door 2b's page is two rows by construction (§7.4).
@@ -213,7 +221,9 @@ Each step's test fails without its change (PROVE re-measures every row).
   (fail-open) but never a silent claim that nothing was superseded.
 - **R5 — the constraint runs before the page cut, or before the `graph_ranker` rerank, so a later
   pass undoes it.** → every call site is after its `[:limit]`; the page-edge pin reds if moved above
-  the cut, the stub-ranker pin if moved above the rerank — and the fallback arm's own confidence
+  the cut (measured: moving the cut BELOW the constraint reds it, and the page-edge fixture is a
+  three-row page cut to two so the pair cannot both fit), the stub-ranker pin if moved above the
+  rerank — and the fallback arm's own confidence
   re-sort (`sdk.py:45736`) runs **inside** the fallback block, i.e. **UPSTREAM** of the ordering call,
   which is exactly why the call must sit after `graph_ranker.rerank` (`:45740-45741`).
 - **R6 — the doors diverge from the six already-wired ones** (a second carrier shape, a second

@@ -45644,7 +45644,14 @@ class TortoiseSDK:
         """Entity resolution — NL query → matching entities from the graph.
 
         String match on content (Cypher CONTAINS) + embedding fallback.
-        Returns [{id, name, kind, confidence}] sorted by confidence DESC.
+        Returns [{id, name, kind, confidence}] sorted by confidence DESC
+        — **with one deliberate exception** (#14853): a replaced claim is placed
+        BELOW the claim that replaced it, so a page holding such a pair is not
+        strictly confidence-descending (measured: the replaced row at 0.6026
+        below its successor at 0.5435). The epistemic-currency axis outranks the
+        score, the same divergence ``_tortoise_fts_query``'s ``order_by`` note
+        documents for its own page; the carrier that drives it is INTERNAL and is
+        never a served key (this surface's row contract is the four keys above).
         kind_filter filters by n.pointKind.
         graph_ranker: optional GraphRanker (tortoise.ranking) to rerank the
         results with graph signals (persisted EP confidence, connectivity,
@@ -45705,7 +45712,12 @@ class TortoiseSDK:
         # a second denormalised copy. The carrier is used for the ORDER ONLY and
         # is removed again before the return (the row contract below is four
         # keys); the fallback arm carries it through its own literal instead.
-        if results:
+        # ⛔ `len(results) > 1` is not an optimisation, it is the same boundary
+        # `_superseded_below_successor` draws itself (`if n < 2: return ann`): a
+        # one-row page has nothing to order against, and this door is called at
+        # `limit=1` by `explore_connections` (`sdk.py:31717`) — measured, the
+        # read was 33% of that call's wall time for a page it cannot change.
+        if len(results) > 1:
             from .search_engine import fetch_point_epistemic_state
             _pids = [r["id"] for r in results if r.get("id")]
             _pstate = fetch_point_epistemic_state(proj.g, _pids) if _pids else {}
@@ -51933,7 +51945,7 @@ class TortoiseSDK:
         #     returned row: the ``query=`` arm already serves it, so gaining it
         #     here is in-contract (``SearchResult`` shape, present-only —
         #     ``search_engine.py:2200-2201``).
-        if not query and ranked:
+        if not query and len(ranked) > 1:
             from .search_engine import fetch_point_epistemic_state
             _gids = [r["id"] for r in ranked if r.get("id")]
             _gstate = fetch_point_epistemic_state(proj.g, _gids) if _gids else {}
