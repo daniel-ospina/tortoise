@@ -2158,9 +2158,9 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
     the numbers the document carried and missed `#15136`'s `+4` `sdk.py` insert (and
     never re-derived the `live.py` pair at all).
-    `test_the_move_lists_own_document_cites_name_the_lines_that_carry_it` pins all
-    four by content, so this copy can no longer rot silently while the document's
-    copy stays graded), the eighth, whose `Args:` block for
+    `test_the_move_lists_second_copy_cites_the_lines_that_carry_document` pins all
+    four by content AND by address, so this copy can no longer rot silently while
+    the document's copy stays graded), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
@@ -2169,8 +2169,9 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     working: the census landed, this check reddened, and §5 was re-measured instead
     of the number being quietly widened or the guard loosened.
 
-    ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE, and nothing executes it —
-    the three pins read the four FIGURES, not this sentence (measured: this docstring
+    ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
+    the four FIGURES, and the address pin below reads the four addresses above — but
+    nothing reads this narrative (measured before that pin existed: this docstring
     still said "four moves" while §5 and the tree said five, and 47 tests passed).
     It is updated by hand at the same time as §5, and that is the whole reason it is
     spelled out here with per-file arithmetic rather than summarised: a reader can
@@ -2362,7 +2363,8 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     )
 
 
-#: The four `:Document` lines §5's move list names, as `(file, line, fragment)`.
+#: The four `:Document` lines §5's move list names, as
+#: `(file, line, fragment, statement)`.
 #:
 #: The move-list docstring above is §5's hand-maintained SECOND COPY — its own words —
 #: and, unlike the document's copy, no row graded it. That is how it shipped citing
@@ -2371,11 +2373,19 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #: was green over the document's correct `:38315`/`:38357`/`:1390`/`:1400`. Pinned BY
 #: CONTENT, the way that table grades the document's copy: the number is a claim about
 #: a line, so what is checked is the line.
-_MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str], ...] = (
-    ("tortoise/sdk.py", 38315, "``:Document`` node)."),
-    ("tortoise/sdk.py", 38357, "``:Document`` node)."),
-    ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through"),
-    ("tortoise/live.py", 1400, "for what a ``:Document``/"),
+#:
+#: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
+#: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
+#: `:38315` and `:38357` each occur TWICE in that paragraph (the move-list sentence and
+#: the "re-measured" recap), so reverting the move-list mention to `:38311` while
+#: leaving the recap intact kept the first version of this pin GREEN. The statement
+#: names the mention that belongs to the move, by its owner where the address is
+#: abbreviated.
+_MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
+    ("tortoise/sdk.py", 38315, "``:Document`` node).", "`tortoise/sdk.py:38315`"),
+    ("tortoise/sdk.py", 38357, "``:Document`` node).", "`_file_human_approval`'s `:38357`"),
+    ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
+    ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
 )
 
 
@@ -2386,11 +2396,16 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
     `record_decision` and `_file_human_approval` (the `:Document` lines are four
     below, at `:38315` and `:38357`), and `tortoise/live.py:1371,1381`, which are
-    `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and an unrelated `#:` comment (the
-    two `:Document` lines are `:1390` and `:1400`). Every suite was green: the
-    document's copy is graded by `test_12184_shifted_cites`, this file's copy by
-    nothing, and this very docstring's own text says the two "must state the same
-    addresses".
+    `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
+    that does not name the label (the two `:Document` lines are `:1390` and `:1400`).
+    Every suite was green: the document's copy is graded by
+    `test_12184_shifted_cites`, this file's copy by nothing, and this very docstring's
+    own text says the two "must state the same addresses".
+
+    The STATEMENT arm grades the mention, not just the number: a first cut asserted
+    only `f":{line}" in docstring` and stayed GREEN when the move-list mention was
+    reverted to `:38311`, because the recap below still carried `:38315` — the pair is
+    named twice by design. A review measured that, and the arm below closes it.
 
     A reader re-examining the no-regex-check decision follows these pointers as the
     evidence for the population it counts, so a wrong one sends them to prose that
@@ -2404,10 +2419,14 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
         "§5's move-list docstring is gone or was rewritten — this pin reads it; "
         "re-state the move list rather than deleting it"
     )
-    for path, line, fragment in _MOVE_LIST_DOCUMENT_CITES:
-        assert f":{line}" in docstring, (
-            f"the move list no longer states `{path}:{line}` — re-state the address "
-            "rather than dropping it, or move this table in the same commit"
+    for path, line, fragment, statement in _MOVE_LIST_DOCUMENT_CITES:
+        mentions = docstring.count(f":{line}")
+        assert statement in docstring, (
+            f"the move list no longer states {statement} for `{path}:{line}` — the "
+            "ADDRESS the move belongs to must be named; a bare "
+            f"`:{line}` check cannot see this, because the paragraph names that "
+            f"number {mentions}x. Re-state the address rather than dropping it, or "
+            "move this table in the same commit"
         )
         text = (REPO / path).read_text(encoding="utf-8").splitlines()
         assert line <= len(text), (
