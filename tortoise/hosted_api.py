@@ -35291,7 +35291,18 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise
-    candidates = [r for r in rows if r.get("status") != "deleted"]
+    # ⛔ THE FILTER IS `mcp_auth._active`, NOT A SECOND SPELLING OF IT. It owns the two
+    # rules a `graph` argument must obey — the row is ACTIVE
+    # (`(status or "active") == "active"`, which an archived or soft-deleted registry node
+    # fails) and it does not DECLARE another workspace (`org_id in (None, org_id)`, so a
+    # future reader change cannot turn this resolution into the IDOR that rule exists to
+    # deny). Re-spelling it here as `status != "deleted"` admitted archived/pending rows
+    # and trusted the reader's org scoping, which is the drift `_active`'s own docstring
+    # names (#15164 review round 2, P2). Imported rather than copied: one rule, one
+    # implementation.
+    from tortoise.mcp_auth import _active
+
+    candidates = _active(rows, org_id)
 
     def _row(r: dict) -> dict:
         # `stable_id` first: see the docstring. A registry row carries no
