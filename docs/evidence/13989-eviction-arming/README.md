@@ -86,9 +86,10 @@ name to find its state — read it, or read the census.** Round 12 concluded it 
 "DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches
 nothing **in `tortoise/`** because the declaration carries a `: bool` annotation
 between the name and the `=`; the pattern was wrong, not the constant. (Outside
-`tortoise/` the same grep matches test monkeypatches and comments — and one
-ASSIGNMENT, `projection._HANDLE_GUARD_ENFORCES = True` in
-`tests/test_9124_declared_live_doors.py`, which is how a reader would have found
+`tortoise/` the same grep matches test monkeypatches and comments — and the
+assignment PAIR in `tests/test_9124_declared_live_doors.py`
+(`projection._HANDLE_GUARD_ENFORCES = True`, restored in a `finally`), which is how
+a reader would have found
 the home. ⛔ NO COUNT IS TYPED FOR THAT SET: this sentence is itself a match for the
 pattern, so any number written here changes the number it states — the same rot
 this file bans everywhere else.) The census is
