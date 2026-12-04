@@ -272,9 +272,15 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
         seen.append(rel_type)
         return real_read(self, op_id, claim_id, rel_type)
 
-    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL"):
+    # `**kwargs` on purpose: `_write_message` grew `raw=`/`scale=` for the
+    # #15151 non-persisting arm, and a spy with a CLOSED keyword set does not
+    # merely fail to observe the new argument — it raises TypeError inside the
+    # factor, so this pin reds on a signature change that is not its subject.
+    # `rel_type` stays EXPLICIT because it is the property under test; the
+    # remaining keywords are forwarded untouched.
+    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_write(self, op_id, claim_id, ma, mb, rel_type)
+        return real_write(self, op_id, claim_id, ma, mb, rel_type, **kwargs)
 
     monkeypatch.setattr(TortoiseEP, "_read_message", _spy_read)
     monkeypatch.setattr(TortoiseEP, "_write_message", _spy_write)

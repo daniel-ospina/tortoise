@@ -147,11 +147,14 @@ version: 1
 # `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 793.7 s (a, b, c, e, i, j) and six shards at 793.8 s (d, f, g, h, k, l), so
-# `ceil(793.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`), beside THIS
+# head's own `tests/test_15170_record_tenant_count.py` (`core`, #15198 — the `#15170`
+# tenant-count artifact: the file had no classification at all, which is the
+# `manifest-integrity` drift the registration repairs) — the verb
+# packs ten shards at 793.9 s (a, b, c, d, e, g, h, i, j, k) and two shards at 794.0 s (f, l), so
+# `ceil(794.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 793.8 = 2.0408) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.0 = 2.0403) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -11137,6 +11140,34 @@ surfaces:
   # production adapter's attribute contract — no DB, no graph, no docker, no network, no
   # model call, no provider key.
   - test_5058_provider_silent_cost.py
+  # #15170: the tenant-count artifact and the guard on it — the scoped count is
+  # scoped by `record_projection.scope_connection` (the one declaration), the
+  # raw read is kept so `raw 0 / scoped N` stays visible, and an empty record
+  # reads `EMPTY-SCOPE-UNJUDGED` rather than healthy.
+  # ⛔ Registered at all because an unlisted file reds `manifest-integrity` AND is
+  # selected by no shard — measured at this head:
+  # `tools/ci_selection.py --integrity` ->
+  # `❌ manifest drift: ['test_15170_record_tenant_count.py']`.
+  # `core` is the load-bearing row and is MEASURED, not assumed: the file pins
+  # `tools/record_tenant_count.py` and reads `tortoise.record_projection`'s
+  # `THE_RECORD_TABLES` / `NODE_TABLES`. `select(['tortoise/record_projection.py'])`
+  # answers `['core']`, so a `record_projection.py`-only diff runs it. ⛔ The
+  # `tools/` path does NOT inherit that fallback — `tools/` is a flat
+  # `NON_PYTHON_PREFIXES` entry, so `_keep_changed` DROPS it and a tool-only diff
+  # takes the docs-only early return (MEASURED: `--changed-files
+  # tools/record_tenant_count.py` -> `surfaces: []`). That gap is closed
+  # separately, not by this row: `tools/ci_selection.py` carries a `CORE_ALSO`
+  # entry for the tool, pinned by
+  # tests/test_15170_record_tenant_count.py::test_a_tool_only_diff_selects_this_pin.
+  # ⛔ The earlier cut of this comment claimed the tool "inherits the `core`
+  # fallback", which was false and is the #3261/#1349 silent-drop class restated.
+  # No `api` row: the
+  # file never imports `tortoise.hosted_api`/`tortoise.supabase_control` (the
+  # #2938 dual-membership test for an `api` row), and both of its DB faces are
+  # fakes, not the served surface.
+  # Hermetic: a fake cursor/connection pair and `tmp_path` ledgers; no DB, no
+  # graph, no docker, no network, no model call, no provider key.
+  - test_15170_record_tenant_count.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
