@@ -10693,8 +10693,8 @@ def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
     request the SDK would have served.
     """
     try:
-        from mcp.types import (CallToolRequest, ClientRequest,  # noqa: I001
-                               JSONRPCRequest, JSONRPCMessage)
+        from mcp.types import (CallToolRequest, JSONRPCRequest,  # noqa: I001
+                               client_request_adapter, jsonrpc_message_adapter)
         from pydantic import ValidationError as _PydanticValidationError
     except Exception:  # pragma: no cover - import guard, never a request failure
         return None
@@ -10710,17 +10710,26 @@ def _tools_call_rejection(raw: Any) -> list[dict[str, Any]] | None:
         ]
 
     try:
-        message = JSONRPCMessage.model_validate(raw)
+        # ⛔ MCP SDK v2 made `JSONRPCMessage` and `ClientRequest` UnionType
+        # ALIASES, so the v1 `JSONRPCMessage.model_validate(raw)` /
+        # `ClientRequest.model_validate(dumped)` calls here raised
+        # `AttributeError: 'types.UnionType' object has no attribute
+        # 'model_validate'` — swallowed by this guard's own `except Exception`.
+        # The feature was therefore OFF for EVERY body, and the tests that assert
+        # `is None` kept passing VACUOUSLY, which is why nothing noticed. v2's own
+        # way to decode these unions is the exported TypeAdapter, which returns the
+        # MEMBER model directly (there is no `.root` wrapper).
+        message = jsonrpc_message_adapter.validate_python(raw)
         # Gate 2: the transport dispatches only a REQUEST. A notification /
         # response / error body is answered 202, not "invalid params".
-        if not isinstance(message.root, JSONRPCRequest):
+        if not isinstance(message, JSONRPCRequest):
             return None
-        dumped = message.root.model_dump(by_alias=True, mode="json",
-                                        exclude_none=True)
+        dumped = message.model_dump(by_alias=True, mode="json",
+                                    exclude_none=True)
     except Exception:
         return None  # the transport owns this failure; do not pre-empt it
     try:
-        ClientRequest.model_validate(dumped)
+        client_request_adapter.validate_python(dumped)
     except _PydanticValidationError as union_exc:
         try:
             CallToolRequest.model_validate(dumped)
@@ -10814,10 +10823,25 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     try:
         from mcp.server.streamable_http import CONTENT_TYPE_JSON, CONTENT_TYPE_SSE
         from mcp.server.streamable_http_manager import DEFAULT_MAX_REQUEST_BODY_SIZE
-        from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+        # ⛔ MCP SDK v2 DELETED `mcp.shared.version` (its names moved to
+        # `mcp_types.version`) and SPLIT the list in two: the legacy transport
+        # serves `HANDSHAKE_PROTOCOL_VERSIONS`, and every other value is routed to
+        # the modern entry, which validates it itself ("the legacy version-gate is
+        # gone", `mcp/server/streamable_http.py::_validate_request_headers`).
+        # Importing the v1 module name made THIS whole `try` raise, so the guard
+        # returned False for every request — the #3656 middleware became inert and
+        # the opaque `-32602` / `data: ""` came back, which is the exact regression
+        # the tests in `tests/test_mcp_http.py::TestToolCallAdmissionBoundary` red
+        # on. Composing both lists is a SNAPSHOT of the versions v2 knows: a known
+        # version proceeds (the guard may name the rejected member), an unknown one
+        # returns False and the SDK answers — the documented safe direction.
         from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types.version import (HANDSHAKE_PROTOCOL_VERSIONS,
+                                       MODERN_PROTOCOL_VERSIONS)
     except Exception:  # pragma: no cover - never pre-empt on an import failure
         return False
+    known_protocol_versions = (*HANDSHAKE_PROTOCOL_VERSIONS,
+                               *MODERN_PROTOCOL_VERSIONS)
     if path != endpoint:  # ── the route: anything else is the router's 404
         return False
     # ── the transport's own gates, in its own order ──
@@ -10836,7 +10860,7 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     # None`), so a present-but-empty value is its 400 -- `.get(k, default)`, not
     # `or`, or an empty header would be silently upgraded to the default.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
-    if version not in SUPPORTED_PROTOCOL_VERSIONS:
+    if version not in known_protocol_versions:
         return False  # _validate_protocol_version: 400 -32600
     declared = headers.get("content-length")
     if declared is None:

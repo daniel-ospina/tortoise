@@ -831,8 +831,7 @@ class TestMCPAnnotationsContract:
 
         tools = asyncio.run(_get())
         t = tools["tortoise_list_knowledge"]
-        ro = getattr(t.annotations, "readOnlyHint",
-                     getattr(t.annotations, "read_only_hint", False))
+        ro = getattr(t.annotations, "read_only_hint", False)
         assert ro is not True, (
             "tortoise_list_knowledge's source_reliability arm writes the "
             "reliability cache — no readOnlyHint"
@@ -856,7 +855,7 @@ class TestMCPAnnotationsContract:
 
         tools = asyncio.run(_get())
         a = tools["tortoise_manage_source_trust"].annotations
-        assert getattr(a, "destructiveHint", getattr(a, "destructive_hint", False)) is True
+        assert getattr(a, "destructive_hint", False) is True
 
 
 #: ONE document. NOTE (measured, and it matters): the write path applies S0a and

@@ -963,8 +963,32 @@ def _client(provider: _BearerProvider):
     (graceful degradation for scripts).
     """
     from fastmcp.client import Client
+    from fastmcp.client.transports import http as _fastmcp_http_transport
     from fastmcp.client.transports.http import StreamableHttpTransport
     from mcp.types import Implementation
+
+    # ⛔ THE AUTH BASE IS CHOSEN BY AN IMPORTABLE-MODULE TEST, SO CHECK THE PAIRING
+    # HERE, WHERE fastmcp IS IMPORTED. The module-level `try: import httpx2` picks
+    # the base from what is INSTALLED, not from the fastmcp that will VALIDATE it —
+    # and those can disagree: the `tortoise-client` dist pins `fastmcp-slim==3.4.6`
+    # (which uses `httpx`), so a box carrying that dist plus an `httpx2` from
+    # anything else gets `_BearerProvider(httpx2.Auth)` handed to a fastmcp 3
+    # transport, which refuses it at CONNECT with `Invalid "auth" argument` — the
+    # opaque error this provider exists to have removed. Asserting here turns that
+    # into a named, immediate failure at construction. `getattr` on the transport
+    # module reads whichever fork that fastmcp itself imported.
+    _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
+                        or getattr(_fastmcp_http_transport, "httpx", None))
+    if _transport_httpx is not None and not isinstance(provider, _transport_httpx.Auth):
+        raise RuntimeError(
+            "tortoise.mcp_client: _BearerProvider subclasses "
+            f"{type(provider).__mro__[1].__module__}.Auth, but the installed "
+            f"fastmcp/environment validates `Client(auth=…)` against "
+            f"{_transport_httpx.__name__}.Auth — the provider would be refused with "
+            "`Invalid \"auth\" argument` on the first connect. This is the "
+            "fastmcp↔httpx pairing mismatch (fastmcp 4 ships `httpx2`; fastmcp 3 "
+            "uses `httpx`): install the pairing the engine pins, or teach "
+            "mcp_client._client() the installed shape.")
 
     transport = StreamableHttpTransport(url=provider.url)
     raw = Client(

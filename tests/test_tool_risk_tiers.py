@@ -726,9 +726,16 @@ class TestTheReadThroughToolsRegressionPin:
                 continue
             ann = tool.annotations
             for attr, expected in (
-                ("readOnlyHint", entry.annotations.read_only_hint),
-                ("destructiveHint", entry.annotations.destructive_hint),
-                ("idempotentHint", entry.annotations.idempotent_hint),
+                # ⛔ The v2 field names. `readOnlyHint`/`destructiveHint`/
+                # `idempotentHint` only resolve once `fastmcp` has been imported
+                # (its `_compat` module installs warn-once camelCase property
+                # shims, documented as a temporary bridge), and `getattr(…, None)`
+                # would read an absent attribute as "disagrees with the tier" — the
+                # same silent-default shape that made `tools/bridge_table.py` claim
+                # every tool was not read-only on the fastmcp 4 bump (#15311).
+                ("read_only_hint", entry.annotations.read_only_hint),
+                ("destructive_hint", entry.annotations.destructive_hint),
+                ("idempotent_hint", entry.annotations.idempotent_hint),
             ):
                 served_value = getattr(ann, attr, None)
                 if served_value is not expected:
