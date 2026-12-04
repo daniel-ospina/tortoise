@@ -86,16 +86,21 @@ def _timeout_ms(value) -> int | None:
     if value is None:
         return None
     text = str(value).strip().strip("'").strip().lower()
-    if text in ("", "default", "none"):
-        return None
-    digits = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([a-z]*)", text)
+    if text in ("default", "none"):
+        return 0                     # restores the role default: no bound at all
+    #: ⛔ The LEADING token decides, and the return value distinguishes the two
+    #: cases the model must not confuse: a well-formed non-positive value is a
+    #: REMOVAL and returns 0 (`'0s'`, `'0ms'`, `'000'` — a unit suffix does not make
+    #: zero not-zero, and treating those as unparseable shipped 24 unbounded counts
+    #: green), while a value this file cannot read returns None and changes nothing.
+    #: Trailing text is ignored, so `30000 -- a comment` is the same bound.
+    digits = re.match(r"(-?\d+(?:\.\d+)?)\s*([a-z]*)", text)
     if digits is None:
         return None
     unit = digits.group(2) or "ms"
     if unit not in _TIMEOUT_UNITS:
         return None
-    ms = int(float(digits.group(1)) * _TIMEOUT_UNITS[unit])
-    return ms if ms > 0 else None
+    return max(0, int(float(digits.group(1)) * _TIMEOUT_UNITS[unit]))
 
 
 def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
@@ -125,7 +130,7 @@ def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
         if name.strip().strip("'").lower() != "statement_timeout":
             return (None, None)
         ms = _timeout_ms(value)
-        if ms is None and value.strip().strip("'").lower() in ("0", "default", "none"):
+        if ms == 0:
             return ("clear", None)          # a REMOVAL, stated by its VALUE
         if ms is None:
             #: UNPARSEABLE is not a removal: leaving the model alone is the only
@@ -147,9 +152,8 @@ def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
         installed = re.search(r"statement_timeout\s*(?:=|to)\s*(.+?)\s*;?$", stripped)
         if installed is None:
             return (None, None)
-        raw = _resolve_binds(installed.group(1), params)
-        ms = _timeout_ms(raw)
-        if ms is None and raw.strip().strip("'").lower() in ("0", "default", "none"):
+        ms = _timeout_ms(_resolve_binds(installed.group(1), params))
+        if ms == 0:
             return ("clear", None)
         if ms is None:
             return (None, None)              # unparseable — not a removal
@@ -256,8 +260,12 @@ def _reads_record_table(sql: str) -> bool:
     """
     if _TABLE_READ_SQL.search(sql) is not None:
         return True
-    if _TABLE_ONLY_SQL(sql) is not None:            # `TABLE point` shorthand
-        return _TABLE_ONLY_SQL(sql).group(1).lower() in rtc._tables()
+    table_only = _TABLE_ONLY_SQL(sql)               # `TABLE point` shorthand
+    if table_only is not None and table_only.group(1).lower() in rtc._tables():
+        return True
+    #: …and FALL THROUGH otherwise: an unrelated `table <name>` token must not
+    #: hide a bare read of a record table on the same statement (#15279 review
+    #: cycle 7).
     if _HAS_FROM_SQL(sql) is None:
         return False
     return any(re.search(rf"\b{name}\b", sql, re.IGNORECASE) for name in rtc._tables())
@@ -325,11 +333,6 @@ def _assert_every_record_read_is_bounded(conns: list, expected_ms: int) -> None:
             "`set_config(..., true)` is the only admissible form "
             "(`record_writer.py:1675`)")
     assert reads, "no record-table read was issued — this pin would be vacuous"
-
-
-def _no_record_read_is_unbounded(conns: list, expected_ms: int) -> None:
-    """Alias kept for the regression tests: the same pin, same expectation."""
-    _assert_every_record_read_is_bounded(conns, expected_ms)
 
 
 def _tables_named(statements: list[str]) -> list[str]:
@@ -1436,6 +1439,12 @@ def test_a_census_that_resets_the_bound_is_refused(armed, monkeypatch):
 
 @pytest.mark.parametrize("neutraliser", [
     "SET LOCAL statement_timeout = 0",
+    #: A unit suffix does not make zero not-zero, and a LEADING zero is still
+    #: zero — each of these shipped 24 unbounded counts green while the parse
+    #: reported "unreadable, leave the model alone" (#15279 review cycle 7).
+    "SET LOCAL statement_timeout = '0s'",
+    "SET LOCAL statement_timeout = '0ms'",
+    "SET LOCAL statement_timeout = '000'",
     "SET LOCAL statement_timeout TO DEFAULT",
     "DISCARD ALL",
     "RESET ALL",
@@ -1541,10 +1550,13 @@ def test_a_record_read_under_another_SET_LOCAL_is_refused(armed, monkeypatch):
     with pytest.raises(AssertionError, match="ran UNBOUNDED"):
         _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
-    #: …and the OTHER direction, which is what the name check actually buys now
-    #: that an unparseable value leaves the model alone: a `SET LOCAL` of another
-    #: setting must not CLEAR a bound that is already installed. Dropping the name
-    #: check reds this half (measured at #15279 review cycle 6).
+    #: …and the OTHER direction: a `SET LOCAL` of another setting must not CLEAR a
+    #: bound that is already installed. ⚠️ This half pins the BEHAVIOUR, not the
+    #: name check: with the value arm in place, `SET LOCAL search_path TO public`
+    #: fails the `statement_timeout = <v>` parse and returns "no change" whether or
+    #: not the early-out exists (measured: deleting it leaves 45 passed), so the
+    #: early-out is legibility, and the comment there says so (#15279 review
+    #: cycle 7 corrected this one's earlier claim).
     class _SearchPathAfterBound(_Cursor):
         def execute(self, sql: str, params=None):
             super().execute(sql, params)
@@ -1605,6 +1617,14 @@ def test_the_bound_classifier_reads_the_setting_and_the_locality_argument():
     #: timeout, `DEFAULT` restores the role default), and `DISCARD`/`RESET ALL`
     #: drop it outright (#15279 review cycle 5).
     assert _bound_kind("SET LOCAL statement_timeout = 0", None) == "clear"
+    assert _bound_kind("SET LOCAL statement_timeout = '0s'", None) == "clear"
+    assert _bound_kind("SET LOCAL statement_timeout = '000'", None) == "clear"
+    assert _bound_kind("SELECT set_config('statement_timeout', '0ms', true)", None) == "clear"
+    #: …and trailing text does not make a real bound unreadable:
+    assert _bound_effect("SET LOCAL statement_timeout = %s  -- scan bound",
+                         ("30000",)) == ("local", 30000)
+    assert _bound_effect("SET LOCAL statement_timeout = 30000 /* bound */",
+                         None) == ("local", 30000)
     assert _bound_kind("SET LOCAL statement_timeout TO DEFAULT", None) == "clear"
     assert _bound_kind("DISCARD ALL", None) == "clear"
     assert _bound_kind("RESET ALL", None) == "clear"
@@ -2304,7 +2324,8 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # ⛔ THE "re-run with the graph's node count" DENY IS NOT HERE, on purpose: that
     # hint is emitted only by the `VERDICT_EMPTY_UNJUDGED` / no-residency branch
     # (`tools/record_tenant_count.py:721-725` — the UNJUDGED/no-residency branch;
-    # `705-715` is the NO SCAN BOUND block), while `rendered` above is a PRESENT
+    # `695-710` is the NO SCAN BOUND block, and 715 starts this very branch),
+    # while `rendered` above is a PRESENT
     # render — so a deny here named a string this render cannot contain and graded
     # nothing. Measured (#15208 review round 17): reverting the hint to "the graph's
     # node count for this tenant" left THIS arm green and red
