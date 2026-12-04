@@ -476,3 +476,85 @@ def test_an_empty_scope_is_a_no_op(sdk_factory):
         _assert_untouched(before, _persisted_state(proj))
     finally:
         sdk.close()
+
+
+# ── 8. The two claims the review measured FALSE ──────────────────
+#
+# Both were shipped by the first cut of this arm and both are fixed here, so
+# each gets a test that REDS on that cut: `test_..._reach_the_scenario` reds
+# against `evidence=None`, and `test_the_basis_..._than_the_epoch` reds against
+# `SCENARIO_APPROXIMATION`-only invalidation (an operator direction revise moved
+# the answer with every field of the documented key identical).
+
+
+def test_fixed_evidence_priors_reach_the_scenario(sdk_factory):
+    """A prior `run()` honours must move a scenario on the SAME engine.
+
+    ⚠️ The prior has to sit on an INTERIOR node. This pins the constructor-prior
+    path only: a prior on a node OUTSIDE the scope is superseded by the boundary
+    clamp, which reads that node's COMMITTED belief by design (measured: a prior
+    on ``scn-other`` changes nothing, because ``scn-other`` is a clamped
+    boundary participant, not because anything was dropped).
+    """
+    sdk, proj, _unused, ids = _open(sdk_factory)
+    try:
+        plain = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        with_ev = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
+                             evidence={ids["mid"]: (9.0, 1.0)})
+        a = plain.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
+        b = with_ev.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
+        # ``scn-mid`` is IN the scope, so a fixed prior on it must reach the
+        # calculation. Equality means the prior was dropped on the way to the
+        # throwaway sibling (the defect this pins: the arm contradicted run()
+        # about the same node).
+        assert a != b, (
+            "a constructor-supplied evidence prior did not reach the scenario, "
+            f"so the arm contradicts run() about the same node: {a!r} == {b!r}"
+        )
+        # The boundary side of the same contract, stated so it cannot be
+        # mistaken for the bug above: a prior OUTSIDE the scope is clamped.
+        boundary_ev = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50,
+                                 tol=1e-6, evidence={ids["other"]: (9.0, 1.0)})
+        c = boundary_ev.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
+        assert c == a, (
+            "an out-of-scope prior moved the interior, which the boundary clamp "
+            f"forbids: plain={a!r} boundary_ev={c!r}"
+        )
+    finally:
+        sdk.close()
+
+
+def test_the_basis_states_what_the_epoch_does_NOT_invalidate(sdk_factory):
+    """The epoch is necessary, not sufficient — and the basis has to say so."""
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        basis = ep.scenario([ids["mid"], ids["dft"]])["basis"]
+        # The two components the contract names but the first cut omitted.
+        assert basis["max_iter"] == 50, basis
+        assert basis["tol"] == pytest.approx(1e-6), basis
+        # ...and the limitation, stated rather than implied away.
+        assert basis["invalidates_on"] == TortoiseEP.SCENARIO_INVALIDATES_ON
+        assert (basis["does_not_invalidate_on"]
+                == TortoiseEP.SCENARIO_DOES_NOT_INVALIDATE_ON)
+        assert "MODEL-SHAPE" in basis["does_not_invalidate_on"]
+
+        # The falsifier for the ORIGINAL claim, measured on this fixture: a
+        # model-shape write moves the answer while every documented key field
+        # stays put. This is why the basis must not claim "never stale".
+        before = ep.scenario([ids["mid"]])
+        sdk.update_knowledge(ids["op1"], direction="->")
+        after = ep.scenario([ids["mid"]])
+        moved = (before["nodes"][ids["mid"]]["confidence"]
+                 != after["nodes"][ids["mid"]]["confidence"])
+        same_key = ((before["basis"]["ep_version"]
+                     == after["basis"]["ep_version"])
+                    and (before["basis"]["scope_key"]
+                         == after["basis"]["scope_key"]))
+        assert moved and same_key, (
+            "the premise of the corrected contract changed: measured "
+            f"moved={moved!r} same_key={same_key!r}. If a model-shape write now "
+            "advances the epoch, the limitation text is stale and must be "
+            "re-derived rather than left asserting a gap that closed."
+        )
+    finally:
+        sdk.close()

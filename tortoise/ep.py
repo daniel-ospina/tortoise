@@ -2869,15 +2869,28 @@ class TortoiseEP:
     # returned with their basis marker, they are never written back, and EP
     # remains the only producer of `n.confidence`.
     #
-    # Invalidation without a second dirty mechanism: the returned basis carries
-    # the graph-wide `:EpMeta.ep_version` epoch this scenario read. Every write
-    # that dirties EP advances that epoch (`TortoiseSDK._mark_dirty` /
-    # `_advance_ep_version`), so a caller that wants "reuse the last result
-    # until something in this decision's neighbourhood changes" keys its cache
-    # on `(scope_key, ep_version, seed, max_iter, tol)` and uses the EXISTING
-    # epoch as the invalidator — conservatively graph-wide, never stale, and no
-    # new flag on any node. The cache itself is the served surface's job
-    # (#15147 S9); this arm only supplies a basis that makes it expressible.
+    # Invalidation, and exactly how far it reaches. The returned basis carries
+    # the graph-wide `:EpMeta.ep_version` epoch this scenario read, and the
+    # epoch DOES advance on every write that dirties EP (`TortoiseSDK._mark_dirty`
+    # / `_advance_ep_version`). ⛔ THAT IS NECESSARY BUT NOT SUFFICIENT, measured:
+    # a scenario depends on the model's SHAPE as well as on EP's dirty flags, and
+    # a shape write need not touch the epoch at all. `sdk.update_knowledge(op_id,
+    # direction=...)` on this fixture's own operator moved the interior answer
+    # 0.5850049641475082 -> 0.5836537861055779 while `ep_version` stayed 0, NO
+    # `:EpMeta` node existed, no `ep_dirty` row existed, and every field of the
+    # documented key was byte-identical. A draft promotion (`draft` -> `live`)
+    # likewise flips the result's `draft` marker at `ep_version` 0 -> 0. Status,
+    # direction, weight, labels and `claimClass` are all inputs this arm reads and
+    # none of them is tracked by `ep_dirty` / `ep_version`.
+    #
+    # So a caller building the S9 reuse cache must key on MORE than this basis
+    # supplies: the epoch catches EP-dirtying writes, never model edits, and a key
+    # of `(scope_key, ep_version, seed, max_iter, tol)` alone will serve a stale
+    # what-if as current belief. The basis therefore reports its own limits
+    # (`invalidates_on` / `does_not_invalidate_on`) instead of claiming
+    # sufficiency, and carries the two limits it can (`max_iter`, `tol`) — the
+    # model-shape stamp is the cache's own design decision, tracked on the S9
+    # surface rather than invented here.
 
     #: The boundary discipline `scenario()` applies, reported in its basis.
     SCENARIO_BOUNDARY_MODE = "clamped-committed-marginal"
@@ -2889,6 +2902,22 @@ class TortoiseEP:
         "never moves the boundary, and the correlation between a boundary "
         "variable and the interior is discarded (a marginal is not a full "
         "distribution) — the same class of approximation as loopy BP itself"
+    )
+
+    #: What `basis["ep_version"]` DOES invalidate — and, below, what it does not.
+    #: Reported because a reuse cache that keys on the epoch alone is stale on the
+    #: second family; the measurement is in the section comment above.
+    SCENARIO_INVALIDATES_ON = (
+        "writes that dirty EP: posteriors and edge messages persisted by a run, "
+        "and the SDK writes that advance :EpMeta.ep_version through _mark_dirty"
+    )
+    SCENARIO_DOES_NOT_INVALIDATE_ON = (
+        "MODEL-SHAPE writes that change what this calculation reads without "
+        "dirtying EP — measured: an operator direction revise and a draft->live "
+        "promotion both move the result at an unchanged ep_version, with no "
+        ":EpMeta node and no ep_dirty row. A reuse cache keyed on the epoch alone "
+        "will serve a stale scenario as current belief; it must also cover the "
+        "scope's model shape (status, direction, weight, labels, claimClass)"
     )
 
     def scenario(self, scope, *, max_iter: int | None = None,
@@ -2925,11 +2954,13 @@ class TortoiseEP:
             can never be read as a stored belief when a caller flattens it),
             ``iterations``, ``converged``, ``truncated`` (always False — the
             scope is explicit, so no degeneration guard is involved),
-            ``boundary`` (the clamped ids and count), ``skipped_factors`` (the
-            #6105 diagnostics, so a caller can see that a wired operator
-            contributed nothing), and ``basis`` (kind, boundary mode, the
+            ``basis`` (kind, boundary mode, the
             approximation, ``ep_version`` before/after and whether it stayed
-            stable, ``scope_key``, seed and factor count).
+            stable, ``scope_key``, seed, factor count, the ``max_iter``/``tol``
+            it ran under, and — because the epoch does NOT move on model-shape
+            writes — the explicit ``invalidates_on`` / ``does_not_invalidate_on``
+            limits of that epoch. A reuse cache must cover the model's shape too;
+            see the section comment above for the measurement).
 
             ``unresolved`` lists scope ids that name no epistemic node; they
             are reported rather than silently dropped.
@@ -2957,15 +2988,21 @@ class TortoiseEP:
                     "ep_version_stable": ep_before == ep_after,
                     "scope_key": None, "seed": seed,
                     "iterations": 0, "converged": True, "factors": 0,
+                    "max_iter": self.max_iter, "tol": self.tol,
+                    "invalidates_on": self.SCENARIO_INVALIDATES_ON,
+                    "does_not_invalidate_on": self.SCENARIO_DOES_NOT_INVALIDATE_ON,
                 },
             }
         # A THROWAWAY sibling: `self` is only read for its parameters. The
-        # absent emitter is what makes "no journal record" structural.
+        # absent emitter is what makes "no journal record" structural. Fixed
+        # evidence priors ARE carried: `run()` merges `self._evidence` into its
+        # run-scoped evidence, so a scenario on the same engine must see them too
+        # or the two arms disagree about the same node.
         work = TortoiseEP(
             self.proj, damping=self.damping, n_quad=self.n_quad,
             max_iter=self.max_iter if max_iter is None else max_iter,
             tol=self.tol if tol is None else tol,
-            evidence=None, emit=None,
+            evidence=self._evidence, emit=None,
         )
         return work._scenario_compute(interior, seed=seed)
 
@@ -3109,6 +3146,9 @@ class TortoiseEP:
                 "iterations": iterations,
                 "converged": converged,
                 "factors": len(factors),
+                "max_iter": self.max_iter, "tol": self.tol,
+                "invalidates_on": self.SCENARIO_INVALIDATES_ON,
+                "does_not_invalidate_on": self.SCENARIO_DOES_NOT_INVALIDATE_ON,
             },
         }
 
