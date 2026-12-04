@@ -1282,6 +1282,44 @@ class TestProtectedDoorsStayLive:
             "hint would get a TypeError")
 
 
+class _StubControlPlane:
+    """Enough of the control-plane client for `graph_metadata`, and no more.
+
+    `graph_metadata` issues exactly two statements that matter on this leg: the org's
+    `graph_name`, and the org's `kind='default'` graph row. A stub is faithful to the
+    CONTRACT (`query(table, select=…, filters=…)`), so this measures the production row
+    builder with no database — and reds if that contract or the query shape changes, which
+    is the re-measure signal rather than a silent pass.
+    """
+
+    def __init__(self, default_id: str = "g_0123456789abcdef") -> None:
+        self.default_id = default_id
+
+    def query(self, table, select=None, filters=None, **_kw):
+        where = {k: v for k, _op, v in (filters or [])}
+        if table == "organizations":
+            return [{"id": where.get("id", "o"), "graph_name": "org_o"}]
+        if table == "graphs" and where.get("kind") == "default":
+            return [{"recording": None, "name": "Default",
+                     "id": self.default_id, "namespace": "org_o"}]
+        return []
+
+
+def _resolve_default_row() -> dict:
+    """The default graph's row as PRODUCTION builds and resolves it (no database).
+
+    ⛔ The sentinel is minted by `graph_metadata` and merely CARRIED by
+    `resolve_graph_target` (whose id arm is `if ref == row.get("graph_id"): return row`).
+    Asserting on a hand-written row therefore proves nothing — it reads back its own input.
+    """
+    from tortoise.mcp_auth import resolve_graph_target
+    from tortoise.supabase_control import graph_metadata
+
+    rows = graph_metadata(_StubControlPlane(), "o")
+    assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
+    return resolve_graph_target("o", "default", rows=rows)
+
+
 class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
     """`NO_CONTAINER_YET`'s reason, as a MEASUREMENT rather than prose (#11609 lane P17).
 
@@ -1291,9 +1329,13 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
     rested on it, so the measurement was re-derived from scratch instead of read.
 
     Each test measures ONE independent reason `tortoise_ingest` cannot be archived on this
-    tree. Each reds the moment its reason stops being true, and that red IS the signal that
-    the door became retirable — the batch that moved the reason archives the door in the
-    same change, which is the whole contract of this file.
+    tree, and each reds the moment its REASON stops being true. ⛔ A red does NOT by itself
+    mean the door is retirable — the reasons are independent, so a red on reason 1, 3 or 4 is
+    the signal that a CONVERSION ROUTE OPENED and the remaining reasons must be re-measured.
+    Only reason 2 (the caller) is a red whose clearing makes the door archiveable, because it
+    is the caller that has to move. This is the wording each leg's own failure message uses;
+    the docstring used to overstate it, and a lane following that overstatement would have
+    archived on a single leaving reason.
 
     Why a reason must be able to fail: a prose precondition is a claim about a tree nobody
     re-reads. This programme's history is retirements that happened only after someone made
@@ -1315,14 +1357,23 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         # reason died. Any new parameter is a re-measure, which is cheap here and is the
         # direction this file exists to force: a false red costs one read, a false green
         # holds a door by memory.
+        # ⛔ Reconciled with the code (#11609 lane P17 review): this leg pins the PARAMETERS
+        # only. `__init__` also reads `TORTOISE_DB_URI` from the environment (`sdk.py`, the
+        # `os.environ.get("TORTOISE_DB_URI")` read), and that value may legitimately be a
+        # NETWORK uri (`rediss://…`, per `tortoise/config.py`'s supported schemes) — so the
+        # constructor is remote-capable on the env axis, which a parameter allowlist cannot
+        # see. What follows is a PARAMETER check, not a claim that the SDK cannot reach a
+        # remote deployment.
         allowed = {"self", "db_path", "namespace", "event_log_path", "graph_name"}
         unexpected = params - allowed
         assert not unexpected, (
-            f"`TortoiseSDK.__init__` gained parameter(s) {sorted(unexpected)} — this leg "
-            "pins the constructor as a LOCAL database handle and nothing else. If any of "
-            "them can reach a REMOTE deployment, `write_knowledge_batch` may be reachable "
-            "from `tools/curate_graph.py`, which is ONE of the four reasons this table "
-            "records for `tortoise_ingest`. Re-measure the other three before archiving")
+            f"`TortoiseSDK.__init__` gained parameter(s) {sorted(unexpected)}. This leg "
+            "pins the PARAMETERS to a local database handle — it does not grade the "
+            "`TORTOISE_DB_URI` environment axis, which is remote-capable today. If a new "
+            "parameter can reach a REMOTE deployment, `write_knowledge_batch` may be "
+            "reachable from `tools/curate_graph.py`, which is ONE of the four reasons this "
+            "table records for `tortoise_ingest`. Re-measure the other three before "
+            "archiving")
         assert "write_knowledge_batch" in dir(TortoiseSDK), (
             "the approved SDK row (beta-sdk-surface row 13) is gone from the declaration — "
             "re-derive `tortoise_ingest`'s destination before touching this table")
@@ -1403,23 +1454,24 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         nothing reds: `resolve_graph_target` returns the `"default"` SENTINEL in the
         `graph_id` field, and the sentinel refusal below guards `default_graph_id` ONLY.
         """
-        from tortoise.mcp_auth import resolve_graph_target
         from tortoise.record_writer import record_tenant_for
-
         # ⛔ THE FOOTGUN'S OWN SOURCE, CALLED — not assumed (#11609 lane P17 review). The
         # three assertions below feed literal dicts to `record_tenant_for`, so nothing here
-        # observed WHERE the sentinel-in-`graph_id` comes from: if `resolve_graph_target`
-        # stopped putting it there, the leg stayed green while its reason died. `rows=` is
-        # injectable, so this measures the resolver with no database.
-        default_row = resolve_graph_target("o", "default", rows=[{
-            "graph_id": "default", "stable_id": "g_0123456789abcdef", "org_id": "o",
-            "name": "Default", "kind": "default", "namespace": "org_o",
-            "status": "active"}])
+        # observed WHERE the sentinel-in-`graph_id` comes from.
+        # ⛔ AND THE FIRST ATTEMPT AT THIS LEG WAS STILL TAUTOLOGICAL (round-2 finding): it
+        # injected a row carrying the sentinel and then asserted the sentinel came back.
+        # `resolve_graph_target` is a PASS-THROUGH — its id arm is literally
+        # `if ref == row.get("graph_id"): return row` — so that asserted its own input and
+        # could never fail. The sentinel is MINTED upstream, in `graph_metadata`, so this leg
+        # drives the PRODUCTION row builder through a stub control-plane client and asserts on
+        # what IT produces. If `graph_metadata` stops stamping the sentinel, or stops carrying
+        # `stable_id`, this reds — which is the signal that the footgun changed shape.
+        default_row = _resolve_default_row()
         assert default_row.get("graph_id") == "default", (
-            "`resolve_graph_target` no longer returns the `\"default\"` SENTINEL in the "
-            f"`graph_id` field (it returns {default_row.get('graph_id')!r}) — the footgun "
-            "this reason records is GONE, so a per-graph route may now be a wrapper. "
-            "Re-derive reason 4 before archiving the door")
+            "`graph_metadata` no longer emits the `\"default\"` SENTINEL in the `graph_id` "
+            f"field (it emits {default_row.get('graph_id')!r}) — the footgun this reason "
+            "records is GONE, so a per-graph route may now be a wrapper. Re-derive reason 4 "
+            "before archiving the door")
         assert default_row.get("stable_id") == "g_0123456789abcdef", (
             "the default row's real id is its `stable_id` — if that is gone, a per-graph "
             "route has NO id to file under, which is a different blocker and not the one "
