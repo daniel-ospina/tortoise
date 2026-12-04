@@ -136,8 +136,8 @@ pattern).** Both dists carry the same version number at release
 - The MCP tool surface is additive within a minor — the server never removes
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
-- Both dists pin the same protocol dependency (`fastmcp==3.4.6` /
-  `fastmcp-slim[client]==3.4.6`), the strongest mechanical coupling.
+- Both dists pin the same protocol dependency (`fastmcp==3.4.10` /
+  `fastmcp-slim[client]==3.4.10`), the strongest mechanical coupling.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
   server); coupling is documented + enforced by CI drift checks.

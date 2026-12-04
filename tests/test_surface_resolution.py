@@ -484,7 +484,7 @@ def test_live_mcp_tools_are_callable():
 # fastmcp upgrade can change any of them, and the breakage would present as a
 # guard that resolves nothing rather than as a dependency error — so the version
 # below is a deliberate TRIPWIRE, not a pin on the dependency.
-_FASTMCP_VERIFIED_VERSION = "3.4.6"
+_FASTMCP_VERIFIED_VERSION = "3.4.10"
 
 
 def test_live_surface_dependency_tripwire():
