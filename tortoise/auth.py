@@ -237,9 +237,10 @@ _LAST_USED_LOCK = _threading.Lock()
 #: runs on EVERY authenticated request, so an operator typo in
 #: ``TORTOISE_LAST_USED_COALESCE_S`` would otherwise emit a WARNING — and its
 #: handler I/O — once per request, forever, on the very path this change exists
-#: to make cheap. Same convention as ``embed_seam._warn_refusal``. The latched
-#: RAW VALUE (not a bool) means a corrected value warns again if it is later
-#: re-broken, and the parse itself stays uncached so a fix takes effect at once.
+#: to make cheap. Same convention as ``embed_seam._warn_refusal``. Keyed on the
+#: RAW VALUE, so a DIFFERENT bad value warns again (the same one does not, until
+#: the process restarts or a reset clears it); the parse itself stays uncached,
+#: so a corrected value takes effect on the very next read.
 _LAST_USED_ENV_WARNED: set[str] = set()
 #: At most this many key ids remembered. 4096 keys × ~40 B ≈ 160 KB, well above
 #: any deployment's live-credential count and small enough to bound a runaway.
@@ -337,6 +338,13 @@ def release_last_used(key_id: str | None) -> None:
 
 
 def reset_last_used_gate() -> None:
-    """Clear the coalescing window. Tests and process-level resets only."""
+    """Clear the coalescing window AND the env-warning latch.
+
+    Tests and process-level resets only. The latch is a third process-global
+    this module owns, and leaving it out would make "did a bad env value warn?"
+    order-dependent across tests — the same class ``_LAST_USED_SEEN`` is reset
+    for.
+    """
     with _LAST_USED_LOCK:
         _LAST_USED_SEEN.clear()
+        _LAST_USED_ENV_WARNED.clear()

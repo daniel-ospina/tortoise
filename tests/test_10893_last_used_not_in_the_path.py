@@ -358,6 +358,12 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
     async def _refused():
         return ha.OFFLOAD_REFUSED
 
+    async def _bound_miss():
+        # ⛔ THE FOURTH OUTCOME: the await was abandoned while the callable is
+        # STILL RUNNING. The write may still land, so releasing here would let
+        # the next request fire a SECOND concurrent PATCH for the same key.
+        return None
+
     async def _helper_said_failed():
         # ⛔ THE MOST COMMON FAILURE, AND THE ONE THE SEAM CANNOT SEE:
         # ``update_last_used`` SWALLOWS its own transport failure and returns
@@ -374,7 +380,8 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
             lambda fmt, *a, **k: logged.append(fmt % a if a else fmt))
 
         for coro, key in ((_boom(), "key-boom"), (_refused(), "key-refused"),
-                          (_helper_said_failed(), "key-swallowed")):
+                          (_helper_said_failed(), "key-swallowed"),
+                          (_bound_miss(), "key-boundmiss")):
             assert auth_mod.last_used_due(key) is True
             assert auth_mod.last_used_due(key) is False, "precondition"
             task = asyncio.ensure_future(coro)
@@ -384,10 +391,17 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
             with contextlib.suppress(BaseException):
                 await task
             await asyncio.sleep(0.01)  # let the done-callback run
-            assert auth_mod.last_used_due(key) is True, (
-                f"{key}: the failed write did NOT release the window — the "
-                "retry now waits out a full window instead of the next request")
+            if key == "key-boundmiss":
+                assert auth_mod.last_used_due(key) is False, (
+                    "a BOUND-MISSED write released the window — the worker is "
+                    "still running it, so the next request would submit a "
+                    "second concurrent PATCH for the same key")
+            else:
+                assert auth_mod.last_used_due(key) is True, (
+                    f"{key}: the failed write did NOT release the window — the "
+                    "retry now waits out a full window instead of the next request")
 
     asyncio.run(_run())
-    assert sum("did not land" in m for m in logged) == 3, (
+    assert sum(("did not land" in m) or ("may still land" in m)
+               for m in logged) == 4, (
         f"a dropped detached write was not reported: {logged}")

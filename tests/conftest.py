@@ -693,7 +693,8 @@ def _isolate_last_used_gate():
 def _drain_detached_telemetry():
     """Settle/cancel the telemetry tasks a test scheduled and did not wait for.
 
-    ⛔ THE OTHER PROCESS-GLOBAL #10893 INTRODUCES. ``hosted_api._DETACHED_TELEMETRY``
+    ⛔ THE OTHER PROCESS-GLOBALS #10893 INTRODUCES (the detached-task set, and
+    via ``reset_last_used_gate`` also the env-warning latch). ``hosted_api._DETACHED_TELEMETRY``
     holds tasks whose lambda resolves ``get_control_plane()`` at EXECUTION time,
     so a task still pending when a test ends would call the NEXT test's
     monkeypatched control plane with the PREVIOUS test's key id — order-dependent

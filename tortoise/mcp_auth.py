@@ -1713,8 +1713,11 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # #10893: COALESCED per key (``auth.last_used_due``). ⚠️ WHAT THIS
             # DOES *NOT* CLAIM: this block sits inside the CACHE-MISS branch, so
             # it already ran at most once per 60 s per token rather than on
-            # every tool call — the gate is belt-and-braces against the REST
-            # lane's window, not the removal of a per-call cost. What it removes
+            # every tool call ON THE WARM PATH (a suspended org and a
+            # population above the cache's max both resolve cold every time, and
+            # there the pre-#10893 code did bump per request) — the gate is
+            # belt-and-braces against the REST lane's window, not the removal of
+            # a per-call cost on the cold path. What it removes
             # is the same-key PATCH on the loop the first time each window opens.
             # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
             # ``resolve_api_key`` above is UN-threaded (2 sequential PostgREST
@@ -1729,7 +1732,14 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                         from tortoise.supabase_control import (  # noqa: I001
                             get_control_plane, update_last_used,
                         )
-                        update_last_used(get_control_plane(), _key_id)
+                        # ⛔ THE HELPER SWALLOWS its own transport failure
+                        # and returns False — without reading it, a degraded
+                        # control plane never raises, so the release below
+                        # never fires and the window stays armed for a full
+                        # window with nothing written (#10893 review cycle 3).
+                        if update_last_used(get_control_plane(),
+                                            _key_id) is False:
+                            release_last_used(_key_id)
                     else:
                         _sdk = await self._get_registry_sdk()
                         _sdk._get_registry().query(
