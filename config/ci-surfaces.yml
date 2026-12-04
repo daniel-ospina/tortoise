@@ -196,8 +196,8 @@ version: 1
 # BOTH trees: the registrations are identical on both sides, so no repack is owed and the worst
 # shard stays at 27 m. ⛔ An earlier cut of this sentence stated a pair whose worst group read
 # `792.4` s, which NEITHER tree emits — that figure appears in no `--emit-push-matrix` — and an
-# earlier cut still claimed a +0.5 s repack against figures `main` no longer states. ⛔ NEITHER
-# PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
+# earlier cut still claimed a +0.5 s repack against figures `main` no longer states. ⛔ `main`'s
+# SPELLING NOW DESCRIBES THIS TREE, so the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
 # `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately

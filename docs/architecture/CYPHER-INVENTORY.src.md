@@ -150,11 +150,11 @@ docstring, which is the only case-SENSITIVE hit among them — all of which the 
 predicate reads as verbs and the AST never sees, which is why `sites` does not move for them. They are
 a new instance of the upper-bound class this paragraph exists to name, enumerated by
 `rg -in '\b(MATCH|MERGE)\s*\('` on that one module.
-(A bare case-sensitive `rg` gives **2,132**, and `-i` without the exclusion **2,536** — ⛔ both over
+(A bare case-sensitive `rg` gives **2,141**, and `-i` without the exclusion **2,545** — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
 number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 328
-`.py` files the same two predicates read **2,129** and **2,440**; with `-t py` and the test-module
-exclusion dropped they read **2,131** and **2,443**. The 93-occurrence 2,443→2,536 gap is entirely
+`.py` files the same two predicates read **2,138** and **2,449**; with `-t py` and the test-module
+exclusion dropped they read **2,140** and **2,452**. The 93-occurrence 2,452→2,545 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 50,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 37, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
