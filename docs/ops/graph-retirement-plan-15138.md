@@ -118,9 +118,9 @@ re-implementing them:**
 | **The drop re-verifies the row first, then the ownership of the name.** Before `GRAPH.DELETE`, the purge requires the row to *still* be an unpurged tombstone, and requires the namespace to derive from *this* graph id (`org_{org}_{gid}` / `team_{org}_{gid}`) — a re-occupied namespace is RETAINED and the row stamped `purged_residual`, never dropped | `backup_sweep._purge_tombstone` (`backup_sweep.py:3995`), `_row_still_tombstoned` (`:4062`), `_drop_graph_namespace` (`:3851`) |
 | **There is a recovery window between the two.** `_GRAPH_PURGE_GRACE_DAYS = RESTORE_WINDOW_DAYS = 7` (`backup_sweep.py:3786`, `retention.py:30`); inside it `POST /v1/graphs/trash/{id}/restore` puts the row back and the purge skips it | `supabase_control.restore_graph` (`supabase_control.py:5051`) |
 
-**Exactly one component deletes storage: the purge.** Nothing in this plan calls
-`GRAPH.DELETE`, `db.select_graph(ns).delete()`, or `GRAPH.DELETE` on the store
-directly — a hand drop is what the incident did, and it left the fence (the row) intact.
+**Exactly one component deletes storage: the purge.** Nothing in this plan issues a
+storage-level drop (`GRAPH.DELETE`, `select_graph(ns).delete()`) — a hand drop is what the
+incident did, and it left the fence (the row) intact.
 
 ---
 
@@ -134,7 +134,8 @@ Order is the safety property; each step's verification is the next step's precon
 
 ```bash
 # per graph, from inside the app or a box holding the data-plane handle:
-#   the backup sweep is the product path: run_backup_sweep(registry, db, storage, org_ids=[ORG])
+#   the backup sweep is the product path:
+#     run_backup_sweep(db=…, registry=…, storage=…, config=…, org_ids=[ORG])
 # verify: the R2 key exists AND its manifest lists the graph's namespace
 #         backups/{ORG}/{GID}/… and the manifest's graph_name == the namespace
 #
