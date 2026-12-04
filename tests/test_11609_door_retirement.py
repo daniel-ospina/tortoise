@@ -1411,7 +1411,7 @@ def _called_attributes(src: str) -> set[str]:
 
 
 def _route_modules(root) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """`(readable, dynamic)` — the modules under `tortoise/` that DECLARE write routes.
+    r"""`(readable, dynamic)` — the modules under `tortoise/` that DECLARE write routes.
 
     ⛔ DERIVED, RECURSIVE AND RECEIVER-AGNOSTIC (#11609 lane P17 review). Three successive
     versions of this population were each a subset nobody re-reads: a hand-typed pair; then
