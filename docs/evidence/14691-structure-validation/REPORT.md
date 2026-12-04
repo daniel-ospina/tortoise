@@ -501,7 +501,7 @@ measurement. It is also the process fact worth carrying back: the pre-dispatch c
 `bfd73143d0f9c1a8a56239dc060135075e7c7013f0c64516ff2284183acedda1` at the last head before this
 re-point, and it hashes
 `a7be2e2fe003c5acb94ae218d3421f0842475102c74168236cdd94cf9accabf4` after the D1
-citation's live range was re-pointed to `:272-297` (byte-neutral — 7 characters either way — so the
+citation's live range was re-pointed to `navigation.py:272-297` (byte-neutral — 7 characters either way — so the
 artifact's 810,008 bytes do not move); seven edits landed after it: a later commit renamed
 one unused loop variable (`element_kind` → `_element_kind`) to clear a `B007` finding on the
 `agent-infra-ci / lint` leg — **not a required context** (`main`'s protection, the active
@@ -999,7 +999,7 @@ and three of the P2s, and states the residual rather than implying it away.
   grep for, and both arms are now scoped to the owning cell.
 - **P2 — the report's COPIES of the door citations were free.** `readback.json`'s copies are
   pinned to code content, but the report repeats them: the `navigation.py` D1 range (that round's
-  `:172-179`; the live citation is `:272-297`) shifted to `166-173`
+  `:172-179`; the live citation is `navigation.py:272-297`) shifted to `166-173`
   (the round-10 mutant, applied to the prose) and the `sdk.py` range (that round's `:62762-62782`;
   live `:63659-63755`) replaced by `61000-61019` both
   left `97 passed`. `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`
