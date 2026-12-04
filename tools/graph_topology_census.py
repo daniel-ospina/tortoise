@@ -24,8 +24,9 @@ on the vocabulary rather than on report substrings.
 from `reap_empty_test_graphs._read_handle`, whose write-freedom is the flag PAIR
 (`skip_health_check=True, ensure_indexes=False`) — opening a graph the store does
 not hold would otherwise CREATE it through the open-time health probe (#11113).
-The only commands issued are `GRAPH.LIST`, a per-graph `MATCH (n) RETURN count(n)`
-and a per-graph `GRAPH.MEMORY USAGE`.
+The only commands issued are `GRAPH.LIST`, a per-graph `MATCH (n) RETURN count(n)`,
+and one INSTANCE-WIDE `INFO memory` (there is no per-graph memory figure on
+FalkorDB — `reap_empty_test_graphs._used_memory` says why).
 
 WHY IT IS NOT FOLDED INTO `reap_empty_test_graphs.py`: that tool DELETES, and its
 safety argument is "only empty test-org graphs". This one reports on graphs that
@@ -179,7 +180,7 @@ def classify(graph_name: str, *, sweep_index: dict[str, list[dict]],
             "note": "no control-plane row or org spelling claims this name"}
 
 
-def _namespace_owners(cp, orgs: list[str]) -> dict[str, dict]:
+def _namespace_owners(cp) -> dict[str, dict]:
     """`namespace -> {"org", "gid"}` from the ONE control-plane index.
 
     `_namespace_index` is the reaper's (and therefore already reviewed) map of
@@ -188,12 +189,19 @@ def _namespace_owners(cp, orgs: list[str]) -> dict[str, dict]:
     row. Reusing it is deliberate: a sixth spelling map is a seventh opinion about
     what a legal graph name is.
     """
+    # ⛔ NOT a degradation arm. `_namespace_index` raises on an unreadable control
+    # plane by design ("a resolver that degrades to 'unknown' is indistinguishable
+    # from 'no owner'"), and swallowing it here would be worse than there: every
+    # graph the sweep omits would fall through to UNRESOLVED, so BLIND_SPOT would
+    # read as 0 for a run that measured nothing — a clean-looking census over an
+    # unmeasured control plane. Ownership is an INPUT to the classification, so a
+    # missing one is a refusal, not a verdict (#15138 review F1).
     try:
         namespaces = _namespace_index(cp)  # covers EVERY org in one pass
     except Exception as exc:
-        print(f"census: control-plane namespace index unreadable: {exc}",
-              file=sys.stderr)
-        namespaces = {}
+        raise RuntimeError(
+            "control-plane namespace index unreadable — ownership is an INPUT to "
+            f"the classification, so no graph can be bucketed: {exc}") from exc
     index: dict[str, dict] = {}
     for namespace, meta in (namespaces or {}).items():
         org_row = meta.get("org") or {}
@@ -234,7 +242,14 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
             "classified")
 
     sweep_index, failed = _sweep_index(orgs, source=cp)
-    owners = _namespace_owners(cp, orgs)
+    if orgs and len(failed) == len(orgs):
+        # The docstring's own contract: if not one org's sweep list could be
+        # produced, every graph would land in SWEEP_UNREADABLE and `main` would
+        # still exit 0. A run that measured NOTHING is a tool failure.
+        raise RuntimeError(
+            f"every org's sweep list was unreadable ({len(failed)} of "
+            f"{len(orgs)}) — nothing could be classified")
+    owners = _namespace_owners(cp)
     for org_id in orgs:
         for spelling in _own_spellings_for(org_id):
             owners.setdefault(spelling, {"org": org_id, "gid": None})

@@ -49,8 +49,12 @@ collapsing them would let this module start policing every self-host graph name.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
+
+logger = logging.getLogger(__name__)
+_logger = logger
 
 #: A control-plane GRAPH ID: `g_` + lowercase hex, the shape every mint produces
 #: (`g_{uuid4().hex[:16]}` in `sdk._graph_create` / `ensure_default_graph_row`,
@@ -204,6 +208,19 @@ def namespace_for(org_id: str, graph_id: str | None, declared: Any = None, *,
             "locator belongs); repair the row rather than opening its id")
     if declared is not None and accepts_as_namespace(org_id, graph_id, declared):
         return str(declared)
+    if isinstance(declared, str) and declared:
+        # ⛔ NOT silent. The fallback below is the historical answer, but for a
+        # declaration that IS a real name of a different shape — the registry
+        # lane's `org_{name}` (#2023) is the live example — "the historical
+        # answer" names a graph the sweep keys under a DIFFERENT name, i.e. it is
+        # a guess, and it is the #15138 disagreement in miniature. Warn so the
+        # caller that passed a legitimate-but-unaccepted value can see it instead
+        # of inheriting a wrong graph (#15138 review F6).
+        _logger.warning(
+            "graph_identity: declared namespace %r for %s/%s is not a legal "
+            "locator for this tenant — falling back to the derivation %r",
+            declared, org_id, graph_id,
+            per_graph_namespace(org_id, graph_id) if graph_id else org_namespace(org_id))
     if graph_id:
         return per_graph_namespace(org_id, graph_id)
     return org_namespace(org_id)

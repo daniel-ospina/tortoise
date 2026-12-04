@@ -193,13 +193,20 @@ class _FakeSource:
         if table == "organizations":
             return [{"id": ORG, "graph_name": self._org_graph_name}]
         if table == "graphs":
-            wanted_kind = None
-            for f in filters or ():
-                if f[0] == "kind":
-                    wanted_kind = f[2]
+            # PostgREST applies EVERY filter; a fake that only honours `kind`
+            # returns the custom row for the `kind='default'` read too, so
+            # `graph_metadata` would take the default's namespace/stable_id from a
+            # custom row and any assertion about the default would pass for the
+            # wrong reason (#15138 review F10).
             rows = list(self._graphs)
-            if wanted_kind == "custom":
-                rows = [r for r in rows if r["kind"] == "custom"]
+            for f in filters or ():
+                col, _op, want = f[0], f[1], f[2]
+                if col == "kind":
+                    rows = [r for r in rows if r.get("kind") == want]
+                elif col == "status":
+                    rows = [r for r in rows if r.get("status") == want]
+                elif col == "org_id":
+                    rows = [r for r in rows if r.get("org_id") == want]
             return rows
         return []
 
@@ -249,8 +256,11 @@ def test_a_graph_nobody_claims_is_UNRESOLVED_never_a_deletion_candidate():
     from tools.graph_topology_census import UNRESOLVED
 
     v = _classify("team_y_gone")
-    assert v["bucket"] == UNRESOLVED and v["orgs"] == []
-    assert "never a deletion candidate" in v["note"] or v["orgs"] == []
+    assert v["bucket"] == UNRESOLVED
+    assert v["orgs"] == []
+    # The note must say WHY it is nobody's: an unowned name is a question, not a
+    # deletion candidate (the reaper's refusal 2 is the authority).
+    assert v["note"] == "no control-plane row or org spelling claims this name"
 
 
 def test_an_unreadable_sweep_is_NOT_measured_rather_than_blind():
@@ -276,13 +286,48 @@ def test_a_namespace_listed_by_two_orgs_is_reported_as_a_defect():
     assert "MORE THAN ONE org" in v["note"]
 
 
-def test_the_census_build_is_read_only_and_fails_closed_without_a_control_plane():
-    """No control plane ⇒ exit-2 with a reason, never a store-only "all clean"."""
+def test_the_census_refuses_without_a_control_plane(monkeypatch):
+    """No control plane ⇒ exit-2 with a reason, never a store-only "all clean".
+
+    `is_supabase_enabled` is forced OFF rather than left to the ambient `.env`:
+    otherwise, on a box that ships hosted credentials, this unit test would reach
+    the REAL control plane and the real FalkorDB (#15138 review F9).
+    """
     from tools import graph_topology_census as census
 
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: False, raising=False)
     with pytest.raises(RuntimeError) as excinfo:
         census.build_report()
     assert "control plane" in str(excinfo.value)
+
+
+def test_the_census_opens_the_store_with_the_WRITE_FREE_flag_pair(monkeypatch):
+    """Read-onlyness, asserted rather than promised in prose.
+
+    `FalkorProjection.__init__` runs `_ensure_indexes()` unconditionally and an
+    open-time health probe CREATES a graph it does not hold (#11113), so the pair
+    (`skip_health_check=True, ensure_indexes=False`) is the whole read-only
+    property. This drives the real `_read_handle` and pins it.
+    """
+    from tools import reap_empty_test_graphs as reaper
+
+    seen = {}
+
+    class _FakeProjection:
+        @classmethod
+        def from_uri(cls, uri, **kw):
+            seen.update(kw, via="uri")
+            return object()
+
+        def __init__(self, **kw):
+            seen.update(kw, via="path")
+
+    monkeypatch.setattr("tortoise.projection.FalkorProjection", _FakeProjection)
+    monkeypatch.setenv("TORTOISE_DB_URI", "redis://localhost:6379/0")
+    reaper._read_handle()
+    assert seen["skip_health_check"] is True
+    assert seen["ensure_indexes"] is False
 
 
 def test_the_census_refuses_an_empty_graph_list_as_unmeasured(monkeypatch):
@@ -312,3 +357,69 @@ class _EmptyCp:
 
     def rpc(self, *a, **k):  # pragma: no cover
         return {}
+
+
+def test_an_unreadable_namespace_index_is_a_REFUSAL_not_a_zero_blind_spot(monkeypatch):
+    """Ownership is an INPUT to the classification, so it cannot degrade to {}.
+
+    `_namespace_index` raises on an unreadable control plane by design. Swallowing
+    it here would send every graph the sweep omits to UNRESOLVED, so BLIND_SPOT
+    would read 0 for a run that measured nothing — a clean-looking census over an
+    unmeasured control plane (#15138 review F1).
+    """
+    from tools import graph_topology_census as census
+
+    def _boom(cp):
+        raise RuntimeError("graphs read failed")
+
+    monkeypatch.setattr(census, "_namespace_index", _boom)
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: True, raising=False)
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs",
+                        lambda source: [ORG])
+    monkeypatch.setattr(census, "_list_graphs", lambda proj: [f"org_{ORG}"])
+    # The sweep must SUCCEED here, or the "no sweep list at all" guard fires
+    # first and this test would grade the wrong refusal.
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list",
+                        lambda source, org_id: [{"graph_id": "default",
+                                                 "kind": "default",
+                                                 "namespace": f"org_{ORG}",
+                                                 "graph_name": f"org_{ORG}"}])
+    with pytest.raises(RuntimeError) as excinfo:
+        census.build_report(cp=_EmptyCp(), proj=object())
+    assert "namespace index unreadable" in str(excinfo.value)
+
+
+def test_a_census_that_measured_no_sweep_list_at_all_is_a_tool_failure(monkeypatch):
+    """Every org unreadable ⇒ exit 2, not "every graph is SWEEP_UNREADABLE, exit 0"."""
+    from tools import graph_topology_census as census
+
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: True, raising=False)
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs",
+                        lambda source: [ORG])
+    monkeypatch.setattr(census, "_list_graphs", lambda proj: [f"org_{ORG}"])
+
+    def _fail(source, org_id):
+        raise RuntimeError("sweep unreadable")
+
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list", _fail)
+    with pytest.raises(RuntimeError) as excinfo:
+        census.build_report(cp=_EmptyCp(), proj=object())
+    assert "nothing could be classified" in str(excinfo.value)
+
+
+def test_a_restore_of_a_row_defect_does_not_blame_a_deletion(monkeypatch):
+    """An `_invalid` row is a ROW DEFECT; "deleted or unknown" sends the operator
+    looking for a tombstone that does not exist (#15138 review F4)."""
+    from tortoise import backup_sweep
+
+    monkeypatch.setattr(backup_sweep, "_sweep_graph_list",
+                        lambda source, org_id: [{"graph_id": GID, "kind": "custom",
+                                                 "namespace": "", "graph_name": "",
+                                                 "_invalid": True}])
+    with pytest.raises(ValueError) as excinfo:
+        backup_sweep.resolve_active_graph(object(), ORG, GID)
+    message = str(excinfo.value)
+    assert "ACTIVE" in message and "repair" in message
+    assert "deleted or unknown" not in message

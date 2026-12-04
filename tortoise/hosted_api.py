@@ -1658,6 +1658,12 @@ def _org_sdk_for_credential(org: dict) -> TortoiseSDK:
             else _make_sdk(namespace=org["org_id"]))
 
 
+#: #15138: (org_id, graph_id) pairs already reported for an unopenable graph name.
+#: Same de-duplication rationale as `_ACL_ABSENCE_ANNOUNCED` — a per-request
+#: condition announced per request is an alert storm, not observability.
+_UNOPENABLE_GRAPH_ANNOUNCED: set[tuple[str, str]] = set()
+
+
 def _data_graph_name(org: dict) -> str | None:
     """The FULL DB graph name this request's data path will open — #3365.
 
@@ -1703,8 +1709,18 @@ def _data_graph_name(org: dict) -> str | None:
         try:
             return assert_openable_graph_name(name, where="_data_graph_name")
         except GraphIdentityError as exc:
-            _logger.error("bound credential resolves an unopenable graph name: %s",
-                          exc)
+            # ⛔ ONCE per (org, graph), and at WARNING: this runs on the request
+            # path (the admission gate and `_capture_session_key` both call it), so
+            # a defective credential row would otherwise log at ERROR for the whole
+            # lifetime of the key — an alert storm from a data defect (#15138
+            # review F5). The condition is loud where it matters: the refusal is a
+            # 403 on every request the credential makes.
+            key = (str(org.get("org_id") or ""), str(org.get("graph_id") or ""))
+            if key not in _UNOPENABLE_GRAPH_ANNOUNCED:
+                _UNOPENABLE_GRAPH_ANNOUNCED.add(key)
+                _logger.warning(
+                    "bound credential resolves an unopenable graph name (403 on "
+                    "every request until the row is repaired): %s", exc)
             return None
     # Org-wide key / session auth: the org's DEFAULT graph. #10180: that is the
     # promoted graph's namespace when the org has promoted one (see

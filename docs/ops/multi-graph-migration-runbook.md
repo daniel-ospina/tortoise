@@ -640,6 +640,14 @@ Two consequences the table above makes visible:
    user is confined to a graph that holds nothing while the graph holding the data
    is unguarded by that pattern.
 
+⚠️ **The pointer guard amplifies, so the remedy is urgent.** An id-shaped
+`organizations.graph_name` now raises from `org_graph_name`, which fails that
+org's whole sweep list — so **one bad column means zero backups and zero metering
+for that org**, not one bad graph. The trade is deliberate (a backup of the wrong
+graph looks like a backup; an incident does not), and the census lists the org as
+`sweep-unreadable`; but a repair of that column is not cosmetic and should be
+treated as such.
+
 ### 7.3 Running the census (reproducible, not eyeballed)
 
 `tools/graph_topology_census.py` classifies **every** graph on the instance
@@ -689,7 +697,11 @@ The order is forced by the blind spots above:
 The decision above rests on an inventory of every site that produces or consumes a
 graph name. The decisive rows, so the next lane does not re-derive them:
 
-- **No expression in `tortoise/` turns a graph ID into a graph NAME.** The 26-hex
+- **No expression in `tortoise/` uses a graph ID *as* a graph NAME.**
+  (`per_graph_namespace`/`_provision_graph` legitimately compose
+  `org_{org_id}_{graph_id}` *from* an id — that is the locator, and the id is its
+  input. The claim is about the bare id being opened, not about ids appearing in
+  a derived name.) The 26-hex
   id shape is minted in exactly one place (`hosted_api._provision_graph`, via
   `_short_id()`), and the namespace on the next line is `org_{org}_{gid}`. The
   16-hex shape comes from four other mints (`sdk._graph_create`,

@@ -2846,11 +2846,23 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     for deleted/unknown graphs (never RuntimeError — a MISSING graph is a
     client error, not a control-plane failure).
     """
+    invalid_seen = False
     for row in _sweep_graph_list(source, org_id):
         if row.get("_invalid"):
+            # #15138: an `_invalid` row is a ROW DEFECT (an id-shaped namespace),
+            # not a deleted graph. Skipping it silently made this raise
+            # "deleted or unknown" for a graph that is active and exists, and
+            # sent the operator looking for a tombstone instead of the column.
+            if row.get("graph_id") == graph_id:
+                invalid_seen = True
             continue
         if row["graph_id"] == graph_id:
             return row
+    if invalid_seen:
+        raise ValueError(
+            f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
+            f"not a storage name (it is shaped like a graph ID), so the sweep "
+            f"cannot dump or measure it -- repair that row first (#15138)")
     raise ValueError(
         f"graph {graph_id!r} is not an active graph of team {org_id} "
         "-- restore/re-baseline refused (deleted or unknown)"
