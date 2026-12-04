@@ -931,25 +931,32 @@ def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
 
     ⛔ THE REGRESSION THIS PINS: a normalisation that converts the limit to a
     float BEFORE comparing it against the page re-opens the `±inf` bug one value
-    class over. `float()`, `math.isinf()` and `math.isfinite()` convert through
+    class over. `math.isinf()`, `math.isfinite()` and `float()` convert through
     `PyFloat_AsDouble`, so `10**400` — a perfectly ordinary `int`, and the
     declared type of `StateRanker.rerank(page_limit=…)` — raises `OverflowError`
-    where the pre-#15113 body's `page_limit >= n` (an int↔int comparison)
-    answered. Measured at `0e99134287d` (#15107's placement, `origin/main`
-    before #15113): it returned `None` for `10**400` and `-2` for `-10**400`;
-    `origin/main` after #15113 raises for both — that is the regression this
-    branch closes.
+    where the PRE-#15113 body's `page_limit >= n` (an int↔int comparison)
+    answered (measured at `0e99134287d`, #15107's placement; `origin/main` after
+    #15113 carries that `OverflowError`, which is the regression this branch
+    closes).
 
-    ⚠️ `math.ceil()` does NOT belong on that list: it returns an `int` argument
-    UNCHANGED (measured on the repo's interpreter: `math.ceil(10**400) == 10**400`),
-    so a `ceil`-only mutant answers the huge int exactly like this fix and leaves
-    the pin GREEN. The mutants that red it are the CONVERTING ones —
-    `page_limit = float(page_limit)`, or an `isinf`/`isfinite` arm before the
-    bounds — and the `ceil`-only shape is not a regression at all, which is why
-    the prose here names the conversion rather than the normalisation.
+    ⛔ `math.ceil()` IS NOT IN THAT FAMILY, and this docstring said it was in an
+    earlier revision — a false statement a reader would act on. Measured
+    (Python 3.12):
+
+        math.ceil(10**400)   -> 10**400 as an int, NO error (`int.__ceil__`)
+        math.isinf(10**400)  -> OverflowError
+        float(10**400)       -> OverflowError
+
+    So a `ceil`-ONLY body does NOT raise here — the round-2 head passed this pin,
+    and only the `±inf` pin reded on it. What breaks is `isinf`/`float`, which is
+    why a `float()` guard added "to protect `ceil`" is the exact way to
+    reintroduce the bug. The lesson is ORDERING (bounds first), not the choice of
+    normaliser.
 
     Pinned against the shipped body (this file's reference), not against our own
-    guard — a pin on our own arithmetic would only restate it.
+    guard — a pin on our own arithmetic would only restate it. The mutant that
+    reds this is "convert the limit with `float()`/`isinf()` before comparing the
+    bounds" (measured: 1 red, and this is the only pin that catches it).
     """
     rows = _page(6, shape="chain")
     for page_limit in (10**400, -(10**400)):
@@ -964,10 +971,10 @@ def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
 def test_an_unordered_page_limit_is_refused_rather_than_served():
     """`nan` is REFUSED — a stated deviation, so it needs its own pin.
 
-    The deviation is stated in three places (`tortoise/ranking.py`'s comment, the
-    `±inf` pin's docstring above, and the plan) and was enforced by NO test: a
-    later refactor that restored "whole page for `nan`" — by reordering the guard
-    arms, which is exactly the change
+    The deviation is stated in four places (`tortoise/ranking.py`'s comment, the
+    `±inf` pin's docstring above, the plan, and REPORT.md §5) and was enforced by
+    NO test: a later refactor that restored "whole page for `nan`" — by
+    reordering the guard arms, which is exactly the change
     `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard`
     invites — would pass every other test while silently reversing a decision.
 

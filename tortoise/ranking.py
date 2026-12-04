@@ -970,15 +970,18 @@ def _superseded_below_successor(ann: list[dict], *,
     # both bounds are compared NATIVELY, before anything is converted to a float.
     # ``page_limit`` may be
     #   * an ``int`` of ANY magnitude — ``10**400`` has no float value, and
-    #     ``math.isinf()``/``math.isfinite()``/``float()`` convert via
-    #     ``PyFloat_AsDouble``, so normalising before the bounds RE-OPENS the
-    #     ``±inf`` regression one value class over (``OverflowError`` where the
-    #     pre-#15113 body's int↔int ``page_limit >= n`` answered — ``origin/main``
-    #     after #15113 carries that ``OverflowError``, and fixing it forward is
-    #     what this branch does). ⚠️ ``math.ceil()`` does NOT convert: it returns
-    #     an ``int`` argument UNCHANGED, so a ``ceil``-only mutant answers the huge
-    #     int like these arms and is indistinguishable from the fix — only the
-    #     CONVERTING calls raise.
+    #     ``math.isinf()``, ``math.isfinite()`` AND ``float()`` convert via
+    #     ``PyFloat_AsDouble``, so any of them raises ``OverflowError`` before
+    #     the bounds are reached, where the PRE-#15113 body's native
+    #     ``page_limit >= n`` answered (measured at ``0e99134287d``, #15107's
+    #     placement; ``origin/main`` after #15113 carries that ``OverflowError``,
+    #     and fixing it forward is what this branch does). That is how the
+    #     ``±inf`` fix RE-OPENED its own regression one value class over.
+    #     ⛔ ``math.ceil()`` is NOT in that family and must not be blamed for it:
+    #     it delegates to ``int.__ceil__`` and returns ``10**400`` unchanged
+    #     (measured). Putting a ``float()`` guard in front of ``ceil`` "for
+    #     safety" is exactly what reintroduces the bug — what matters is
+    #     ORDERING (bounds first), not which normaliser is used.
     #     Pinned by ``test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard``;
     #   * a FLOAT, from an IN-PROCESS caller — not the MCP door: ``tortoise_recall``
     #     annotates ``limit: int | None`` and ``FunctionTool.from_function``
@@ -992,14 +995,26 @@ def _superseded_below_successor(ann: list[dict], *,
     #   * ``±inf``, which the shipped guard ANSWERED (``inf > n - 1`` serves the
     #     whole page, ``-inf <= 0`` serves none) and which both bounds answer
     #     natively here, without a float conversion at all.
-    # The whole page being served is ``None``, NOT position ``n - 1``: leaving
-    # ``edge`` at ``n - 1`` there lets the pop-step advance it to ``-1`` and
-    # silently alias ``tag[-1]``. ``page_limit > n - 1`` is exactly "the last row
-    # is served", so that arm subsumes ``page_limit >= n`` for every type.
+    # ⛔ ``edge`` is INITIALISED into ``[0, n - 2]`` and never ``n - 1`` — that is
+    # what this arithmetic buys. It does NOT make ``n - 1`` unreachable during the
+    # walk: the pop-step (``edge = nxt[edge]``) produces it from ``n - 2`` on every
+    # page whose last row moves, and what keeps ``-1`` out of the two tag guards is
+    # the in-loop correction block below (``if prv[edge] == s … elif tag[s] <
+    # tag[edge]: edge = prv[edge]``), NOT this initialisation. Measured with a line
+    # tracer: ``edge == n - 1`` is read ~2.4e5 times per suite at the body lines and
+    # ZERO times at the guard lines, and ``edge == -1`` never occurs. Deleting the
+    # correction block reds the random-pages differential; clamping the ADVANCE
+    # instead changes nothing. So the two mechanisms are both load-bearing and
+    # neither is "structural" on its own.
+    #
+    # The whole page being served is ``None``, NOT position ``n - 1``: initialising
+    # ``edge`` at ``n - 1`` is what let the pop-step advance it to ``-1``.
+    # ``page_limit > n - 1`` is exactly "the last row is served", so that arm
+    # subsumes ``page_limit >= n`` for every type.
     # ``nan`` is NOT ordered against either bound. On the pre-#15113 body (#15107's
-    # placement) it fell through both arms and was used as an index (``TypeError``
-    # from ``tag[nan]``); ``origin/main`` after #15113 and this branch both raise
-    # ``ValueError`` from ``math.ceil(nan)`` — so it is
+    # placement, measured at ``0e99134287d``) it fell through both arms and was
+    # used as an index (``TypeError`` from ``tag[nan]``); ``origin/main`` after #15113 and
+    # this branch both raise ``ValueError`` from ``math.ceil(nan)`` — so it is
     # refused either way. ⚠️ That is a DEVIATION from the pre-#15076 shipped body
     # (this repo's test reference), whose SINGLE ``there >= page_limit`` guard
     # falls through for ``nan`` and therefore serves the whole page — an accident
@@ -1013,9 +1028,9 @@ def _superseded_below_successor(ann: list[dict], *,
     elif page_limit <= 0:
         edge = -2            # nothing served: the guard always fires
     else:
-        # 0 < page_limit <= n - 1, so the ceiling is in ``[1, n - 1]`` and
-        # ``edge`` in ``[0, n - 2]`` — never ``n - 1``, so the pop-step cannot
-        # walk into ``-1``.
+        # 0 < page_limit <= n - 1, so ``ceil(page_limit)`` is in ``[1, n - 1]``
+        # and the INITIAL ``edge`` is in ``[0, n - 2]``. Safe to ``ceil`` here:
+        # the value is already bounded, so no conversion can overflow.
         edge = math.ceil(page_limit) - 1
     for depth in sorted(by_depth):
         for k in by_depth[depth]:

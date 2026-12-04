@@ -132,20 +132,30 @@ ordering of this block regressed one of them:
 - **any-magnitude `int`** — `10**400` is an ordinary `int` and the DECLARED type of
   `rerank(page_limit=…)`, but it has no float value: `math.isinf()`, `math.isfinite()` and `float()`
   convert through `PyFloat_AsDouble`, so an `isinf`-then-`ceil` ordering raises `OverflowError` here
-  while the pre-#15113 body's `page_limit >= n` — an int↔int comparison — answered (measured at
+  while the PRE-#15113 body's `page_limit >= n` — an int↔int comparison — answered (measured at
   `0e99134287d`, #15107's placement; `origin/main` after #15113 carries that `OverflowError`, and
-  closing it forward is this PR). ⚠️ `math.ceil()` does NOT convert — it returns an `int` argument
-  UNCHANGED, so a `ceil`-only mutant answers the huge int exactly like this block and is
-  indistinguishable from the fix; only the converting calls raise. ⛔ This is the same bug one
+  closing it forward is this PR). ⛔ This is the same bug one
   value class over, which is why `±inf` must NOT be special-cased: one arm covers both.
+  ⛔ **`math.ceil()` is NOT in that family** — it delegates to `int.__ceil__` and returns `10**400`
+  unchanged (measured, Python 3.12), so a `ceil`-only body does NOT raise on this value class: the
+  round-2 head passed the beyond-float-range pin, and only the `±inf` pin reded on it. Do not "harden"
+  `ceil` with a `float()` guard: that is precisely what reintroduces the `OverflowError`. The property
+  that matters here is ORDERING (bounds first), not which normaliser is used.
 - **a finite REAL** — `page_limit` may be a float from the IN-PROCESS route. Only after the bounds
   is it safe to `ceil`, and `page_limit > n - 1` is exactly "the whole page is served": the shipped
   guard compared a POSITION against the limit (`there >= page_limit`), so `2.5` means positions
   `0..2` are served and `edge` is 2 — truncating would serve one row fewer.
 
-⛔ `edge = n - 1` must never be produced: the pop-step advances `edge` and `n - 1` is the only value
-that reaches `-1`, which silently aliases `tag[-1]`/`prv[-1]`. `page_limit > n - 1` → `None` is what
-makes it unreachable, so the clamp is structural rather than a guard after the fact.
+⛔ The INITIAL `edge` is in `[0, n - 2]`, never `n - 1` — that is what the `page_limit > n - 1` arm
+buys. ⛔ It does NOT follow that `n - 1` is unreachable during the walk: the pop-step
+(`edge = nxt[edge]`) produces it from `n - 2` on every page whose last row moves, and what keeps `-1`
+out of the two tag guards is the **in-loop correction block** (`if prv[edge] == s: edge = k / elif
+tag[s] < tag[edge]: edge = prv[edge]`), not this initialisation. Measured with a line tracer:
+`edge == n - 1` occurs on the BODY lines and **never** on the guard lines, and
+`edge == -1` never occurs. Deleting the correction block reds the random-pages
+differential; clamping the ADVANCE instead changes nothing (`28 passed`). So both mechanisms are
+load-bearing and neither is "structural" on its own — an earlier revision of this section claimed
+the clamp made `n - 1` unreachable, and a reader acting on that would delete the correction.
 
 `nan` is unordered — it satisfies neither bound and falls to `ceil`, which raises `ValueError`. The
 PRE-#15076 shipped body's single `there >= page_limit` guard falls through for `nan` and serves the
