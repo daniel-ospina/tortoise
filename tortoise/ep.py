@@ -886,22 +886,34 @@ class TortoiseEP:
         ).result_set
         return (float(rows[0][0]), float(rows[0][1])) if rows else (0.0, 0.0)
 
-    #: A message whose natural parameters are all below this magnitude carries no
-    #: information, so it is not a DELIVERY to the node it addressed.
+    #: A message is a DELIVERY only if it is larger than the floating-point noise
+    #: of the arithmetic that produced it — a RELATIVE bound on the addressed
+    #: node's own natural-parameter magnitude.
     #:
-    #: ⛔ NOT an arbitrary epsilon. It is the null message's neighbourhood, and its
-    #: scale is the module's own: `moments_to_beta` (`quadrature.py`) floors a
-    #: degenerate variance at `1e-12`, and the scenario arm's convergence test is a
-    #: RELATIVE change against `tol` (default `1e-6`) over these same natural
-    #: parameters — so a message below `1e-12` moves a node by something the arm
-    #: already refuses to call a change. MEASURED: a `weight: 0.0` direct edge — a
-    #: factor that transfers nothing *by definition* — delivered
-    #: `(-8.6e-14, -1.0e-14)` to its source, and an exact `!= (0.0, 0.0)` test
-    #: counted that as a reach.
-    SCENARIO_MESSAGE_EPSILON = 1e-12
+    #: ⛔ RELATIVE, and that is the whole point. The null message is not exactly
+    #: zero: `_update_factor` computes `raw_eta = new_eta - cav_eta`, and when the
+    #: potential is flat (`weight: 0.0`) both sides are the node's own natural
+    #: parameters, so the residue is CANCELLATION — it scales with the node's
+    #: magnitude and moves with `n_quad`. MEASURED on a `weight: 0.0` direct edge:
+    #: `(9, 1)` at `n_quad=12` leaves `8.6e-14`, while `(19, 1)` leaves `1.9e-12` and
+    #: `(41, 5.1)` leaves more again — and `(28, 3.5)` leaves less than `(19, 1)`.
+    #: An ABSOLUTE floor therefore cannot work: it holds at the magnitude it was
+    #: measured at and breaks one ordinary step up, non-monotonically. That was
+    #: measured on this very guard's first version (`1e-12` absolute), which
+    #: republished a committed `0.95` as a fabricated `0.5` at `(19, 1)`.
+    #:
+    #: `1e-9` is set from a MEASURED separation, not tuned: the observed relative
+    #: noise is `1.9e-12 / 18 ≈ 1e-13`, and the smallest REAL message measured
+    #: across these shapes is `1.0e-1` — so this floor sits ~4 orders above the
+    #: noise and ~8 orders below the smallest information-bearing message. A
+    #: message under it moves a node by less than the arithmetic can resolve, and
+    #: the engine's own convergence test is a RELATIVE change against `tol`
+    #: (engine default `1e-4`) over these same natural parameters, so `1e-9` is far
+    #: below anything the arm calls a change.
+    SCENARIO_MESSAGE_RTOL = 1e-9
 
-    @classmethod
-    def _message_informs(cls, msg_alpha: float, msg_beta: float) -> bool:
+    def _message_informs(self, claim_id: str,
+                         msg_alpha: float, msg_beta: float) -> bool:
         """True iff a message carries information, i.e. is not the null message.
 
         ONE authority for BOTH write paths (`_write_message` and
@@ -911,11 +923,19 @@ class TortoiseEP:
 
         A `(0, 0)` write is a CLEAR, not a delivery: `_update_nary_factor` writes
         one to the endpoint a `->` / `<-` direction does NOT reach so that the
-        direction holds. A write below `SCENARIO_MESSAGE_EPSILON` is a clear for
-        the same reason — it moves nothing — and is treated identically.
+        direction holds. A write within the arithmetic's noise of zero is a clear
+        for the same reason — it moves nothing — and is treated identically. See
+        `SCENARIO_MESSAGE_RTOL` for why the bound is relative and how it is set.
         """
-        return (abs(float(msg_alpha)) > cls.SCENARIO_MESSAGE_EPSILON
-                or abs(float(msg_beta)) > cls.SCENARIO_MESSAGE_EPSILON)
+        _cache = getattr(self, '_node_cache', None)
+        a, b = _cache.get(claim_id, (1.0, 1.0)) if _cache else (1.0, 1.0)
+        # The natural-parameter magnitude of the node this message addresses is
+        # the scale of the subtraction that produced it; 1.0 is a floor so a
+        # near-uniform node still has a bound rather than a zero one.
+        scale = max(abs(float(a) - 1.0), abs(float(b) - 1.0), 1.0)
+        floor = self.SCENARIO_MESSAGE_RTOL * scale
+        return (abs(float(msg_alpha)) > floor
+                or abs(float(msg_beta)) > floor)
 
     def _write_message(self, op_id: str, claim_id: str,
                        msg_alpha: float, msg_beta: float,
@@ -928,7 +948,8 @@ class TortoiseEP:
         # WRITE is the event, and this is the only place a forward message is
         # written. `run()` never sets the attribute, so it is untouched.
         _touched = getattr(self, '_scenario_touched', None)
-        if _touched is not None and self._message_informs(msg_alpha, msg_beta):
+        if _touched is not None and self._message_informs(
+                claim_id, msg_alpha, msg_beta):
             # ⛔ A null write is a CLEAR, not a delivery. Counting one as a reach
             # classified that endpoint `computed`, exempted it from the
             # committed-belief fallback, and then rebuilt it from empty natural
@@ -994,7 +1015,8 @@ class TortoiseEP:
         # deliberately: a separately-written guard is what let the forward path be
         # guarded while this one was not.
         _touched = getattr(self, '_scenario_touched', None)
-        if _touched is not None and self._message_informs(msg_alpha, msg_beta):
+        if _touched is not None and self._message_informs(
+                src_id, msg_alpha, msg_beta):
             _touched.add(src_id)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None:

@@ -1247,27 +1247,45 @@ def test_a_null_message_is_not_a_delivery_on_EITHER_write_path(sdk_factory):
     ⛔ The test is on the magnitude, not on exact equality, and that is the point:
     a `weight: 0.0` direct edge — a factor that transfers nothing BY DEFINITION —
     delivered `(-8.6e-14, -1.0e-14)`, so an exact `!= (0.0, 0.0)` test counted it
-    as a reach. Both paths therefore go through `_message_informs`, whose floor
-    (`SCENARIO_MESSAGE_EPSILON`) is the module's own: `moments_to_beta` floors a
-    degenerate variance at `1e-12`, and the arm's own convergence test is a
-    relative change against `tol` over these same natural parameters.
+    as a reach. Both paths therefore go through `_message_informs`.
+
+    ⛔ AND THE BOUND IS RELATIVE, which this test pins by construction. The null
+    message's residue is CANCELLATION in `new_eta - cav_eta`, so it scales with the
+    node's own natural parameters and moves with `n_quad` — a fixed absolute floor
+    holds only at the magnitude it was measured at. That was measured on the first
+    version of this guard (`1e-12` absolute): it passed at `(9, 1)` and republished
+    a committed `0.95` as a fabricated `0.5` at `(19, 1)`. The cases below are
+    deliberately spread across magnitudes and both direction paths.
     """
     sdk, _proj, _ep, ids = _open(sdk_factory)
     try:
         ep = TortoiseEP(_proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
         ep._msg_cache = {}                 # cache mode: no graph write
         ep._back_cache = {}
+        ep._node_cache = {}                # so the magnitude cases below can set one
         ep._scenario_touched = set()
-        # A null message, and a message below the information floor, on BOTH paths.
-        for ma, mb in ((0.0, 0.0), (-8.6e-14, -1.0e-14)):
+        # A null message, and residues measured from flat-potential arithmetic at
+        # a range of node magnitudes, on BOTH paths.
+        for ma, mb in ((0.0, 0.0), (-8.6e-14, -1.0e-14), (1.9e-12, -1.9e-12)):
             ep._write_message("scn-op1", ids["mid"], ma, mb)
             ep._write_back_message(ids["bnd"], ids["mid"], ma, mb)
         assert ep._scenario_touched == set(), (
             "a null message was recorded as a delivery on a write path, so a "
             "node nothing reached would be published as this arm's calculation")
-        # A real message must still be recorded, on both paths — otherwise a
-        # computed node would be mislabelled as the graph's committed belief.
-        ep._write_message("scn-op1", ids["mid"], 3.0, 1.0)
+        # The same residue, scaled by a LARGE-committed node, must still be null:
+        # this is the case an absolute floor got wrong.
+        ep._node_cache[ids["mid"]] = (19.0, 1.0)
+        ep._node_cache[ids["bnd"]] = (41.0, 5.1)
+        ep._write_message("scn-op1", ids["mid"], 1.9e-12, -1.9e-12)
+        ep._write_back_message(ids["bnd"], ids["mid"], 1.9e-12, -1.9e-12)
+        assert ep._scenario_touched == set(), (
+            "a cancellation residue was counted as a delivery for a strongly "
+            "committed node — the floor is not scaling with the node")
+        # A real message must still be recorded, on both paths, including for
+        # those large-magnitude nodes — otherwise the floor would swallow real
+        # information and mislabel a computed node as the graph's committed belief.
+        for cid, op in ((ids["mid"], "scn-op1"), (ids["bnd"], ids["mid"])):
+            ep._write_message(op, cid, 3.0, 1.0)
         assert ids["mid"] in ep._scenario_touched
         ep._write_back_message(ids["bnd"], ids["mid"], 3.0, 1.0)
         assert ids["bnd"] in ep._scenario_touched
@@ -1284,24 +1302,37 @@ def test_a_factor_that_transfers_nothing_leaves_its_endpoints_committed(
     only up to floating point. MEASURED before the information floor existed: the
     source — committed `(9, 1)` — came back `alpha 0.9999999999999517`,
     `effective_n 2.0`, `basis: "scenario"`, a fabricated uniform.
+
+    ⛔ THREE MAGNITUDES, not one, and that is load-bearing. The residue scales with
+    the node's own natural parameters, so a floor that is absolute passes at
+    `(9, 1)` and fails at `(19, 1)` — MEASURED on the first version of this guard:
+    `(19, 1)` at `n_quad=12` returned `alpha 0.999999999999066`, `basis:
+    "scenario"`, i.e. a committed `0.95` republished as a fabricated `0.5`, while
+    `(28, 3.5)` was fine and `(41, 5.1)` broke again. Single-magnitude test would
+    have given false confidence in an absolute threshold.
     """
     sdk, _proj, _ep, _ids = _open(sdk_factory)
     try:
         proj = sdk._get_proj()
-        _committed_point(proj, "scn-wsrc", 9.0, 1.0)
-        _committed_point(proj, "scn-wtgt", 8.0, 1.0)
-        # An operator-less DIRECT edge: its back-message lives on the edge, so
-        # this is the path that had no guard at all.
-        proj.g._query(
-            "MATCH (s:Point {id:'scn-wsrc'}), (t:Point {id:'scn-wtgt'}) "
-            "CREATE (s)-[:IMPL {idx:0, direction:'<-', weight:0.0}]->(t)")
-        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
-        res = ep.scenario(["scn-wsrc", "scn-wtgt"])
-
-        for cid, alpha in (("scn-wsrc", 9.0), ("scn-wtgt", 8.0)):
-            node = res["nodes"][cid]
-            assert node["basis"] == "scenario-committed", node
-            assert node["alpha"] == pytest.approx(alpha), node
+        # Three magnitudes, because the residue scales with the node's own.
+        cases = [("a", 9.0, 1.0), ("b", 19.0, 1.0), ("c", 41.0, 5.1)]
+        for suffix, sa, sb in cases:
+            src, tgt = f"scn-wsrc{suffix}", f"scn-wtgt{suffix}"
+            _committed_point(proj, src, sa, sb)
+            _committed_point(proj, tgt, 15.0, 1.0)
+            # An operator-less DIRECT edge: its back-message lives on the edge, so
+            # this is the path that had no guard at all.
+            proj.g._query(
+                "MATCH (s:Point {id:$s}), (t:Point {id:$t}) "
+                "CREATE (s)-[:IMPL {idx:0, direction:'<-', weight:0.0}]->(t)",
+                params={"s": src, "t": tgt})
+            ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+            res = ep.scenario([src, tgt])
+            for cid, alpha, beta in ((src, sa, sb), (tgt, 15.0, 1.0)):
+                node = res["nodes"][cid]
+                assert node["basis"] == "scenario-committed", (suffix, cid, node)
+                assert node["alpha"] == pytest.approx(alpha), (suffix, cid, node)
+                assert node["beta"] == pytest.approx(beta), (suffix, cid, node)
     finally:
         sdk.close()
 
