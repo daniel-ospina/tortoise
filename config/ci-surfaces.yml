@@ -334,12 +334,14 @@ version: 1
 # and the pool delta over `origin/main` at this head is EMPTY in both directions: `#15081`'s
 # and the pool delta over `origin/main` at this head is ONE added `core` registration with an
 # EMPTY reverse difference: `#15081`'s
+# and the pool delta over `origin/main` at this head is ONE added `core` registration —
+# `tests/test_15170_record_tenant_count.py` — with an EMPTY reverse difference. `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured here is ONE added `core` registration, with nothing retired.
+# delta measured here is ONE added `core` registration (`test_15170_record_tenant_count.py`), with nothing retired.
 # (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
@@ -465,6 +467,8 @@ version: 1
 # it is measured as ONE added `core` registration with an EMPTY reverse difference. (The "three added
 # it is measured EMPTY IN BOTH DIRECTIONS. (The "three added
 # it is measured as ONE added `core` registration with an EMPTY reverse difference. (The "three added
+# it is measured as ONE added `core` registration (`test_15170_record_tenant_count.py`) with an
+# EMPTY reverse difference. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -900,6 +904,10 @@ version: 1
 # is picked: the sentences above are a fresh re-derivation with `--emit-push-matrix` on THIS tree
 # (not on a single merge's copy — this branch is a FOLD of `origin/main`, so every one of its merges
 # carries its own emitted split), and both parents' copies are deleted
+# (not on the ONE merge this branch carries — `59d02ea90c`), and both parents' copies are deleted
+# — measured from the BYTES, not from a merge's stat (this branch's history does carry one merge,
+# `8c46411…`, that recorded `main` as merged without carrying its content; see the head-delta
+# paragraph) — and both parents' copies are deleted
 # rather than re-pointed. Each fold's own figures stay
 # on the commit that measured them — `git log` holds them, and restating one here is what produced
 # the duplicated spellings in the first place.
