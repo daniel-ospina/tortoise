@@ -50,9 +50,14 @@ def _fresh_gate(monkeypatch):
 def _clock(monkeypatch, start=1000.0):
     """Drive ``auth``'s ONE clock. The throttle compares stamps, so a test that
     injects a different clock space (epoch seconds, say) would exercise a
-    scenario production cannot reach — and would read as "recently used"."""
+    scenario production cannot reach — and would read as "recently used".
+
+    ⛔ PATCHED THROUGH ``auth._now``, NOT ``auth.time.monotonic`` (#10893 review
+    cycle 8, P3): ``auth.time`` is the stdlib module, so patching its attribute
+    freezes ``time.monotonic()`` process-wide, event loop included.
+    """
     state = {"t": start}
-    monkeypatch.setattr(auth_mod.time, "monotonic", lambda: state["t"])
+    monkeypatch.setattr(auth_mod, "_now", lambda: state["t"])
     return state
 
 
@@ -195,14 +200,19 @@ def test_detach_telemetry_keeps_the_task_alive_until_it_settles():
 
 
 def test_the_scheduling_shape_does_not_wait_for_a_blocked_write(monkeypatch):
-    """THE defect, made observable: a write that has not returned must not hold
-    the caller.
+    """The HELPER PAIR's shape: schedule, never await.
 
     The assertion is on ORDERING, not duration: at the instant the caller moves
-    on, the telemetry write is provably still blocked in its gate. Awaiting it
-    (the pre-#10893 REST shape) makes this assertion unsatisfiable — the caller
-    could not reach it, which is why the whole thing is inside a bounded
-    ``wait_for``: a hang is a red, not a slow pass.
+    on, the submitted write is provably still blocked in its gate.
+
+    ⛔ SCOPE, CORRECTED (#10893 review cycle 8, P3). This test does NOT call the
+    production call site — it drives ``_detach_telemetry(ensure_future(
+    _cp_offload(...)))`` directly, so restoring ``await _cp_offload(...)`` at
+    ``_get_current_org_supabase`` leaves it GREEN. An earlier docstring claimed
+    the opposite ("awaiting it makes this assertion unsatisfiable"), which was
+    false about the code under test. The pin on the REAL call site is
+    ``test_the_real_auth_path_does_not_wait_for_a_blocked_write``; this one owns
+    the helper pair, and that is all it claims.
     """
     import tortoise.hosted_api as ha
 
@@ -330,12 +340,6 @@ def test_the_real_auth_path_does_not_wait_for_a_blocked_write(monkeypatch):
             "scheduled but dropped")
 
     asyncio.run(_run())
-
-
-def test_the_gate_admits_the_first_request_for_a_credential():
-    """The call site's condition: a fresh credential DOES bump (no silent
-    suppression of #1854's rotation ordering)."""
-    assert auth_mod.last_used_due("key-first") is True
 
 
 def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):

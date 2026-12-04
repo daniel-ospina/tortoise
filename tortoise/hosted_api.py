@@ -14012,9 +14012,13 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
 #: request rate.
 _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 #: ⛔ NOT ``_logger``: that name is the MODULE's logger ("tortoise.hosted_api",
-#: set at import near the top) and 269 call sites depend on the channel an
-#: operator filters and the suite asserts. Rebinding it to give three new lines
-#: a home would move every one of them to a different namespace (#10893 review).
+#: set at import near the top) and every call site in this file depends on the
+#: channel an operator filters and the suite asserts. Rebinding it to give three
+#: new lines a home would move every one of them to a different namespace (#10893
+#: review). ⛔ No count is stated here as CURRENT, on purpose — this file gains
+#: and loses lines constantly, so a live figure rots within a day. Two earlier
+#: cuts of this note did state one (269, then 260 lines measured) and both were
+#: out of date on arrival: recorded as superseded history, never carried forward.
 _telemetry_logger = logging.getLogger("tortoise.api")
 
 
@@ -14084,6 +14088,16 @@ def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
                     # still land. NOT released — a release would let the next
                     # request submit a SECOND concurrent PATCH for the same key,
                     # the duplicate-in-flight-work shape this repo avoids.
+                    # ⛔ THIS ARM READS ``None`` AS THE SEAM'S OWN SENTINEL, so
+                    # ``op``'s callable MUST NOT return ``None`` as a legitimate
+                    # success value: ``_cp_offload`` returns the callable's own
+                    # result on success and ``None`` only for the best-effort
+                    # non-refused bound miss, so a callable that legitimately
+                    # returned ``None`` would be reported as "the worker is still
+                    # running it" and its window would never be released on a
+                    # definite completion (#10893 review cycle 8, P3). Today's
+                    # only caller (``update_last_used``) returns ``bool``; a
+                    # future caller returns a bool or a distinct sentinel.
                     _telemetry_logger.warning(
                         "detached telemetry %r missed its wait bound; the worker "
                         "is still running it, so the last_used bump for key %r "
