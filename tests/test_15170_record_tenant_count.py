@@ -169,7 +169,7 @@ def test_scoped_count_is_the_tenant_population(armed):
                 "a tenant-filtered count must bind the tenant it reports on")
 
 
-def test_the_unscoped_count_is_taken_first_and_reported(armed):
+def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
     """The artifact is measured, not avoided — `raw 0 / scoped N` IS the demo.
 
     Dropping the raw read is the tempting simplification that would have made
@@ -201,6 +201,22 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed):
         "GUC, or the raw number is already scoped and proves nothing")
     assert min(guc) < min(scoped_counts), (
         "no scoped count may run before the GUC is installed")
+
+    # The clause that makes the artifact LEGIBLE on the text surface. It had no
+    # assertion — `rls_hid_rows` was checked as a DICT field and never as the
+    # sentence a human reads, so the branch could be deleted or hardcoded True
+    # with the suite green (#15176 review P2).
+    rc = _run(armed, scoped_rows=4, raw_rows=0, graph_resident=120)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "IS the #15170 artifact" in text, text
+
+    # …and it is CONDITIONAL on the two counts actually disagreeing, or it is a
+    # constant string that says nothing about this run.
+    rc = _run(armed, scoped_rows=4, raw_rows=4, graph_resident=120)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "IS the #15170 artifact" not in text, text
 
 
 def test_an_empty_record_with_graph_residency_is_a_gap(armed):
@@ -505,12 +521,21 @@ def test_each_census_statement_is_bounded(armed):
     statement (#15176 review P2).
     """
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
-    stmts = [s for s, _ in armed["conn"].statements]
-    timeouts = [i for i, s in enumerate(stmts) if "statement_timeout" in s]
+    stmts = armed["conn"].statements
+    timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
+                if "statement_timeout" in sql]
     assert timeouts, "no statement_timeout was set"
-    first_count = next(i for i, s in enumerate(stmts) if "count(*)" in s)
-    assert min(timeouts) < first_count, (
+    assert min(i for i, _s, _p in timeouts) < next(
+        i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
         "the bound must be installed BEFORE the first scan, or it bounds nothing")
+    # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
+    # POOLED and `close()` returns it, so a session-level SET hands this run's
+    # 30 s bound to the next borrower (#15176 review P3).
+    for _i, sql, params in timeouts:
+        assert sql.rstrip().endswith("true)"), (
+            "the bound must be transaction-local; a session-level SET leaks "
+            f"onto the next pooled borrower: {sql!r}")
+        assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
 def test_scope_connection_is_the_only_scoper():
@@ -600,7 +625,8 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH]) == 0
     text = capsys.readouterr().out
     assert rtc.VERDICT_PRESENT in text, text
-    assert f"data rows: {payload['rows_data_scoped']}" in text, (
+    assert (f"data rows, all data tables: {payload['rows_data_scoped']}"
+            in text), (
         "the human surface must print the same decisive reading as --json", text)
 
 
@@ -632,3 +658,23 @@ def test_the_connection_is_always_released(armed):
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     assert armed["conn"].closed == 1
     assert armed["conn"].rolled_back == 1
+
+
+def test_render_takes_the_residency_as_a_parameter(armed):
+    """The library path must not need `main()` to have stamped the dict.
+
+    `_render` read `result["graph_resident"]`, a key only `main()` sets, so
+    `_render(measure(...) | verdict_for(...))` printed a GAP verdict followed by
+    "no --graph-resident given" and a first line starting `None —`: the output
+    contradicting its own verdict, which is the class this PR exists to remove
+    (#15176 review P3).
+    """
+    armed["scoped_by_table"] = {"record_cursor": 1}
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH)
+    result["verdict"] = rtc.verdict_for(result, 120)
+    text = rtc._render(result, 120)
+    assert text.startswith(rtc.VERDICT_GAP), text
+    assert "graph resident: 120" in text, text
+    assert "no --graph-resident given" not in text, (
+        "the residency WAS given; the trailing clause must say so", text)
+    assert "None" not in text, text
