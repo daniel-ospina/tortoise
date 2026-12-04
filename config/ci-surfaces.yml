@@ -124,8 +124,10 @@ version: 1
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
 # that one added row came with `main` (`#14916`), and they do NOT all land the same way — the ONE
 # added row is in BOTH pools (`test_11609_p12_query_destination.py`, `api`, `pool=True` on both
-# sides), while the FOUR retired files are in NEITHER, because they are absent from `tests/` on both
-# sides so `fast_pool()` cannot hold them. None of the five moves this delta, for two different
+# sides), while the FOUR retired files are in NEITHER — not because they are absent from `tests/`
+# (that is not what excludes them) but because they appear on NO surface and in no `tier1`,
+# `slow_files`, `carve_out` or `on_demand` list, and `fast_pool()` is MANIFEST-derived: it unions
+# those lists and subtracts the last four, never touching the filesystem. None of the five moves this delta, for two different
 # reasons — so crediting any of those rows to this PR would attribute a pool
 # move that happened on `main`. ⛔ The `#14916` pair this sentence used to state as this PR's own —
 # `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
@@ -199,8 +201,9 @@ version: 1
 # that the pre-`#14916` tree did not) and the four suite files it RETIRED
 # (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
-# `tests/test_12582_kind_typeerror.py`) — ⛔ THOSE FOUR ARE IN **NEITHER** POOL, because they are
-# absent from `tests/` on both sides and `fast_pool()` therefore holds none of them (the same point
+# `tests/test_12582_kind_typeerror.py`) — ⛔ THOSE FOUR ARE IN **NEITHER** POOL, because they sit
+# on NO surface and in no other list, and `fast_pool()` is manifest-derived — it unions the lists and
+# subtracts the exclusions, never reading the filesystem (the same point
 # the pool-census clause below makes); naming them here as pool members is the class this block
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
@@ -255,7 +258,7 @@ version: 1
 # includes" either. ONE bin move at this delta: the ONE added `core` registration re-packs the
 # greedy bins 6/6 -> 10/2 and by +0.2 s on the worst shard; the `ep` registration that once
 # re-packed them by +0.8 s is `main`'s now, and the worst shard stays on the same 27 m watchdog. ⛔ THIS CLAUSE
-# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
+# IS GRADED BY `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins are
@@ -357,7 +360,10 @@ version: 1
 # ⛔ THE READINGS BELOW ARE TAKEN FROM THE FILES, AND A MERGE COMMIT IN `origin/main..HEAD` IS NOT
 # EVIDENCE OTHERWISE — this branch's history carries ONE (`8c46411…`, second parent `82abff1638`)
 # that was RECORDED as having merged `main` while its tree still held ELEVEN files at their
-# pre-merge blobs: `git show --stat` prints NO diff for a merge unless given `-m`, so the fold read
+# pre-merge blobs: a merge's `--stat` renders the combined form, and a file appears there only if it
+# differs from EVERY parent (this block spells that mechanism out further down) — the eleven matched
+# the FIRST parent, so they
+# were invisible there, and the fold read
 # as "untouched" over a spliced tree, and a later commit on the branch restored the content — not
 # that one. That is the trap this block documents at the top, met in the flesh, so no merge count
 # and no `==` is offered here as evidence about the tree, and every figure below is re-derived from
@@ -739,7 +745,8 @@ version: 1
 # this sentence, which credited `#14916`'s rows to this lane) nor the ONE `ep` registration the
 # branch heads carried before `#15151` landed it. Those `#14916`
 # rows and retirements ARE `main`'s, but they do not both sit in BOTH pools: the retired files are
-# absent from `tests/` on both sides, so `fast_pool()` holds none of them, while the one added row
+# on no surface and in no other pool list at either revision, so `fast_pool()` holds none of them,
+# while the one added row
 # is in both — either way no set difference at this delta is theirs.
 # `durations` on this tree is `main`'s, MEASURED and stated once in the head-delta paragraph above;
 # `tests/test_15147_ep_scenario.py`'s row is in BOTH maps, so it is not this lane's — and that
