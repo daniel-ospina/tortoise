@@ -2901,13 +2901,17 @@ class TortoiseEP:
     # / `_advance_ep_version`). ⛔ THAT IS NECESSARY BUT NOT SUFFICIENT, measured:
     # a scenario depends on the model's SHAPE as well as on EP's dirty flags, and
     # a shape write need not touch the epoch at all. `sdk.update_knowledge(op_id,
-    # direction=...)` on this fixture's own operator moved the interior answer
-    # 0.5850049641475082 -> 0.5836537861055779 while `ep_version` stayed 0, NO
-    # `:EpMeta` node existed, no `ep_dirty` row existed, and every field of the
-    # documented key was byte-identical. A draft promotion (`draft` -> `live`)
-    # likewise flips the result's `draft` marker at `ep_version` 0 -> 0. Status,
-    # direction, weight, labels and `claimClass` are all inputs this arm reads and
-    # none of them is tracked by `ep_dirty` / `ep_version`.
+    # direction=...)` moved the interior answer 0.5850049641475082 ->
+    # 0.5836537861055779 with the epoch UNCHANGED and every field of the
+    # documented key byte-identical. ⛔ The epoch's value there depends on the
+    # fixture at the time: that first reading was taken on a graph with no
+    # `:EpMeta` node (epoch 0), and this file's fixture now creates one at
+    # `_FIXTURE_EPOCH` — the INVARIANT (the answer moves, the epoch does not) is
+    # what reproduces, not any single digit, which also shifts with node order.
+    # Status, direction, weight, labels and `claimClass` are all inputs this arm
+    # reads and none of them is reliably tracked by `ep_dirty` / `ep_version` —
+    # see the door-by-door note on the propagated string below, because the
+    # promote path is the exception that DOES advance it.
     #
     # So a caller building the S9 reuse cache must key on MORE than this basis
     # supplies: the epoch catches EP-dirtying writes, never model edits, and a key
@@ -2954,17 +2958,23 @@ class TortoiseEP:
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
         "(a) MODEL-SHAPE writes that change what this calculation reads without "
-        "dirtying EP — measured: an operator direction revise and a draft->live "
-        "promotion both move the result at an unchanged ep_version, with no "
-        ":EpMeta node and no ep_dirty row. A reuse cache keyed on the epoch alone "
-        "will serve a stale scenario as current belief; it must also cover the "
-        "scope's model shape (status, direction, weight, labels, claimClass); "
+        "dirtying EP — measured: an operator direction revise, and a PROPS-door "
+        "status update (`update_knowledge(status=...)`, which goes through "
+        "`_update_entity` and never calls `_mark_dirty`), both move the result at "
+        "an unchanged ep_version. ⛔ NOT the PROMOTE door: `_promote_point` calls "
+        "`_mark_dirty` (sdk.py:28263) and DOES advance the epoch, so the epoch "
+        "catches a promotion but not a props-door flip — the two doors disagree "
+        "and only one is tracked. A reuse cache keyed on the epoch alone will "
+        "serve a stale scenario as current belief; it must also cover the scope's "
+        "model shape (status, direction, weight, labels, claimClass); "
         "(b) AN ORDINARY RECOMPUTE — `run()` / `_compute_confidence` persisting "
-        "posteriors and edge messages does NOT advance the epoch (measured: two "
-        "scenarios either side of a persisted 13-iteration recompute differed, "
-        "0.6501600052419853 -> 0.6502049379194884, at an unchanged ep_version and "
-        "an identical documented key), and the clamp READS those posteriors — so a "
-        "cache keyed on the epoch is stale after the single most common EP action"
+        "posteriors and edge messages does NOT advance the epoch, and the clamp "
+        "READS those posteriors — so a cache keyed on the epoch is stale after "
+        "the single most common EP action. (Measured at this head on this file's "
+        "own fixture via the SDK seam, which needs `require_calibration=False` "
+        "here or the call raises on uncalibrated evidence first: 16 iterations, "
+        "0.5655 -> 0.5682, epoch 41 -> 41, identical scope_key. The invariant is "
+        "what reproduces; the digits move with node order.)"
     )
 
     def scenario(self, scope, *, max_iter: int | None = None,
@@ -3000,9 +3010,11 @@ class TortoiseEP:
             compute), ``nodes`` (per-id
             ``confidence``/``alpha``/``beta``/``effective_n``,
             plus ``draft`` and a per-node ``basis`` marker so a what-if number
-            can never be read as a stored belief when a caller flattens it),
-            ``iterations``, ``converged``, ``truncated`` (always False — the
-            scope is explicit, so no degeneration guard is involved),
+            can never be read as a stored belief when a caller flattens it —
+            ``"scenario"`` when the calculation derived it, ``"scenario-committed"``
+            when nothing reached it and the graph's committed belief is reported
+            instead), ``iterations``, ``converged``, ``truncated`` (always False
+            — the scope is explicit, so no degeneration guard is involved),
             ``basis`` (kind, boundary mode, the
             approximation, ``ep_version`` before/after and whether it stayed
             stable, ``scope_key``, seed, factor count, the ``max_iter``/``tol``
@@ -3367,8 +3379,10 @@ class TortoiseEP:
                                ) -> tuple[set[str], set[str]]:
         """Split caller-supplied scenario scope ids into participants/resolved.
 
-        Returns ``(participating, resolved)`` — every scope id that NAMES an
-        epistemic node, and the subset that is a claim this arm may compute.
+        Returns ``(participating, resolved)`` — the first is the SUBSET that is a
+        claim this arm may compute, the second is EVERY scope id that names an
+        epistemic node. They differ exactly by the two filters below, so bind them
+        in that order: ``participating`` is the narrower set.
 
         The participation test is the engine's own pair, in one batched,
         id-anchored sweep per label (so the per-(label, property) index anchors
