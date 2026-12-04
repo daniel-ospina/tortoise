@@ -73,11 +73,24 @@ DEFAULT_OPTION_KIND = "WorkItem"
 #: `{"status": "live"}`.
 DEFAULT_OPTION_STATUS = "draft"
 
-#: The credibility a criterion/finding gets when the caller names none — the
-#: system starting belief (medium = Beta(3,1)), which is what
-#: `tortoise_create_point` documents for an omitted `credibility`. Passed
-#: EXPLICITLY because a `statement` is an evidence kind and the EP calibration
-#: gate (#1157/#9063) refuses to run over an uncalibrated one.
+#: The credibility a criterion/finding gets when the caller names none. ⛔ THE
+#: WORD IS NOT A BETA(3,1) BASELINE, and an earlier version of this comment said
+#: it was (#15147 review P3). Measured on a `statement`, which is what a
+#: criterion IS after #14910:
+#:
+#:   credibility="medium" → credibility=T2, baseline_source="set-by-author",
+#:                           ep_alpha=1.1, ep_beta=1.0
+#:   omitted            → credibility=None, baseline_set=None, ep_alpha=None
+#:                           → `compute_confidence` raises CalibrationError
+#:
+#: The Beta(3,1) `system-default` provision is granted only to the decide-part
+#: kinds (`DECIDE_PART_KINDS`, #2199) — exactly the kinds this writer no longer
+#: mints — so for a `statement` the word is ONE weak evidence body over the flat
+#: Beta(1,1) (#398, owner ruling 2026-10-12), and omitting it is a REFUSAL, not a
+#: default. So the word must be passed EXPLICITLY: it is the minimum that keeps
+#: the EP calibration gate (#1157/#9063) from refusing the ranking, and it is a
+#: WEAKER prior than the retired `criterion` kind's Beta(3,1) — a real
+#: consequence of retiring the kind, stated here rather than implied.
 DEFAULT_CLAIM_CREDIBILITY = "medium"
 
 
@@ -91,11 +104,11 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
     ``id_by_key`` maps EVERY input key (options and claims) to its graph id, so
     the edge resolver in either caller is unchanged; ``option_ids`` is the
     option subset — the ranking population and the menu; ``statuses`` is what
-    each option's lifecycle word **IS IN THE GRAPH** (``"existing"`` for one
-    named by id, whose word this function did not set) — the STORED word, not
-    the requested one, because an object write never rewrites `status` on a
-    re-run — so a caller that has to explain an empty ranking can name the real
-    cause instead of guessing one.
+    each option's lifecycle word **IS IN THE GRAPH** — the STORED word, for a
+    minted entity and for one named by id (where it is read back; `"existing"`
+    means the read failed, i.e. UNKNOWN, not "not a draft") — because an object
+    write never rewrites `status` on a re-run. A caller that has to explain an
+    empty ranking can then name the real cause instead of guessing one.
 
     ``report`` is an optional ``callable(str)`` for the caller's own progress
     line — the two doors print differently and that is not this module's
@@ -110,9 +123,23 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
         # An EXISTING entity, named by id: "an existing option is whatever it
         # already is". Never re-minted, never re-labelled.
         if isinstance(spec, dict) and spec.get("id"):
-            option_ids[pid] = id_by_key[pid] = str(spec["id"])
-            statuses[pid] = "existing"
-            say(f"  ✓ {pid} → {spec['id']} (existing entity)")
+            node_id = str(spec["id"])
+            option_ids[pid] = id_by_key[pid] = node_id
+            # ⛔ THE STORED WORD, not a placeholder (#15147 review P3). The
+            # caller's cause-derivation distinguishes a draft-inert pool from a
+            # calibration refusal, and the old placeholder `"existing"` told it
+            # nothing — so an EXISTING `draft` (declared live, which the clobber
+            # guard declines to apply) was reported as "not a draft-inertness
+            # issue" while it was exactly that. A read failure degrades to
+            # `"existing"`, which the caller now treats as UNKNOWN rather than
+            # as evidence of anything.
+            stored = "existing"
+            try:
+                stored = sdk._get_entity(node_id).get("status") or "existing"
+            except Exception as e:  # a read failure must not lose the option
+                say(f"  ⚠ {pid}: could not read the stored status ({e})")
+            statuses[pid] = stored
+            say(f"  ✓ {pid} → {node_id} (existing entity, {stored})")
             continue
         if isinstance(spec, dict):
             text = str(spec.get("text") or spec.get("name") or "")

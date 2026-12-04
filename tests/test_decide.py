@@ -1749,7 +1749,9 @@ class TestDecisionNodesAreNotRoleKinds:
         )
 
         assert option_ids == {"opt:a": existing["id"]}, option_ids
-        assert statuses["opt:a"] == "existing", statuses
+        # The STORED word, read back — not the "existing" placeholder: the
+        # caller's cause-derivation needs the real one (#15147 review P3).
+        assert statuses["opt:a"] == "live", statuses
         kinds = self._kinds_by_id(sdk, [existing["id"]])
         # Not re-labelled, not re-minted: one node, its own kind, its own word.
         assert kinds[existing["id"]] == (None, "Project"), kinds

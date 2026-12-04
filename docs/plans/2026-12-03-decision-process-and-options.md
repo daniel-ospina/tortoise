@@ -156,7 +156,7 @@ read must be re-checked rather than assumed.
 - **Size picks the kind, not the role.** A small "do" is a `WorkItem` (core; `dev:issue` is its subclass); a
   large one is a `Project` (core; `dev:epic` is its subclass) — `ONTOLOGY.md:1213-1215`, `:1507`. `WorkItem`
   does **not** cover both.
-- **Criteria attach to the OPTIONS, never to the decision** — as `graph-scripts/decide.py:203` already does
+- **Criteria attach to the OPTIONS, never to the decision** — as `graph-scripts/decide.py:263` already does
   (*"Regular edges (IMPL/NAND from criteria/findings → options)"*). The desirable things a decision weighs are
   goals / indicators / targets (now available: `indicator` landed as a core Object kind with #7860 / PR #15118)
   or an adopted `standard`; they are the things an option is judged *against*, and the judgement is a claim on

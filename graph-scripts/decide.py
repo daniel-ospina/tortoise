@@ -484,25 +484,40 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         # get here and a calibration refusal is another (and on a fresh graph it
         # is the COMMON one), so asserting the draft explanation unconditionally
         # would point a reader at the wrong thing — a false diagnosis is worse
-        # than none. Only options this run created as `draft` are named as
-        # draft-inert; anything else defers to the refusal printed above.
+        # than none. Only options whose STORED status is `draft` are named as
+        # draft-inert; `unknown` is its own bucket, because a status this run
+        # could not read is not evidence about the cause either way (#15147
+        # review P3: an option named by id used to fall into `others` and be told
+        # "this is not a draft-inertness issue" whatever its real status was).
         drafts = [pid for pid in unranked if option_status.get(pid) == "draft"]
-        others = [pid for pid in unranked if pid not in drafts]
+        unknown = [pid for pid in unranked
+                   if pid not in drafts
+                   and option_status.get(pid) in (None, "existing")]
+        others = [pid for pid in unranked
+                  if pid not in drafts and pid not in unknown]
         print("\nℹ NO RANKING. Not converged, and not a ranking of zero.")
         if drafts:
             print("  • " + ", ".join(drafts) + " — a `draft` entity is EP-INERT "
                   "in the COMMITTED calculation by design (#15147 design note "
                   "§2/§5): `_live_only` strips it and the operator is skipped as "
                   'degenerate. Declare {"status": "live"} for a candidate that IS '
-                  "an already-committed work item (this works only when the "
-                  "entity is created, not on a re-run of an existing draft). A "
-                  "pool that does not exist yet is ranked by the read-only "
-                  "scenario, which is not built yet (#15147 S8).")
+                  "an already-committed work item — ⚠️ that only takes effect when "
+                  "the entity is CREATED: an existing draft keeps its word, "
+                  "because an object write never rewrites `status` on a re-run "
+                  '(#1350\'s clobber guard), so promoting one is '
+                  "`update_point(id, status='live')` or a fresh entity. A pool "
+                  "that does not exist yet is ranked by the read-only scenario, "
+                  "which is not built yet (#15147 S8).")
+        if unknown:
+            print("  • " + ", ".join(unknown) + " — its STORED status could not be "
+                  "read, so this run will not guess a cause: see the EP refusal "
+                  "above, and check the entity's own status.")
         if others:
-            print("  • " + ", ".join(others) + " — see the EP refusal above; the "
-                  "usual cause is an uncalibrated claim in the operator's "
-                  "reachable set (calibrate it, or calibrate_summary() for the "
-                  "full list). This is not a draft-inertness issue.")
+            print("  • " + ", ".join(others) + " — the stored status is not "
+                  "`draft`, so this is NOT draft-inertness: see the EP refusal "
+                  "above; the usual cause is an uncalibrated claim in the "
+                  "operator's reachable set (calibrate it, or "
+                  "calibrate_summary() for the full list).")
 
     # ── Verify structure ──
     try:

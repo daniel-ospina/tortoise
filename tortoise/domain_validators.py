@@ -338,10 +338,10 @@ def validate_chain_integrity(graph) -> list[dict]:
 # so re-adding a rule to this surface has to say what it reads.
 
 
-def _product_delivery_steps() -> list[str]:
-    """productDelivery steps from the pack manifest (JTBD step-0)."""
-    spec = domain_chain_spec("product-strategy")
-    return list(spec.get(_PRODUCT_DELIVERY_CHAIN, {}).get("steps", []))
+# `_product_delivery_steps()` went with the rule it served (#15147 review P3):
+# its only consumer was the retired payload rule, and the chain test reads
+# `domain_chain_spec` directly — so it was a definition with no caller, which is
+# a trap for the next reader who assumes it is the one declaration of the list.
 
 
 # ── orchestration helpers (CLI / MCP / SDK) ───────────────────────────────

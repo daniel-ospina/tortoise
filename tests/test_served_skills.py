@@ -193,7 +193,7 @@ KNOWN_STALE_TOOL_NAMES = {
     #
     # ⛔ #15147 S5 SHRANK this row by one, and the ratchet is behaving as designed
     # ("the map shrinks by default"): the skill was re-cut from upstream
-    # (`tortoise-skills-and-integrations@1b30a666094f`, the commit `config/served-skills-upstream.yml` pins) to stop teaching
+    # (`tortoise-skills-and-integrations@f81bd97`) to stop teaching
     # `option`/`criterion`/`evidence` as Point kinds — options are entities and
     # criteria/findings are `statement` Points — and the rewritten text no longer
     # names an operator verb at all, so `tortoise_create_operator` left the file,
@@ -201,16 +201,19 @@ KNOWN_STALE_TOOL_NAMES = {
     # re-pointed at the advertised container. That is a CONSEQUENCE of the
     # rewrite, not a #8080 fix — and naming a retired verb in NEW text would be
     # ADDING a stale row, which this ratchet forbids. The surviving retired
-    # names below (`compute_confidence`, `recall`, `calibrate_summary`,
-    # `check_structure`) were deliberately LEFT STALE: re-pointing them is
-    # #8080's scope, and this lane must not fork the mirror.
+    # names below (`compute_confidence`, `recall`, `check_structure`) were
+    # deliberately LEFT STALE: re-pointing them is #8080's scope, and this lane
+    # must not fork the mirror. (`calibrate_summary` is gone from this row for a
+    # different reason — see its note inside.)
     "tortoise-decide": {
         "tortoise_compute_confidence",  # → tortoise_check_confidence(recompute=True, ...)
         "tortoise_recall",              # → tortoise_check_confidence(recall=True, ...)
-        # #11609 lane P11 retired these two forward; sha-pinned mirror, RATCHETED (see the
-        # note above). Each still resolves through the #3883 shim, whose warning names the
-        # container.
-        "tortoise_calibrate_summary",   # → tortoise_check_confidence(calibrate=True)
+        # #15147 S5 SHRANK this set by one more: the credibility paragraph no
+        # longer says the starting belief is "visible in `tortoise_calibrate_summary`"
+        # (that sentence was describing a provision a `statement` does not get —
+        # the fail-closed correction is upstream, commit 36a06bc), so the name
+        # left the TEXT and the row leaves the map with it. Removing a name from
+        # the text is not a #8080 fix and claims nothing about the alias.
         "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
     },
     "tortoise-file-finding": {

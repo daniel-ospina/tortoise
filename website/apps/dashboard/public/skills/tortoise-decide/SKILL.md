@@ -109,16 +109,18 @@ per-layer verb: the layer is the thing you decide, and the door is the same.
    kind.
 3. **Create the criteria and findings as `statement` Points** —
    `tortoise_create_entity(type="point", ...)` with
-   `props={"pointKind": "statement", "credibility": ...}`, dedup by content so a
-   re-run converges. Decision parts are born LIVE with an explicit starting
-   belief (#2199): omit `credibility` for the system starting belief (medium =
-   Beta(3,1), provenance `system-default`, visible in
-   `tortoise_calibrate_summary`), or pass `credibility="high|medium|low"`
-   (ladder gold/high/medium/low/unverified) when you have a real belief —
-   recorded `set-by-author`. There is NO promote/calibrate step in this
-   workflow: the documented flow ranks on the first try. ⚠️ A `statement` is an
-   evidence kind, and EP refuses to run over an uncalibrated evidence claim — so
-   an omitted `credibility` that leaves no baseline is a refusal, not a default.
+   `props={"pointKind": "statement", "credibility": "high|medium|low"}`, dedup
+   by content so a re-run converges. ⚠️ **A `statement` gets NO system default —
+   pass the word.** The #2199 birth provision (Beta(3,1), provenance
+   `system-default`) is granted to the decide-part kinds only — and those are
+   exactly the kinds this flow no longer writes. A `statement` is an ordinary
+   evidence claim: a word you pass is ONE weak evidence body on top of the flat
+   Beta(1,1), i.e. Beta(1.1,1.0) recorded `set-by-author`, and **omitting it
+   leaves the claim with no baseline, which EP refuses** — fail-closed, because
+   ranking an uncalibrated evidence claim is worse than not ranking. Attach a
+   `:Source` as well when you have one; that is what raises the claim properly.
+   There is NO promote/calibrate step in this workflow: give the credibility as
+   you write the claim and the flow ranks on the first try.
 4. **Record the menu** — link the decision event to each option it weighed with
    `tortoise_link_entities(relation="aboutObject", ...)`, one call per option.
    ⚠️ Wire them one at a time: the event door's `aboutObject` takes the single

@@ -59,12 +59,21 @@ log = logging.getLogger(__name__)
 # subtracted in `_POINT_KINDS_REMOVED` below for exactly #7848's reason — a
 # kind promoted in the manifest while still listed here is a half-promotion,
 # and the write gate would go on accepting the point spelling it retired.
-# ⚠️ `valueProposition` is the one member of that four where the subtraction
-# removes NOTHING: it never appeared in `_BASE_KINDS` (nor in any legacy
-# manifest `kind_values`), so it left the point bucket via the pack side alone.
-# It is listed in `_POINT_KINDS_REMOVED` defensively — a future flat-registry
-# entry must not be able to resurrect it — not because a subtraction here is
-# doing work for it today.
+# ⚠️ WHICH MEMBERS ARE LOAD-BEARING DEPENDS ON WHAT ELSE IS LOADED, and that is
+# the point of doing it here. `milestone`/`requirement`/`jobToBeDone`/`useCase`
+# /`userJourney` are in `_BASE_KINDS`, so the subtraction is what removes them.
+# `valueProposition` is NOT in `_BASE_KINDS` — it left the point bucket via the
+# pack alone — BUT `load_manifest` registers every LEGACY
+# `config/domain_manifest.yaml` `kind_values` entry into that flat registry
+# regardless of bucket (`:420-428`), and that file lists `valueProposition` under
+# `objectKind` since #15147 S11. So once a router or the orchestrator has loaded
+# the manifest, the subtraction IS the thing keeping it out of the point bucket —
+# which is exactly the load-order independence #7848 bought (measured: before
+# `load_manifest()` it is absent from `_BASE_KINDS`; after, it is present, and
+# `known_kinds("pointKind")` is right only because this frozenset removes it).
+# An earlier version of this comment claimed the subtraction "removes nothing"
+# for it, which the same change's manifest edit had already falsified (#15147
+# review P3 — a false correction in the record is worse than no correction).
 _BASE_KINDS: set[str] = {
     "statement", "decision", "vision", "strategy",
     "plan", "goal", "target", "observation", "hypothesis",
