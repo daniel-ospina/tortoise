@@ -584,10 +584,22 @@ class TestTheStoredHalf:
         # write door and invisible to both reads. The interior case is here to
         # keep the normalisation STRICT: mapping whitespace to a space must not
         # make `'deci\tsion'` a decision on either side.
+        # ⛔ F3's FULL SET, and it is DERIVED rather than listed: Python's
+        # `.strip()` removes every character `str.isspace()` names — 29 of them,
+        # including `0x1c`-`0x1f`, `0x85`, `0xa0`, `0x1680`, the `0x2000`-`0x200a`
+        # spaces, `0x2028`/`0x2029`, `0x202f`, `0x205f` and `0x3000` — so the
+        # walk enumerates them from the runtime instead of trusting a hand-list
+        # that could miss one (which is exactly how the ASCII-only version got
+        # in). A CYPHER MIRROR CANNOT PASS THIS: the 28-deep `replace()` chain
+        # needed to reproduce `.strip()` times out on FalkorDB (measured), which
+        # is why the rule is applied in Python and the Cypher half is only a
+        # superset prefilter.
+        _ws = tuple(chr(c) for c in range(0x110000) if chr(c).isspace())
         kinds = ["decision", "DECISION", " decision ", "core:decision",
                  "pkg:x:decision", "decision_x", "core:notdecision", "point",
-                 "decision\t", "\tdecision\n", "decision\r", "\x0bdecision\x0c",
-                 "core:decision\t", "deci\tsion"]
+                 "deci\tsion", "core:decision\t"]
+        kinds += [f"{w}decision" for w in _ws]
+        kinds += [f"decision{w}" for w in _ws]
         g = sdk._get_proj().g
         ids: dict[str, str] = {}
         for idx, kind in enumerate(kinds):
@@ -598,8 +610,13 @@ class TestTheStoredHalf:
                 params={"id": eid, "k": kind, "t": _DECIDED_AT})
             ids[kind] = eid
 
-        concluded = {r["eventId"] for r in concluded_decisions(g)}
-        finished = {r["eventId"] for r in finished_decisions(g)}
+        # `limit` is explicit and generous: the default is 50, and this walk
+        # seeds one row per whitespace character on both edges, so a default
+        # would truncate the population and read as a disagreement (measured —
+        # it did, on `0x2002`, before this was passed).
+        _cap = len(kinds) + 10
+        concluded = {r["eventId"] for r in concluded_decisions(g, limit=_cap)}
+        finished = {r["eventId"] for r in finished_decisions(g, limit=_cap)}
         for kind, eid in ids.items():
             expected = names_a_decision(kind)
             assert (eid in concluded) is expected, (

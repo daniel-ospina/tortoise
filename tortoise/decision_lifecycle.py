@@ -33,6 +33,7 @@ from .lifecycle_vocabulary import (
     DECISION_OUTCOME_NONE,
     is_decision_concluded,
     is_decision_finished,
+    names_a_decision,
 )
 
 __all__ = [
@@ -45,37 +46,36 @@ __all__ = [
     "stored_event_lifecycle",
 ]
 
-#: The KIND half of the read — :func:`~tortoise.lifecycle_vocabulary.names_a_decision`
-#: as a Cypher predicate, namespaces and WHITESPACE included.
+#: The KIND half of the read — a SUPERSET prefilter, never the rule itself.
 #:
-#: ⛔ MIRRORED, not derived: Cypher cannot call the Python predicate. The two
-#: must still answer ONE question, because they sit at the two ends of one rule —
-#: the write door tolerates a NAMESPACED kind (``core:decision``, ``pkg:x:decision``;
-#: the segment after the LAST colon is the local name a pack declares), so the
-#: reads must tolerate it too. Measured before the mirror (#15179 review, P2): an
-#: Event written with ``eventKind='core:decision'`` was table-ENFORCED at the write
-#: door and ABSENT from both reads below — two answers about one scope, in one
-#: change. The mirror is graded through BOTH ends at once by
-#: ``tests/test_15147_event_lifecycle.py::test_the_read_legs_and_the_write_predicate_agree_on_the_kind``,
-#: which walks spellings through each, so an edit to either side reds.
+#: ⛔ THE RULE LIVES IN ONE PLACE AND IT IS PYTHON:
+#: :func:`~tortoise.lifecycle_vocabulary.names_a_decision`. Every earlier version
+#: of this constant was a Cypher MIRROR of that predicate, and a mirror drifts —
+#: twice, in one change (#15179 review P2 then F3):
 #:
-#: ⛔ AND THE WHITESPACE HALF WAS WRONG IN THE SAME WAY (#15179 review F3):
-#: Cypher's ``trim()`` removes SPACES, while the Python predicate calls
-#: ``.strip()``, which removes every whitespace character — so ``'decision\\t'``,
-#: ``'\\tdecision\\n'``, ``'decision\\r'`` and a ``\\x0b…\\x0c``-padded kind were
-#: TABLE-ENFORCED at the write door and invisible to these reads. Mapping each
-#: ASCII whitespace character to a SPACE first and then ``trim()``-ing reproduces
-#: ``.strip()`` for every one of them while staying strict about the INTERIOR
-#: (``'deci\\tsion'`` still does not match) — measured on 10 spellings at this head,
-#: 5 of which the bare ``trim()`` got wrong.
-_WS_TO_SPACE = "coalesce(e.eventKind, '')"
-for _ch in ("\\t", "\\n", "\\r", "\\f", "\\v"):
-    _WS_TO_SPACE = f"replace({_WS_TO_SPACE}, '{_ch}', ' ')"
-_KIND_NORMALISED = f"toLower(trim({_WS_TO_SPACE}))"
-_DECISION_KIND = (
-    f"{_KIND_NORMALISED} = '{DECISION_EVENT_KIND}' "
-    f"OR {_KIND_NORMALISED} ENDS WITH ':{DECISION_EVENT_KIND}'"
-)
+#:   * namespaces — an Event written with ``eventKind='core:decision'`` was
+#:     table-ENFORCED at the write door and ABSENT from both reads below;
+#:   * whitespace — Cypher's ``trim()`` removes SPACES while ``.strip()`` removes
+#:     every character Python calls whitespace (**29** of them: the ASCII control
+#:     set, ``0x1c``-``0x1f``, ``0x85``, ``0xa0``, ``0x1680``, the ``0x2000``-
+#:     ``0x200a`` spaces, ``0x2028``/``0x2029``, ``0x202f``, ``0x205f``,
+#:     ``0x3000``), so a ``\u2003``- or ``\xa0``-padded decision was enforced at
+#:     the door and invisible to the reads.
+#:
+#: The mirror was not fixable, which is why it is gone rather than widened: the
+#: only Cypher that reproduces ``.strip()`` over that set is a 28-deep
+#: ``replace()`` chain, and FalkorDB TIMES OUT on it (measured, per-query). So the
+#: reads filter in Python, and this constant only narrows the scan to a set that
+#: cannot exclude a row the predicate ACCEPTS — every accepted spelling contains
+#: the contiguous core ``decision`` (padding sits at the edges, a namespace adds
+#: a prefix), so ``CONTAINS`` is a superset. It over-selects (``decision_x``)
+#: exactly where the Python filter then rejects.
+#:
+#: Consequently ``_decision_rows`` applies ``limit`` AFTER filtering: a Cypher
+#: ``LIMIT`` would cap the SUPERSET and under-return real decisions. The bound is
+#: the kind-prefiltered population, not the graph.
+_KIND_PREFILTER = (
+    f"toLower(coalesce(e.eventKind, '')) CONTAINS '{DECISION_EVENT_KIND}'")
 
 #: The decision half of the read, as ONE Cypher predicate pair.
 #:
@@ -94,12 +94,16 @@ def _decision_rows(graph, predicate: str, limit: int) -> list[dict]:
         return []
     rows = graph.ro_query(
         "MATCH (e:Event) "
-        f"WHERE ({_DECISION_KIND}) "
+        f"WHERE ({_KIND_PREFILTER}) "
         f"  AND ({predicate}) "
-        "RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
-        params={"lim": limit},
+        "RETURN properties(e) ORDER BY e.startedAt DESC",
     ).result_set
-    return [row[0] for row in rows]
+    # ⛔ THE KIND TEST IS `names_a_decision`, NOT A PREDICATE — see
+    # `_KIND_PREFILTER`: one implementation of the rule (namespaces, case,
+    # padding) so no read can answer differently from the write door.
+    kept = [row[0] for row in rows
+            if names_a_decision(row[0].get("eventKind"))]
+    return kept[:limit]
 
 
 #: The STORED half of the decision state table, as ONE read (#15147 S3).
