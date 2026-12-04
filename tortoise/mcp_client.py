@@ -979,6 +979,21 @@ def _client(provider: _BearerProvider):
     # module reads whichever fork that fastmcp itself imported.
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
+    if _transport_httpx is None and _client_httpx.__name__ == "httpx2":
+        # ⛔ FAIL CLOSED. Both probes above are `getattr(…, None)`, so a fastmcp
+        # whose `transports/http.py` binds NEITHER module name (it imports names
+        # rather than modules) would leave `_transport_httpx` None and skip the
+        # check entirely -- restoring the opaque `Invalid "auth" argument` on
+        # precisely the mismatched box this check exists for. The two forks are
+        # not interchangeable (`httpx2.Auth is not httpx.Auth`), so if WE chose
+        # the fork and cannot tell which one fastmcp validates against, say so
+        # instead of guessing.
+        raise RuntimeError(
+            "tortoise.mcp_client: cannot determine which httpx fork the installed "
+            "fastmcp validates `Client(auth=…)` against "
+            f"(fastmcp.client.transports.http binds neither `httpx2` nor `httpx`, "
+            f"but _BearerProvider subclasses {_client_httpx.__name__}.Auth). "
+            "Refusing to connect rather than risk `Invalid \"auth\" argument`.")
     if _transport_httpx is not None and not isinstance(provider, _transport_httpx.Auth):
         raise RuntimeError(
             "tortoise.mcp_client: _BearerProvider subclasses "
