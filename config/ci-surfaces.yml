@@ -570,8 +570,9 @@ version: 1
 # applied BOTH parents' derivations — one cut against `origin/main` `1aef0b618b` with this PR's own
 # row as its delta, one cut against `origin/main` `4b2fba3e8a` with `#14607`'s two rows attributed
 # to that lane. Neither describes this head, and the copies disagreed on every figure. Neither side
-# is picked: the sentences above are a fresh re-derivation with `--emit-push-matrix` on this merged
-# tree, and both parents' copies are deleted rather than re-pointed. Each fold's own figures stay
+# is picked: the sentences above are a fresh re-derivation with `--emit-push-matrix` on THIS tree
+# (not on a merge this branch carries — it carries none), and both parents' copies are deleted
+# rather than re-pointed. Each fold's own figures stay
 # on the commit that measured them — `git log` holds them, and restating one here is what produced
 # the duplicated spellings in the first place.
 # ⛔ IT ARRIVED SPLICED ONCE MORE ON THIS LANE'S REBASE ONTO `origin/main` `c1c8df1a3817` — the same
