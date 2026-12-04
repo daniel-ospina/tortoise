@@ -47,7 +47,7 @@ edge's endpoints have those kinds.** 42 declared relations across 7 packs; 41 ca
 > `Point→Object` cell.
 > The figures below were first measured at `e809803e` (32 kind-bearing, 31 `IMPL` + 1 `NAND`,
 > 30 direct-shape (26 Object→Object), 7 disabled by §5.2) and are restated here at **this** head: **41 kind-bearing,
-> 40 `IMPL` + 1 `NAND`, 34 Object↔Object (40 direct-shape), 11 disabled by §5.2**. The argument does not move — every
+> 40 `IMPL` + 1 `NAND`, 34 Object↔Object (40 direct-shape), 14 disabled by §5.2**. The argument does not move — every
 > kind-bearing declaration still rides the operator path, and `create_edge` is still the wrong seam — but the
 > counts are what a lane implements against and what pins 1, 8 and 16 assert, so they are stated at the head
 > they were measured on. Every figure is re-derived on every run by
@@ -257,7 +257,7 @@ so the rows are free; the missing piece is `relations_for_namespaces(names) -> r
 `ResolvedPackSet`'s **tri-state** (`None` ⇒ catalog union; `frozenset()` ⇒ deliberately empty; a set ⇒
 recorded ∪ data). Reuse `pack_state.resolved_pack_set_for_graph` — it exists for bare-graph seams.
 
-### 5.2 The binding test (D3) — 11 of 41 span universes, not 2
+### 5.2 The binding test (D3) — 14 of 41 span universes, not 2
 
 ⚠️ **Revision 1's rule ("both kinds resolve into the *declaring pack's* universe") would have silently
 disabled 14 of the 41 declarations** — never enforced, never warned about. They are:
