@@ -13345,7 +13345,8 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # copula + row-phrase and `zero rows` went unread beside a stated delta. The subject stays the
     # POOL, so the TRUE `durations` sentences ("the two `durations` maps are IDENTICAL row for row")
     # are untouched.
-    r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}\b(?:row|key)\s+for\s+(?:row|key)\b"
+    r"|(?:fast_pool|pool)"
+    r"(?:(?!\bdurations\b|\bmaps?\b|\bnot\b|\bno\b|\bnever\b)[^.\n]){0,60}\b(?:row|key)\s+for\s+(?:row|key)\b"
     r"|(?:fast_pool|pool)[^.\n]{0,40}zero\s+rows?\b"
     # ⛔ AND THE BARE COPULA IS THE SAME CLAIM WITHOUT ITS QUALIFIER (review cycle 13, P3,
     # measured): "the pool is `main`'s." beside a stated delta was ACCEPTED — one deletion away
@@ -13774,6 +13775,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the fast pool is not `main`'s. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE ROW-PHRASE READING IS NEGATABLE TOO (review cycle 15, P3, measured): the
+        # `row|key for row|key` alternative carried no negation exclusion, so TRUE prose was a
+        # FALSE RED — "the two pools are not equal, row for row" is the block's own sentence
+        # with the row-phrase attached.
+        "the two pools are not equal, row for row. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
+        "the two pools are not EQUAL, key for key. The pool delta over `origin/main` is ONE "
+        "added `core` registration.\nfast_shards: 11\n",
         # ⛔ AND THE NEGATED COUNT THAT NAMES THE MAP INSTEAD OF THE MAP`'s NOUN (review cycle 15,
         # P3, measured): the exclusion accepted `in that/t the map` but not the map's own name, so
         # both of these TRUE sentences were REFUSED. `durations` is unchanged at this head.
