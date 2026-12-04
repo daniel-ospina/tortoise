@@ -360,6 +360,16 @@ def _recovery_sentence(phase: str) -> str:
             "longer fits it); on the flush path the epoch re-read rejects the "
             "write-back, so THIS RUN'S POSTERIORS WERE NOT PERSISTED."
         )
+    if phase in ("scenario_participants", "scenario_boundary"):
+        # `scenario()` takes `scope`, `max_iter`, `tol` and `seed` — there are no
+        # seeds or `max_hops` to narrow, so the generic remedy would send the
+        # caller to a knob that cannot make THIS query cheaper.
+        return (
+            "A scenario's queries are scoped by the caller, not hop-expanded, so "
+            "there are no seeds or max_hops to narrow. Shrink the `scope` you "
+            "passed, or raise the engine's query TIMEOUT. Nothing was written: "
+            "this arm persists no posterior, message or dirty flag."
+        )
     if phase == "cache_load":
         return (
             "The pass could not load the affected set it had selected, so it "
@@ -2921,9 +2931,10 @@ class TortoiseEP:
     #: Reported because a reuse cache that keys on the epoch alone is stale on the
     #: second family; the measurement is in the section comment above.
     SCENARIO_INVALIDATES_ON = (
-        "the SDK writes that advance :EpMeta.ep_version through _mark_dirty — "
-        "i.e. changes to the MODEL's stored facts about a node ("
-        "create/update/delete of a Point, operator or edge)"
+        "the SDK writes that advance :EpMeta.ep_version — through `_mark_dirty` "
+        "or `_advance_ep_version` (create_point stamps the epoch directly). Read "
+        "the two entries below for what that does NOT cover; it is narrower than "
+        "\"any change to the model\""
     )
     SCENARIO_DOES_NOT_INVALIDATE_ON = (
         "(a) MODEL-SHAPE writes that change what this calculation reads without "
@@ -2931,7 +2942,13 @@ class TortoiseEP:
         "promotion both move the result at an unchanged ep_version, with no "
         ":EpMeta node and no ep_dirty row. A reuse cache keyed on the epoch alone "
         "will serve a stale scenario as current belief; it must also cover the "
-        "scope's model shape (status, direction, weight, labels, claimClass)"
+        "scope's model shape (status, direction, weight, labels, claimClass); "
+        "(b) AN ORDINARY RECOMPUTE — `run()` / `_compute_confidence` persisting "
+        "posteriors and edge messages does NOT advance the epoch (measured: two "
+        "scenarios either side of a persisted 13-iteration recompute differed, "
+        "0.6501600052419853 -> 0.6502049379194884, at an unchanged ep_version and "
+        "an identical documented key), and the clamp READS those posteriors — so a "
+        "cache keyed on the epoch is stale after the single most common EP action"
     )
 
     def scenario(self, scope, *, max_iter: int | None = None,
@@ -3176,7 +3193,6 @@ class TortoiseEP:
                         break
                 else:
                     converged = False
-
             # A node is UNCOMPUTED when no message reached it from any factor
             # this call assembled AND nothing else speaks for it (an explicit
             # prior, an immutable baseline). `_update_claim_posterior` would

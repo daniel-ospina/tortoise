@@ -156,21 +156,6 @@ def _set_committed_belief(proj, node_id: str, a: float, b: float) -> None:
     )
 
 
-def _set_committed_posterior(proj, node_id: str, a: float, b: float) -> None:
-    """Overwrite ONLY ``posterior_*``, leaving ``ep_*`` (the immutable prior).
-
-    ⛔ This is the ONLY shape in which a posterior-first clamp and a
-    prior-first clamp differ, and therefore the only shape that can catch a
-    clamp read from the wrong pair. `_set_committed_belief` writes both pairs
-    together, so on its fixtures both readings give the same number.
-    """
-    proj.g._query(
-        "MATCH (n:Point {id:$id}) "
-        "SET n.posterior_alpha=$a, n.posterior_beta=$b",
-        params={"id": node_id, "a": a, "b": b},
-    )
-
-
 # ── Differential capture ─────────────────────────────────────────
 
 
@@ -486,8 +471,9 @@ def test_the_boundary_is_never_recomputed(sdk_factory):
 
     ⚠️ On its own this test cannot distinguish a CLAMPED boundary from a
     DROPPED one: it re-reads `scn-bnd` from the graph, which the no-writes test
-    already guarantees for every node. `test_the_clamp_reads_the_POSTERIOR_not_
-    the_immutable_prior` below is the one that fails if the clamp is removed.
+    already guarantees for every node.
+    `test_the_boundary_clamp_reads_the_posterior_not_the_prior` is the one that
+    fails if the clamp is removed.
     """
     sdk, proj, ep, ids = _open(sdk_factory)
     try:
@@ -501,44 +487,6 @@ def test_the_boundary_is_never_recomputed(sdk_factory):
             params={"id": ids["bnd"]},
         ).result_set[0]
         assert tuple(before) == tuple(after)
-    finally:
-        sdk.close()
-
-
-def test_the_clamp_reads_the_POSTERIOR_not_the_immutable_prior(sdk_factory):
-    """The clamp is posterior-first, and THIS is the shape where that differs.
-
-    `_read_committed_beliefs` reads `coalesce(posterior_alpha, ep_alpha, 1.0)`,
-    which is only observable when the two pairs disagree. Every other boundary
-    test writes them together, so removing the clamp entirely left every one of
-    them green (measured: `_read_committed_beliefs -> {}` still produced the same
-    interior number, because `_load_cache` had already hydrated the same pair).
-
-    `scn-bnd` is `baseline_set`, so its `ep_*` pair is an IMMUTABLE prior that
-    `run()` never moves, while `posterior_*` is the committed posterior the clamp
-    must prefer. Moving ONLY the posterior, then re-running the same scenario,
-    is therefore a direct read of which pair the clamp used.
-    """
-    sdk, proj, ep, ids = _open(sdk_factory)
-    try:
-        # Posterior says LOW (1,9) while the immutable prior still says HIGH (9,1).
-        _set_committed_posterior(proj, ids["bnd"], 1.0, 9.0)
-        low = ep.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
-        # Same graph; the posterior now agrees with the prior. Nothing else moves.
-        _set_committed_posterior(proj, ids["bnd"], 9.0, 1.0)
-        high = ep.scenario([ids["mid"]])["nodes"][ids["mid"]]["confidence"]
-        assert high > low, (
-            "the interior did not follow the boundary's committed POSTERIOR — a "
-            "prior-first clamp, or no clamp at all, gives the same number twice: "
-            f"low={low!r} high={high!r}")
-        # The scenario wrote neither pair of the boundary it clamped.
-        row = proj.g.ro_query(
-            "MATCH (n:Point {id:$id}) "
-            "RETURN n.ep_alpha, n.ep_beta, n.posterior_alpha, n.posterior_beta",
-            params={"id": ids["bnd"]},
-        ).result_set[0]
-        assert (float(row[0]), float(row[1])) == (9.0, 1.0)
-        assert (float(row[2]), float(row[3])) == (9.0, 1.0)
     finally:
         sdk.close()
 
