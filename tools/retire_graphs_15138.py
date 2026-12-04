@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Retire `#15138`'s graphs — the order, ENFORCED, with a per-graph ledger.
+
+`docs/ops/graph-retirement-plan-15138.md` (PR `#15175`) states the order and why
+it is the safety property:
+
+    freeze → dump → declare → re-home → tombstone → verify → purge
+
+⚠️ **That document has not been executed, and this tool is how it gets executed
+safely — it is not a record of an execution.** Read the plan first; this tool
+refuses to move without the artifacts the plan makes each step's precondition.
+
+## What it enforces (the reason it exists)
+
+The invariant behind the whole plan, measured on this tenant:
+
+> **Retiring storage without tombstoning the row does not retire the graph.**
+
+`org_3326…_g_2b7e4c9d…` was hand-deleted, its control-plane row stayed
+**active**, and the graph came back — 71 MB at the 2026-12-03 reading. A shell
+loop of `curl`s cannot hold that fence, so this tool holds it:
+
+1. **Every stage has a named precondition ARTIFACT**, not a timer. A tombstone
+   requires a verified dump; a purge requires the tombstone verification *and* a
+   dump copied out of the product's backup pool (step 5 deletes the pool's copy
+   of every dump it purges — the plan's §4 Step 5).
+2. **The rehearsal is the order.** `acl-verify-20261027` (empty) must complete
+   tombstone + verify before `live-v5` may be tombstoned. There is no flag to
+   reorder it.
+3. **`live-v4` is HELD, in code.** The owner ruling of 2026-11-07 (`#11469`)
+   forbids its tombstone/purge until `#10175` step 5. `--reopen-11469 <url>` is
+   required to proceed, and it demands the URL of the reopen — because the only
+   legitimate route off that gate is a reopen with the evidence in front of the
+   owner, never a quietly narrowed reading of the plan.
+4. **Nothing is deleted for a row that is still active.** The tombstone
+   verification predicate is the plan's §4 Step 4 predicate — `kind='custom'`,
+   `status='deleted'`, `deleted_at` set, `purged_at` NULL — and the purge
+   refuses without it.
+5. **`--execute` is required for every mutating stage.** The default is a dry
+   run that prints the exact request.
+
+## What it deliberately does NOT do
+
+* It does not measure the graphs. The counts and the classification are the
+  plan's (`docs/evidence/15138-topology-census-20261204/`), and the canonical
+  declaration's verification legs are `#15141`'s / the plan's §4 Step 2.
+* It does not merge `live-v4`'s contents anywhere. ⛔ The brief and the plan both
+  forbid it: merging a second graph's duplicate entities is a decision no tool
+  can make correctly.
+* It does not talk to Supabase directly. Control-plane verification is the
+  plan's SQL / `graph_metadata` read, captured into the ledger as evidence by
+  the operator (`record`), so the ledger holds what was OBSERVED, not what this
+  tool inferred.
+
+Usage — the rehearsal first::
+
+    # what would run, and what is missing:
+    uv run python tools/retire_graphs_15138.py plan
+
+    # the empty graph, stage by stage (each prints the exact request):
+    uv run python tools/retire_graphs_15138.py dump     --graph acl-verify
+    uv run python tools/retire_graphs_15138.py freeze   --graph acl-verify --execute …
+    uv run python tools/retire_graphs_15138.py record   --graph acl-verify \
+        --stage dumped_verified --evidence 'manifest sha256 …, count(n)=0'
+
+Ledger: `docs/evidence/15138-retirement/<graph>.json` — one file per graph, so
+each graph's verification is recorded **per graph**, which is the acceptance
+line of `#15138`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+LEDGER_DIR = ROOT / "docs" / "evidence" / "15138-retirement"
+
+#: The tenant. One graph per row, with the FATE the plan assigns.
+TENANT = "3326a01ea34ae595d84de5d8f9"
+
+GRAPHS: dict[str, dict[str, Any]] = {
+    "canonical": {
+        "namespace": f"org_{TENANT}",
+        "graph_id": None,
+        "row": "none",
+        "fate": "CANONICAL — declared in step 2, never tombstoned",
+        "retirable": False,
+    },
+    "team": {
+        "namespace": f"team_{TENANT}",
+        "graph_id": "g_0bcdb207ef7336c3",
+        "row": "default → demoted to custom by step 2",
+        "fate": "residue; tombstone only AFTER declare; purge retains the bare "
+                "namespace as purged_residual (plan §5.4)",
+        "retirable": True,
+    },
+    "live-v4": {
+        "namespace": f"org_{TENANT}_g_2b7e4c9d1a6f8035",
+        "graph_id": "g_2b7e4c9d1a6f8035",
+        "row": "custom, active",
+        "fate": "HELD by owner ruling 2026-11-07 (#11469) until #10175 step 5",
+        # ⛔ Not a retirement candidate. Freeze / insurance copy / key re-home
+        # may be PREPARED; its tombstone and purge do not run.
+        "retirable": False,
+        "hold": {
+            "ruling": "owner ruling 2026-11-07 (#11469), verbatim at "
+                      "docs/architecture/CURATION-11469.md:14-19",
+            # STAGE names, not verb names — the gate compares against STAGES.
+            "blocks": ("tombstoned", "tombstone_verified", "purged"),
+            "gate": "#10175 step 5",
+        },
+    },
+    "live-v5": {
+        "namespace": f"org_{TENANT}_g_311d79c684de4d0e8953d189ed",
+        "graph_id": "g_311d79c684de4d0e8953d189ed",
+        "row": "custom, active",
+        "fate": "tombstone after the acl-verify rehearsal",
+        "retirable": True,
+    },
+    "acl-verify": {
+        "namespace": f"org_{TENANT}_g_d99392a8c0334f37be7efd8219",
+        "graph_id": "g_d99392a8c0334f37be7efd8219",
+        "row": "custom, active",
+        "fate": "THE REHEARSAL — tombstone first, prove the namespace does not "
+                "return",
+        "retirable": True,
+    },
+}
+
+#: The plan's order. `dump` here is the INSURANCE copy (Step 0) by default; the
+#: VERIFIED dump (the tombstone's precondition) is `dumped_verified`, recorded
+#: after the freeze/re-home cut, because a copy of a moving graph cannot be
+#: verified (plan §4 Step 0/1).
+STAGES: tuple[str, ...] = (
+    "dumped",            # Step 0 — insurance copy, BEFORE the freeze
+    "frozen",            # Step 1 — recording=false + the stability verify
+    "declared",          # Step 2 — the canonical pointer (once per ORG)
+    "rehomed",           # Step 3 — every live key re-pointed or recorded
+    "dumped_verified",   # the artifact the tombstone rests on
+    "tombstoned",        # Step 4 — DELETE /v1/graphs/{id}
+    "tombstone_verified",  # the plan's §4 Step 4 predicate, OBSERVED
+    "purged",            # Step 5 — the only step that erases bytes
+)
+
+#: What each stage REQUIRES to have been recorded first, per graph.
+PRECONDITIONS: dict[str, tuple[str, ...]] = {
+    "dumped": (),
+    "frozen": ("dumped",),
+    "declared": ("frozen",),
+    "rehomed": ("declared",),
+    "dumped_verified": ("rehomed",),
+    "tombstoned": ("dumped_verified",),
+    "tombstone_verified": ("tombstoned",),
+    "purged": ("tombstone_verified",),
+}
+
+#: The tombstone verification predicate (plan §4 Step 4). It is the OPERATOR'S
+#: predicate and a strict SUPERSET of `backup_sweep._row_still_tombstoned`,
+#: which re-checks id/org/status/purged_at but NOT `kind` (kind is held at
+#: tombstone creation). Both halves are recorded, so a reader can see which one
+#: a given graph actually satisfied.
+TOMBSTONE_PREDICATE = {
+    "kind": "custom",
+    "status": "deleted",
+    "deleted_at": "not-null",
+    "purged_at": None,
+}
+
+
+def ledger_path(graph: str) -> Path:
+    return LEDGER_DIR / f"{graph}.json"
+
+
+def _display(path: Path) -> str:
+    """Repo-relative when it is inside the repo, absolute otherwise (a test, or
+    an operator override, may point the ledger anywhere)."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def read_ledger(graph: str) -> dict[str, Any]:
+    p = ledger_path(graph)
+    if not p.exists():
+        return {"graph": graph, **{k: v for k, v in GRAPHS[graph].items()},
+                "stages": {}}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        # A corrupt ledger must not be read as "nothing was verified yet", and it
+        # must not be read as "everything was": refuse and say why.
+        raise SystemExit(f"{p} is not readable JSON ({exc}) — refusing to guess "
+                         f"what was verified") from exc
+
+
+def write_ledger(graph: str, data: dict[str, Any]) -> Path:
+    LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    p = ledger_path(graph)
+    p.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
+                 encoding="utf-8")
+    return p
+
+
+def gate(graph: str, stage: str, ledger: dict[str, Any], *,
+         reopen_11469: str | None = None) -> tuple[bool, str]:
+    """The one gate function. Returns ``(allowed, reason)``.
+
+    Pure: it reads a ledger and the static plan, and nothing else — so every
+    refusal below is testable without a network or a database.
+    """
+    spec = GRAPHS[graph]
+    if stage not in STAGES:
+        return False, f"unknown stage {stage!r}; the order is {', '.join(STAGES)}"
+
+    hold = spec.get("hold")
+    held = bool(hold and stage in hold["blocks"])
+    if held and not reopen_11469:
+        return False, (
+            f"{graph} is HELD at {stage}: {hold['ruling']} forbids it until "
+            f"{hold['gate']}. The route off this gate is a REOPEN with the "
+            f"evidence in front of the owner — pass --reopen-11469 <url> "
+            f"naming it. ⛔ Retiring it here would reverse a recorded "
+            f"decision without saying so.")
+
+    # A named reopen releases the HOLD — never the ORDER: the preconditions
+    # below still apply in full.
+    retirable = spec["retirable"] or (held and bool(reopen_11469))
+    if not retirable and stage in ("tombstoned", "tombstone_verified",
+                                   "purged"):
+        return False, (f"{graph} is not a retirement candidate: {spec['fate']}")
+
+    done = ledger.get("stages", {})
+    missing = [s for s in PRECONDITIONS[stage] if s not in done]
+    if missing:
+        return False, (
+            f"{stage} requires {', '.join(missing)} for {graph} — nothing in the "
+            f"ledger records it. The order is the safety property; run the "
+            f"missing stage(s) first.")
+
+    # ── the two order rules the plan states as prose ───────────────────
+    if stage in ("tombstoned", "tombstone_verified") and graph != "acl-verify":
+        rehearsal = read_ledger("acl-verify")
+        if "tombstone_verified" not in rehearsal.get("stages", {}):
+            return False, (
+                "the rehearsal is not finished: acl-verify has no recorded "
+                "tombstone_verified. `#15138`'s acceptance is that the empty "
+                "graph proves the tombstone stops the namespace returning "
+                "BEFORE anything holding data is touched.")
+
+    # Plan §4 Step 5: the purge ALSO deletes the dumps of every graph it purges.
+    # Without a copy outside the product's pool, step 5 erases the only verified
+    # faithful copy — which would break #15138's own acceptance line ("nothing
+    # deleted until its durable copy is established").
+    if stage == "purged" and not (
+            done.get("tombstone_verified", {}).get("dumped_copy_path")
+            or done.get("dumped_verified", {}).get("copied_out_to")):
+        return False, (
+                "purge requires the verified dump to be COPIED OUT of the "
+                "product's backup pool first (`backups/{ORG}/{GID}/…` is "
+                "deleted by the purge itself, plan §4 Step 5). Record "
+            "`copied_out_to` on dumped_verified, or `dumped_copy_path` on "
+            "tombstone_verified.")
+
+    if stage == "tombstone_verified" and not isinstance(
+            done.get("tombstoned", {}).get("row_observed"), dict):
+        return False, (
+                "tombstone_verified needs the ROW as observed after the "
+                "tombstone (`row_observed` on the tombstoned record: "
+            f"id, kind, status, deleted_at, purged_at). Required: "
+            f"{json.dumps(TOMBSTONE_PREDICATE)}")
+
+    if stage == "tombstone_verified":
+        pred = done.get("tombstoned", {}).get("row_observed")
+        bad = _predicate_failures(pred)
+        if bad:
+            return False, (
+                "the row does not satisfy the tombstone predicate: "
+                f"{'; '.join(bad)}. A row that is not an unpurged tombstone of "
+                "a non-default kind is SKIPPED by the purge, not dropped — "
+                "record what was observed rather than retrying.")
+    return True, "ok"
+
+
+def _predicate_failures(row: dict[str, Any]) -> list[str]:
+    bad: list[str] = []
+    if row.get("kind") != "custom":
+        bad.append(f"kind={row.get('kind')!r} (requires 'custom')")
+    if row.get("status") != "deleted":
+        bad.append(f"status={row.get('status')!r} (requires 'deleted')")
+    if not row.get("deleted_at"):
+        bad.append("deleted_at is empty (a tombstone must be stamped)")
+    if row.get("purged_at") is not None:
+        bad.append("purged_at is set (purged tombstones are not purged again)")
+    return bad
+
+
+def plan_text() -> str:
+    lines = ["#15138 retirement — the order, and what each graph still needs",
+             f"ledger: {_display(LEDGER_DIR)}/", ""]
+    order = ["acl-verify", "live-v5", "team", "live-v4", "canonical"]
+    for graph in order:
+        spec = GRAPHS[graph]
+        led = read_ledger(graph)
+        done = led.get("stages", {})
+        lines.append(f"{graph}  ({spec['namespace']})")
+        lines.append(f"  fate: {spec['fate']}")
+        if spec.get("hold"):
+            lines.append(f"  ⛔ HOLD: {spec['hold']['blocks']} blocked by "
+                         f"{spec['hold']['gate']}")
+        rendered = []
+        for s in STAGES:
+            if graph == "canonical" and s != "declared":
+                continue
+            ok, why = gate(graph, s, led)
+            mark = "✓" if s in done else ("→" if ok else "·")
+            state = "recorded" if s in done else ("READY" if ok else "blocked")
+            rendered.append(f"  {mark} {s:18} {state}")
+            if not ok and s not in done:
+                rendered.append(f"      ↳ {why}")
+        lines.extend(rendered or ["  (nothing to do for this graph)"])
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _api_request(method: str, url: str, key: str,
+                 body: dict[str, Any] | None = None,
+                 timeout: int = 120) -> tuple[int, str]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")[:2000]
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")[:2000]
+
+
+def _execute_stage(graph: str, stage: str, ledger: dict[str, Any], *,
+                   api: str, key: str, execute: bool) -> int:
+    spec = GRAPHS[graph]
+    gid, org = spec["graph_id"], TENANT
+    if stage == "tombstoned":
+        method, url, body = "DELETE", f"{api}/v1/graphs/{gid}?org_id={org}", None
+    elif stage == "purged":
+        # ⛔ store-wide, no body: no grace_days / confirm_short_grace (plan §4
+        # Step 5 — shortening the window is the one way to erase a
+        # still-restorable tombstone).
+        method, url, body = "POST", f"{api}/v1/internal/backups/purge", None
+    else:
+        raise SystemExit(f"{stage} is not an HTTP stage — record it with "
+                         f"`record --stage {stage} --evidence …`")
+    print(f"{method} {url}")
+    if body:
+        print(json.dumps(body))
+    if not execute:
+        print("(dry run — pass --execute to send; the ledger is NOT updated "
+              "until you record what was observed)")
+        return 0
+    status, text = _api_request(method, url, key, body, timeout=300)
+    print(f"→ HTTP {status}")
+    print(text[:600])
+    if not (200 <= status < 300):
+        print("\n⛔ refused. Do NOT retry blindly: read the body. A 403 on a "
+              "default row is the product refusing to tombstone it (step 2 must "
+              "demote it first); a 403 on the purge is the internal-key header "
+              "shape.", file=sys.stderr)
+        return 2
+    print("\nnow OBSERVE the row and record it:\n"
+          f"  retire_graphs_15138.py record --graph {graph} --stage {stage} "
+          f"--evidence '<the row as observed>'")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("plan", help="print the order and each graph's ledger state")
+
+    for cmd, help_text in (("dump", "Step 0 — the INSURANCE copy (before freeze)"),
+                           ("freeze", "Step 1 — recording=false + stability verify"),
+                           ("declare", "Step 2 — the canonical pointer (org-level)"),
+                           ("rehome", "Step 3 — re-point every live key"),
+                           ("tombstone", "Step 4 — DELETE /v1/graphs/{id}"),
+                           ("vet", "verify the tombstone predicate from the row"),
+                           ("purge", "Step 5 — the only step that erases bytes")):
+        sp = sub.add_parser(cmd, help=help_text)
+        sp.add_argument("--graph", required=True, choices=sorted(GRAPHS))
+        sp.add_argument("--api", default="https://api.premiselabs.co")
+        sp.add_argument("--key", default=None,
+                        help="operator bearer key (or $TORTOISE_OPERATOR_KEY)")
+        sp.add_argument("--execute", action="store_true",
+                        help="actually issue the request (default: dry run)")
+        sp.add_argument("--reopen-11469", default=None, metavar="URL",
+                        help="the reopen that releases a HELD graph (needed only "
+                             "for live-v4)")
+
+    sp = sub.add_parser("record", help="record an observation in the ledger")
+    sp.add_argument("--graph", required=True, choices=sorted(GRAPHS))
+    sp.add_argument("--stage", required=True, choices=STAGES)
+    sp.add_argument("--evidence", required=True,
+                    help="what was OBSERVED (the row, the manifest sha256, the "
+                         "count read) — never a restatement of intent")
+    sp.add_argument("--copied-out-to", default=None,
+                    help="where the verified dump now lives OUTSIDE the "
+                         "product's backup pool (required before purge)")
+    sp.add_argument("--row", default=None,
+                    help="JSON of the row as observed (required for "
+                         "tombstone_verified)")
+    sp.add_argument("--reopen-11469", default=None, metavar="URL")
+
+    args = p.parse_args(argv)
+
+    if args.cmd == "plan":
+        print(plan_text())
+        return 0
+
+    graph = args.graph
+    ledger = read_ledger(graph)
+
+    if args.cmd == "record":
+        ok, why = gate(graph, args.stage, ledger,
+                       reopen_11469=getattr(args, "reopen_11469", None))
+        if not ok:
+            print(f"⛔ refusal: {why}", file=sys.stderr)
+            return 2
+        rec: dict[str, Any] = {"evidence": args.evidence}
+        if args.copied_out_to:
+            rec["copied_out_to"] = args.copied_out_to
+        if args.row:
+            try:
+                rec["row_observed"] = json.loads(args.row)
+            except json.JSONDecodeError as exc:
+                print(f"--row is not JSON: {exc}", file=sys.stderr)
+                return 2
+        ledger.setdefault("stages", {})[args.stage] = rec
+        path = write_ledger(graph, ledger)
+        print(f"recorded {graph}:{args.stage} → {_display(path)}")
+        nxt = _next_stage(graph, ledger)
+        if nxt:
+            print(f"next: {nxt}")
+        return 0
+
+    # ── the mutating verbs ─────────────────────────────────────────────
+    stage_map = {
+        "dump": "dumped", "freeze": "frozen", "declare": "declared",
+        "rehome": "rehomed", "tombstone": "tombstoned",
+        "vet": "tombstone_verified", "purge": "purged",
+    }
+    stage = stage_map[args.cmd]
+    ok, why = gate(graph, stage, ledger,
+                   reopen_11469=getattr(args, "reopen_11469", None))
+    if not ok:
+        print(f"⛔ refusal: {why}", file=sys.stderr)
+        return 2
+
+    if args.cmd in ("tombstone", "purge"):
+        key = args.key or _operator_key()
+        if args.execute and not key:
+            print("⛔ --execute needs an operator key (--key or "
+                  "$TORTOISE_OPERATOR_KEY). This tool will not guess one.",
+                  file=sys.stderr)
+            return 2
+        return _execute_stage(graph, stage, ledger, api=args.api,
+                              key=key or "", execute=args.execute)
+
+    # Record-only stages print what to do and what to record afterwards.
+    print(_guidance(graph, stage))
+    return 0
+
+
+def _operator_key() -> str | None:
+    import os
+    return os.environ.get("TORTOISE_OPERATOR_KEY") or None
+
+
+def _next_stage(graph: str, ledger: dict[str, Any]) -> str | None:
+    for s in STAGES:
+        if s in ledger.get("stages", {}):
+            continue
+        ok, _ = gate(graph, s, ledger)
+        return s if ok else None
+    return None
+
+
+def _guidance(graph: str, stage: str) -> str:
+    """What the operator must DO for a stage this tool does not issue itself."""
+    spec = GRAPHS[graph]
+    org, gid = TENANT, spec["graph_id"]
+    if stage == "dumped":
+        return (
+            "# Step 0 — the INSURANCE copy (before the freeze)\n"
+            "#   the sweep + the BY-NAME copy (the sweep cannot see a namespace\n"
+            "#   with no row — plan §4 Step 0):\n"
+            "#     g = db.select_graph(\"org_{org}\")\n"
+            "#     create_backup(SimpleNamespace(g=g), registry, storage,\n"
+            f"                   org_id=\"{org}\", graph_name=\"{spec['namespace']}\")\n"
+            "#   ⛔ graph_name= is ONLY A LABEL — proj.g is what is read. Bind the\n"
+            "#      handle explicitly or a dump of another namespace passes.\n"
+            "#   then record: --stage dumped --evidence '<manifest sha256 + the\n"
+            "#   count(n) read from THE SAME handle>'")
+    if stage == "frozen":
+        return (
+            "# Step 1 — freeze the capture writer, then VERIFY it is quiet\n"
+            f"curl -X PATCH \"$API/v1/graphs/{gid}?org_id={org}\" \\\n"
+            "  -H \"Authorization: Bearer $OPERATOR_KEY\" \\\n"
+            "  -H 'Content-Type: application/json' -d '{\"recording\": false}'\n"
+            "#   ⛔ a freeze stops ONLY the capture handler. A direct write verb\n"
+            "#      still lands — the verify is `structure.total` unchanged across\n"
+            "#      two reads five minutes apart, and a moving total means step 3's\n"
+            "#      credential cut is still needed.\n"
+            "#   then record: --stage frozen --evidence '<two totals + timestamps>'")
+    if stage == "declared":
+        return (
+            "# Step 2 — DECLARE the canonical namespace (ORG-level, one way)\n"
+            "#    mint a graphs row whose namespace is exactly `org_{org}`\n"
+            "#    (kind='custom', status='active'), then:\n"
+            "curl -X POST \"$API/v1/graphs/<new_row_id>/promote\" -H \"Authorization: Bearer $OPERATOR_KEY\"\n"
+            "#   verify THREE legs: _sweep_graph_list's default entry,\n"
+            "#   graph_metadata's default row, and _data_graph_name(org) must all\n"
+            "#   name org_{org}. The ACL leg cannot pass until #15141 lands.\n"
+            "#   ⛔ ONE-WAY: after this no product verb can promote the demoted\n"
+            "#      row back (the promote refuses a bare team_{org}).\n"
+            "#   also cut the record lane over (seed → arm → `status` shows\n"
+            "#   allocates:true); /health cannot answer it for a never-written row.\n"
+            "#   then record: --stage declared --evidence '<the three legs + cursor>'")
+    if stage == "rehomed":
+        return (
+            "# Step 3 — RE-HOME every live graph-bound key (GET /v1/team/keys)\n"
+            "#   each key: re-pointed to the canonical graph, or explicitly\n"
+            "#   recorded as left for revocation at its tombstone. A key left in\n"
+            "#   place is NOT a cut: it still writes, so the verified dump cannot\n"
+            "#   be taken.\n"
+            "#   then: re-take the dump on the now-quiet graph and record\n"
+            "#   --stage dumped_verified --copied-out-to <path outside the\n"
+            "#   product's backups/{ORG}/ pool>")
+    if stage == "tombstone_verified":
+        return (
+            "# verify the ROW (plan §4 Step 4), not the namespace:\n"
+            "select id, kind, status, deleted_at, purged_at from graphs\n"
+            f"  where org_id = '{org}' and id = '{gid}';\n"
+            "#   required: kind='custom' AND status='deleted' AND deleted_at set\n"
+            "#             AND purged_at IS NULL\n"
+            "#   then record: --stage tombstone_verified --row '<that row as JSON>'\n"
+            "#   ⛔ a namespace that answers again with the row still active is the\n"
+            "#      2026-12-03 incident (it came back at 38k nodes) — record what\n"
+            "#      you saw, do not retry the drop.")
+    return f"# {stage}: nothing to do by hand beyond what the ledger already records"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
