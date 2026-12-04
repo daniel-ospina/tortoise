@@ -32,7 +32,7 @@ must not be read as one measurement.
 
 | surface | status | verbatim reason |
 |---|---|---|
-| `tools/graph_topology_census.py` | **refused, exit 2** | `no Supabase control plane configured — the census compares the store against the CONTROL-PLANE sweep set, so a registry/embedded deployment has nothing to compare (use reap_empty_test_graphs.py for a store-only listing)` |
+| `tools/graph_topology_census.py` | **refused, exit 2** | `census: no Supabase control plane configured — the census compares the store against the CONTROL-PLANE sweep set, so a registry/embedded deployment has nothing to compare (use reap_empty_test_graphs.py for a store-only listing)` |
 | `GRAPH.LIST` (server-wide population) | **not attempted** | no surface here exposes a store-wide graph list to a tenant key: raw Cypher (`tortoise_query`) is archived (`tortoise/tool_registry.py:306`), `GET /v1/graphs` 403s (`GRAPH_LISTING_VIA_SESSION`), and MCP `section="graphs"` lists only this account's namespaces |
 | `GET /v1/graphs` (control-plane rows) | **403** | `GRAPH_LISTING_VIA_SESSION` — *"This REST endpoint lists an account's graphs from a signed-in session, so an API key cannot call it"* |
 | `GET /v1/graphs/{id}/packs` (per-graph metadata) | **403** | `dashboard_login_disabled` — *"API-key dashboard login is disabled for this team"* |
@@ -148,8 +148,10 @@ null` and the refusal text apart, so no reader can render them as empty):
 
 **Not empty — written, and lossy store-wide.** `#15170` corrected its own 0-row reading on
 2026-12-04T04:12:41Z: that count was an **unscoped** read through the tenancy boundary.
-`record_projection.TENANT_GUC_SQL` (`record_projection.py:365`) is issued only by the
-record doors, and a missing `app.current_org_id` makes the row-level `USING` predicate
+`record_projection.TENANT_GUC_SQL` (`record_projection.py:365`) is issued through ONE seam,
+`record_projection.scope_connection` — the two record doors (`replay()` and
+`cache_projection.read_record_view()`) and the `tools/` that drive the same seam — and a
+missing `app.current_org_id` makes the row-level `USING` predicate
 see NULL — **zero rows, no error**, which is the signature the boundary migration
 (`20261025000001_record_tenancy_role_and_guc.sql`) pins deliberately. The store itself
 reports committed record writes:
