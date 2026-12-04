@@ -10602,12 +10602,23 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # ── HTTP Streamable transport (#236) ─────────────────────────────
 
 # ── #3656: say WHY a `tools/call` is rejected ────────────────────
-# The ONLY producer of the observed signature -- HTTP 200 carrying
-# ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the MCP SDK's
-# session receive loop (``mcp/shared/session.py``), whose blanket
-# ``except Exception`` around request admission converts EVERY failure there
-# into that one message. Two consequences follow, and both are tortoise's to
-# fix:
+# The producer of the observed signature -- HTTP 200 carrying
+# ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the SDK's
+# admission path, and on MCP SDK v2 that path is two steps, both of which land on
+# the same wire form. (The v1 framing named ``mcp/shared/session.py`` and
+# ``BaseSession._receive_loop``; v2 deleted that module and that class -- the
+# corrected v2 chain is stated here, and the stale names are not repeated.):
+#
+#   1. ``mcp/server/runner.py`` runs the method's params validation; a
+#      ``pydantic.ValidationError`` is turned into error data by
+#      ``mcp/shared/jsonrpc_dispatcher.py::handler_exception_to_error_data``,
+#      whose fall-through renders exactly ``-32602 "Invalid request
+#      parameters"`` with ``data: ""`` -- the wire form #3656 observed.
+#   2. The same mapping is reached by any other exception escaping a request
+#      handler on that path, for a perfectly well-formed request, with no
+#      validator involved.
+#
+# Two consequences follow, and both are tortoise's to fix:
 #
 #   1. The reason is DISCARDED. The SDK logs it (``Failed to validate
 #      request: ...``) and puts nothing actionable on the wire, which is
@@ -10621,15 +10632,14 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): the same ``except Exception``
-# has a SECOND arm -- any exception escaping ``ServerSession._handle_incoming``
-# (demonstrated: ``anyio.BrokenResourceError`` when the session's
-# incoming-message stream is already broken) is ALSO answered with this exact
-# ``-32602`` / ``data: ""``, for a perfectly well-formed request, with no
-# validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2. The v1 session it
-# was reproduced against no longer exists -- v2 deleted `BaseSession` /
-# `_receive_loop` / `ServerSession._handle_incoming` (`mcp/shared/session.py`
-# has none of them) -- so
+# WHAT THIS CANNOT REACH (measured, not assumed): step 2 above -- any exception
+# escaping a request handler (demonstrated on v1: ``anyio.BrokenResourceError``
+# when the session's incoming-message stream was already broken) is ALSO answered
+# with this exact ``-32602`` / ``data: ""``, for a perfectly well-formed request,
+# with no validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2. The v1
+# session it was reproduced against no longer exists -- v2 deleted `BaseSession`
+# / `_receive_loop` / `ServerSession._handle_incoming` (`mcp/shared/session.py`
+# does not exist) -- so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
 # test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS, and
 # fails loudly if the seam returns; re-deriving it is tortoise#15318. The
@@ -10721,17 +10731,23 @@ def _tools_call_rejection(raw: Any, *,
         return None
 
     def _errors(exc) -> list[dict[str, Any]]:
-        # ⛔ FIRST ERROR PER TOP-LEVEL MEMBER. `parse_client_request`'s stage 2
+        # ⛔ FIRST ERROR PER OFFENDING MEMBER. `parse_client_request`'s stage 2
         # validates ``inputResponses`` against a UNION of response types, so one
-        # bad value fans out into one error per member (measured: 4 errors, all
-        # ``params.inputResponses.a.CreateMessageResult…``). Rendering the fan-out
-        # would bury the member a client can actually fix under its own union
-        # variants, so the first error per ``params.<member>`` is kept and
-        # distinct members are never collapsed.
+        # bad value fans out into one error per union variant (measured: 4 errors,
+        # all under ``params.inputResponses.a``). Rendering the fan-out would bury
+        # the member a client can fix under its own union variants, so the first
+        # error per member is kept -- keyed three deep when there IS a third
+        # element, so ``inputResponses.a`` and ``inputResponses.b`` stay SEPARATE
+        # (measured: both are reported by the SDK, and keying two deep dropped
+        # ``b``). Distinct members are therefore never collapsed; only the union
+        # variants of the same member are.
         rendered, seen = [], set()
         for err in exc.errors():
             loc = [str(part) for part in err.get("loc", ())]
-            key = tuple(loc[:2]) if loc[:1] == ["params"] else tuple(loc[:1])
+            if loc[:1] == ["params"]:
+                key = tuple(loc[:3]) if len(loc) > 2 else tuple(loc[:2])
+            else:
+                key = tuple(loc[:1])
             if key in seen:
                 continue
             seen.add(key)
