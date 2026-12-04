@@ -644,11 +644,13 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
     never a drift: the document may be perfectly correct.
 
     ⛔ **Two probes, because one conflates two questions.** `cat-file -e` asks
-    whether the object is IN THIS STORE (the only question that can make git
-    reach the network); `merge-base --is-ancestor` then asks the actual question,
-    which is a purely local walk once presence is proved. Asking the ancestry
-    question directly scored SLOWNESS as ABSENCE: on a loaded runner a present
-    object's local walk exceeded 10 s and the REQUIRED `docs` job reported
+    whether the object is IN THIS STORE (the only probe that can fetch the object
+    it ASKS ABOUT); `merge-base --is-ancestor` then asks the actual question,
+    which is a local walk once presence is proved **and the object's ancestors are
+    present** — it can STILL fetch, for parents this store does not carry, which is
+    why its bound is a runaway guard and not a race against the box. Asking the
+    ancestry question directly scored SLOWNESS as ABSENCE: on a loaded runner a
+    present object's local walk exceeded 10 s and the REQUIRED `docs` job reported
     "cannot be verified here" about a TRUE claim (PR #15204, run 47317375426 —
     where the same job's `python3 tools/...` siblings took 20 s and 34 s for work
     that takes ~2 s). Presence decides whether a network fetch is possible;
@@ -777,15 +779,18 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
         #
         # ⛔ The hint differs from the presence probe's on purpose: the object IS
         # here (§1 above), so "git is trying to fetch an object it does not have"
-        # would be false. The honest cause is that this box could not finish a
-        # local walk — still UNVERIFIED, still never drift, still never a pass.
+        # would be false. ⛔ But it must NOT rule a fetch out: a present object whose
+        # PARENTS are missing still makes this walk fetch (the reason
+        # `ANCESTRY_WALK_TIMEOUT_S` exists at all), so this names BOTH causes rather
+        # than blaming the box alone — still UNVERIFIED, still never drift.
         return (
             [],
             [
                 f"measured_at_commit {sha} cannot be verified here: could not be "
                 f"verified within {ANCESTRY_WALK_TIMEOUT_S}s (the object IS in this "
-                "store, so this walk cannot be a lazy fetch — the box was too slow "
-                "to answer the claim)"
+                "store, so this is either a local walk the box could not finish or "
+                "a lazy fetch for ancestors this store does not carry — either way "
+                "this checkout cannot answer the claim)"
             ],
         )
     except OSError as exc:  # pragma: no cover - git absent is a state error

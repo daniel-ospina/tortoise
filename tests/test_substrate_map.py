@@ -461,8 +461,10 @@ def _ancestry_is_verifiable_here() -> bool:
     ⛔ **The mirror is TWO probes, because the tool asks two questions with two
     different bounds.** Asking the ancestry question alone is what let a loaded
     runner read as an absent object (#15204): presence is asked first at
-    `ANCESTRY_TIMEOUT_S` (the only question that can make git reach the network),
-    and the local walk that follows is bounded at `ANCESTRY_WALK_TIMEOUT_S`. An
+    `ANCESTRY_TIMEOUT_S` (the only probe that can fetch the object it ASKS ABOUT),
+    and the local walk that follows is bounded at `ANCESTRY_WALK_TIMEOUT_S` — it
+    is local only while this store also holds the object's ancestors, and can
+    still fetch for missing parents, which is why its bound is a runaway guard. An
     oracle still capped at 10 s for the walk would answer "not verifiable" on a
     slow-but-correct box and then demand `UNVERIFIED` from a tool that correctly
     said `CLEAN` — re-creating the disagreement this docstring's previous
@@ -1318,7 +1320,7 @@ def test_an_absent_object_is_refused_without_running_the_ancestry_walk(
     )
 
 
-def test_a_walk_timeout_does_not_claim_a_lazy_fetch_that_cannot_happen(
+def test_a_walk_timeout_does_not_claim_the_object_is_missing(
     monkeypatch,
 ) -> None:
     """Fails if the walk's timeout reports the presence probe's cause verbatim.
@@ -1328,6 +1330,13 @@ def test_a_walk_timeout_does_not_claim_a_lazy_fetch_that_cannot_happen(
     so "git is trying to fetch an object it does not have" would be a false
     statement about the checkout — the exact species of wrong-cause reporting this
     module's docstring exists to avoid.
+
+    ⛔ It does NOT assert the walk cannot fetch: a present object whose PARENTS are
+    missing still makes `merge-base --is-ancestor` fetch, which is why
+    `ANCESTRY_WALK_TIMEOUT_S` is a runaway guard rather than a race. The pinned
+    fact is the narrower one — the OBJECT is not what is absent (review P2 at
+    `be24974e`, where this docstring's earlier "cannot be happening" wording
+    contradicted the constant's own justification).
 
     ⛔ Non-vacuous: pre-fix there is one probe, so its timeout arm necessarily
     prints the lazy-fetch cause and the negative assertion fails.
@@ -1344,7 +1353,8 @@ def test_a_walk_timeout_does_not_claim_a_lazy_fetch_that_cannot_happen(
     assert "cannot be verified here" in unverified[0], unverified[0]
     assert "could not be verified within" in unverified[0], unverified[0]
     assert "fetch an object it does not have" not in unverified[0], (
-        f"the object IS present, so no lazy fetch can be happening: {unverified[0]}"
+        "the object IS present, so its absence is not the cause — but the walk may "
+        f"legitimately have fetched for missing ancestors: {unverified[0]}"
     )
 
 

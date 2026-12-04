@@ -503,14 +503,16 @@ report *"the document and the tree disagree"* about a document never read.
 
 The ancestry question is asked in **two probes, because one conflates two
 different things**. `git cat-file -e` asks whether the object is *in this store*
-— the only question that can make git reach the network — and is **bounded at
+— the only probe that can fetch the object it *asks about* — and is **bounded at
 10 s**; a locally-present sha answers in 7 ms, an absent one can cost ~24 s on a
 partial clone while git attempts a lazy fetch, so that bound exists to stop a CI
 gate hanging on a typo. A non-zero answer ends the check there, so a typo is now
 refused in milliseconds instead of waiting out a fetch it cannot complete.
-`git merge-base --is-ancestor` then asks the actual question, which is a purely
-LOCAL walk once presence is proved, and is guarded at 120 s — a runaway guard,
-not a race against the box.
+`git merge-base --is-ancestor` then asks the actual question, which is a LOCAL
+walk once presence is proved **and the object's ancestors are present** — a
+present object whose *parents* this store does not carry still makes it fetch,
+which is exactly why it is guarded at 120 s: a runaway guard, not a race against
+the box.
 
 ⛔ The split is not tidying: a single bound on the ancestry probe scored
 SLOWNESS as ABSENCE, and on run 47317375426 the REQUIRED `docs` job reported
