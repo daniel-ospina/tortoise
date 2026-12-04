@@ -38121,10 +38121,19 @@ async def export_org(org_id: str, request: Request,
     if deleted_at:
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
 
+    # ⛔ THE LOCATOR RESOLUTION IS OUTSIDE THE `try` (#15138 round 18, P2). `_org_graph_name`
+    # answers 409 for a row defect, and `except Exception` below catches `HTTPException` too — so
+    # inside the `try` its typed refusal was replaced by an unclassified 500 "Export failed", which
+    # tells the operator to RETRY a request that cannot succeed until a human repairs the row. The
+    # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
+    # only a genuine read failure as 500.
+    live = _org_graph_name(org_node, org_id)
     try:
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, _org_graph_name(org_node, org_id)
+            _export_graph_snapshot, live
         )
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger("tortoise.api").exception("team export failed")
         raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904

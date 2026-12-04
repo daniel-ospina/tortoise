@@ -263,6 +263,48 @@ def test_the_rest_data_path_refuses_an_id_shaped_namespace():
         == f"org_{ORG}_{GID}"
 
 
+def test_the_EXPORT_ENDPOINT_delivers_the_409_instead_of_a_500(monkeypatch):
+    """The typed refusal must survive `export_org`'s own error handling (#15138 round 18, P2).
+
+    ⛔ The round-4 fix gave `_org_graph_name` a 409 naming the defective column, and the pin called
+    THAT HELPER directly — so it could not see the wrapper. `export_org` computed the name inside a
+    `try:` whose `except Exception:` catches `HTTPException` too, and replaced the 409 with an
+    unclassified `500 "Export failed"`. Measured before the fix: driving the endpoint on an
+    id-shaped `organizations.graph_name` returned 500, i.e. the operator was told to retry a request
+    that can never succeed until a human repairs the row — exactly the shape `GraphLocatorRefused`'s
+    docstring says the typed refusal exists to remove. This drives the ENDPOINT.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import tortoise.hosted_api as ha
+
+    async def _node(org_id):
+        return {"org_id": ORG, "graph_name": GID}
+
+    monkeypatch.setattr(ha, "_org_node", _node, raising=False)
+
+    async def _owner(*a, **kw):
+        return None
+
+    monkeypatch.setattr(ha, "_require_owner", _owner, raising=False)
+    # If the snapshot is ever reached the test has already failed its subject; a sentinel keeps the
+    # failure legible rather than hanging on a real graph read.
+    def _boom(*a, **kw):  # pragma: no cover - the assertion IS the red
+        raise AssertionError("the export read a graph it must have refused to open")
+
+    monkeypatch.setattr(ha, "_export_graph_snapshot", _boom, raising=False)
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha.export_org(ORG, request=None, user={"user_id": "u1"}))
+
+    assert excinfo.value.status_code == 409, (
+        f"the export door answered {excinfo.value.status_code} where the row defect is a 409 — a "
+        "500 tells the operator to retry a request that can never succeed")
+    assert "graph locator" in str(excinfo.value.detail).lower(), excinfo.value.detail
+
+
 def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
     """The SIXTH opener, and the one the PR's own promise covered but did not wire (#15138 round 16).
 

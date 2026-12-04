@@ -13307,11 +13307,16 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # spells it — was accepted while its unbackticked control was refused. Both branches now read
     # `_QUALIFIED_NOUN`, so they cannot drift apart one edit at a time.
     rf"|\b(?:zero|no|none)\s+{_QUALIFIED_NOUN}\s+differ(?:s|ing|ed|ent)?\b"
-    r"|\bnothing\s+(?:\w+\s+){0,3}?(?:differs?|changed|has\s+changed)\b"
+    # ⛔ AND THE BACKTICKED NOUN, AND `no` (#15138 round 18, P2): the sibling differ branch has read
+    # `zero|no|none` with `_QUALIFIED_NOUN` since round 14, and THIS pair did not — so the block's
+    # own retracted wording, "no key changed value", was unreadable beside a stated delta, and
+    # `nothing in `durations` differs` failed on the backtick `\w+` cannot span. Measured by planting
+    # both into the LIVE header: the test stayed green.
+    rf"|\bnothing\s+(?:`?\w+`?\s+){{0,3}}?(?:differs?|changed|has\s+changed)\b"
     # ⛔ THE VERB FORM ONLY (#15138 round 12): `none … this change ADDS` is a sentence about file
     # membership, and a bare `chang(e|es|ed)` read its noun as a change claim and refused the LIVE
     # block. `changed`/`changes`/`changing` are the predicates; `change` as a noun is not one.
-    r"|\b(?:zero|none|nothing)\b[^.;]{0,30}?\bchang(?:ed|es|ing)\b"
+    rf"|\b(?:zero|no|none|nothing)\s+{_QUALIFIED_NOUN}\s+chang(?:ed|es|ing)\b"
     r"|unchanged\s+from"
     r"|\b(?:is|are)\s+(?:the\s+)?same\b"
     # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
@@ -13706,6 +13711,10 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the `durations` map is unchanged. The pool gains TWO rows.",
         "the `durations` map is untouched from `main`'s. The pool gains TWO rows.",
         "the `durations` map has the same keys as `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 18 (#15138): the change branch lacked `no` and the backtick-tolerant noun, so the
+        # block's OWN retracted wording — "no key changed value" — was unreadable beside the delta.
+        "No `durations` key changed value against `main`. The pool gains TWO rows.",
+        "Nothing in `durations` differs from `main`'s. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
