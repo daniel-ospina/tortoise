@@ -190,7 +190,8 @@ record may hold every row and the by-id entity union still answers this way.
 `write_failed: 161`, every one with `durability: "lost"` — and `lost` means **NEITHER store holds
 the record**. The cut-over arm set `journal_skipped`: the caller never appended, so there is no
 journal line for any replay to find and nothing can heal it (`tortoise/monitoring.py:813-819`;
-`_count_write_failure(..., lost=journal_skipped)`, `tortoise/record_writer.py:2679-2682`;
+`_count_write_failure(..., lost=journal_skipped)`, documented at
+`tortoise/record_writer.py:2668-2682` and CALLED with that shape at `:4571`;
 `journal_skipped` ≡ *"the CALLER did not append at all"*, `tortoise/record_writer.py:4444-4446` — the
 family is split by exactly that fact in `record_write_failures_durability`, `#14860`). `lagging` is
 the OTHER class — *the journal holds the record and a replay heals it* — and `lagging` is **empty**
@@ -219,8 +220,12 @@ raising `RecordProjectionError` and taking the whole record write with it:
 Eight days later, on a newer head, the same counter is `161` with `record_writes_applied = 3099`. **The
 rate is the same order; the cause is not necessarily the same one.** `#14746` fixed a *producer* refusal;
 the door's remaining `write_failed` arms are: the allocator (`seeded`/`halted`/absent cursor ⇒
-`write_failed` with an `_allocator_refusal_cause` warning), `position_divergence`, a genuine record-write
-failure, or `plan_refused`. ⛔ **`refusal` CANNOT distinguish them** — the door's own docstring records
+`write_failed` with an `_allocator_refusal_cause` warning), `position_divergence`, and a genuine
+record-write failure. ⛔ `plan_refused` and `journal_collision` ride the SAME counter under their OWN
+labels and are **NOT** `write_failed` arms — the code says so in as many words:
+*"not the same fact as `write_failed`, and counted apart since"* (`tortoise/record_writer.py:4906-4916`;
+call site `:4848`) and *"⛔ This is NOT `write_failed`: no statement was executed"* (`:4969-4971`).
+⛔ **`refusal` CANNOT distinguish them** — the door's own docstring records
 that all allocator refusals deliberately stay one bucket (`record_writer.write_live_record`, "⛔ THE
 DIFFERENCE IS **NOT** VISIBLE IN ``refusal``"). Reading which one it is needs the WARNING lines, which
 is the signal §5 adds.
@@ -228,9 +233,12 @@ is the signal §5 adds.
 ⚠️ `TORTOISE_RECORD_ALLOCATE = '1'` is armed on this deployment, and an **armed** write on a graph whose
 `record_cursor` row is `seeded`/`halted`/absent is refused `write_failed` **before any statement** — the
 first thing to rule out, and `armed_but_uncut: 0` / `armed_but_halted: 0` do **not** rule it out (they
-count uncut/halted *observations* on graphs this process has seen, not the refusal itself —
-`tortoise/record_writer.py:3218`; both keys ride the same `/health` response but are elided from the §1
-excerpt above, which is **abridged**).
+count the distinct uncut/halted **GRAPHS** this process has seen — `len(_UNCUT_GRAPHS)` /
+`len(_UNCUT_HALTED)`, capped and retracted graph by graph by a repair — not the refusal itself, and
+NOT the lifetime OBSERVATION counts, which are separate `…_observations` keys; reading these as
+observations *"would size an incident wrongly"*, `tortoise/record_writer.py:3215-3218`, `:3167-3174`.
+Both keys ride the same `/health` response but are elided from the §1 excerpt above, which is
+**abridged**).
 
 ---
 
@@ -327,7 +335,9 @@ instrument that returns zero by design"** — §2/§5.
 
 ---
 
-⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
+⚠️ The health surface is `GET /health` → `.record` (built by `hosted_api._record_health()`,
+`tortoise/hosted_api.py:8594`, fed by the `monitoring` counters — ☑ **not** a key of
+`monitoring.metrics()`, which carries those counters TOP-LEVEL and has no `record` key at all). It is
 fetched here anonymously; `docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record",
 and the record's connecting role is documented under `### The record's connecting role`
 (`docs/infra-runbook.md:5800`) — ⛔ not `## Secrets Matrix`, which is the table of secret NAMES at

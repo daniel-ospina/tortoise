@@ -13,12 +13,15 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
 1. **Redactions.** `org_aaa…` and the DSN's password are elided with `…`; the tool echoes `--org-id`
    verbatim, so the output lines below show the unredacted org id while the invocation shows the
    redacted one. Nothing else differs between the invocation and what ran.
-2. **Parent rows, seeded before step 1 and not shown.** Every record row foreign-keys into
+2. **Parent rows, seeded before step 1 and not shown.** Every record row reaches those two
+   parents, but only ONE holds both FKs directly: `node_identity` references
    `public.organizations(id)` and `public.graphs(org_id, id)`
-   (`supabase/migrations/20261012000001_record_event_stream.sql:53,70`;
-   `20261012000003_record_epistemic.sql:183`), so the scratch database carried those two parent rows
-   already. They are omitted because they are uninteresting, **not** because they were absent — the
-   inserts in step 1 below would abort with `23503` without them. No migration seeds a `graphs` row
+   (`supabase/migrations/20261012000001_record_event_stream.sql:53,70`), while the node tables
+   reach them THROUGH it (`20261012000003_record_epistemic.sql:119-120` for `point`) and the rest
+   FK `public.graphs` directly (`:183`; `20261012000001_record_event_stream.sql:91`), so the
+   scratch database carried those two parent rows already. They are omitted because they are
+   uninteresting, **not** because they were absent — the inserts in step 1 below would abort with
+   `23503` without them. No migration seeds a `graphs` row
    for a hand-picked `g_<hex>` (`20261028000001_graphs_default_row_stable_id.sql:133-146` inserts only
    `g_<random hex>` for orgs carrying a `graph_name`), so a reader replaying this on a fresh database
    must create the `organizations` and `graphs` rows **first**. The repo's own posture test seeds both
