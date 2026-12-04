@@ -92,7 +92,7 @@ def _decision_rows(graph, predicate: str, limit: int) -> list[dict]:
     """Recent decision Events matching ``predicate``, newest first."""
     if not isinstance(limit, int) or limit <= 0:
         return []
-    rows = graph.query(
+    rows = graph.ro_query(
         "MATCH (e:Event) "
         f"WHERE ({_DECISION_KIND}) "
         f"  AND ({predicate}) "
@@ -151,7 +151,7 @@ def stored_event_lifecycle(graph, event_id: object) -> dict | None:
     """
     if graph is None or not isinstance(event_id, str):
         return None
-    row = graph.query(_STORED_LIFECYCLE,
+    row = graph.ro_query(_STORED_LIFECYCLE,
                       params={"id": event_id}).result_set[0]
     if not row[0]:
         return None

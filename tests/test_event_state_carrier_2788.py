@@ -152,7 +152,7 @@ class TestTheLaneIsAStateCarrier:
         try:
             ev = sdk._create_event("Board review", "meeting")
             eid = ev.get("eventId") or ev.get("id")
-            props = sdk._get_proj().g.query(
+            props = sdk._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
                 params={"e": eid},
             ).result_set[0][0]
@@ -185,7 +185,7 @@ class TestTheLaneIsAStateCarrier:
                 "event", "StatusCarrier", eventKind="meeting",
                 status="draft")["node"]
             eid = node.get("eventId") or node.get("id")
-            props = sdk._get_proj().g.query(
+            props = sdk._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
                 params={"e": eid},
             ).result_set[0][0]
@@ -194,7 +194,7 @@ class TestTheLaneIsAStateCarrier:
             bare = sdk.create_entity(
                 "event", "StatusCarrierBare", eventKind="meeting")["node"]
             bid = bare.get("eventId") or bare.get("id")
-            bare_props = sdk._get_proj().g.query(
+            bare_props = sdk._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
                 params={"e": bid},
             ).result_set[0][0]

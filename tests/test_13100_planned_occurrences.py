@@ -242,7 +242,7 @@ class TestThePlanPipeline:
         assert cur["outcome"] == outcome
         assert cur["isClosed"] is True
         # No occurrence Event exists — the ending is a position, not a fact.
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(p:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
 
@@ -345,7 +345,7 @@ class TestThePlanPipeline:
             "node"]
         with pytest.raises(ValueError, match="is not a plan"):
             PO.record_occurrence(sdk, goal["id"])
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
             params={"o": goal["id"]}).result_set[0][0] == 0
 
@@ -360,7 +360,7 @@ class TestThePlanPipeline:
                                  objectKind="plan")["node"]
         with pytest.raises(ValueError, match="no pipeline can bind"):
             PO.record_occurrence(sdk, bare["id"])
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
             params={"o": bare["id"]}).result_set[0][0] == 0
 
@@ -378,7 +378,7 @@ class TestThePlanPipeline:
         for _ in range(2):  # a retry must not mint a second Event
             with pytest.raises(ValueError, match="closed marker set"):
                 PO.record_occurrence(sdk, plan["id"])
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
         with pytest.raises(ValueError, match="closed marker set"):
@@ -406,7 +406,7 @@ class TestThePlanPipeline:
                 PO.record_occurrence(sdk, plan["id"])
         with pytest.raises(ValueError, match="already settled"):
             PO.settle_plan(sdk, plan["id"], PO.STAGE_MISSED)
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
 
@@ -433,7 +433,7 @@ class TestThePlanPipeline:
             for _ in range(2):
                 with pytest.raises(ValueError, match="no stage move can be validated"):
                     PO.record_occurrence(sdk, plan["id"])
-            assert g.query(
+            assert g.ro_query(
                 "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
                 params={"p": plan["id"]}).result_set[0][0] == 0, label
 
@@ -485,7 +485,7 @@ class TestThePlanPipeline:
                            ("renders", _KeyStr("harmless"))):
             with pytest.raises(ValueError, match="cannot be set on a plan at CREATION"):
                 PO.create_plan(sdk, f"liar {label}", **{key: "held"})
-            assert g.query("MATCH (o:Object {name:$n}) RETURN count(o)",
+            assert g.ro_query("MATCH (o:Object {name:$n}) RETURN count(o)",
                            params={"n": f"liar {label}"}
                            ).result_set[0][0] == 0, label
 
@@ -558,7 +558,7 @@ class TestThePlanPipeline:
             PO.record_occurrence(sdk, plan["id"], aboutObject="elsewhere")
         with pytest.raises(ValueError, match="set by `record_occurrence` itself"):
             PO.record_occurrence(sdk, plan["id"], eventKind="meeting")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
 
@@ -570,7 +570,7 @@ class TestThePlanPipeline:
                               ("closed", {"isClosed": True})):
             with pytest.raises(ValueError, match="cannot be set on a plan at CREATION"):
                 PO.create_plan(sdk, f"phantom {label}", props=nested)
-            assert g.query("MATCH (o:Object {name:$n}) RETURN count(o)",
+            assert g.ro_query("MATCH (o:Object {name:$n}) RETURN count(o)",
                            params={"n": f"phantom {label}"}
                            ).result_set[0][0] == 0, label
 
@@ -593,7 +593,7 @@ class TestThePlanPipeline:
             PO.create_plan(sdk, "positioned at birth", isClosed=True)
         with pytest.raises(ValueError, match="cannot be set on a plan at CREATION"):
             PO.create_plan(sdk, "positioned at birth", pipelineStageId="held")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Object) WHERE o.name = 'positioned at birth' "
             "RETURN count(o)").result_set[0][0] == 0
 
@@ -610,7 +610,7 @@ class TestThePlanPipeline:
                                  description="an operator's goal record")["node"]
         with pytest.raises(ValueError, match="would have RETAGGED"):
             PO.create_plan(sdk, "Retire the legacy queue")
-        assert g.query(
+        assert g.ro_query(
             "MATCH (o:Object {id:$o}) RETURN o.objectKind, o.description, "
             "o.pipelineStageId, o.pipelineStageKey",
             params={"o": goal["id"]}).result_set == [
@@ -701,7 +701,7 @@ class TestThePlanPipeline:
         # record reports `scheduled` by default and the assertion held with the
         # fix reverted (#13100 review round 4, F3 — measured identical both
         # ways). The STORED prop is the discriminating input.
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Object {id:$o}) RETURN o.pipelineStageId",
             params={"o": bare["id"]}).result_set[0][0] == PO.STAGE_SCHEDULED
 
@@ -728,7 +728,7 @@ class TestThePlanPipeline:
                              pipelineStageKey=PO.PLAN_PIPELINE_KEY)
         created = PO.create_plan(sdk, "bare but staged")
         assert created["id"] == bare["id"]
-        assert g.query(
+        assert g.ro_query(
             "MATCH (o:Object {id:$o}) RETURN o.objectKind",
             params={"o": bare["id"]}).result_set[0][0] == PO.PLAN_PIPELINE_KEY, (
             "the create returned a plan the writers cannot bind")
@@ -944,7 +944,7 @@ class TestThePlanPipeline:
         # value back keeps the assertion discriminating under BOTH models; deleting
         # it would leave the gate pinned only by `match="already settled"`, which
         # every status ending shares.
-        assert repr(sdk._get_proj().g.query(
+        assert repr(sdk._get_proj().g.ro_query(
             "MATCH (o:Object {id:$o}) RETURN o.status",
             params={"o": plan["id"]}).result_set[0][0]) in str(exc.value)
         with pytest.raises(ValueError, match="already settled"):
@@ -1030,7 +1030,7 @@ class TestThePlanPipeline:
             created = PO.create_plan(sdk, f"positionless {label}")
             assert created["id"] == holder["id"], label
             assert _stage(sdk, holder["id"])["stageId"] == "scheduled", label
-            assert g.query("MATCH (o:Object {id:$o}) RETURN o.objectKind",
+            assert g.ro_query("MATCH (o:Object {id:$o}) RETURN o.objectKind",
                            params={"o": holder["id"]}).result_set[0][0] == PO.PLAN_PIPELINE_KEY
             assert PO.record_occurrence(sdk, holder["id"])["move"].applied, label
 
@@ -1086,7 +1086,7 @@ class TestThePlanPipeline:
     def test_create_plan_cannot_be_mis_kinded_by_a_caller_prop(self, sdk):
         """The kind is the module's decision, not a `**props` override."""
         node = PO.create_plan(sdk, "sneaky", objectKind="core:goal")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Object {id:$o}) RETURN o.objectKind",
             params={"o": node["id"]}).result_set[0][0] == PO.PLAN_PIPELINE_KEY
 
@@ -1140,7 +1140,7 @@ class TestAnEventCarriesALifecycleWord:
         node = sdk.create_entity("event", f"E-{word}",
                                  eventKind="deployment", status=word)["node"]
         eid = node.get("eventId") or node.get("id")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (e:Event {eventId:$e}) RETURN e.status",
             params={"e": eid}).result_set[0][0] == word
 
@@ -1151,7 +1151,7 @@ class TestAnEventCarriesALifecycleWord:
         with pytest.raises(ValueError, match="refused"):
             sdk.create_entity("event", f"E-{word}", eventKind="deployment",
                               status=word)
-        assert not sdk._get_proj().g.query(
+        assert not sdk._get_proj().g.ro_query(
             "MATCH (e:Event {name:$n}) RETURN count(e)",
             params={"n": f"E-{word}"}).result_set[0][0]
 
@@ -1159,7 +1159,7 @@ class TestAnEventCarriesALifecycleWord:
         eid = sdk.create_entity("event", "Legacy", eventKind="deployment")[
             "node"]["id"]
         sdk.update_knowledge(eid, status="live")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (e:Event {id:$e}) RETURN e.status",
             params={"e": eid}).result_set[0][0] == "live"
         # A legacy row (raw/out-of-tree writer) can still be CLEARED — the
@@ -1167,7 +1167,7 @@ class TestAnEventCarriesALifecycleWord:
         sdk._get_proj().g.query(
             "MATCH (e:Event {id:$e}) SET e.status='draft'", params={"e": eid})
         sdk.update_knowledge(eid, status=None)
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (e:Event {id:$e}) RETURN e.status",
             params={"e": eid}).result_set[0][0] is None
 
@@ -1200,12 +1200,12 @@ class TestAnEventCarriesALifecycleWord:
         api = EventAPI(EventLog(os.path.join(sdk._test_root, "clear.jsonl")),
                        initiated_by="user", projection=sdk._get_proj())
         api.add_event(eid, "deployment", status=None)
-        assert g.query("MATCH (e:Event {id:$e}) RETURN e.status",
+        assert g.ro_query("MATCH (e:Event {id:$e}) RETURN e.status",
                        params={"e": eid}).result_set[0][0] == "superseded", (
             "documented inertness: the record door cannot REMOVE a property")
 
         sdk.update_knowledge(eid, status=None)
-        assert g.query("MATCH (e:Event {id:$e}) RETURN e.status",
+        assert g.ro_query("MATCH (e:Event {id:$e}) RETURN e.status",
                        params={"e": eid}).result_set[0][0] is None
 
     def test_the_refusal_names_the_repair_and_still_teaches_the_plan_route(self, sdk):
@@ -1265,7 +1265,7 @@ class TestThePromotionSuppressionIsRehomed:
 
         assert op not in _promote(sdk, point), (
             "a draft operator over a still-scheduled plan was promoted")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Point {id:$o}) RETURN o.status",
             params={"o": op}).result_set[0][0] == "draft"
 
@@ -1280,7 +1280,7 @@ class TestThePromotionSuppressionIsRehomed:
 
         assert op in _promote(sdk, point), (
             "a settled plan must not suppress promotion for ever")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Point {id:$o}) RETURN o.status",
             params={"o": op}).result_set[0][0] == "live"
 
@@ -1424,7 +1424,7 @@ class TestThePromotionSuppressionIsRehomed:
 
         assert op not in _promote(sdk, point), (
             "an unhashable stored status must SUPPRESS promotion, not raise")
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Point {id:$o}) RETURN o.status",
             params={"o": op}).result_set[0][0] == "draft"
 
@@ -1662,7 +1662,7 @@ class TestPlannedButNeverHappened:
                 params={"k": PO.OCCURRENCE_EVENT_KIND})
         g.query("MATCH (e:Event {eventId:'sess-noid'}), (p:Object {id:$p}) "
                 "CREATE (e)-[:aboutObject]->(p)", params={"p": plan["id"]})
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 1
         assert [r["name"] for r in PO.planned_without_occurrence(g)] == []
@@ -1704,7 +1704,7 @@ class TestAMentionIsNotAnOccurrence:
         plan = PO.create_plan(sdk, "Offsite at the beach club")
         sdk.create_entity("event", "email about the offsite",
                          eventKind="email", aboutObject=plan["id"])
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 1
         rows = {r["name"]: r for r in PO.planned_without_occurrence(g)}
@@ -1795,7 +1795,7 @@ class TestAMentionIsNotAnOccurrence:
             PO.record_occurrence(sdk, plan["id"], event_kind="meeting")
         message = str(exc.value)
         assert "MENTION" in message and "create_entity" in message, message
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
         assert _stage(sdk, plan["id"])["stageId"] == PO.STAGE_SCHEDULED
@@ -1850,7 +1850,7 @@ class TestAMentionIsNotAnOccurrence:
         # below was added (#13586 review R1, finding 2).
         assert "'meeting'" in message, message
         assert "<lying _Kind>" not in message, message
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
         assert _stage(sdk, plan["id"])["stageId"] == PO.STAGE_SCHEDULED
@@ -1885,7 +1885,7 @@ class TestAMentionIsNotAnOccurrence:
             PO.record_occurrence(sdk, plan["id"], event_kind=_NotAString())
         message = str(exc.value)
         assert "MENTION" in message and "create_entity" in message, message
-        assert g.query(
+        assert g.ro_query(
             "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
             params={"p": plan["id"]}).result_set[0][0] == 0
         assert _stage(sdk, plan["id"])["stageId"] == PO.STAGE_SCHEDULED
@@ -1950,7 +1950,7 @@ class TestAMentionIsNotAnOccurrence:
             f"the subclass {type(written).__name__} reached the write, not its "
             f"rendering — the guard checked one kind and the store keeps another")
         assert written == PO.OCCURRENCE_EVENT_KIND
-        stored = g.query(
+        stored = g.ro_query(
             "MATCH (e:Event)-[:aboutObject]->(:Object {id:$p}) "
             "RETURN e.eventKind",
             params={"p": plan["id"]}).result_set
@@ -2131,7 +2131,7 @@ class TestAMentionIsNotAnOccurrence:
         recorded = PO.record_occurrence(sdk, happened["id"],
                                         event_kind="core:occurrence")
         assert recorded["move"].applied is True
-        assert g.query(
+        assert g.ro_query(
             "MATCH (e:Event {id:$e}) RETURN e.eventKind",
             params={"e": recorded["eventId"]}).result_set[0][0] == (
                 "core:occurrence"), "the fixture must store the `core:` spelling"
@@ -2172,7 +2172,7 @@ class TestAMentionIsNotAnOccurrence:
         # the DIRECTORY (the rotated-journal view) — the shape
         # tests/test_8398_aboutobject_replay.py uses.
         sdk._get_proj().rebuild_all(sdk._test_root, confirm_destructive=True)
-        assert g.query(
+        assert g.ro_query(
             "MATCH (e:Event {id:$e}) RETURN e.eventKind",
             params={"e": recorded["eventId"]}).result_set[0][0] == (
                 "core:occurrence"), (
@@ -2231,7 +2231,7 @@ class TestTheIngestMarkerIsNotAnOccurrence:
         ev = sdk.create_entity("event", "Ingested thing",
                                eventKind="deployment")["node"]
         eid = ev.get("eventId") or ev.get("id")
-        props = sdk._get_proj().g.query(
+        props = sdk._get_proj().g.ro_query(
             "MATCH (e:Event {id:$e}) RETURN properties(e)",
             params={"e": eid}).result_set[0][0]
         assert props.get("eventStatus") == "pending"
@@ -2247,9 +2247,9 @@ class TestTheIngestMarkerIsNotAnOccurrence:
                                eventKind="deployment")["node"]
         eid = ev.get("eventId") or ev.get("id")
         sdk.update_knowledge(eid, eventStatus="indexed")
-        assert g.query("MATCH (e:Event {id:$e}) RETURN e.eventStatus",
+        assert g.ro_query("MATCH (e:Event {id:$e}) RETURN e.eventStatus",
                        params={"e": eid}).result_set[0][0] == "indexed"
-        assert g.query("MATCH (p:Object) WHERE p.objectKind IN $k RETURN "
+        assert g.ro_query("MATCH (p:Object) WHERE p.objectKind IN $k RETURN "
                        "count(p)", params={"k": sorted(PO.PLAN_KINDS)}
                        ).result_set[0][0] == 0
         assert PO.planned_without_occurrence(g) == []

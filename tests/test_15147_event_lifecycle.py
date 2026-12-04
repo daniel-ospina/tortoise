@@ -60,7 +60,7 @@ def sdk():
 
 
 def _event_props(sdk, eid):
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
         params={"e": eid},
     ).result_set
@@ -270,12 +270,12 @@ class TestTheReads:
         eid = _decision(sdk, status="live")
         sdk.update_knowledge(eid, endedAt=_DECIDED_AT, status="deprecated")
 
-        current = sdk._get_proj().g.query(
+        current = sdk._get_proj().g.ro_query(
             "MATCH (e:Event {eventKind:'decision'}) WHERE " + clause +
             " RETURN e.eventId").result_set
         assert [row[0] for row in current] == [], (
             "the default (current state) leg served an ended decision")
-        every = sdk._get_proj().g.query(
+        every = sdk._get_proj().g.ro_query(
             "MATCH (e:Event {eventKind:'decision'}) RETURN e.eventId").result_set
         assert [row[0] for row in every] == [eid], (
             "the audit opt-in must still return the ended record")
@@ -311,7 +311,7 @@ class TestPromotionGate:
         promoted = sdk._promote_incident_operators(
             sdk._get_proj(), live_point, "2026-12-03T10:00:00+00:00")
         assert op not in promoted, "promoted over a draft (planned) decision"
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (o:Point {id:$o}) RETURN o.status",
             params={"o": op}).result_set[0][0] == "draft"
 
@@ -361,14 +361,14 @@ class TestTheBundleDoor:
 
     def test_that_bundle_commits_nothing(self, sdk):
         """Same construction, run through ingest: the point must NOT land."""
-        before = sdk._get_proj().g.query(
+        before = sdk._get_proj().g.ro_query(
             "MATCH (p:Point) RETURN count(p)").result_set[0][0]
         with pytest.raises(ValueError) as info:
             sdk._ingest(self._bundle())
         assert "no lifecycle word" in str(info.value), (
             "the refusal must reach the caller through Phase 1 (before any write), "
             f"not through step 3: {info.value}")
-        after = sdk._get_proj().g.query(
+        after = sdk._get_proj().g.ro_query(
             "MATCH (p:Point) RETURN count(p)").result_set[0][0]
         assert after == before, (
             f"the point committed before the refusal ({before} -> {after}): the "
