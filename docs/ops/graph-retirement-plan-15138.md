@@ -594,9 +594,13 @@ only the capture handler, §4 Step 1) — **but it is necessary, not sufficient*
 reaches `team_{ORG}` with **no key at all**: an owner-session `POST /v1/organizations/{org_id}/import`
 resolves `organizations.graph_name` (this namespace) and its verify-swap **deletes** the live graph
 before copying (`live_g.delete()`, `hosted_backup.py:3738`). So the post-freeze dump must not overlap
-an import, and an import into this tenant would in any case overwrite this residue and orphan the
-canonical row 1 (§1.1) — an operator-triggered hole in an otherwise keyless boundary, stated here
-rather than left to be found during one. Each such copy is taken and verified then, rather than
+an import — and ⚠️ **the hazard outlives this step**: after step 2 re-points
+`organizations.graph_name` at the canonical `org_{ORG}`, this same owner-session verb resolves *that*
+namespace and its verify-swap would delete the **canonical** graph. So the declare and an import must
+never be interleaved, which is an operator-triggered hole in an otherwise keyless boundary, stated
+here rather than left to be found during one. (It is not a way to reach row 1 today: the selector is
+`organizations.graph_name`, and row 1 holds **no row** to move — §1 row 1, §5 item 2.)
+Each such copy is taken and verified then, rather than
 after a credential cut no key exists to make. Erasing the bytes a `purged_residual` keeps needs a
 **journalled** erasure path, never a hand drop. For row 2 the decision to remove already exists
 (`#10175`, owner ruling 2026-11-02); what blocks it is that **no journalled whole-graph delete path
@@ -663,8 +667,10 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   bundle establishes which of several explanations happened.**
   ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:154-156`) already records
   that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
-  retired without retiring the graph — and `#15138` comment `7395722046` measures the recreation at
-  **38,168 nodes / 11,331 Points / 71 MB** on 2026-12-03. That figure is the bridge: **11,331**
+  retired without retiring the graph — and `#15138` comment `7398446108` measures the recreation at
+  **38,168 nodes / 11,331 Points / 71 MB** (posted 2026-12-04T01:58:59Z; the text is dated 2026-12-03,
+  which is the provenance this bundle's own `readings.json` records for that reading). That figure is
+  the bridge: **11,331**
   Points on 12-03 → **11,574** on 12-04T04:07 is the same graph growing, whereas **19,595** belongs
   to the graph that existed *before* a recreation whose date is not recorded anywhere here. So the
   "at its node cap … refuses writes" reading and the "growing +47 Points in three minutes" reading
