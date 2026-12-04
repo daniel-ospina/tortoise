@@ -2424,8 +2424,10 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
 
     Reachable — and it WAS the shipped state at `#15109`: the move list cited
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
-    `record_decision` and `_file_human_approval` (the `:Document` lines are four
-    below, at `:38315` and `:38357`), and `tortoise/live.py:1371,1381`, which are
+    `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
+    are four below; that pair read `:38315` / `:38357` there and reads `:38395` /
+    `:38437` at this head, so this head's `Args:` lines are `:38391` / `:38433`), and
+    `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
     that does not name the label (the two `:Document` lines are `:1390` and `:1400`).
     Every suite was green: the document's copy is graded by
