@@ -268,8 +268,14 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
     real_read = TortoiseEP._read_message
     real_write = TortoiseEP._write_message
 
-    # Same reason as the write spy below: `rel_type` stays explicit because it is the property
-    # under test, and everything else is forwarded.
+    # ⛔ FORWARD-LOOKING SYMMETRY ONLY — NOT the reason the write spy below forwards, and not a
+    # guard this pin can exercise today: `_read_message` is `(self, op_id, claim_id,
+    # rel_type="IMPL")` (tortoise/ep.py:875) and every caller passes at most a third POSITIONAL,
+    # so this `**kwargs` forwards nothing and closing it back reds no row here. It stays because
+    # the SIBLING write seam below DID grow `raw=`/`scale=` without changing this pin's subject,
+    # and a spy with a CLOSED keyword set does not merely fail to observe such an argument — it
+    # raises TypeError inside the factor, so the pin would red on a signature change that is not
+    # what it tests. `rel_type` stays EXPLICIT because it IS the property under test.
     def _spy_read(self, op_id, claim_id, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
         return real_read(self, op_id, claim_id, rel_type, **kwargs)
