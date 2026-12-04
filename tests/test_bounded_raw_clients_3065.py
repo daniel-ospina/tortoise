@@ -834,6 +834,19 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     for node in _own_scope_nodes(scope):
         if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
             return False        # replaceable from another scope
+    # ⛔ A DEFAULT ARGUMENT BINDS THE DICT INTO ANOTHER SCOPE, and the OWN-SCOPE census
+    # cannot see it: `def g(d=socket_kwargs)` sits syntactically inside the nested
+    # `FunctionDef`, whose body `_own_scope_nodes` excludes, so the mention is neither
+    # counted nor graded — measured (review cycle 6 follow-up): the scan returned True
+    # for a dict the callee then stripped. The check is therefore over the WHOLE subtree,
+    # independent of the census.
+    for node in ast.walk(scope):
+        if isinstance(node, ast.arguments):
+            for default in [*node.defaults,
+                            *(d for d in node.kw_defaults if d is not None)]:
+                if any(isinstance(inner, ast.Name) and inner.id == name
+                       for inner in ast.walk(default)):
+                    return False
     mentions = [node for node in _own_scope_nodes(scope)
                 if isinstance(node, ast.Name) and node.id == name]
     if not mentions or not any(node is use_node for node in mentions):
@@ -1417,6 +1430,20 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
             "    socket_kwargs = _bounded_server_socket_kwargs()\n"
             f"    guarded_client(F, host='h', **socket_kwargs{tail})\n"), \
             f"{why} must be refused: the guard grades the whole keyword list"
+
+    # ⛔ A DEFAULT ARGUMENT IS EVALUATED IN OUR SCOPE BUT CARRIED INTO ANOTHER, and
+    # the own-scope census excludes the nested `def`'s body, so the mention was
+    # neither counted nor graded (review cycle 6 follow-up, MEASURED: the scan
+    # returned True for a dict the callee then stripped).
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    def g(d=socket_kwargs):\n"
+        "        d['socket_timeout'] = None\n"
+        "    g()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a DEFAULT ARGUMENT binding the dict into another scope must refuse — the "
+         "callee can strip the bound the construction site then spreads")
 
     # ⛔ TWO BINDING FAMILIES PRODUCE NO `ast.Name`, SO THEY WERE INVISIBLE TO THE
     # SYMBOL CHECK UNLESS THE LOCALS RULE HAPPENED TO CATCH THEM (review cycle 6,
