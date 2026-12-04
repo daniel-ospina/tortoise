@@ -167,6 +167,26 @@ KNOWN_STALE_TOOL_NAMES = {
         # upstream in `daniel-ospina/tortoise-skills-and-integrations#10` (this skill) and
         # `#9` (the sibling), measured 2026-12-02.
         "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
+        # #15164 (issue #14919) ARCHIVED `tortoise_ingest` — the last off-target MCP door,
+        # replaced by the REST ingest route — and the mirror's "Ingest Workflow" block
+        # (`skills/how-to-use-tortoise/SKILL.md:581`) still opens with
+        # "`tortoise_ingest` / `sdk.ingest` takes ONE heterogeneous bundle…", so BOTH names
+        # rotted in one step. Measured at this head: `tortoise_ingest` is in NEITHER
+        # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
+        # `tortoise_query` rows above — the reference is BROKEN rather than redirected
+        # (no `RETIRED_USE_INSTEAD` pointer, no #3883 shim), and `sdk.ingest` is not a
+        # public `TortoiseSDK` member (`grep -n '^\s*def ingest' tortoise/sdk.py` → none;
+        # #12901 retired that surface). RATCHETED rather than re-pointed for the reason
+        # stated at the top of this map: the file is a sha-pinned MIRROR
+        # (`config/served-skills-upstream.yml`), so an edit here DRIFTS it
+        # (`tools/served_skills_parity.py --check-local` → DRIFT) and the next `--sync`
+        # reverts the fix. The destinations its two dead names need are
+        # `POST /v1/graphs/{graph_id}/ingest` (`tortoise/hosted_api.py:35453`, the door's
+        # named destination) and `sdk.write_knowledge_batch(bundle, granularity=...)`
+        # (`tortoise/sdk.py:36210`); re-cutting the mirror upstream SHRINKS this row out.
+        # Tracked upstream in `daniel-ospina/tortoise-skills-and-integrations#12`,
+        # measured 2026-12-04 — the sibling of the `#10` block, a different section.
+        "tortoise_ingest",             # → POST /v1/graphs/{graph_id}/ingest · sdk.write_knowledge_batch
     },
     "research-domain": {
         # #4282 → tortoise_graph_overview(section=...) — see the note above.
