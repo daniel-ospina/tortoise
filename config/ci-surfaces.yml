@@ -130,12 +130,14 @@ version: 1
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's delta is ONE added `core` row and
-# nothing retired (see the fold paragraph below). Because `main`'s rows and this lane's one row are
-# both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
-# carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
-# retirements free weight that the greedy packer redistributes, which is why the bins differ from
-# `main`'s while the WORST shard rounds to the same 27 m watchdog. ⛔ THIS CLAUSE
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's POOL delta is EMPTY and nothing is
+# retired (measured in the fold paragraph below; the `core` rows an earlier cut of this clause
+# credited to this lane are `main`'s, landed in `#15125`). Because the two pools are equal, this
+# tree's emission IS `main`'s own emission — measured with `--emit-push-matrix` on both: ten shards
+# at 792.4 s and two at 792.5 s, the same letter sets, the worst shard on the same 27 m watchdog.
+# ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
+# row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
+# `#15125` registered those rows on `main`. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
@@ -462,12 +464,12 @@ version: 1
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
-# EMISSION STILL MOVES on this tree, and it is the added `core` rows that move it (one row for the
-# fold that measured this paragraph; three at THIS head, and TWO of those three DO carry a
-# `durations` row — this lane's, in the map below — so this parenthetical no longer reads
-# "none carrying a `durations` row"; it read that on `main` and `#15124`'s review measured it false):
-# the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
-# 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# EMISSION DOES NOT MOVE on this tree — measured with `--emit-push-matrix` on BOTH sides: the two
+# `durations` rows this lane adds carry the flat `DEFAULT_FAST_WEIGHT`, so the pool's total weight is
+# unchanged, the greedy packer emits the same partition and the worst shard stays at 27 m. ⛔ AN
+# EARLIER CUT OF THIS SENTENCE SAID "THE EMISSION STILL MOVES … three at THIS head, none carrying a
+# `durations` row … the greedy packer re-packed the bins": every clause of that was the PRE-fold
+# head's reading, and `#15124`'s review measured all of it false here. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces` does
