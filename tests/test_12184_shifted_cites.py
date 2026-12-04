@@ -189,6 +189,19 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # it. Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
     # 38306→38357, 37764→37815, 37795→37846, 38244→38295, 38263→38314, 38284→38335.
+    # ⛔ THEN THE WHOLE BLOCK ROTATED AT `#15158` (`8b19a3887b`, the `sdk.py` `+88/−8` fold whose
+    # hunks sit at `:31909` / `:31923` / `:31964` AT THAT COMMIT — above every §5 / `write_knowledge_batch`
+    # address here, and below the sdk.py rows `#15158` therefore did NOT move: `_INDEX`'s
+    # `"stats": _capture_stats_with_step_witness(` row, which this diff's own `+28` then moved to
+    # `:22434`, and `list_knowledge`'s row, which reads `:31462` here) and again by this diff's own
+    # `sdk.py` inserts (`:14259` `+28`, `:29580` `+12`), so the block is `+120` in all. Re-derived BY
+    # CONTENT at this head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
+    # line that carries it — which is why no CONSTANT is written in place of these values, each of
+    # which was read: 38315→38435, 38357→38477, 37815→37935, 37846→37966,
+    # 38295→38415, 38314→38434, 38335→38455, 35959→36079.
+    # The `:38435`/`:38477` pair is the ONE place the fragment repeats (` ``:Document`` node).` occurs
+    # twice, in `record_decision` then in `_file_human_approval`), so those two numbers are separated by
+    # ORDER — the same order these rows state — not by a distinct fragment.
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
     # to `:38025`) was the `:Source` line above the second `:Document` line, so the pair was one high on
     # one side while every neighbouring row stayed green — the file's own "green pins over a wrong

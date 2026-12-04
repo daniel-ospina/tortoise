@@ -2176,9 +2176,13 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     ⛔ AND THE TWO `sdk.py` ADDRESSES MOVED AGAIN AT `#15158` (`8b19a3887b`), whose `sdk.py` `+88/−8`
     fold (hunks at `:31909` / `:31923` / `:31964`) sits above both of them. Re-derived BY CONTENT at
     that head — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line that
-    carries it, never by adding a constant: `:38315`→`:38395`, `:38357`→`:38437`, and the document's
-    copy re-cut in the same commit, because this docstring is §5's hand-maintained second copy and the
-    two must state the same addresses. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
+    carries it, never by adding a constant: `:38315`→`:38435`, `:38357`→`:38477` — that fold's `+80`
+    plus this PR's own `+40` (`tortoise/sdk.py` inserts at `:14259` and `:29580`) — and this docstring
+    is §5's hand-maintained second copy, so the two must state the same addresses. ⛔ The document's
+    copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
+    still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
+    grep -n 'sdk.py:3831'`), which is exactly how the two copies came to disagree; both read
+    `:38435`/`:38477` at this head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
     re-measured rather than assumed — a `+80` that reached them would have been an artefact of assuming
     every cite moved.
 

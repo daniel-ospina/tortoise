@@ -323,15 +323,16 @@ must not suppress the onboarding observation.` comment and the
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 `:Document` docstring lines are `:38435` in `record_decision` (opening `:38415`;
 `:38434` is the `:Source` line immediately above it) and `:38477` in `_file_human_approval`
-(opening `:38455`)**)
-— ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964`: below `11609-STRUCTURAL-BLOCKERS.md`'s
-`sdk.py:31422` (`TortoiseSDK.list_knowledge`), which therefore did NOT move, and above all
-seven `sdk.py` addresses in this paragraph) moved the eight this cut re-anchors — those seven
-plus `write_knowledge_batch`'s `:36039` in `11609-STRUCTURAL-BLOCKERS.md`; each was re-anchored BY CONTENT at
-that head — the fragment grepped and the pin re-anchored on the line carrying it — never by
-adding the constant, and the merged `:31964` hunk's `+54` on top of the earlier `+26` is why
-the offset is not the `+34` the previous pass carried — and this eighth move's
+(opening `:38455`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 40 higher in this tree —
+`git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31462` here, the `+40`
+being this diff's own inserts at `:14259` and `:29580`) and ABOVE all seven `sdk.py` addresses in this
+paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
+`:36079` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
+constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
+the `+34` an earlier pass carried is not it — and none is typed as this tree's answer. And this eighth move's
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
