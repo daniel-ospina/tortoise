@@ -273,6 +273,12 @@ version: 1
 # `durations` note `test_15097_one_walk.py` and `test_core_state_decls_11927.py` share (both `2.0`
 # on BOTH sides), restated for this delta; no other `main` row's note moves. The case count this row
 # used to stale
+# registration (`tests/test_15170_record_tenant_count.py`) and ONE `durations` row for it, PLUS ONE
+# comment block beside two of `main`'s own rows (`test_15097_one_walk.py`,
+# `test_core_state_decls_11927.py`), re-cut because the emission figures and the
+# `test_15147_ep_scenario.py` attribution it carried were false at this head — nothing is retired
+# and no existing weight is re-cut. The case count
+# this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
