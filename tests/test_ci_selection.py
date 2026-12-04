@@ -13314,7 +13314,19 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     r"|\b(?:zero|none|nothing)\b[^.;]{0,30}?\bchang(?:ed|es|ing)\b"
     r"|unchanged\s+from"
     r"|\b(?:is|are)\s+(?:the\s+)?same\b"
-    r"|\b(?:hold|contain)s?\s+the\s+same\s+keys\b"
+    # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
+    # single word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the
+    # header assert exactly the retracted claim, and this arm stayed GREEN, because `identical` was
+    # only ever read with an explicit complement (`to `main`'s`, `row for row`). `identical` is this
+    # family's canonical word and `is/are` its own copula, so a restatement that puts the subject
+    # first — "the two maps are identical, value by value" — must be read too. A `main` reference is
+    # NOT required: the shipped sentence compares to `main` over the following two lines, and a
+    # `main` requirement here would re-open the live-block mutation.
+
+    # ⛔ THE THIRD BRANCH TOO (#15138 round 15, P3): round 14 hoisted `_QUALIFIED_NOUN` for the two
+    # quantifier branches and left this one spelling `keys`, so "holds the same ENTRIES" was accepted
+    # while "holds the same keys" was refused — the drift the hoist exists to prevent.
+    rf"|\b(?:hold|contain)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
     r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?'s"
     r"|\bcompares?\s+EQUAL\s+to\b"
     # ⛔ THE IDENTITY VERBS (#15138 round 13, P1): `equal`, `equals`, `agree`, `untouched`,
@@ -13401,6 +13413,21 @@ def _subject_before(text: str, pos: int, window: int = 140) -> str:
     return segment[cuts[-1].end():] if cuts else segment
 
 
+#: ⛔ THE BARE COPULA, read SEPARATELY because it needs a SUBJECT GATE (#15138 round 15, P2). The
+#: live-block proof for this hole: deleting the single word `NOT` from the shipped sentence ("so the
+#: two maps are NOT identical") made the header assert the retracted claim and the arm stayed GREEN —
+#: `identical` was only ever read with an explicit complement. But the same copula appears in true
+#: prose about something else entirely ("The MINUTE is identical across the recent spellings"), which
+#: is why this family is not in `_ZERO_DELTA_CLAIM_RE`: every match must carry a GRAPH-LEVEL subject
+#: in its own clause.
+_BARE_IDENTITY_RE = re.compile(
+    r"\b(?:is|are|was|were)\s+(?:the\s+)?(?:identical|equal|alike)\b", re.IGNORECASE)
+#: The subjects a bare identity copula must be ABOUT for it to be a claim about this tree.
+_GRAPH_SUBJECT_RE = re.compile(
+    r"`?durations`?|`?durations_floors`?|`?tier1`?|`?fast_pool\(\)`?|\bpool\b|\bmaps?\b"
+    r"|\bweights\b|\brows?\b", re.IGNORECASE)
+
+
 def _is_negated(segment: str) -> bool:
     """Does a negation token in *segment* govern the claim that FOLLOWS it?
 
@@ -13440,7 +13467,12 @@ def _zero_delta_claim_in(text: str):
     the refusal told the lane to delete a TRUE sentence. Every candidate now takes the same two
     tests, so no spelling can arrive on a path that skips them.
     """
-    for match in _ZERO_DELTA_CLAIM_RE.finditer(text):
+    candidates = list(_ZERO_DELTA_CLAIM_RE.finditer(text))
+    for bare in _BARE_IDENTITY_RE.finditer(text):
+        # the subject gate: a copula about "the MINUTE" is not a claim about this tree's maps.
+        if _GRAPH_SUBJECT_RE.search(_subject_before(text, bare.start())):
+            candidates.append(bare)
+    for match in sorted(candidates, key=lambda m: m.start()):
         subject = _subject_before(text, match.start())
         if _is_negated(subject):
             continue
@@ -13600,6 +13632,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the two `durations` maps are not different from `main`'s. The pool gains TWO rows.",
         "the `durations` map, like `durations_floors`, is identical to `main`'s row for row. The pool gains TWO rows.",
         "just as with `durations_floors`, the `durations` map is identical to `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 15 (#15138), and the FIRST of these has a live-block proof: deleting the single
+        # word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the header
+        # assert the retracted claim and this arm stayed GREEN, because `identical` was only read with
+        # an explicit complement. The other two are the third branch left on a spelled-out noun
+        # (`holds the same ENTRIES`) that round 14's shared grammar did not reach.
+        "the two `durations` maps are identical, value by value. The pool gains TWO rows.",
+        "the `durations` map here and `main`'s are equal. The pool gains TWO rows.",
+        "the `durations` map holds the same entries as `main`'s. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
@@ -13726,6 +13766,9 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # …and a bare `agree` between the SHARDS and the emitted figures is not a claim about
         # `main`, which is why the identity verbs require a `main` reference in their clause.
         "the emitted figures and the shards agree by construction. The pool gains TWO rows.\nfast_shards: 11\n",
+        # …and a bare identity copula about something that is NOT a graph-level subject is not a
+        # claim about this tree — the live header says exactly this about MINUTES.
+        "The MINUTE is identical across the recent spellings. The pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
