@@ -1196,15 +1196,9 @@ def _arguments_disable_convergence(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
-    # ⛔ THE INGEST BUNDLE HAS NO SAFE ARM, and that is the finding rather than a
-    # gap — it is recorded here even though #14919 ARCHIVED `tortoise_ingest` (its
-    # destination is now `POST /v1/graphs/{graph_id}/ingest`), because the REASONING
-    # is what makes the open-ended-bundle class unprovable and the next caller of
-    # that route inherits it: the route does NOT advertise retry-safety, it de-dups
-    # on the content hash and answers `409 INGEST_PARTIAL_COMMIT` with the `batch_id`
-    # when a failure lands between its two phases. Three separate review rounds each
-    # closed one spelling of the same
-    # hole, which is the signal that the enumeration itself is the defect:
+    # ⛔ THE INGEST BUNDLE HAS NO SAFE ARM — #14919 archived `tortoise_ingest` (now
+    # `POST /v1/graphs/{graph_id}/ingest`) but the next caller inherits it: three
+    # review rounds each closed one spelling; the enumeration is the defect:
     #   * `entities` of type document/event are APPEND-ONLY (`sdk.py` "Document
     #     records are append-only — never deduped"; `docs/INGEST_CONTRACT.md` row
     #     1 `append_only_items`), and the SDK lowercases the type on BOTH legs

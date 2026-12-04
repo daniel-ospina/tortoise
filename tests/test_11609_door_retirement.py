@@ -471,10 +471,12 @@ NO_CONTAINER_YET = {
     #       the seeded fake does not produce. Deleting the sentinel guard would leave the suite
     #       green today. Reason 4 is still satisfied by the route that exists — by its DESIGN,
     #       which is what this leg measures — not by a route still to be written.
-    # Each of the four is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so a
-    # reason reds when it stops holding instead of surviving as prose. ⛔ REASONS 3 AND 4 HAVE
-    # NOW STOPPED HOLDING (PR #15164) — their legs are re-pointed at the route that cleared
-    # them, so the door's remaining blocker is measured as ONE reason (the caller), not four.
+    # Each of the four is a TEST in `TestTheClearedDoorsReasonsAreMeasured` below, so a reason
+    # reds when it stops holding instead of surviving as prose. ⛔ ALL FOUR HAVE NOW CLEARED
+    # (#14919 / PR #15164): reasons 3 and 4 were re-pointed at the route that cleared them,
+    # reason 2 (the caller) moved onto that route — its leg is deleted and its measurement
+    # lives in `TestTheDroppedDoorsDestinationIsMeasured` — and reason 1 is kept because it is
+    # the property the replacement INHERITED, not a blocker that persisted.
     #
     # ⛔ `tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12, and it left by the
     # ARCHIVE mechanism rather than a pointer — its destination
@@ -1651,28 +1653,35 @@ def _route_paths(src: str) -> tuple[list[str], list[str]]:
     return paths, non_literal
 
 
-class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
-    """`NO_CONTAINER_YET`'s reason, as a MEASUREMENT rather than prose (#11609 lane P17).
+class TestTheClearedDoorsReasonsAreMeasured:
+    """The reasons `tortoise_ingest` was held for, each measured — cleared or standing.
 
-    The table above states that its precondition "is MEASURED, not asserted". Until this
-    class existed, that sentence was itself an assertion — and the batch this lane was
-    briefed to do (`move the writer onto TortoiseSDK.write_knowledge_batch`, then archive)
-    rested on it, so the measurement was re-derived from scratch instead of read.
+    `NO_CONTAINER_YET` held this door on a precondition, and #11609 lane P17 turned that
+    precondition into four measurements (PR #15149) so the hold was falsifiable instead of
+    remembered. `#14919` then cleared every one of them, so this class is the HISTORIED
+    form: a reason that CLEARS is re-pointed at what cleared it, because deleting the gate
+    would leave the surface that cleared it ungraded, and a reason that STILL STANDS is
+    kept as the property the replacement inherited.
 
-    Each test measures ONE independent reason `tortoise_ingest` cannot be archived on this
-    tree, and each reds when its reason is DISTURBED. ⛔ Two caveats, both measured: reasons 1
-    and 3 also red on changes that leave the reason INTACT (any new constructor parameter;
-    a route decorator without a literal path) — the deliberately cheap direction, because a
-    false red costs one read and a false green holds a door by memory. And a red does NOT
-    mean the door is retirable: a red on reason 1 or 3 MAY mean a conversion route opened,
-    while a red on reason 4 can equally mean the footgun changed for the WORSE (its own
-    `stable_id` arm says so). Re-measure the others before archiving. Only reason 2 (the
-    caller) is a red whose clearing makes the door archiveable, because it is the caller
-    that has to move.
+    Where each reason went:
+
+    * (1) the approved SDK method is a LIBRARY CALL over a database handle — STANDS, and it
+      is why the destination is a ROUTE rather than the approved spelling. Also why
+      `tools/curate_graph.py` must not grow a database handle;
+    * (2) the caller named the door — CLEARED BY THIS BATCH. `IngestWriter` takes a
+      `write(target_graph, payload)` callable and names no tool at all, so the leg that
+      asserted the caller here is DELETED (it would now assert a falsehood) and its
+      replacement is measured in `TestTheDroppedDoorsDestinationIsMeasured` below;
+    * (3) no REST route carried the structured bundle — CLEARED, and the two legs are KEPT
+      and NARROWED rather than deleted: the named route must exist and `hosted_api.py` must
+      be the ONE module reaching the approved write;
+    * (4) the tenant cannot be named for an explicit target — the footgun STANDS (it is why
+      the route resolves the target to the row's REAL id before filing, #9188), so the leg
+      is kept as written.
 
     Why a reason must be able to fail: a prose precondition is a claim about a tree nobody
-    re-reads. This programme's history is retirements that happened only after someone made
-    the recorded reason FALSE; a reason that cannot fail is a door held by memory.
+    re-reads, and this programme's history is retirements that happened only after someone
+    made the recorded reason FALSE.
     """
 
     def test_the_approved_sdk_method_is_a_library_call_over_a_database(self):
@@ -1740,81 +1749,6 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "that the SDK is a library call over a database WHILE the caller holds no "
             "handle — if the caller has one now, the conversion is mechanical and reason 1 "
             "may be false. Re-measure reasons 2, 3 and 4 before archiving the door"
-        )
-
-    def test_the_curation_writer_still_reaches_the_wire_through_the_tool(self):
-        """Reason 2 — the one production caller names the tool, so the door has a caller."""
-        from pathlib import Path
-
-        from tortoise import curation
-
-        assert curation.IngestWriter.TOOL == "tortoise_ingest", (
-            "`IngestWriter` no longer names `tortoise_ingest` (it is "
-            f"{getattr(curation.IngestWriter, 'TOOL', None)!r}). If the writer moved onto "
-            "the SDK, the door's blocker is FALSE — archive it in this batch"
-        )
-        cli = (Path(__file__).resolve().parent.parent / "tools" / "curate_graph.py").read_text()
-        # ⛔ THE WIRING AND THE WIRE (#11609 lane P17 review). The first version of this
-        # check graded only the NAME and the INJECTION — and dropped the substring check on
-        # `mcp_client.call_tool(...)` that preceded it, so a transport swap inside
-        # `_live_call_tool` (the exact conversion that clears reason 2) left all four legs
-        # GREEN. Measured: replacing its body with an in-process SDK call passed. The wire hop
-        # is graded below, inside `_live_call_tool`'s own body.
-        tree = ast.parse(cli)
-        assert any(
-            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "_live_call_tool"
-            for n in ast.walk(tree)
-        ), (
-            "`tools/curate_graph.py` no longer defines `_live_call_tool` — re-read where the "
-            "curation writes go before archiving the door"
-        )
-        wired = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "IngestWriter"
-        ]
-        assert len(wired) == 1, (
-            f"`tools/curate_graph.py` constructs `IngestWriter` {len(wired)} time(s). This "
-            "leg grades the ONE production caller, and its verdict must not depend on which "
-            "construction the AST walk reaches first — re-measure reason 2 per call site"
-        )
-        # ⛔ ARGUMENT **OR** KEYWORD, and through a keyword's VALUE: `wired[0].args` alone
-        # missed `IngestWriter(call_tool=_live_call_tool)` — semantically identical, since
-        # `IngestWriter.__init__(self, call_tool, *, …)` accepts it — and graded the leg red
-        # on a spelling. The cardinality assertion above is what makes `wired[0]` safe.
-        call = wired[0]
-        injected = [
-            n.id
-            for n in list(call.args) + [k.value for k in call.keywords]
-            if isinstance(n, ast.Name)
-        ]
-        assert "_live_call_tool" in injected, (
-            "`tools/curate_graph.py` no longer injects `_live_call_tool` into `IngestWriter`. "
-            "If the CLI now writes through the SDK in-process, reason 2 is FALSE — that is "
-            "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door"
-        )
-        # ⛔ THE LAST HOP: the name and the injection can both survive a TRANSPORT SWAP, so the
-        # WIRE call is graded inside `_live_call_tool`'s own body (#11609 lane P17 review).
-        live = next(
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name == "_live_call_tool"
-        )
-        assert any(
-            isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "call_tool"
-            and isinstance(n.func.value, ast.Name)
-            and n.func.value.id == "mcp_client"
-            for n in ast.walk(live)
-        ), (
-            "`_live_call_tool` no longer reaches the surface through "
-            "`mcp_client.call_tool(...)`. The name and the injection survive a transport "
-            "swap, so reason 2 has to be read at the WIRE: a CLI writing through the SDK "
-            "in-process is the conversion that clears it. Re-measure reasons 1, 3 and 4"
         )
 
     def test_the_rest_bundle_route_that_cleared_reason_three_is_the_named_one(self):

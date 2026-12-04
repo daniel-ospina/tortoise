@@ -244,10 +244,10 @@ archive row is `archive/mcp-tools/b13-last-door/tortoise_ingest.py`.
 
 What #14919 landed, in the order the precondition required:
 
-1. **The route.** `POST /v1/graphs/{graph_id}/ingest` — `hosted_api.py:35172`,
+1. **The route.** `POST /v1/graphs/{graph_id}/ingest` — `hosted_api.py:35420`,
    `async def ingest_graph_bundle(...)` — takes the `bundle` / `granularity` /
    `promotion_policy` triple and calls `TortoiseSDK.write_knowledge_batch`
-   (`sdk.py:35925`) — one write implementation, one HTTP destination.
+   (`sdk.py:36039`) — one write implementation, one HTTP destination.
 2. **The caller.** `tortoise/curation.py`'s `IngestWriter` lost `TOOL = "tortoise_ingest"`
    and now takes a `write(target_graph, payload)` callable;
    `tools/curate_graph.py:1202` (`def _live_write_bundle`) POSTs to the route, and the
