@@ -993,12 +993,14 @@ def test_a_name_carrier_holds_its_row_below_the_row_it_names():
     are the SAME sequence, so this test passed for a placement that sinks the row
     to the tail — the "ended sorts last" tier ``ranking.py:761-771`` built,
     measured and REJECTED because it pushes every replaced row to the bottom.
-    Measured, at this head: against a stable-partition tail-placement mutant that
-    keeps every resolution rule byte-identical, THIS case is green without the row
-    and red with it — a name-arm-scoped sink takes these two files from 1 red to 2
-    (``test_a_chain_of_NAME_carriers…`` reds either way), a global sink from 17 to
-    18 (18 to 19 once ``tests/test_recall_state.py`` joins). The row after the
-    successor is what tells a displacement from a re-sort HERE.
+    Measured, at this head: against a stable-partition name-arm tail-placement
+    mutant that keeps every resolution rule byte-identical, THIS case is green
+    without the row and red with it — these two files go from 1 red to 2, the
+    extra red being this one (``test_a_chain_of_NAME_carriers…`` catches that
+    mutant either way). Page-wide sink counts are deliberately NOT quoted: they
+    depend on the mutant's formulation (resolved-rows vs any-carrier, skip vs
+    no-skip) and each gives a different total. The row after the successor is
+    what tells a displacement from a re-sort HERE.
     """
     out = _order([
         {"id": "stale", "content": "the old claim", "superseded_by": "the new claim"},

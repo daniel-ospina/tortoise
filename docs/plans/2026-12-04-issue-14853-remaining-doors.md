@@ -178,8 +178,8 @@ Each step's test fails without its change (PROVE re-measures every row).
 5. **One ordering call for both `_suggest_entry_points` arms**, placed **after** the
    `graph_ranker.rerank` call and before `_ledger_record`; the carrier is then removed from every
    served row with exactly `row.pop("superseded_by", None)` — **never a rebuild from the four key
-   names**, because the `graph_ranker` arm's rows legitimately carry a fifth key today (`ranking.py:1645`
-   `copy = dict(r)` + `copy["graph_ranking"]`, pinned by `tests/test_ranking.py:248`). *Test:*
+   names**, because the `graph_ranker` arm's rows legitimately carry a fifth key today
+   (`ranking.py:1644-1645`: `copy = dict(r)` then `copy["graph_ranking"]`, pinned by `tests/test_ranking.py:248`). *Test:*
    `test_the_graph_ranker_arm_cannot_undo_the_order` (stub ranker re-leads the replaced row; the
    final page still has the successor first — reds if the call moves above the rerank).
 6. **Contract pins**: `test_the_entry_point_rows_keep_their_exact_key_set` — on the SDK lane and on
