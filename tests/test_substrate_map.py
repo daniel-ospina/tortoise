@@ -2157,7 +2157,11 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
     rule about it, in a file this population had not reached before (it lifts the FILE
-    count too, like #10976 and #11729). Each move is the mechanism
+    count too, like #10976 and #11729) — and **#14592**'s `tortoise/entity_reads.py`, the
+    tenth: the REST read layer's `_RELATION_ENDPOINT_NAME` comment names the retired
+    label to say why a bare `(:Document {id})` left behind by an interrupted
+    `relabel_legacy_documents` must not answer a name from its stored `content`, in a
+    file this population had not reached at all, so it lifts the FILE count too. Each move is the mechanism
     working: the census landed, this check reddened, and §5 was re-measured instead
     of the number being quietly widened or the guard loosened.
 
