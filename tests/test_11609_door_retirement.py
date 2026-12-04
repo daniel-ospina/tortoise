@@ -1285,46 +1285,57 @@ class TestProtectedDoorsStayLive:
             "hint would get a TypeError")
 
 
+class _ContractViolation(BaseException):
+    """A stub-contract break that production's `except Exception` handlers must NOT eat.
+
+    ⛔ Raised as `BaseException` on purpose (#11609 lane P17 review): `graph_metadata` wraps
+    its default-row query in `try: … except Exception:`, so an `AssertionError` raised from
+    inside the stub was CAUGHT and discarded — the leg then failed later with a message
+    blaming `stable_id`, naming the wrong cause and hiding the real one.
+    """
+
+
 class _StubControlPlane:
     """Enough of the control-plane client for `graph_metadata`, and no more.
 
-    `graph_metadata` issues exactly two statements that matter on this leg: the org's
-    `graph_name`, and the org's `kind='default'` graph row. A stub is faithful to the
-    CONTRACT (`query(table, select=…, filters=…)`), so this measures the production row
-    builder with no database — and reds if that contract or the query shape changes, which
-    is the re-measure signal rather than a silent pass.
+    `graph_metadata` issues three statements: the org's `graph_name`, the org's
+    `kind='default'` graph row, and its `kind='custom'` graph rows (with `order=`). All three
+    are served here, so this measures the production row builder with no database and does
+    NOT silently fall through the builder's degrade path — this leg runs green through the
+    real path, not through `except Exception`.
     """
 
     def __init__(self, default_id: str = "g_0123456789abcdef") -> None:
         self.default_id = default_id
 
-    def query(self, table, *, select=None, filters=None):
+    def query(self, table, *, select=None, filters=None, order=None):
         # ⛔ THE REAL SIGNATURE, not a tolerant copy (#11609 lane P17 review). This was
         # `def query(self, table, select=None, filters=None, **_kw)` — positional-tolerant and
         # it swallowed any unknown keyword — while the client it stands in for is
-        # `def query(self, table: str, *, select=…, filters=…)` and raises on an unmodelled
-        # kwarg. Measured consequence: renaming `graph_metadata`'s `select=` to `columns=`
-        # left this leg GREEN over a call the real client would fail, and so did dropping the
-        # row's `status='active'` filter — a regression `graph_metadata`'s own comment calls
-        # load-bearing. Both are reds now: the signature is the client's, and the contract is
-        # asserted rather than merely consumed.
+        # `def query(self, table: str, *, select=…, filters=…, order=…)`. Two production
+        # regressions graded GREEN under the tolerant copy: renaming `graph_metadata`'s
+        # `select=` to `columns=` (a TypeError on the real client), and dropping the row's
+        # `status='active'` filter, which `graph_metadata`'s own comment calls load-bearing.
         where = {k: v for k, _op, v in (filters or [])}
         if table == "organizations":
             rows = [{"id": where.get("id", "o"), "graph_name": "org_o"}]
         elif table == "graphs" and where.get("kind") == "default":
-            assert "id" in (select or ()), (
-                "`graph_metadata` no longer SELECTs `id` on the default-graph row. With the "
-                "real client the row would carry no `id`, so `stable_id` would be `None` — "
-                "a per-graph route would have no id to file under, which is this leg's own "
-                "subject. Re-derive reason 4")
-            assert ("status", "eq", "active") in (filters or ()), (
-                "`graph_metadata` no longer filters the default-graph row to "
-                "`status='active'`. Its own comment records why that is load-bearing: a "
-                "tombstoned row is not the default graph, so `stable_id` could name a "
-                "`status='deleted'` id that the record FK accepts")
+            if "id" not in (select or ()):
+                raise _ContractViolation(
+                    "`graph_metadata` no longer SELECTs `id` on the default-graph row. With "
+                    "the real client the row would carry no `id`, so `stable_id` would be "
+                    "`None` — a per-graph route would have no id to file under, which is "
+                    "this leg's own subject. Re-derive reason 4")
+            if ("status", "eq", "active") not in (filters or ()):
+                raise _ContractViolation(
+                    "`graph_metadata` no longer filters the default-graph row to "
+                    "`status='active'`. Its own comment records why that is load-bearing: a "
+                    "tombstoned row is not the default graph, so `stable_id` could name a "
+                    "`status='deleted'` id that the record FK accepts")
             rows = [{"recording": None, "name": "Default",
                      "id": self.default_id, "namespace": "org_o"}]
         else:
+            # the `kind='custom'` read, and anything else: this org has no custom graphs.
             return []
         # ⛔ PROJECT THROUGH `select`, like the real client does (#11609 lane P17 review).
         # Returning every key regardless of the requested columns hid the failure this leg
@@ -1352,17 +1363,52 @@ def _resolve_default_row() -> dict:
 
 
 def _called_attributes(src: str) -> set[str]:
-    """Every attribute name that `src` actually CALLS (`x.foo(...)` → `"foo"`).
+    """Attribute names that `src` directly calls as `x.foo(...)` → `"foo"`.
 
     ⛔ A whole-file substring test cannot tell a call from a mention, and this repo names its
     destinations in comments and docstrings constantly (#11609 lane P17 review). Grading the
-    PARSE means prose cannot red a leg and a real call cannot hide from one.
+    PARSE means prose cannot red a leg.
+
+    ⛔ SCOPE, stated because the first version of this docstring overclaimed: this grades a
+    DIRECT call (`x.foo(...)`). It does not see `getattr(x, "foo")()` or a method stashed in
+    a local (`f = x.foo; f(...)`) — both spell the name as an attribute READ, and grading a
+    read would red every comment-free mention of the destination in an F-string too. The
+    shapes named are rare enough to be reviewed rather than graded; the claim is narrowed to
+    what is measured instead of asserting a completeness this cannot deliver.
     """
     return {
         node.func.attr
         for node in ast.walk(ast.parse(src))
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
     }
+
+
+def _route_paths(src: str) -> tuple[list[str], list[str]]:
+    """`(literal_paths, non_literal_decorators)` for post/put/patch route decorators.
+
+    ⛔ PARSED, NOT MATCHED (#11609 lane P17 review). The regex this replaces read the SOURCE
+    TEXT, so a COMMENT containing `@app.post("/v1/ingest")` redded the leg with a message
+    claiming the module now serves that route, and a docstring containing
+    `@app.post(PATH_CONST)` inflated the decorator count and false-redded the completeness
+    guard. Both families are graded here (`@app.` and `@router.`), because `hosted_api.py`
+    mounts on `app` while `selfhost_api.py` mounts on a `router`.
+    """
+    paths: list[str] = []
+    non_literal: list[str] = []
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for dec in node.decorator_list:
+            if not (isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and dec.func.attr in {"post", "put", "patch"}):
+                continue
+            first = dec.args[0] if dec.args else None
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                paths.append(first.value)
+            else:
+                non_literal.append(f"{node.name}@{dec.lineno}")
+    return paths, non_literal
 
 
 class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
@@ -1436,11 +1482,28 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "the SDK, the door's blocker is FALSE — archive it in this batch")
         cli = (Path(__file__).resolve().parent.parent
                / "tools" / "curate_graph.py").read_text()
-        assert "def _live_call_tool(" in cli and "mcp_client.call_tool(name, args or {})" in cli, (
-            "`tools/curate_graph.py` no longer reaches the surface through "
-            "`_live_call_tool` -> `mcp_client.call_tool`. Re-read where the curation writes "
-            "go before archiving the door: a CLI writing through the SDK in-process would "
-            "also clear this blocker")
+        # ⛔ THE WIRING, PARSED (#11609 lane P17 review). This leg used to assert that two
+        # substrings existed ANYWHERE in the file — `def _live_call_tool(` and
+        # `mcp_client.call_tool(name, args or {})` — neither of which the writer's actual
+        # injection point has to use. Measured: replacing the repo's only `IngestWriter(...)`
+        # construction with an in-process SDK writer left all four legs GREEN, while that
+        # conversion is precisely what clears reason 2. The wiring is now graded as wiring.
+        tree = ast.parse(cli)
+        assert any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and n.name == "_live_call_tool" for n in ast.walk(tree)), (
+            "`tools/curate_graph.py` no longer defines `_live_call_tool` — re-read where the "
+            "curation writes go before archiving the door")
+        wired = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "IngestWriter"]
+        assert wired, (
+            "`tools/curate_graph.py` no longer constructs an `IngestWriter` — the door's ONE "
+            "production caller is gone, which may clear reason 2 of four. Re-measure reasons "
+            "1, 3 and 4 before archiving")
+        assert any(isinstance(a, ast.Name) and a.id == "_live_call_tool" for a in wired[0].args), (
+            "`tools/curate_graph.py` no longer injects `_live_call_tool` into `IngestWriter`. "
+            "If the CLI now writes through the SDK in-process, reason 2 is FALSE — that is "
+            "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door")
 
     def test_no_rest_route_carries_a_structured_bundle(self):
         """Reason 3 — there is no REST destination, so archiving removes the only path."""
@@ -1448,25 +1511,21 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
 
         root = Path(__file__).resolve().parent.parent / "tortoise"
         # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
-        # `selfhost_api.py` mounts on a `router` (measured — a `@app.`-only pattern
-        # matched ZERO of its 9 route decorators and made this leg a green that graded
-        # nothing).
+        # `selfhost_api.py` mounts on a `router` (measured — an `@app.`-only pattern matched
+        # ZERO of its 9 route decorators and made this leg a green that graded nothing).
         for module in ("hosted_api.py", "selfhost_api.py"):
             src = (root / module).read_text()
-            routes = re.findall(r'@(?:app|router)\.(?:post|put|patch)\(\s*"([^"]+)"', src)
+            routes, non_literal = _route_paths(src)
             assert routes, (
-                f"the route pattern matched nothing in `{module}` — this leg would grade "
+                f"no post/put/patch route was parsed out of `{module}` — this leg would grade "
                 "nothing, which is worse than not having it")
-            # ⛔ A NON-EMPTY MATCH IS NOT A COMPLETE ONE: a route written
-            # `@app.post(PATH_CONST)` has no literal path, so it is silently ungraded
-            # while the guard above stays green. Grading a SUBSET is the defect this leg
-            # exists to avoid, so the literal matches must account for every decorator.
-            decorators = re.findall(r'@(?:app|router)\.(?:post|put|patch)\(', src)
-            assert len(routes) == len(decorators), (
-                f"`{module}` has {len(decorators)} post/put/patch decorator(s) but only "
-                f"{len(routes)} carry a literal path this leg can read — the rest are "
-                "ungraded, so a new route would look absent. Give the route a literal "
-                "path, or extend this leg to resolve the constant")
+            # ⛔ A LITERAL-PATH SUBSET IS NOT A COMPLETE READ: a route written
+            # `@app.post(PATH_CONST)` has no literal path, so it would be silently ungraded.
+            assert not non_literal, (
+                f"`{module}` has post/put/patch decorator(s) with no literal path "
+                f"({non_literal}) — this leg cannot read them, so a new route could look "
+                "absent. Give the route a literal path, or extend this leg to resolve the "
+                "constant")
             hits = sorted(r for r in routes if "ingest" in r.lower())
             assert not hits, (
                 f"`{module}` now serves {hits}. That is a REST route for the structured "
