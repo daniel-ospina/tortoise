@@ -210,7 +210,7 @@ warning shim with `None` schemas and are excluded because they are not advertise
 
 ### 1.3 Why the containers are `Any` — it is not laziness
 
-`TortoiseSDK.list_knowledge` (`sdk.py:30305`) returns **different shapes per `kind`**:
+`TortoiseSDK.list_knowledge` (`sdk.py:31384`) returns **different shapes per `kind`**:
 
 - `claim` → `paginated_query` → `{results, total, hasMore}` (already paged, AIP-158)
 - `batch` (no `id`) → `list_batches` → **list**; `batch` with `id` → `list_batch` → dict

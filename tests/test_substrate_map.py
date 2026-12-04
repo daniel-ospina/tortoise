@@ -2123,7 +2123,7 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 
     The figure is pinned to the TREE, not to `4f68a2aa7`, because that is what §5
     claims it is: population = every tracked file under `tortoise/`. It has since
-    moved to the figure §5 states, in nine moves, one per workstream:
+    moved to the figure §5 states, in ten moves, one per workstream:
     `cache_eviction.py:956` (the #10976 census's note on why labels do not partition
     the node set), #8447's ingest door (`tortoise/ingest.py`, the
     `REFUSED_NOT_FOUND` enum docstring), #11729's runtime-label writers
@@ -2143,16 +2143,16 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     same addresses), #12015's edge-vector prose — three lines in
     that same `hosted_backup.py` bound plus one in `tortoise/cache_projection.py`
     (another file the population had not previously reached) — and **#11928**'s
-    three lines in `tortoise/live.py:1371,1381` and
+    three lines in `tortoise/live.py:1390,1400` and
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4656`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4657`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38240` and `_file_human_approval`'s `:38282`
+    docstring at `tortoise/sdk.py:38277` and `_file_human_approval`'s `:38319`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4548` is the `# prop named "error"` comment, the prose is at `:4656`;
-    the two `:Document` docstring lines are `:38240` / `:38282`), the eighth, whose `Args:` block for
+    re-measured: `mcp_server.py:4549` is the `# prop named "error"` comment, the prose is at `:4657`;
+    the two `:Document` docstring lines are `:38277` / `:38319`), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
@@ -2169,12 +2169,15 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     check it against `git grep -c`, which is what caught the stale copy.
 
     §5's second number is pinned with it: the narrow `\\(\\w*:Document` pattern
-    matching **nine** lines now — the RST literals in `migrate_kinds.py` (the
+    matching **eleven** lines now — the RST literals in `migrate_kinds.py` (the
     pre-D10 shape comment and `relabel_legacy_documents`'s docstring), that same
     `cache_eviction.py:956` comment, the ones in `hosted_backup.py` that name
-    the pre-D10 node shape in double-backtick literals, and three more that
+    the pre-D10 node shape in double-backtick literals, three more that
     #12015 added to that same file naming `MATCH (n:Document)` as the relabel
-    walk's scope (a Cypher scope the pattern catches by spelling, not a literal) —
+    walk's scope (a Cypher scope the pattern catches by spelling, not a literal),
+    and #14592's two — `entity_reads.py`'s note on a bare `(:Document {id})` left
+    by an interrupted relabel and `hosted_api.py`'s on the `(:Document:Source)`
+    shape that interrupt produces, both prose rather than RST literals —
     is what makes *"a guard would have needed a hand-maintained
     allowlist"* a measurement rather than an assertion, and it has moved with the
     line count. The pin is exact for the same reason the
