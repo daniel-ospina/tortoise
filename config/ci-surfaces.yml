@@ -194,12 +194,15 @@ version: 1
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 794.1 = 2.0400) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
-# every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
-# the pool (`tests/test_12372_entity_type_dropped.py`,
-# `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
-# `tests/test_12582_kind_typeerror.py`) and the ONE row IT ADDED
+# every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
-# that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
+# that the pre-`#14916` tree did not) and the four suite files it RETIRED
+# (`tests/test_12372_entity_type_dropped.py`,
+# `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
+# `tests/test_12582_kind_typeerror.py`) — ⛔ THOSE FOUR ARE IN **NEITHER** POOL, because they are
+# absent from `tests/` on both sides and `fast_pool()` therefore holds none of them (the same point
+# the pool-census clause below makes); naming them here as pool members is the class this block
+# polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is EMPTY IN BOTH DIRECTIONS
@@ -404,7 +407,10 @@ version: 1
 # REGISTRATION re-packs. ⛔ THE DATA
 # REGION BELOW `fast_shards:` IS `main`'S PLUS THAT ONE ROW: the ONE `ep` registration
 # (`tests/test_15147_ep_scenario.py`) and its ONE `durations` row are `main`'s now (`#15151`), so
-# nothing is retired, no existing weight is re-cut and no `main` row's note is rewritten. The case count this row used to stale
+# nothing is retired, no existing weight is re-cut — ⛔ but ONE `main` row's NOTE IS rewritten, and
+# that is stated here rather than denied: the note above `main`'s `test_15097_one_walk.py` /
+# `test_core_state_decls_11927.py` rows carried the pre-`#15151` split (`ten at 792.9 / two at
+# 793.0`), which is false at this head, so it is re-derived with the rest. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
@@ -4010,9 +4016,15 @@ surfaces:
   - test_15170_record_tenant_count.py
   # #15170: the per-tenant record census instrument's pins. `core` because every subject it
   # reads (`record_projection.scope_connection`, `TENANT_GUC_SQL`, `NODE_TABLES`,
+  # #15170: the per-tenant record census instrument's pins. `core` because every TORTOISE-SIDE
+  # subject it reads (`record_projection.scope_connection`, `TENANT_GUC_SQL`, `NODE_TABLES`,
   # `THE_RECORD_TABLES`, `record_writer`'s DSN seam) is a `core`-selecting path, and the suite is
   # HERMETIC — every surface is a fake cursor/connection, no DB, no URI, no network — so it costs
-  # the `core` lane no DB/URI provisioning. ⛔ IT IS NOT FREE IN THE PACKER: it carries no
+  # the `core` lane no DB/URI provisioning. ⚠️ THE ONE SUBJECT THAT IS NOT COVERED: the suite drives
+  # `tools/record_tenant_count.py`, and that path selects NO surface
+  # (`--changed-files tools/record_tenant_count.py` → `surfaces: []`), so a change to the instrument
+  # itself runs these pins in no leg. That is the same "guard never executes" shape this row closes
+  # for the SUITE, still open for the TOOL — recorded, not fixed here. ⛔ IT IS NOT FREE IN THE PACKER: it carries no
   # `durations` row, so it takes the flat `DEFAULT_FAST_WEIGHT` (2.0) — and that added weight is
   # what re-packs the bins 6/6 -> 10/2 and moves the worst shard 793.8 -> 794.0 s. ⛔ THIS ROW IS WHY THIS HEAD CAN PASS ITS REQUIRED GATE AT ALL: `#15176` merged
   # the suite with NO registration, so `tools/ci_selection.py --integrity` failed on `main` at
