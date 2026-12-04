@@ -51,7 +51,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
-| 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1661,1700`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
+| 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1666,1705`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
@@ -73,12 +73,12 @@ confirmed, and the class is worse than the custom-graph case it named:
   active custom `graphs` rows. The meter (`_record_org_storage`, `:1694`) sums **the same
   list**.
 - The default row's `namespace` **is** `organizations.graph_name`
-  (`ensure_default_graph_row`, `supabase_control.py:4668`; its docstring makes the row's
+  (`ensure_default_graph_row`, `supabase_control.py:4677`; its docstring makes the row's
   namespace "the org's storage key" and reads `graph_name` from `organizations` when not
   passed). So the owner-measured pair — default row → `team_3326…` — says
   `organizations.graph_name = team_3326…`.
 - The org-wide **write** path does not read that value: `_data_graph_name`
-  (`hosted_api.py:1700`) answers `_graph_name_for_namespace(org_id)` = **`org_3326…`** for any
+  (`hosted_api.py:1705`) answers `_graph_name_for_namespace(org_id)` = **`org_3326…`** for any
   org that has not promoted (`_default_graph_name` → `None`, `#10180`).
 
 ⇒ **The sweep dumps 36 MB and meters 36 MB, while the tenant's writes — 86 MB — land in a
@@ -140,13 +140,21 @@ re-implementing them:**
 
 | property | where it lives |
 |---|---|
-| **Delete is a tombstone, never a drop.** `DELETE /v1/graphs/{id}` stamps `status='deleted'` + `deleted_at`, revokes the graph's keys, drops the ACL user; a default row is refused (`403`) | `hosted_api.delete_graph` (`hosted_api.py:34785`) → `supabase_control.soft_delete_graph` (`supabase_control.py:5012`) |
+| **Delete is a tombstone, never a drop.** `DELETE /v1/graphs/{id}` stamps `status='deleted'` + `deleted_at`, revokes the graph's keys, drops the ACL user; a default row is refused (`403`) | `hosted_api.delete_graph` (`hosted_api.py:34963`) → `supabase_control.soft_delete_graph` (`supabase_control.py:5021`) |
 | **The drop re-verifies the row first, then the ownership of the name.** Before `GRAPH.DELETE`, the purge requires the row to *still* be an unpurged tombstone, and requires the namespace to derive from *this* graph id (`org_{org}_{gid}` / `team_{org}_{gid}`) — a re-occupied namespace is RETAINED and the row stamped `purged_residual`, never dropped | `backup_sweep._purge_tombstone` (`backup_sweep.py:3995`), `_row_still_tombstoned` (`:4062`), `_drop_graph_namespace` (`:3851`) |
-| **There is a recovery window between the two.** `_GRAPH_PURGE_GRACE_DAYS = RESTORE_WINDOW_DAYS = 7` (`backup_sweep.py:3786`, `retention.py:30`); inside it `POST /v1/graphs/trash/{id}/restore` puts the row back and the purge skips it | `supabase_control.restore_graph` (`supabase_control.py:5051`) |
+| **There is a recovery window between the two.** `_GRAPH_PURGE_GRACE_DAYS = RESTORE_WINDOW_DAYS = 7` (`backup_sweep.py:3786`, `retention.py:30`); inside it `POST /v1/graphs/trash/{id}/restore` puts the row back and the purge skips it | `supabase_control.restore_graph` (`supabase_control.py:5060`) |
 
-**Exactly one component deletes storage: the purge.** Nothing in this plan issues a
-storage-level drop (`GRAPH.DELETE`, `select_graph(ns).delete()`) — a hand drop is what the
-incident did, and it left the fence (the row) intact.
+**One component of the retirement path deletes storage: the purge.** Nothing in this plan
+issues a storage-level drop (`GRAPH.DELETE`, `select_graph(ns).delete()`) — a hand drop is
+what the incident did, and it left the fence (the row) intact. ⛔ The tree holds four OTHER
+drops, none of which is a retirement path and none of which may be pointed at these graphs:
+the mint/signup/provision rollbacks (`hosted_api.py:40985`, `:20307`, `:7829`), the restore
+drill's scratch cleanup (`hosted_api.py:52620`), the org-delete path
+(`hosted_api._drop_org_graph_impl`, `hosted_api.py:39927`), and
+`tools/reap_empty_test_graphs.py --execute` (`:843`) — which drops a namespace with **no
+tombstone at all**, and is built for the exact population §2 retires. That last one is the
+one to keep away from these graphs: a reap of `acl-verify-20261027` looks like the cheapest
+step on the board and is the one no row would survive.
 
 ---
 
@@ -157,6 +165,12 @@ Order is the safety property; each step's verification is the next step's precon
 `team:manage` key plus `graphs:delete` (the MCP key on a lane box holds neither).
 
 ### Step 0 — DUMP (blocking, and not a formality)
+
+⛔ **This is the FIRST copy, and it is taken BEFORE the freeze — it is not the dump the gate
+trusts.** The graph is 11,574 Points and growing (+47 in 3 minutes, §1 row 3), so a copy now
+bounds what a bad week costs; but a dump of a moving graph cannot be *verified*, so Step 1
+freezes and the **verified** dump is re-taken after it. Two dumps, two purposes: this one is
+insurance, the post-freeze one is the artifact the retirement rests on.
 
 ```bash
 # per graph, from inside the app or a box holding the data-plane handle:
@@ -175,7 +189,8 @@ Order is the safety property; each step's verification is the next step's precon
 of 4,986 attempts) and **per-graph coverage unmeasured** — so a dump is the **only verified
 faithful copy**. ⛔ No graph advances past this
 step without a **verified** dump — "the sweep ran" is not verification; the artifact and
-the namespace it claims are.
+the namespace it claims are. The dump that satisfies this gate is the one re-taken after
+Step 1's freeze (below), not the pre-freeze copy above.
 
 ### Step 1 — FREEZE (stop the bleed before the dump is trusted)
 
@@ -185,14 +200,15 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
   -d '{"recording": false}'
 ```
 
-This is `set_graph_recording` (`supabase_control.py:5274`) — writes stop reaching the
+This is `set_graph_recording` (`supabase_control.py:5283`) — writes stop reaching the
 graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew **+47 Points in
 3 minutes** (04:01Z → 04:04Z), and +64 over the ≈7 minutes these readings span — *while being
 measured*; a dump of a moving graph cannot be verified, and a retirement whose projection
 is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
-readings five minutes apart.
+readings five minutes apart — **and then re-take the dump.** That re-taken dump, not the
+pre-freeze copy, is the artifact Step 0's gate names and the one the tombstone rests on.
 
 ### Step 2 — DECLARE the canonical namespace (one org, no data moved)
 

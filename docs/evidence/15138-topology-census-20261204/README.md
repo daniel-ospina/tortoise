@@ -110,7 +110,7 @@ target is an **active write target right now**; the reading that carries a rate 
 retirement plan's **§7** (+47 Points in 3 minutes), whose window (04:01Z → 04:04Z) is
 `§1` row 3's and Step 1's. Any plan that begins with "delete the
 test graphs" begins by deleting live data — which is the second reason the order below is
-*freeze → dump → tombstone → verify → purge*, and not *delete*.
+*first copy → freeze → verified dump → tombstone → verify → purge*, and not *delete*.
 
 The other four namespaces are **refusals, not zeros** (`census.json` keeps `structure:
 null` and the refusal text apart, so no reader can render them as empty):
@@ -152,8 +152,8 @@ the process started, read at that instant.
 here says *which* writes were lost or whether any particular graph is fully covered. That
 is a different read, and `#15170` names it: a scoped count through the record's one scoping
 seam (`record_projection.scope_connection` → `TENANT_GUC_SQL`), which `record-reconcile`
-already drives (`--db --org --graph`; `--journal` adds the journal leg) and which the health
-signal `tools/record_tenant_count.py` drives for a count. ⛔ The verdict is THAT tool's, and
+already drives (`--db --org --graph`; `--journal` adds the journal leg) and which `tools/record_tenant_count.py`
+drives for a count. ⛔ The verdict is THAT tool's, and
 it landed on `main` as PR `#15176` (`c6d6ac1`): its `--graph-resident N` returns `RECORD-GAP`
 (exit 3) when the graph holds rows for the tenant and the record holds none,
 `RECORD-PRESENT` when both do, `RECORD-NOT-ARMED` (exit 4) for no DSN. ⛔ `record-reconcile`
@@ -176,7 +176,7 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
 
 1. **The canonical graph cannot be "the default row's namespace" as the row stands.**
    The row derives from `organizations.graph_name`, and the org-wide write path does
-   **not** read that value: `_data_graph_name` (`tortoise/hosted_api.py:1661`) answers
+   **not** read that value: `_data_graph_name` (`tortoise/hosted_api.py:1666`) answers
    `_graph_name_for_namespace(org_id)` → **`org_{org_id}`** for every org that has not
    promoted (`_default_graph_name` → `None`, `#10180`). So the product *writes* to
    `org_3326…` (86 MB) while the row *declares* `team_3326…` (36 MB) — the pre-#3543
@@ -190,8 +190,8 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
 4. **The backup sweep and the meter address the residue, not the data.**
    `backup_sweep.org_graph_name` returns `organizations.graph_name` verbatim
    (`backup_sweep.py:1245`) and the default row's namespace **is** that value
-   (`ensure_default_graph_row`, `supabase_control.py:4668`) — so both name
+   (`ensure_default_graph_row`, `supabase_control.py:4677`) — so both name
    `team_3326…` (36 MB) while the org-wide write path opens `org_3326…` (86 MB,
-   `_data_graph_name` → `_graph_name_for_namespace`, `hosted_api.py:1700`). That is
+   `_data_graph_name` → `_graph_name_for_namespace`, `hosted_api.py:1705`). That is
    `#15138`'s "backup that names the wrong namespace is a backup of nothing",
    **confirmed** rather than assumed — and it is a durability finding, not a tidy-up.
