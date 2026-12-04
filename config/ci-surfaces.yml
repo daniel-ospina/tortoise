@@ -130,12 +130,12 @@ version: 1
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's delta is ONE added `core` row and
-# nothing retired (see the fold paragraph below). Because `main`'s rows and this lane's one row are
-# both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
-# carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
-# retirements free weight that the greedy packer redistributes, which is why the bins differ from
-# `main`'s while the WORST shard rounds to the same 27 m watchdog. ⛔ THIS CLAUSE
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's delta is **EMPTY** — 1,367 rows on
+# both trees, measured, and nothing retired (see the fold paragraph below). Because the two pools are
+# the same SET, no parent's last emission describes a stale tree: `main`'s clause measured a tree
+# still carrying those four suites, and this branch's measured one without `main`'s newest rows, but
+# the registrations are now identical on both sides, so the bins converge and the same clause
+# describes the fold. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
@@ -9561,10 +9561,11 @@ surfaces:
   # fold rule that must never write a lifecycle ending. Its sibling #2729 suite above is
   # `core`, and `tortoise/status_folds.py` / `tortoise/lifecycle_vocabulary.py` match no
   # `SOURCE_PATTERNS` row, so a diff to either resolves through the `tortoise/` fallback
-  # to `core`. ⛔ REGISTERED HERE BECAUSE #15119 DID NOT: it added the 428-line file and
-  # left it unclassified, which `tools/ci_selection.py --integrity` reports as
-  # `manifest drift: ['test_core_state_decls_11927.py']` on `origin/main` itself — a
-  # PRE-EXISTING red this PR carries the one-row repair for.
+  # to `core`. The REGISTRATION is `main`'s — `e297d88745` (`#15125`) landed this row, which is
+  # why `integrity()` answers `[]` on `origin/main`'s own manifest. What THIS PR contributes is the
+  # `durations` weight below, not the row: `#15119` added the 428-line file with no registration of
+  # its own (`manifest drift: ['test_core_state_decls_11927.py']` was a real red on the tree it
+  # landed on), and `main` repaired that before this branch folded it in.
   - test_core_state_decls_11927.py
   - test_read_status.py  # #3892 (B6): the read-path status contract — the recorded four terms on search/recall (tortoise/read_status.py + tortoise/sdk.py; dual-registered with `api` for the hosted /v1/search field)
   # #7952 (§17.2 / §17.3): the completeness marker (`not-hot`, never an empty
@@ -14905,7 +14906,7 @@ durations:
   # `durations` coverage below the 90% floor (#3400). Do NOT substitute a
   # measured-on-this-box timing; the weight is a shard-layout input that must
   # model CI, not this box.
-  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ #15119 left it unclassified (`--integrity` reds on `origin/main`), so this row lands with its `core` registration rather than later; `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
+  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ The `core` REGISTRATION above is `main`'s (`#15125`); the row THIS PR adds is the weight, because a registered file with no `durations` key lowers coverage below the 90% floor. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_status_folds_2729.py: 3.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.9
   test_pack_state.py: 7.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 7.6
   # #9068: this row is REQUIRED, not cosmetic — the file is new to the fast pool
