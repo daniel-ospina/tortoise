@@ -135,6 +135,7 @@ if _REPO_ROOT not in sys.path:
 from tortoise.decide_wiring import (  # noqa: E402
     create_decision_nodes,
     damped_factor_ids,
+    participation_roles,
     resolve_or_create_operator,
     select_damp_targets,
 )
@@ -344,14 +345,22 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     #      on an `:Event`; the refusal lifts with S2. Writing nothing is the
     #      honest shape until then — the word is the model's once the door
     #      admits it, not something a script should fake by omission either.
-    #   ⛔ NO participation ROLE (considered / selected / rejected). The role is
-    #      an attribute on the participation edge and the structural-edge lane
-    #      has no attribute carrier at this head (#15147 S4): `create_edge`
-    #      takes no property parameter and the journal descriptor carries none.
-    #      The MENU is still recorded — `aboutObject` is the model's own link
-    #      from a decision event to the objects it resolved (ONTOLOGY §2/§3.2)
-    #      — but "which did we reject" is unanswerable until the role lands, and
-    #      the run says so rather than implying the record is complete.
+    #
+    # THE MENU IS `consideredIn` (#15147 S4) — one edge per weighed option, for
+    # ANY of the four epistemic labels. ⛔ It used to be a hardcoded
+    # `aboutObject`, which is a MIS-TYPED edge the moment an option is not an
+    # `:Object`: an existing `:Point` or `:Subject` option was linked with a
+    # label-typed rel that disagrees with `STRUCTURAL_REL_LABELS`, silently.
+    #
+    # ⛔ NO ROLE IS WRITTEN, and none needs to be (S4's owner decision,
+    # 2026-12-04). The earlier report was right that a role attribute cannot ride
+    # a structural edge (no property parameter, and the journal declines
+    # properties) — the resolution is that the role is DERIVED from this event's
+    # own `outcome` slot: selected = `outcome` names it, rejected = concluded and
+    # it did not, considered = no outcome yet. `decide_wiring.participation_roles`
+    # is the ONE derivation; see its docstring. ⛔ Not `participatesIn` (that is
+    # `Subject -> Event` / `schema:attendee`, minted by the event write path from
+    # the participant list).
     decision_id = None
     decision_spec = data.get("decision")
     if decision_spec is not False:
@@ -382,20 +391,30 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         for pid, oid in option_ids.items():
             try:
                 # `_create_edge` is idempotent (MERGE), so a re-run re-asserts
-                # the same menu without minting twins.
-                sdk._create_edge("aboutObject", decision_id, oid)
+                # the same menu without minting twins. The SOURCE is the option
+                # and the TARGET is the decision event — `(entity)-[:consideredIn]
+                # ->(:Event)` — so the menu is label-agnostic by construction.
+                sdk._create_edge("consideredIn", oid, decision_id)
             except Exception as e:
                 print(f"  ⚠ menu {ctx} → {pid}: {e}")
         if option_ids:
             print(f"  ✓ menu: {len(option_ids)} option(s) linked to the decision")
-        # `ℹ`, not `⚠`: a deliberately DISCLOSED model gap, not a soft-failed
-        # write — the smoke test's "no ⚠" assertion is about the #49 TypeError
-        # class (a write that silently did nothing), and this notice exists to
-        # stop exactly that being inferred.
-        print("  ℹ participation ROLES are not written — the role is a "
-              "participation-edge attribute and the structural-edge lane has no "
-              "attribute carrier yet (#15147 S4). 'What did we weigh' is "
-              "recorded; 'which did we reject' is not.")
+            # The roles are a READ, not a write (S4): show what the record now
+            # DERIVES, so "which did we reject" is answerable from the run it
+            # was asked about. Reported only when it can be read; a failure here
+            # must not fail the filing that already succeeded.
+            try:
+                derived = participation_roles(sdk, decision_id)
+                if derived["roles"]:
+                    counts: dict[str, int] = {}
+                    for _role in derived["roles"].values():
+                        counts[_role] = counts.get(_role, 0) + 1
+                    print("  ✓ roles (derived): " + ", ".join(
+                        f"{n} {role}" for role, n in sorted(counts.items()))
+                        + (" — outcome not in the menu"
+                           if derived["outcome_not_in_menu"] else ""))
+            except Exception as e:
+                print(f"  ⚠ roles {ctx}: {e}")
 
     # ── Compute confidence per option ──
     result: dict = {"context": ctx, "operators": operator_rows,

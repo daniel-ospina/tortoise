@@ -196,6 +196,120 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
     return id_by_key, option_ids, statuses
 
 
+#: The ONE predicate that records a decision's menu — `(entity)-[:consideredIn]->
+#: (decision event)`. Registered in `projection.edges._VALID_EDGE_PREDICATES`
+#: and `RECORD_CARRIED_STRUCTURAL_RELS` (S4), so a menu edge is journaled as a
+#: `DirectEdgeCreated` and survives `rebuild_all`. ⛔ NOT `participatesIn` — that
+#: is `Subject -> Event`, means `schema:attendee`, and the event write path mints
+#: it automatically from the participant list (ONTOLOGY §3.6/:203).
+PARTICIPATION_PREDICATE = "consideredIn"
+
+#: The design's three role words (`docs/plans/2026-12-03-decision-process-and-
+#: options.md` §3) — DERIVED from the outcome slot, never stored on an edge.
+NOT_WEIGHED = "considered"
+SELECTED = "selected"
+PASSED_OVER = "rejected"
+
+
+def participation_roles(sdk, decision_id: str) -> dict:
+    """Each option's role IN THIS DECISION — **derived, never stored** (#15147 S4).
+
+    ``{"roles": {entity_id: "considered" | "selected" | "rejected"},
+       "outcome": <str|None>, "outcome_not_in_menu": <bool>}``
+
+    WHY THERE IS NO ROLE ON THE EDGE, and this is not a shortcut. `#15147`'s S4
+    originally specified the role as an attribute of the participation edge.
+    That is not expressible at this head: `Projection.create_edge` takes no
+    property parameter (boundary-pinned by `tests/test_references_boundary_5213.py`)
+    and `sdk._record_structural_edge` declines to journal properties (§9.6), so a
+    role so written would be lost by the next `rebuild_all`. The resolution is
+    that **the role needs no carrier at all** — it is a function of two facts
+    already recorded:
+
+      * which entities are in the menu — the ``consideredIn`` edges;
+      * what the decision resolved to — the event's ``outcome`` slot.
+
+    A stored role would be a CACHE of this derivation, and all a cache can do is
+    disagree with its inputs. PROV-O §3.3 states the same preference from the
+    other side: *"Because the qualification form is more verbose, the unqualified
+    form should be favored in cases where additional properties are not
+    provided."* Here the additional property is not provided, and is not needed.
+
+    THE DERIVATION, and why it has three values rather than two. The design's
+    §3 table defines three words — *considered* (weighed in this decision, no
+    verdict here), *selected* (the option this decision resolved to), *rejected*
+    (weighed and passed over) — and it is the OUTCOME SLOT that decides between
+    them (invariant 5: *"The predicate keys on the outcome slot, never on the
+    word"*):
+
+      | outcome | role |
+      |---|---|
+      | absent — the decision is open, or ended without concluding | ``considered`` |
+      | the literal ``none`` — concluded, nothing chosen | ``rejected`` |
+      | an option's id | that option ``selected``, every other member ``rejected`` |
+
+    ⛔ A TWO-WAY ``rejected = in the menu and not the selection`` would make
+    ``considered`` unreachable, so it would silently assert that an OPEN decision
+    had already passed over every option it is still weighing. That is the one
+    thing *"live never implies selected here"* forbids, one direction over.
+
+    ⛔ REJECTION IS DECISION-SCOPED AND NEVER WRITTEN ANYWHERE — no global
+    "rejected" flag, and nothing is deprecated on loss (design §3). This read is
+    the only place the word exists.
+
+    An ``outcome`` that names an entity with no ``consideredIn`` edge is an
+    INCOMPLETE record, not a fourth role. It is reported as
+    ``outcome_not_in_menu`` so a caller can tell "nothing was selected" from "the
+    menu and the outcome disagree" instead of reading the same ``{}`` for both.
+    """
+    proj = sdk._get_proj()
+    # The menu and the outcome in ONE read, so the decision node is the one the
+    # menu actually points at — never a same-`id` neighbour reached by a second
+    # guess (two Events can share a candidate `id`; `eventId` is the identity).
+    rows = proj.g.query(
+        f"MATCH (o)-[:{PARTICIPATION_PREDICATE}]->(d:Event) "
+        "WHERE d.id = $did OR d.eventId = $did "
+        "RETURN coalesce(o.id, o.name), d.outcome",
+        params={"did": decision_id},
+    ).result_set
+    members: list[str] = []
+    outcome = None
+    for member_id, member_outcome in rows:
+        if isinstance(member_id, str) and member_id and member_id not in members:
+            members.append(member_id)
+        if isinstance(member_outcome, str) and member_outcome:
+            outcome = member_outcome
+    if not rows:
+        # No menu (an empty decision, or an id that is not one). Still read the
+        # outcome: "concluded with no options" is a real record and must not be
+        # indistinguishable from "no such decision".
+        found = proj.g.query(
+            "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+            "RETURN d.outcome LIMIT 1",
+            params={"did": decision_id},
+        ).result_set
+        if found and isinstance(found[0][0], str) and found[0][0]:
+            outcome = found[0][0]
+    # `none` is the literal the design gives a concluded decision that chose
+    # nothing — a RECORDED absence, which is why it is not `None` here.
+    concluded_without_choice = outcome == "none"
+    roles: dict[str, str] = {}
+    for member_id in members:
+        if outcome is not None and outcome == member_id:
+            roles[member_id] = SELECTED
+        elif concluded_without_choice or outcome is not None:
+            roles[member_id] = PASSED_OVER
+        else:
+            roles[member_id] = NOT_WEIGHED
+    return {
+        "roles": roles,
+        "outcome": None if concluded_without_choice else outcome,
+        "outcome_not_in_menu": bool(
+            outcome is not None and not concluded_without_choice
+            and outcome not in members),
+    }
+
+
 def find_operators(proj, op_type: str, source_id: str, target_id: str,
                    label: str | None, *,
                    any_label: bool = False) -> list[dict]:
