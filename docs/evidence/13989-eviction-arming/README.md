@@ -77,20 +77,28 @@ the real post-sweep flow
 conclusion therefore rests on those tests, not on this run.
 
 ⚠️ **The handle-level guard does NOT refuse today** (`#9124` part 2), so the delete
-through `proj.g` is COUNTED AND LOGGED, not refused. ⛔ **Check that state through
-the census, not by grepping a constant: round 12 measured that
-`_HANDLE_GUARD_ENFORCES` — the name this paragraph used, and the name the projection
-docstrings still use in prose — is DEFINED NOWHERE in `tortoise/`**
-(`grep -rn '_HANDLE_GUARD_ENFORCES *=' tortoise/` is empty), so an implementer
-following it establishes nothing. The two checkable facts are
-`tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the census that
-today records the violation and logs it — and
-`tortoise/projection/__init__.py:4349` `DirectCacheWriteRefused`, the exception the
-statement door raises once it is armed. An undeclared `DETACH DELETE` at `proj.g` is
-that violation: the eviction executor writes the cache directly with no declared
-lane. So an arm-shaped fix must route through `proj.db.select_graph(...)`, or
-declare a lane — and it is the CENSUS, not a constant, that tells you whether the
-guard is armed at your head. ⛔ **And not by copying
+through `proj.g` is COUNTED AND LOGGED, not refused. The arming switch is
+`tortoise/projection/__init__.py:4412` `_HANDLE_GUARD_ENFORCES: bool = False`, read
+by BOTH statement doors (`:5063` at `proj.db.select_graph(...)`, `:6256` at
+`proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
+`raise`s `DirectCacheWriteRefused` (`:4349`) once armed. ⛔ **Do not grep for that
+name to find its state — read it, or read the census.** Round 12 concluded it was
+"DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches
+nothing **in `tortoise/`** because the declaration carries a `: bool` annotation
+between the name and the `=` (`_HANDLE_GUARD_ENFORCES: bool = False`) — the
+PATTERN was wrong, not the constant. ⚠️ The match COUNT is deliberately not typed
+here (review round 19): the command also matches test monkeypatches, this README's
+own paragraph and a `True` assignment in a test helper, so any count rots on the
+next edit. What matters is whether any match ASSIGNS `True` outside a test, and
+there is none. The census is
+`tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the map that
+today records each violation instead of refusing it. An undeclared `DETACH DELETE`
+at `proj.g` is that violation: the eviction executor writes the cache directly with
+no declared lane. So an arm-shaped fix must hold a handle the guard can SEE (not a
+raw second client, which it is blind to) **and declare a lane**. The LANE is what
+authorises the write, and ⛔ routing through `proj.db.select_graph(...)` is not the
+fix: that is the same door (`:5063`), `:5066` raises on it, and the guard's own
+refusal text names `select_graph` as a FORBIDDEN spelling. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client
 (`_connection()` in `tools/cache_eviction_census.py:228-232`, returning
@@ -168,13 +176,33 @@ above as an explicit `None`.
 | defaults — measured, not assumed: `read_ledger.enabled()` **False**, `usage_signal.enabled()` **False**, `read_ledger.fold()` **0 rows** | **0** | "no evictable candidates left" — frees nothing |
 | instrumented (fixture fold) | 8,240 | 7,997 never-read ranked first; **200 would be deleted in one pass, 0 unresolvable** |
 
-**Arming the seam on a default deployment cannot free a single byte.** The
-writer of `read_ledger` runs only behind its flag, so the pool is empty — and the
-gate proof is the predicates themselves, not a hand-built empty fold: the tool
+**Arming the seam on a deployment that never wrote a ledger cannot free a single
+byte.** The writer of `read_ledger` runs only behind its flag — but ⛔ **the flag
+gates the WRITER, not the READER** (review round 14, P2-2): `read_ledger.fold()`
+never consults `enabled()`, it reads whatever `ledger_path()` resolves and returns
+empty only when that FILE does not exist. So the claim this table supports is
+narrower than "a default deployment is inert", and the difference is a risk this
+evidence must state rather than absorb:
+
+* on a deployment where **nothing ever wrote** the ledger — the flag off AND no
+  file — there is no candidate pool, so arming frees nothing. That is what this
+  run measured: `read_ledger.fold()` **0 rows**, with no ledger file on the box.
+* and on a deployment that HOLDS a ledger file — a self-hosted instance, or a box
+  that ran with the flag on before it was turned off — arming is **NOT** inert: the
+  pool is that file, and the policy would evict against an input
+  (`SEARCH-ARCHITECTURE.md` §7) that is not sanctioned. Measured as a
+    counter-example: with the flag unset and one stock line in the file,
+    `fold()` returns the row and `rank()` returns a candidate.
+
+The gate proof is the predicates themselves, not a hand-built empty fold: the tool
 reads `read_ledger.enabled()`, `usage_signal.enabled()` and the real
 `read_ledger.fold()` at the moment of measurement, and records all three beside
 the count. (The first cut of this table asserted `rank(LedgerFold()) == []`, which
-is a tautology that passes with both flags ON — the review's P1.)
+is a tautology that passes with both flags ON — the review's P1 — and a later cut
+attributed the empty pool to the FLAG, which is the misreading this note corrects;
+`tests/test_13989_eviction_arming.py::
+test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing` now drives both
+halves.)
 
 ## E — and the sanctioned signal is not a drop-in
 
@@ -215,16 +243,19 @@ before an arm can be justified.
   this run measures what the policy does with a given distribution, which is the
   question arming needs answered.
 * **`measurement.json` is an EARLIER run's output and is not re-cut here.** No
-  count is typed here — the list is the number, which is this file's own rule and
-  the reason the counts below kept rotting. The differences come in two kinds, and
-  the first kind is the four that touch a figure THIS FILE QUOTES; every one is a
-  name or a shape, never a measured figure: `C_units.per_graph_target_at_stop_mb`
+  TOTAL count is typed here — the list is the number, which is this file's own rule
+  and the reason the counts below kept rotting. The differences come in two kinds,
+  and the first kind is the four that touch a figure THIS FILE QUOTES; every one is
+  a name or a shape, never a measured figure: `C_units.per_graph_target_at_stop_mb`
   was renamed to
   `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
   the org exactly ON the stop **whenever the org is over it**, which the gate
-  refuses there; ⛔ it is NOT always a refusing figure — an org already at or under
-  the stop has no excess to shed, so the boundary is the graph's whole size and
-  `admits_at_stop_boundary` is `true`, which
+  refuses there; ⛔ it is NOT always a refusing figure — an org strictly UNDER the
+  stop has no excess to shed, so the boundary is the graph's whole size and
+  `admits_at_stop_boundary` is `true` (⚠️ **and an org exactly ON the stop is NOT
+  that case: `used < refuse_at` is strict, so it is refused with or without a
+  pass — measured at `stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)`, boundary
+  20.0 and `admits_at_stop_boundary` `false`**), which
   `tests/test_13989_eviction_arming.py::
   test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit` pins);
   `B_reread` now carries
@@ -238,17 +269,27 @@ before an arm can be justified.
   than changed. All are `null`/absent in this run, so nothing measured is missing;
   regenerating the file needs a fresh lane container and would rewrite every figure
   in it, which is not this fix's call to make.
-  **⛔ THE EMITTED FIELDS THE ARTIFACT PREDATES ARE LISTED BELOW — and NO COUNT IS
-  TYPED HERE**, because the count was wrong twice: it said "five" over a list of
-  six (round 6), then "twelve" over fourteen (round 7), and it went stale again the
-  moment round 9 added `execute` and split `evicted` in two. This is the file's own
-  rule applied to itself — a typed count rots, the list is the number — so a reader
-  who runs the command above and diffs against `measurement.json` reads the list.
+  **⛔ THE EMITTED FIELDS THE ARTIFACT PREDATES ARE LISTED BELOW — and NO TOTAL
+  COUNT IS TYPED HERE**, because the total was wrong twice: it said "five" over a
+  list of six (round 6), then "twelve" over fourteen (round 7), and it went stale
+  again the moment round 9 added `execute` and split `evicted` in two. This is the
+  file's own rule applied to itself — a typed total rots, the list is the number —
+  so a reader who runs the command above and diffs against `measurement.json`
+  reads the list. (A bullet's own per-arm count — "seven fields" — is a count of
+  NAMES IT NAMES on the next line, which is checkable against itself; the total is
+  not, which is why only the total is banned.)
   Every entry is a field the recorded run PREDATES, not a figure this run lost, and
   each bullet names the fields it contributes:
   * **`non_vacuity` on the graph-handle arm — seven fields:** `cause` and `errors`
-    (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
-    `not-run-read-only` — instead of a bare `0 node(s) removed`), `held` (now the
+    (the arm now names WHY it removed nothing, instead of a bare
+    `0 node(s) removed`. ⛔ THE VOCABULARY IS NOT ENUMERATED HERE: it is
+    `_held_cause`'s, read out of the executor's own verdict line, with
+    `record-unreadable` added by `_non_vacuity_cause` when the probe RAISED — that
+    is the one value `record_probe_errors` below exists to make distinguishable
+    from `record-held`, so a list that omits it would name the two causes a reader
+    is here to tell apart. And `not-run-read-only` belongs to the
+    PROJECTION-handle arm below, where the arm never ran; it cannot come from this
+    one), `held` (now the
     EXECUTOR's own withheld count read out of its verdict line, not
     `still_resident` as an integer) and `removed`, `presented` / `considered`
     (the candidate set the policy was handed and its own count of it, so a reader
@@ -262,7 +303,9 @@ before an arm can be justified.
     `admits_at_stop_boundary` (the org figure the boundary target lands on, and
     whether it is admitted — the boundary is not a target, because
     `used >= refuse_at` refuses);
-  * **top level — five fields:** `execute` (the discriminator the `graph_reset`
+  * **top level — six fields:** `host` (which box produced the artifact — without
+    it an artifact from ANOTHER BOX was indistinguishable from ours, round 15),
+    `execute` (the discriminator the `graph_reset`
     bullet below tells you to read `graph_reset` beside — it did not exist at the
     top level until round 9), `nodes_planned` (0 without `--execute`) and
     `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh
@@ -275,16 +318,16 @@ before an arm can be justified.
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
-  * **`evidence` — ONE RENAME, never a count** : `evicted` is gone
+  * **`evidence` — ONE RENAME, and the fields that replace it** (rounds 9 and 13):
+    `evicted` is gone
     (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
-    replace it), so the recorded `evicted` field has no successor by that name; and
-    `evicted_by_this_run` carries the EXECUTOR's own deletions rather than the
-    bounded probe's count — the sum of `evicted_main_pass` (the main pass's
-    `removed`) and `non_vacuity.removed`, because the non-vacuity arm runs a SECOND
-    `make_room(dry_run=False)` and its deletions belong to the run too — with
-    `evicted_probe_limit` published beside them, because a 200-key sample and a
-    2,000-node sweep are not one figure. The
-    figure is NOT typed here on purpose: the artifact carries `evicted` **200** on
+    replace it), so the recorded `evicted` field has no successor by that name.
+    Round 13 moved the second field from the bounded probe's `len(gone)` to the
+    EXECUTOR's own `removed`, with `evicted_probe_limit` published beside it — a
+    200-key sample and a 2,000-node sweep are not the same figure under one name.
+    ⛔ THE RECORDED VALUES ARE NAMED HERE, because they ARE in the artifact: a
+    reader diffing must not read their absence under the new name as their loss.
+    The artifact carries `evicted` **200** on
     the graph-handle arm and **0** on the dry-run arm (`A_seam_projection_handle`),
     and an earlier cut of this bullet quoted a `0.0` that appears in neither — it
     was `freed_mb`'s value beside `evicted`'s name, a conflated pair a reader
@@ -294,7 +337,21 @@ before an arm can be justified.
     the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
     null` is a diagnosis rather than a hole);
   * **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
-    signal could not key).
+    signal could not key);
+  * **the record-instrument fields (rounds 14-15) — four, and they are the ones
+    that separate a BROKEN TRANSPORT from a record that answered no:**
+    `A_seam_*.record_probe_errors` and `D_shadow.instrumented /
+    D_shadow.default_deployment.record_probe_errors` (which probes never answered),
+    plus `evidence.record_read_failures` and `evidence.record_read_errors` (a
+    `read_node` that raised, counted and named, and NOT added to
+    `missing_from_record`). ⚠️ Before them, a raising reader and a record holding
+    nothing produced the same report;
+  * **`E_usage_signal` — two more (round 16):** `out_of_contract_rows` and
+    `out_of_contract_examples` — served rows whose label the identity contract
+    gives no key. They are SKIPPED before the signal sees them, so they can never
+    appear in `unresolved_skips`, and dropping them silently shortens
+    `served_coordinates` while lengthening `unserved_of_pool` — the gap stage E
+    exists to measure.
 * **The stop is a BOUNDARY, never a target** (review round 10). `shed_target_mb`
   returns the figure that lands the org exactly ON its target, and the gate admits
   only while `used < refuse_at` — so a caller who passes `refuse_at` as the target
