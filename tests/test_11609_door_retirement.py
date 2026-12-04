@@ -417,8 +417,8 @@ NO_CONTAINER_YET = {
     #     owner's 2026-11-12 ruling removes everything outside the target, and this is the
     #     named precondition for doing it.
     #
-    # ⛔ WHY THE CONVERSION IS NOT A ONE-LINE DELEGATION — measured in #11609 lane P17, and
-    # the reason three separate reasons are recorded instead of "move the caller":
+    # ⛔ WHY THE CONVERSION IS NOT A ONE-LINE DELEGATION — measured in #11609 lane P17, which
+    # is why the reason is recorded as FOUR separate facts instead of "move the caller":
     #   (1) `write_knowledge_batch` and `tortoise_ingest` share an IMPLEMENTATION but not a
     #       TRANSPORT. `TortoiseSDK.__init__` takes `db_path` / `TORTOISE_DB_URI` and nothing
     #       endpoint-shaped, so the approved SDK method is a LIBRARY call over a DATABASE; the
@@ -427,14 +427,15 @@ NO_CONTAINER_YET = {
     #       does not make it a drop-in replacement.
     #   (2) The caller still names the tool, in the product package (`IngestWriter.TOOL`), and
     #       the CLI injects the MCP adapter — so the door has a LIVE caller by construction.
-    #   (3) No REST route carries the structured bundle, and the obvious replacement is not
-    #       merely unbuilt — a per-graph write route must file the Postgres record under the
-    #       SAME `(org_id, graph_id)` it wrote (#9188), and `record_tenant_for` reads the
-    #       CREDENTIAL, not the target. The obvious rewrite (hand it the resolved row) is
-    #       WRONG for the default graph: `resolve_graph_target` puts the `"default"` SENTINEL
-    #       in the `graph_id` field, and that function's sentinel refusal guards
-    #       `default_graph_id` ONLY. So the route is a DESIGN, not a wrapper.
-    # Each reason is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so the
+    #   (3) No REST route carries the structured bundle, so archiving removes the only path.
+    #   (4) And the replacement is not merely unbuilt — a per-graph write route must file the
+    #       Postgres record under the SAME `(org_id, graph_id)` it wrote (#9188), while
+    #       `record_tenant_for` reads the CREDENTIAL, not the target. The obvious rewrite
+    #       (hand it the resolved row) is WRONG for the default graph: `resolve_graph_target`
+    #       puts the `"default"` SENTINEL in the `graph_id` field, and that function's
+    #       sentinel refusal guards `default_graph_id` ONLY. So the route is a DESIGN, not a
+    #       wrapper.
+    # Each of the four is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so a
     # reason reds when it stops holding instead of surviving as prose.
     #
     # ⛔ `tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12, and it left by the
