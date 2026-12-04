@@ -956,32 +956,42 @@ def _superseded_below_successor(ann: list[dict], *,
     # (``search_engine``'s ``MERGE (o:Object {name:$name})``). So a name with two
     # candidates never resolves, however many of them are addressable.
     #
-    # ⛔ FAMILY-SCOPED, because ``_recall_state`` serves ONE page merging Points
-    # and Objects (``sdk.py``'s ``merged = points + objects``). ``content`` on
-    # that page is a Point's PROSE as well as an Object's NAME, so an unscoped
-    # map could resolve a name to an unrelated Point whose text happens to be
-    # that name — measured in the verifier's probe. Rows that carry no
-    # ``entity_type`` (the entity-scoped ``_tortoise_fts_query`` page) stay
-    # eligible: that page is single-family by construction.
-    name_hits: dict[str, int] = {}
-    by_name: dict[str, int] = {}
+    # ⛔ FAMILY-SCOPED BY THE KEY, on both sides, because ``_recall_state`` serves
+    # ONE page merging Points and Objects (``sdk.py``'s ``merged = points +
+    # objects``). ``content`` on that page is a Point's PROSE as well as an
+    # Object's NAME, so a name-only map could resolve a name to an unrelated Point
+    # whose text happens to be that name — measured in the verifier's probe. And
+    # the key is (FAMILY, name), not just name: ``_supersede_entity`` refuses a
+    # CROSS-FAMILY successor (``sdk.py``: the successor must be a node of the SAME
+    # family), so an :Object's recorded name can never name a :Subject — admitting
+    # both labels into ONE namespace would move a replaced Object below a Subject
+    # on any page that serves both. Rows that carry no ``entity_type`` (the
+    # entity-scoped ``_tortoise_fts_query`` page) form their own namespace, which
+    # is right: that page is single-family by construction.
+    #
+    # ⛔ NO SEPARATE ALLOWLIST GUARD — measured, not assumed. A `family not in
+    # (object, subject): continue` beside this key was tried first and DELETED: it
+    # was unreachable defence (the key already isolates 'point' and every other
+    # family) and a guard no mutation can red is the vacuous-pin shape this
+    # module has paid for before.
+    name_hits: dict[tuple[str | None, str], int] = {}
+    by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):
         name = row.get("content")
         if not (isinstance(name, str) and name):
             continue
-        family = row.get("entity_type")
-        if family is not None and family not in ("object", "subject"):
-            continue
-        name_hits[name] = name_hits.get(name, 0) + 1
+        key = (row.get("entity_type"), name)
+        name_hits[key] = name_hits.get(key, 0) + 1
         if ids[i] in where:
-            by_name[name] = i
+            by_name[key] = i
     succ_of: list[str | None] = []
     for row, rid in zip(ann, ids, strict=True):
         succ = row.get("superseded_by")
         succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
-        if (succ_id is None and isinstance(succ, str) and succ
-                and name_hits.get(succ) == 1 and succ in by_name):
-            succ_id = ids[by_name[succ]]
+        if succ_id is None and isinstance(succ, str) and succ:
+            key = (row.get("entity_type"), succ)
+            if name_hits.get(key) == 1 and key in by_name:
+                succ_id = ids[by_name[key]]
         # Nothing this pass can hold the row below: no successor, a successor
         # that is not in this result set, an unaddressable row, or a row that
         # names ITSELF. The self-naming guard is load-bearing: without it the

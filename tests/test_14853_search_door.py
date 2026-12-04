@@ -1109,3 +1109,25 @@ def test_a_name_and_a_dict_carrier_on_the_SAME_page_both_resolve():
     out = [r["id"] for r in _order(rows)]
     assert out.index("p_new") < out.index("p_old"), out
     assert out.index("o_new") < out.index("o_old"), out
+
+
+def test_a_name_never_resolves_ACROSS_families():
+    """`_supersede_entity` refuses a cross-family successor, so a name cannot name one.
+
+    The write door requires the successor to be a node of the SAME family ("a
+    Subject cannot supersede an Object"), so an :Object's recorded name can never
+    name a :Subject. Admitting both labels into ONE namespace would let a replaced
+    Object be moved below a same-named Subject on any page that serves both —
+    a latent widening with no reachable benefit (subject rows carry no carrier at
+    all on the search door), so the key is (family, name).
+    """
+    rows = [
+        {"id": "o1", "content": "old commitment", "superseded_by": "NordicFreight",
+         "entity_type": "object"},
+        {"id": "s1", "content": "NordicFreight", "entity_type": "subject"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["o1", "s1"]
+    # …and the same name in the SAME family still resolves.
+    rows.append({"id": "o2", "content": "NordicFreight", "entity_type": "object"})
+    out = [r["id"] for r in _order(rows)]
+    assert out.index("o2") < out.index("o1"), out
