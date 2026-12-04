@@ -897,7 +897,7 @@ def _superseded_below_successor(ann: list[dict], *,
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
       * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
-        (``sdk.py:49419``) reads ``id, name, subjectKind`` and no
+        (``sdk.py:49746-49752``) reads ``id, name, subjectKind`` and no
         ``status``/``supersededBy`` at all, so there is no carrier to resolve:
         that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
         arm below. (``entity_type="object"`` rows USED to be here for the same
@@ -974,13 +974,23 @@ def _superseded_below_successor(ann: list[dict], *,
     # was unreachable defence (the key already isolates 'point' and every other
     # family) and a guard no mutation can red is the vacuous-pin shape this
     # module has paid for before.
+    # ⛔ BOTH SIDES ARE STRIPPED, because the WRITE door strips and the PAGE does
+    # not. ``_supersede_entity`` stores ``str(n).strip()`` of the successor's name
+    # (``sdk.py``), while the entity fetch serves ``content = n.name`` verbatim
+    # (``sdk.py``) and ``_create_object`` accepts a padded name unnormalised. A
+    # verbatim comparison therefore made the arm a silent no-op for a padded
+    # successor — measured: replaced Object still at index 0 — which is the
+    # "wired but inert" shape this whole change exists to remove. Two rows whose
+    # names differ only in padding collapse onto ONE key, so they read as
+    # ambiguous and the arm fails closed, which is the audit reader's own ruling
+    # (``audit.py`` strips before matching too).
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):
         name = row.get("content")
         if not (isinstance(name, str) and name):
             continue
-        key = (row.get("entity_type"), name)
+        key = (row.get("entity_type"), name.strip())
         name_hits[key] = name_hits.get(key, 0) + 1
         if ids[i] in where:
             by_name[key] = i
@@ -989,17 +999,22 @@ def _superseded_below_successor(ann: list[dict], *,
         succ = row.get("superseded_by")
         succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
         if succ_id is None and isinstance(succ, str) and succ:
-            key = (row.get("entity_type"), succ)
+            key = (row.get("entity_type"), succ.strip())
             if name_hits.get(key) == 1 and key in by_name:
                 succ_id = ids[by_name[key]]
         # Nothing this pass can hold the row below: no successor, a successor
         # that is not in this result set, an unaddressable row, or a row that
-        # names ITSELF. The self-naming guard is load-bearing: without it the
-        # move below pops the row and then looks for the very id it removed, and
-        # the resulting exception propagates out of ``rerank`` into
-        # ``_recall_state`` — the WHOLE state read fails, not one row
-        # (``StopIteration`` from the previous shape's ``next(...)``;
+        # names ITSELF. The self-naming guard is load-bearing AGAINST THE BODY IT
+        # WAS WRITTEN FOR: without it the move below pops the row and then looks
+        # for the very id it removed, and the resulting exception propagates out
+        # of ``rerank`` into ``_recall_state`` — the WHOLE state read fails, not
+        # one row (``StopIteration`` from the previous shape's ``next(...)``;
         # ``ValueError`` from this one's ``list.index`` — both reproduced).
+        # ⛔ MEASURED REDUNDANT ON THE CURRENT BODY, and kept deliberately: with
+        # the depth walk's 1-cycle absorption (``_successor_depths``) the guard
+        # can be deleted and every test stays green over 30 000 random pages, so
+        # it is not the guard the suite can red — it is the guard that keeps the
+        # failure from RETURNING with the next placement body.
         if (succ_id is None or succ_id == rid
                 or rid not in where or succ_id not in where):
             succ_of.append(None)

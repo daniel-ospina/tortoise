@@ -1023,7 +1023,13 @@ def test_a_name_shared_with_an_UNaddressable_row_is_ambiguous_too():
 
 
 def test_a_name_naming_a_row_that_is_not_served_is_left_alone():
-    """The successor is one row past the page edge — nothing to hold it below."""
+    """NEGATIVE CONTROL — NO MUTANT FOUND, declared rather than sold as a guard.
+
+    An absent name has no target row at all, so no edit to the resolution can
+    make this page move; it is here to pin the OUTCOME for a shape that is
+    reachable (a successor one row past the page edge) and to keep the two
+    ambiguity tests honest about what they add.
+    """
     rows = [
         {"id": "stale", "content": "the old claim", "superseded_by": "absent"},
         {"id": "other", "content": "unrelated"},
@@ -1032,11 +1038,50 @@ def test_a_name_naming_a_row_that_is_not_served_is_left_alone():
 
 
 def test_a_name_naming_an_UNaddressable_row_is_left_alone():
-    rows = [
+    """Two unaddressable shapes: an ID-LESS row, and a DUPLICATE-id pair.
+
+    ⛔ WHAT REDS IT, measured rather than assumed: NO SINGLE EDIT does. The map
+    filter (`ids[i] in where`) refuses the id-less row and the later
+    `succ_id not in where` guard refuses the duplicate-id row, independently — so
+    removing either one alone leaves this test green (and the second alone reds
+    two sibling tests first). The mutant that DOES red it is the realistic
+    refactor that drops the redundant guard PAIR (map filter + `where` check):
+    measured 3 failed, this test among them, because the depth walk then indexes
+    an id the map deliberately excluded.
+    """
+    idless = [
         {"id": "stale", "content": "the old claim", "superseded_by": "nameless"},
         {"id": "", "content": "nameless"},
     ]
-    assert [r["id"] for r in _order(rows)] == ["stale", ""]
+    assert [r["id"] for r in _order(idless)] == ["stale", ""]
+    duplicated = [
+        {"id": "stale", "content": "the old claim", "superseded_by": "twin"},
+        {"id": "dup", "content": "twin"},
+        {"id": "dup", "content": "other"},
+    ]
+    assert [r["id"] for r in _order(duplicated)] == ["stale", "dup", "dup"]
+
+
+def test_a_PADDED_successor_name_resolves_and_a_padding_collision_fails_closed():
+    """The WRITE door strips the name; the PAGE serves it verbatim.
+
+    `_supersede_entity` stores `str(n).strip()` while the entity fetch serves
+    `content = n.name` and `_create_object` accepts a padded name unnormalised —
+    so a verbatim comparison made the arm a silent no-op for a padded successor
+    (measured before this fix: replaced Object still at index 0). Both sides are
+    stripped; two names that differ only in padding then collapse onto ONE key and
+    fail closed, which is the audit reader's own ruling.
+    """
+    rows = [
+        {"id": "stale", "content": "the old claim", "superseded_by": "new claim"},
+        {"id": "succ", "content": "new claim   "},
+        {"id": "other", "content": "unrelated"},
+    ]
+    out = [r["id"] for r in _order(rows)]
+    assert out.index("succ") < out.index("stale"), out
+    # The same name in BOTH spellings is two candidates for one stripped key.
+    rows.append({"id": "twice", "content": "new claim"})
+    assert [r["id"] for r in _order(rows)] == ["stale", "succ", "other", "twice"]
 
 
 def test_a_POINT_whose_prose_equals_the_name_is_not_the_successor():
