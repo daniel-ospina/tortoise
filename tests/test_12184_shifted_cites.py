@@ -207,13 +207,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # it: only the `_AUDIT` rows go. Re-verified by content at the rebased head, not carried.
     (_SUBSTRATE, '`:38320` is the `:Source` line', _SDK, 38320, "D10: a document is a ``:Source``, not a"),
     (_SUBSTRATE, 'opening `:38341`', _SDK, 38341, "def _file_human_approval(self, approver_id: str, artifact_id: str,"),
-    # ⛔ CYCLE 4 (P3) — TWO FIGURES IN THIS PARAGRAPH HAD NO ROW AND BOTH WERE WRONG: the
-    # `:Document` line after the `:Source` line above (the merge shifted four of the five
-    # numbers in the clause and left that one), and the `mcp_server.py` retirement prose, which
-    # cannot move at all (`mcp_server.py` is byte-identical base→head) and was still one low.
-    # A figure a reader can grep and no row grades is how a wrong one ships green on the file
-    # whose subject is rotted citations.
-    (_SUBSTRATE, "`_file_human_approval`'s `:38363`", _SDK, 38363, "``:Document`` node)."),
+    # ⛔ CYCLE 4 (P3) — TWO figures in this paragraph are ones a reader can grep and no row
+    # graded. The `:Document` line itself is the one the merge LEFT BEHIND while shifting the
+    # four numbers around it (`:38317` where the tree reads `:38321`), and rewriting it back
+    # redded nothing: its anchors above are token-pinned on `:38320`/`opening :38301`, never on
+    # the `:Document` word. The `mcp_server.py` retirement prose cannot move at all
+    # (`mcp_server.py` is byte-identical base→head) and was still one low. One row each.
+    (_SUBSTRATE, 'docstring lines are `:38321`', _SDK, 38321, "``:Document`` node)."),
     (_SUBSTRATE, '`:Document` retirement prose is at `:4657`', _MCP, 4657, "D10 retires :Document"),
     # --- docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md
     # ⛔ ALL FOUR MOVED +4 AT #14721 (its `tortoise/search_engine.py` hunk at `:2034` is above every
