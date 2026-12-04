@@ -116,8 +116,15 @@ def test_the_mcp_open_refuses_an_id_shaped_namespace(monkeypatch):
     monkeypatch.setattr(mcp_auth, "_current_org_id", _Const(ORG))
     monkeypatch.setattr(mcp_auth, "_current_graph_id", _Const(GID))
     monkeypatch.setattr(mcp_auth, "_current_graph_namespace", _Const(GID))
-    with pytest.raises(mcp_auth.AuthorizationError):
+    with pytest.raises(mcp_auth.AuthorizationError) as excinfo:
         mcp_auth._get_org_sdk()
+    # ⛔ The REFUSAL is caller-visible; the row VALUE is not (#15138 review).
+    # `_get_org_sdk` builds an `auth_error` result the client reads, and the guard's
+    # own diagnosis quotes the offending namespace — which for an embedded FOREIGN
+    # id is another tenant's locator, a name `GET /v1/graphs` never exposes. The
+    # diagnosis belongs in the log; the caller gets the column to repair.
+    assert GID not in str(excinfo.value)
+    assert "not a storage namespace this tenant may open" in str(excinfo.value)
 
 
 def test_the_sweep_names_and_meters_what_the_writer_opens():
@@ -648,8 +655,16 @@ def test_the_rest_and_mcp_lanes_refuse_the_same_embedded_id(monkeypatch):
     monkeypatch.setattr(mcp_auth, "_current_org_id", _Const(ORG))
     monkeypatch.setattr(mcp_auth, "_current_graph_id", _Const(GID))
     monkeypatch.setattr(mcp_auth, "_current_graph_namespace", _Const(EMBEDDING_FOREIGN))
-    with pytest.raises(mcp_auth.AuthorizationError):
+    with pytest.raises(mcp_auth.AuthorizationError) as excinfo:
         mcp_auth._get_org_sdk()
+    # ⛔ AND THE REFUSAL MUST NOT QUOTE THE ROW (#15138 review, P2). This is the
+    # arm that exists for the embedded-FOREIGN id, so the row value here IS another
+    # tenant's locator — and `GET /v1/graphs` never exposes a namespace, so a
+    # message that quotes one is the only way org A ever learns org B's graph name.
+    # Pinned on BOTH spellings the diagnosis could carry.
+    message = str(excinfo.value)
+    assert EMBEDDING_FOREIGN not in message
+    assert "othertenant" not in message
 
 
 def test_a_defective_column_is_not_reported_as_a_MISSING_one(monkeypatch):

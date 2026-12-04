@@ -100,7 +100,7 @@ verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 1,666 occurrences of the door predicate across 115 files
 2,469 occurrences of the verb predicate across 157 files   (upper-bound shape, see below)
 
-1,665  regex door-pattern occurrences
+1,666  regex door-pattern occurrences
   −55  occurrences on a line carrying NO door call (comments and docstrings)
 = 1,611  occurrences on a line carrying a door CALL          [measured]
   − 0   of those, the AST did not record (residual)
@@ -115,7 +115,7 @@ cannot do. Measured on this tree:
 
 * `rg -o '\.(ro_)?(query|execute)\s*\(' <those 329 files>` → **1,666** across **115** files: exactly the
 tool's number. A bare `rg … tortoise/` gives **1,672 / 116**, the 6 extra occurrences living in
-the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,665 / 115** on
+the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,666 / 115** on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
