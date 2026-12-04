@@ -114,24 +114,24 @@ _BLOCKERS = "docs/architecture/11609-STRUCTURAL-BLOCKERS.md"
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ EVERY `sdk.py` ROW HERE MOVED AGAIN AT #15108 (fix/14924-provenance-guard), together
-    # and for ONE cause, and in TWO bands: that PR inserts 28 lines at `sdk.py:14258` (the
-    # `CONSTRAINT_LABEL_PREFIX` block and `is_constraint_provenance_label`), and replaces ONE
-    # line at `:29517` with 13 (the narrowed `undeclared_relation` exemption). So every address
-    # in `(14258 … 29516]` rotates `+32` and every address ABOVE `29516` rotates `+28+12+4 = +44`
-    # (this PR's `+28`/`+40` PLUS the `+4` that `main`'s own comment insert at `sdk.py:1230` added
-    # before this branch merged it; `main` also added `+2` at `:39035`, so an address ABOVE that
-    # moves `+46` — no row here lives there, but the next re-derivation will need it).
+    # and for ONE cause, and in TWO bands: that PR inserts 28 lines at base `sdk.py:14262`
+    # (the `CONSTRAINT_LABEL_PREFIX` block and `is_constraint_provenance_label` — the insertion
+    # point is the line after `_GRAPH_BACKENDS` and its two blanks), and replaces ONE line at
+    # base `:29521` (`if label not in declared:`) with 13 (the narrowed `undeclared_relation`
+    # exemption), i.e. `+12`. So every address in `(14261 … 29521]` rotates `+28` and every
+    # address ABOVE `29521` rotates `+28+12 = +40`, which is this branch's WHOLE net insert:
+    # `git show <base>:tortoise/sdk.py | wc -l` -> 64747 and `tortoise/sdk.py` -> 64787.
+    # ⛔ `main`'s OWN inserts are already INSIDE that base — `main`'s `+4` at `:1230` reached it
+    # before this merge — so adding them again would double-count them. (That is exactly the
+    # error two earlier cuts of this note made: one said `+57` and blamed 13 lines of inherited
+    # staleness; the next said `+44` and blamed 4. Both added a base-side shift to a base→HEAD
+    # rotation.)
     # ⛔ THE TWO BANDS ARE THE POINT: a single flat shift would have left every row in the upper
     # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. ⛔ AND EVERY
-    # UPPER-BAND ROW BELOW MOVED EXACTLY `+44` — measured, not inferred: `38277`→`38321`,
-    # `38319`→`38363`, `37777`→`37821`, `37808`→`37852`, `38257`→`38301`, `38276`→`38320`,
-    # `38297`→`38341`. ⛔ AN EARLIER CUT OF THIS NOTE SAID `+57` AND BLAMED `13` LINES OF INHERITED
-    # STALENESS; that was TRUE OF AN EARLIER BASE (where `main` pinned `:38264` while its tree
-    # carried `:38277`, `#15081`'s re-derivation) and is FALSE HERE, because `main` has since
-    # RE-DERIVED those rows: at this base `origin/main` pins `:38277`, which is `4` short of
-    # `main`'s own tree (`git show origin/main:tortoise/sdk.py | sed -n 38281p` is the `:Document`
-    # line, `38277` is `Args:`), i.e. exactly main's own `+4`. So the movement is this merge's
-    # `+44`, and the residue to inherit is `4`, not `13`. Re-derived
+    # UPPER-BAND ROW BELOW MOVED EXACTLY `+40` — measured, not inferred, from the base's own pins
+    # (`git show <base>:tests/test_12184_shifted_cites.py | grep -oE '_SDK, 3[78][0-9]{3}'`):
+    # `38281`→`38321`, `38323`→`38363`, `37781`→`37821`, `37812`→`37852`, `38261`→`38301`,
+    # `38280`→`38320`, `38301`→`38341`. Re-derived
     # by CONTENT at this head — each pinned fragment was grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it; the offsets above are the EXPLANATION, not the
     # method. The documents and this table moved TOGETHER, as every rotation here has.
