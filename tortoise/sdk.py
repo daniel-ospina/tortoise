@@ -31875,9 +31875,11 @@ class TortoiseSDK:
                        nodes AND legacy op_type-only bridges (the codebase's
                        canonical operator predicate, #943 parity).
           gate0_jtbds … gate4_requirements — the product-strategy gate-kind
-                       counts (keys unchanged; a SUBSET of total).
+                       counts (keys unchanged). ⛔ NOT a subset of `total` any
+                       more — see the note at the end of this docstring.
           gate_total — the gate-kind subtotal (the pre-#2205 meaning of
-                       'total', kept under an honest label).
+                       'total', kept under an honest label). It sums the keys
+                       above, which count Points AND Objects.
 
         The non-operator predicate is absence-or-false PLUS op_type IS NULL:
         plain Points may carry no is_operator property at all (only operators
@@ -31906,9 +31908,12 @@ class TortoiseSDK:
         """
         proj = self._get_proj()
         # `workflow` was NOT promoted (it stays in the point/object overlap until
-        # #2786's cross-layer work); it is listed here because the KEY is a
-        # contract, and the widened predicate matches legacy `pointKind` nodes for
-        # it exactly as before.
+        # #2786's cross-layer work) and its KEY is a contract — but the widened
+        # predicate DOES change it: `known_kinds("objectKind")` contains
+        # `workflow`, so an `:Object {objectKind:'workflow'}` now counts too
+        # (measured: one Object + one Point workflow → gate3_workflows == 2,
+        # previously 1). That is the model, not a regression — it is recorded here
+        # because "exactly as before" would be false.
         gates = [
             ("gate0_jtbds", "jobToBeDone"),
             ("gate1_use_cases", "useCase"),
@@ -31922,17 +31927,25 @@ class TortoiseSDK:
                         "AND n.op_type IS NULL")
         is_operator = "(n.is_operator = true OR n.op_type IS NOT NULL)"
         result: dict[str, int] = {}
+        # ⛔ BOTH LABELS, BOTH PROPERTIES, AND EVERY SPELLING OF THE KIND
+        # (#15147 post-merge review P2). The first cut of this fix widened the
+        # labels but kept a SINGLE spelling, and `migrate_kinds` writes the
+        # namespaced one — so a migrated graph still read 0: measured,
+        # `objectKind='product-strategy:requirement'` alone left
+        # `gate4_requirements` at 0. `_read_filter_kinds` is the repo's own
+        # spelling-expander (the same registry `domain_validators._expand` reads,
+        # and the same set `read_filter_kinds`/`recall` already use), so the
+        # counter sees the kind the graph actually holds. `not_operator` excludes
+        # the operator shape where it can appear (`:Point`).
         for key, kind in gates:
+            spellings = self._read_filter_kinds(kind) or [kind]
             result[key] = proj.g.query(
-                # BOTH labels, BOTH kind properties: a promoted state kind is an
-                # Object now, and `not_operator` already excludes the operator
-                # shape on either label (#15147 post-merge review P2-2).
                 "MATCH (n) "
                 "WHERE (n:Point OR n:Object) "
-                "AND (n.pointKind = $k OR n.objectKind = $k) "
+                "AND (n.pointKind IN $ks OR n.objectKind IN $ks) "
                 f"AND {not_operator} "
                 "RETURN count(n)",
-                params={"k": kind},
+                params={"ks": list(spellings)},
             ).result_set[0][0]
         result["total"] = proj.g.query(
             "MATCH (n:Point) "

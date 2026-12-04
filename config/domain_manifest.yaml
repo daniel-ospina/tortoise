@@ -76,18 +76,25 @@ domains:
     # The object arm must carry the promoted kinds or a `useCase` OBJECT matches
     # neither arm (the half-promotion #15147 S11 exists to remove; `requirement` was
     # added to that arm for the same reason in #7848).
-    # ⛔ A LIVE CALLER DOES READ THIS — an earlier version of this comment said
-    # otherwise and was measurably false (#15147 post-merge review P3-2):
-    # `DomainRouter()` loads the manifest and keeps this template
-    # (`tortoise/memory_orchestrator.py`), and `crossDomainQuery` executes it
-    # (`tests/test_memory_orchestrator.py` exercises that dispatch). So the object
-    # arm is not cosmetic: without it a post-promotion `useCase` Object matches
-    # neither arm and the query returns nothing.
+    # ⛔ WHO READS THIS, EXACTLY — stated because two earlier versions of this
+    # comment were each false in a different direction. (a) "No live caller reads
+    # this template" is false: `DomainRouter()` with no `domains` argument calls
+    # `load_manifest` (`tortoise/memory_orchestrator.py`), and the module-level
+    # `crossDomainQuery` helper constructs one, so the path exists. (b) "a live
+    # caller DOES read this, and the test proves it" is ALSO false: the only test
+    # injects an INLINE `domains` dict (and a pre-promotion, Point-only template),
+    # and nothing under `tests/` references `config/domain_manifest.yaml` — so the
+    # file-backed load is unexercised in CI. The honest state: the object arm is
+    # right for the declared shape and reachable on a live path, and no test
+    # proves it. Without the arm a post-promotion `useCase` Object matches neither
+    # arm and the query returns nothing. BOTH spellings of each kind are listed
+    # because `migrate_kinds` rewrites the bare one to the namespaced form — the
+    # same reason `product-strategy:requirement` has been here since #7848.
     cypher_template: >-
       MATCH (p)
       WHERE (p:Point OR p:Object)
         AND (p.pointKind IN ['workflow', 'requirement', 'policy', 'concept', 'issue']
-             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'useCase', 'jobToBeDone', 'userJourney', 'valueProposition'])
+             OR p.objectKind IN ['requirement', 'product-strategy:requirement', 'useCase', 'product-strategy:useCase', 'jobToBeDone', 'product-strategy:jobToBeDone', 'userJourney', 'product-strategy:userJourney', 'valueProposition', 'product-strategy:valueProposition'])
       RETURN p ORDER BY p.createdAt DESC LIMIT 50
     relationship_types:
       - composedOf

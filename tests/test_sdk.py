@@ -454,6 +454,21 @@ class TestGetChainStatus:
         # `requirement` was promoted by #7848 and has read 0 for the same reason.
         assert status["gate4_requirements"] >= 1, status
 
+        # ⛔ AND THE SPELLING `migrate_kinds` WRITES (#15147 post-merge review P2).
+        # A single-spelling predicate reads 0 on a migrated graph: `migrate_kinds`
+        # rewrites a bare kind to its namespaced form, so the counter must expand
+        # the spelling the way the repo's other read filters do. Measured before
+        # the fix: only `product-strategy:requirement` present → gate4 == 0.
+        ns = TortoiseSDK(namespace=f"{sdk._namespace}_ns")  # fresh, bare-kind-free graph
+        ns.create_entity("object", "Namespaced use case",
+                         objectKind="product-strategy:useCase", status="live")
+        ns.create_entity("object", "Namespaced requirement",
+                         objectKind="product-strategy:requirement", status="live")
+        ns_status = ns._summarize_structure()
+        assert ns_status["gate1_use_cases"] >= 1, (
+            f"the namespaced spelling migrate_kinds writes is not counted: {ns_status}")
+        assert ns_status["gate4_requirements"] >= 1, ns_status
+
 
 # ── file_jtbd ────────────────────────────────────────────────────────
 
