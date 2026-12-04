@@ -262,8 +262,9 @@ path changes behaviour**; the change is that the **default entry** of the meter 
 sweep stop naming `team_{ORG}` and start naming the graph the data is actually in (§1.1).
 ⛔ The DEMOTED row keeps `team_{ORG}` **in the custom-row list**, so both still dump and
 count it — that is intended, and §5.4 is where it is retired, not a leftover to tidy. The demoted
-row is also a LIVE `kind='custom'` row, so the org's custom-graph count moves by one
-(`graph_count` counts custom-active only) — quota-visible, not a data change. ⛔ The ACL is the
+row is also a LIVE `kind='custom'` row, so the count behind the org's `max_graphs` quota
+moves by one (a custom-ACTIVE count — the semantics `set_graph_recording`'s docstring states) —
+quota-visible, not a data change. ⛔ The ACL is the
 fourth leg and it does **not** follow yet — see the verify below. ⛔ **And the RECORD tenant
 does change with the row**: a promotion moves `default_graph_id` to the promoted row's id,
 so an org-wide credential's record writes start filing under the NEW graph while every
