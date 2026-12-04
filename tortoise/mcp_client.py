@@ -53,7 +53,23 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
+#: The httpx fork `_BearerProvider` must subclass — the one the INSTALLED fastmcp
+#: validates `Client(auth=…)` against. MCP SDK v2 / fastmcp 4 moved its transports
+#: to `httpx2` (a top-level fork, `httpx2.Auth is not httpx.Auth`), and passing an
+#: `httpx.Auth` to it is refused by the fork's own constructor:
+#: `RuntimeError: Client failed to connect: Invalid "auth" argument: <…_BearerProvider
+#: object at 0x…>` — every credentialed client died before its first request. The
+#: fallback keeps this module importable on a box that has `httpx` but no fastmcp
+#: (the graceful-degradation property `_client()` documents), where no client is
+#: ever built and the base class therefore never has to match anything.
+#:
+#: ⛔ Do NOT "simplify" this back to a bare `import httpx`: the two `Auth` classes
+#: are unrelated types, and the mismatch does not surface at import time — only on
+#: the first connect, as a transport error that reads like a credential problem.
+try:
+    import httpx2 as _client_httpx
+except ImportError:  # pragma: no cover — fastmcp-absent scripts, see above
+    import httpx as _client_httpx
 
 from tortoise.status_vocabulary import STATUS_UNCONFIGURED
 
@@ -810,7 +826,7 @@ def _not_carried(
     )
 
 
-class _BearerProvider(httpx.Auth):
+class _BearerProvider(_client_httpx.Auth):
     """An httpx auth provider that resolves the credential on EVERY request.
 
     fastmcp's `BearerAuth(token: str)` captures the string once — that is the
@@ -948,12 +964,21 @@ def _client(provider: _BearerProvider):
     """
     from fastmcp.client import Client
     from fastmcp.client.transports.http import StreamableHttpTransport
+    from mcp.types import Implementation
 
     transport = StreamableHttpTransport(url=provider.url)
     raw = Client(
         transport,
         auth=provider,
-        client_info={"name": "tortoise-mcp-client", "version": "0.1.0"},
+        # ⛔ An `Implementation`, NOT a dict (fastmcp 4 / MCP SDK v2). The parameter is
+        # typed `mcp_types.Implementation | None` and passed through untouched; the
+        # session later calls `self._client_info.model_dump(by_alias=True, …)` on it
+        # (`mcp/client/session.py`), so a dict is not coerced — it reaches the wire
+        # path and raises `AttributeError: 'dict' object has no attribute 'model_dump'`
+        # from inside the connect task, surfaced as `Client failed to connect: …`. That
+        # took every credentialed client down at the first request, and it reads as a
+        # transport/credential fault rather than a constructor mistake.
+        client_info=Implementation(name="tortoise-mcp-client", version="0.1.0"),
         auto_initialize=True,
     )
     return _GuardedClient(raw, provider)
