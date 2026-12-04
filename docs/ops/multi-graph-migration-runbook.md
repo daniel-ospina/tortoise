@@ -678,7 +678,8 @@ alone still creates a missing graph via the open-time probe, #11113). ⛔ **The 
 not because one does not exist.** A per-graph byte figure DOES exist:
 `GRAPH.MEMORY USAGE <graph> SAMPLES <n>`, wrapped by
 `tortoise/graph_storage.py:measure_graph_storage` (which the backup sweep's
-`_record_org_storage` calls per graph — `tortoise/backup_sweep.py:1829`). It is a SAMPLES
+`_record_org_storage` reaches per graph through `measure_projection_storage` —
+`tortoise/backup_sweep.py:1844`, delegating at `tortoise/graph_storage.py:670`). It is a SAMPLES
 ESTIMATE that is BLIND to the HNSW vector index (`graph_storage`'s caveat 3: 8.5x-21.7x
 under-report on the index share), so it is a RANGE, not an allocation. To measure a
 blind-spot graph's size, call that meter; do NOT expect the census's
