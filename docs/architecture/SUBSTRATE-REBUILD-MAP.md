@@ -288,7 +288,7 @@ and the reason is measured: `:Document` occurs on **77** lines across **24**
 files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 77 lines,
 `git grep -l ':Document' -- tortoise/` → 24 files — the file count is not the line count).
 It was **55** across **17** when this was first measured at `4f68a2aa7`, and
-nine moves have since been made, one per workstream: the #10976
+ten moves have since been made, one per workstream: the #10976
 census's own note on why node labels do not partition the node set
 (`cache_eviction.py:956`, which is also one of those that lifted the file
 count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the

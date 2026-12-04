@@ -120,10 +120,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ABOVE every row here. ⛔ `#14943`'s `+129` net (`196` added / `67` removed) is ALREADY in
     # the base this table was cut against (`f0753381ca` is an ancestor of the base), so it is
     # NOT a second rotation to add — `38201` → `38240` is the `+39` ALONE (measured at base and
-    # head for every row). The live addresses
-    # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260`, re-derived by CONTENT at
-    # this head. The document and this table moved TOGETHER. Each pinned fragment was grepped in
-    # `tortoise/sdk.py` and the pin re-anchored on the line that carries it — never by arithmetic.
+    # head for every row). The addresses that ROTATION produced were
+    # `38240` / `38282` / `37740` / `37771` / `38220` / `38239` / `38260` — that head's, not this
+    # one's: all seven have moved since (the `#15117` `+13` among the moves), so the LIVE values are
+    # the rows below and never this list. The document and this table moved TOGETHER. Each pinned
+    # fragment was grepped in `tortoise/sdk.py` and the pin re-anchored on the line that carries it —
+    # never by arithmetic.
     # ⛔ EVERY `sdk.py` ROW BELOW MOVED +1 AT #14592, together and for ONE cause: that
     # branch's `_get_entity` label-set hunk adds one line above these addresses, so the
     # whole rotation is +1 and a per-row re-point would be nine chances to leave one
@@ -155,19 +157,25 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`; `grep -nF 'D10: a document is a ``:Source``, not a'` returns the line ABOVE the
     # `:Document` one, which is how the +35-instead-of-+36 arithmetic was introduced and never caught).
     # Pinned by CONTENT on the line that carries `:Document`, so the next re-measure by that phrase reds.
-    # ⛔ EVERY `sdk.py` ROW IN THIS BLOCK MOVED `+13` AT `#15117` (`c50f38d3cf`, `148`/`64` in
-    # `tortoise/sdk.py`), TOGETHER AND FOR ONE CAUSE: that PR's `explore_connections` walk
-    # inserts above the whole block and re-derived no cite in EITHER document, so its rows went
-    # stale on `main` while every pin here still named the pre-insert line. Re-derived by CONTENT
-    # at this head (each fragment grepped in `tortoise/sdk.py`, the pin re-anchored on the line
-    # that carries it), never by adding 13 — and the documents moved with this table in the SAME
-    # commit, because a pin that names a number the document no longer carries reds as "gone".
+    # ⛔ EVERY `_SUBSTRATE` `sdk.py` ROW IN THIS BLOCK MOVED `+13` AT `#15117` (`c50f38d3cf`,
+    # `148`/`64` in `tortoise/sdk.py`), TOGETHER AND FOR ONE CAUSE: that PR's `explore_connections`
+    # walk inserts above the whole block (`+10 @31701`, `+3 @31725`) and re-derived no cite in
+    # EITHER document, so its rows went stale on `main` while every pin here still named the
+    # pre-insert line. ⛔ THE SCOPE IS `_SUBSTRATE`, NOT `sdk.py`: the `_INDEX` row further down
+    # this table sits ABOVE that insert, so the insert cannot move it — a reader who took this
+    # note as "every `sdk.py` row" and added 13 to it would break a right pin.
+    # Re-derived by CONTENT at this head (each fragment grepped in `tortoise/sdk.py`, the pin
+    # re-anchored on the line that carries it), never by adding 13 — and the documents moved with
+    # this table in the SAME commit, because a pin that names a number the document no longer
+    # carries reds as "gone".
     # ⛔ AND `+4` MORE AT `#15136` (`7fb3b0a913`), in the SAME `sdk.py` and by the SAME mechanism:
-    # its `_record_vector_searcher` hunk inserts FOUR lines at `:1230`, ABOVE every row below, and
-    # re-derived no cite. Two independent lanes derived the `#15117` value (`38277`) and BOTH were
-    # then made stale by this later insert — which is why every row below is measured per-fragment
-    # at THIS head rather than carried from either cut. `main` was red on this file when this
-    # rebase started (`38277` against a tree that measures `38281`).
+    # its `_record_vector_searcher` hunk inserts FOUR lines at `:1230`, ABOVE EVERY `sdk.py` row
+    # in this table — `_INDEX`'s `:22368` included, which the `#15117` insert could not reach but
+    # this one does. Two independent lanes derived the `#15117` value (`38277`) and BOTH were made
+    # stale by this later insert, which is why every row is measured per-fragment at THIS head
+    # rather than carried from either cut. `main` was RED on this file when this rebase started
+    # (`38277` against a tree that measures `38281`); 19 cites in the tree were stale, 12 here and
+    # 7 in `search_engine.py` (`+3`, the same commit's other hunk).
     (_SUBSTRATE, 'tortoise/sdk.py:38281', _SDK, 38281, "``:Document`` node)."),
     (_SUBSTRATE, '`:38323` in `_file_human_approval`', _SDK, 38323, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
@@ -182,7 +190,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⚠️ AND THE SECOND HALF GETS ITS OWN ROW. Two cites in one sentence is how the `:38024` defect
     # survived: one number graded, its neighbour read by nothing. Here the document ALSO names the two
     # lines separately (the clearest prose for a reader), and each half is pinned on its own line so a
-    # later re-point of `:1381` alone reds on the row that grades it, not on a neighbour's.
+    # later re-point of `:1400` alone reds on the row that grades it, not on a neighbour's.
     (_SUBSTRATE, '`:1400`', _LIVE, 1400, ":data:`KIND_PROPERTIES` for the scope and for what a ``:Document``/"),
     # ⛔ The same parenthesis makes a NEGATIVE claim about two `sdk.py` addresses ("neither naming
     # `:Document`") and both were stale by +357 / +148 while the sentence asserted they had been
@@ -297,6 +305,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      "def _live_call_tool(name: str"),
     (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:35925`", _SDK, 35925,
      "def write_knowledge_batch(self, bundle: dict"),
+    # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
+    # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
+    # measured here — `def list_knowledge(` is `:31388` at this head (`:31384` before `#15136`'s
+    # `+4` insert at `sdk.py:1230`), so the cite was ~1083 lines wrong before `#15117` existed and
+    # no pin read it (`#15142` review round 1, P2). Pinned by content so the next re-point reds
+    # instead of shipping.
+    (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31388`)", _SDK, 31388,
+     'def list_knowledge(self, kind: str = "claim", *,'),
 )
 
 
@@ -415,8 +431,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
-    assert len(_PINS) == 33, (
-        f"_PINS carries {len(_PINS)} rows, not 33 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 34, (
+        f"_PINS carries {len(_PINS)} rows, not 34 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 

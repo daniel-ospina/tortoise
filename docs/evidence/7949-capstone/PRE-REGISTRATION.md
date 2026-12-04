@@ -3675,10 +3675,13 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   ⛔ **AND `#15118` DID NOT ONLY INSERT SIX LINES — it re-took the pack census.** Its second commit
   re-derives `declared 45 -> 48` (three relations from the goal-measurement spine), so
   `tests/test_7949_capstone_measure.py`'s E6 artifact pin — which read the census artifact's
-  `population.declared` — was left naming the pre-`#15118` `45` and red on `main`. The pin is
-  re-derived UP to `48` in this branch (the artifact declares `48` rows against the `31` a
-  six-pack set declares, so its non-vacuity is unchanged). Same failure mode as the cites above,
-  one file over: a committed figure moved and the pin that reads it was not re-derived.
+  `population.declared` — was left naming the pre-`#15118` `45` and red on `main`. That pin was
+  re-derived UP to `48` by `#15134` (`1d54e78ae2e8`), already on `main` at this head (the artifact
+  declares `48` rows against the `31` a six-pack set declares, so its non-vacuity is unchanged).
+  This entry records the census HALF of `#15118` because the entry's claim is "what this commit
+  moved, and what was re-derived for it" — the pin half landed on its own lane, not here. Same
+  failure mode as the cites above, one file over: a committed figure moved and the pin that reads
+  it was not re-derived.
 - **The measured shift.** `git log --oneline b65ea7c06d18..5ab9f09aece3 -- tortoise/extractor_v2.py`
   → exactly ONE commit, `ddc0a4d351` (`#15118`); `#15119` touches six files and none of them is
   this one. `git diff --stat b65ea7c06d18..5ab9f09aece3 -- tortoise/extractor_v2.py`
