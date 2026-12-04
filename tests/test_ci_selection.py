@@ -13279,9 +13279,9 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # and `compare\s+` does not match it, which is why NEUTRALISING this branch left the arm green
     # (review cycle 10, P2). The plural is part of the spelling, not a widening.
     r"compares?\s+EQUAL\s+to\s+`main`'s"
-    r"|(?:fast_pool|pool)[^.\n]{0,60}(?:IDENTICAL|identical)\b[^.\n]{0,30}(?:to\s+`main`'s|row\s+for\s+row)"
-    r"|(?:fast_pool|pool)[^.\n]{0,60}zero\s+(?:\w+\s+){0,2}differing"
-    r"|(?:fast_pool|pool)[^.\n]{0,60}value-for-value\s+`main`'s"
+    r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}(?:IDENTICAL|identical)\b[^.\n]{0,30}(?:to\s+`main`'s|row\s+for\s+row)"
+    r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}zero\s+(?:\w+\s+){0,2}differing"
+    r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}value-for-value\s+`main`'s"
     # ⛔ THE BLOCK'S OWN NEGATED SENTENCE, read in the FALSE direction (review cycle 11, P2): the
     # block states `THE TWO POOLS ARE NOT EQUAL`, so DROPPING the `NOT` states the zero-delta claim —
     # and that was ACCEPTED. The negation is excluded for the same reason it is excluded in the
@@ -13339,8 +13339,14 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # copula + row-phrase and `zero rows` went unread beside a stated delta. The subject stays the
     # POOL, so the TRUE `durations` sentences ("the two `durations` maps are IDENTICAL row for row")
     # are untouched.
-    r"|(?:fast_pool|pool)[^.\n]{0,60}\b(?:row|key)\s+for\s+(?:row|key)\b"
+    r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}\b(?:row|key)\s+for\s+(?:row|key)\b"
     r"|(?:fast_pool|pool)[^.\n]{0,40}zero\s+rows?\b"
+    # ⛔ AND THE BARE COPULA IS THE SAME CLAIM WITHOUT ITS QUALIFIER (review cycle 13, P3,
+    # measured): "the pool is `main`'s." beside a stated delta was ACCEPTED — one deletion away
+    # from the `, row for row` form refused above. The shape is the `surfaces` alternative's,
+    # with `pool` as the subject, and negation stays excluded for the reason given there.
+    r"|(?:fast_pool|pool)\s+(?:(?!not\b|no\b)[\w,']+\s+){0,3}(?:is|are|remains?|stays?)\s+"
+    r"(?:\w+\s+){0,2}`main`'s\b"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
     # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
@@ -13557,6 +13563,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the pool gains zero rows. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE BARE COPULA, one deletion away from the `, row for row` form above (review
+        # cycle 13, P3, measured): both were ACCEPTED because the row-phrase alternative requires
+        # the phrase. `pool is `main`'s` is FALSE at this head, so it must be refused.
+        "the pool is `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
+        "the fast pool is `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
@@ -13580,6 +13593,19 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     for accepted in (
         "the pool gains ONE added `core` registration and the reverse difference is empty.\n"
         "fast_shards: 11\n",
+        # ⛔ A POSSESSIVE `durations` SUB-SUBJECT IS STILL THE `durations` CLAIM (review cycle 13,
+        # P3, measured): "the pool's `durations` map is `main`'s, row for row" was a FALSE RED —
+        # `durations` IS `main`'s key-for-key here, so the pool-scoped windows now refuse a
+        # `durations`/`map` token inside them, and these four spellings are the fixtures that
+        # drive that guard.
+        "the pool's `durations` map is `main`'s, row for row. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the pool's `durations` rows are `main`'s, key for key. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the pool's `durations` map is IDENTICAL to `main`'s. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the fast pool's `durations` map is `main`'s, row for row. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a TRUE sentence about the REVERSE difference: {accepted!r} — "
