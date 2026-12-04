@@ -324,7 +324,8 @@ is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 `:Document` docstring lines are `:38395` in `record_decision` (opening `:38375`;
 `:38394` is the `:Source` line immediately above it) and `:38437` in `_file_human_approval`
 (opening `:38415`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964`, below the `list_knowledge` cites and above
+insert (hunks at `:31909` / `:31923` / `:31964`, below `11609-STRUCTURAL-BLOCKERS.md`'s
+`sdk.py:31422` (`TortoiseSDK.list_knowledge`) and above
 every address in this paragraph) moved all eight of them; each was re-anchored BY CONTENT at
 that head — the fragment grepped and the pin re-anchored on the line carrying it — never by
 adding the constant, and the merged `:31964` hunk's `+54` on top of the earlier `+26` is why

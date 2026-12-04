@@ -2400,9 +2400,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38315` and `:38357` each occur TWICE in that paragraph (the move-list sentence and
-#: the "re-measured" recap), so reverting the move-list mention to `:38311` while
-#: leaving the recap intact kept the first version of this pin GREEN. The statement
+#: `:38395` and `:38437` each occur THREE times in that paragraph (the move-list sentence,
+#: the "re-measured" recap, and the `#15158` re-derivation chain), so reverting the
+#: move-list mention to `:38311` while leaving the recap intact kept the first version of
+#: this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
