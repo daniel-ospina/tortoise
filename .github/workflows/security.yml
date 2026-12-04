@@ -7,7 +7,9 @@
 #   to a PR. It also keeps the security surface reviewable in one 100-line file
 #   instead of a 5,831-line one.
 #
-# WHAT EACH JOB PREVENTS (the failure behind the check, per the process-weight rule):
+# WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
+# REQUIREDNESS BELOW: detecting is not blocking, and NONE of these three jobs can block a
+# merge today — the two PR-path ones are unenforced (#15291) and the third is scheduled.
 #   secrets            — a credential committed in a PR. GitHub's own secret scanning
 #                        (provider patterns) covers pushes and is already on with push
 #                        protection, but it runs AFTER the push and only knows provider
@@ -21,6 +23,20 @@
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the lockfile vulnerable
 #                        today" and is deliberately NOT on the PR path.
+#
+# ⛔ REQUIREDNESS — READ THIS BEFORE BELIEVING THE SENTENCES ABOVE.
+#   `secrets (gitleaks)` and `dependencies (dependency-review)` are NOT in this repo's
+#   required-context set (branch protection, measured 2026-12-04) and `.mergify.yml` sets
+#   `branch_protection_injection_mode: merge`, so THAT SET IS THE MERGE GATE. A red here is
+#   therefore VISIBLE BUT NON-BLOCKING: the queue and the GitHub UI merge the PR exactly as
+#   they did before this workflow existed. `dependency-audit` is scheduled and is never a
+#   required check by design — and must never be made one: its job-level `if:` makes it a
+#   permanent `skipped` on PRs, so a `check-success=` entry on it could only deadlock a queue.
+#   Wiring the two PR-path jobs in is a repo-settings change (branch protection) PLUS one
+#   line in exactly one of `.mergify.yml`'s two check lists — `tools/mergify_config_guard.py`
+#   clause 1 requires the live required contexts to equal
+#   `queue_conditions ∪ merge_conditions`. It changes the merge gate for EVERY PR in the repo,
+#   so it is #15291, deliberately not this file: enforcement is tracked, detection lands here.
 #
 # DELIBERATELY NOT HERE:
 #   Semgrep / Snyk / Trivy / ZAP. CodeQL (default setup, enabled at the repo level) does
@@ -37,6 +53,11 @@
 #   gate itself), and dependency-review is pinned to a major tag like the rest of this
 #   repo's actions.
 
+# ⛔ THE FALSE-PASS GUARD IS PINNED BY A TEST, NOT BY THIS COMMENT: the commit-count refusal
+#   and the endpoint resolution in `Scan the change range` are EXECUTED by
+#   `tests/test_15251_security_baseline.py` (the step's own `run:` body, under bash, with a
+#   stub gitleaks), and every `S` id in `pyproject.toml` is probed there for "exists / not
+#   preview-gated / fires on a planted violation". Delete either half and that suite reds.
 name: security
 
 on:
@@ -189,7 +210,7 @@ jobs:
         # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
         # a required check, so it never blocks a merge; it exists to answer "is the
         # lockfile vulnerable TODAY", and at the time of writing the answer is yes
-        # (42 advisories / 10 packages — tracked in #15252). The remedy when it reds is a
+        # (42 advisories / 10 packages — tracked in #15288). The remedy when it reds is a
         # lock bump, not a bypass. Deliberately NOT `continue-on-error`: a permanently
         # green audit of a vulnerable tree is worse than a red one.
         run: |
