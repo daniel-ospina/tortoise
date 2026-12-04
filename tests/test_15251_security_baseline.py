@@ -18,11 +18,25 @@ largest sensible grain — the input table below is one behaviour's cases, not o
    an empty range both exit 0 with `0 commits scanned`), and the assertion is on the STEP's exit
    code, message and the range it handed to gitleaks.
 
+   ⛔ THE EMPTINESS TEST IS `git rev-list --count`, NOT GITLEAKS' FRAGMENT COUNT (#15287 review
+   F1). `scanned` is `len(commitMap)`, which counts only commits that yielded a fragment; and
+   `sources/git.go:323`/`:329` skip deleted files and non-archive binaries — so a delete-only,
+   rename-only or image-only range reports `0 commits scanned` while being perfectly non-empty.
+   Gating on that count refused legitimate PRs whose author had no line to add. The
+   `delete-only-range-passes` / `tip-delete-only-passes` cases are the ones that distinguish the
+   two contracts: they exit 1 on the shipped `>= 1` gate and 0 on the range check.
+
 2. **The `S` band is a live guard.** Each selected id must exist in the installed ruff, not be
    preview-gated or removed (ruff then prints "Selection `Sxxx` has no effect because preview is
    not enabled" — a gate that lies, the `#10423` shape the config refuses for `S403`), and fire on
    a planted violation. `_RULE_PROBES` is compared to the config's own id set BOTH ways, so adding
    an id without a probe is red rather than silently unguarded.
+
+3. **The scheduled audit cannot be silently dropped by a push run** (#15287 review F2).
+   `github.ref` is `refs/heads/main` for both `push` and `schedule`, so a group keyed on the ref
+   alone puts the weekly CVE scan in the same group as every push; GitHub keeps at most one pending
+   run per group and cancels the older pending one, and `cancel-in-progress` is false for both —
+   so a queued audit can be replaced by a queued push and then never run, silently.
 
 Hermetic: no network, no database, no lane — `git`, `bash` and `ruff`.
 """
@@ -101,6 +115,25 @@ def _two_commit_repo(path: Path) -> tuple[str, str]:
     return first, _git(path, "rev-parse", "HEAD")
 
 
+def _deletion_only_two_commit_repo(path: Path) -> tuple[str, str]:
+    """A NON-empty range whose second commit adds no line: it only deletes a file.
+
+    This is the measured shape gitleaks reports `0 commits scanned` for — `sources/git.go:323`
+    skips a deleted file before the commit reaches `commitMap` — so it is the one range that tells
+    an honest emptiness test (`git rev-list --count`) apart from a fragment-count gate.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-q", "-b", "main")
+    for name in ("a.txt", "b.txt"):
+        (path / name).write_text(f"{name}\n", encoding="utf-8")
+    _git(path, "add", "a.txt", "b.txt")
+    _git(path, "commit", "-qm", "one")
+    first = _git(path, "rev-parse", "HEAD")
+    _git(path, "rm", "-q", "b.txt")
+    _git(path, "commit", "-qm", "two (deletes only, adds no line)")
+    return first, _git(path, "rev-parse", "HEAD")
+
+
 def _scan_run_body() -> str:
     """The `run:` body of the scan step, exactly as GitHub would hand it to bash."""
     steps = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["secrets"]["steps"]
@@ -119,6 +152,7 @@ def _run_scan(
     head: str = "",
     before: str = "",
     same_range: bool = False,
+    delete_only: bool = False,
     stub_output: str = "2 commits scanned.\nno leaks found\n",
     stub_rc: int = 0,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], str, str]:
@@ -126,10 +160,12 @@ def _run_scan(
 
     Returns (process, stub-gitleaks argv lines, first commit sha, head commit sha) so a case can
     assert the exact range the step built. `same_range` collapses both endpoints onto one commit —
-    the empty range a moved/rewritten base produces.
+    the empty range a moved/rewritten base produces. `delete_only` builds a non-empty range whose
+    second commit adds no line.
     """
     repo = tmp_path / "repo"
-    first, second = _two_commit_repo(repo)
+    build = _deletion_only_two_commit_repo if delete_only else _two_commit_repo
+    first, second = build(repo)
     base = second if same_range else (base or first)
     head = second if same_range else (head or second)
 
@@ -177,11 +213,40 @@ _SCAN_CASES = [
         id="valid-pr-range-passes",
     ),
     # THE FALSE PASS: measured on gitleaks 8.30.1, an empty range exits 0 with "0 commits
-    # scanned". Mutation pinned: `if [ "$scanned" -lt 1 ]` → `if false` turns this green.
+    # scanned". The refusal is asked of GIT (`rev-list --count` = 0) and happens BEFORE gitleaks
+    # runs, so `gitleaks_ran` is False. Mutation pinned: neutralise the `rev-list --count` check
+    # (`if [ "$commits" -lt 1 ]` → `if false`) and this case goes green.
     pytest.param(
         dict(event="pull_request", same_range=True, stub_output="0 commits scanned.\nno leaks found\n"),
-        dict(fails=True, output=("scanned 0 commits",), gitleaks_ran=True, range_=None),
+        dict(fails=True, output=("is empty",), gitleaks_ran=False, range_=None),
         id="empty-range-refused",
+    ),
+    # ⛔ THE FALSE BLOCK (#15287 review F1): the range is NON-empty (one commit) but that commit
+    # only deletes a file, so gitleaks 8.30.1 honestly reports `0 commits scanned` — verified in
+    # `sources/git.go:323` and `detect/detect.go:262-263`. A gate on that count refuses the PR and
+    # the author cannot fix it: there is no line to add. Mutation pinned: restore the shipped
+    # `if [ "$scanned" -lt 1 ]; then` and this case exits 1.
+    pytest.param(
+        dict(
+            event="pull_request",
+            delete_only=True,
+            stub_output="0 commits scanned.\nno leaks found\n",
+        ),
+        dict(fails=False, output=("scanned 0 commit(s)",), gitleaks_ran=True, range_="change"),
+        id="delete-only-range-passes",
+    ),
+    # Same shape on the `-1 <sha>` tip form (first push / workflow_dispatch): a deletion-only tip
+    # commit also reports `0 commits scanned`, so any `>= 1` gate on the count false-blocks there
+    # too. There is no revision range to ask git about, so nothing may refuse it.
+    pytest.param(
+        dict(
+            event="push",
+            before=_ZERO_SHA,
+            delete_only=True,
+            stub_output="0 commits scanned.\n",
+        ),
+        dict(fails=False, output=("scanned 0 commit(s)",), gitleaks_ran=True, range_="tip"),
+        id="tip-delete-only-passes",
     ),
     # A force-pushed-away `before`/`base.sha` is not in the clone. Mutation pinned: deleting the
     # `rev-parse --verify` loop lets gitleaks run on a range whose end does not exist.
@@ -344,3 +409,63 @@ def test_every_selected_security_id_is_a_live_guard(tmp_path: Path) -> None:
         if "has no effect" in check.stderr:
             failures.append(f"{rule}: selection has no effect — {check.stderr.strip()}")
     assert not failures, "the `S` band is not a live guard:\n" + "\n".join(failures)
+
+
+# ── the run-level concurrency group: a push must not be able to drop the audit ──────────
+
+#: The `github.*` contexts a run-level `concurrency.group` may use, resolved for the events that
+#: share `refs/heads/main`. Deliberately narrow: an expression using a context that is not here
+#: fails the test rather than being graded as a literal no run will ever see.
+_CONCURRENCY_CONTEXTS: dict[str, dict[str, str]] = {
+    "push": {
+        "github.workflow": "security",
+        "github.ref": "refs/heads/main",
+        "github.event_name": "push",
+    },
+    "schedule": {
+        "github.workflow": "security",
+        "github.ref": "refs/heads/main",
+        "github.event_name": "schedule",
+    },
+}
+
+
+def _resolve_concurrency(expr: str, event_name: str) -> str:
+    """Substitute the `github.*` contexts a concurrency expression may carry for one event."""
+    ctx = _CONCURRENCY_CONTEXTS[event_name]
+    resolved = expr
+    for name, value in ctx.items():
+        resolved = resolved.replace(f"${{{{ {name} }}}}", value)
+    assert "${{" not in resolved, (
+        f"concurrency expression {expr!r} still carries an unresolved context after "
+        f"substituting {sorted(ctx)} — extend _CONCURRENCY_CONTEXTS deliberately instead of "
+        "grading a literal that no run will ever see"
+    )
+    return resolved
+
+
+def test_the_scheduled_audit_is_not_dropped_by_a_push_run() -> None:
+    """#15287 review F2, pinned as behaviour: a queued `schedule` run and a queued `push` run must
+    land in DIFFERENT concurrency groups.
+
+    `github.ref` is `refs/heads/main` for BOTH events, and `cancel-in-progress` is false for both
+    (only `pull_request` cancels). So a group keyed on the ref alone puts them in one group, and
+    GitHub keeps at most ONE pending run per group — the previously pending one is cancelled and
+    replaced. A push arriving while a run was in progress therefore replaced the queued weekly CVE
+    audit, which then did not run for another week, with no red to say it had been dropped.
+    """
+    doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    conc = doc.get("concurrency")
+    assert isinstance(conc, dict), f"security.yml: `concurrency:` must be a mapping, got {conc!r}"
+    group = str(conc.get("group", "")).strip()
+    assert group, "security.yml: `concurrency.group` is empty"
+
+    schedule_group = _resolve_concurrency(group, "schedule")
+    push_group = _resolve_concurrency(group, "push")
+    assert schedule_group != push_group, (
+        f"the weekly `schedule` audit and a `push` to main resolve to the SAME concurrency group "
+        f"{schedule_group!r}. GitHub keeps one pending run per group and cancels the older pending "
+        "one, and neither event cancels in progress — so a queued push silently replaces the "
+        "queued audit and it does not run for another week. Key the group on the event too "
+        "(e.g. `${{ github.event_name }}`)."
+    )
