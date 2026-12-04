@@ -169,7 +169,7 @@ def test_scoped_count_is_the_tenant_population(armed):
                 "a tenant-filtered count must bind the tenant it reports on")
 
 
-def test_the_unscoped_count_is_taken_first_and_reported(armed):
+def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
     """The artifact is measured, not avoided — `raw 0 / scoped N` IS the demo.
 
     Dropping the raw read is the tempting simplification that would have made
@@ -201,6 +201,22 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed):
         "GUC, or the raw number is already scoped and proves nothing")
     assert min(guc) < min(scoped_counts), (
         "no scoped count may run before the GUC is installed")
+
+    # The clause that makes the artifact LEGIBLE on the text surface. It had no
+    # assertion — `rls_hid_rows` was checked as a DICT field and never as the
+    # sentence a human reads, so the branch could be deleted or hardcoded True
+    # with the suite green (#15176 review P2).
+    rc = _run(armed, scoped_rows=4, raw_rows=0, graph_resident=120)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "IS the #15170 artifact" in text, text
+
+    # …and it is CONDITIONAL on the two counts actually disagreeing, or it is a
+    # constant string that says nothing about this run.
+    rc = _run(armed, scoped_rows=4, raw_rows=4, graph_resident=120)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "IS the #15170 artifact" not in text, text
 
 
 def test_an_empty_record_with_graph_residency_is_a_gap(armed):
@@ -477,6 +493,22 @@ def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
     text = capsys.readouterr().out
     assert "FLOOR" not in text, text
 
+    # ⚠️ `node rows` must be sourced from `node_identity` SPECIFICALLY, and with
+    # the two tables diverging, or a point-sourced count satisfies every
+    # assertion above: the two cases above deliberately keep `point` ==
+    # `node_identity`, which cannot tell them apart. Here the record holds 10
+    # node identities and ONE point beside a 5-node graph — not short, so no
+    # warning; a `point`-sourced reading would print `node rows: 1` and fire one
+    # (#15196 review cycle 2, measured: the mutation left 26 passed).
+    rc = _run(armed, scoped_by_table={"node_identity": 10, "point": 1},
+              graph_resident=5)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "node rows: 10" in text, text
+    assert "FLOOR" not in text, (
+        "10 node identities beside a 5-node graph is not a shortfall; a "
+        "point-sourced count would have said it was", text)
+
 
 def test_data_tables_is_the_declaration_not_a_hand_kept_list():
     """`_data_tables()` must derive from `NODE_TABLES`, not restate it.
@@ -505,12 +537,37 @@ def test_each_census_statement_is_bounded(armed):
     statement (#15176 review P2).
     """
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
-    stmts = [s for s, _ in armed["conn"].statements]
-    timeouts = [i for i, s in enumerate(stmts) if "statement_timeout" in s]
+    stmts = armed["conn"].statements
+    timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
+                if "statement_timeout" in sql]
     assert timeouts, "no statement_timeout was set"
-    first_count = next(i for i, s in enumerate(stmts) if "count(*)" in s)
-    assert min(timeouts) < first_count, (
+    assert min(i for i, _s, _p in timeouts) < next(
+        i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
         "the bound must be installed BEFORE the first scan, or it bounds nothing")
+    # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
+    # POOLED and `close()` returns it, so a session-level SET hands this run's
+    # 30 s bound to the next borrower (#15176 review P3).
+    for _i, sql, params in timeouts:
+        assert sql.rstrip().endswith("true)"), (
+            "the bound must be transaction-local; a session-level SET leaks "
+            f"onto the next pooled borrower: {sql!r}")
+        assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+    # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
+    # above compares the default constant with itself, so a tool that ignored
+    # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
+    # it) stayed green — measured on a /tmp copy (#15196 review cycle 2).
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES,
+                statement_timeout_ms=1234)
+    assert any("statement_timeout" in sql and params == ("1234",)
+               for sql, params in armed["conn"].statements), (
+        "an explicit bound must reach the statement, not be replaced by the "
+        "default")
+    rc = _run(armed, scoped_rows=1, graph_resident=1,
+              argv_extra=("--statement-timeout", "777"))
+    assert rc == rtc.EXIT_OK
+    assert any("statement_timeout" in sql and params == ("777",)
+               for sql, params in armed["conn"].statements), (
+        "the CLI flag must reach the statement")
 
 
 def test_scope_connection_is_the_only_scoper():
@@ -600,8 +657,16 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH]) == 0
     text = capsys.readouterr().out
     assert rtc.VERDICT_PRESENT in text, text
-    assert f"data rows: {payload['rows_data_scoped']}" in text, (
+    assert (f"data rows, all data tables: {payload['rows_data_scoped']}"
+            in text), (
         "the human surface must print the same decisive reading as --json", text)
+    # …and the NODE-denominated reading beside it: `data rows` sums ≈2 rows per
+    # node, so a reader who sees the sum next to `graph resident` without this
+    # figure can read a complete record as oversupplied. Dropping the field left
+    # the suite green (#15196 review cycle 2).
+    assert f"node rows: {payload['rows_nodes_scoped']}" in text, (
+        "the always-on line must carry the reading comparable to "
+        "`graph resident`", text)
 
 
 def test_a_bypassing_role_refuses_rather_than_answering(armed, capsys):
@@ -632,3 +697,60 @@ def test_the_connection_is_always_released(armed):
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     assert armed["conn"].closed == 1
     assert armed["conn"].rolled_back == 1
+
+
+def test_render_takes_the_residency_as_a_parameter(armed):
+    """The library path must not need `main()` to have stamped the dict.
+
+    `_render` read `result["graph_resident"]`, a key only `main()` sets, so
+    `_render(measure(...) | verdict_for(...))` printed a GAP verdict with NO
+    `graph resident` figure on its count line — the reader who supplied a
+    residency could not see what the record was being compared against. The one
+    discriminating assertion is the figure itself; the old code printed the
+    verdict word correctly, so asserting only that would have passed.
+    (`EMPTY-SCOPE-UNJUDGED` additionally emitted a trailing clause claiming no
+    residency was given; that clause cannot appear under a GAP verdict, so it is
+    not asserted here — #15196 review P3.)
+    """
+    armed["scoped_by_table"] = {"record_cursor": 1}
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH)
+    result["verdict"] = rtc.verdict_for(result, 120)
+    text = rtc._render(result, 120)
+    assert text.startswith(rtc.VERDICT_GAP), text
+    assert "graph resident: 120" in text, (
+        "the residency supplied to _render must reach the count line", text)
+
+    # …and the un-judged path must carry it too, where the trailing clause could
+    # otherwise deny the residency the reader just passed in.
+    result["verdict"] = None  # `verdict_for` returns an already-decided verdict
+    result["verdict"] = rtc.verdict_for(result, 0)
+    text = rtc._render(result, 0)
+    assert text.startswith(rtc.VERDICT_EMPTY_UNJUDGED), text
+    assert "graph resident: 0" in text, text
+    assert "no --graph-resident given" not in text, (
+        "resident 0 IS a residency; the clause must not claim none was given",
+        text)
+
+
+def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
+    """`all data tables` may only be printed when the run counted all of them.
+
+    `measure(tables=…)` is public and a subset may omit data tables, so the label
+    has to come from `result["data_tables"]` — the tables this run ACTUALLY
+    counted — or the count line makes a completeness claim its own dict
+    contradicts (#15196 review cycle 2).
+    """
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=("point",))
+    result["verdict"] = rtc.verdict_for(result, None)
+    text = rtc._render(result)
+    assert "data rows, data tables counted: 0" in text, text
+    assert "all data tables" not in text, (
+        "a one-table census may not claim it counted every data table", text)
+
+    # …and the full census still says so.
+    armed["scoped_by_table"] = {"node_identity": 1, "point": 1}
+    rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
+              graph_resident=1)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "data rows, all data tables: 2" in text, text
