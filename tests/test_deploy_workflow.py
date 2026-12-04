@@ -11846,10 +11846,17 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # hash stays identical — a real lock change a pins-only comparison cannot see,
 # i.e. a false green in the class this test exists to close.
 #
-# WHAT IS STILL LEFT TO THE GATE, explicitly: the ORDER of package blocks and of
-# `--hash=` lines, and blank lines. uv's export order is not a dependency fact,
-# and the pinned gate still diffs it; that residual is stated here rather than
-# silently skipped, so nobody later mistakes this test for the gate itself.
+# WHAT IS STILL LEFT TO THE GATE, explicitly — the complete list, so nobody
+# reads this enumeration as "everything else is byte-faithful": (1) the ORDER of
+# package blocks, of `# via` lines within a block, and of `--hash=` lines;
+# (2) blank lines; (3) whitespace and continuation STYLE — `_gate_visible_lines`
+# strips indentation, trailing whitespace and the pip line-continuation `\`, so
+# a re-indent or a re-wrapped pin is invisible here even though the gate's
+# `diff -u` reddens on it. All four are cosmetic for pip — none changes what is
+# installed or from where — and the pinned gate still compares them. The
+# substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE
+# (so two packages swapping dependents is caught: that is an edge change with
+# identical versions and hashes), and option lines such as `--index-url`.
 #
 # A SKIP HERE IS NOT A PASS: no `uv` on PATH means the question cannot be ASKED.
 # Where it matters the tool is there — the `test` job pre-warms the uv env with
@@ -11940,22 +11947,36 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
                 f"uv.lock={expected_pins[name][0]} hashes={sorted(expected_pins[name][1])}"
             )
 
-    def _rest(text: str) -> dict[str, int]:
-        counts: dict[str, int] = {}
+    def _rest(text: str) -> dict[str | None, tuple[str, ...]]:
+        """Gate-visible non-pin lines, grouped under the package they annotate.
+
+        The grouping is why an ATTRIBUTION MOVE is visible: a global multiset of
+        `# via` lines is blind to two packages swapping their dependents (the
+        counts are identical), yet that is a lock EDGE change with identical
+        versions and hashes — precisely the false green this half exists to
+        close. Within a package the lines are sorted, so their order still does
+        not matter.
+        """
+        grouped: dict[str | None, list[str]] = {}
+        current: str | None = None
         for line in _gate_visible_lines(text):
-            if line.startswith("--hash=") or "==" in line:
+            if line.startswith("--hash="):
                 continue  # graded by the pin comparison above
-            counts[line] = counts.get(line, 0) + 1
-        return counts
+            if "==" in line:
+                current = line.partition("==")[0].strip()
+                continue  # graded by the pin comparison above
+            grouped.setdefault(current, []).append(line)
+        return {name: tuple(sorted(lines)) for name, lines in grouped.items()}
 
     committed_rest = _rest(committed)
     expected_rest = _rest(expected)
-    for line in sorted(set(committed_rest) | set(expected_rest)):
-        if committed_rest.get(line, 0) != expected_rest.get(line, 0):
+    for owner in sorted(set(committed_rest) | set(expected_rest), key=str):
+        if committed_rest.get(owner) != expected_rest.get(owner):
+            where = f"under {owner}" if owner else "before any pin"
             detail.append(
-                f"gate-visible line {line!r}: requirements.txt x"
-                f"{committed_rest.get(line, 0)} != uv.lock export x"
-                f"{expected_rest.get(line, 0)}"
+                f"gate-visible lines {where}: requirements.txt="
+                f"{list(committed_rest.get(owner, ()))} != uv.lock export="
+                f"{list(expected_rest.get(owner, ()))}"
             )
     return detail
 
@@ -12063,6 +12084,24 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "versions+hashes; the gate's ANCHORED '^#' grep keeps '    # via' and "
             "diffs it, so a pins-only comparison reads it as no change at all",
             id="via-attribution-moves",
+        ),
+        pytest.param(
+            "aaa==1.0.0\n    # via dep-a\nbbb==1.0.0\n    # via dep-b\n",
+            "aaa==1.0.0\n    # via dep-b\nbbb==1.0.0\n    # via dep-a\n",
+            "under aaa",
+            "two packages SWAPPING their dependents keeps the multiset of '    # via' "
+            "lines identical while the lock's EDGES moved — the gate's diff reds "
+            "on it, so a global multiset (unscoped by package) is a false green",
+            id="via-attribution-swaps-between-packages",
+        ),
+        pytest.param(
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0\n    --hash=sha256:11\n",
+            "",
+            "continuation/indentation style is the stated residual: `_gate_visible_"
+            "lines` joins the continuation and trims, none of which changes what "
+            "pip installs, and the pinned gate still diffs it",
+            id="continuation-style-is-tolerated",
         ),
         pytest.param(
             "aaa==1.0.0\n",
