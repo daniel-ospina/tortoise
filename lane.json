@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15110-1796346662-p1549012-c336e5ea",
+  "_sha": "50c5870d5393a09e6a84d289dcbec76fad541f69",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15110.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15049-bang-fatal-scope"
+    },
+    {
+      "kind": "sha",
+      "value": "29bdc864f793182832b17e6bd48287e3be79e1d4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15110"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 14015,
+  "ended_at": 1796360677,
+  "exit_code": 0,
+  "heartbeat_at": 1796360677,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15110-1796346662-p1549012-c336e5ea",
+  "lease_until": 1796397277,
+  "pid": 1549012,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796346662,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15110",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15110"
+}
