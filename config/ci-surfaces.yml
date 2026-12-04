@@ -220,7 +220,8 @@ version: 1
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
 # delta over `origin/main` is ONE added `core` registration — `set(fast_pool(head)) -
-# set(fast_pool(main))` returns `['test_15170_record_tenant_count']`, and the reverse returns `[]`. The three `core` rows an earlier cut
+# set(fast_pool(main))` returns `['test_15170_record_tenant_count.py']` (`fast_pool` yields the
+# manifest's own entries, which carry the `.py`; only `push_legs` strips it), and the reverse returns `[]`. The three `core` rows an earlier cut
 # of this sentence credited to this lane (`tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py`, `tests/test_core_state_decls_11927.py`) are `main`'s: `#15125`
 # (`e297d88745`) registered the `#15097`/`#11927` pair itself, so by the time this fold ran there was
