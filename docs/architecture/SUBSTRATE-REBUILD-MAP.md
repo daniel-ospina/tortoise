@@ -314,16 +314,16 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4657`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38281` and `_file_human_approval`'s `:38323`, one line each in a file this population already
+`tortoise/sdk.py:38315` and `_file_human_approval`'s `:38357`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4549` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4657`; `sdk.py:37781` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37812`
+`:Document` retirement prose is at `:4657`; `sdk.py:37815` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37846`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38281` in `record_decision` (opening `:38261`;
-`:38280` is the `:Source` line immediately above it) and `:38323` in `_file_human_approval`
-(opening `:38301`)**), whose
+`:Document` docstring lines are `:38315` in `record_decision` (opening `:38295`;
+`:38314` is the `:Source` line immediately above it) and `:38357` in `_file_human_approval`
+(opening `:38335`)**), whose
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
