@@ -54,11 +54,11 @@ is a per-graph claim it did not measure — evidence README §4.)
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The one row where a delete is irreversible *today*. |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → declare → re-home the fleet → verified dump → tombstone → purge.** The fleet's live memory: the only row **observed growing while measured**, which is why losing it is the loss nobody can reconstruct — though the delete is not irreversible *only* here (rows 1 and 4 hold data too, and `live-v5` is writable by a live key). |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators as measured inside the app on 2026-12-03 (`structure`→`total`; its NODE count was not measured there); **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → re-home its key → verified dump → tombstone → purge.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0.0 MB` in the issue's table (a byte figure, not a node count); **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
-Two rows are **not** in this table because they are not graphs: the bare
+One row is **not** in this table because it is not a graph: the bare
 `g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
 namespace, and no code mints an id as a name (PR `#15141`, §"two namespaces and one id").
 
@@ -115,7 +115,7 @@ a choice that is expensive; it is a choice whose fidelity nobody has measured.
 
 1. **The canonical graph is `org_{org_id}`** — the namespace the org-wide write path already
    opens — and the control plane must **declare** it rather than derive something else. One
-   name, one place, no migration, no deletion.
+   name, one place, no tenant-data migration, no deletion.
 2. **The retired set is the three custom test graphs** (`live-v4`, `live-v5`,
    `acl-verify-20261027`), retired by the product's own **tombstone → verify → purge** path,
    in the order §4 gives, each **only after a verified dump** and a **verified re-home** of
@@ -218,7 +218,12 @@ retirement rests on.
 #            ⚠️ AND INTERPRET A MISMATCH: Step 0 runs BEFORE the freeze and a direct write verb
 #            still lands on a frozen graph, so on a graph with a live writer the sum can differ
 #            from `count(n)` on a CORRECT dump. If Step 1's `total` is still moving, a mismatch
-#            means the graph moved — re-take. With `total` unchanged, it means the wrong source.
+#            means the graph moved — re-take. With `total` unchanged, it means the wrong source —
+#            EXCEPT ACROSS STEP 2: the promotion carries the org's `:OnboardingState` node and its
+#            step edges into the promoted namespace (a NODE, not a Point, so `structure.total` does
+#            not move — `hosted_api.promote_graph`'s `onboarding_state.reason: "copied"`), so a dump
+#            taken BEFORE step 2 must not be compared by `count(n)` against a graph that has been
+#            promoted since. Re-take the dump, or scope the count to Points.
 #         ⛔ Step 5 DELETES the per-GRAPH prefixes — copy those dumps out of the
 #            product's pool first (Step 5 carries the requirement). `backups/{ORG}/default/…`
 #            is not reachable that way: a default graph can never become a tombstone.
@@ -227,8 +232,9 @@ retirement rests on.
 #    organizations.graph_name (= team_{ORG}) plus the active `graphs` rows, so the
 #    86 MB namespace the tenant actually writes to is NOT in its list until step 2 lands.
 #    ⛔ And the sweep CANNOT take it even by asking: `run_backup_sweep` has no target
-#       argument (backup_sweep.py:3014-3024) and its list is `_sweep_graph_list` +
-#       `graph_metadata` (:1666-1691), so a namespace with NO row has no entry at all.
+#       argument (backup_sweep.py:3014-3024) and its list is `_sweep_graph_list`
+#       (`backup_sweep.py:1648`) plus `graph_metadata` (`supabase_control.py:4445`, called at
+#       `backup_sweep.py:1302`), so a namespace with NO row has no entry at all.
 #       The by-name copy is `hosted_backup.create_backup(proj, registry, storage,
 #       org_id=ORG, graph_name="org_{ORG}")` (hosted_backup.py:2378) — the same function
 #       the sweep itself calls (backup_sweep.py:2194). Omitting `graph_id` keeps the
@@ -297,7 +303,7 @@ needed, never a licence to call a moving copy verified. That re-taken dump, not 
 copy, is the artifact Step 0's gate names and the one the tombstone rests on — post-cut for
 every graph that still has a live key bound to it, and post-freeze for §5.4's row 2.
 
-### Step 2 — DECLARE the canonical namespace (one org, no data moved)
+### Step 2 — DECLARE the canonical namespace (one org, no tenant data moved)
 
 Make the org's default pointer — and the row that ends up `kind='default'` — name
 `org_{ORG}`, the string `_data_graph_name` already opens, so **no DATA-PLANE read or write
@@ -311,8 +317,14 @@ quota-visible, not a data change. ⛔ The ACL is the
 fourth leg and it does **not** follow yet — see the verify below. ⛔ **And the RECORD tenant
 does change with the row**: a promotion moves `default_graph_id` to the promoted row's id,
 so an org-wide credential's record writes start filing under the NEW graph while every
-pre-step-2 row stays under the old id (`hosted_api.promote_graph`'s docstring — *nothing is copied,
-moved or replayed*).
+pre-step-2 row stays under the old id. ⛔ **The promotion DOES carry one thing, and the same docstring
+says so on its next bullet**: the org's `:OnboardingState` node and its completed-step edges are
+org-level state stored in the DEFAULT graph, so `hosted_api.promote_graph` carries them into the
+promoted namespace (`hosted_api._carry_onboarding_state` → `onboarding.copy_org_state`) and reports
+`onboarding_state: {migrated: true, reason: "copied", from, to, steps}`. The docstring's *"nothing is
+copied, moved or replayed"* is scoped to **captures in flight at the switch** — the bullet after it is
+this carry. What does not move is TENANT data: the demoted graph keeps its own copy and no Point
+changes graph.
 
 **Do this by minting the canonical row and promoting it — never by rewriting the default
 row's namespace in place.** An in-place edit would strip `team_{ORG}` of its only row, drop
@@ -535,7 +547,8 @@ not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone �
 path that knowingly keeps the bytes** — and it is the ONE row whose dump may precede step 2,
 which §4's gate allows only because the gate bars a tombstone on a copy taken while something
 still writes: `census.json`'s `declared_keys` bind every live key to `live-v4` or `live-v5`, so
-`team_{ORG}` has no writer left once step 1's freeze lands, and its copy is taken and verified
+**no live key is bound to `team_{ORG}` at all** — that binding, not step 1's freeze, is the ground
+(the freeze stops only the capture handler, §4 Step 1) — and its copy is taken and verified
 then rather than after a credential cut there is no key to make. Erasing it needs an
 operator decision recorded on `#15138`, never a hand drop. Naming this is deliberately part of
 the plan: it is the difference between "we retired it" and "we deleted it and no row was there

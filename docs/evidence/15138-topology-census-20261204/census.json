@@ -1,7 +1,7 @@
 {
  "api": "https://api.premiselabs.co",
  "cannot_measure_here": [
-  "GRAPH.LIST \u2014 refused to a per-graph tenant key (#11113), so the server-wide graph population is not enumerable from this box",
+  "GRAPH.LIST \u2014 not attempted from this box: no surface here exposes a store-wide graph list to a tenant key (raw Cypher `tortoise_query` is archived, `GET /v1/graphs` 403s, and MCP `section=\"graphs\"` lists only this account's namespaces), so the server-wide graph population is not enumerable from this box",
   "Supabase control plane \u2014 `tools/graph_topology_census.py` is `#15141`'s file and is absent at this head, so the tool cannot run here at all (Python exits 2, `can't open file`); on a tree carrying `#15141` it refuses with exit 2 for a DIFFERENT reason \u2014 no Supabase control plane configured. The two `2`s are not one measurement",
   "per-graph BYTES \u2014 GRAPH.MEMORY USAGE needs the store handle; the hosted surface exposes no per-graph memory read"
  ],

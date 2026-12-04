@@ -21,8 +21,8 @@ the tool's own refusal rather than with a claim, and then to measure the subset 
 key *can* measure — because that subset turns out to contain the fact the decision
 turns on.
 
-⛔ **That file is `#15141`'s, not this PR's.** Run at this PR's head (or on `main`) the
-command below exits **2 for a different reason** — Python's own
+⛔ **That file is `#15141`'s, not this PR's.** Run at this PR's head (or on `main`),
+`uv run python tools/graph_topology_census.py` exits **2 for a different reason** — Python's own
 `can't open file '…/tools/graph_topology_census.py': [Errno 2] No such file or directory`
 — which is **not** the refusal in the table. The refusal was captured on a tree with
 `#15141` applied, and the two `2`s must not be read as one measurement.
@@ -32,7 +32,7 @@ command below exits **2 for a different reason** — Python's own
 | surface | status | verbatim reason |
 |---|---|---|
 | `tools/graph_topology_census.py` | **refused, exit 2** | `no Supabase control plane configured — the census compares the store against the CONTROL-PLANE sweep set, so a registry/embedded deployment has nothing to compare` |
-| `GRAPH.LIST` (server-wide population) | **refused** | a per-graph tenant key is refused `GRAPH.LIST` (`#11113`), so the store-wide graph list is not enumerable from a tenant key |
+| `GRAPH.LIST` (server-wide population) | **not attempted** | no surface here exposes a store-wide graph list to a tenant key: raw Cypher (`tortoise_query`) is archived (`tortoise/tool_registry.py:306`), `GET /v1/graphs` 403s (`GRAPH_LISTING_VIA_SESSION`), and MCP `section="graphs"` lists only this account's namespaces |
 | `GET /v1/graphs` (control-plane rows) | **403** | `GRAPH_LISTING_VIA_SESSION` — *"This REST endpoint lists an account's graphs from a signed-in session, so an API key cannot call it"* |
 | `GET /v1/graphs/{id}/packs` (per-graph metadata) | **403** | `dashboard_login_disabled` — *"API-key dashboard login is disabled for this team"* |
 | `fly ssh console -a tortoise-y4mjjq` (how the issue's table was measured) | **unavailable** | no `fly`/`flyctl` on this box |
@@ -70,8 +70,9 @@ is the id being read as a name.
 
 ### 2. The declared rows, as the key surface answers them
 
-`GET /v1/team/keys` (this key holds `keys:manage`) returns 12 keys, 4 of them live and
-graph-bound:
+`GET /v1/team/keys` (answered because this key is **legacy full-access** — `delegation_depth IS NULL`
+and `scopes == []`, the owner class, so `_require_keys_manage` passes it; it does **not** hold
+`keys:manage`) returns 12 keys, 4 of them live and graph-bound:
 
 | key | `graph_id` | scopes | created | last used |
 |---|---|---|---|---|
@@ -114,7 +115,8 @@ of the three intermediate readings is the **console output of its own invocation
 the instant beside it is the minute-resolution mark the operator recorded for that run, whose
 own sub-minute stamp was lost with the output. Each run's report DID carry that stamp: the
 probe sets `measured_at` once per run, before the first request
-(`probes/census_via_hosted.py:172`), and prints the whole report once at the end. What the
+(`probes/census_via_hosted.py:174`, `report["measured_at"]`), and prints the whole report once at
+the end. What the
 file adds is those marks and the arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
@@ -202,8 +204,10 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
    promoted (`_default_graph_name` → `None`, `#10180`). So the product *writes* to
    `org_3326…` (86 MB) while the row *declares* `team_3326…` (36 MB) — the pre-#3543
    spelling, which no data migration rewrote.
-2. **`live-v4` is the fleet's live memory, not residue.** Retiring it without a dump is
-   the only irreversible action on the board.
+2. **`live-v4` is the fleet's live memory, not residue.** Retiring it without a dump is the only
+   retirement on the board that destroys a graph **still taking writes** — it is not the only
+   irreversible one: `live-v5` holds **7,388 Points**, so retiring *it* without a dump loses data
+   too. What is unique to `live-v4` is that it is a live write target and growing while measured.
 3. **Nothing on this box can enumerate blind spots.** `org_3326…`'s 86 MB is visible only
    because it appears in the MCP listing; a namespace that appears in neither that list
    nor the control plane is still invisible from here. `tools/graph_topology_census.py`

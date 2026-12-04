@@ -12,7 +12,9 @@ refuses outright —
     against the CONTROL-PLANE sweep set, so a registry/embedded deployment has
     nothing to compare
 
-— and `GRAPH.LIST` is refused to a per-graph tenant key (`#11113`). So the full
+— and no surface here exposes a store-wide graph list to a tenant key (raw Cypher
+`tortoise_query` is archived, `GET /v1/graphs` 403s, and MCP `section="graphs"`
+lists only this account's namespaces), so `GRAPH.LIST` is not attempted. So the full
 store-wide census cannot run here, and the honest answer to "which graph holds
 what" is a table that says, row by row, WHAT WAS MEASURED and WHY THE REST WAS NOT.
 
@@ -173,8 +175,11 @@ def main(argv: list[str] | None = None) -> int:
         "api": base,
         "source": "GET /v1/team/keys + MCP tortoise_graph_overview",
         "cannot_measure_here": [
-            "GRAPH.LIST — refused to a per-graph tenant key (#11113), so the "
-            "server-wide graph population is not enumerable from this box",
+            "GRAPH.LIST — not attempted from this box: no surface here exposes a "
+            "store-wide graph list to a tenant key (raw Cypher `tortoise_query` is "
+            'archived, `GET /v1/graphs` 403s, and MCP `section="graphs"` lists only '
+            "this account's namespaces), so the server-wide graph population is not "
+            "enumerable from this box",
             "Supabase control plane — `tools/graph_topology_census.py` is `#15141`'s file and "
             "is absent at this head, so the tool cannot run here at all (Python exits 2, "
             "`can't open file`); on a tree carrying `#15141` it refuses with exit 2 for a "
