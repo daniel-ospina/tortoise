@@ -29,9 +29,12 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    on purpose — `CREATE ROLE tortoise_record_app NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB
    NOCREATEROLE` (`supabase/migrations/20261025000001_record_tenancy_role_and_guc.sql:113-114`) — and
    says why: *"Granting the role `LOGIN` and setting its password is an OPERATOR act, done once"*
-   (`:76-78`), recorded in `docs/infra-runbook.md` → `## Secrets Matrix`, whose step 1 is exactly
-   `ALTER ROLE tortoise_record_app LOGIN` (`docs/infra-runbook.md:5827-5844`; that box's role was
-   granted it on 2026-10-26, `#9548`). So step 2's `psql -U tortoise_record_app` and step 4's DSN are
+   (`:76-78`), recorded in `docs/infra-runbook.md` → `### The record's connecting role`
+   (`:5800`), whose step 1 — "Give the role a login credential, once, out of band" (`:5827`) — runs
+   `ALTER ROLE tortoise_record_app LOGIN` at `:5844`; that box's role was
+   granted it on 2026-10-26, `#9548`. ⛔ Not `## Secrets Matrix` (`:4743`): that is the
+   table of secret NAMES, and the procedure lives under the heading above it — the migration's own
+   decision text names that same section. So step 2's `psql -U tortoise_record_app` and step 4's DSN are
    only reachable **after** that one operator step — on a migrations-only database the first fails with
    `FATAL: role "tortoise_record_app" is not permitted to log in`. The tables, constraints, role and
    policies above really are the shipped ones; the CREDENTIAL is not, and cannot be, since a password
@@ -117,7 +120,8 @@ resident: G)` (the `node rows` and `graph resident` fields only when the census 
 `node_identity` / `--graph-resident` was supplied, both of which the invocations in §4 and §5 do), so a
 reader who runs the tool today sees **three** more fields than the `scoped rows: 2  (unscoped rows:
 0)` line above and than the `scoped rows: 0  (unscoped rows: 0)` line in §5. `node rows` is the one
-reading comparable to `graph resident` — `node_identity` holds exactly one row per node — while
+reading comparable to `graph resident` — `node_identity` holds one row per node **of the six labels
+it indexes** (its CHECK, `supabase/migrations/20261012000001_record_event_stream.sql:55`) — while
 `data rows, all data tables` sums ≈2 rows per node plus one per edge, which is why the shortfall
 warning is keyed on the former and the latter is labelled as a row sum (#15176 review P3).
 
@@ -131,8 +135,11 @@ RECORD-GAP — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c9d1a
 exit 3
 ```
 
-`--graph-resident 1` is the graph's node count for the tenant, supplied by the caller — the tool
-counts the record and has no graph handle (`README.md` §5). Without it the same empty record is
+`--graph-resident 1` is the count the CALLER takes from the graph, over the six labels `node_identity`
+indexes and counting each node ONCE (see `README.md` §5 for the query). ⛔ Not "the graph's node
+count": an all-labels count over-states this reading (a `:Tag` or `:Document` node has no identity
+row, so the shortfall warning fires on a COMPLETE record) and a per-label sum of the six also
+over-states it, once per multi-label node. Without it the same empty record is
 `EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
 
 ## What this proves, and what it does not

@@ -336,6 +336,13 @@ and the record's connecting role is documented under `## Secrets Matrix` at `doc
 # shortfall warning goes silent — and a tenant with no Point at all yields `0`, which reads
 # as "the graph is empty too". `:GraphEvent` is absent from `node_identity` by design
 # (`tortoise/event_record.py:38`), so a label-agnostic `MATCH (n)` over-counts instead.
+# ⛔ AND THE FORM MATTERS, NOT ONLY THE LABEL SET: `labels(n)[0] IN (…)` counts each node
+# ONCE, which is what `node_identity` does. A per-label SUM — six separate
+# `MATCH (n:Point) count(n)` calls added up — counts a multi-label node once per label
+# (`(n:Point:Object)` is a real stored shape, `tests/test_sdk.py:504-507`), so it
+# OVER-states the population and fires the shortfall warning on a COMPLETE record.
+# `tortoise/cache_eviction.py:956-980` states the same rule for the same reason and
+# names `sum(resident_counts().values())` as the mistake to avoid.
 # ⛔ `<graph>` there is a STAND-IN for the graph's name, not shell syntax: inside
 # `$( )` a `<` is a REDIRECT, so a pasted `$(<…>)` fails with "no such file" rather
 # than looking anything up.

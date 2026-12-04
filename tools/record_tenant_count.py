@@ -73,9 +73,9 @@ Exit codes
     5  EMPTY-SCOPE-UNJUDGED: the record is empty and NO residency was given, or
        the graph is empty too. Its own code on purpose — see `EXIT_UNJUDGED`:
        exit 0 must never mean "not measured" on an eviction precondition
-    2  usage: a tenant half was empty, `--graph-resident` was negative, or
-       `record_dsn()` REFUSED the DSN it was given (a typo'd scheme, a hostless
-       paste, raw whitespace)
+    2  usage: a tenant half was empty, `--graph-resident` or
+       `--statement-timeout` was negative, or `record_dsn()` REFUSED the DSN it
+       was given (a typo'd scheme, a hostless paste, raw whitespace)
     1  the record could not be read — a connect or posture refusal, a statement
        error or timeout, or an armed deployment with no Postgres driver installed
 
@@ -211,15 +211,21 @@ def _build_parser() -> argparse.ArgumentParser:
                    metavar="N",
                    help="how many nodes the GRAPH holds for this tenant, "
                         "counted over the SIX RECORDED LABELS ONLY "
-                        "(Point, Event, Subject, Object, Source, Session). "
-                        "Supplying it turns the count into a verdict "
-                        "(`RECORD-GAP` when the graph has rows and the record "
-                        "has none); omitting it leaves an empty record "
-                        "UNJUDGED rather than calling it healthy. A count over "
-                        "ALL labels is NOT the same operand: `node_identity` "
-                        "carries no row for `:Tag`/`:Document`, so an "
-                        "all-labels figure fires the completeness warning on "
-                        "a complete record.")
+                        "(Point, Event, Subject, Object, Source, Session) "
+                        "and counting each node ONCE, by its FIRST label: "
+                        "`MATCH (n) WHERE labels(n)[0] IN [...] RETURN "
+                        "count(n)`. Supplying it turns the count into a "
+                        "verdict (`RECORD-GAP` when the graph has rows and the "
+                        "record has none); omitting it leaves an empty record "
+                        "UNJUDGED rather than calling it healthy. ⛔ The FORM is "
+                        "load-bearing, not only the label set: an all-labels "
+                        "count over-states this reading (`node_identity` has no "
+                        "row for `:Tag`/`:Document`), and a per-label SUM of the "
+                        "six over-states it too, once per multi-label node "
+                        "(`(n:Point:Object)` is a real shape) — "
+                        "`cache_eviction.py:956-980` states the same rule for the "
+                        "same reason. Either over-statement fires the "
+                        "completeness warning on a COMPLETE record.")
     p.add_argument("--json", action="store_true",
                    help="one JSON object on stdout (for a scheduled runner)")
     p.add_argument("--connect-timeout", type=int, default=None,
@@ -596,9 +602,14 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
         # P3 — `if bound_ms:` made `--statement-timeout 0` a SILENT bypass in
         # text and `--json` alike).
         lines.append(
-            "  ⚠️ NO SCAN BOUND: `--statement-timeout 0` was passed, so every "
-            "`count(*)` above ran without a statement timeout. The connect "
-            "bound does not bound a scan.")
+            "  ⚠️ NO SCAN BOUND: `--statement-timeout 0` was passed, so THIS "
+            "TOOL installed no statement timeout on the `count(*)` scans "
+            "above. ⛔ That is a statement about what this run set, not about "
+            "the session's effective timeout: `_default_connect` PRESERVES the "
+            "operator's own startup options (`record_writer.py:1163-1170`), so "
+            "a DSN carrying `options=-c statement_timeout=5000` still bounds "
+            "them and was not read here. The connect bound does not bound a "
+            "scan.")
     width = max((len(t) for t in result["tables"]), default=0)
     for table, scoped in sorted(result["tables"].items()):
         raw = result["tables_raw"].get(table, 0)

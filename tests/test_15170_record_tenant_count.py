@@ -788,11 +788,13 @@ def test_a_tool_only_diff_selects_this_pin():
 def test_every_exit_code_is_pinned_as_the_digit_a_shell_consumer_acts_on():
     """⛔ The DIGITS, not the module's own names.
 
-    Every other assertion in this file is `assert rc == rtc.EXIT_GAP`, and the
-    constants live in the module under test, so collapsing them was invisible:
-    measured by review, `EXIT_GAP = EXIT_OK` and `EXIT_NOT_ARMED = EXIT_OK`
-    satisfied `:226`, `:309`, `:409` and `:463` (26 passed) — while only
-    `EXIT_UNJUDGED` was genuinely pinned, by `assert rc != rtc.EXIT_OK`.
+    The exit-code assertions elsewhere in this file compare the return value
+    against a constant that lives in the module UNDER TEST, so a collapse was
+    invisible: measured on `origin/main` (27 tests), `EXIT_GAP = EXIT_OK` and
+    `EXIT_NOT_ARMED = EXIT_OK` left every one of them green (`27 passed`), while
+    only `EXIT_UNJUDGED` was genuinely pinned, by `assert rc != rtc.EXIT_OK`.
+    The `EXIT_OK` assertions do not help either — a collapse makes those
+    trivially true.
 
     That matters most for `RECORD-GAP`: it is the verdict a shell consumer of the
     documented `if …; then evict; fi` shape acts on, so collapsing it onto 0 arms
@@ -892,10 +894,30 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
         "an unbounded census must not be indistinguishable from a bounded one",
         out)
 
-    # …and the bound really was not installed.
+    # ⛔ …AND THE DEFAULT MUST NOT SAY IT. The arm above pins presence only, so a
+    # one-line "simplification" of the guard to `if "statement_timeout_ms" in
+    # result:` printed `NO SCAN BOUND` on EVERY run — including the default,
+    # bounded one — with all 30 tests green (measured in a scratch copy by the
+    # review). That is a false statement about the invocation, on the path an
+    # operator runs by default, in the tool whose thesis is "never turn a
+    # not-measured into a zero".
+    # (`armed` accumulates statements across calls in one test, so the
+    # "no set_config ran" check below has to sit BETWEEN the two runs.)
+
+    # …and the bound really was not installed by the unbounded run above.
     assert not [s for s, _p in armed["conn"].statements
                 if "statement_timeout" in s], (
         "`0` must mean NO bound, so no set_config may run")
+
+    _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
+         graph_resident=1)
+    bounded = capsys.readouterr().out
+    assert "NO SCAN BOUND" not in bounded, (
+        "a census that DID install the default bound must not claim it did not",
+        bounded)
+    assert [s for s, _p in armed["conn"].statements
+            if "statement_timeout" in s], (
+        "the default run must have installed the bound it does not disclaim")
 
     # ⛔ A NEGATIVE bound is a usage error, not a Postgres error dressed up as
     # "the record could not be read". argparse raises `SystemExit(EXIT_USAGE)`
