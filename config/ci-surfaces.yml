@@ -563,9 +563,12 @@ version: 1
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
-# ⛔ THE EMISSION LAST MOVED at `#13989`'s landing (`e525e5995d`, `#15135`), which added
+# ⛔ ONE LANDING IN THIS SERIES MOVED THE EMISSION: `#13989`'s (`e525e5995d`, `#15135`), which added
 # `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
-# `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
+# `792.5 / 792.6` to `792.8 / 792.7` — ⛔ and it is NOT the last move: `main` has landed twice more
+# since (`push_legs()` over `82abff1638`'s manifest gives `six at 793.7 / six at 793.8`, the figure
+# the sentence below states at this head), so this paragraph is the TRACED HISTORY of the series and
+# never a claim about where `main` sits today; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
@@ -11144,8 +11147,10 @@ surfaces:
   # model call, no provider key.
   - test_5058_provider_silent_cost.py
   # Registered at all because an unlisted file reds the required `manifest-integrity` leg (#1262)
-  # AND is selected by no shard (#1349/#2938) — measured on `origin/main` after #15176 landed
-  # (`c6d6ac1b56b6`, the file is byte-identical there and registered nowhere):
+  # AND is selected by no shard (#1349/#2938) — measured on `origin/main` (`82abff1638`, i.e. after
+  # #15176 landed; the file is byte-identical to THIS head there and registered nowhere) — ⛔ NOT at
+  # `c6d6ac1b56b6`, `#15176`'s own landing: `#15196` added 128 lines and removed 6 to that file
+  # afterwards, so the landing's tree is not the tree this reading was taken on:
   # `tools/ci_selection.py --integrity` printed
   # `❌ manifest drift: ['test_15170_record_tenant_count.py']`. Hermetic: it drives the tool over
   # hand-built count fixtures and a stubbed connection scope — no DB, no graph, no docker, no network,

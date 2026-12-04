@@ -157,14 +157,6 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`; `grep -nF 'D10: a document is a ``:Source``, not a'` returns the line ABOVE the
     # `:Document` one, which is how the +35-instead-of-+36 arithmetic was introduced and never caught).
     # Pinned by CONTENT on the line that carries `:Document`, so the next re-measure by that phrase reds.
-    # ⛔ AND +80 MORE AT `#15158` (`8b19a388`: `_summarize_structure`'s split, 88+/8- in `sdk.py`),
-    # which landed on `main` ABOVE every `sdk.py` address in this block and rotated all seven rows at
-    # once — measured, not inferred: `git show 8b19a388^:tortoise/sdk.py | sed -n 38315p` IS the
-    # `:Document` line and the same fragment is `:38395` at `8b19a388`, so the +80 is that PR's net
-    # insert and nothing else. Re-derived BY CONTENT (each fragment grepped in `tortoise/sdk.py`), the
-    # rotation being uniform is a CHECK on the re-derivation, never the method: 38315→38395,
-    # 38357→38437, 37815→37895, 37846→37926, 38295→38375, 38314→38394, 38335→38415, and
-    # `_BLOCKERS`' `35959`→`36039` (same file, same insert).
     # ⛔ AND THE WHOLE BLOCK BELOW ROTATED +51 AT #15076/#15109 — THREE causes, re-measured at the
     # merged head. `main` carried +13 un-repaired (`#15117`'s `sdk.py` additions; the required
     # `test (a)` shard was red on `main` for exactly that) and #15142 has since re-derived it; the
