@@ -1550,9 +1550,8 @@ def test_the_SUM_coalesces_a_None_from_the_NON_VACUITY_arm_too(monkeypatch):
     `evicted_by_this_run` is `(getattr(report, "removed", 0) or 0) + (held.get("removed")
     or 0)`. The row above pins the FIRST coalesce; this one pins the second, for a
     non-vacuity arm that reports `None` where a number belongs. Both must coalesce, or
-    the sum raises `TypeError` — which `main()`'s stage-block handler converts to
-    **exit 3** with `could_not_measure` (`tools/projection_eviction_shadow.py:1949`),
-    so the report carries only the stages that completed and no `A_seam` stage at all.
+    the sum raises `TypeError` — measured: with this coalesce dropped, this row fails
+    with `TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'`.
     `gone` is NON-EMPTY here on purpose: with nothing gone the
     call site never reaches `_non_vacuity`, and patching it would be dead code — the
     trap the no-`removed` row documents.
