@@ -13263,15 +13263,26 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # — `zero differing` and `compare EQUAL to `main`'s` appear only inside a masked QUOTED record of
     # the deleted spelling. A self-consistency arm whose zero half reads nothing live is a no-op
     # gate: it returns `None` on every block, which is the class this very comment block records.
-    # The live vocabulary is the three alternatives below, each scoped to the POOL/`surfaces`
+    # ⛔ CORRECTED (measured 2026-12-04 at this head, against #15198's block): that is true of
+    # `zero differing` and FALSE of `compare EQUAL to `main`'s`, which has ONE live unmasked match at
+    # offset 52612 — the per-key `durations` sentence. That live match is exactly what
+    # `_zero_delta_subject_is_durations` exists to attribute; the claim above is narrowed to the
+    # literal it holds for rather than dropped, because the sentence it corrected WAS the reason the
+    # arm had been quiet.
+    # The live vocabulary is the alternatives below, each scoped to the POOL/`surfaces`
     # subject so the TRUE `durations` readings ("the two `durations` maps are IDENTICAL row for row",
     # "`durations` is UNCHANGED") stay accepted.
     # ⛔ A `zero\s+differing` ALTERNATIVE STOOD HERE AND IS DELETED ON PURPOSE (review cycle 11,
     # P2): it was SUBJECT-BLIND, so its only distinct match in the whole suite was a FALSE RED —
     # "every `durations` row, value by value, zero differing" is TRUE at this head (the key-set
     # symmetric difference is empty) and it refused it. Neutralising it reddened NOTHING anywhere,
-    # so it bought no coverage; the pool-scoped `zero … differing` alternative below catches every
-    # shape it could and does not red true prose.
+    # so it bought no coverage.
+    # ⛔ BUT THE REPLACEMENT MUST CARRY `surfaces` TOO, and did not (measured 2026-12-04): the
+    # `zero … differing` alternative below was scoped to `(?:fast_pool|pool)` only, so
+    # "the surfaces, zero differing" and "every surface list, zero differing" were ACCEPTED — a
+    # FALSE PASS, and a coverage REGRESSION against `main`, whose subject-blind version refused both.
+    # `surfaces` is a genuinely false subject at this head (one added `core` row), so it belongs in
+    # the subject class. The replacement therefore catches every shape the deleted branch did.
     # ⛔ AND THE DEFAULT ALTERNATIVE MUST OPEN THE PATTERN: a leading `|` left behind by this
     # deletion is an EMPTY alternative, which matches at offset 0 and makes the arm a permanent
     # red. That is why the line below carries no pipe.
@@ -13291,7 +13302,7 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # cannot escape.
     r"compares?\s+EQUAL\s+to\s+`main`'s"
     r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}(?:IDENTICAL|identical)\b[^.\n]{0,30}(?:to\s+`main`'s|row\s+for\s+row)"
-    r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}zero\s+(?:\w+\s+){0,2}differing"
+    r"|(?:surfaces?|fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}zero\s+(?:\w+\s+){0,2}differing"
     r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}value-for-value\s+`main`'s"
     # ⛔ THE BLOCK'S OWN NEGATED SENTENCE, read in the FALSE direction (review cycle 11, P2): the
     # block states `THE TWO POOLS ARE NOT EQUAL`, so DROPPING the `NOT` states the zero-delta claim —
@@ -13355,8 +13366,23 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # ⛔ …AND THE GAP IS WORD-BOUNDED, because a bare `[^.\n]{0,40}` let "NO POOL SIZE, NO ROW
     # COUNT" read as a pool claim about ROW COUNT (measured: it reded the live block, a false red).
     # `(?:\w+\s+){0,3}` cannot cross the comma in "SIZE,", so the negation must sit on the pool.
-    r"|(?:fast_pool|pool)\s+(?:(?!and\b|or\b|nor\b)\w+\s+){0,3}NO\b\s+(?:\w+\s+){0,3}rows?"
+    r"|(?:fast_pool|pool)\s+(?:(?!and\b|or\b|nor\b)[\w`]+\s+){0,3}"
+    r"(?:gains?|gained|has|have|carries?|holds?|adds?|shows?)\s+"
+    r"(?:(?!and\b|or\b|nor\b)[\w`]+\s+){0,3}NO\b\s+(?:(?:\w+|`\w+`)\s+){0,3}(?:rows?|registrations?)"
     r"(?!\s+in\s+(?:(?:that|the)\s+(?:`?\w+`?\s+)?map\b|`?durations`?))"
+    # ⛔ `registrations?` IS IN THE NOUN CLASS BECAUSE `rows?` ALONE MISSED IT (measured 2026-12-04,
+    # found by an independent reviewer): the block's own vocabulary says a registration is not a row,
+    # and `_DELTA_CLAIM_RE` deliberately EXCLUDES the negated count (`(?!no\b|zero\b|none\b)`) on
+    # the stated ground that the ZERO family reads it. It did not — so "the pool gains NO `core`
+    # registration" was matched by NEITHER family and the self-contradiction shipped GREEN. The
+    # backticked-token gap is the same defect one token over: `[\w]` cannot cross the backticks in
+    # `\`core\``, so the noun was unreachable even for `rows?` in that spelling.
+    # ⛔ AND THE DELTA VERB IS BACK IN, having been removed for a reason that no longer holds
+    # (measured 2026-12-04): with the noun widened to `registrations?` and no verb, TRUE live prose
+    # — "so a `tier1`-only file is in the pool with NO registration at all" — was refused, because
+    # the POOL there is not the subject of any delta. The verb is what makes the negation a claim
+    # about what the pool GAINED; the earlier objection to a verb list ("enumerating `gains|has|…`
+    # left `shows`/`gained` accepted") is answered by spelling that list out, not by dropping it.
     # ⛔ AND THE TWO SPELLINGS THAT STILL SAID ZERO WITHOUT THE WORD `NO` (review cycle 12, P3,
     # measured): "the pool is `main`'s, row for row" and "the pool gains zero rows" are both FALSE
     # at this head and BOTH were ACCEPTED — the `IDENTICAL` alternative needs its adjective, so
@@ -13455,31 +13481,46 @@ _DELTA_CLAIM_RE = re.compile(
     r"|set\(fast_pool\(head\)\)\s*-\s*set\(fast_pool\(main\)\)`?\s+returns", re.IGNORECASE)
 
 
-#: How far back from a zero-delta match its SUBJECT is read. Generous enough to cross a per-key
-#: enumeration (`durations`, `durations_floors`, `tier1`, … `on_demand` each compare EQUAL …) and
-#: narrow enough not to reach back into a previous sentence.
-_ZERO_SUBJECT_WINDOW = 400
+#: The ONE alternative that can read a `durations` sentence, because it is the only one that does not
+#: OPEN with its subject. Every other alternative begins `(?:surfaces?|fast_pool|pool)` and is
+#: therefore pool-scoped by construction, so its claim is never attributed — attributing it was a
+#: FALSE PASS: the claim's own subject sits AT the match start, outside any lookback window, so an
+#: earlier `durations` mention in the block excused a genuine pool claim (measured 2026-12-04,
+#: `… `durations` is `main`'s. the pool difference is empty.` → accepted).
+_SUBJECT_BLIND_ALT_RE = re.compile(r"compares?\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+
+
+#: The clause separators that bound a subject-attribution window. A SENTENCE boundary, not a fixed
+#: character count: a 400-char window was measured to do BOTH wrong things — it reached back across
+#: `\`. \`` into an unrelated earlier sentence (a FALSE PASS, above) and it fell short of a long
+#: per-key enumeration (a FALSE RED: the same TRUE `durations` sentence padded to 576 chars was
+#: refused, because with no subject token in the window both indices were `-1`).
+_SUBJECT_CLAUSE_SEPARATORS = (".", ";", "\n")
 
 
 def _zero_delta_subject_is_durations(text: str, start: int) -> bool:
-    """True when the clause carrying the zero-delta claim at `start` is ABOUT `durations`.
+    """True when the CLAUSE carrying the zero-delta claim at `start` is ABOUT `durations`.
 
     A zero-delta claim about `durations` is TRUE at this head (the key-set difference is empty in
     both directions) and must not red; the SAME words about the pool or `surfaces` are FALSE (this
-    lane registers a `core` row). The first alternative of `_ZERO_DELTA_CLAIM_RE` is
-    subject-blind, so the subject is attributed here rather than by scoping the pattern.
+    lane registers a `core` row). The `compares? EQUAL` alternative is subject-blind, so the
+    subject is attributed here rather than by scoping that pattern.
 
-    ⛔ MEASURED, twice, that a regex cannot do this (2026-12-04, against `main`'s own block):
-    excluding `durations` from the pattern's gap fails because the gap may begin AFTER the subject
-    tail — the live sentence ends with `durations_held_equal` and `on_demand` each compare EQUAL
-    to `main`'s, and every spelling of `durations` in that tail is followed by `_`, which
-    `\bdurations\b` does not match. Attribution over a WINDOW cannot be escaped that way:
-    whichever subject family occurs LAST before the claim owns it.
+    ⛔ MEASURED, THREE ways, that the pattern alone cannot do this (2026-12-04, against #15198's
+    block). Excluding `durations` from the pattern's gap fails because the gap may begin AFTER the
+    subject tail — the live sentence ends with `durations_held_equal` and `on_demand` each compare
+    EQUAL to `main`'s, and every `durations` spelling there is followed by `_`, which
+    `\\bdurations\\b` does not match. Requiring a `surfaces`/pool subject instead LOSES the
+    subject-less form (`it compares EQUAL to `main`'s`), which the pinned-fixture corpus refuses on
+    purpose. And a fixed-width window is wrong at both ends (see
+    `_SUBJECT_CLAUSE_SEPARATORS`). Attribution over the CLAUSE cannot be escaped that way:
+    whichever subject family occurs LAST in the clause owns it.
     """
-    window = text[max(0, start - _ZERO_SUBJECT_WINDOW) : start]
-    last_durations = max((m.start() for m in re.finditer("durations", window)), default=-1)
+    cut = max((text.rfind(ch, 0, start) for ch in _SUBJECT_CLAUSE_SEPARATORS), default=-1)
+    clause = text[cut + 1 : start]
+    last_durations = max((m.start() for m in re.finditer("durations", clause)), default=-1)
     last_pool = max(
-        (m.start() for m in re.finditer(r"\b(?:surfaces?|fast_pool|pool)\b", window)),
+        (m.start() for m in re.finditer(r"\b(?:surfaces?|fast_pool|pool)\b", clause)),
         default=-1,
     )
     return last_durations > last_pool
@@ -13498,9 +13539,16 @@ def _zero_delta_contradiction(header: str) -> str | None:
     # scan takes the first zero-delta spelling whose subject is the pool/`surfaces` (or unnamed).
     # Taking `.search()`'s first hit made the arm red `main`'s own true per-key sentence — the
     # false-red direction (`_zero_delta_subject_is_durations` carries the measurement).
+    # ⛔ AND ONLY THE SUBJECT-BLIND ALTERNATIVE IS ATTRIBUTED. Every other alternative opens with
+    # its subject, so its newline-relative claim is pool-scoped by construction; filtering those too
+    # allowed an unrelated earlier `durations` to excuse a genuine pool claim (measured 2026-12-04,
+    # an independent reviewer's P1).
     zero = next(
         (m for m in _ZERO_DELTA_CLAIM_RE.finditer(text)
-         if not _zero_delta_subject_is_durations(text, m.start())),
+         if not (
+             _SUBJECT_BLIND_ALT_RE.fullmatch(m.group(0))
+             and _zero_delta_subject_is_durations(text, m.start())
+         )),
         None,
     )
     delta = _DELTA_CLAIM_RE.search(text)
