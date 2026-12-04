@@ -30,6 +30,18 @@ over the same triple are two claims. The endpoint labels are deliberately NOT
 in the identity: the write door admits :Point/:Subject/:Object/:Event endpoints
 (#7902), so anchoring on `:Point` would miss a Subject/Object endpoint and
 duplicate the very edge this guards.
+
+#15147 — EVERY READ HERE IS `ro_query`, NEVER `query`
+
+All four Cypher statements in this module are READS (a menu, an outcome, an
+operator lookup and its edge count). They use `GRAPH.RO_QUERY`, because
+`GRAPH.QUERY` CREATES the graph when the key is absent — the rule `sdk.py` states
+for every read (`tortoise/sdk.py:22035`) — and because RO_QUERY refuses a write
+outright, so a future edit that turns one of these into a mutation fails loudly
+instead of silently writing (FalkorDB, *GRAPH.RO_QUERY*: "runs a read-only
+openCypher query … returns an error if the query attempts any write").
+`tools/sdk_privatise.py --check` counts an untyped `.query(` receiver as residue
+and RATCHETS that count, so `query` on `proj.g` is also a red on `surface-guard`.
 """
 from __future__ import annotations
 
@@ -265,7 +277,7 @@ def participation_roles(sdk, decision_id: str) -> dict:
     # The menu and the outcome in ONE read, so the decision node is the one the
     # menu actually points at — never a same-`id` neighbour reached by a second
     # guess (two Events can share a candidate `id`; `eventId` is the identity).
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         f"MATCH (o)-[:{PARTICIPATION_PREDICATE}]->(d:Event) "
         "WHERE d.id = $did OR d.eventId = $did "
         "RETURN coalesce(o.id, o.name), d.outcome",
@@ -282,7 +294,7 @@ def participation_roles(sdk, decision_id: str) -> dict:
         # No menu (an empty decision, or an id that is not one). Still read the
         # outcome: "concluded with no options" is a real record and must not be
         # indistinguishable from "no such decision".
-        found = proj.g.query(
+        found = proj.g.ro_query(
             "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
             "RETURN d.outcome LIMIT 1",
             params={"did": decision_id},
@@ -336,7 +348,7 @@ def find_operators(proj, op_type: str, source_id: str, target_id: str,
     """
     label_arm = "" if any_label else \
         "AND coalesce(op.label, '') = coalesce($label, '') "
-    rows = proj.g.query(
+    rows = proj.g.ro_query(
         # Label-free endpoints: the write door admits :Point/:Subject/:Object/
         # :Event endpoints (#7902), so a `:Point` anchor would miss a
         # Subject/Object endpoint and duplicate the edge. The op node keeps
@@ -360,7 +372,7 @@ def find_operators(proj, op_type: str, source_id: str, target_id: str,
     # predicate is dropped and the count reads OTHER points' edges
     # (`tests/test_relationships_bounded.py`). `r.idx > 0` is null for the
     # mitigation's `mitigated_by` edges, so those cannot inflate the count.
-    counts = dict(proj.g.query(
+    counts = dict(proj.g.ro_query(
         "MATCH (op:Point)-[r]->() "
         "WHERE op.id IN $ids AND r.idx > 0 RETURN op.id, count(r)",
         params={"ids": [row[0] for row in rows]},

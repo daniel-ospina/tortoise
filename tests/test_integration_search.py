@@ -427,7 +427,7 @@ class TestMigrationScript:
                 f"that gap; got {fetched.get('pointKind')!r})")
 
             # (2) no Point anywhere carries the retired spelling.
-            rows = sdk._get_proj().g.query(
+            rows = sdk._get_proj().g.ro_query(
                 "MATCH (n:Point) WHERE n.pointKind IN $kinds "
                 "RETURN n.pointKind LIMIT 5",
                 params={"kinds": [f"product-strategy:{k}" for k in promoted]},

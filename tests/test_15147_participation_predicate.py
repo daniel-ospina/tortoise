@@ -68,11 +68,30 @@ def _menu_world(sdk):
 
 
 def _edge_pairs(sdk, predicate="consideredIn"):
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         f"MATCH (a)-[r:{predicate}]->(b) "
         "RETURN coalesce(a.id, a.name), coalesce(b.id, b.eventId) "
     ).result_set
     return {(row[0], row[1]) for row in rows}
+
+
+def _conclude_decision(sdk, decision_id, outcome, at="2026-12-04T00:00:00Z"):
+    """Close a decision event by its `outcome` slot — the ONLY write in this file.
+
+    There is deliberately no SDK seam for "this decision concluded with this
+    outcome": the role is DERIVED from `outcome`, never stored (#15147), so the
+    fixture writes the event's own slot. It is the one `GRAPH.QUERY` here because
+    it IS a write — `GRAPH.RO_QUERY` refuses writes outright, which is why every
+    read in this file uses `ro_query` and only this one does not. Called with the
+    literal `"none"` it records the concluded-with-no-choice case (§5), the same
+    way a caller would.
+    """
+    proj = sdk._get_proj()
+    proj.g.query(
+        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+        "SET d.outcome = $o, d.endedAt = $at",
+        params={"did": decision_id, "o": outcome, "at": at},
+    )
 
 
 class TestTheMenuIsOnePredicate:
@@ -134,12 +153,7 @@ class TestTheRoleIsDerived:
         client, _journal = sdk
         ids = _menu_world(client)
         # Close the decision, naming the POINT option.
-        client._get_proj().g.query(
-            "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-            "SET d.outcome = $o, d.endedAt = $at",
-            params={"did": ids["decision"], "o": ids["point"],
-                    "at": "2026-12-04T00:00:00Z"},
-        )
+        _conclude_decision(client, ids["decision"], ids["point"])
 
         derived = participation_roles(client, ids["decision"])
         assert derived["roles"] == {
@@ -151,7 +165,7 @@ class TestTheRoleIsDerived:
         assert derived["outcome_not_in_menu"] is False
 
         # ⛔ The derivation is a READ: nothing wrote a role anywhere.
-        stored = client._get_proj().g.query(
+        stored = client._get_proj().g.ro_query(
             "MATCH (a)-[r:consideredIn]->() RETURN properties(r)"
         ).result_set
         assert all(not props for (props,) in stored), (
@@ -185,11 +199,7 @@ class TestTheRoleIsDerived:
 
         client, _journal = sdk
         ids = _menu_world(client)
-        client._get_proj().g.query(
-            "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-            "SET d.outcome = 'none', d.endedAt = $at",
-            params={"did": ids["decision"], "at": "2026-12-04T00:00:00Z"},
-        )
+        _conclude_decision(client, ids["decision"], "none")
 
         derived = participation_roles(client, ids["decision"])
         assert set(derived["roles"].values()) == {"rejected"}, derived
@@ -203,12 +213,7 @@ class TestTheRoleIsDerived:
         ids = _menu_world(client)
         stranger = client._create_object("never weighed",
                                         objectKind="WorkItem")["id"]
-        client._get_proj().g.query(
-            "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
-            "SET d.outcome = $o, d.endedAt = $at",
-            params={"did": ids["decision"], "o": stranger,
-                    "at": "2026-12-04T00:00:00Z"},
-        )
+        _conclude_decision(client, ids["decision"], stranger)
 
         derived = participation_roles(client, ids["decision"])
         assert derived["outcome_not_in_menu"] is True, derived
@@ -264,7 +269,7 @@ class TestTheDecideWriterUsesTheMenu:
 
 
 def _decision_id(sdk, context="s4-menu"):
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (d:Event {eventKind:'decision'}) WHERE d.name = $n "
         "RETURN coalesce(d.eventId, d.id) LIMIT 1", params={"n": context},
     ).result_set
