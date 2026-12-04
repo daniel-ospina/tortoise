@@ -17915,6 +17915,18 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                     # combinator, `,`, `(`, or a SIGIL that begins a compound
                     # (`.`, `#`, `:`, `[`, `&`, `|`). `*`, `]` and `)` do NOT
                     # qualify — those are what made `*a1`/`]a1`/`)a1` invalid.
+                    # ⛔ THIS GUARD READS **ONE CHARACTER**, so it only catches an
+                    # invalid component in the LAST position — an invalid one
+                    # EARLIER in the compound is invisible to it and is still
+                    # credited (`*a1#b0 >\!x`, `.0a.b1 >\!x`, `a1..b2 >\!x` are
+                    # Chrome n=0, all three CREDITED). ⛔ AND `:`/`&` ARE ALLOWED
+                    # ON PURPOSE, not by oversight: refusing them would over-block
+                    # `#video:fullscreen >\!x` and `:hover >\!x`, which Chrome
+                    # KEEPS (n=1) — these are the shapes this class exists for.
+                    # The price is that an UNSUPPORTED pseudo-class (`:abc`,
+                    # `:a1`) and a nesting selector followed by a type (`&a1`)
+                    # are n=0 and still credited. Both families are PRE-EXISTING,
+                    # identical at base, and are #15156.
                     if starts_ident and run_before:
                         starts_ident = bool(
                             run_before_end < 0
@@ -19459,21 +19471,30 @@ class TestHeroVideoFullscreenLetterboxes:
     * ⚠️ A DIGIT-FINAL COMPOUND (`h1`, `.a0`) IS CREDITED and a DIMENSION (`1a`)
       is refused — the ident-TOKEN test decides, not the last character. A
       compound that is ITSELF invalid for grammar reasons this reader does not
-      model (`.0a >\\!x`, a class name starting with a digit) is REFUSED on the
-      COMBINATOR path, which is the safe direction. ⛔ BUT THE TOKEN-START RULE
-      IS APPLIED ON THAT PATH ONLY: the same invalid compound on the DESCENDANT
-      path is still CREDITED — `*a1 \\!x`, `[data-x]a1 \\!x`, `:is(.x)a1 \\!x`
-      and `[a]b \\!x` are Chrome n=0 and this reader credits them. That IS a
-      false PASS (certifying `contain` over a sheet with no rule), it is
-      PRE-EXISTING and identical at base, and it is #15156 — so "every residual
-      here is a refusal" is NOT true of this family, and #15156 exists to close
-      it. `::before \\!x` is a further false PASS from a different root
-      (pseudo-element placement), declared there too.
+      model (`.0a >\!x`, a class name starting with a digit) is REFUSED only
+      when the invalid component is the LAST one: the token-start guard reads
+      ONE character, so `*a1#b0 >\!x`, `.0a.b1 >\!x` and `a1..b2 >\!x` are
+      Chrome n=0 and still CREDITED. ⛔ AND THE RULE RUNS ON THE COMBINATOR PATH
+      ONLY — on the DESCENDANT path even the last-component case is credited
+      (`*a1 \!x`, `[data-x]a1 \!x`, `:is(.x)a1 \!x`, `[a]b \!x`, all n=0).
+      ⛔ AND `:`/`&` ARE ALLOWED AS COMPOUND STARTS ON PURPOSE: refusing them
+      would over-block `#video:fullscreen >\!x` and `:hover >\!x` (n=1), so the
+      price is that an UNSUPPORTED pseudo-class (`:abc`, `:a1`) or a nesting
+      selector followed by a type (`&a1`) is n=0 and credited. Every family in
+      this bullet is a FALSE PASS, PRE-EXISTING and identical at base, and all
+      of it is #15156 — so "every residual here is a refusal" (the text this
+      bullet replaced) is NOT true. `::before \!x` is a further false PASS from
+      a different root (pseudo-element placement), declared there too.
     * ⚠️ AN ESCAPED SPACE BEFORE A COMBINATOR IS REFUSED although Chrome KEEPS
-      the rule: `\\ >\\!x` and `-\\ >\\!x` are n=1, and the run walk stops at the
+      the rule: `\ >\!x` and `-\ >\!x` are n=1, and the run walk stops at the
       escaped space, so the escape is judged dangling. The DESCENDANT form is
-      credited correctly (`\\ \\!x`, `-\\ \\!x` are n=1 and CREDITED), so this is
-      confined to the combinator look-back. It is a REFUSAL, never a false PASS.
+      credited correctly (`\ \!x`, `-\ \!x` are n=1 and CREDITED), so this is
+      confined to the combinator look-back. ⛔ AND THE SAME ASYMMETRY HITS THE
+      `-` ESCAPE ON THE DESCENDANT PATH: `-\31 \!x` is n=1 and REFUSED while
+      `-\a \!x` is credited, because the descendant run walk excludes `\` and
+      sees only a trailing letter — the combinator branch implements §4.3.9's
+      `-`+escape clause and that one does not. Both are REFUSALS, never a false
+      PASS.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
