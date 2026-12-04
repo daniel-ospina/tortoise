@@ -1067,8 +1067,20 @@ def test_the_supersession_line_renders_by_the_labels_own_status_rule(
     The block omits ``supersession`` for a NON-Point anchor by design (the read is
     ``:Point``-only, #11824), so the projection's fallback is what a goal
     ``:Object`` / reading ``:Event`` gets. The old blanket ``or "live"`` put a
-    POINT-LANE lifecycle word on an ``:Event``, whose layer carries no ``status``
-    family at all (its lifecycle is ``eventStatus`` — the #6976 conflation).
+    POINT-LANE lifecycle word on an ``:Event`` before that label had a lifecycle
+    word of its own.
+
+    ⛔ #15147 REVERSED THE ``:Event`` HALF OF THIS (owner ruling 2026-12-03), which
+    is why the reading below is ``live`` and not the ``""`` it used to pin: a
+    deliberation is ONE record whose pre-open, open, concluded and called-off
+    states must read through one id, so ``:Event`` joined
+    ``live.STATUS_CARRYING_EPISTEMIC_LABELS`` and an ABSENT status READS ``live``
+    on all four epistemic labels — the same rule, one label wider (pinned at
+    ``tests/test_status_projection.py``: ``"Event" in
+    STATUS_CARRYING_EPISTEMIC_LABELS``). ``eventStatus`` remains a DIFFERENT field
+    (the ingest marker) and is still deliberately not mixed in; ``""`` still
+    means "this layer has no ``status`` family at all", and it keeps its own
+    witness immediately below on ``:Document``/``:Source``.
 
     ⛔ THE REVIEWER'S PROPOSED FIX WAS NOT APPLIED, and the reason is a recorded
     rule, not a preference: it proposed omitting the view entirely for a non-Point.
@@ -1089,9 +1101,9 @@ def test_the_supersession_line_renders_by_the_labels_own_status_rule(
     event_view = why_module.project_item(
         {"id": "ev1", "content": "a reading", "entity_type": "event"}, bare_block,
     )["supersession"]
-    assert event_view["line"] == "", (
-        "an :Event carries no `status` family — a `live` line is the #6976 "
-        "conflation: " + repr(event_view))
+    assert event_view["line"] == "live", (
+        "an :Event joined the status-carrying layers at #15147, so a missing "
+        "status READS live on it too; " + repr(event_view))
     # ⛔ round 7: `document`/`source` are NAMED non-status-carrying layers too. If
     # the map stops naming them they reach `status_as_reported` as None, which the
     # rule treats as STATUS-CARRYING and upgrades to the Point-lane word — the same
@@ -1120,9 +1132,13 @@ def test_the_supersession_line_renders_by_the_labels_own_status_rule(
     ask_hit_view = why_module.project_item(
         {"id": "ev2", "kind": "event", "content": "a reading"}, bare_block,
     )["supersession"]
-    assert ask_hit_view["line"] == "", (
+    # #15147: the answer on `:Event` is `live` now, so the label question this
+    # leg asks is pinned through `_entity_label` (round 9, below) rather than
+    # through the rendered word — `live` is what an absent status reads on every
+    # status-carrying layer, and `:Event` is one.
+    assert ask_hit_view["line"] == "live", (
         "an ask-lane hit names its layer as `kind`, not `entity_type` — the "
-        ":Event still got a Point-lane status: " + repr(ask_hit_view))
+        ":Event did not resolve to its own layer: " + repr(ask_hit_view))
     # ⛔ round 9: a DISPLAY kind is not a LAYER name. `ranking._enrich` spends
     # `kind` on the display chain (`coalesce(pointKind, objectKind, …)`), so a
     # dictated value like "statement" must resolve to NO label — otherwise a
@@ -1133,9 +1149,10 @@ def test_the_supersession_line_renders_by_the_labels_own_status_rule(
 
     event_entry = why_module.item_to_why_entry(
         {"id": "ev1", "entity_type": "event", "why": {"support_chain": []}})
-    assert event_entry is not None and event_entry["supersession"]["status"] == "", (
-        "item_to_why_entry put a Point-lane status on an :Event: "
-        + repr((event_entry or {}).get("supersession")))
+    assert event_entry is not None and \
+        event_entry["supersession"]["status"] == "live", (
+            "item_to_why_entry did not render the :Event's own absent-status "
+            "rule (#15147): " + repr((event_entry or {}).get("supersession")))
 
     # End to end on the fixture this PR is about: the goal block really carries no
     # supersession view, so the projection's fallback is what a consumer sees.
@@ -1165,7 +1182,11 @@ def test_an_ask_lane_event_hit_renders_no_status(sdk, monkeypatch):
     item = {"id": reading["id"], "kind": "event", "content": "CI run"}
     enriched = why_module.enrich_items(sdk._get_proj(), [dict(item)])
     assert enriched, "fixture: the :Event must enrich to anything at all"
-    assert enriched[0].get("supersession", {}).get("line") == "", (
+    # #15147: `live` is the absent-status answer for `:Event` too now, so this
+    # leg pins that the ask-lane path still REACHES the projection (the fixture
+    # above asserts it enriches at all); the "no status family at all" value
+    # keeps its witness one test up, on the named `:Document`/`:Source` layers.
+    assert enriched[0].get("supersession", {}).get("line") == "live", (
         "an :Event reached the projection through the ask-lane path and got a "
         "Point-lane status: " + repr(enriched[0].get("supersession")))
 
