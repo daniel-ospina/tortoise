@@ -416,6 +416,18 @@ version: 1
 # said the maps were "IDENTICAL row for row, zero keys differing", and a later one said they
 # differed by those two rows; BOTH were readings of OTHER heads, which is why the figures live in
 # the one graded place and this clause does not restate them.
+# ONE pool member, and NO `durations` row of its own (so it took the header default).
+# ⛔ That is that fold's reading; at THIS head the pool gains ONE row —
+# `tests/test_15170_record_tenant_count.py`, the `core` registration the head-delta paragraph above
+# names — so the set difference is that ONE entry with an EMPTY reverse difference, and this PR adds
+# NO `durations` row: the two `durations` maps are IDENTICAL row for row, measured, zero keys added,
+# removed or re-valued in either direction. `tests/test_15097_one_walk.py` and
+# `tests/test_core_state_decls_11927.py` sit at the flat `DEFAULT_FAST_WEIGHT` worth 2.0 on BOTH
+# sides, so neither is this lane's. ⛔ AN EARLIER CUT OF THIS SENTENCE said the maps differed by
+# exactly those two keys and that this PR's pool delta was empty in both directions — the reverse of
+# the measured reading — and it credited the pool's `core` rows to this lane, which `#15125` had
+# already taken. ⛔ `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS
+# head (stated once, above), and none of them carries a `durations` row either.
 # `tests/test_11609_p12_query_destination.py` and
 # fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
@@ -584,6 +596,11 @@ version: 1
 # the pool difference is NOT empty; it is stated once, in the head-delta paragraph above, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
+# where a lane that registered a row carried it. (On THIS head the measurement says the opposite, and
+# that is why the word is the defect: the pool difference is ONE added `core` registration —
+# `tests/test_15170_record_tenant_count.py`, the row the head-delta paragraph above names — so a
+# blanket "identical to `main`" sentence is FALSE here, and it would be true again on a head that
+# registers nothing: the same sentence, true on one head and false on the next.) It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
