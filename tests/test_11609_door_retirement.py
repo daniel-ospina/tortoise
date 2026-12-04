@@ -1380,6 +1380,9 @@ def _resolve_default_row() -> dict:
     assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
     return resolve_graph_target("o", "default", rows=rows)
 
+_ROUTE_DECL = re.compile(r"^@(?:app|router)\.(?:post|put|patch)\(", re.M)
+
+
 def _called_attributes(src: str) -> set[str]:
     """Attribute names that `src` directly calls as `x.foo(...)` → `"foo"`.
 
@@ -1399,6 +1402,20 @@ def _called_attributes(src: str) -> set[str]:
         for node in ast.walk(ast.parse(src))
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
     }
+
+
+def _route_modules(root) -> tuple[str, ...]:
+    """Every module under `tortoise/` that declares a post/put/patch route, sorted.
+
+    ⛔ DERIVED, not typed (#11609 lane P17 review). A hand-written module tuple is a subset
+    nobody re-reads: `tortoise/selfhost.py` mounts its own `FastAPI()` app, so a bundle route
+    added there was graded by nothing. The cheap textual pre-scan keeps the AST parse to the
+    modules that can actually match.
+    """
+    return tuple(
+        path.name for path in sorted(root.glob("*.py"))
+        if _ROUTE_DECL.search(path.read_text())
+    )
 
 
 def _route_paths(src: str) -> tuple[list[str], list[str]]:
@@ -1555,10 +1572,21 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         from pathlib import Path
 
         root = Path(__file__).resolve().parent.parent / "tortoise"
+        # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review).
+        # This scanned a literal `("hosted_api.py", "selfhost_api.py")` — a two-module subset
+        # of the modules that declare write routes. `tortoise/selfhost.py` mounts its own
+        # `FastAPI()` app, so a bundle route added THERE was graded by nothing (measured: it
+        # left all four legs green). Every module declaring a post/put/patch decorator is
+        # graded now, and the set is pinned so a NEW one reds here instead of escaping.
+        modules = _route_modules(root)
+        assert modules == ("hosted_api.py", "selfhost_api.py"), (
+            f"the route-bearing module population moved: {modules}. This leg grades every "
+            "module that declares a post/put/patch route, so a new one is ungraded until it "
+            "is listed here — re-measure reason 3 against it before archiving the door")
         # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
         # `selfhost_api.py` mounts on a `router` (measured — an `@app.`-only pattern matched
         # ZERO of its 9 route decorators and made this leg a green that graded nothing).
-        for module in ("hosted_api.py", "selfhost_api.py"):
+        for module in modules:
             src = (root / module).read_text()
             routes, non_literal = _route_paths(src)
             assert routes, (
