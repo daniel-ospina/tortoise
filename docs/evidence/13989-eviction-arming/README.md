@@ -299,8 +299,10 @@ before an arm can be justified.
     withheld one; and `stage_a_seam`'s shared else-branch supplies
     `no-evicted-candidate` (an `--execute` run whose main pass deleted nothing) or
     `not-run-read-only`. An earlier cut said the whole vocabulary was
-    `_held_cause`'s plus `record-unreadable`, which omitted the last five values —
-    and the sentence's own next clause already named one of the omissions. ⛔
+    `_held_cause`'s plus `record-unreadable`, which omitted the FOUR values the
+    other two producers write — and it named `record-unreadable` as the only
+    addition, which is why the omission read as a complete list rather than as a
+    hole. ⛔
     `not-run-read-only` IS NOT THIS ARM'S ALONE: ANY
     `stage_a_seam` call made without `execute` publishes it from the shared
     else-branch, so it is ALWAYS the projection-handle arm's (that arm is invoked
@@ -338,8 +340,10 @@ before an arm can be justified.
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
   * **`evidence` — ONE RENAME, and the fields that replace it** (rounds 9, 13, 17
-    and 19): `evicted` is gone (see its own bullet above — `absent_from_graph` and
-    `evicted_by_this_run` replace it), so the recorded `evicted` field has no
+    and 19): `evicted` is gone
+    (`absent_from_graph` and `evicted_by_this_run` replace it, and the split that
+    removed the name is described under `non_vacuity` above), so the recorded
+    `evicted` field has no
     successor by that name; and `evicted_by_this_run` carries the EXECUTOR's own
     deletions rather than the bounded probe's count — the sum of
     `evicted_main_pass` (the main pass's `removed`) and `non_vacuity.removed`,
