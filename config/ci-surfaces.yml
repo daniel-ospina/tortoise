@@ -641,7 +641,7 @@ version: 1
 # `#15144` (`4926b9f369f51`) registered `tests/test_15144_filing_discipline.py` (`sdk`, with its
 # own default `durations` row) and took the split from `ten at 794.8 / two at 794.7` to
 # `ten at 795.2 / two at 795.3`, which is what this block's graded clause states; before it
-# `#15164` (`6524b41a38c0a`) registered `tests/test_14919_rest_ingest.py` (`api`, with its own 8.4 s
+# `#15164` (`6524b41a38c0a`) registered `tests/test_14919_rest_ingest.py` (`api`, with its own
 # `durations` row) and took the split from `ten at 794.1 / two at 794.0` to
 # `ten at 794.8 / two at 794.7`; before it
 # `#15214` (`adab217981017`) registered `tests/test_10893_shared_graph_connection.py` (`core`, no
@@ -682,7 +682,7 @@ version: 1
 # `durations` row); the `793.9 / 794.0` -> `794.1 / 794.0` step is `#15214`'s (`adab217981017`,
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
 # (`6524b41a38c0a`) then took it to `794.8 / 794.7`, adding `tests/test_14919_rest_ingest.py` on
-# `api` with an 8.4 s `durations` row; and `#15144` (`4926b9f369f51`) took it on to `795.2 / 795.3`,
+# `api` with its own `durations` row; and `#15144` (`4926b9f369f51`) took it on to `795.2 / 795.3`,
 # adding `tests/test_15144_filing_discipline.py` on `sdk`. Both this head and
 # `origin/main` emit the same `795.2 / 795.3` partition — the re-derived sentence above states that
 # once.
