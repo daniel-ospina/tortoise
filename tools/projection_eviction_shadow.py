@@ -949,12 +949,20 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     anyway. It is therefore published as ``per_graph_target_at_stop_boundary_mb``
     and ``admits_at_stop_boundary`` says, **computed** rather than assumed,
     whether that boundary admits. ⛔ **THAT IS THE OVER-BUDGET CASE, AND ONLY
-    THAT ONE (review round 9, P2-5).** An org already at or under the stop has no
+    THAT ONE (review round 9, P2-5).** An org STRICTLY UNDER the stop has no
     excess to shed: ``shed_target_mb`` returns the graph's WHOLE size, the
     boundary leaves the org exactly where it already was — under the stop — and
     ``admits_at_stop_boundary`` is **True**. So the field is not "always False";
     it is whatever the arithmetic says at these inputs, which is why it is
-    published rather than assumed. When the boundary does not admit, what DOES
+    published rather than assumed. ⛔ AND EXACTLY ON THE STOP IS **NOT** THAT
+    CASE (review round 15, P2-3): ``excess = used - target`` is ``0.0`` there, so
+    ``shed_target_mb`` still returns the graph's whole size and the org does not
+    move — but the gate admits only while ``used < refuse_at``, which is strict,
+    so the boundary **refuses** with or without a pass. Measured:
+    ``stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)`` -> org 30 against a stop
+    of 30 -> boundary 20.0, ``admits_at_stop_boundary`` **False**. "At or under"
+    would tell a caller the boundary admits when it does not — an eviction with
+    no admission at the end of it. When the boundary does not admit, what DOES
     is any figure strictly below it, and such a figure exists exactly when the
     retired bytes alone sit strictly under the stop — which is what
     ``reachable_at_stop`` reports.
