@@ -411,6 +411,30 @@ class TestCreateOperatorWarnNotBlock:
         result = sdk._create_operator("IMPL", a, [b], label="addresses")
         assert "warnings" not in result, "declared relation must not warn"
 
+    def test_a_constraint_provenance_label_on_a_NAND_does_not_warn(self, sdk):
+        """#14924 — a constraint-derived NAND carries `constraint:<id>`, which is
+        PROVENANCE, not a relation verb. Grading it against the declared-relation set
+        emitted an `undeclared_relation` violation on every such write."""
+        a, b = _two_points(sdk)
+        result = sdk._create_operator(
+            "NAND", a, [b], label="constraint:implicit:share_of_one_whole")
+        assert "warnings" not in result, result.get("warnings")
+        assert result.get("id"), "the write must proceed"
+
+    def test_the_same_label_on_an_IMPL_still_warns(self, sdk):
+        """⛔ The exemption is narrow ON PURPOSE: a constraint can only ever prove an
+        INCOMPATIBILITY, so an IMPL wearing the label must still be graded — otherwise a
+        caller silences the warning by labelling an ordinary operator."""
+        a, b = _two_points(sdk)
+        result = sdk._create_operator(
+            "IMPL", a, [b], label="constraint:implicit:share_of_one_whole")
+        assert result["warnings"][0]["code"] == "undeclared_relation"
+
+    def test_an_empty_constraint_id_still_warns(self, sdk):
+        a, b = _two_points(sdk)
+        result = sdk._create_operator("NAND", a, [b], label="constraint:")
+        assert result["warnings"][0]["code"] == "undeclared_relation"
+
     def test_no_label_no_warning(self, sdk):
         a, b = _two_points(sdk)
         result = sdk._create_operator("IMPL", a, [b])

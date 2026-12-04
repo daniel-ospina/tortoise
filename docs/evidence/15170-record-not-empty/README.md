@@ -2,11 +2,11 @@
 title: "#15170 — the record store HAS been written; the 0-row reading is a silent empty read"
 type: evidence
 domain: platform
-doc_status: live
+doc_status: final
 created: 2026-12-04
 subjects.team: epistemic-team
-aboutSubjects: Tortoise record store, production health reading
-aboutObjects: "#15170, docs/evidence/15170-record-not-empty/reproduction.md, api.premiselabs.co/health"
+aboutSubjects: Tortoise record store, tenancy boundary
+aboutObjects: "#15170, `tortoise_record_app`, `write_failed`, `durability: lost`"
 ---
 
 # #15170 — the record store HAS been written; the 0-row reading is a silent empty read

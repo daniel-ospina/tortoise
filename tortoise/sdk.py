@@ -14259,6 +14259,34 @@ RECALL_STATE_PRESET: dict[str, float] = {
 _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 
 
+#: The prefix a constraint-derived NAND carries on its label (#14924). Provenance, not a
+#: relation verb: it names the rule that PROVED the incompatibility.
+CONSTRAINT_LABEL_PREFIX = "constraint:"
+
+
+def is_constraint_provenance_label(op_type: str, label: str | None) -> bool:
+    """Whether ``label`` is the PROVENANCE a constraint-proved NAND carries.
+
+    ⛔ Deliberately narrow, because the exemption it earns silences the
+    ``undeclared_relation`` warning. It requires BOTH:
+    * ``op_type == "NAND"``, compared EXACTLY as the door validates it (case-sensitively,
+      so `"nand"` is not exempt): a constraint only ever proves an INCOMPATIBILITY, and an
+      IMPL wearing this label is a forgery class (d) would score as a proved NAND;
+    * a non-empty id after the prefix — ``constraint:`` alone names nothing.
+
+    ⚠️ RESIDUAL, named rather than implied: this reads the LABEL, so it still cannot
+    tell a constraint-PROVED NAND from a caller that simply typed
+    ``constraint:<invented>`` — that caller still silences the warning. Closing it needs
+    caller PROVENANCE (a flag the arithmetic leg sets on the write), not a label
+    predicate, so it is left open deliberately rather than over-claimed: "both holes
+    closed" here means the two measured ones, not forgery-proofing.
+    """
+    if str(op_type or "") != "NAND":
+        return False
+    text = str(label or "")
+    return text.startswith(CONSTRAINT_LABEL_PREFIX) and len(text) > len(CONSTRAINT_LABEL_PREFIX)
+
+
 # ── The recall doors' `limit` gate — ONE normalisation ────────────────────────
 # ⛔ THE `limit: int` ANNOTATION IS NOT ENFORCED, AND A FLOAT IN IT FAILS THE
 # WHOLE READ. ⚠️ The float does NOT come from the MCP door: `tortoise_recall`
@@ -29556,7 +29584,19 @@ class TortoiseSDK:
             # from both legs above, so a caller spelling it here gets the
             # undeclared-relation warning instead of a silent peer spelling of
             # mitigation.
-            if label not in declared:
+            # ⛔ A `constraint:<id>` label is PROVENANCE, not a relation verb (#14924): the
+            # arithmetic leg writes WHICH constraint made a NAND true, so a reader can
+            # tell a proved incompatibility from a judged one, and the audit's class (d)
+            # is defined as recording exactly that.
+            #
+            # ⛔ THE EXEMPTION IS NARROW ON PURPOSE, and each condition closes a measured
+            # hole: it applies ONLY to a NAND (a constraint can never prove an IMPL), and
+            # ONLY with a non-empty id (`constraint:` alone names nothing). Without those,
+            # any caller could silence the warning — and mint forged class-(d) provenance
+            # — by labelling an ordinary operator. Both were measured against a live graph
+            # before this narrowing.
+            _is_provenance_label = is_constraint_provenance_label(op_type, label)
+            if label not in declared and not _is_provenance_label:
                 warnings.append(warning_for_relation(label))
                 emit_violation(code="undeclared_relation", relation=label,
                                detail=f"op_type={op_type}")

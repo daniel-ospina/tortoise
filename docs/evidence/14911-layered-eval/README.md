@@ -36,7 +36,7 @@ doors**.
 | `corpus/corpus.json` | 13 tiers × declared ground truth: entities + legal surface forms, relations by **family**, alias groups, the two `login`s that must stay distinct, the shared module that must not, NAND pairs, paraphrase hard negatives, NOOP/ENRICH invariance specs, the EP-ordering probe, the minutiae that must not become nodes |
 | `corpus/packs.json` | the two profiles: `core` (the graph's pack set pinned to the explicit EMPTY set) and `product-strategy` (that pack `active`). Same text both runs, so the pack declaration is the only variable |
 | `run_tiers.py` | one fresh graph per (profile, tier), emptiness proven before the first write, writes via `mine_knowledge_from_session`, reads via `graph_overview` / `search_knowledge` / `get_entity` / `explore_connections` / `list_knowledge` |
-| `score_tiers.py` | pure function of the committed artifacts: no graph, no network, no model call |
+| `score_tiers.py` | pure function of the committed artifacts — no graph, no network, no model call — plus ONE pack-catalog read (`declared_constraints()`) for the class-(d) credit, which resolves `TORTOISE_PACKS_DIR` first, so a scorer host with a custom pack dir can credit a different declared set than the committed corpus does |
 | `out/` | the recorded run — 26 tier artifacts + `scores.json` + `run.log` |
 
 ## Run it

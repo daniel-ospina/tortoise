@@ -2149,10 +2149,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4657`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38443` and `_file_human_approval`'s `:38485`
+    docstring at `tortoise/sdk.py:38483` and `_file_human_approval`'s `:38525`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4549` is the `# prop named "error"` comment, the prose is at `:4657`;
-    the two `:Document` docstring lines are `:38443` / `:38485` — ⛔ and these four
+    the two `:Document` docstring lines are `:38483` / `:38525` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2172,6 +2172,22 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     file this population had not reached at all, so it lifts the FILE count too. Each move is the mechanism
     working: the census landed, this check reddened, and §5 was re-measured instead
     of the number being quietly widened or the guard loosened.
+
+    ⛔ AND THE TWO `sdk.py` ADDRESSES MOVED AGAIN AT `#15158` (`8b19a3887b`), whose `sdk.py` `+88/−8`
+    fold (hunks at `:31909` / `:31923` / `:31964`) sits above both of them. Re-derived BY CONTENT at
+    that head — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line that
+    carries it, never by adding a constant: `:38315`→`:38435`, `:38357`→`:38477` — that fold's `+80`
+    plus this PR's own `+40` (`tortoise/sdk.py` inserts at `:14259` and `:29580`) — and this docstring
+    is §5's hand-maintained second copy, so the two must state the same addresses. ⛔ The document's
+    copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
+    still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
+    grep -n 'sdk.py:3831'`), which is exactly how the two copies came to disagree. They have since
+    moved AGAIN — folding this branch's base forward grew `sdk.py` above both — so neither copy
+    carries the number that fold produced. Both copies now read the pair §5's table states, and that
+    table is re-derived by content, never by a constant. The `live.py` pair is UNMOVED by that fold
+    (`:1390` / `:1400`), re-measured rather than assumed — a `+80` that reached them would have been
+    an artefact of assuming every cite moved; this PR's own `live.py` growth DOES move them, to the
+    pair the table states below.
 
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
     the four FIGURES, and the address pin below reads the four addresses above — but
@@ -2383,14 +2399,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38443` and `:38485` each occur TWICE in that paragraph (the move-list sentence and
-#: the "re-measured" recap), so reverting the move-list mention to `:38311` while
+#: `:38483` and `:38525` each occur TWICE in that paragraph (the move-list sentence and
+#: the "re-measured" recap), so reverting the move-list mention to its predecessor while
 #: leaving the recap intact kept the first version of this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sdk.py", 38443, "``:Document`` node).", "`tortoise/sdk.py:38443`"),
-    ("tortoise/sdk.py", 38485, "``:Document`` node).", "`_file_human_approval`'s `:38485`"),
+    ("tortoise/sdk.py", 38483, "``:Document`` node).", "`tortoise/sdk.py:38483`"),
+    ("tortoise/sdk.py", 38525, "``:Document`` node).", "`_file_human_approval`'s `:38525`"),
     ("tortoise/live.py", 1506, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1506`"),
     ("tortoise/live.py", 1516, "for what a ``:Document``/", "`:1516`"),
 )
@@ -2401,8 +2417,11 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
 
     Reachable — and it WAS the shipped state at `#15109`: the move list cited
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
-    `record_decision` and `_file_human_approval` (the `:Document` lines are four
-    below, at `:38443` and `:38485`), and `tortoise/live.py:1371,1381`, which are
+    `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
+    are four below those `Args:` lines — and that pair, like this head's, is NOT
+    restated here: it has moved twice since and the table above is the graded copy,
+    so re-derive it by content rather than reading a number out of this sentence), and
+    `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
     that does not name the label (the two `:Document` lines are `:1506` and `:1516`).
     Every suite was green: the document's copy is graded by
