@@ -180,10 +180,11 @@ version: 1
 # uses, and the reading is stated ONCE — in the head-delta paragraph BELOW, because a second
 # statement of the same span is the splice this block polices. ⛔ NO DELTA FIGURE AND NO
 # POOL-EQUALITY CLAIM IS RESTATED HERE: an earlier cut typed "both directions empty" and "no bin
-# moves", and the tree it was written on refuted both — this branch's `sdk` registration
-# (`tests/test_15144_filing_discipline.py`) is a pool ADDITION, so the bins DO differ from `main`'s and
-# the graded clause above states THIS tree's split, re-derived with the verb rather than inferred
-# from the manifest. ⛔ THIS CLAUSE
+# moves", and the tree it was written on refuted both — THAT cut's branch registered
+# `tests/test_15144_filing_discipline.py` on `sdk`, so the bins DID differ from that cut's base. At
+# THIS head the same row is `main`'s own `#15163` landing and sits on BOTH sides, which is why the
+# head-delta paragraph measures an EMPTY difference; the graded clause above states THIS tree's
+# split, re-derived with the verb rather than inferred from the manifest. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
 # `origin/main`, measured), so it moved no bin here — and the fold-era spelling of this clause
@@ -248,8 +249,9 @@ version: 1
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` — are in BOTH pools
 # here, so no set difference can name them; the `#15125` paragraph below records their provenance.
 # ⛔ THIS HEAD IS A FOLD OF `origin/main` (measured: `git log --merges origin/main..HEAD` is
-# NON-EMPTY, its newest entry folding `1a4d2c111c` — stated as the OPERATION rather than as a count,
-# because a count rots on the next landing while this reading does not), AND EVERY
+# NON-EMPTY, and its newest entry takes an `origin/main` parent — stated as the OPERATION rather than
+# as a count or a sha, because a count rots on the next landing and a sha beside "the newest fold"
+# rots with it), AND EVERY
 # PASSAGE ABOVE IS
 # STILL `main`'S RECORD, NOT THIS LANE'S — those merges bring `main`'s rows in, which does not make
 # them this lane's. ⛔ THE RELATION IS STATED AS THE
