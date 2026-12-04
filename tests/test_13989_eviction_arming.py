@@ -370,19 +370,30 @@ def test_the_non_vacuity_arm_on_the_PROJECTION_handle_is_UNRESOLVABLE():
 
 def test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing(
         monkeypatch, tmp_path):
-    """⛔ BOTH signals are off by default (`read_ledger` and `usage_signal`).
+    """⛔ BOTH signals are off by default, AND THAT IS NOT WHAT EMPTIES THE POOL.
 
-    The policy ranks from `read_ledger.fold`, whose WRITER only runs when
-    `TORTOISE_READ_LEDGER` is set; `usage_signal` — the artifact a recorded
-    decision names as the sanctioned input — is off behind its own flag. So on a
-    deployment with the defaults there is no candidate pool at all, and arming
-    the seam would free nothing.
+    ⛔ THE FLAG GATES THE **WRITER**, NOT THE READER (review round 14, P2-2). This
+    docstring used to say "the policy ranks from `read_ledger.fold`, whose WRITER
+    only runs when `TORTOISE_READ_LEDGER` is set … so there is no candidate pool at
+    all". `fold()` never consults `enabled()` — it reads whatever `ledger_path()`
+    resolves, and only returns empty when the FILE does not exist
+    (`tortoise/read_ledger.py:848`). Measured counter-example: with the flag unset
+    and one stock line in the file, `fold()` returns the row and `rank()` returns a
+    candidate. So the honest statement is narrower and it is the one blocker D
+    actually rests on: **on a deployment where nothing ever wrote the ledger** —
+    the flag off AND no file — the pool is empty, so arming frees nothing. A box
+    that holds a ledger file (self-hosted, or one that ran with the flag on before
+    it was turned off) is NOT inert, and that is the risk the evidence must state.
 
     ⛔ THE PREDICATES ARE READ, not assumed, and the fold comes from the REAL
     reader. An earlier cut of this test asserted `rank(LedgerFold()) == []`,
     which is a tautology: `rank` reads no flag, so it passes with both flags ON
     and pins nothing (`#13989` review, P1). The empty result is only evidence
     when the flag it depends on is measured to be off at the same moment.
+
+    ⚠️ And the arm must be read for what it measures: `fold()` empty here is about
+    the ABSENT FILE, and the flag assertion beside it is a separate fact. The
+    counter-example is pinned below so neither half can be mistaken for the other.
     """
     from tortoise import read_ledger, usage_signal
 
@@ -390,13 +401,32 @@ def test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing(
     monkeypatch.delenv("TORTOISE_USAGE_SIGNAL", raising=False)
     # A path that certainly holds no ledger, so the reader's own default cannot
     # accidentally find one on this box and make the arm look instrumented.
-    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(tmp_path / "absent.jsonl"))
+    absent = tmp_path / "absent.jsonl"
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(absent))
 
     assert read_ledger.enabled() is False, "the ledger writer must be OFF by default"
     assert usage_signal.enabled() is False, "the sanctioned signal must be OFF by default"
     folded = read_ledger.fold()
-    assert len(folded.rows) == 0, "a default deployment carries no usage rows"
+    assert len(folded.rows) == 0, "no ledger FILE means no usage rows"
     assert rank(folded) == [], "and therefore no evictable candidate at all"
+
+    # ⛔ THE COUNTER-EXAMPLE, so `flag off ⇒ empty` cannot be re-asserted: the SAME
+    # flag-off state, with a file present, ranks a candidate. `enabled()` gates the
+    # writer; `fold()` reads the file.
+    present = tmp_path / "present.jsonl"
+    present.write_text(
+        '{"event": "stock", "label": "Point", "key": "p1", "tenant": null, '
+        '"at": "2026-12-03T00:00:00Z"}\n')
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(present))
+    assert read_ledger.enabled() is False, (
+        "the counter-example must run in the SAME flag state as the arm above")
+    with_file = read_ledger.fold()
+    assert len(with_file.rows) == 1, (
+        "`fold()` consults the FILE, not the flag — if this ever turns empty, the "
+        f"blocker's scope can be widened: {with_file.rows}")
+    assert rank(with_file), (
+        "a ledger FILE that exists yields candidates with the writer flag OFF — "
+        "which is why blocker D is scoped to 'no file was ever written'")
 
 
 def test_the_default_deployment_arm_plans_from_the_fold_it_COUNTS(
@@ -1812,6 +1842,105 @@ def test_a_refused_GROWTH_or_a_RAISING_STAGE_is_could_not_measure(
         f"the completed stage was discarded by the raising one: "
         f"{report['stages']}")
     assert "E_usage_signal" not in report["stages"], report["stages"]
+
+
+def test_the_fixtures_rows_are_ROWS_the_real_reader_accepts(monkeypatch):
+    """⛔ THE FIXTURE INVENTED TWO COLUMNS THE RECORD DOES NOT HAVE (round 14, P1-1).
+
+    `_row_for` added `sourceKind` / `objectKind` — the GRAPH's property names — to
+    the fixture's `public.source` / `public.object` rows. Neither is a column, so
+    `record_serve.read_node` raises `UnknownRecordColumn` (the placement table
+    classifies them, the schema does not, and the reader refuses to drop a column
+    silently). Measured on the pre-fix code: a probe against a row the fixture had
+    just written answered `False` with `UnknownRecordColumn: source.sourceKind …`
+    — i.e. the executor was told the record could not serve rows the record held —
+    and the evidence loop's unguarded read RAISED out of the stage, so a legitimate
+    READ-ONLY run of the tool against its own fixture exited 3 with no verdict.
+
+    Both labels are driven, because only two of the three carried the invented
+    keys and a one-label arm would have passed on the third.
+    """
+    from types import SimpleNamespace
+
+    tool = _tool()
+    record = tool.FakeRecord("o", "g")
+    for label, key in (("Point", "p1"),
+                       ("Object", "h1"),
+                       ("Source", "https://example.test/s0")):
+        record.put(label, key)
+        probe = tool.record_probe(record, "o", "g")
+        assert probe(SimpleNamespace(population=label, key=key)) is True, (
+            f"the fixture's {label} row is not one the record reader accepts: "
+            f"{probe.raised}")
+        assert probe.raised == [], probe.raised
+
+
+def test_a_record_read_that_RAISES_is_counted_and_never_fatal(monkeypatch):
+    """⛔ A READ THAT RAISED IS NOT A MISSING ROW (review round 14, P1-1).
+
+    The evidence loop called `record_serve.read_node` unguarded, so any refusal or
+    transport fault raised OUT of the stage: exit 3, no verdict, on a read-only run
+    that had done nothing wrong. It is now counted in `record_read_failures` and
+    named in `record_read_errors`, and it does NOT increment
+    `missing_from_record` — which would publish "the record lost this node" for a
+    record nobody could read.
+    """
+    import tortoise.graph_storage as graph_storage
+    from tortoise import record_serve
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+    keys = [f"p{i:03d}" for i in range(3)]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    proj = _FakeProj()
+    proj.g.resident = 1          # two of the three ranked keys are absent
+
+    def boom(*_a, **_k):
+        raise RuntimeError("record transport closed")
+
+    monkeypatch.setattr(record_serve, "read_node", boom)
+    out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                            target_mb=1.0, execute=False, handle=proj.g)
+    evidence = out["evidence"]
+    assert evidence["absent_from_graph"] == 2, evidence
+    assert evidence["record_read_failures"] == 2, evidence
+    assert evidence["checked_record_rows"] == 0, evidence
+    assert evidence["missing_from_record"] == 0, (
+        "a read that raised was published as a row the record had lost: "
+        f"{evidence}")
+    assert evidence["record_read_errors"] and all(
+        "transport closed" in e for e in evidence["record_read_errors"]), evidence
+    # The denominators stay additive, so a short count cannot hide.
+    assert (evidence["checked_record_rows"] + evidence["record_read_failures"]
+            == evidence["absent_from_graph"]), evidence
+
+
+def test_an_UNWRITABLE_out_is_2_not_a_traceback(monkeypatch, tmp_path, capsys):
+    """⛔ AN UNWRITABLE `--out` IS A USAGE REFUSAL, NOT EXIT 1.
+
+    `_publish` was unguarded I/O, so an unwritable `--out` exited **1** with a
+    traceback — outside the closed vocabulary (0 · 2 · 3) — after the run had
+    already dialled and measured. Measured on the pre-fix code:
+    `FileNotFoundError: '/proc/nope'`, exit 1, no report. The measurement is
+    complete and the operator named a destination this process cannot write, which
+    is a USAGE refusal (`2`), the same verdict a bad `--cap-mb` gets.
+    """
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    proj = _FakeProj()
+    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    monkeypatch.setattr(
+        "tortoise.graph_storage.measure_projection_storage", lambda _p: _reading(23.0))
+
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--points", "4", "--hubs", "0", "--sources", "0",
+                      "--port", "16393", "--out", "/proc/nope/report.json"])
+    assert code == 2, f"an unwritable --out answered {code}, not 2"
+    assert "could not write the report" in capsys.readouterr().err
 
 
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):

@@ -168,13 +168,33 @@ above as an explicit `None`.
 | defaults — measured, not assumed: `read_ledger.enabled()` **False**, `usage_signal.enabled()` **False**, `read_ledger.fold()` **0 rows** | **0** | "no evictable candidates left" — frees nothing |
 | instrumented (fixture fold) | 8,240 | 7,997 never-read ranked first; **200 would be deleted in one pass, 0 unresolvable** |
 
-**Arming the seam on a default deployment cannot free a single byte.** The
-writer of `read_ledger` runs only behind its flag, so the pool is empty — and the
-gate proof is the predicates themselves, not a hand-built empty fold: the tool
+**Arming the seam on a deployment that never wrote a ledger cannot free a single
+byte.** The writer of `read_ledger` runs only behind its flag — but ⛔ **the flag
+gates the WRITER, not the READER** (review round 14, P2-2): `read_ledger.fold()`
+never consults `enabled()`, it reads whatever `ledger_path()` resolves and returns
+empty only when that FILE does not exist. So the claim this table supports is
+narrower than "a default deployment is inert", and the difference is a risk this
+evidence must state rather than absorb:
+
+* on a deployment where **nothing ever wrote** the ledger — the flag off AND no
+  file — there is no candidate pool, so arming frees nothing. That is what this
+  run measured: `read_ledger.fold()` **0 rows**, with no ledger file on the box.
+* and on a deployment that HOLDS a ledger file — a self-hosted instance, or a box
+  that ran with the flag on before it was turned off — arming is **NOT** inert: the
+  pool is that file, and the policy would evict against an input
+  (`SEARCH-ARCHITECTURE.md` §7) that is not sanctioned. Measured as a
+    counter-example: with the flag unset and one stock line in the file,
+    `fold()` returns the row and `rank()` returns a candidate.
+
+The gate proof is the predicates themselves, not a hand-built empty fold: the tool
 reads `read_ledger.enabled()`, `usage_signal.enabled()` and the real
 `read_ledger.fold()` at the moment of measurement, and records all three beside
 the count. (The first cut of this table asserted `rank(LedgerFold()) == []`, which
-is a tautology that passes with both flags ON — the review's P1.)
+is a tautology that passes with both flags ON — the review's P1 — and a later cut
+attributed the empty pool to the FLAG, which is the misreading this note corrects;
+`tests/test_13989_eviction_arming.py::
+test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing` now drives both
+halves.)
 
 ## E — and the sanctioned signal is not a drop-in
 

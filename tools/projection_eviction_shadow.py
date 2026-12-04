@@ -208,11 +208,21 @@ def _row_for(label: str, key: str) -> dict[str, Any]:
     A single id-shaped row passed for every label is exactly the defect the
     policy's own review found, so the fixture must not reproduce it.
     """
+    # ⛔ ONLY THE RECORD'S OWN COLUMNS (review round 14, P1-1). This used to add
+    # `sourceKind` / `objectKind` — the GRAPH's property names, which are not
+    # columns on `public.source` / `public.object` and are not classified by the
+    # placement table — so `record_serve.read_node` raised `UnknownRecordColumn`
+    # for every Source/Object row the fixture claimed to hold. Two measured
+    # consequences: the executor's probe answered `False` for rows the record DOES
+    # hold (published as "the record cannot serve them"), and the evidence loop's
+    # unguarded read raised out of the stage, so a legitimate READ-ONLY run of the
+    # tool against its own fixture exited 3 with no verdict. The fixture's job is
+    # to be a plausible ROW, not to mirror the graph.
     base = {"node_key": key, "org_id": "", "graph_id": "", "props": {}}
     if label == "Source":
-        return {**base, "url": key, "sourceKind": "web"}
+        return {**base, "url": key}
     if label == "Object":
-        return {**base, "id": key, "name": f"hub {key}", "objectKind": "entity"}
+        return {**base, "id": key, "name": f"hub {key}"}
     return {
         **base,
         "id": key,
@@ -385,11 +395,16 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         return measure_projection_storage(proj)
 
     before = measure()
+    # ⛔ THE MAIN PASS'S PROBE IS KEPT, NOT THROWN AWAY (review round 14, P1-1):
+    # it was built inline as an argument, so its `raised` list — the round-11 fix
+    # for "a probe that raised is not a probe that said no" — was never read on the
+    # pass whose errors ARE the published verdict.
+    probe = record_probe(record, org_id, graph_id)
     report = make_room(
         target_handle,
         target_mb=target_mb,
         measure=measure,
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=probe,
         folded=folded,
         tenant=None,
         batch=1000,
@@ -434,12 +449,29 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         "checked_record_rows": 0,
         "missing_from_record": 0,
     }
+    # ⛔ A READ THAT RAISED IS NOT A ROW THAT IS MISSING (review round 14, P1-1).
+    # This loop called `record_serve.read_node` unguarded, so a column the reader
+    # refuses (or any transport fault) raised OUT of the stage: a read-only run of
+    # the tool against its own fixture exited 3 with no verdict at all. A failed
+    # read is now counted and named, and it does NOT increment
+    # `missing_from_record` — which would have published "the record lost this
+    # node" for a record nobody could read.
+    evicted_readable["record_read_failures"] = 0
+    read_errors: list[str] = []
     for label, key in gone:
+        try:
+            row = record_serve.read_node(
+                record, org_id=org_id, graph_id=graph_id, label=label, key=key)
+        except Exception as exc:
+            evicted_readable["record_read_failures"] += 1
+            read_errors.append(f"{label}/{key}: {type(exc).__name__}: {exc}")
+            continue
         evicted_readable["checked_record_rows"] += 1
-        row = record_serve.read_node(
-            record, org_id=org_id, graph_id=graph_id, label=label, key=key)
         if row is None:
             evicted_readable["missing_from_record"] += 1
+    # `checked_record_rows + record_read_failures == absent_from_graph`, so the
+    # denominators are additively checkable instead of silently short.
+    evicted_readable["record_read_errors"] = read_errors or None
     # NON-VACUITY: a node the record does NOT hold must be HELD BACK. Measured,
     # not asserted — the probe is the real `record_serve.read_node`.
     #
@@ -467,6 +499,8 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         "unmeasured": {k: v for k, v in (("before", before_unmeasured),
                                          ("after", after_unmeasured)) if v} or None,
         "report": report.as_dict(),
+        # Which probes never answered, on the pass whose errors ARE the verdict.
+        "record_probe_errors": list(probe.raised) or None,
         "evidence": evicted_readable,
         "non_vacuity": held,
     }
@@ -986,8 +1020,17 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
         folded=folded, batch=200, max_passes=6, dry_run=True)
     # The DEFAULT deployment, MEASURED rather than assumed: the policy's own fold
     # is asked for its rows through the real reader, and both signal predicates are
-    # recorded beside it. `TORTOISE_READ_LEDGER` gates the WRITER, so with it unset
-    # there is no candidate pool at all.
+    # recorded beside it.
+    # ⛔ `TORTOISE_READ_LEDGER` GATES THE WRITER, NOT THE READER (review round 14,
+    # P2-2). This comment used to conclude "so with it unset there is no candidate
+    # pool at all", which is FALSE: `read_ledger.fold()` never consults `enabled()`
+    # — it reads whatever `ledger_path()` resolves, and returns empty only when
+    # that FILE does not exist. On a box that holds a ledger file (self-hosted, or
+    # one that ran with the flag on before it was turned off) the pool is that
+    # file, and arming would evict against an input `SEARCH-ARCHITECTURE.md` §7
+    # refuses. That is why the rows are READ BESIDE the flags: the flags say what
+    # the deployment would WRITE, and `read_ledger_rows` says what it would RANK,
+    # and they are not the same fact.
     from tortoise import read_ledger, usage_signal
 
     default_fold = read_ledger.fold()
