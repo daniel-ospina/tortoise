@@ -1766,7 +1766,7 @@ def question_scope(embed_list: Mapping,
     each side says ABOUT the subject, which is what two sides can disagree about.
 
     Returns ``[{subject, assertions: [{index, section, content, tokens, names,
-    source_ref, token_seq, answer}]}]`` with only scopes holding at least TWO assertions (a one-
+    source_ref, kinds, token_seq, answer}]}]`` with only scopes holding at least TWO assertions (a one-
     assertion scope cannot contradict anything). Sorted, so the plan is reproducible.
 
     ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
