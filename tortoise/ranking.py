@@ -977,9 +977,9 @@ def _superseded_below_successor(ann: list[dict], *,
     # ⛔ NO SEPARATE ALLOWLIST GUARD — and the SPELLING is what matters, so both
     # were measured instead of reasoned about (2026-12-04):
     #   * `if family is not None and family not in (object, subject): continue`
-    #     is REDUNDANT: 42/42 green with it added (this file's size at this head;
-    #     41/41 before its own blank-only test), because the key already gives
-    #     every family its own namespace;
+    #     is REDUNDANT: 42/42 green with it added (``test_14853_search_door.py``'s
+    #     collected size at this head; 41/41 before its own blank-only test),
+    #     because the key already gives every family its own namespace;
     #   * `if family not in (object, subject): continue` (no `None` exemption)
     #     DISABLES THE ARM ON THE DOOR IT EXISTS FOR: 5 red, the object-door
     #     invariant first — the entity-scoped `_tortoise_fts_query` page never
@@ -1018,26 +1018,33 @@ def _superseded_below_successor(ann: list[dict], *,
     #   * a blank CARRIER is writable too, through the BORN-SUPERSEDED CREATE
     #     door: ``_refuse_bare_lifecycle_carrier`` returns as soon as the status
     #     IS ``superseded`` (``sdk.py:6359``) and never looks at the carrier, and
-    #     the only successor-naming check is the UPDATE door's
-    #     (``sdk.py:55561``) — ``sdk.py:6527`` states the residual verbatim
+    #     the only successor-naming check AMONG THE CREATE AND UPDATE DOORS is
+    #     the UPDATE door's (``_assert_supersession_names_a_successor``,
+    #     ``sdk.py:55314``, called from one site, ``sdk.py:56726``) —
+    #     ``sdk.py:6528-6531`` states the residual verbatim
     #     ("``create_object``/``create_subject`` have NO second check … so those
     #     rows were born ``superseded`` naming nobody"). ``_supersede_entity``
-    #     (``sdk.py:26241-26251``) refuses an empty stripped name, but that is ONE
-    #     door, not every door. So this guard closes a LIVE wrong-row move that a
-    #     blank carrier and a blank-named ``:Object`` can reach together, not a
-    #     raw/imported shape alone.
+    #     (``sdk.py:26058``, refusing at ``sdk.py:26241-26251``) IS a third check
+    #     and refuses an empty stripped name, but it is ONE door, not every door,
+    #     and it is not the create door. So this guard closes a LIVE wrong-row move
+    #     that a blank carrier and a blank-named ``:Object`` can reach together,
+    #     not a raw/imported shape alone.
     #
     # ⛔ THE TWO GUARDS ARE A PAIR, and that is stated because it was MEASURED:
-    # removing EITHER side alone leaves 70/70 green across THIS file and
-    # ``test_14721_superseded_never_outranks.py`` (42 here + 28 there — the 42/42
-    # above is this file alone), because an EMPTY-KEY match
+    # removing EITHER side alone leaves 70/70 green across
+    # ``test_14853_search_door.py`` (42) and
+    # ``test_14721_superseded_never_outranks.py`` (28) — the 42/42 above is the
+    # first file alone — because an EMPTY-KEY match
     # needs BOTH a blank CARRIER (``succ.strip()``) AND a blank-NAMED candidate
     # (``name.strip()``) — each guard alone still blocks the match, so neither is
     # independently load-bearing — while removing BOTH reds
     # ``test_a_BLANK_ONLY_carrier_or_name_is_inert`` and nothing else. They are kept
     # together because each one alone would silently reopen the hole if the other
     # side's rule ever changes — the same belt-and-braces the addressability check
-    # uses.
+    # uses. ⛔ AN EMPTY KEY IS NOT "ANYTHING PADDED": a padded-but-non-blank name
+    # strips to its CONTENT and is unaffected (measured: `superseded_by="   "` beside
+    # `"  the new claim  "` does not move). The empty key is the one key every
+    # WHITESPACE-ONLY name collapses onto.
     #
     # ⛔ WHY A REDUNDANT PAIR IS KEPT WHEN THE FAMILY ALLOWLIST WAS DELETED
     # (asked, so stated): the allowlist protected NOTHING — the key already gives
