@@ -98,7 +98,7 @@ door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\()")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
 1,665 occurrences of the door predicate across 115 files
-2,458 occurrences of the verb predicate across 156 files   (upper-bound shape, see below)
+2,463 occurrences of the verb predicate across 156 files   (upper-bound shape, see below)
 
 1,665  regex door-pattern occurrences
   −55  occurrences on a line carrying NO door call (comments and docstrings)
@@ -119,8 +119,8 @@ the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reprodu
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
-* `rg -io '\b(MATCH|MERGE)\s*\(' <those 328 files>` → **2,444** across **155** files, while the tool
-reports 2,458 / 156. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
+* `rg -io '\b(MATCH|MERGE)\s*\(' <those 328 files>` → **2,449** across **155** files, while the tool
+reports 2,463 / 156. The 14-occurrence, one-file gap is the WHOLE-TEXT class — and ⚠️ it is **not**
 string concatenation, which this paragraph claimed until now: all 14 CROSS-LINE matches (a line that
 ends on the verb whose next line opens the parenthesis) are a comment, docstring or wrapped Cypher
 example — **eleven** are wrapped English sentences / docstring prose (e.g. `oauth.py`'s “limits match” /
@@ -154,16 +154,16 @@ restated here: it moved once already, and `grep -oiE '\b(MATCH|MERGE)\s*\('` on 
 reading). They are
 a new instance of the upper-bound class this paragraph exists to name, enumerated by
 `rg -in '\b(MATCH|MERGE)\s*\('` on that one module.
-(A bare case-sensitive `rg` gives **2,136**, and `-i` without the exclusion **2,540** — ⛔ both over
+(A bare case-sensitive `rg` gives **2,141**, and `-i` without the exclusion **2,545** — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
 number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 328
-`.py` files the same two predicates read **2,133** and **2,444**; with `-t py` and the test-module
-exclusion dropped they read **2,135** and **2,447**. The 93-occurrence 2,447→2,540 gap is entirely
+`.py` files the same two predicates read **2,138** and **2,449**; with `-t py` and the test-module
+exclusion dropped they read **2,140** and **2,452**. The 93-occurrence 2,452→2,545 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 50,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 37, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
 `tortoise/claude-hooks/volunteer-turn.sh` 1 — so a bare `rg -o` that reads as one number is THREE, and the population decides which.)
-⛔ **RE-DERIVED at the `#13094` re-cut rather than carried:** every verb figure in the two paragraphs above was one higher in the previous spelling (the end-of-line scan two lower), which no pin could catch — the verb total is not one of the 25 — so each is `rg`'s own output at THIS tree, and the next lane re-runs the commands above rather than quoting these.
+⛔ **RE-DERIVED at this commit's own tree (main `0802c9836a`) rather than carried:** every verb figure in the two paragraphs above was **5 lower** in the spelling this commit replaces — the deck read 2,458, `rg -io` 2,444, the no-type-filter pair 2,136 / 2,540, the `.py`-population pair 2,133 / 2,444, and the `-t py` pair 2,135 / 2,447 — and those are on this commit's own `-` lines, so the history is re-derivable rather than asserted. No pin could catch the move, because the verb total is not one of the 25. Each figure above is `rg`'s or the tool's own output at THIS tree, re-measured here rather than carried from the earlier `#13094` re-cut, and the next lane re-runs the commands above rather than quoting these. The 14-occurrence whole-text gap and the 93-occurrence non-`.py` gap are UNCHANGED by the re-cut (2,463 − 2,449 = 14; 2,545 − 2,452 = 93), which is the check that this was a re-measurement and not an arithmetic carry.
 
 The first three rows of the block are measured by the tool (`--json` → `rg_totals`); the **−55** and
 the **= 1,610 on a door-call line** are both counts, not differences.⛔ The **residual** row is
