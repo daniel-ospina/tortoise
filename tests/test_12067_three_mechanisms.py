@@ -272,9 +272,14 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
         seen.append(rel_type)
         return real_read(self, op_id, claim_id, rel_type)
 
-    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL"):
+    # `**kwargs`: the engine passes `raw=`/`scale=` (the delivery classification
+    # for the scenario arm) and this spy is about the REL-TYPE the write
+    # addresses — the #12067 P0 — not about the call's keyword plumbing. A spy
+    # that re-declares the full signature breaks on every added argument, which
+    # would silently stop pinning the property it exists for.
+    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_write(self, op_id, claim_id, ma, mb, rel_type)
+        return real_write(self, op_id, claim_id, ma, mb, rel_type, **kwargs)
 
     monkeypatch.setattr(TortoiseEP, "_read_message", _spy_read)
     monkeypatch.setattr(TortoiseEP, "_write_message", _spy_write)

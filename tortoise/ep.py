@@ -3368,7 +3368,7 @@ class TortoiseEP:
             # inferred from `run()`'s `run_evidence.update(evidence)` — an
             # EXPLICIT call-level `evidence=` argument does override, by design —
             # it is read from the SDK's CANONICAL hydration, which is what this
-            # arm mirrors: `_hydrate_evidence` (sdk.py:42557-42560) loads the
+            # arm mirrors: `_hydrate_evidence` (sdk.py:42673) loads the
             # graph's `baseline_set=true` rows with `if pid not in self._evidence`,
             # so the persisted baseline only fills claims the CONSTRUCTOR did not
             # already name. Hence baseline FIRST and constructor SECOND below.
