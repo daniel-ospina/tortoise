@@ -550,8 +550,9 @@ version: 1
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
 # where a lane that registered a row carried it. On THIS head the per-key reading is the one the
-# head-delta paragraph above states (`sdk` gains this branch's row and `durations` three head-only
-# keys; the remaining keys are unchanged), so it is stated once, there, and is
+# head-delta paragraph above states — no entry on either side, with `surfaces` and `durations`
+# comparing EQUAL to `main`'s, because the `sdk` row and the three `durations` keys an earlier cut
+# called head-only are `main`'s own and sit on BOTH sides — so it is stated once, there, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
