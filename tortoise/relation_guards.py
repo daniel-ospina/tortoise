@@ -301,13 +301,11 @@ def _local(kind: object) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
-    """``{predicate: ((fromKind, toKind), ...)}`` over every loaded pack.
+def declared_relation_rows() -> list[dict] | None:
+    """Every loaded pack's relation rows (``registry.list_relations()``).
 
-    ``None`` means the declarations could not be read (no registry, an
-    unreadable row). Every caller must **fail open** on it — abstain, never
-    refuse — because the destructive direction is judging a write against a
-    vocabulary this module could not see.
+    ``None`` means the declarations could not be read — the same fail-open
+    contract every reader in this module obeys (abstain, never refuse).
 
     Lazy import of ``domain_loader`` for the same reason
     ``pack_registry.declared_relation_predicates`` uses one: ``domain_loader``
@@ -324,10 +322,22 @@ def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
             return None
     except Exception:  # noqa: BLE001, RUF100 — never raise into a caller's gate
         return None
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
+    """``{predicate: ((fromKind, toKind), ...)}`` over every loaded pack.
+
+    ``None`` means the declarations could not be read (no registry, an
+    unreadable row). Every caller must **fail open** on it — abstain, never
+    refuse — because the destructive direction is judging a write against a
+    vocabulary this module could not see.
+    """
+    rows = declared_relation_rows()
+    if rows is None:
+        return None
     out: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
-        if not isinstance(row, dict):
-            continue
         predicate = row.get("predicate")
         if not isinstance(predicate, str) or not predicate.strip():
             continue
@@ -389,6 +399,131 @@ def canonical_predicate(
         return None
     hits = [spelling for spelling in declared if _fold(spelling) == key]
     return hits[0] if len(hits) == 1 else None
+
+
+#: A declared verb whose rows fix a WRITE PATH the door can honour.
+PLAN_WRITABLE = "declared-writable"
+#: The verb is declared, but its rows bind NO write path (``declarationOnly``,
+#: or a row whose mechanism is not one the vocabulary knows). There is nothing
+#: to route, so the door must fall through to its own writer and say so.
+PLAN_NO_PATH = "declared-no-path"
+#: The rows disagree with each other — two packs declare one verb with
+#: different mechanisms or meanings. A write cannot pick one without inventing
+#: an ontology ruling, so the plan refuses and names both sides.
+PLAN_AMBIGUOUS = "declared-ambiguous"
+
+
+def declared_write_plan(predicate: object) -> dict | None:
+    """The WRITE the packs' own declaration licenses for this verb (#15144).
+
+    This is the CONSUMER side of ``pack_registry.relation_write_verdict`` — the
+    registry is "the ONE place that decides which declared paths apply", and
+    this function does not re-derive that answer. It exists because a caller
+    holding a *domain* verb (``decomposesInto``, ``blocks``, ``contains`` …)
+    could not write it at all through ``link_entities``: the plain-edge writer
+    validates against the STRUCTURAL allow-list, so the pack's own declared
+    verb was refused with advice to call ``create_operator`` /
+    ``create_direct_edge`` — two writers the approved surface retired. A
+    refusal whose third part names an unperformable action is exactly what
+    ``docs/ax/ax-principles.md`` §1 Rule 2's admission test forbids, so the
+    door does the work instead.
+
+    Returns ``None`` when the verb is not a declared spelling (including when
+    the declarations are unreadable): the caller's own writers then own the
+    answer, unchanged. Otherwise a dict:
+
+    ``state``      one of ``PLAN_WRITABLE`` / ``PLAN_NO_PATH`` / ``PLAN_AMBIGUOUS``
+    ``predicate``  the DECLARED spelling (AX Rule 1 class 1 — a re-spelling is
+                   normalised silently, so this is what gets written)
+    ``mechanisms`` the declared mechanisms, in declaration order (deduped)
+    ``meanings``   the declared Layer-2 meanings (deduped)
+    ``paths``      ``pack_registry.relation_write_paths``' verdict for the row
+    ``pairs``      ``[(fromKind, toKind), …]`` the verb is declared for
+    """
+    canonical = canonical_predicate(predicate)
+    if canonical is None:
+        return None
+    rows = declared_relation_rows()
+    if rows is None:
+        return None
+    mine = [row for row in rows
+            if isinstance(row.get("predicate"), str)
+            and row["predicate"].strip() == canonical]
+    if not mine:
+        return None
+    mechanisms = _unique_str(row.get("mechanism", "IMPL") for row in mine)
+    meanings = _unique_str(row.get("semantics") for row in mine)
+    pairs = _unique_pairs(mine)
+    if len(mechanisms) > 1 or len(meanings) > 1:
+        return {
+            "state": PLAN_AMBIGUOUS,
+            "predicate": canonical,
+            "mechanisms": mechanisms,
+            "meanings": meanings,
+            "paths": [],
+            "pairs": pairs,
+        }
+    row = mine[0]
+    try:
+        from .pack_registry import relation_write_paths
+    except Exception:  # noqa: BLE001, RUF100 — a missing registry binds no path
+        paths: tuple[str, ...] = ()
+    else:
+        paths = relation_write_paths(row)
+    return {
+        "state": PLAN_WRITABLE if paths else PLAN_NO_PATH,
+        "predicate": canonical,
+        "mechanisms": mechanisms,
+        "meanings": meanings,
+        "paths": list(paths),
+        "pairs": pairs,
+    }
+
+
+def _unique_str(values) -> list[str]:
+    """The distinct non-blank strings, in first-seen order."""
+    out: list[str] = []
+    for value in values:
+        if isinstance(value, str) and value.strip() and value.strip() not in out:
+            out.append(value.strip())
+    return out
+
+
+def _unique_pairs(rows: list[dict]) -> list[tuple[str, str]]:
+    """Every ``(fromKind, toKind)`` the rows declare, deduped, BOTH generations."""
+    out: list[tuple[str, str]] = []
+    for row in rows:
+        if row.get("declarationOnly"):
+            continue
+        one = row.get("fromKind", row.get("from"))
+        two = row.get("toKind", row.get("to"))
+        if not isinstance(one, str) or not isinstance(two, str):
+            continue
+        pair = (one.strip(), two.strip())
+        if pair[0] and pair[1] and pair not in out:
+            out.append(pair)
+    return out
+
+
+def predicates_between(from_kind: object, to_kind: object) -> list[str]:
+    """The DECLARED verbs connecting these two kinds, in any orientation.
+
+    The public face of ``_predicates_between`` — the one answer a door needs to
+    turn *"I know the two kinds, not the verb"* into a write (#15144). It is
+    also the third part of a refusal that would otherwise have none: "these
+    kinds connect only via X" is a correction the caller can act on.
+
+    Empty means the declarations offer nothing for the pair, which is a fact,
+    never an error.
+    """
+    declared = declared_relation_pairs()
+    if declared is None:
+        return []
+    if not isinstance(from_kind, str) or not isinstance(to_kind, str):
+        return []
+    if not from_kind.strip() or not to_kind.strip():
+        return []
+    return _predicates_between(declared, from_kind.strip(), to_kind.strip())
 
 
 # ─────────────────────────────────────────────────────────────────────────────

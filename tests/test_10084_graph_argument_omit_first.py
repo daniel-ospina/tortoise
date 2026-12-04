@@ -336,9 +336,12 @@ def test_every_advertising_tool_keeps_graph_optional_and_a_string():
     #   in this view are still `graph_set_recording` and `manage_sources`. The
     #   advertising floor therefore moves 25 - 2 = **23**, and `tortoise_ingest` — the
     #   door P12 left standing — is in both populations and moves neither.
-    assert len(advertising) >= 23, (
+    #   ⛔ #14919 archived that last door, and unlike `tortoise_org_create` it WAS
+    #   `http_policy=True`, so it moves the population 25 -> **24** and leaves the
+    #   exclusion term at 2 — the floor moves 24 - 2 = **22**.
+    assert len(advertising) >= 22, (
         f"the advertising population collapsed to {len(advertising)} tool(s) — expected "
-        "at least 23 (25 HTTP-filtered live tools minus the 2 excluded names in that "
+        "at least 22 (24 HTTP-filtered live tools minus the 2 excluded names in that "
         "view); a lower number means the registry lost entries, not that a pin moved")
     # …and the served view must BE that population, name for name, so a name that is
     # registered-but-unserved is caught too (the floor above cannot see a substitution).
@@ -373,7 +376,10 @@ def test_every_advertising_tool_keeps_graph_optional_and_a_string():
     # of its three that was `http_policy=True` (`org_create` was stdio-only), so 26 - 1 =
     # **25** — measured here, and the same single departure that moved the advertising
     # floor above from 24 to 23.
-    assert len(http_population) >= 25, (
+    # ⛔ #14919 archives the third of P12's doors, `tortoise_ingest`, and it WAS
+    # `http_policy=True` — so this population moves 25 - 1 = **24**, the same departure
+    # that moved the advertising floor above from 23 to 22.
+    assert len(http_population) >= 24, (
         f"the registry's http_policy population collapsed to {len(http_population)}")
     for name in advertising:
         schema = advertised[name]
