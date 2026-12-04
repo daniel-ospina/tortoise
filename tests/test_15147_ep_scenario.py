@@ -1573,3 +1573,51 @@ def test_a_numeric_boundary_participant_does_not_break_the_boundary_sort(
         assert ids["mid"] in res["nodes"], res["nodes"]
     finally:
         sdk.close()
+
+
+def test_an_in_scope_driver_feeds_the_same_belief_a_clamped_one_does(sdk_factory):
+    """An unwritten node must not PROPAGATE a fabricated uniform.
+
+    MEASURED before this fix — `S` committed `(9,1)=0.9`, `T` uniform, one
+    `IMPL direction='->'` S->T (which writes no message to its source):
+
+    * `scenario([S, T])` → `S 0.900 ("scenario-committed")`, `T 0.5000003`;
+    * `scenario([T])` → `T 0.6501732` (S clamped as a boundary);
+    * `scenario([S, T], max_iter=1)` → `T 0.5867159` — iteration 1 DID use 9.0.
+
+    The published option and the propagation that produced the outcome
+    disagreed: `_update_claim_posterior` rebuilt the unwritten source to
+    Beta(1,1) at the end of iteration 1, and every later factor pass computed
+    the target's message from THAT. Adding the option to the scope moved its own
+    outcome by 0.15 — the primary use case of the arm.
+    """
+    sdk, proj, _unused, _ids = _open(sdk_factory)
+    try:
+        proj.g._query(
+            "CREATE (s:Point {id:'drv-s', is_operator:false, status:'live', "
+            "confidence:0.9, baseline_set:false, ep_alpha:9.0, ep_beta:1.0, "
+            "posterior_alpha:9.0, posterior_beta:1.0})")
+        proj.g._query(
+            "CREATE (t:Point {id:'drv-t', is_operator:false, status:'live', "
+            "confidence:0.5, baseline_set:false, ep_alpha:1.0, ep_beta:1.0, "
+            "posterior_alpha:1.0, posterior_beta:1.0})")
+        proj.g._query(
+            "CREATE (o:Point {id:'drv-op', op_type:'IMPL', is_operator:true, "
+            "direction:'->', status:'live'})")
+        proj.g._query(
+            "MATCH (o:Point {id:'drv-op'}), (s:Point {id:'drv-s'}), "
+            "(t:Point {id:'drv-t'}) "
+            "CREATE (o)-[:IMPL {idx:0}]->(s), (o)-[:IMPL {idx:1}]->(t)")
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        both = ep.scenario(["drv-s", "drv-t"])
+        clamped = ep.scenario(["drv-t"])
+        assert both["nodes"]["drv-s"]["confidence"] == pytest.approx(0.9), both
+        assert both["nodes"]["drv-s"]["basis"] == "scenario-committed", both
+        # The outcome must be the SAME whether the option is in scope (and so
+        # unwritten, hence pinned) or out of scope (clamped).
+        assert both["nodes"]["drv-t"]["confidence"] == pytest.approx(
+            clamped["nodes"]["drv-t"]["confidence"], abs=1e-9), both
+        # ...and it must not be the uniform a flattened source would produce.
+        assert both["nodes"]["drv-t"]["confidence"] > 0.6, both
+    finally:
+        sdk.close()

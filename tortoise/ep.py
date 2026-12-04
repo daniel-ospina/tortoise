@@ -3393,6 +3393,34 @@ class TortoiseEP:
             # The write record the fallback below reads, owned for exactly the
             # duration of this solve (dropped in the `finally` with the caches).
             self._scenario_touched: set[str] = set()
+            # The value a node carries while NO assembled factor has moved it,
+            # resolved ONCE (one batched read) because it is re-applied inside
+            # the iteration loop below, not only at the end.
+            #
+            # ⛔ Why inside the loop. `_update_claim_posterior` rebuilds a node
+            # from its message slots alone, so a node no factor writes to would
+            # become Beta(1,1) at the end of the FIRST iteration — and the next
+            # factor pass would compute its OUTGOING messages from that
+            # fabricated uniform, answering its neighbours with a belief the
+            # graph does not hold. MEASURED on the pre-fix tree (`S` committed
+            # `(9,1)=0.9`, `T` uniform, one `IMPL direction='->'` S->T, which
+            # writes no message to its source):
+            #
+            #     scenario([S, T])  -> S 0.900 ("scenario-committed"), T 0.5000003
+            #     scenario([T])     -> T 0.6501732   (S clamped as a boundary)
+            #     scenario([S, T], max_iter=1) -> T 0.5867159  (iteration 1 DID
+            #                                     use the committed 9.0)
+            #
+            # — i.e. the published option and the propagation that produced the
+            # outcome disagreed, and adding the option to the scope moved its own
+            # outcome by 0.15.
+            _fallback_src = self._read_committed_beliefs(live_interior)
+            fallback = {
+                cid: constructor_priors.get(
+                    cid,
+                    _fallback_src.get(cid, self._node_cache.get(cid, (1.0, 1.0))))
+                for cid in live_interior
+            }
             rng = random.Random(seed)  # NEVER the module-global stream
             if live_interior:
                 for _iteration in range(self.max_iter):
@@ -3407,6 +3435,15 @@ class TortoiseEP:
                     # stays the committed marginal loaded above.
                     for cid in live_interior:
                         self._update_claim_posterior(cid, prior_evidence)
+                    # Re-pin every node no factor has moved YET, so the next
+                    # factor pass derives its outgoing messages from the belief
+                    # the node actually carries instead of the uniform
+                    # `_update_claim_posterior` just rebuilt from empty natural
+                    # parameters. Read live: a node that receives its first
+                    # message in a later iteration stops being pinned.
+                    for cid, _ab in fallback.items():
+                        if cid not in self._scenario_touched:
+                            self._node_cache[cid] = _ab
                     max_change = 0.0
                     for cid in live_interior:
                         new_a, new_b = self._node_cache.get(cid, (1.0, 1.0))
@@ -3470,13 +3507,9 @@ class TortoiseEP:
             # the only things that speak for it are the caller's own prior and the
             # graph's committed belief, in that order.
             touched = getattr(self, "_scenario_touched", set())
-            uncomputed = [cid for cid in live_interior if cid not in touched]
-            if uncomputed:
-                committed = self._read_committed_beliefs(uncomputed)
-                for cid in uncomputed:
-                    self._node_cache[cid] = constructor_priors.get(
-                        cid,
-                        committed.get(cid, self._node_cache.get(cid, (1.0, 1.0))))
+            for cid in live_interior:
+                if cid not in touched:
+                    self._node_cache[cid] = fallback[cid]
 
             draft_ids = self._filter_draft_ids(set(live_interior))
             nodes = {}
