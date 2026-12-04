@@ -1,19 +1,25 @@
 # #13989 — arming the projection eviction: what would happen, measured
 
 **Verdict: NOT ARMED.** This directory is the evidence. It was produced on a
-lane-local FalkorDB (`tools/test_lane.py`, port 16393) — never production, never
-`live-v5` — by `tools/projection_eviction_shadow.py`, whose output is
+lane-local FalkorDB (`tools/test_lane.py`) — never production, never `live-v5` —
+by `tools/projection_eviction_shadow.py`, whose output is
 [`measurement.json`](measurement.json) next to this file.
 
 Reproduce:
 
 ```bash
 uri="$(uv run python tools/test_lane.py uri)" || exit 1   # start a lane container
-eval "$uri"
+eval "$uri"            # exports TORTOISE_TEST_DOCKER_PORT = THIS lane's port
+# ⛔ NAME THE PORT. `test_lane.py` publishes the lane's container on the first FREE
+# port in 16390–16499, so it is almost never 16393 — a run that leaves `--port`
+# unset measures whatever answers on the default, and this command carries
+# `--execute`, which DELETEs and rebuilds that graph. $TORTOISE_TEST_DOCKER_PORT is
+# the port the line above just started for you.
 # ⛔ the exact inputs that produced measurement.json — `--growth-points` is what
 # makes stage B's 4 MB understatement: it is the bytes the graph gains between
 # the sweep and the refusal.
 uv run python tools/projection_eviction_shadow.py \
+    --host 127.0.0.1 --port "$TORTOISE_TEST_DOCKER_PORT" \
     --graph sha13989a --org team-13989 --cap-mb 20 --retired-mb 45 \
     --points 8000 --hubs 200 --sources 40 \
     --execute --shed-mb 6 --growth-points 1200 --out /tmp/shadow.json
@@ -29,7 +35,7 @@ The fixture is 8,240 nodes on a real graph (8,000 `:Point`, 200 `:Object`,
 | handle passed to `make_room` | result |
 |---|---|
 | `proj.g` (`_GuardedGraph`) | **29 MB → 23 MB**, 2,000 nodes removed, `ok: true`; the coldest 200 ranked keys are **all gone** and **200 / 200 still return from the record** |
-| `FalkorProjection` | **1,000 unresolvable per pass, 0 removed, 0 bytes freed** — a permanent silent no-op |
+| `FalkorProjection` | **1,000 unresolvable per pass, 0 removed** — a permanent silent no-op. ⛔ The arm runs `execute: false` (a DRY RUN), so nothing was deleted and its `freed_mb: 0.0` is a dry run's non-measurement, not a figure; an earlier revision of this cell published that as “0 bytes freed”, which is the one thing the arm cannot produce |
 
 `FalkorProjection.query` is `(cypher, **params)`; the eviction executor issues
 `query(statement, params)` (`cache_evictor._delete_nodes`) and the policy's

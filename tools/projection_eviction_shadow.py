@@ -39,19 +39,31 @@ FalkorDB (never production, never `live-v5`), in four stages:
   is not in any list of production graph names. The guard therefore refuses
   **the literals AND the shapes** (`org_*`/`team_*`, both separators), and every
   one of them needs `--i-mean-it <that exact name>`.
-* It does not decide anything. Stage D is a DRY RUN; the graph is only RESET,
-  and stage A only mutates, when `--execute` is passed, because it is measuring
-  whether mutation works at all. ⛔ **A run without `--execute` issues no
-  `GRAPH.DELETE` whatsoever** — it measures whatever the named graph already
-  holds, so give it a fresh name. The report says `graph_reset: false` when it
-  did not reset, so a figure that includes an earlier run's nodes is visible as
-  such instead of being attributed to this fixture.
+* It does not decide anything. Stage D is a DRY RUN; the graph is only RESET and
+  REBUILT, and stage A only mutates, when `--execute` is passed, because it is
+  measuring whether mutation works at all. ⛔ **A run without `--execute` WRITES
+  NOTHING AT ALL: no fixture `CREATE`, no growth `CREATE`, no `GRAPH.DELETE`.**
+  It measures whatever the named graph already holds, as it stands — and because
+  even the fixture is skipped, the 8,240-node figures need `--execute` on a graph
+  you may destroy. The report says `graph_reset: false` and reports
+  `nodes_planned` / `growth_points` as `0` when it wrote no fixture, so a figure
+  that includes an earlier run's nodes is visible as such instead of being
+  attributed to this fixture.
 * It does not choose a budget. `--cap-mb` is an INPUT to the arithmetic so the
   units can be exercised; the number that governs production is `#13989`'s
   policy and `#14275`'s commercial surface, not this file's.
 
+⛔ **`--port` NAMES THE LANE'S OWN CONTAINER — never assume a number.** Every
+stage below (and `--execute` above all) acts on whatever is listening there, and
+`tools/test_lane.py` publishes the lane's container on the first FREE port in its
+own range, so a hard-coded port can be a SIBLING lane's graph. The default is
+`$TORTOISE_TEST_DOCKER_PORT` when the lane exported it, and the historical
+`16393` only as a fallback:
+
+    eval "$(uv run python tools/test_lane.py uri)"      # this lane's container
     uv run python tools/projection_eviction_shadow.py \
-        --host 127.0.0.1 --port 16393 --graph sha13989 --org team-13989 \
+        --host 127.0.0.1 --port "$TORTOISE_TEST_DOCKER_PORT" \
+        --graph sha13989 --org team-13989 \
         --cap-mb 6 --retired-mb 12 --execute --out /tmp/shadow.json
 
 Exit codes: 0 measured · 2 usage or refusal · 3 could not measure (not a verdict).
@@ -60,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -873,11 +886,12 @@ def count_nodes(proj: Any) -> int | None:
     """How many nodes the graph ACTUALLY holds — ``None`` when it cannot be read.
 
     ⛔ `build_graph` returns the arithmetic it was asked to create, which is a
-    PLAN, not a count: the `GRAPH.DELETE` above is inside
-    `contextlib.suppress(Exception)`, so a refused or partial delete leaves the
-    old graph in place and the arithmetic number would still be published as what
-    the run measured. Read it back instead — and `None`, not `0`, when the read
-    itself fails, because a count nobody could read is not an empty graph.
+    PLAN, not a count: `reset_graph` returns ``False`` when `--execute` was not
+    passed *and* when the delete raised (its failure is contained, not raised), so
+    a read-only run or a refused delete leaves the previous graph in place and the
+    arithmetic number would still be published as what the run measured. Read it
+    back instead — and `None`, not `0`, when the read itself fails, because a
+    count nobody could read is not an empty graph.
     """
     try:
         rows = proj.g.query("MATCH (n) RETURN count(n)").result_set
@@ -891,12 +905,54 @@ def count_nodes(proj: Any) -> int | None:
         return None
 
 
+#: The environment variable a lane's own container is published on
+#: (`tools/test_lane.py::lane_seam_env`), and the historical port kept only as a
+#: FALLBACK for a box that has an instance there.
+PORT_ENV = "TORTOISE_TEST_DOCKER_PORT"
+FALLBACK_PORT = 16393
+
+
+def default_port() -> int:
+    """The port to measure when the caller names none.
+
+    ⛔ ``TORTOISE_TEST_DOCKER_PORT`` FIRST, because that is the port THIS lane's
+    container was published on. `tools/test_lane.py::pick_port` hands out the
+    first FREE port in its own ``PORT_RANGE`` (16390–16499), so a hard-coded
+    default is a guess — and every stage here acts on whatever answers on that
+    port, while `--execute` ``GRAPH.DELETE``s and repopulates the graph it is
+    pointed at. A wrong default therefore does not fail; it measures — and, with
+    `--execute`, rewrites — a SIBLING lane's graph and publishes the figures as
+    this one's. So an UNUSABLE variable is a refusal (``ValueError``, which
+    `main` turns into the usage exit) rather than a silent fallback to a port
+    this run has no reason to believe is ours.
+    """
+    raw = (os.environ.get(PORT_ENV) or "").strip()
+    if not raw:
+        return FALLBACK_PORT
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"{PORT_ENV}={raw!r} is not a port number — pass --port explicitly, "
+            f"from the container this lane started") from None
+    if not 1 <= port <= 65_535:
+        raise ValueError(
+            f"{PORT_ENV}={port!r} is outside 1..65535 — pass --port explicitly, "
+            f"from the container this lane started")
+    return port
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=16393,
-                    help="a LANE-LOCAL FalkorDB port (tools/test_lane.py)")
+    ap.add_argument("--port", type=int, default=None,
+                    help=f"the LANE-LOCAL FalkorDB port (`tools/test_lane.py`) — "
+                         f"the one YOUR lane's container was published on, which "
+                         f"`uv run python tools/test_lane.py uri` prints. Default: "
+                         f"${PORT_ENV} when that is exported by the lane, else "
+                         f"{FALLBACK_PORT} — a hard-coded port can be a SIBLING "
+                         f"lane's container, and `--execute` would reset it")
     ap.add_argument("--password", default="")
     ap.add_argument("--graph", required=True, help="the lane-local graph name")
     ap.add_argument("--org", required=True, help="the org id this graph bills to")
@@ -913,21 +969,33 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--growth-points", type=int, default=800,
                     help="writes the graph accepts between the sweep and the refusal")
     ap.add_argument("--execute", action="store_true",
-                    help="reset the graph and let stage A mutate it; WITHOUT this "
-                         "the run is read-only and issues no GRAPH.DELETE at all")
+                    help="reset the graph, build the fixture and let stage A "
+                         "mutate it; WITHOUT this the run WRITES NOTHING at all "
+                         "— no fixture CREATE, no growth CREATE, no "
+                         "GRAPH.DELETE — and only measures what the graph "
+                         "already holds")
     ap.add_argument("--i-mean-it", dest="mean_it", default=None,
                     help="required when --graph names a protected graph — the "
                          "fleet's literals, or an org_*/team_* production shape")
     ap.add_argument("--out", default=None, help="write the JSON report here")
     args = ap.parse_args(argv)
 
+    if args.port is None:
+        try:
+            args.port = default_port()
+        except ValueError as exc:
+            print(f"refusing to guess the port: {exc}", file=sys.stderr)
+            return 2
+
     if protected_name(args.graph) and args.mean_it != args.graph:
         print(f"refusing to address {args.graph!r} — it is a protected graph name "
               f"(the literals {sorted(PROTECTED_GRAPHS)} and every "
               f"{list(PROTECTED_PREFIXES)}-prefixed hosted shape); pass "
               f"--i-mean-it {args.graph} only if you truly mean to measure THAT "
-              f"graph. ⛔ Reading is not what the override buys: `--execute` is "
-              f"what resets a graph, and without it this run deletes nothing.",
+              f"graph. ⛔ `--execute` is what RESETS AND REBUILDS a graph (the "
+              f"fixture is created there and nowhere else); without it this run "
+              f"writes nothing at all, so it measures the graph as it stands and "
+              f"deletes nothing.",
               file=sys.stderr)
         return 2
 
@@ -945,8 +1013,17 @@ def main(argv: list[str] | None = None) -> int:
     proj = FalkorProjection(host=args.host, port=args.port,
                             password=args.password, graph_name=args.graph,
                             skip_health_check=True)
-    planned = build_graph(proj, points=args.points, hubs=args.hubs,
-                          sources=args.sources)
+    # ⛔ NO FIXTURE WITHOUT `--execute`. The fixture was created UNCONDITIONALLY,
+    # so a run whose own help called itself "read-only and issues no GRAPH.DELETE"
+    # still `CREATE`d ~9,040 nodes into whatever graph it was pointed at — and the
+    # protected-name refusal presented `--i-mean-it` as the way to MEASURE a
+    # production graph, so the documented route to reading one wrote to it. Every
+    # write is behind the same switch the delete is: a read-only run measures the
+    # graph as it stands and leaves it byte-identical.
+    planned = 0
+    if args.execute:
+        planned = build_graph(proj, points=args.points, hubs=args.hubs,
+                              sources=args.sources)
     record = FakeRecord(args.org, args.graph_id)
     folded = ledger_fold(points=args.points, hubs=args.hubs,
                          sources=args.sources)
@@ -977,7 +1054,8 @@ def main(argv: list[str] | None = None) -> int:
         "graph": args.graph, "org": args.org,
         # What the graph HOLDS (read back) beside what the fixture was asked to
         # create — a failed/partial reset shows up as a gap between them instead
-        # of being announced as the planned number.
+        # of being announced as the planned number. `nodes_planned` is 0 without
+        # `--execute`, because no fixture was created.
         "nodes": nodes,
         "nodes_planned": planned,
         "graph_reset": reset,
@@ -989,10 +1067,15 @@ def main(argv: list[str] | None = None) -> int:
         # GROWTH FIRST — the graph keeps accepting writes between the sweep and
         # the refusal, and that gap is exactly what makes a delta-derived refresh
         # understate the org. Measured with the same instrument, not assumed.
-        build_graph(proj, points=args.growth_points, hubs=0, sources=0,
-                    start=args.points)
+        # ⛔ GATED: this is a WRITE, and a read-only run writes nothing, so the
+        # growth is 0 points and the figure it publishes is the graph's own.
+        if args.execute:
+            build_graph(proj, points=args.growth_points, hubs=0, sources=0,
+                        start=args.points)
+            report["growth_points"] = args.growth_points
+        else:
+            report["growth_points"] = 0
         grown = _reading(proj)
-        report["growth_points"] = args.growth_points
         grown_unmeasured = _unmeasured_reason(grown)
         report["live_graph_grown_mb"] = (None if grown_unmeasured
                                          else grown.total_mb)
@@ -1024,9 +1107,11 @@ def main(argv: list[str] | None = None) -> int:
 
         # A: the seam, on a real graph — BOTH handle shapes.
         #
-        # A1 passes the PROJECTION itself, which is what `make_room`'s own
-        # docstring suggests (`measure=lambda: measure_projection_storage(proj)`),
-        # and is what the fakes in the test suite accept. A2 passes the guarded
+        # A1 passes the PROJECTION itself, which is the object a caller naturally
+        # reaches for (and the thing `make_room`'s docstring names inside its
+        # suggested `measure=lambda: measure_projection_storage(proj)` closure —
+        # ⛔ that sentence documents the MEASURE argument, not what to pass as the
+        # graph), and is what the fakes in the test suite accept. A2 passes the guarded
         # graph handle (`proj.g`), which is the shape the executor's statements
         # are written against. Never `--execute` on A1: it cannot resolve anything,
         # and a mutation there would be a mutation by accident.

@@ -155,12 +155,14 @@ def _fold(keys: list[str]) -> LedgerFold:
 def test_the_projection_handle_resolves_NOTHING_so_the_pass_is_a_no_op():
     """⛔ The shape a caller would naturally pass, on a REAL projection.
 
-    `make_room`'s own docstring suggests `measure=lambda:
-    measure_projection_storage(proj)`, i.e. pass the projection. The executor's
-    statements are written against a graph handle (`query(statement, params)`),
-    and `FalkorProjection.query` is `(cypher, **params)` — so every candidate
-    comes back UNRESOLVABLE and the pass deletes nothing, reporting a pass-bound
-    blame instead. Measured: 2,000 nodes at 40 MB each, 0 removed.
+    `make_room`'s docstring suggests `measure=lambda:
+    measure_projection_storage(proj)` — ⛔ that sentence documents the MEASURE
+    argument, not what to pass as the graph. The executor's statements are
+    written against a graph handle (`query(statement, params)`), and
+    `FalkorProjection.query` is `(cypher, **params)` — so a caller that hands
+    `make_room` the projection itself gets every candidate back UNRESOLVABLE, the
+    pass deletes nothing, and the report blames the pass bound instead. Measured:
+    2,000 nodes at 40 MB each, 0 removed.
     """
     proj = _proj_with(3)
     try:
@@ -531,10 +533,11 @@ def test_main_answers_3_when_it_cannot_measure():
 def test_the_reported_node_count_is_read_BACK_from_the_graph():
     """⛔ `build_graph` returns the arithmetic it was ASKED to create, not a count.
 
-    The `GRAPH.DELETE` the fixture is built over is inside
-    `contextlib.suppress(Exception)`, so a refused or partial delete leaves the
-    old graph in place — and the report published the arithmetic number anyway, as
-    what the run had measured.
+    `reset_graph` returns `False` when `--execute` was not passed *and* when the
+    delete raised — its failure is contained (`except Exception: return False`),
+    not suppressed-and-forgotten as the old `contextlib.suppress` did — so a
+    read-only run or a refused delete leaves the previous graph in place, and the
+    report published the arithmetic number anyway, as what the run had measured.
     """
     tool = _tool()
 
@@ -854,3 +857,134 @@ def test_the_B_reread_mechanism_cannot_contradict_what_the_arms_MEASURED():
     for label in ("today_reader", "delta_refresh"):
         verdict = "ADMITS" if admitted[label]["admitted"] else "REFUSES"
         assert f"{label}={verdict}" in admitted["mechanism"], admitted["mechanism"]
+
+
+# ── 6. the tool's WRITE gate and its PORT (review round 4) ─────────────────────
+#
+# Two guards the earlier rounds left: `--execute` gated the DELETE and stage A, but
+# the FIXTURE was built unconditionally — so a run that documented itself as
+# read-only still wrote thousands of nodes — and the port default was a hard-coded
+# literal that can be a SIBLING lane's container.
+
+#: Every clause that MUTATES a graph. The guard below scans the WHOLE statement
+#: stream for these, so "writes nothing" is asserted over every verb a stage could
+#: use — not over the one (`GRAPH.DELETE`) that was pinned.
+import re as _re  # noqa: E402  (placed with the guards it serves)
+
+_WRITE_CLAUSE = _re.compile(
+    r"\b(CREATE|MERGE|DELETE|DETACH\s+DELETE|SET|REMOVE|DROP)\b")
+
+
+def test_a_run_without_execute_WRITES_NOTHING_at_all(monkeypatch, tmp_path):
+    """⛔ "READ-ONLY" WAS ONLY TRUE OF `GRAPH.DELETE` (P2-1).
+
+    `build_graph` ran UNCONDITIONALLY, so a run without `--execute` — the call the
+    tool's own help called "read-only" and its protected-name refusal presented as
+    the way to MEASURE a graph — still `CREATE`d the fixture (~9,040 nodes at the
+    defaults) and the growth batch into whatever graph it was handed. The only
+    pinned fact was the delete, so CI was green over the write: this arm asserts
+    the mode over EVERY statement the fake transport saw.
+    """
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    proj = _FakeProj()
+    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(23.0))
+
+    out = tmp_path / "readonly.json"
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--retired-mb", "45", "--points", "60", "--hubs", "5",
+                      "--sources", "2", "--growth-points", "2",
+                      "--out", str(out)])
+    assert code == 0, "a read-only run is still a run that measures"
+    writes = [q for q, _ in proj.g.queries if _WRITE_CLAUSE.search(q)]
+    assert writes == [], (
+        "a run WITHOUT --execute wrote to the graph: " + repr(writes))
+    assert proj.db.calls == [], f"a non-execute run issued {proj.db.calls}"
+    report = json.loads(out.read_text())
+    assert report["graph_reset"] is False, report
+    # The REPORT says the fixture was not built either, so `nodes` cannot be read
+    # as a measurement of this fixture.
+    assert report["nodes_planned"] == 0, report
+    assert report["growth_points"] == 0, report
+
+
+def test_the_port_default_is_the_LANES_OWN_not_a_hard_coded_number(monkeypatch):
+    """⛔ A HARD-CODED DEFAULT PORT CAN BE A SIBLING LANE'S CONTAINER (P2-2).
+
+    `tools/test_lane.py::pick_port` publishes a lane's container on the first FREE
+    port in `PORT_RANGE` (16390–16499), so on a clean box that is 16390 — never the
+    tool's old `16393` literal. With `--execute` this tool deletes and rebuilds
+    whatever graph answers on the port it is handed, so a default that is not this
+    lane's either exits 3 or measures (and rewrites) ANOTHER lane's graph and
+    publishes those figures as this one's.
+    """
+    tool = _tool()
+    monkeypatch.delenv(tool.PORT_ENV, raising=False)
+    assert tool.default_port() == tool.FALLBACK_PORT
+    monkeypatch.setenv(tool.PORT_ENV, "16390")
+    assert tool.default_port() == 16390
+    # An unusable value is a REFUSAL, never a silent fall back to a port this run
+    # has no reason to believe is ours.
+    monkeypatch.setenv(tool.PORT_ENV, "not-a-port")
+    with pytest.raises(ValueError):
+        tool.default_port()
+    monkeypatch.setenv(tool.PORT_ENV, "70000")
+    with pytest.raises(ValueError):
+        tool.default_port()
+    assert tool.main(["--graph", "sha13989a", "--org", "o",
+                      "--cap-mb", "10"]) == 2, (
+        "an unusable TORTOISE_TEST_DOCKER_PORT must be a usage refusal, not a "
+        "measurement on some other port")
+
+    # …and the RESOLVED port is the one the run dials: the env when `--port` is
+    # absent, the explicit flag when it is given.
+    import tortoise.projection as projection_module
+
+    seen: list[object] = []
+
+    def _boom(**kwargs):
+        seen.append(kwargs.get("port"))
+        raise RuntimeError("no server on this port")
+
+    monkeypatch.setenv(tool.PORT_ENV, "16390")
+    monkeypatch.setattr(projection_module, "FalkorProjection", _boom)
+    assert tool.main(["--graph", "sha13989a", "--org", "o",
+                      "--cap-mb", "10"]) == 3
+    assert seen == [16390], seen
+    assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",
+                      "--port", "16499"]) == 3
+    assert seen[-1] == 16499, seen
+
+
+def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
+    """The text and the write gate must not disagree again (P2-1's other half).
+
+    `--execute`'s help said "WITHOUT this the run is read-only" and the protected
+    refusal said "without it this run deletes nothing", while the FIXTURE was
+    created either way — so the documented way to MEASURE a graph wrote to it. The
+    sentences the operator actually reads are read here (argparse's own `--help`
+    render, and the refusal's stderr), and they must name the writes the gate now
+    covers.
+    """
+    tool = _tool()
+    with pytest.raises(SystemExit):
+        tool.main(["--help"])
+    help_text = capsys.readouterr().out
+    assert "WRITES NOTHING at all" in help_text, help_text
+    assert "no fixture CREATE" in help_text, help_text
+    assert "the run is read-only" not in help_text, (
+        "the help still calls the mode read-only while names the code no longer "
+        "honours: " + help_text)
+
+    assert tool.main(["--graph", "org_acme", "--org", "o",
+                      "--cap-mb", "10"]) == 2
+    refusal = capsys.readouterr().err
+    assert "writes nothing at all" in refusal, refusal
+    assert "fixture is created there and nowhere else" in refusal, (
+        "the refusal must say the FIXTURE is a write too, or a reader takes "
+        "`--i-mean-it` as a way to measure a production graph read-only: "
+        + refusal)
