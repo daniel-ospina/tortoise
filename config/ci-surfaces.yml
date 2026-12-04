@@ -124,13 +124,10 @@ version: 1
 # measured by the set difference below, not this PR's — and `tests/test_record_verb.py`
 # (`#14938`, dual `core`+`api`, no `durations` row) is on BOTH sides too, measured: it is in the pool
 # here and on `origin/main`, so it is not this delta either — the verb
-# packs six shards at 792.7 s (a, d, f, i, k, l) and six at 792.8 s (b, c, e, g, h, j), so
-# measured by the set difference below, not this PR's — beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 792.8 s (b, c, e, g, h, j) and six at 792.7 s (a, d, f, i, k, l), so
-# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 793.3 s (a, g, i, j, k, l) and six at 793.4 s (b, c, d, e, f, h), so
+# `ceil(793.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.4 = 2.0418) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -202,15 +199,15 @@ version: 1
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
 # (`#14916`) — this change retires nothing.
 #
-# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `six at 792.7 / six at 792.8` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: this branch carries `main`'s rows PLUS `#15144`'s OWN added `sdk` row
-# (`tests/test_15144_filing_discipline.py`, 2.0 s), and the greedy packer spreads eleven bins' worth
-# of weight across twelve, so the pairs re-pair without moving the worst shard off 27 m (measured,
-# `--emit-push-matrix` on both trees).
-# they read `six at 792.7 / six at 792.8` here and `two at 792.5 / ten at 792.6` in `main`'s own
-# copy: the ONE added `core` row re-packs the greedy bins by +0.2 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# The emission figures are re-derived on THIS tree with the verb rather than carried, and the
+# SENTENCE THAT STATES THEM is the one above — once, as the guards require. This tree carries
+# `main`'s rows PLUS `#15144`'s OWN added `sdk` row (`tests/test_15144_filing_discipline.py`,
+# 2.0 s) AND the two registrations this repair added for `#10893`'s
+# `tests/test_10893_last_used_not_in_the_path.py` (`main` landed the file with none, so the
+# required leg was red there), so no parent's copy describes it: a parent's re-derivation is
+# REPLACED by this tree's, never spliced in beside it (`merge=union`, #5373 — the splice is what
+# `test_the_fast_shards_header_block_states_no_span_twice` reds), and the greedy packer's pairs
+# re-pair without moving the worst shard off the same 27 m watchdog.
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -1877,6 +1874,18 @@ surfaces:
   # other half's own diff (#1349/#3332).
   - test_10893_capture_off_loop.py
   - test_10893_pre_handler_parts.py
+  # #10893 (third cycle): `last_used_at` must never be on a request's critical
+  # path. ⛔ `origin/main` landed this file in `caab9a0d6b` (#15167) with NO
+  # registration at all, so the required `manifest-integrity` leg was red on
+  # `main` and on every PR through it (the same class this block records for
+  # `#11927`/`#15097`). Registered HERE rather than left to a rescue lane
+  # because this PR inherits that red and cannot merge past it. Dual `api` +
+  # `core`: the writer is `supabase_control.update_last_used` (an exact `api`
+  # SOURCE_PATTERN that REPLACES the `core` fallback) and the two lanes that
+  # called it are `hosted_api.py` (→ `api`) and `tortoise/auth.py` (→ `core`),
+  # so a one-surface row drops the file on the other half's own diff
+  # (#1349/#3332).
+  - test_10893_last_used_not_in_the_path.py
   # #10602: the wait-bound BREACH channel — `wait_bound_breaches` on the health
   # surface, so a `-32009` refusal is observable in-process instead of only in
   # the best-effort analytics sink. Dual-registered for the same reason as its
@@ -7287,6 +7296,7 @@ surfaces:
   - test_10893_read_stage_attribution.py  # #10893: the stage attribution a breach publishes — `read_stages.py` matches no SOURCE_PATTERN (→ `core`), the seams are in `hosted_api.py`/`mcp_server.py` (→ `api`) and the marks in `sdk.py` (dual: api)
   - test_10893_capture_off_loop.py  # #10893 (second cycle): the capture handler's synchronous SDK writes must not run on the event loop — `hosted_api.py` (→ `api`) holds the handler and the offload seams, `sdk.py` holds the census target, `read_stages.py`/`monitoring.py` fall through to `core` (dual: api)
   - test_10893_pre_handler_parts.py  # #10893 (second cycle): the `pre_handler` decomposition into parts — `read_stages.py` matches no SOURCE_PATTERN (→ `core`), the four note sites are in `hosted_api.py` (→ `api`) (dual: api)
+  - test_10893_last_used_not_in_the_path.py  # #10893 (third cycle): the `last_used_at` write-through must not gate authentication — `tortoise/auth.py` selects `core` on its own, while the writer (`supabase_control.py`) and the MCP lane (`mcp_auth.py`) are exact `api` SOURCE_PATTERNs that REPLACE the `core` fallback (dual: api). `origin/main` landed the file unregistered (#15167), which redded `manifest-integrity` on `main`; this row is that repair.
   # ⛔ The `test_usage_signal.py` `core` row is NOT repeated here: this branch had added it to
   # repair the `manifest drift` red on `main` (#14011), and `origin/main` landed the SAME repair
   # first, in #14072 (`b29d141531`) — same `core` arm, plus its `durations:` row. The 2026-11-21
@@ -15038,6 +15048,7 @@ durations:
   # `tools/ci_timing.py --refresh-durations` replaces these from junit once a sweep includes them.
   test_10893_capture_off_loop.py: 3.2  # new in #10893 — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
   test_10893_pre_handler_parts.py: 0.4  # new in #10893 — ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 2.0
+  test_10893_last_used_not_in_the_path.py: 5.2  # new in #10893 (third cycle), registered by #15163 because `main` landed it unregistered (#15167). ⚠️ A LOCAL whole-file reading, quoted as CONTEXT FOR A HUMAN and not as the weight (a shard-layout input taken from a contended fixer box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10893_last_used_not_in_the_path.py -q` -> 21 passed in 5.18 s. `tools/ci_timing.py --refresh-durations` replaces it from junit once a push-to-main sweep includes it.
   # ⛔ No `test_usage_signal.py` row here: `origin/main` landed the #14011 repair first (#14072,
   # `b29d141531`), which carries the row at its canonical position in this map. This branch's copy
   # was deleted on the 2026-11-21 rebase rather than kept as a duplicate key (YAML keeps only the
