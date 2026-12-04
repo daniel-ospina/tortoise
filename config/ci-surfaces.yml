@@ -100,9 +100,13 @@ version: 1
 # surface rows for are `origin/main`'s registrations — `#15125`'s) and RETIRES NOTHING; what it adds
 # is the two `durations` rows for `tests/test_15097_one_walk.py` and
 # `tests/test_core_state_decls_11927.py`, each `2.0`, i.e. the header's flat default, so no bin
-# weight moves. ⛔ The ONE registration an earlier cut of this sentence credited here
-# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`) was `#10893`'s own
-# pool move and is in BOTH pools at this head. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# weight moves. ⛔ An earlier cut of this sentence stated "this PR's own delta" as ONE added
+# registration (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one
+# pool member) "and RETIRES NOTHING". That was TRUE of the lane that wrote it (#15136) and is FALSE at
+# this head: `test_10893_…` sits in the pool at BOTH revisions, and so does the one registration the
+# NEXT lane's cut credited (`tests/test_13989_eviction_arming.py`), so no set difference here can name
+# either. ⛔ `main`'S RECORD, RE-SCOPED RATHER THAN DELETED so the block keeps what those lanes claimed
+# and why it does not describe this head. ⛔ The `#14916` pair this sentence used to state as this PR's own —
 # `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
 # `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
 # are in NEITHER, so no set difference on this tree can name either, and the graded clause below
@@ -122,10 +126,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
-# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 792.8 s (b, c, e, g, h, j) and six at 792.7 s (a, d, f, i, k, l), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -189,6 +193,11 @@ version: 1
 # The three rows `main` gained over ITS parent had merged those files with no registration at all, so
 # the required `manifest-integrity` was red on `main` and on every PR through a missing
 # classification rather than a code failure; that class is #11978's, recorded there.
+# ⛔ THE NEXT LANE'S CUT OF THIS PARAGRAPH, RECORDED RATHER THAN REPLAYED: it said the pool "gains ONE
+# `core` registration over `origin/main` — this lane's `tests/test_13989_eviction_arming.py`". That was
+# TRUE of #15135 at ITS head and is FALSE here — that file is registered on `origin/main` too, so it
+# sits in BOTH pools and no set difference on this tree can name it. A spliced block that keeps both
+# spellings would assert one delta twice, in disagreement, which is the rot this paragraph polices.
 # ⛔ An earlier revision of THIS sentence said "exactly one file, this lane's
 # `tests/test_14924_nand_constraint.py`". That was the delta of the lane whose fold introduced the
 # `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
@@ -200,6 +209,10 @@ version: 1
 # own manifest emits the SAME matrix at this head — so the +0.1 to +0.2 s an earlier cut of this
 # paragraph explained as a pool difference between the two trees no longer describes either: the
 # difference is empty and the packer has nothing to re-pack.
+# ⛔ THE `six at 792.7 / six at 792.8` CLAUSE THAT STOOD HERE BELONGED TO THE LANE THAT WROTE IT
+# (#15135, whose one added row re-packed its own tree's bins) and it is deleted rather than
+# re-pointed: at this head the two trees emit the SAME matrix, so there is no per-tree spelling to
+# contrast and a second clause here is the splice the paragraph above forbids.
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -3570,6 +3583,18 @@ surfaces:
   - test_13192_consent_bookkeeping.py
   - test_13094_graphevent_record_home.py
   - test_13989_projection_eviction.py
+  # #13989: the ARMED-vs-NOT measurement's pins. `core` for the same reason as
+  # `test_13989_projection_eviction.py` beside it: every subject it reads
+  # (`tortoise/projection_eviction.py`, `read_ledger`, `usage_signal`,
+  # `graph_storage`, `projection.FalkorProjection`) is a `core`-selecting path, so
+  # a diff that can make one of the four pinned facts untrue selects `core`.
+  # It pins the UNIT BRIDGE (`shed_target_mb`'s refusal case — the production
+  # shape #13989 measured: 48 MB excess against a 23 MB graph), the HANDLE
+  # CONTRACT on a REAL projection (a `FalkorProjection` resolves nothing, so the
+  # pass is a permanent silent no-op; `proj.g` evicts — the non-vacuity arm), and
+  # that a DEFAULT deployment ranks nothing at all. Hermetic on the fake handle;
+  # the seven cases that need a real graph are `skipif`-guarded on redislite.
+  - test_13989_eviction_arming.py
   - test_14853_search_door.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
   # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
