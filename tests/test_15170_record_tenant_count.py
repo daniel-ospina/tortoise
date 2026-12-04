@@ -49,13 +49,16 @@ _COUNTS_SQL = re.compile(r'(?<![A-Za-z0-9_])"?count"?\s*\(', re.IGNORECASE).sear
 #: claims are per-table, so "the census ran eight statements" is not the property
 #: — "it read each of the eight tables" is, and only the second one refuses a
 #: census that counts ONE table eight times (#15271 review cycle 3).
-#: ⛔ Spelling-tolerant for the same reason `_COUNTS_SQL` is: `public."point"`,
-#: `"public"."point"`, `public . point` and `FROM ONLY public.point` all read the
-#: same table — a strict form let an `ONLY`/quoted read slip past the bound pin
-#: AND refused a tool that merely quoted its identifier (#15271 review cycle 4).
-_TABLE_READ_SQL = re.compile(
-    r'from\s+(?:only\s+)?"?public"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?',
-    re.IGNORECASE)
+#: ⛔ Spelling-tolerant for the same reason `_COUNTS_SQL` is, and NOT anchored on
+#: `FROM`: `public."point"`, `"public"."point"`, `public . point`,
+#: `FROM ONLY public.point`, `FROM ONLY (public.point)` and
+#: `… JOIN public.point ON true` all read the same table. A `from\s+…`-anchored
+#: form matched exactly one table per statement, so those three spellings were
+#: unbounded scans it could not see — and it refused a tool that merely QUOTED its
+#: identifier (#15271 review cycle 4; #15276 review). Any schema-qualified
+#: mention is a hit, which is fail-closed for a read-only census tool.
+_TABLE_READ_SQL = re.compile(r'"?public"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?',
+                             re.IGNORECASE)
 
 
 def _tables_named(statements: list[str]) -> list[str]:
@@ -177,7 +180,11 @@ class _Conn:
         """The scoped count for the table this statement names."""
         if not self.scoped_by_table:
             return self.scoped_rows
-        table = sql.split("FROM public.", 1)[1].split()[0]
+        #: …named through the SAME tolerant matcher the pins use: a fake that
+        #: split on the literal `"FROM public."` answered 0 for every table when
+        #: the tool emitted a quoted identifier, reddening seven tests for a
+        #: semantically identical tool (#15276 review).
+        table = _tables_named([sql])[0]
         return self.scoped_by_table.get(table, 0)
 
     def cursor(self):
@@ -953,6 +960,16 @@ def test_each_census_statement_is_bounded(armed):
                 "the bound before a record-table read must be TRANSACTION-local: "
                 "a session-level SET hands this run's bound to the next pooled "
                 f"borrower, and bounds nothing here: {h.statements[_b][0]!r}")
+            #: ⛔ The mode AT THE BOUND, not only at the read: a bound installed
+            #: while the handle was autocommit is DISCARDED with that statement's
+            #: implicit transaction, so flipping `autocommit` off before the read
+            #: afterwards bounds nothing — measured green before this line
+            #: (#15276 review, and the same mechanism the reader above states).
+            assert h.autocommit_seen[_b] is False, (
+                "the bound before a record-table read was installed on an "
+                "AUTOCOMMIT handle: that transaction-local `set_config` was "
+                "discarded with its own implicit transaction, so the read that "
+                f"follows is unbounded: {h.statements[_b][0]!r}")
             assert h.autocommit_seen[_i] is False, (
                 "a record-table read ran on an AUTOCOMMIT handle: a "
                 "transaction-local `set_config` bounds NOTHING there — its own "
@@ -970,18 +987,11 @@ def test_each_census_statement_is_bounded(armed):
     bound_at: dict[int, int] = {}
     for h in counting:
         stmts = h.statements
-        # ⛔ BEFORE the sample lists are indexed: if a future edit drops one of the
-        # two per-statement appends, the diagnostic that fires must be THIS one,
-        # not an `IndexError` from the loop below (#15206 review cycle 4).
-        #: …and against `len(stmts)`: comparing the two lists only with each other
-        #: is satisfied by 0 == 0, and the `IndexError` this guard exists to
-        #: prevent then fires exactly as before (#15271 review cycle 4).
-        assert (len(h.transaction_ends_before) == len(h.autocommit_seen)
-                == len(stmts)), (
-            "one transaction-end sample per statement — the two lists must stay "
-            "in step with the statement list, or the pins below have nothing to "
-            f"compare: {len(h.transaction_ends_before)} vs "
-            f"{len(h.autocommit_seen)} vs {len(stmts)}")
+        #: The in-step guard for these sample lists lives in the per-read block
+        #: ABOVE, which runs for every handle in `conns` before any of them is
+        #: indexed; `counting ⊆ conns`, so a copy here could never be the one that
+        #: fires (measured dead at #15276 review, and a dead assertion whose
+        #: comment names a role is worse than none).
         timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
                     if "statement_timeout" in sql]
         assert timeouts, (
