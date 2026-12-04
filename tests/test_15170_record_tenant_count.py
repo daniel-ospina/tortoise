@@ -68,6 +68,8 @@ class _Cursor:
         #: for the census and restored it before returning would defeat the
         #: bound and still leave the handle `autocommit is False` afterwards.
         self._conn.autocommit_seen.append(self._conn.autocommit)
+        #: …and whether the transaction the bound lives in was still open then.
+        self._conn.rollbacks_before.append(self._conn.rolled_back)
 
     def fetchone(self):
         sql, _params = self._conn.statements[-1]
@@ -114,6 +116,17 @@ class _Conn:
         self.autocommit = False
         #: One entry per executed statement — see `_Cursor.execute`.
         self.autocommit_seen: list[bool] = []
+        #: `rolled_back` AS OF each executed statement — see `_Cursor.execute`.
+        #: Non-autocommit is only half of what `set_config(..., true)` needs: the
+        #: setting dies with its transaction, so a `rollback()` between the bound
+        #: and the counts leaves every statement non-autocommit and every one of
+        #: them UNBOUNDED (`record_writer.py:1678-1681` states the same rule for
+        #: the tenant GUC). A pin that read only the mode stayed green over that
+        #: mutant (measured on #15206: moving `measure()`'s single tail
+        #: `rollback()` to just after the `statement_timeout` set_config left all
+        #: 35 tests passing), so the transaction's SURVIVAL is pinned per
+        #: statement too.
+        self.rollbacks_before: list[int] = []
 
     def scoped_for(self, sql: str) -> int:
         """The scoped count for the table this statement names."""
@@ -139,7 +152,10 @@ def armed(monkeypatch):
 
     monkeypatch.setattr(record_writer, "record_dsn",
                         lambda *a, **k: "postgresql://app@db.example:5432/rec")
-    holder: dict[str, _Conn] = {}
+    #: `conns` exists from the start (empty), so a run that opened NO connection
+    #: makes `assert conns` in `test_each_census_statement_is_bounded` report its
+    #: own message instead of raising `KeyError` on an absent key (#15206 review).
+    holder: dict = {"conns": []}
 
     def _connect(dsn, *, connect_timeout=None):
         holder["conn"] = _Conn(scoped_rows=holder.get("scoped_rows", 0),
@@ -151,8 +167,12 @@ def armed(monkeypatch):
         #: and ran its twelve unscoped counts there would have those statements
         #: invisible to an assertion scoped to `holder["conn"]` alone — measured
         #: as a passing mutant (`raw` census on its own `autocommit = True`
-        #: handle) in the #15206 review. Folding over all of them closes it.
-        holder.setdefault("conns", []).append(holder["conn"])
+        #: handle) in the #15206 review — in the shape where the second handle is
+        #: opened BEFORE the primary, so `holder["conn"]` still ends on the
+        #: bounded one; measured that way, this test's own assertions were GREEN on
+        #: the pre-pin base (189d8831) and only the fold reddens them, which is the
+        #: whole point of folding. Folding over all of them closes it.
+        holder["conns"].append(holder["conn"])
         return holder["conn"]
 
     monkeypatch.setattr(record_writer, "_default_connect", _connect)
@@ -824,6 +844,27 @@ def test_each_census_statement_is_bounded(armed):
         "transaction ends with the statement — so the unscoped counts run unbounded")
     assert all(c.autocommit is False for c in conns), (
         "the measurement must not leave (or put) a handle in autocommit mode")
+    # ⛔ …and the transaction the bound lives in must still be OPEN when the counts
+    # run. `set_config(..., true)` dies with its transaction, so a `rollback()`
+    # (or any other transaction end) placed between the bound and the census
+    # leaves every statement on a NON-autocommit handle and every one of them
+    # unbounded — a false PASS the mode pin alone cannot see (measured on this
+    # rebase: moving `measure()`'s single tail `rollback()` up to just after the
+    # `statement_timeout` set_config kept all 35 tests green while all twelve
+    # unscoped counts ran unbounded). `rolled_back` is the fake's transaction
+    # counter, so "no transaction end before this statement" is one integer per
+    # statement rather than a guess about the tool's control flow. The one
+    # legitimate rollback is the RELEASE after the last count, which no statement
+    # sees.
+    ends = [n for c in conns for n in c.rollbacks_before]
+    assert len(ends) == len(seen), (
+        "one transaction-end sample per statement — the two lists must stay in "
+        "step, or the pin below has nothing to compare")
+    assert not any(ends), (
+        "no census statement may run after a transaction end: the `true` in "
+        "`set_config(..., true)` is bounded BY THE TRANSACTION, so a rollback "
+        "between the bound and the counts unbounds every statement that follows "
+        "it — even though the handle is still non-autocommit")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
     # above compares the default constant with itself, so a tool that ignored
     # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
