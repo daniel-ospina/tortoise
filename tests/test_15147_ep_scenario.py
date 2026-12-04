@@ -1,0 +1,457 @@
+"""#15147 S8 — the non-persisting calculation arm (`TortoiseEP.scenario`).
+
+The design of record
+(``docs/plans/2026-12-03-decision-process-and-options.md`` §5, branch
+``docs/decision-process-and-options`` @ ``f315c6f421``) requires a scenario that
+computes over a caller-supplied scope INCLUDING drafts while writing **no**
+posterior, **no** edge message, **no** journal record and **no** dirty flag.
+
+The check that proves it is differential, and it is what this file implements:
+
+1. capture every ``n.confidence``/``posterior_*``/``ep_*`` and every persisted
+   edge message (``msg_alpha``/``msg_beta``/``back_msg_alpha``/``back_msg_beta``)
+   — plus the ``ep_dirty`` flags and the ``:EpMeta.ep_version`` epoch — before
+   and after a scenario, and assert they are BYTE-IDENTICAL;
+2. run a second scenario and assert the first did not affect it;
+3. run a second scenario on a DIFFERENT scope (sharing boundary nodes) and
+   assert it is unaffected too;
+4. run an ordinary ``run()`` after a scenario and assert it behaves EXACTLY as
+   it does on a twin graph that never saw a scenario.
+
+The boundary condition is also tested directly: the boundary is CLAMPED to the
+committed marginal, so moving the boundary's committed belief must move the
+interior result (a silent cut would not), while the boundary itself never moves.
+
+Fixtures are built with raw Cypher (fixed ids, no auto ``_mark_dirty``) so two
+twin graphs are literally identical, including id sort order — a global
+``random.seed`` then makes ``run()``'s shuffle sequence comparable.
+"""
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from tortoise.ep import TortoiseEP
+
+# ── Graph fixtures ───────────────────────────────────────────────
+
+
+def _build_graph(proj) -> dict:
+    """A boundary/interior/draft graph with an untouched out-of-scope arm.
+
+        BND (committed boundary, baseline 9,1)  --OP1-->  MID (interior)
+        MID                                     --OP2-->  DFT (draft, interior)
+        MID                                     --OP3-->  OTHER (boundary)
+        OTHER                                   --OP4-->  FAR (out of scope)
+
+    ``OTHER`` is a factor participant with no belief of its own (uniform) and
+    ``FAR``/``OP4`` are the control arm: the scenario must not even reach them.
+    """
+    g = proj.g
+    points = [
+        {"id": "scn-bnd", "status": "live", "a": 9.0, "b": 1.0, "baseline": True},
+        {"id": "scn-mid", "status": "live", "a": 1.0, "b": 1.0, "baseline": False},
+        {"id": "scn-dft", "status": "draft", "a": 1.0, "b": 1.0, "baseline": False},
+        {"id": "scn-other", "status": "live", "a": 1.0, "b": 1.0, "baseline": False},
+        {"id": "scn-far", "status": "live", "a": 1.0, "b": 1.0, "baseline": False},
+        # No edges at all: the isolated-baseline control for the immutability
+        # of an explicit baseline (a factor-bearing baseline is pulled by its
+        # own neighbourhood, which is correct EP — not what that test asks).
+        {"id": "scn-iso", "status": "live", "a": 7.0, "b": 1.0, "baseline": True},
+    ]
+    g.query(
+        "UNWIND $rows AS r "
+        "CREATE (n:Point {id: r.id, is_operator: false, status: r.status, "
+        "                 ep_alpha: r.a, ep_beta: r.b, "
+        "                 baseline_set: r.baseline})",
+        params={"rows": points},
+    )
+    ops = [
+        {"id": "scn-op1", "src": "scn-bnd", "tgt": "scn-mid"},
+        {"id": "scn-op2", "src": "scn-mid", "tgt": "scn-dft"},
+        {"id": "scn-op3", "src": "scn-mid", "tgt": "scn-other"},
+        {"id": "scn-op4", "src": "scn-other", "tgt": "scn-far"},
+    ]
+    g.query(
+        "UNWIND $rows AS r "
+        "CREATE (o:Point {id: r.id, op_type: 'IMPL', is_operator: true, "
+        "                 direction: 'bidirectional', status: 'live'})",
+        params={"rows": ops},
+    )
+    g.query(
+        "UNWIND $rows AS r "
+        "MATCH (o:Point {id: r.id}), (s:Point {id: r.src}), (t:Point {id: r.tgt}) "
+        "CREATE (o)-[:IMPL {idx: 0}]->(s), (o)-[:IMPL {idx: 1}]->(t)",
+        params={"rows": ops},
+    )
+    return {
+        "bnd": "scn-bnd",
+        "mid": "scn-mid",
+        "dft": "scn-dft",
+        "other": "scn-other",
+        "far": "scn-far",
+        "iso": "scn-iso",
+        "op1": "scn-op1",
+        "op2": "scn-op2",
+        "op3": "scn-op3",
+        "op4": "scn-op4",
+    }
+
+
+def _set_committed_belief(proj, node_id: str, a: float, b: float) -> None:
+    """Overwrite the committed belief of a node (setup write, not scenario)."""
+    proj.g.query(
+        "MATCH (n:Point {id:$id}) "
+        "SET n.ep_alpha=$a, n.ep_beta=$b, "
+        "    n.posterior_alpha=$a, n.posterior_beta=$b",
+        params={"id": node_id, "a": a, "b": b},
+    )
+
+
+# ── Differential capture ─────────────────────────────────────────
+
+
+def _persisted_state(proj) -> dict:
+    """Every value a scenario could conceivably persist, as a comparable dict.
+
+    Nodes: the served belief (``confidence``) plus both parameter pairs and the
+    dirty-flag pair. Edges: the four message slots. Epoch: ``:EpMeta``.
+    """
+    nodes = {}
+    for row in proj.g.query(
+        "MATCH (n:Point) "
+        "RETURN n.id, n.confidence, n.posterior_alpha, n.posterior_beta, "
+        "       n.ep_alpha, n.ep_beta, n.ep_dirty, n.ep_dirty_at"
+    ).result_set:
+        nodes[row[0]] = tuple(row[1:])
+    edges = {}
+    for row in proj.g.query(
+        "MATCH (a)-[r:IMPL|NAND]->(b) "
+        "RETURN a.id, b.id, type(r), r.msg_alpha, r.msg_beta, "
+        "       r.back_msg_alpha, r.back_msg_beta"
+    ).result_set:
+        edges[(row[0], row[1], row[2])] = tuple(row[3:])
+    epochs = proj.g.query(
+        "MATCH (m:EpMeta) RETURN m.ep_version").result_set
+    return {"nodes": nodes, "edges": edges,
+            "ep_version": tuple(epochs[0]) if epochs else ()}
+
+
+def _assert_untouched(before: dict, after: dict) -> None:
+    # ``repr`` makes this a byte-level comparison of the captured values, not a
+    # tolerance-based one: the issue's check says "byte-identical".
+    assert repr(before) == repr(after), (
+        "a scenario wrote persisted EP state; first difference at "
+        + _first_difference(before, after)
+    )
+
+
+def _first_difference(before: dict, after: dict) -> str:
+    for section in ("nodes", "edges"):
+        b, a = before[section], after[section]
+        for key in sorted(set(b) | set(a)):
+            if repr(b.get(key)) != repr(a.get(key)):
+                return f"{section}[{key!r}]: {b.get(key)!r} -> {a.get(key)!r}"
+    if repr(before["ep_version"]) != repr(after["ep_version"]):
+        return f"ep_version: {before['ep_version']!r} -> {after['ep_version']!r}"
+    return "<unknown>"
+
+
+def _baseline_evidence(proj) -> dict:
+    """The SDK's canonical ``run(evidence=…)`` hydration for baselines."""
+    rows = proj.g.query(
+        "MATCH (n:Point) WHERE n.baseline_set = true AND n.ep_alpha IS NOT NULL "
+        "RETURN n.id, n.ep_alpha, n.ep_beta"
+    ).result_set
+    return {r[0]: (float(r[1]), float(r[2])) for r in rows}
+
+
+def _open(sdk_factory):
+    sdk = sdk_factory()
+    proj = sdk._get_proj()
+    ids = _build_graph(proj)
+    ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+    return sdk, proj, ep, ids
+
+
+# ── 1. The scenario writes nothing ───────────────────────────────
+
+
+def test_a_scenario_writes_no_persisted_state(sdk_factory):
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        before = _persisted_state(proj)
+        result = ep.scenario([ids["mid"], ids["dft"]])
+        after = _persisted_state(proj)
+
+        _assert_untouched(before, after)
+        # A vacuous PASS would be "no writes because nothing was computed".
+        assert result["nodes"], "the scenario computed nothing"
+        assert result["basis"]["factors"] >= 3
+        assert ids["mid"] in result["nodes"]
+        assert ids["dft"] in result["nodes"]
+    finally:
+        sdk.close()
+
+
+def test_a_scenario_emits_no_journal_record(sdk_factory):
+    """The arm's own emitter is what proves this, so point one at it."""
+    sdk, proj, _unused, ids = _open(sdk_factory)
+    recorded: list = []
+    ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
+                    emit=lambda *a, **kw: recorded.append((a, kw)))
+    try:
+        ep.scenario([ids["mid"], ids["dft"]])
+        assert recorded == [], f"scenario journaled {recorded!r}"
+    finally:
+        sdk.close()
+
+
+def test_a_scenario_leaves_the_dirty_flags_and_epoch_alone(sdk_factory):
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        before = _persisted_state(proj)
+        ep.scenario([ids["mid"], ids["dft"]])
+        after = _persisted_state(proj)
+        assert before["ep_version"] == after["ep_version"]
+        for nid, row in after["nodes"].items():
+            # ep_dirty / ep_dirty_at are positions 5 and 6 of the capture.
+            assert row[5] == before["nodes"][nid][5], nid
+            assert row[6] == before["nodes"][nid][6], nid
+    finally:
+        sdk.close()
+
+
+def test_a_scenario_does_not_disturb_the_global_rng(sdk_factory):
+    """``run()`` shuffles the module-global stream; the arm must not."""
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        random.seed(1234)
+        state = random.getstate()
+        ep.scenario([ids["mid"], ids["dft"]])
+        assert random.getstate() == state, (
+            "scenario consumed the module-global RNG, so a following run() "
+            "would draw a different factor order"
+        )
+    finally:
+        sdk.close()
+
+
+# ── 2. Repeatability: a second scenario is unaffected by the first ──
+
+
+def test_a_second_scenario_is_unaffected_by_the_first(sdk_factory):
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        before = _persisted_state(proj)
+        first = ep.scenario([ids["mid"], ids["dft"]])
+        second = ep.scenario([ids["mid"], ids["dft"]])
+        after = _persisted_state(proj)
+
+        assert repr(first["nodes"]) == repr(second["nodes"])
+        assert first["iterations"] == second["iterations"]
+        assert first["converged"] == second["converged"]
+        assert first["boundary"] == second["boundary"]
+        _assert_untouched(before, after)
+    finally:
+        sdk.close()
+
+
+def test_two_disjoint_scopes_do_not_interfere(sdk_factory):
+    """MID's two neighbours are scored separately; neither run leaks into the other."""
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        before = _persisted_state(proj)
+        dft_only = ep.scenario([ids["dft"]])
+        mid_scope = ep.scenario([ids["mid"]])
+        dft_again = ep.scenario([ids["dft"]])
+        _assert_untouched(before, _persisted_state(proj))
+
+        # Both scopes reach MID's factors, so both are non-vacuous...
+        assert mid_scope["nodes"], "MID scope computed nothing"
+        # ...and the draft's number is identical before and after the MID run,
+        # which is only true because MID's run persisted nothing to seed it.
+        assert (repr(dft_only["nodes"][ids["dft"]])
+                == repr(dft_again["nodes"][ids["dft"]]))
+    finally:
+        sdk.close()
+
+
+# ── 3. An ordinary run() is exactly as it would have been ────────
+
+
+def test_an_ordinary_run_after_a_scenario_matches_a_twin_that_never_saw_one(
+        sdk_factory):
+    """The 'behaves exactly as before the feature existed' arm of the check.
+
+    Two graphs with IDENTICAL ids (separate namespaces): the control never calls
+    ``scenario``. ``random.seed`` makes ``run()``'s global shuffle sequence
+    comparable, so any perturbation — a persisted write, a leaked cache, a
+    consumed RNG draw — shows up as a difference.
+    """
+    sdk_a = sdk_factory()
+    sdk_b = sdk_factory()
+    try:
+        proj_a, proj_b = sdk_a._get_proj(), sdk_b._get_proj()
+        ids_a = _build_graph(proj_a)
+        ids_b = _build_graph(proj_b)
+
+        ep_a = TortoiseEP(proj_a, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        ep_b = TortoiseEP(proj_b, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+
+        # A saw the scenario first; B is the control.
+        ep_a.scenario([ids_a["mid"], ids_a["dft"]])
+
+        random.seed(7)
+        run_a = ep_a.run([ids_a["mid"]], max_hops=2,
+                         evidence=_baseline_evidence(proj_a))
+        random.seed(7)
+        run_b = ep_b.run([ids_b["mid"]], max_hops=2,
+                         evidence=_baseline_evidence(proj_b))
+
+        assert run_a == run_b, (
+            f"run() after a scenario returned {run_a!r}, the control "
+            f"(never-scenario) graph returned {run_b!r}"
+        )
+        assert repr(_persisted_state(proj_a)) == repr(_persisted_state(proj_b)), (
+            "run() after a scenario persisted a different state than the "
+            "control graph\n" + _first_difference(_persisted_state(proj_b),
+                                                  _persisted_state(proj_a))
+        )
+    finally:
+        sdk_a.close()
+        sdk_b.close()
+
+
+# ── 4. The boundary is clamped, not cut ──────────────────────────
+
+
+def test_moving_the_boundary_belief_moves_the_interior_result(sdk_factory):
+    """A silent cut (drop out-of-scope factors) would read as 'no evidence'
+    and the result would not depend on BND's committed belief at all."""
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        strong = ep.scenario([ids["mid"], ids["dft"]])
+        strong_mid = strong["nodes"][ids["mid"]]["confidence"]
+        strong_dft = strong["nodes"][ids["dft"]]["confidence"]
+
+        _set_committed_belief(proj, ids["bnd"], 1.0, 9.0)  # now negative
+        weak = ep.scenario([ids["mid"], ids["dft"]])
+        weak_mid = weak["nodes"][ids["mid"]]["confidence"]
+        weak_dft = weak["nodes"][ids["dft"]]["confidence"]
+
+        assert strong_mid > 0.5 > weak_mid, (
+            f"interior did not follow the boundary: strong={strong_mid}, "
+            f"weak={weak_mid}"
+        )
+        assert strong_dft > weak_dft, (strong_dft, weak_dft)
+        # The boundary is reported, and the interior is NOT the boundary — the
+        # clamp holds it still rather than letting the scope adopt its value.
+        assert ids["bnd"] in strong["boundary"]["ids"]
+        assert ids["bnd"] not in strong["nodes"]
+    finally:
+        sdk.close()
+
+
+def test_the_boundary_is_never_recomputed(sdk_factory):
+    """Clamped means the boundary's own number cannot move DURING the solve."""
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        before = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.ep_alpha, n.ep_beta",
+            params={"id": ids["bnd"]},
+        ).result_set[0]
+        ep.scenario([ids["mid"]])
+        after = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.ep_alpha, n.ep_beta",
+            params={"id": ids["bnd"]},
+        ).result_set[0]
+        assert tuple(before) == tuple(after)
+    finally:
+        sdk.close()
+
+
+# ── 5. Drafts participate, and are marked ────────────────────────
+
+
+def test_a_draft_participates_and_is_marked(sdk_factory):
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        result = ep.scenario([ids["mid"], ids["dft"]])
+        dft = result["nodes"][ids["dft"]]
+        assert dft["draft"] is True
+        assert dft["basis"] == "scenario"
+        # Supported by MID, which is itself supported by BND: clearly above the
+        # uniform prior a draft starts from.
+        assert dft["confidence"] > 0.5, dft
+        # ...and the draft's belief still exists nowhere but the result dict.
+        rows = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.confidence, n.posterior_alpha",
+            params={"id": ids["dft"]},
+        ).result_set
+        assert rows and rows[0][0] is None and rows[0][1] is None
+    finally:
+        sdk.close()
+
+
+# ── 6. Baselines stay immutable priors ───────────────────────────
+
+
+def test_an_isolated_baseline_keeps_its_prior(sdk_factory):
+    """Without re-applying baseline priors as evidence, the solve would
+    recompute the node from messages alone and report Beta(1,1) = 0.5."""
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        result = ep.scenario([ids["iso"]])
+        conf = result["nodes"][ids["iso"]]["confidence"]
+        assert conf == pytest.approx(7.0 / 8.0, abs=1e-9), conf
+    finally:
+        sdk.close()
+
+
+# ── 7. Honest reporting ──────────────────────────────────────────
+
+
+def test_unresolved_scope_ids_are_reported_not_dropped(sdk_factory):
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        result = ep.scenario([ids["mid"], "scn-does-not-exist"])
+        assert "scn-does-not-exist" in result["unresolved"]
+        assert "scn-does-not-exist" not in result["nodes"]
+        # A scope that resolves to nothing is converged, not a failed solve.
+        empty = ep.scenario(["scn-does-not-exist"])
+        assert empty["nodes"] == {}
+        assert empty["converged"] is True
+        assert empty["iterations"] == 0
+    finally:
+        sdk.close()
+
+
+def test_the_basis_carries_the_epoch_and_its_stability(sdk_factory):
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        result = ep.scenario([ids["mid"]])
+        basis = result["basis"]
+        assert basis["kind"] == "scenario"
+        assert basis["boundary"] == TortoiseEP.SCENARIO_BOUNDARY_MODE
+        assert basis["ep_version"] == basis["ep_version_after"]
+        assert basis["ep_version_stable"] is True
+        assert basis["scope_key"]
+        assert basis["approximation"] == TortoiseEP.SCENARIO_APPROXIMATION
+        assert result["truncated"] is False
+    finally:
+        sdk.close()
+
+
+def test_an_empty_scope_is_a_no_op(sdk_factory):
+    sdk, proj, ep, _ids = _open(sdk_factory)
+    try:
+        before = _persisted_state(proj)
+        result = ep.scenario([])
+        assert result["nodes"] == {}
+        assert result["iterations"] == 0
+        assert result["truncated"] is False
+        _assert_untouched(before, _persisted_state(proj))
+    finally:
+        sdk.close()

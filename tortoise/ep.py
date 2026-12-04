@@ -2822,6 +2822,317 @@ class TortoiseEP:
             self._emit_edge_message_clear("operator-neighbourhood", point_ids)
         return count
 
+    # ── #15147 S8: the non-persisting calculation arm ─────────────
+    #
+    # `run()` is a WRITE arm. It persists node posteriors and edge message
+    # state (`_flush_cache`: `SET n.confidence`, `r.msg_alpha/beta`,
+    # `r.back_msg_alpha/beta`) and the NEXT run consumes those messages as its
+    # warm-start seeds (`_load_cache`: `ep.py:1411` in the issue's line
+    # numbers). A what-if computed through `run()` therefore contaminates every
+    # later belief calculation — including other decisions in flight — so a
+    # `dry_run=` flag on `run()` would be a MODE of the writing path, one
+    # forgotten branch away from a write. This is a separate arm instead, and
+    # the separation is structural rather than conditional:
+    #
+    #   * every committed-write site is `_flush_cache`, `run()`'s evidence
+    #     pre-write, the cache-less `_write_node`/`_write_message`/
+    #     `_write_back_message` fall-backs, and `invalidate_*`. This arm calls
+    #     NONE of them. The batch caches are always present (`_load_cache`
+    #     creates all three unconditionally), which is what forces the message
+    #     and node writes into memory instead of onto the graph.
+    #   * the computation runs on a THROWAWAY sibling engine instance. Its
+    #     caches, `_run_ep_version` snapshot and `_immutable_priors` belong to
+    #     that object and die with it — nothing survives on the caller's engine,
+    #     not even in memory, so the ordinary `run()` that follows cannot see
+    #     this arm's cache or diagnostics.
+    #   * the sibling is constructed with `emit=None`, so no journal record can
+    #     be produced even if a future edit routed a write through it: the
+    #     emitter is the only journal seam and it is absent by construction.
+    #   * `ep_dirty` flags live outside `TortoiseEP` entirely (the SDK's
+    #     `_mark_dirty` / the dream write-back), so this arm cannot touch them.
+    #
+    # The boundary condition: everything outside the caller's scope is CLAMPED
+    # to the marginal the graph already commits for it (posterior-first, the
+    # same preference `_read_node` uses), and is never recomputed. That is a
+    # "fixed marginal at the cut": information flows into the scope from the
+    # boundary's committed belief, but the interior cannot move the boundary.
+    # It is deliberately NOT a silent cut — dropping the out-of-scope factors
+    # would make the interior result an artefact of where the caller stopped
+    # (the missing evidence would read as "no evidence"), and it is NOT an
+    # intervention either: no node is SET to a value (a `do`-operation would be
+    # a different request and would change the model, not query it). The
+    # declared approximation is that a clamped marginal is not the boundary's
+    # full distribution, so the correlation between a boundary variable and the
+    # interior is discarded; on a graph with loops that is the same class of
+    # approximation loopy BP already makes. No layer of the engine can attribute
+    # the result to anything other than the calculation: the numbers are
+    # returned with their basis marker, they are never written back, and EP
+    # remains the only producer of `n.confidence`.
+    #
+    # Invalidation without a second dirty mechanism: the returned basis carries
+    # the graph-wide `:EpMeta.ep_version` epoch this scenario read. Every write
+    # that dirties EP advances that epoch (`TortoiseSDK._mark_dirty` /
+    # `_advance_ep_version`), so a caller that wants "reuse the last result
+    # until something in this decision's neighbourhood changes" keys its cache
+    # on `(scope_key, ep_version, seed, max_iter, tol)` and uses the EXISTING
+    # epoch as the invalidator — conservatively graph-wide, never stale, and no
+    # new flag on any node. The cache itself is the served surface's job
+    # (#15147 S9); this arm only supplies a basis that makes it expressible.
+
+    #: The boundary discipline `scenario()` applies, reported in its basis.
+    SCENARIO_BOUNDARY_MODE = "clamped-committed-marginal"
+
+    #: What the boundary clamp costs, stated where the caller reads it.
+    SCENARIO_APPROXIMATION = (
+        "boundary variables are clamped to their committed marginal: evidence "
+        "flows into the scope from the boundary's current belief, the interior "
+        "never moves the boundary, and the correlation between a boundary "
+        "variable and the interior is discarded (a marginal is not a full "
+        "distribution) — the same class of approximation as loopy BP itself"
+    )
+
+    def scenario(self, scope, *, max_iter: int | None = None,
+                 tol: float | None = None, seed: int = 0) -> dict:
+        """Compute EP over a caller-supplied scope WITHOUT persisting anything.
+
+        #15147 S8 — the non-persisting calculation arm. Computes the posterior
+        of every node in ``scope`` from the committed graph, including DRAFT
+        participants (the ``include_draft`` regime), while writing **no** node
+        posterior, **no** edge message, **no** journal record and **no** dirty
+        flag. The differential test that proves it is
+        ``tests/test_15147_ep_scenario.py``.
+
+        Args:
+            scope: the node ids that form the calculation INTERIOR. This is
+                the caller's scope, taken verbatim — no BFS expansion — so a
+                caller composes "the decision's committed neighbourhood plus
+                its drafts" and gets exactly that. Drafts are ordinary
+                participants here: a draft with no belief of its own starts
+                from the uniform :math:`Beta(1,1)`, which is the honest prior
+                for "a candidate nobody has supported yet".
+            max_iter: outer-iteration cap (default: this engine's).
+            tol: convergence threshold (default: this engine's).
+            seed: seed for the factor-order shuffle. The arm uses a LOCAL
+                :class:`random.Random`, never the module-global stream — an
+                ordinary ``run()`` after a scenario therefore draws the same
+                shuffle sequence it would have drawn before this arm existed.
+                A fixed default keeps a scenario reproducible from its record.
+
+        Returns:
+            A result dict: ``scope`` (the ids that resolved to a node),
+            ``nodes`` (per-id ``confidence``/``alpha``/``beta``/``effective_n``,
+            plus ``draft`` and a per-node ``basis`` marker so a what-if number
+            can never be read as a stored belief when a caller flattens it),
+            ``iterations``, ``converged``, ``truncated`` (always False — the
+            scope is explicit, so no degeneration guard is involved),
+            ``boundary`` (the clamped ids and count), ``skipped_factors`` (the
+            #6105 diagnostics, so a caller can see that a wired operator
+            contributed nothing), and ``basis`` (kind, boundary mode, the
+            approximation, ``ep_version`` before/after and whether it stayed
+            stable, ``scope_key``, seed and factor count).
+
+            ``unresolved`` lists scope ids that name no epistemic node; they
+            are reported rather than silently dropped.
+
+        Determinism: two calls with the same committed graph, scope, seed and
+        limits return equal results. No aggregate/roll-up number is produced
+        (#11934): ranking is the caller's read over the per-node values.
+        """
+        interior = list(dict.fromkeys(scope))
+        if not interior:
+            ep_before = self._graph_ep_version()
+            ep_after = self._graph_ep_version()
+            return {
+                "scope": [], "nodes": {}, "iterations": 0,
+                "converged": True, "truncated": False,
+                "boundary": {"mode": self.SCENARIO_BOUNDARY_MODE,
+                             "count": 0, "ids": []},
+                "skipped_factors": [], "unresolved": [],
+                "basis": {
+                    "kind": "scenario",
+                    "boundary": self.SCENARIO_BOUNDARY_MODE,
+                    "approximation": self.SCENARIO_APPROXIMATION,
+                    "ep_version": ep_before,
+                    "ep_version_after": ep_after,
+                    "ep_version_stable": ep_before == ep_after,
+                    "scope_key": None, "seed": seed,
+                    "iterations": 0, "converged": True, "factors": 0,
+                },
+            }
+        # A THROWAWAY sibling: `self` is only read for its parameters. The
+        # absent emitter is what makes "no journal record" structural.
+        work = TortoiseEP(
+            self.proj, damping=self.damping, n_quad=self.n_quad,
+            max_iter=self.max_iter if max_iter is None else max_iter,
+            tol=self.tol if tol is None else tol,
+            evidence=None, emit=None,
+        )
+        return work._scenario_compute(interior, seed=seed)
+
+    def _scenario_compute(self, interior: list[str], *, seed: int) -> dict:
+        """The scenario body — runs ONLY on the throwaway sibling.
+
+        Private on purpose: it mutates this instance's batch caches, which is
+        safe exactly because the instance is never the caller's engine.
+        """
+        import hashlib  # local: this module's import surface stays unchanged
+
+        ep_before = self._graph_ep_version()
+        interior_set = set(interior)
+        # #6105: a LOCAL sink — the read-only-scope rule is that this call does
+        # not touch `self._last_skipped_factors`; a local list is still honest
+        # about what the assembly dropped.
+        skipped: list[dict] = []
+        factors = self._affected_factors(interior_set, include_draft=True,
+                                         skipped=skipped)
+        participants: set[str] = set()
+        for _op_id, _op_type, inputs, *_rest in factors:
+            participants.update(inputs)
+        boundary = sorted(participants - interior_set)
+
+        unresolved: list[str] = []
+        nodes: dict[str, dict] = {}
+        iterations = 0
+        converged = True
+        try:
+            # Load the interior AND the boundary in one pass: the boundary's
+            # committed NUMBERS are needed to clamp it, but its committed
+            # MESSAGES are equally load-bearing — the cavity arithmetic reads
+            # the message that lives on the cut edge, and a missing message
+            # would be read as zero (an un-evidenced edge) rather than as the
+            # last calculation's value.
+            self._load_cache(interior_set | set(boundary))
+            unresolved = [cid for cid in interior if cid not in self._node_cache]
+            live_interior = [cid for cid in interior if cid in self._node_cache]
+            # Clamp: the boundary keeps the belief the graph already commits.
+            # `_load_cache` hydrates `ep_alpha/ep_beta`, which for an explicit
+            # baseline claim is the immutable PRIOR rather than the belief
+            # readers serve, so the clamp re-reads posterior-first — the same
+            # preference `_read_node`/`compute_confidence` use.
+            if boundary:
+                committed = self._read_committed_beliefs(boundary)
+                for _nid, (_a, _b) in committed.items():
+                    self._node_cache[_nid] = (_a, _b)
+            # Explicit baselines are IMMUTABLE evidence priors (the SDK
+            # hydrates them as `run(evidence=…)` on every canonical pass). This
+            # arm applies the same rule in memory: without it a baseline'd
+            # INTERIOR claim would be recomputed from messages alone and drift
+            # from the belief the graph holds.
+            baseline_evidence = {
+                cid: self._node_cache[cid]
+                for cid in self._immutable_priors
+                if cid in interior_set and cid in self._node_cache
+            }
+            rng = random.Random(seed)  # NEVER the module-global stream
+            if live_interior:
+                for _iteration in range(self.max_iter):
+                    prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
+                            for cid in live_interior}
+                    rng.shuffle(factors)
+                    for op_id, op_type, input_ids, weight, label, direction in factors:
+                        self._update_factor(op_id, op_type, input_ids, weight,
+                                            label, direction)
+                    # ONLY the interior is recomputed — that IS the clamp: a
+                    # boundary node never enters this loop, so its cache entry
+                    # stays the committed marginal loaded above.
+                    for cid in live_interior:
+                        self._update_claim_posterior(cid, baseline_evidence)
+                    max_change = 0.0
+                    for cid in live_interior:
+                        new_a, new_b = self._node_cache.get(cid, (1.0, 1.0))
+                        old_a, old_b = prev.get(cid, (1.0, 1.0))
+                        max_change = max(
+                            max_change,
+                            abs(new_a - old_a) / max(old_a, 1e-6),
+                            abs(new_b - old_b) / max(old_b, 1e-6),
+                        )
+                    iterations = _iteration + 1
+                    if max_change < self.tol:
+                        converged = True
+                        break
+                else:
+                    converged = False
+
+            draft_ids = self._filter_draft_ids(set(live_interior))
+            nodes = {}
+            for cid in live_interior:
+                a, b = self._node_cache.get(cid, (1.0, 1.0))
+                total = a + b
+                nodes[cid] = {
+                    # The same mean `_flush_cache` mirrors into
+                    # `n.confidence`; here it is a number in a dict and goes
+                    # nowhere else.
+                    "confidence": (a / total) if total > 0 else 0.5,
+                    "alpha": a,
+                    "beta": b,
+                    "effective_n": total,
+                    "draft": cid in draft_ids,
+                    # Per-node so flattening a result cannot lose it.
+                    "basis": "scenario",
+                }
+        finally:
+            # Prove the in-memory working set does not survive the call. The
+            # sibling would take it to the grave anyway; deleting it here makes
+            # the discard explicit and assertable.
+            self._clear_caches()
+
+        ep_after = self._graph_ep_version()
+        scope_key = hashlib.sha256(
+            "\n".join(sorted(interior)).encode("utf-8")
+        ).hexdigest()[:16]
+        return {
+            "scope": [cid for cid in interior if cid in nodes],
+            "nodes": nodes,
+            "iterations": iterations,
+            "converged": converged,
+            "truncated": False,
+            "boundary": {"mode": self.SCENARIO_BOUNDARY_MODE,
+                         "count": len(boundary), "ids": boundary},
+            "skipped_factors": skipped,
+            "unresolved": unresolved,
+            "basis": {
+                "kind": "scenario",
+                "boundary": self.SCENARIO_BOUNDARY_MODE,
+                "approximation": self.SCENARIO_APPROXIMATION,
+                "ep_version": ep_before,
+                "ep_version_after": ep_after,
+                # A concurrent write mid-scenario means the inputs were read
+                # across two epochs. Reported, not hidden: the numbers are
+                # still a valid calculation, but not a single-epoch snapshot.
+                "ep_version_stable": ep_before == ep_after,
+                "scope_key": scope_key,
+                "seed": seed,
+                "iterations": iterations,
+                "converged": converged,
+                "factors": len(factors),
+            },
+        }
+
+    def _read_committed_beliefs(self, node_ids: list[str]
+                                ) -> dict[str, tuple[float, float]]:
+        """The belief the graph commits for each id, posterior-first.
+
+        Mirrors `_read_node`'s preference (`posterior_*`, then `ep_*`, then the
+        uniform fallback) in ONE batched, id-anchored sweep. Used only by the
+        scenario arm's boundary clamp — a read, never a write.
+        """
+        out: dict[str, tuple[float, float]] = {}
+        if not node_ids:
+            return out
+        rows: list = []
+        for _q in epistemic_label_queries(
+            "MATCH (n:{label}) WHERE n.id IN $ids "
+            "RETURN n.id, coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
+            "       coalesce(n.posterior_beta, n.ep_beta, 1.0)"
+        ):
+            rows.extend(self._hop_query(
+                _q, {"ids": list(node_ids)}, hop=None,
+                phase="scenario_boundary", frontier_size=len(node_ids),
+            ))
+        for nid, a, b in rows:
+            out[nid] = (float(a), float(b))
+        return out
+
     def run(self, operator_ids: list[str], max_hops: int | None = 2,
             evidence: dict[str, tuple[float, float]] | None = None,
             include_draft: bool = False,
