@@ -73,6 +73,9 @@ version: 1
 # emission and pool claims below are
 # reader of the prose can see. On THIS tree — merge commit(s) of `origin/main` (measured with
 # `git log --merges origin/main..HEAD`; never a sha restated here, because every rebase moves it),
+# reader of the prose can see. On THIS tree — a REBASE onto `origin/main` (measured:
+# `git log --merges origin/main..HEAD` is EMPTY, so the history is linear and there is no fold of
+# two parents to inherit a claim from; never a sha restated here, because every rebase moves it),
 # so the emission and pool claims below are
 # re-measured here rather than inherited from a fold, and the relation to the base is stated as the
 # OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
@@ -297,8 +300,9 @@ version: 1
 # — in the head-delta paragraph below, because a second statement of the same span is the splice
 # this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
-# landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins are
-# `origin/main`'s own EXCEPT for that ONE added `core` row, and `--emit-push-matrix` on both trees
+# landing named is on both sides now, so none of THEM re-packs a bin here. THIS tree's bins ARE
+# `origin/main`'s own — the row this lane's commits registered is `main`'s at this head, so nothing
+# here is packed that `main` does not pack — and `--emit-push-matrix` on both trees
 # is where the two splits are measured — not restated here. ⛔ THIS CLAUSE
 # `origin/main`'s own EXCEPT for the ONE `core` row this lane adds, which re-packs them by +0.2 s —
 # measured with `--emit-push-matrix` on this tree. ⛔ THIS CLAUSE
@@ -376,7 +380,7 @@ version: 1
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured here is that ONE added row, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# delta measured here is EMPTY in both directions, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -389,6 +393,11 @@ version: 1
 # ⛔ THIS HEAD CARRIES MERGE COMMITS OF `origin/main` (measured with
 # `git log --merges origin/main..HEAD`), AND EVERY PASSAGE ABOVE IS
 # STILL `main`'S RECORD, NOT THIS LANE'S — those merges bring `main`'s rows in, which does not make
+# ⛔ THIS HEAD IS A REBASE ONTO `origin/main`, NOT A FOLD OF IT (measured:
+# `git log --merges origin/main..HEAD` is EMPTY — the history is linear, with no merge commit at
+# all), AND EVERY PASSAGE ABOVE IS
+# STILL `main`'S RECORD, NOT THIS LANE'S — those rows arrive as the BASE of a linear rebase, which
+# does not make
 # them this lane's. ⛔ THE RELATION IS STATED AS THE
 # OPERATION, never as an equality to `origin/main`: that ref advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
