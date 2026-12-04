@@ -894,22 +894,34 @@ class TortoiseEP:
     #: zero: `_update_factor` computes `raw_eta = new_eta - cav_eta`, and when the
     #: potential is flat (`weight: 0.0`) both sides are the node's own natural
     #: parameters, so the residue is CANCELLATION — it scales with the node's
-    #: magnitude and moves with `n_quad`. MEASURED on a `weight: 0.0` direct edge:
-    #: `(9, 1)` at `n_quad=12` leaves `8.6e-14`, while `(19, 1)` leaves `1.9e-12` and
-    #: `(41, 5.1)` leaves more again — and `(28, 3.5)` leaves less than `(19, 1)`.
-    #: An ABSOLUTE floor therefore cannot work: it holds at the magnitude it was
-    #: measured at and breaks one ordinary step up, non-monotonically. That was
-    #: measured on this very guard's first version (`1e-12` absolute), which
-    #: republished a committed `0.95` as a fabricated `0.5` at `(19, 1)`.
+    #: magnitude and moves with `n_quad`. MEASURED on a `weight: 0.0` direct edge at
+    #: `n_quad=12`: `(9, 1)` leaves `7.3e-14`, `(19, 1)` `1.9e-12`, `(41, 5.1)`
+    #: `1.1e-12` and `(101, 1)` `2.5e-10` — not monotone in the belief's CONFIDENCE,
+    #: and growing with its MAGNITUDE (roughly `2.5e-14 * alpha^2`). That is what
+    #: made an absolute floor wrong: on the first version of this guard (`1e-12`
+    #: absolute), `(9, 1)` was correct while `(19, 1)` republished a committed `0.95`
+    #: as a fabricated `0.5`.
     #:
-    #: `1e-9` is set from a MEASURED separation, not tuned: the observed relative
-    #: noise is `1.9e-12 / 18 ≈ 1e-13`, and the smallest REAL message measured
-    #: across these shapes is `1.0e-1` — so this floor sits ~4 orders above the
-    #: noise and ~8 orders below the smallest information-bearing message. A
-    #: message under it moves a node by less than the arithmetic can resolve, and
-    #: the engine's own convergence test is a RELATIVE change against `tol`
-    #: (engine default `1e-4`) over these same natural parameters, so `1e-9` is far
-    #: below anything the arm calls a change.
+    #: `1e-9` is set from MEASURED margins on BOTH sides, and the NULL side bounds it
+    #: from BELOW — which is the non-obvious part. The residue grows like
+    #: `2.5e-14 * alpha^2` while the floor grows like `alpha`, so the residue/floor
+    #: ratio grows LINEARLY with `alpha`: `1.0e-4` at `(19, 1)`, `2.5e-3` at
+    #: `(101, 1)`. Tightening the constant therefore buys real-message margin by
+    #: losing null-side correctness at a LOWER magnitude. At `1e-9` the null side
+    #: keeps roughly 40x margin at `alpha ~ 1e3`, which is past the quadrature's own
+    #: working range (the engine NaNs out for agreeing `(alpha, 1)` nodes above
+    #: ~1e3). The REAL side is far from the floor at every ordinary shape — the
+    #: smallest message measured is 3.1e4x the floor for a 999-input star at
+    #: `damping=0.5` — and its tightest measured approach is ~1.7x, for a
+    #: deliberately extreme 4999-input star at `damping=0.02`; recorded because it
+    #: is the closest approach found, not because it is reachable in practice.
+    #:
+    #: ⛔ What is NOT claimed: that a message under this floor is below the
+    #: arithmetic's RESOLUTION. It is not — the relative noise is ~1e-13 and the
+    #: floor is ~1e-9, so a message between them is resolved fine and is filtered by
+    #: the engine's own notion of a CHANGE instead: `_update_factor`'s damping and
+    #: this arm's convergence test (a RELATIVE change against `tol`, engine default
+    #: `1e-4`) both treat a move this small as no move.
     SCENARIO_MESSAGE_RTOL = 1e-9
 
     def _message_informs(self, claim_id: str,
