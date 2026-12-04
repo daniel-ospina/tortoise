@@ -525,25 +525,16 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
     assert neither["org_after_at_stop_boundary_mb"] is None
     assert neither["admits_at_stop_boundary"] is False
 
-    # ⛔ THE BOUNDARY IS NOT ALWAYS A REFUSING FIGURE (review round 8, P3-3). An
-    # org already at or under the stop has no excess to shed: `shed_target_mb`
-    # returns the graph's WHOLE size, so the boundary leaves the org exactly where
-    # it already was — under the stop, which ADMITS. The field name invites "always
-    # refuses" and the README said so; this arm is what makes that claim
-    # checkable instead of merely restated.
+    # ⛔ THE BOUNDARY IS NOT ALWAYS A REFUSING FIGURE, AND THE FIELD IS NOT A
+    # CONSTANT (review rounds 8 and 10). Two blocks used to re-run this SAME call and
+    # re-assert the same three values, so the second added nothing a reader could
+    # distinguish from the first. `shed_target_mb` returns the graph's FULL SIZE when
+    # the org is already at or under the target (`projection_eviction.py:461-465`),
+    # not `size - excess` — so this arm lands on the ORG figure, not the stop, and it
+    # DOES admit. Pinned in both directions in ONE arm, so the field cannot quietly
+    # become a label.
     under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
     assert under["per_graph_target_at_stop_boundary_mb"] == pytest.approx(23.0)
-    assert under["org_after_at_stop_boundary_mb"] == pytest.approx(23.0)
-    assert under["admits_at_stop_boundary"] is True
-
-    # ⛔ AND THE FIELD IS NOT A CONSTANT (review round 5, P3-D read this as
-    # "`org_after_at_stop_boundary_mb` is `hard_stop_mb` by construction whenever
-    # `at_stop` is not None", hence `False` always). It is not: `shed_target_mb`
-    # returns the graph's FULL SIZE when the org is already at or under the target
-    # (`projection_eviction.py:461-465`), not `size - excess` — so the under-budget
-    # arm lands on the ORG figure, not the stop, and it DOES admit. Pinned in both
-    # directions, so the field cannot quietly become a label.
-    under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
     assert under["org_after_at_stop_boundary_mb"] == pytest.approx(23.0), under
     assert under["org_after_at_stop_boundary_mb"] != pytest.approx(
         under["hard_stop_mb"]), under

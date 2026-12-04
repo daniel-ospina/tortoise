@@ -205,9 +205,12 @@ before an arm can be justified.
 * **The usage distribution is a fixture.** `#13103` owns measuring the real one;
   this run measures what the policy does with a given distribution, which is the
   question arming needs answered.
-* **`measurement.json` is an EARLIER run's output and is not re-cut here.** Four
-  things it carries differ from what the tool emits now, and none is a measured
-  figure: `C_units.per_graph_target_at_stop_mb` was renamed to
+* **`measurement.json` is an EARLIER run's output and is not re-cut here.** No
+  count is typed here — the list is the number, which is this file's own rule and
+  the reason the counts below kept rotting. The differences come in two kinds, and
+  the first kind is the four that touch a figure THIS FILE QUOTES; every one is a
+  name or a shape, never a measured figure: `C_units.per_graph_target_at_stop_mb`
+  was renamed to
   `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
   the org exactly ON the stop **whenever the org is over it**, which the gate
   refuses there; ⛔ it is NOT always a refusing figure — an org already at or under
@@ -220,10 +223,12 @@ before an arm can be justified.
   `searched_ranked_candidates` denominator was added (the old pair were the same
   number by construction, so "checked 200 / evicted 200" implied a population that
   was never searched); and a stage that could not read the meter now publishes
-  `null` plus `unmeasured`/`could_not_measure` instead of a `0 MB` figure. All are
-  `null`/absent in this run, so nothing measured is missing; regenerating the file
-  needs a fresh lane container and would rewrite every figure in it, which is not
-  this fix's call to make.
+  `null` plus `unmeasured`/`could_not_measure` instead of a `0 MB` figure. The
+  second kind are fields the tool emits that the artifact never quoted at all — they
+  are the list below, and a reader diffing the file will see them as absent rather
+  than changed. All are `null`/absent in this run, so nothing measured is missing;
+  regenerating the file needs a fresh lane container and would rewrite every figure
+  in it, which is not this fix's call to make.
   **⛔ THE EMITTED FIELDS THE ARTIFACT PREDATES ARE LISTED BELOW — and NO COUNT IS
   TYPED HERE**, because the count was wrong twice: it said "five" over a list of
   six (round 6), then "twelve" over fourteen (round 7), and it went stale again the
