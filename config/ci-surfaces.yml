@@ -3571,7 +3571,7 @@ surfaces:
   # CONTRACT on a REAL projection (a `FalkorProjection` resolves nothing, so the
   # pass is a permanent silent no-op; `proj.g` evicts — the non-vacuity arm), and
   # that a DEFAULT deployment ranks nothing at all. Hermetic on the fake handle;
-  # the four cases that need a real graph are `skipif`-guarded on redislite.
+  # the six cases that need a real graph are `skipif`-guarded on redislite.
   - test_13989_eviction_arming.py
   - test_14853_search_door.py
   # #15097/#15119: two test modules landed on `main` WITHOUT a registration and

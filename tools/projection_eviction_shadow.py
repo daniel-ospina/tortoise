@@ -43,7 +43,14 @@ FalkorDB (never production, never `live-v5`), in four stages:
   REBUILT, and stage A only mutates, when `--execute` is passed, because it is
   measuring whether mutation works at all. ⛔ **A run without `--execute` WRITES
   NOTHING AT ALL: no fixture `CREATE`, no growth `CREATE`, no `GRAPH.DELETE` —
-  and no CONSTRUCTOR-side write either.** The second half is not automatic:
+  no CONSTRUCTOR-side write, and no graph MINTED either.** The mint half is not
+  automatic even with the constructor handled: a `MATCH (n) RETURN count(n)` is
+  a `GRAPH.QUERY`, and FalkorDB CREATES the key when the store does not hold it
+  (measured on an embedded store: `GRAPH.LIST` was empty, the count returned
+  `[[0]]`, and the list then held the name). So a read-only run whose `--graph`
+  the store does not hold is REFUSED with exit 3 — a typo must fail loudly and
+  leave no graph behind, not quietly become a graph. The constructor half is not
+  automatic either:
   `FalkorProjection.__init__` runs `_auto_health_recover()` (a `GRAPH.QUERY`, and
   on a graph the store does not hold the FIRST ONE CREATES IT) unless
   `skip_health_check=True`, then `_ensure_indexes()` (schema DDL) unless
@@ -785,8 +792,13 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     stop = cap_mb * allowance_gate.HARD_STOP_MULTIPLE
     at_cap = shed_target_mb(live_mb, org_mb, cap_mb)
     at_stop = shed_target_mb(live_mb, org_mb, stop)
-    # The org figure the boundary target lands on — the stop itself, whenever the
-    # graph can reach it, which is why it never admits (`used < refuse_at`).
+    # The org figure the boundary target lands on — the stop itself whenever the
+    # graph can reach it, which is why it never admits there (`used < refuse_at`).
+    # ⛔ THAT IS THE OVER-BUDGET CASE ONLY. When the org is already at or under
+    # the stop there is no excess to shed, `shed_target_mb` returns the graph's
+    # WHOLE size, and the boundary leaves the org exactly where it already was —
+    # under the stop, so `admits_at_stop_boundary` is True and nothing is shed.
+    # Stated here because the field name invites the opposite reading.
     org_at_stop_boundary = (None if at_stop is None
                             else round(org_mb - (live_mb - at_stop), 3))
     return {
@@ -1031,6 +1043,22 @@ def reset_graph(db: Any, graph: str, *, execute: bool) -> bool:
     return True
 
 
+def _graphs_held(db: Any, graph: str) -> bool | None:
+    """Is *graph* in the store? ``None`` when the store could not be asked.
+
+    ⛔ NOT ``_graph_exists`` below, and the difference is the failure polarity.
+    That one answers ``True`` on a failure ON PURPOSE — it is consulted only
+    after a delete raised, where "I could not tell" must not be published as "the
+    run started from an empty graph". Here the caller is a WRITE guard, so the
+    same unknown must not be read as "go ahead": `None` is its own answer and
+    the caller refuses on it. Two questions, two answers.
+    """
+    try:
+        return graph in set(db.list_graphs())
+    except Exception:
+        return None
+
+
 def _graph_exists(db: Any, graph: str) -> bool:
     """Does the store hold *graph*? Best-effort, and ``True`` when unreadable.
 
@@ -1046,6 +1074,11 @@ def _graph_exists(db: Any, graph: str) -> bool:
 
 def count_nodes(proj: Any) -> int | None:
     """How many nodes the graph ACTUALLY holds — ``None`` when it cannot be read.
+
+    ⛔ THIS IS A `GRAPH.QUERY`, SO IT MINTS AN ABSENT GRAPH. FalkorDB creates the
+    key on any `GRAPH.QUERY` (measured), which is why `main` refuses a read-only
+    run on a name the store does not hold BEFORE this is reached — the count is
+    only asked of a graph the run has already established exists.
 
     ⛔ `build_graph` returns the arithmetic it was asked to create, which is a
     PLAN, not a count: `reset_graph` returns ``False`` when `--execute` was not
@@ -1136,7 +1169,9 @@ def main(argv: list[str] | None = None) -> int:
                          "— no fixture CREATE, no growth CREATE, no "
                          "GRAPH.DELETE, no schema DDL and no health-probe "
                          "GRAPH.QUERY from opening the projection — and only "
-                         "measures what the graph already holds")
+                         "measures what the graph already holds, refusing "
+                         "(exit 3) when the store does not hold that graph "
+                         "rather than minting it")
     ap.add_argument("--i-mean-it", dest="mean_it", default=None,
                     help="required when --graph names a protected graph — the "
                          "fleet's literals, or an org_*/team_* production shape")
@@ -1160,7 +1195,9 @@ def main(argv: list[str] | None = None) -> int:
               f"writes nothing at all — no fixture CREATE, no growth CREATE, "
               f"no GRAPH.DELETE, and no schema DDL or health-probe GRAPH.QUERY "
               f"from opening the projection — so it measures the graph as it "
-              f"stands and deletes nothing.",
+              f"stands and deletes nothing. Nor does it MINT a name the store "
+              f"does not hold: that run refuses with exit 3, because the first "
+              f"GRAPH.QUERY would create the graph.",
               file=sys.stderr)
         return 2
 
@@ -1194,6 +1231,37 @@ def main(argv: list[str] | None = None) -> int:
     # was then REBOUND without `close()`, leaking the connection and its atexit
     # registration (review round 5, P3-C).
     try:
+        # ⛔ A READ-ONLY RUN DOES NOT MINT THE GRAPH IT MEASURES (review round 8,
+        # P2-1). The flag pair keeps the CONSTRUCTOR write-free, and that fix was
+        # measured at the OPEN — which is not where the next `GRAPH.QUERY`
+        # happens. `count_nodes` issues one, and FalkorDB creates the key on any
+        # `GRAPH.QUERY` (measured on an embedded store: `GRAPH.LIST` empty, the
+        # count returns `[[0]]`, the list then holds the name), so a read-only run
+        # pointed at a name the store did not hold still MINTED it — the exact
+        # write the pair was introduced to stop, one statement later. A typo, a
+        # wrong box or a wrong name therefore left a stray graph behind, which a
+        # later `--execute` run's `reset_graph` then sees as "exists". The guard
+        # is here, before any statement reaches the graph, because "read-only"
+        # has to be true of the FIRST query as well as of the constructor.
+        #
+        # ⛔ THE QUESTION IS ASKED OF `GRAPH.LIST`, which does not mint, and an
+        # UNREADABLE list is its own answer: `_graphs_held` returns `None` there
+        # and the run refuses. "I could not tell whether it exists" is not a
+        # licence to create it.
+        held = _graphs_held(probe.db, args.graph)
+        if not args.execute and held is not True:
+            print(
+                f"could not measure: the store does not hold {args.graph!r} — a "
+                f"run without --execute does not CREATE it (the first "
+                f"GRAPH.QUERY would), so there is nothing here to measure. Pass "
+                f"--execute to build the fixture, or name a graph the store "
+                f"holds."
+                if held is False else
+                f"could not measure: the store's graph list could not be read, "
+                f"so whether {args.graph!r} exists is UNKNOWN — refusing rather "
+                f"than minting it with the first GRAPH.QUERY.",
+                file=sys.stderr)
+            return 3
         reset = reset_graph(probe.db, args.graph, execute=args.execute)
     finally:
         probe.close()
@@ -1207,8 +1275,10 @@ def main(argv: list[str] | None = None) -> int:
     # protected-name refusal presented `--i-mean-it` as the way to MEASURE a
     # production graph, so the documented route to reading one wrote to it. Every
     # write is behind the same switch the delete is — the fixture and growth
-    # `CREATE`s here, the constructor's health probe and DDL above — so a read-only
-    # run measures the graph as it stands and leaves it byte-identical.
+    # `CREATE`s here, the constructor's health probe and DDL above, and the graph
+    # MINT guarded above that — so a read-only run measures the graph as it stands
+    # and leaves it byte-identical, or refuses when there is nothing there to
+    # measure.
     planned = 0
     if args.execute:
         planned = build_graph(proj, points=args.points, hubs=args.hubs,

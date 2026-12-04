@@ -525,6 +525,17 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
     assert neither["org_after_at_stop_boundary_mb"] is None
     assert neither["admits_at_stop_boundary"] is False
 
+    # ⛔ THE BOUNDARY IS NOT ALWAYS A REFUSING FIGURE (review round 8, P3-3). An
+    # org already at or under the stop has no excess to shed: `shed_target_mb`
+    # returns the graph's WHOLE size, so the boundary leaves the org exactly where
+    # it already was — under the stop, which ADMITS. The field name invites "always
+    # refuses" and the README said so; this arm is what makes that claim
+    # checkable instead of merely restated.
+    under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
+    assert under["per_graph_target_at_stop_boundary_mb"] == pytest.approx(23.0)
+    assert under["org_after_at_stop_boundary_mb"] == pytest.approx(23.0)
+    assert under["admits_at_stop_boundary"] is True
+
     # ⛔ AND THE FIELD IS NOT A CONSTANT (review round 5, P3-D read this as
     # "`org_after_at_stop_boundary_mb` is `hard_stop_mb` by construction whenever
     # `at_stop` is not None", hence `False` always). It is not: `shed_target_mb`
@@ -755,6 +766,19 @@ class _DB:
 
     def execute_command(self, *args) -> None:
         self.calls.append(args)
+
+    def list_graphs(self) -> list[str]:
+        """`GRAPH.LIST`, the one question the tool may ask without minting.
+
+        ⛔ NOT RECORDED IN `calls`, deliberately: `calls` is what the
+        write-freedom arms assert is EMPTY, and `GRAPH.LIST` creates nothing —
+        it is the call that exists so the tool does NOT have to mint a graph to
+        find out whether one is there (review round 8). Recording it would make
+        the no-writes assertion mean "no statements at all", which is not the
+        promise (a read-only run measures, so it reads). Answered as "held"
+        because these arms point at `sha13989a`, the graph they measure.
+        """
+        return ["sha13989a"]
 
 
 class _FakeProj:
@@ -1160,6 +1184,13 @@ def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
     store = str(tmp_path / "open_pair.db")
     seed = Real(store, graph_name="tortoise")
     seed.close()
+    # ⛔ THE TARGET EXISTS, on purpose (review round 8). A read-only run on a name
+    # the store does not hold is now REFUSED (see
+    # `test_a_read_only_run_does_not_MINT_an_absent_graph`) rather than measured
+    # into existence, so this arm — whose subject is a run that COMPLETES — seeds
+    # the graph it measures and leaves the absence case to its own test.
+    target = Real(store, graph_name="sha13989a")
+    target.close()
 
     opened: list[dict] = []
     opened_projs: list[object] = []
@@ -1191,9 +1222,9 @@ def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
     # (`sha13989a`) to `GRAPH.LIST`, and this is the assertion that reddens.
     assert graphs_after_open, "the factory was never called"
     for graphs in graphs_after_open:
-        assert graphs == ["tortoise"], (
-            "opening the projection MINTED the target graph — the constructor's "
-            f"health probe/DDL wrote to a 'read-only' run: {graphs}")
+        assert graphs == ["sha13989a", "tortoise"], (
+            "opening the projection MINTED a graph — the constructor's health "
+            f"probe/DDL wrote to a 'read-only' run: {graphs}")
     # …and the arguments the pin above rests on, so a future regression names the
     # flag it dropped instead of only the symptom.
     assert len(opened) >= 2, opened
@@ -1207,6 +1238,59 @@ def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
     assert all(getattr(p, "_closed", False) for p in opened_projs), (
         "a projection handle `main` opened was never closed: "
         f"{[getattr(p, '_closed', None) for p in opened_projs]}")
+
+
+def test_a_read_only_run_does_not_MINT_an_absent_graph(
+        monkeypatch, tmp_path, capsys):
+    """⛔ "READ-ONLY" WAS FALSE AT THE FIRST `GRAPH.QUERY` (review round 8, P2-1).
+
+    Round 5 made the CONSTRUCTOR write-free (the flag pair) and measured that at
+    the OPEN — but `count_nodes` issues a `MATCH (n) RETURN count(n)` after it,
+    and FalkorDB CREATES a graph on any `GRAPH.QUERY`. Measured on an embedded
+    store: `GRAPH.LIST` empty, the count returns `[[0]]`, and the list then holds
+    the name. So a run without `--execute` pointed at a name the store did not
+    hold still minted it — the write the pair exists to stop, one statement
+    later — and a typo left a stray graph that a later `--execute` run's
+    `reset_graph` reads as "exists".
+
+    On a REAL store, with a graph already in it, so "was not minted" is a
+    statement about the store rather than about an empty directory.
+    """
+    import tortoise.projection as projection_module
+    from tortoise.projection import FalkorProjection as Real
+
+    tool = _tool()
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    store = str(tmp_path / "mint.db")
+    seed = Real(store, graph_name="tortoise")
+    seed.close()
+
+    def factory(**kwargs):
+        # The REAL class on the embedded store, so the tool's own statements —
+        # not a fake's — are what the store sees.
+        return Real(store, graph_name=kwargs["graph_name"],
+                    skip_health_check=kwargs.get("skip_health_check", False),
+                    ensure_indexes=kwargs.get("ensure_indexes", True))
+
+    monkeypatch.setattr(projection_module, "FalkorProjection", factory)
+
+    code = tool.main(["--graph", "sha13989_absent", "--org", "o",
+                      "--cap-mb", "20", "--points", "4", "--hubs", "0",
+                      "--sources", "0"])
+    assert code == 3, (
+        "a read-only run on a graph the store does not hold must refuse, not "
+        f"measure it into existence (exit {code})")
+    err = capsys.readouterr().err
+    assert "does not hold" in err, err
+    # ⛔ THE ASSERTION THAT REDDENS: the store still holds ONLY the seeded graph.
+    after = Real(store, graph_name="tortoise")
+    try:
+        graphs = sorted(after.db.list_graphs())
+    finally:
+        after.close()
+    assert graphs == ["tortoise"], (
+        "the read-only run MINTED the absent graph with its first GRAPH.QUERY: "
+        f"{graphs}")
 
 
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):
@@ -1311,6 +1395,11 @@ def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
     help_text = capsys.readouterr().out
     assert "WRITES NOTHING at all" in help_text, help_text
     assert "no fixture CREATE" in help_text, help_text
+    # ⛔ AND THE MINT IS NAMED (review round 8, P2-1): the promise is about the
+    # FIRST query too, not only the constructor, so the sentence an operator reads
+    # must say the run REFUSES rather than creates a name the store does not hold.
+    assert "minting it" in help_text, help_text
+    assert "refusing (exit" in help_text, help_text
     assert "the run is read-only" not in help_text, (
         "the help still calls the mode read-only while names the code no longer "
         "honours: " + help_text)
@@ -1323,3 +1412,7 @@ def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
         "the refusal must say the FIXTURE is a write too, or a reader takes "
         "`--i-mean-it` as a way to measure a production graph read-only: "
         + refusal)
+    assert "would create the graph" in refusal, (
+        "the protected-graph refusal is the text an operator reads before "
+        "pointing this tool at PRODUCTION, so it must carry the mint promise "
+        "too: " + refusal)
