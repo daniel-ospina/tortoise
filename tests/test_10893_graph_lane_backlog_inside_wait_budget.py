@@ -155,16 +155,24 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
     # The REQUEST total, i.e. the lane's share plus the overhead this pin does
     # not model. Asserted separately rather than left implied by the headroom
     # convention, so a future change to either term cannot quietly widen it.
-    assert worst + _PER_REQUEST_OVERHEAD_S <= budget, (
-        f"the worst admitted submission ({worst:.2f}s) plus the unmodelled "
-        f"overhead ({_PER_REQUEST_OVERHEAD_S:.3f}s: pre_submit_overhead + retrieval) "
-        f"exceeds the caller's {budget:.1f}s budget even though the LANE-level "
-        f"figure fits: the pin would be certifying a depth that breaches (#10893)")
+    # ⛔ ORDER IS LOAD-BEARING: the plain budget breach is graded FIRST, because
+    # two assertions in the other order make the weaker one unreachable — a
+    # ``worst`` above the budget also exceeds it plus a positive overhead, so
+    # with the stronger check first-and-earlier the weaker one can never be the
+    # failing row (the same inert-check class as the ``> 0.0`` floor below).
+    # First-then-tighter keeps BOTH live: a depth that breaches the budget reds
+    # below with the plain figure, and a depth that fits the budget but not the
+    # budget minus overhead reds the term beneath it.
     assert worst <= budget, (
         f"the graph lane's backlog ({monitoring.CONTROL_PLANE_GRAPH_BACKLOG}) "
         f"admits a {worst:.2f}s caller wait against a {budget:.1f}s budget: a "
         f"submission deeper than that can only be delivered as a transport 504 "
         f"that mis-describes its own work (#10893)")
+    assert worst + _PER_REQUEST_OVERHEAD_S <= budget, (
+        f"the worst admitted submission ({worst:.2f}s) plus the unmodelled "
+        f"overhead ({_PER_REQUEST_OVERHEAD_S:.3f}s: pre_submit_overhead + retrieval) "
+        f"exceeds the caller's {budget:.1f}s budget even though the LANE-level "
+        f"figure fits: the pin would be certifying a depth that breaches (#10893)")
 
     # Two-sided on purpose. The first assertion is the ceiling; this one demands
     # that a budget is not spent to its last millisecond — the #10893 failure mode
