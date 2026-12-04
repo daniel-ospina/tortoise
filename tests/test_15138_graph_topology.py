@@ -335,11 +335,29 @@ def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
     _list(legal)
     assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) == legal
 
-    # the DEFAULT branch has the same hole and the same guard (a promoted row carries a namespace)
+    # the DEFAULT branch has the same holes and the same guards (a promoted row carries a namespace)
     monkeypatch.setattr(ha, "_registry_graph_list",
                         lambda org_id: [{"graph_id": GID, "kind": "default",
                                          "namespace": GID}], raising=False)
     assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) is None
+
+    # ⛔ AND THE EMBEDDED-ID ARM, which the default branch used to SKIP (#15138 round 19, P2): it
+    # passed `graph_id=None`, and `assert_tenant_locator` returns before its embedded check when no
+    # id is claimed — so a promoted row whose namespace embedded ANOTHER graph's id was opened on
+    # `/v1/graphs/default/packs` while the custom arm answered 404 for the same string. The row's
+    # own id is in hand, so this is not the documented "absent id" residual.
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda org_id: [{"graph_id": GID, "kind": "default",
+                         "namespace": f"org_othertenant_{'g_' + 'f' * 16}"}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) is None
+
+    # …and a LEGITIMATE promoted default still resolves (its namespace embeds its OWN id)
+    promoted = f"org_{ORG}_{GID}"
+    monkeypatch.setattr(ha, "_registry_graph_list",
+                        lambda org_id: [{"graph_id": GID, "kind": "default",
+                                         "namespace": promoted}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) == promoted
 
 
 def test_the_export_path_refuses_an_id_shaped_graph_name():

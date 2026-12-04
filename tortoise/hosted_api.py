@@ -34036,9 +34036,16 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
             continue
         if graph_id == "default":
             if row.get("kind") == "default":
+                # ⛔ THE DEFAULT ROW'S OWN ID, NOT `None` (#15138 round 19, P2): passing `None` skips
+                # `assert_tenant_locator`'s EMBEDDED-id arm, so a promoted default row whose
+                # namespace embedded ANOTHER graph's id was OPENED here while the custom arm
+                # answered 404 for the same string. The id is in hand on this row — it is the value
+                # the custom arm compares — so there is no "no claimed id" residual to hide behind.
+                # A promoted default (`org_{org}_{own_gid}`) still passes, and a legacy
+                # `org_{org}` has no embedded id to check.
                 return _openable_data_namespace(
                     row.get("namespace") or f"org_{org_id}",
-                    org_id=org_id, graph_id=None)
+                    org_id=org_id, graph_id=row.get("graph_id"))
         elif row.get("graph_id") == graph_id:
             return _openable_data_namespace(
                 row.get("namespace"), org_id=org_id, graph_id=graph_id)

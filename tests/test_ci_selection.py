@@ -13317,6 +13317,12 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # membership, and a bare `chang(e|es|ed)` read its noun as a change claim and refused the LIVE
     # block. `changed`/`changes`/`changing` are the predicates; `change` as a noun is not one.
     rf"|\b(?:zero|no|none|nothing)\s+{_QUALIFIED_NOUN}\s+chang(?:ed|es|ing)\b"
+    # ⛔ AND THE CHANGE NOUN, AND THE DELTA NOUN (#15138 round 19, P2): "no changes to `durations`
+    # against `main`" and "the `durations` delta against `main` is zero" are both zero-delta claims a
+    # lane writes, and the verb-only branch (kept verb-only in round 12 so `this change ADDS` is not
+    # read) never saw the first, while `no delta` was read only in that exact order.
+    r"|\bno\s+changes?\s+(?:to|in|against)\b"
+
     r"|unchanged\s+from"
     r"|\b(?:is|are)\s+(?:the\s+)?same\b"
     # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
@@ -13457,8 +13463,20 @@ def _subject_before(text: str, pos: int, window: int = 140) -> str:
 #: ("the MINUTE is identical"), while these verbs are FOLLOWED by theirs ("leaves the selector
 #: untouched"). One window for both read the MINUTE sentence's tail as a subject and refused it.
 _BARE_COPULA_RE = re.compile(
-    r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?(?:identical|equal|alike|same|unchanged|"
-    r"untouched|byte-identical)\b", re.IGNORECASE)
+    # ⛔ AN ADVERB DOES NOT CHANGE THE PROPOSITION (#15138 round 19, P2): "is completely unchanged"
+    # is the same claim, and a pattern with no modifier slot accepted it beside the stated delta.
+    # ⛔ BUT NOT A NEGATING ADVERB (#15138 round 19, measured): the modifier slot read "hardly
+    # identical" as a positive claim and refused TRUE prose — `hardly`/`barely`/`scarcely`/`rarely`
+    # are in `_NEGATION_TOKEN_RE`'s family and must keep negating from INSIDE the match.
+    r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
+    r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
+    r"(?:identical|equal|alike|same|unchanged|untouched|byte-identical)\b", re.IGNORECASE)
+#: ⛔ THE DELTA NOUN, gated on its SUBJECT (#15138 round 19, measured): "the `durations` delta
+#: against `main` is zero" is a zero-delta claim, but the live block also says "the delta against
+#: `main` is EMPTY" about ONE row's gift — TRUE prose — so this family is not in the flat regex; the
+#: match must name a graph-level subject just before it.
+_DELTA_IS_EMPTY_RE = re.compile(
+    r"\bdelta\s+(?:against\s+`?(?:origin/)?main`?\s+)?is\s+(?:zero|empty|nil)\b", re.IGNORECASE)
 _BARE_VERB_RE = re.compile(
     r"\b(?:leaves?|left|keep|keeps|kept)\b[^.;]{0,40}?\b(?:untouched|unchanged|identical|same)\b"
     r"|\bcarr(?:y|ies)\s+(?:the\s+)?(?:identical|same|equal)\b", re.IGNORECASE)
@@ -13529,6 +13547,10 @@ def _zero_delta_claim_in(text: str):
     for verb in _BARE_VERB_RE.finditer(text):
         if _GRAPH_SUBJECT_RE.search(text[max(0, verb.start() - 40):verb.end() + 80]):
             candidates.append(verb)
+    # …and the delta noun, whose subject precedes it ("the `durations` delta … is zero").
+    for d in _DELTA_IS_EMPTY_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(text[max(0, d.start() - 60):d.start()]):
+            candidates.append(d)
     for match in sorted(candidates, key=lambda m: m.start()):
         subject = _subject_before(text, match.start())
         if _is_negated(subject):
@@ -13715,6 +13737,11 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # block's OWN retracted wording — "no key changed value" — was unreadable beside the delta.
         "No `durations` key changed value against `main`. The pool gains TWO rows.",
         "Nothing in `durations` differs from `main`'s. The pool gains TWO rows.",
+        # ⛔ ROUND 19 (#15138): a modifier between the copula and the adjective, the change NOUN,
+        # and the delta NOUN — three registers a lane writes and the arm could not read.
+        "the `durations` map is completely unchanged. The pool gains TWO rows.",
+        "no changes to `durations` against `main`. The pool gains TWO rows.",
+        "the `durations` delta against `main` is zero. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
