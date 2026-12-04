@@ -585,6 +585,18 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
         under["hard_stop_mb"]), under
     assert under["admits_at_stop_boundary"] is True, under
 
+    # ⛔ AND EXACTLY ON THE STOP IS NOT "UNDER" IT (review round 15, P2-3): the gate
+    # admits only while `used < refuse_at`, so an org equal to the stop is refused
+    # with or without a pass — the boundary figure is the graph's whole size and it
+    # does NOT admit. Prose that said "at or under … is True" told a caller the
+    # opposite for this input.
+    on_it = tool.stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)
+    assert on_it["hard_stop_mb"] == pytest.approx(30.0), on_it
+    assert on_it["org_after_at_stop_boundary_mb"] == pytest.approx(30.0), on_it
+    assert on_it["admits_at_stop_boundary"] is False, (
+        "an org exactly ON the stop admits — the gate's comparison is strict: "
+        f"{on_it}")
+
 
 def test_the_boundary_verdict_is_computed_on_the_UNROUNDED_org_figure():
     """⛔ THE BOOLEAN COMPARES ARITHMETIC, AND THE PUBLISHED PAIR AGREES WITH IT.
@@ -1941,6 +1953,47 @@ def test_an_UNWRITABLE_out_is_2_not_a_traceback(monkeypatch, tmp_path, capsys):
                       "--port", "16393", "--out", "/proc/nope/report.json"])
     assert code == 2, f"an unwritable --out answered {code}, not 2"
     assert "could not write the report" in capsys.readouterr().err
+
+
+def test_stage_D_publishes_which_probes_never_ANSWERED(monkeypatch):
+    """⛔ STAGE D DROPPED ITS PROBES, SO A THROW READ AS A RECORD ANSWER (round 15).
+
+    Both `_RecordProbe`s were built as inline arguments, so a transport that raised
+    published the executor's own words — "5 held (record cannot serve)" — with
+    nothing in the report able to tell that from a record that answered NO. That is
+    the class round 14 fixed one stage earlier, and stage D is where blocker D ("a
+    default deployment frees nothing") is measured.
+    """
+    import tortoise.graph_storage as graph_storage
+    from tortoise import record_serve
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+    keys = [f"p{i:03d}" for i in range(5)]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    proj = _FakeProj()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("record transport closed")
+
+    monkeypatch.setattr(record_serve, "read_node", boom)
+    out = tool.stage_d_shadow(proj, _fold(keys), graph_id="g", target_mb=1.0,
+                              record=record, org_id="o")
+    # BOTH arms carry the field (so a reader can tell "no probe raised" from "the
+    # field does not exist"); the INSTRUMENTED arm is the one with candidates, so
+    # it is the one that must name the errors. The default arm has an empty pool on
+    # a box with no ledger file, i.e. it probes nothing — `None` there is the
+    # measurement, not a hole.
+    for arm in ("instrumented", "default_deployment"):
+        assert "record_probe_errors" in out[arm], out[arm]
+    assert out["instrumented"]["record_probe_errors"], (
+        "the arm WITH candidates published a record-gate verdict with no evidence "
+        f"the record answered: {out['instrumented']}")
+    assert all("transport closed" in e
+               for e in out["instrumented"]["record_probe_errors"])
 
 
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):

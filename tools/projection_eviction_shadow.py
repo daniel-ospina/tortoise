@@ -937,11 +937,18 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     at_stop = shed_target_mb(live_mb, org_mb, stop)
     # The org figure the boundary target lands on — the stop itself whenever the
     # graph can reach it, which is why it never admits there (`used < refuse_at`).
-    # ⛔ THAT IS THE OVER-BUDGET CASE ONLY. When the org is already at or under
-    # the stop there is no excess to shed, `shed_target_mb` returns the graph's
-    # WHOLE size, and the boundary leaves the org exactly where it already was —
-    # under the stop, so `admits_at_stop_boundary` is True and nothing is shed.
-    # Stated here because the field name invites the opposite reading.
+    # ⛔ THAT IS THE OVER-BUDGET CASE ONLY. When the org sits STRICTLY UNDER the
+    # stop there is no excess to shed, `shed_target_mb` returns the graph's WHOLE
+    # size, the boundary leaves the org exactly where it already was — under the
+    # stop — and `admits_at_stop_boundary` is True with nothing shed.
+    # ⛔ AND EXACTLY ON THE STOP IS **NOT** THAT CASE (review round 15, P2-3): the
+    # gate admits only while `used < refuse_at`, so an org equal to the stop is
+    # refused with or without a pass. Measured:
+    # `stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)` -> org 30 against a stop
+    # of 30 -> boundary 20.0 (the graph's whole size), `admits_at_stop_boundary`
+    # **False**. The prose said "at or under", which would have told a caller that
+    # the boundary figure admits when it does not — eviction with no admission at
+    # the end of it.
     # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE UNROUNDED FIGURE, AND SO IS THE
     # FIGURE IT IS PUBLISHED BESIDE (review round 12, P2). `hard_stop_mb` is
     # `cap * HARD_STOP_MULTIPLE`, unrounded; comparing a 3-dp PUBLICATION to it
@@ -1013,10 +1020,17 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
     labels: dict[str, int] = {}
     for item in ranked:
         labels[item.label] = labels.get(item.label, 0) + 1
+    # ⛔ STAGE D KEEPS ITS PROBES TOO (review round 15, P2-1). Both were built as
+    # inline arguments, so a record transport that RAISED was published as "5 held
+    # (record cannot serve)" with nothing in the report able to tell that from a
+    # record that answered NO — the class round 14 fixed one stage earlier. The
+    # two D reports now carry `record_probe_errors` beside the executor's own
+    # words, so a broken instrument cannot be read as the policy's behaviour.
+    probe = record_probe(record, org_id, graph_id)
     dry = make_room(
         proj.g, target_mb=target_mb,
         measure=lambda: _reading(proj),
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=probe,
         folded=folded, batch=200, max_passes=6, dry_run=True)
     # The DEFAULT deployment, MEASURED rather than assumed: the policy's own fold
     # is asked for its rows through the real reader, and both signal predicates are
@@ -1040,10 +1054,11 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
         "usage_signal_enabled": bool(usage_signal.enabled()),
         "read_ledger_rows": len(default_fold.rows),
     }
+    default_probe = record_probe(record, org_id, graph_id)
     default_dry = make_room(
         proj.g, target_mb=target_mb,
         measure=lambda: _reading(proj),
-        record_probe=record_probe(record, org_id, graph_id),
+        record_probe=default_probe,
         # ⛔ THE SAME FOLD THE COUNT CAME FROM. A hand-made `LedgerFold()` beside
         # `ranked_keys: len(rank(default_fold))` is two different deployments in
         # one row: on a box where the ledger IS on, `ranked_keys` reports the real
@@ -1064,11 +1079,15 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
             # per-pass verdicts (HELD / REFUSED …), which is where a silent
             # no-op would surface.
             "report": dry.as_dict(),
+            # Which probes never ANSWERED. Without it a raising transport and a
+            # record that said no are the same report (review round 15, P2-1).
+            "record_probe_errors": list(probe.raised) or None,
         },
         "default_deployment": {
             "ranked_keys": len(empty),
             "signals": default_flags,
             "report": default_dry.as_dict(),
+            "record_probe_errors": list(default_probe.raised) or None,
         },
     }
 

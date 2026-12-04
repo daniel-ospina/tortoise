@@ -242,9 +242,12 @@ before an arm can be justified.
   was renamed to
   `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
   the org exactly ON the stop **whenever the org is over it**, which the gate
-  refuses there; ⛔ it is NOT always a refusing figure — an org already at or under
-  the stop has no excess to shed, so the boundary is the graph's whole size and
-  `admits_at_stop_boundary` is `true`, which
+  refuses there; ⛔ it is NOT always a refusing figure — an org strictly UNDER the
+  stop has no excess to shed, so the boundary is the graph's whole size and
+  `admits_at_stop_boundary` is `true` (⚠️ **and an org exactly ON the stop is NOT
+  that case: `used < refuse_at` is strict, so it is refused with or without a
+  pass — measured at `stage_c_units(20.0, cap_mb=20.0, retired_mb=10.0)`, boundary
+  20.0 and `admits_at_stop_boundary` `false`**), which
   `tests/test_13989_eviction_arming.py::
   test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit` pins);
   `B_reread` now carries
@@ -308,7 +311,15 @@ before an arm can be justified.
     the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
     null` is a diagnosis rather than a hole);
   * **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
-    signal could not key).
+    signal could not key);
+  * **the record-instrument fields (rounds 14-15) — four, and they are the ones
+    that separate a BROKEN TRANSPORT from a record that answered no:**
+    `A_seam_*.record_probe_errors` and `D_shadow.instrumented /
+    D_shadow.default_deployment.record_probe_errors` (which probes never answered),
+    plus `evidence.record_read_failures` and `evidence.record_read_errors` (a
+    `read_node` that raised, counted and named, and NOT added to
+    `missing_from_record`). ⚠️ Before them, a raising reader and a record holding
+    nothing produced the same report.
 * **The stop is a BOUNDARY, never a target** (review round 10). `shed_target_mb`
   returns the figure that lands the org exactly ON its target, and the gate admits
   only while `used < refuse_at` — so a caller who passes `refuse_at` as the target
