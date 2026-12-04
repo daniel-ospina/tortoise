@@ -8354,3 +8354,49 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
     message = str(excinfo.value)
     assert "INCONCLUSIVE [#5049]" in message
     assert "POST /v1/sessions answered" in message
+
+
+def test_empty_capture_receipt_carries_the_filing_block(sdk):
+    """#15138 review P2-1: the block is documented ALWAYS present, and the two
+    early returns (blank session id, empty transcript) used to omit it — which
+    also made the `empty` verdict unreachable from the per-ingest path."""
+    from tortoise.sdk import _FILING_BLOCK_KEYS
+
+    for conv in ([{"role": "user", "content": "   "}],):
+        res = sdk._capture_session(conv)
+        assert res["ok"] is False
+        assert "filing" in res, res.keys()
+        assert res["filing"]["verdict"] == "empty"
+        assert set(_FILING_BLOCK_KEYS) <= set(res["filing"])
+
+
+def test_a_fully_deduped_capture_is_not_a_coverage_gap(sdk):
+    """#15138 review P2-3: claims that all fold onto existing nodes mint nothing,
+    and reporting that as `unmeasurable` puts ordinary folding in the same
+    bucket as a broken provenance stamp. It is `not_applicable`."""
+    res = sdk._capture_session(CONV)
+    assert res["filing"]["verdict"] in ("points_only", "no_operator_layer",
+                                        "thin", "sparse", "structured")
+    # Re-capture the same conversation: every claim folds.
+    again = sdk._capture_session(CONV, session_id=res["session_id"])
+    # A replay is `not_applicable`, never `unmeasurable`.
+    assert again["filing"]["verdict"] == "not_applicable"
+    assert "no extraction ran" in again["filing"]["reason"]
+
+
+def test_the_filing_failure_arm_has_the_same_shape_as_the_success_arm(monkeypatch):
+    """#15138 review P2-2: a monitor reading receipt["filing"]["points"] must
+    not KeyError on the failure path."""
+    import tortoise.filing_quality as fq
+    from tortoise.sdk import _FILING_BLOCK_KEYS, _capture_filing_block
+
+    def _boom(*a, **k):
+        raise RuntimeError("store on fire")
+
+    monkeypatch.setattr(fq, "measure", _boom)
+
+    block = _capture_filing_block(object(), "s1", [{"id": "p1"}], {})
+    assert block["verdict"] == "unmeasurable"
+    assert block["measured"] is False
+    for key in _FILING_BLOCK_KEYS:
+        assert block[key] == 0

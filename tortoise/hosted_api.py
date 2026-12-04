@@ -250,6 +250,7 @@ from tortoise.sdk import (
     _capture_enriched_texts,  # #8488 scope 1: the enriched embeddingText (gate OFF → None)
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
+    _capture_filing_block,  # #15138: the receipt's filing-quality block, ONE home
     _capture_gate_window,  # #4897: strip synthetic markers before the empty/blank gate
     _capture_minted_ids,  # W5 Phase D (#2104): provenance-stamp gate (minted only)
     _capture_redaction_warning,  # #4911: the shared "a secret was redacted" receipt warning
@@ -26579,33 +26580,27 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         if meta.get("route"):
             resp["extraction_provider"] = meta.get("provider")
         # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — byte-parity
-        # with the SDK receipt, through the ONE measurement home
-        # (`tortoise.filing_quality`), so the two lanes cannot disagree about
-        # what "points only" means. The shape is read back from the graph over
-        # the ids THIS capture minted (seeded by the indexed :Point(id), bounded by the produced set), so the
-        # receipt describes what landed. Additive and ALWAYS present; ⛔ it never
-        # blocks the write (#13989 — curate, don't refuse). A replay / keyless
-        # capture ran no extraction, so it reports measured=False with that
-        # reason rather than a clean zero.
-        try:
-            from tortoise import filing_quality as _filing
-
-            if meta.get("mode") in ("replayed", _CAPTURE_NO_PROVIDER_MODE):
-                _filing_shape = _filing.FilingShape(
-                    session_id=session_id, measured=False,
-                    reason=f"{meta.get('mode')} — no extraction ran")
-            else:
-                _filing_shape = _filing.measure(
-                    proj,
-                    list(_capture_minted_ids(extracted))
-                    + list(meta.get("operator_ids") or []),
-                    session_id=session_id)
-            resp["filing"] = _filing.receipt_block(_filing_shape)
-        except Exception as exc:  # a receipt must never break a capture
-            resp["filing"] = {
+        # with the SDK receipt through the ONE measurement home
+        # (`sdk._capture_filing_block` → `tortoise.filing_quality`), so the two
+        # lanes cannot disagree about what "points only" means.
+        # ⛔ OFF THE EVENT LOOP: the measure is ~5 synchronous FalkorDB
+        # round-trips and this function is `async` — running them inline is the
+        # #13722 shape (a 53 s loop wedge measured on exactly this pattern), and
+        # a FIXED per-capture cost is invisible to the existing
+        # `test_capture_write_does_not_scale_loop_blocking_with_turns` gate,
+        # which asserts the per-turn DELTA. Fail-open: a dispatch failure (a
+        # shut-down pool) or a raise reports `unmeasurable`, never a 500 on a
+        # committed capture.
+        _filing_block = await _run_off_loop_fail_open(
+            _capture_filing_block, proj, session_id, extracted, meta)
+        if _filing_block is _DISPATCH_FAILED:
+            _filing_block = {
                 "verdict": "unmeasurable", "measured": False,
-                "reason": f"measurement failed: {type(exc).__name__}",
+                "reason": "the capture pool could not dispatch the measurement",
+                **{k: 0 for k in ("points", "operators", "objects",
+                                  "subjects", "sources", "edges")},
             }
+        resp["filing"] = _filing_block
         # #5516: the write-time notice that a fact was written against a Source
         # whose recorded read version is no longer current (shared with the SDK
         # receipt via the ONE home, so the two cannot drift).

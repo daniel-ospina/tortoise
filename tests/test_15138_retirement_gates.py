@@ -71,9 +71,13 @@ def test_live_v4_tombstone_is_refused_without_a_reopen():
 
 
 def test_live_v4_purge_is_refused_too():
+    """MEASURED weakness, now pinned: `#11469` also appears in the graph's
+    `fate` string, which the WEAKER "not a retirement candidate" branch prints —
+    so asserting only `#11469` passed even when the hold itself did not fire.
+    Assert the hold's own marker."""
     ok, why = rg.gate("live-v4", "purged", rg.read_ledger("live-v4"))
     assert ok is False
-    assert "#11469" in why
+    assert "HELD" in why and "--reopen-11469" in why
 
 
 def test_a_reopen_url_does_not_by_itself_satisfy_the_preconditions():
@@ -209,22 +213,109 @@ def test_the_predicate_accepts_an_unpurged_custom_tombstone():
 
 # ── 5. purge does not erase the only verified copy ─────────────────────
 
-def test_purge_is_refused_until_the_dump_is_copied_out():
-    _run_all_until("acl-verify", "tombstone_verified")  # no copied_out_to
+OLD_TS = "2026-01-01T00:00:00Z"        # far outside the 7-day window
+FRESH_TS = "2026-12-04T15:00:00Z"      # inside it (as of the lane's clock)
+
+
+def _seed_tombstone(graph: str, *, deleted_at: str, copy_out: bool = False,
+                    purged_row: dict | None = None) -> None:
+    led = rg.read_ledger(graph)
+    led.setdefault("stages", {})
+    for st in ("dumped", "frozen", "declared", "rehomed"):
+        led["stages"][st] = {"evidence": "seeded"}
+    led["stages"]["dumped_verified"] = (
+        {"evidence": "seeded", "copied_out_to": "/archive/x.dump"}
+        if copy_out else {"evidence": "seeded"})
+    led["stages"]["tombstoned"] = {"row_observed": {
+        "kind": "custom", "status": "deleted", "deleted_at": deleted_at,
+        "purged_at": None}}
+    led["stages"]["tombstone_verified"] = {"evidence": "confirmed"}
+    if purged_row is not None:
+        led["stages"]["purged"] = {"row_observed": purged_row}
+    rg.write_ledger(graph, led)
+
+
+def test_purge_refuses_without_the_store_wide_acknowledgement():
+    """The endpoint takes no graph/org and erases EVERY expired tombstone."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
     ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"))
+    assert ok is False
+    assert "STORE-WIDE" in why
+    assert "--acknowledge-store-wide-purge" in why
+
+
+def test_purge_is_refused_until_the_dump_is_copied_out():
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=False)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True)
     assert ok is False
     assert "COPIED OUT" in why
 
 
-def test_purge_proceeds_once_the_copy_is_recorded():
-    led = rg.read_ledger("acl-verify")
-    led.setdefault("stages", {})
-    for s in rg.STAGES[:-1]:
-        led["stages"][s] = {"evidence": "seeded"}
-    led["stages"]["dumped_verified"]["copied_out_to"] = "/mnt/archive/acl.dump"
-    rg.write_ledger("acl-verify", led)
-    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"))
+def test_purge_refuses_inside_the_restore_window():
+    """The product SKIPS a tombstone younger than the grace period, so a 2xx
+    would attest a purge that erased nothing."""
+    _seed_tombstone("acl-verify", deleted_at=FRESH_TS, copy_out=True)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is False
+    assert "erases NOTHING" in why
+
+
+def test_purge_refuses_when_another_ordered_graph_has_no_copy_out():
+    """A store-wide purge erases the dumps of EVERY tombstone it purges, so one
+    graph's copy-out does not protect the others."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    _seed_tombstone("live-v5", deleted_at=OLD_TS, copy_out=False)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is False
+    assert "live-v5" in why
+
+
+def test_purge_proceeds_once_the_copy_is_recorded_and_the_window_elapsed():
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
     assert ok is True, why
+
+
+def test_recording_purged_requires_an_observed_row():
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is True
+    # ...but the RECORD is not complete without purged_at.
+    led = rg.read_ledger("acl-verify")
+    led["stages"]["purged"] = {"evidence": "it returned 200"}
+    rg.write_ledger("acl-verify", led)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True,
+                      now=1796400000.0)
+    assert ok is False
+    assert "row_observed" in why
+
+
+def test_recording_purged_accepts_a_stamped_row():
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True,
+                    purged_row={"purged_at": "2026-12-04T16:00:00Z",
+                                "purged_residual": False})
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True,
+                      now=1796400000.0)
+    assert ok is True, why
+
+
+def test_a_residual_row_is_not_a_purged_graph():
+    """`purged_residual` means the ownership guard KEPT the namespace."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True,
+                    purged_row={"purged_at": "2026-12-04T16:00:00Z",
+                                "purged_residual": True})
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True,
+                      now=1796400000.0)
+    assert ok is False
+    assert "purged_residual" in why
 
 
 # ── the CLI: refusals exit 2, the dry run never sends ──────────────────
@@ -349,3 +440,56 @@ def test_the_retirement_order_excludes_the_held_graph():
     assert "live-v4" not in rg.RETIREMENT_ORDER
     assert rg.RETIREMENT_ORDER[0] == "acl-verify"
     assert all(g in rg.GRAPHS for g in rg.RETIREMENT_ORDER)
+
+
+# ── the review cycle's findings, pinned ────────────────────────────────
+
+def test_execute_is_refused_on_a_record_only_verb(capsys):
+    """`--execute` used to be accepted and silently ignored, so a script read
+    exit 0 as "the stage was issued"."""
+    _seed("acl-verify", "dumped")
+    rc = rg.main(["freeze", "--graph", "acl-verify", "--execute"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "issues no request" in err
+
+
+def test_a_transport_failure_is_not_read_as_success(monkeypatch, capsys):
+    """A dropped connection may still have landed the request — the tool must
+    say so instead of raising a traceback that invites a blind retry."""
+    import urllib.error
+    _seed("acl-verify", *rg.STAGES[:5])
+
+    def _boom(*a, **k):
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(rg.urllib.request, "urlopen", _boom)
+    rc = rg.main(["tombstone", "--graph", "acl-verify", "--execute",
+                  "--key", "x"])
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert "OBSERVE the row before re-issuing" in out
+    assert "tombstoned" not in rg.read_ledger("acl-verify")["stages"]
+
+
+def test_already_running_is_flagged_not_reported_as_a_purge(monkeypatch, capsys):
+    class _Resp:
+        status = 200
+
+        def read(self):
+            return b'{"status": "already_running"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    monkeypatch.setattr(rg.urllib.request, "urlopen", lambda *a, **k: _Resp())
+    rc = rg.main(["purge", "--graph", "acl-verify", "--execute", "--key", "x",
+                  "--acknowledge-store-wide-purge"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "already_running" in captured.err
+    assert "did nothing" in captured.err

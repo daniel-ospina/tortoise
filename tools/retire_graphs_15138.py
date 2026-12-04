@@ -74,6 +74,7 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -214,8 +215,34 @@ def write_ledger(graph: str, data: dict[str, Any]) -> Path:
     return p
 
 
+#: `_GRAPH_PURGE_GRACE_DAYS = RESTORE_WINDOW_DAYS = 7` in the product. Duplicated
+#: here ON PURPOSE as a gate input, not a restatement of the product: the tool
+#: refuses to record a purge inside the window because the product's own purge
+#: SKIPS a tombstone inside it — so a 2xx means "nothing was erased", and
+#: recording it would attest a step that did not happen.
+PURGE_GRACE_DAYS = 7
+
+
+def _parse_ts(value: Any) -> float | None:
+    """ISO-8601 → epoch seconds, or None when it cannot be read."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    from datetime import datetime
+    txt = value.strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
+
+
 def gate(graph: str, stage: str, ledger: dict[str, Any], *,
-         reopen_11469: str | None = None) -> tuple[bool, str]:
+         reopen_11469: str | None = None,
+         acknowledge_store_wide: bool = False,
+         recording: bool = False,
+         now: float | None = None) -> tuple[bool, str]:
     """The one gate function. Returns ``(allowed, reason)``.
 
     Pure: it reads a ledger and the static plan, and nothing else — so every
@@ -280,6 +307,49 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
             "`copied_out_to` on dumped_verified, or `dumped_copy_path` on "
             "tombstone_verified.")
 
+    if stage == "purged":
+        # The purge is STORE-WIDE (`run_graph_purge(org_ids=None)`), so a gate
+        # that checks only this graph's copy-out under-protects the blast
+        # radius: it erases every expired tombstone in every org, and their
+        # `backups/{ORG}/{GID}/…` dumps with them.
+        if not acknowledge_store_wide:
+            return False, (
+                "purge is a STORE-WIDE operation: `POST /v1/internal/backups/"
+                "purge` takes no graph and no org, and erases every expired "
+                "tombstone (and its dump) in EVERY org. Pass "
+                "--acknowledge-store-wide-purge once every graph in the "
+                "retirement order has its copy-out recorded.")
+        unprotected = [
+            g for g in RETIREMENT_ORDER
+            if "tombstoned" in read_ledger(g).get("stages", {})
+            and not (read_ledger(g)["stages"].get("tombstone_verified", {})
+                     .get("dumped_copy_path")
+                     or read_ledger(g)["stages"].get("dumped_verified", {})
+                     .get("copied_out_to"))
+        ]
+        if unprotected:
+            return False, (
+                f"purge would erase the dumps of {', '.join(unprotected)} too, "
+                f"and none of them has a recorded copy-out. A store-wide purge "
+                f"is not a per-graph action.")
+        # The window: the product SKIPS a tombstone newer than the grace
+        # period, so a 2xx inside it erased nothing.
+        deleted_at = _parse_ts(
+            done.get("tombstoned", {}).get("row_observed", {}).get("deleted_at"))
+        if deleted_at is not None:
+            import time
+            elapsed_days = ((now if now is not None else time.time())
+                            - deleted_at) / 86400.0
+            if elapsed_days < PURGE_GRACE_DAYS:
+                return False, (
+                    f"{graph} was tombstoned {elapsed_days:.1f} day(s) ago; the "
+                    f"purge SKIPS a tombstone younger than "
+                    f"{PURGE_GRACE_DAYS} days, so running it now erases "
+                    f"NOTHING and a 2xx would attest a step that did not "
+                    f"happen. Wait until "
+                    f"{PURGE_GRACE_DAYS - elapsed_days:.1f} more day(s) — the "
+                    f"restore window is the same constant by construction.")
+
     if stage == "tombstone_verified" and not isinstance(
             done.get("tombstoned", {}).get("row_observed"), dict):
         return False, (
@@ -297,6 +367,28 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
                 f"{'; '.join(bad)}. A row that is not an unpurged tombstone of "
                 "a non-default kind is SKIPPED by the purge, not dropped — "
                 "record what was observed rather than retrying.")
+    if stage == "purged" and recording:
+        # Two different questions: "may I RUN the purge" (the preconditions
+        # above) and "may I RECORD that it purged" (this — the observed row).
+        # Running it cannot require its own outcome.
+        row = done.get("purged", {}).get("row_observed")
+        if not isinstance(row, dict):
+            return False, (
+                "purged needs the ROW as observed AFTER the purge "
+                "(`row_observed`: purged_at, purged_residual). A 2xx from the "
+                "endpoint means the store-wide run was ACCEPTED — not that this "
+                "graph's bytes are gone.")
+        if not row.get("purged_at"):
+            return False, (
+                "the observed row has no purged_at — the purge did not stamp "
+                "this graph (still inside the restore window, or skipped). A "
+                "skipped row is an operator question, not a retry.")
+        if row.get("purged_residual") is True:
+            return False, (
+                "purged_residual is set: the ownership guard RETAINED the "
+                "namespace because it no longer derives from this graph id. "
+                "That is an operator question (plan §4 Step 5), not a retry.")
+
     return True, "ok"
 
 
@@ -354,6 +446,15 @@ def _api_request(method: str, url: str, key: str,
             return r.status, r.read().decode("utf-8", "replace")[:2000]
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")[:2000]
+    except (urllib.error.URLError, TimeoutError) as e:
+        # ⛔ The request MAY have reached the server before the connection
+        # failed. Do not let this surface as a bare traceback that invites a
+        # blind retry of a DELETE or a purge — say what to do instead.
+        return -1, (
+            f"transport failure ({type(e).__name__}: {e}) — the request may "
+            f"have reached the server. OBSERVE the row before re-issuing "
+            f"anything; a re-sent DELETE is harmless, a re-sent store-wide "
+            f"purge is not.")
 
 
 def _execute_stage(graph: str, stage: str, ledger: dict[str, Any], *,
@@ -380,15 +481,31 @@ def _execute_stage(graph: str, stage: str, ledger: dict[str, Any], *,
     status, text = _api_request(method, url, key, body, timeout=300)
     print(f"→ HTTP {status}")
     print(text[:600])
+    if status in (200, 202) and "already_running" in text:
+        print("\n⚠️ the endpoint answered `already_running`: a concurrent "
+              "store-wide purge holds the lock, so THIS call did nothing. "
+              "Observe the row and record it only if it carries purged_at.",
+              file=sys.stderr)
     if not (200 <= status < 300):
         print("\n⛔ refused. Do NOT retry blindly: read the body. A 403 on a "
               "default row is the product refusing to tombstone it (step 2 must "
               "demote it first); a 403 on the purge is the internal-key header "
               "shape.", file=sys.stderr)
         return 2
-    print("\nnow OBSERVE the row and record it:\n"
-          f"  retire_graphs_15138.py record --graph {graph} --stage {stage} "
-          f"--evidence '<the row as observed>'")
+    if stage == "tombstoned":
+        print("\nnow OBSERVE the row and record it — the row goes on THIS "
+              "stage, because `tombstone_verified` reads it from here:\n"
+              f"  retire_graphs_15138.py record --graph {graph} \\\n"
+              f"      --stage tombstoned --row '<the row as JSON>' "
+              f"--evidence '<how you read it>'\n"
+              f"  retire_graphs_15138.py record --graph {graph} \\\n"
+              f"      --stage tombstone_verified --evidence '<the predicate you "
+              f"confirmed>'")
+    else:
+        print("\nnow OBSERVE the row and record it:\n"
+              f"  retire_graphs_15138.py record --graph {graph} \\\n"
+              f"      --stage purged --row '<the row as JSON>' "
+              f"--evidence '<purged_at + purged_residual>'")
     return 0
 
 
@@ -417,6 +534,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--reopen-11469", default=None, metavar="URL",
                         help="the reopen that releases a HELD graph (needed only "
                              "for live-v4)")
+        sp.add_argument("--acknowledge-store-wide-purge", action="store_true",
+                        help="required for `purge`: the endpoint takes no graph "
+                             "and erases every expired tombstone in every org")
 
     sp = sub.add_parser("record", help="record an observation in the ledger")
     sp.add_argument("--graph", required=True, choices=sorted(GRAPHS))
@@ -443,7 +563,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "record":
         ok, why = gate(graph, args.stage, ledger,
-                       reopen_11469=getattr(args, "reopen_11469", None))
+                       reopen_11469=getattr(args, "reopen_11469", None),
+                       recording=True)
         if not ok:
             print(f"⛔ refusal: {why}", file=sys.stderr)
             return 2
@@ -472,7 +593,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     stage = stage_map[args.cmd]
     ok, why = gate(graph, stage, ledger,
-                   reopen_11469=getattr(args, "reopen_11469", None))
+                   reopen_11469=getattr(args, "reopen_11469", None),
+                   acknowledge_store_wide=getattr(
+                       args, "acknowledge_store_wide_purge", False))
     if not ok:
         print(f"⛔ refusal: {why}", file=sys.stderr)
         return 2
@@ -488,6 +611,13 @@ def main(argv: list[str] | None = None) -> int:
                               key=key or "", execute=args.execute)
 
     # Record-only stages print what to do and what to record afterwards.
+    if args.execute:
+        # ⛔ `--execute` used to be accepted here and silently ignored, so a
+        # script read exit 0 as "the stage was issued". Refuse instead.
+        print(f"⛔ `{args.cmd}` issues no request — it prints the procedure and "
+              f"expects you to RECORD what you observed. `--execute` means "
+              f"nothing here; drop it.", file=sys.stderr)
+        return 2
     print(_guidance(graph, stage))
     return 0
 

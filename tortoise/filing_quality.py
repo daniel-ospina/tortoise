@@ -112,6 +112,7 @@ VERDICTS: tuple[str, ...] = (
     "points_only",
     "thin",
     "empty",
+    "not_applicable",
     "unmeasurable",
 )
 
@@ -134,6 +135,12 @@ class FilingShape:
     session_id: str | None = None
     measured: bool = True
     reason: str | None = None
+    #: A caller-supplied verdict for a shape the COUNTS cannot describe — a
+    #: replay, a keyless capture, or a capture whose claims all folded onto
+    #: existing nodes. Without it those would report ``unmeasurable``, which
+    #: ``format_report`` labels a COVERAGE GAP, and ordinary dedup would then be
+    #: indistinguishable from a real provenance-stamp regression.
+    verdict_override: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     # ── derived ────────────────────────────────────────────────────────
@@ -191,6 +198,11 @@ def classify(shape: FilingShape, *,
     The order of the tests IS the classification, because the shapes nest:
     nothing produced ⊂ no structure ⊂ no operator layer ⊂ sparse ⊂ structured.
     """
+    if shape.verdict_override is not None:
+        if shape.verdict_override not in VERDICTS:
+            raise ValueError(f"{shape.verdict_override!r} is not a verdict; "
+                             f"the set is {', '.join(VERDICTS)}")
+        return shape.verdict_override, shape.reason or shape.verdict_override
     if not shape.measured:
         return "unmeasurable", shape.reason or "counts could not be taken"
     if shape.points <= 0 and shape.structure == 0:
@@ -365,7 +377,7 @@ def format_report(rows: list[FilingShape], *, title: str = "filing quality",
     ``empty`` are ordinary, and ``unmeasurable`` is a coverage gap, not a zero.
     The report states all three counts so none can be read as another.
     """
-    measured = [r for r in rows if r.measured]
+    measured = [r for r in rows if r.measured and r.verdict_override != "not_applicable"]
     lines: list[str] = [title, "=" * len(title)]
     if not rows:
         lines.append("no sessions measured")
@@ -401,7 +413,15 @@ def format_report(rows: list[FilingShape], *, title: str = "filing quality",
                 f"{(r.session_id or '-')[:38]:38} {verdict:20} "
                 f"{r.points:4d} {r.operators:4d} {r.objects:4d} "
                 f"{r.subjects:4d} {r.sources:4d} {r.edges:6d}")
-    unmeasurable = [r for r in rows if not r.measured]
+    not_applicable = [r for r in rows if r.verdict_override == "not_applicable"]
+    if not_applicable:
+        lines.append("")
+        lines.append(f"NOT APPLICABLE: {len(not_applicable)} (no extraction ran, "
+                     f"or nothing new landed — NOT a coverage gap)")
+        for r in not_applicable[:limit]:
+            lines.append(f"  {(r.session_id or '-')[:38]:38} {r.reason}")
+    unmeasurable = [r for r in rows
+                    if not r.measured and r.verdict_override != "not_applicable"]
     if unmeasurable:
         lines.append("")
         lines.append(f"UNMEASURABLE: {len(unmeasurable)} (coverage gap, not zero)")

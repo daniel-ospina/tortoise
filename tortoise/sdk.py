@@ -11647,6 +11647,61 @@ def _capture_minted_ids(extracted: list[dict]) -> list[str]:
             if p.get("dedup", DEDUP_NEW) == DEDUP_NEW and p.get("id")]
 
 
+#: The keys every `filing` receipt block carries, so the FAILURE arm and the
+#: success arm have the SAME shape (#15138 review P2-2): a monitor that reads
+#: `receipt["filing"]["points"]` must not KeyError precisely on the path that
+#: represents a measurement failure.
+_FILING_BLOCK_KEYS = ("points", "operators", "objects", "subjects", "sources",
+                      "edges")
+
+
+def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
+    """#15138: the capture receipt's additive ``filing`` block. ALWAYS returns.
+
+    ONE implementation for both lanes and for every early return, so the block
+    cannot mean different things depending on which branch built it. Three
+    cases are NOT measurements and say so by name rather than reporting a zero:
+
+    * a replay / keyless capture ran no extraction → ``not_applicable``;
+    * a capture whose claims ALL folded onto existing nodes (dedup) minted
+      nothing new → ``not_applicable`` with the fold count, because reporting
+      that as ``unmeasurable`` would put ordinary folding in the same bucket as
+      a broken provenance stamp (review P2-3);
+    * nothing extracted at all → ``empty``, which is a real reading.
+
+    ⛔ Never raises: the caller is a receipt writer whose contract is fail-soft.
+    """
+    from tortoise import filing_quality as _filing
+
+    try:
+        mode = (meta or {}).get("mode")
+        if mode in ("replayed", _CAPTURE_NO_PROVIDER_MODE):
+            return _filing.receipt_block(_filing.FilingShape(
+                session_id=session_id, measured=False,
+                verdict_override="not_applicable",
+                reason=f"{mode} — no extraction ran"))
+        minted = list(_capture_minted_ids(list(extracted or [])))
+        operators = list((meta or {}).get("operator_ids") or [])
+        if not minted and not operators:
+            if extracted:
+                return _filing.receipt_block(_filing.FilingShape(
+                    session_id=session_id, measured=False,
+                    verdict_override="not_applicable",
+                    reason=(f"all {len(extracted)} extracted claim(s) folded "
+                            f"onto existing nodes (dedup) — nothing new to "
+                            f"measure")))
+            return _filing.receipt_block(
+                _filing.FilingShape(session_id=session_id))
+        return _filing.receipt_block(
+            _filing.measure(proj, [*minted, *operators],
+                            session_id=session_id))
+    except Exception as exc:  # a receipt must never break a capture
+        block = {key: 0 for key in _FILING_BLOCK_KEYS}
+        block.update({"verdict": "unmeasurable", "measured": False,
+                      "reason": f"measurement failed: {type(exc).__name__}"})
+        return block
+
+
 #: The §17.1 lane the capture provenance stamp writes under (#9350).
 #:
 #: Before this, the stamp was a raw write at the projection's handle with NO
@@ -19758,6 +19813,10 @@ class TortoiseSDK:
                 "stats": {},
                 "warnings": [],
                 "capture_redactions": 0,
+                # #15138: the block is ALWAYS present on every receipt this
+                # lane can return, and this gate produced nothing — which is
+                # the `empty` reading, not a missing measurement.
+                "filing": _capture_filing_block(None, session_id, [], {}),
             }
         session_id = session_id or mint_session_id()
 
@@ -19827,6 +19886,8 @@ class TortoiseSDK:
                 # distinguishable from 'this lane never ran the control'")
                 # has to hold on every receipt this lane can return.
                 "capture_redactions": 0,
+                # #15138: same always-present block, same `empty` reading.
+                "filing": _capture_filing_block(None, session_id, [], {}),
                 # Deliberately NO report_url on this gate (review second-
                 # model P3): the empty/blank conversation is a CLIENT input
                 # error, not a provider/extraction bug — the bug-report hook
@@ -20641,35 +20702,12 @@ class TortoiseSDK:
             "capture_redactions": _capture_redactions,
         }
         # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
-        # ingest actually produced, and whether the extractor wired it. The
-        # shape is READ BACK from the graph over the ids this capture minted
-        # (seeded by the indexed :Point(id), bounded by the produced set), so the receipt describes what
-        # landed rather than what the extractor intended. Additive and ALWAYS
-        # present: "we measured and it was fine" must be distinguishable from
-        # "this lane never ran the control". ⛔ It never blocks the write — a
-        # refusal on filing quality would be the cap-refusal mistake the owner
-        # rejected (#13989); the value is the signal, not a gate.
-        #   A replay / keyless capture ran no extraction, so it has no shape: it
-        # reports measured=False with that reason rather than a clean zero.
-        try:
-            from tortoise import filing_quality as _filing
-
-            if meta.get("mode") in ("replayed", _CAPTURE_NO_PROVIDER_MODE):
-                _filing_shape = _filing.FilingShape(
-                    session_id=session_id, measured=False,
-                    reason=f"{meta.get('mode')} — no extraction ran")
-            else:
-                _filing_shape = _filing.measure(
-                    proj,
-                    list(_capture_minted_ids(extracted))
-                    + list(meta.get("operator_ids") or []),
-                    session_id=session_id)
-            resp["filing"] = _filing.receipt_block(_filing_shape)
-        except Exception as exc:  # a receipt must never break a capture
-            resp["filing"] = {
-                "verdict": "unmeasurable", "measured": False,
-                "reason": f"measurement failed: {type(exc).__name__}",
-            }
+        # ingest actually produced, and whether the extractor wired it. Read
+        # back from the graph over the ids this capture minted, never from the
+        # extractor's own claim. Additive and ALWAYS present; ⛔ it never blocks
+        # the write (#13989 — curate, don't refuse). One implementation for both
+        # lanes (`_capture_filing_block`), so they cannot drift.
+        resp["filing"] = _capture_filing_block(proj, session_id, extracted, meta)
         # #1530 D8: extraction_provider reports the configured provider when a
         # route was resolved (the v2 path); the M2 path has no route/provider.
         if meta.get("route"):
