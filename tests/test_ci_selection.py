@@ -13250,118 +13250,99 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
         "subject does not own")
 
 
-#: A claim that this tree's pool, surface lists and weights are IDENTICAL to `main`'s. It is FALSE on
-#: any tree whose lane REGISTERS a row, and it there CONTRADICTS the block's own re-derivation, which
-#: states the pool delta as exactly this lane's file. `2e9c5cdfbbdf` carried the sentence in from a
-#: fold where it was TRUE of the PR that wrote it (#14612/#14623 touched no surface list and no
-#: selector), and no arm read it — the carried-claim class this block exists to prevent, one level in.
-#: Matched on masked text (`_unquoted_block`), so the QUOTED record of the deleted spelling is not
-#: read as the live claim it corrects.
-#: ⛔ THE `durations`-IDENTICAL SPELLING IS READ TOO, and it was NOT (#15138 review round 5, P2):
-#: a cut of the block stated "`durations` on this tree is IDENTICAL to `main`'s, row for row —
-#: measured: both maps hold the same keys, no key changed value" beside its own "returns ONE added
-#: `core` row", and this arm was GREEN over the pair because neither alternative above matched that
-#: spelling. The NEGATION is excluded by lookbehind, because the corrected sentence reads "is NOT
-#: identical to `main`'s" — a matcher without it reds on the repair, which is the false-block half
-#: this arm's own accepted-fixtures list exists to prevent.
+#: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
+#: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
+#: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
+#: `64b80cef57`): the block states its delta as "the pool gains ONE `core` registration over
+#: `origin/main`", which matched NONE of the three alternatives below — so `_zero_delta_contradiction`
+#: returned `None` with a zero-delta claim INJECTED into the live block, i.e. this arm could not red
+#: over the very sentence the block ships. The noun is OPTIONAL and the count word is OPEN (#15138
+#: round 6, P2): a lane that registers nothing writes "the pool gains NO `core` registration", so a
+#: negated count is excluded rather than read as a delta.
+_DELTA_CLAIM_RE = re.compile(
+    r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
+    r"|returns\s+exactly\s+ONE\s+entry"
+    r"|the\s+row\s+this\s+lane\s+registers"
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?)\b",
+    re.IGNORECASE)
+
+#: ⛔ ONE STRUCTURAL PREDICATE FOR THE ZERO-DELTA HALF (#15138 rounds 5-12). Every earlier cut was a
+#: list of PHRASINGS, and each round measured the next synonym slipping past it: round 5 missed
+#: `` `durations` is identical to `main`'s ``; round 6 missed the delta noun; round 10 missed
+#: `zero keys differing` / `nothing differs`; round 11 missed `origin/main`'s, the bare
+#: `row for row`, and `no differences`; round 12 missed the VERB — `zero keys differ`,
+#: `contain the same keys`, `matches `main`'s exactly`, `are the same`, `unchanged from`,
+#: `nothing has changed` were all silent, i.e. one inflection away from a spelling this arm reds on.
+#: So the family is the PROPOSITION, not the wording: an identity predicate (identical / `row for
+#: row` / `same` / `matches` / `holds|contains the same keys` / `compare EQUAL`) or a
+#: differ/change/move predicate under a `zero|no|none|nothing` quantifier. The two DECISIONS that
+#: used to live in parallel lists — negation and per-key scope — are applied to every candidate by
+#: ONE loop in `_zero_delta_claim_in`, so a claim cannot bypass them by choosing a different verb.
 _ZERO_DELTA_CLAIM_RE = re.compile(
-    # ⛔ THE SHAPES THE BLOCK AND ITS RETRACTION RECORD ACTUALLY USE (#15138 round 10, P2): only
-    # `zero differing` / `compare EQUAL to` / `both maps hold the same keys` matched, so four live
-    # spellings — `zero keys differing` (the sentence the header QUOTES as retracted, which this arm
-    # exists to keep deleted), `nothing differs from `main`'s`, `no key differs`, and
-    # ``maps match `main`'s row for row`` — were all accepted beside a stated delta. Each is a
-    # measured no-op, so the count word is OPEN and the subject is generalised: a blanket
-    # zero-delta sentence must not be able to outrun this by rewording its noun.
-    r"zero\s+(?:\w+\s+){0,2}differing"
-    r"|zero\s+differing"
-    r"|nothing\s+differs"
-    r"|no\s+key\s+differs"
-    r"|compare\s+EQUAL\s+to\s+`main`'s"
-    r"|maps?\s+hold\s+the\s+same\s+keys"
-    r"|maps?\s+match\s+`main`'s", re.IGNORECASE)
-#: ⛔ THE `identical to \`main\`'s` HALF IS READ SEPARATELY, because its negation cannot be
-#: excluded by a lookbehind (round 5 first found this; rounds 7-9 fixed it properly — see the note
-#: below the two compiled halves). A lookbehind is fixed-width, so the first cut enumerated
-#: `NOT `/`not ` and round 7 measured the cost: `NEVER identical …`, `isn't identical …` and
-#: `not byte-identical …` all still RED. ⛔ The window this half reads is 140 characters, NOT the
-#: "~20" a cut of this paragraph claimed — a reader trusting the smaller figure would narrow the
-#: window and reintroduce the false block (round 10 measured the stale sentence against the code).
-#: ⛔ NEGATION IS DECIDED BY STRUCTURE, not by enumerating spellings (#15138 rounds 7-9).
-#: Three rounds of widening this taught the same lesson, each measured: a lookbehind enumerated
-#: `NOT`/`not` and false-blocked `NEVER identical` / `isn't identical` / `not byte-identical`; a
-#: trailing window then false-blocked `cannot` / `nothing like` / `hardly` AND false-ACCEPTED
-#: "the durations are not different — identical to `main`'s"; a clause boundary then false-blocked
-#: `by no means` / `far from` / `anything but` and a negator severed from its phrase by a
-#: parenthetical ("not — as measured — identical"). Enumerating the next word is how this loop
-#: continues, so the rule below is structural:
-#:
-#:   a negation token in the SAME SENTENCE before the phrase is a NEGATION of the phrase unless the
-#:   text between the token and the phrase carries a PREDICATE of its own — in which case the token
-#:   negates THAT clause and the `identical` is a positive restatement.
-#:
-#: That single rule covers every spelling above in both directions, because it does not care which
-#: negation word it is, nor whether a parenthetical or a dash sits in between. Residual, stated
-#: rather than hidden: a NEW sentence whose predicate is outside `_PREDICATE_AFTER_NEGATION_RE`
-#: would read as a negation (a false ACCEPT), and the arm grades the LIVE block in both
-#: directions below, so a regression there is caught by the block's own fixtures rather than by
-#: this note.
-#: ⛔ AND `origin/main` AND THE BARE PREDICATE (#15138 round 11, P2). The block states its delta as
-#: "over `origin/main`", so the zero half bounding on `` `main`'s `` alone missed the SAME sentence
-#: re-spelled with the delta's own noun, and `identical row for row` / `value for value` carries the
-#: claim with no `to \`main\`'s` at all — that is literally how the retracted sentence reads.
-_IDENTICAL_TO_MAIN_RE = re.compile(
     r"identical\s+to\s+`?(?:origin/)?main`?'s"
-    r"|identical\s+(?:row|value)\s+for\s+(?:row|value)", re.IGNORECASE)
+    r"|identical\s+(?:row|value)\s+for\s+(?:row|value)"
+    # ⛔ `no … difference` ALONE IS TOO LOOSE (#15138 round 12 measured it on the LIVE block): the
+    # header says "no set difference here can name it", a sentence about set membership that asserts
+    # nothing about the maps, and a bare `no\s+…difference` read it as a zero-delta claim and REFUSED
+    # the live block. Each alternative below is bound to a claim SHAPE — a noun under the quantifier
+    # plus a differ/change predicate, or `no difference(s)` followed by the verb/preposition that
+    # makes it a comparison.
+    r"|\bno\s+(?:\w+\s+){0,2}?differences?\s+(?:remain|remains|between|in|from|versus|vs)\b"
+    r"|\b(?:zero|no|none)\s+(?:\w+\s+){0,3}?(?:keys?|rows?|entries?|values?|nodes?|lines?)"
+    r"\s+differ(?:s|ing|ed)?\b"
+    r"|\bnothing\s+(?:\w+\s+){0,3}?(?:differs?|changed|has\s+changed)\b"
+    # ⛔ THE VERB FORM ONLY (#15138 round 12): `none … this change ADDS` is a sentence about file
+    # membership, and a bare `chang(e|es|ed)` read its noun as a change claim and refused the LIVE
+    # block. `changed`/`changes`/`changing` are the predicates; `change` as a noun is not one.
+    r"|\b(?:zero|none|nothing)\b[^.;]{0,30}?\bchang(?:ed|es|ing)\b"
+    r"|unchanged\s+from"
+    r"|\b(?:is|are)\s+(?:the\s+)?same\b"
+    r"|\b(?:hold|contain)s?\s+the\s+same\s+keys\b"
+    r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?'s"
+    r"|\bcompares?\s+EQUAL\s+to\b"
+    # the bare `zero differing` tail (no noun between) is the spelling the arm's own live-delta
+    # fixture uses — dropping it in the consolidation made that fixture unreadable (measured).
+    r"|\bzero\s+(?:\w+\s+){0,2}?differing\b",
+    re.IGNORECASE)
+
 _NEGATION_TOKEN_RE = re.compile(
     # ⛔ `n't` is its own alternative, WITHOUT a leading `\b`: in "isn't" the `n` follows the word
     # character `s`, so no boundary exists there and the contracted forms all read as positive
     # (measured — `isn't identical` RED, the round-7/8 regression reintroduced by the rewrite).
-    # ⛔ `unlike` is NOT in this set (#15138 round 11, P2). It contrasts two SUBJECTS
-    # ("the `durations` map — unlike `durations_floors` — is identical to `main`'s"), so reading it
-    # as a negation of the phrase swallowed a blanket claim the arm exists to red on. It can never
-    # negate the literal phrase: "unlike identical to `main`'s" is not English.
+    # ⛔ `unlike` is NOT here (#15138 round 11, P2): it contrasts two SUBJECTS ("the `durations` map
+    # — unlike `durations_floors` — is identical to `main`'s"), so reading it as a negation of the
+    # phrase swallowed a blanket claim. It can never negate the literal phrase.
     r"\b(?:not|never|none|null|nothing|nobody|nowhere|cannot|can't|hardly|barely|scarcely|"
     r"without|by\s+no\s+means|far\s+from|anything\s+but|no\s+way)\b"
     r"|n't\b|\bno\s+longer\b|\bnon-",
     re.IGNORECASE)
 #: A predicate that makes the segment its OWN clause — so the negation belongs to it, not to the
-#: `identical` that follows. Deliberately about MEANING (`different`, `fewer`, `changed`), not about
+#: claim that follows. Deliberately about MEANING (`different`, `fewer`, `changed`), not about
 #: syntax: `not different — identical …` asserts equality (positive), while
 #: `not — as measured — identical …` denies it.
 _PREDICATE_AFTER_NEGATION_RE = re.compile(
     r"\b(?:different|differs?|differed|differing|fewer|more|equal|equals|same|changed|changes|"
     r"matches?|matched|moved|moves)\b", re.IGNORECASE)
-_SENTENCE_BREAK_RE = re.compile(r"[.;?!]")
-#: ⛔ PER-KEY IS STRUCTURAL TOO, and it has TWO shapes (#15138 round 11, P2). A claim about the
-#: `durations` MAP as a unit is a blanket claim; a claim about the pinned tables, or about "every
-#: shared key", is a per-key reading — TRUE on this tree (both compare equal while the pool gains
-#: two rows) and it must not be refused. Round 10 exempted only the two table names, so
-#: (a) "every shared `durations` key holds a value identical to `main`'s" — TRUE, refused — stayed
-#: red, and (b) mentioning a table in a CONTRAST clause ("the `durations` map -- unlike
-#: `durations_floors` -- is identical to `main`'s") swallowed the blanket claim. The quantifier is
-#: read directly, and the table names count only when nothing contrasts them.
+#: ⛔ A DECIMAL POINT IS NOT A SENTENCE BOUNDARY (#15138 round 12, P3): this block is dense with
+#: `0.96 m` / `2.0361`, so a negator sitting before a figure was severed from its phrase and
+#: "the map is not, at 0.96 m of drift, identical to `main`'s" — TRUE prose — was refused.
+_SENTENCE_BREAK_RE = re.compile(r"(?<!\d)\.(?!\d)|[;?!]")
+
+#: ⛔ PER-KEY SCOPE IS A QUALIFICATION ON THE CLAIM, not a noun near a quantifier (#15138 rounds
+#: 10-12). A claim about the pinned tables, or about "every shared key", is a per-key reading — TRUE
+#: on this tree (both compare equal while the pool gains two rows) and it must not be refused. A
+#: claim about the POOL is the opposite: the pool is precisely where the delta is (1371 → 1373), so
+#: "every file in `fast_pool()` is identical to `main`'s" must RED even though it carries an `every`
+#: and the noun `file` (round 12 measured it accepted).
 _PER_KEY_SUBJECT_RE = re.compile(r"\b(?:durations_floors|tier1)\b")
-#: ⛔ THE NOUN IS A PER-KEY NOUN OF THE MAP (`key`/`entry`/`row`/`file`), and the span is SHORT:
-#: a loose `every … value` read "every surface list compares EQUAL to `main`'s, value by value, zero
-#: differing" — the arm's own live-delta fixture — as a per-key reading and went blind on it
-#: (measured 2026-12-04, round 11). `value` is deliberately NOT a noun here.
 _PER_KEY_QUANTIFIER_RE = re.compile(
-    r"\b(?:every|each|all)\b[^.;]{0,32}?\b(?:key|entry|row|file)s?\b", re.IGNORECASE)
+    r"\b(?:every|each|all)\b[^.;]{0,40}?\bshared\b[^.;]{0,24}?\bkeys?\b"
+    r"|\b(?:every|each)\s+keys?\b", re.IGNORECASE)
+#: The subject whose delta the whole arm is about — so it can never be exempted as per-key.
+_POOL_SUBJECT_RE = re.compile(r"\b(?:fast_)?pool\b|\bfast_pool\(\)", re.IGNORECASE)
 #: A contrast marker between a per-key table name and the phrase means the table is the YARDSTICK,
 #: not the subject — so the sentence is a blanket claim about the other map.
 _CONTRAST_RE = re.compile(r"\b(?:unlike|but|whereas|while|although|instead)\b", re.IGNORECASE)
-
-
-#: ⛔ THE CLAIM NEED NOT CONTAIN `identical` (#15138 round 11, P2): "no differences remain between the
-#: two `durations` maps" is the same blanket proposition, measured to be a false negative.
-_NO_DIFFERENCE_RE = re.compile(r"\bno\s+differences?\b", re.IGNORECASE)
-
-def _is_per_key_reading(segment: str) -> bool:
-    """Is this claim about per-key entries rather than about the map as a unit?"""
-    if _PER_KEY_QUANTIFIER_RE.search(segment):
-        return True
-    return bool(_PER_KEY_SUBJECT_RE.search(segment)
-                and not _CONTRAST_RE.search(segment))
 
 
 def _subject_before(text: str, pos: int, window: int = 140) -> str:
@@ -13371,77 +13352,57 @@ def _subject_before(text: str, pos: int, window: int = 140) -> str:
     return segment[cuts[-1].end():] if cuts else segment
 
 
-def _zero_delta_claim_in(text: str):
-    """The first BLANKET zero-delta claim in *text*, per-key readings skipped.
+def _is_negated(segment: str) -> bool:
+    """Does a negation token in *segment* govern the claim that FOLLOWS it?
 
-    ⛔ The skip lives HERE rather than only in `_identical_to_main_stated`, because the same false
-    block arrives through the other alternatives too: "`durations_floors` and `tier1` compare EQUAL
-    to `main`'s — the pool gains TWO rows" and "every `durations_floors` entry and `tier1`, value by
-    value, zero differing — the pool gains TWO rows" are both TRUE and both matched
-    `_ZERO_DELTA_CLAIM_RE`, so a guard that only exempted the `identical` spelling still told the
-    lane to delete the block's own durable sentence (measured 2026-12-04, round 10).
+    Structural: the token negates the claim unless the text between them carries a predicate of its
+    own (`not different — identical …` is a positive restatement). See `_NEGATION_TOKEN_RE`.
+    """
+    tokens = list(_NEGATION_TOKEN_RE.finditer(segment))
+    if not tokens:
+        return False
+    return not _PREDICATE_AFTER_NEGATION_RE.search(segment[tokens[-1].end():])
+
+
+def _is_per_key_reading(subject: str, tail: str = "") -> bool:
+    """Is this claim about per-key entries rather than about the map (or the pool) as a unit?
+
+    ⛔ THE POOL ONLY DISQUALIFIES AS THE **SUBJECT** (#15138 round 12, P3): every per-key sentence in
+    this block ends with its own delta clause ("… — the pool gains TWO rows"), so scanning the tail
+    for `pool` marked every per-key reading a pool claim and refused all of them.
+    """
+    if _POOL_SUBJECT_RE.search(subject):
+        return False  # the pool is where the delta IS — never exempt it
+    for segment in (subject, tail):
+        if _PER_KEY_QUANTIFIER_RE.search(segment):
+            return True
+        if _PER_KEY_SUBJECT_RE.search(segment) and not _CONTRAST_RE.search(segment):
+            return True
+    return False
+
+
+def _zero_delta_claim_in(text: str):
+    """The first BLANKET zero-delta claim in *text*, or `None`.
+
+    ⛔ ONE LOOP APPLIES BOTH DECISIONS (#15138 round 12, P2). The negation test lived inside the
+    `identical` helper and the per-key skip lived in this loop, while the `no difference` spelling
+    was returned on the way OUT — so it obeyed NEITHER: "no difference between `durations_floors`
+    here and `main`'s" was refused while the same claim spelled with `identical` was accepted, and
+    the refusal told the lane to delete a TRUE sentence. Every candidate now takes the same two
+    tests, so no spelling can arrive on a path that skips them.
     """
     for match in _ZERO_DELTA_CLAIM_RE.finditer(text):
-        if not _is_per_key_reading(_subject_before(text, match.start())):
-            return match
-    # `no differences remain between the two maps` states the same claim with no `identical` in it.
-    return (_identical_to_main_stated(text)
-            or _NO_DIFFERENCE_RE.search(text))
-
-
-def _identical_to_main_stated(text: str):
-    """The first NON-NEGATED ``identical to `main`'s`` in *text*, or ``None``.
-
-    See `_NEGATION_TOKEN_RE`'s note for the rule and for why every earlier version of this was
-    spelling-bound. The fixtures in
-    `test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have` drive fourteen spellings in
-    both directions, including the parenthetical and dash cases.
-    """
-    for match in _IDENTICAL_TO_MAIN_RE.finditer(text):
-        segment = _subject_before(text, match.start())
-        tokens = list(_NEGATION_TOKEN_RE.finditer(segment))
-        if tokens and not _PREDICATE_AFTER_NEGATION_RE.search(segment[tokens[-1].end():]):
-            continue  # the negation governs THIS phrase
-        # ⛔ A PER-KEY READING IS NOT A BLANKET CLAIM (#15138 round 10, P2). "`durations_floors` and
-        # `tier1` are identical to `main`'s, value by value — the pool gains TWO rows" is TRUE on
-        # this tree (both pin maps compare equal, and the delta is two rows), and returning it as a
-        # contradiction told the lane to delete the durable sentence the block itself prescribes.
-        # The blanket subject is the `durations` MAP; the two per-key tables are different claims.
-        if _is_per_key_reading(segment):
+        subject = _subject_before(text, match.start())
+        if _is_negated(subject):
+            continue
+        # ⛔ THE SCOPE IS READ FROM BOTH SIDES (#15138 round 12, P3): a `no difference BETWEEN X and Y`
+        # claim names its subject AFTER the quantifier, so a scope test that only reads the text
+        # before the match refused the per-key form ("no difference between `durations_floors` here
+        # and `main`'s") while accepting the same claim spelled with `identical`.
+        if _is_per_key_reading(subject, text[match.end():match.end() + 90]):
             continue
         return match
     return None
-
-
-#: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
-#: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
-#: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
-#: `64b80cef57`): the block states its delta as "the pool gains ONE `core` registration over
-#: `origin/main`", which matched NONE of the three alternatives below — so `_zero_delta_contradiction`
-#: returned `None` with a zero-delta claim INJECTED into the live block
-#: (`…compare EQUAL to `main`'s, zero differing` → None), i.e. this arm could not red over the very
-#: sentence the block ships. A matcher that recognises a spelling the block no longer uses is a
-#: no-op gate, and it stays a no-op until the LIVE spelling is the one it reads.
-_DELTA_CLAIM_RE = re.compile(
-    r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
-    r"|returns\s+exactly\s+ONE\s+entry"
-    r"|the\s+row\s+this\s+lane\s+registers"
-    # the fold paragraph: "the pool gains ONE `core` registration over `origin/main`" — the count is
-    # spelled as a word, and the noun may be bare or in backticks. ⛔ THE NEGATED COUNT IS EXCLUDED:
-    # "the pool gains NO `core` registration" is a ZERO-delta sentence, and matching it here made the
-    # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
-    # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
-    # omits the `gains …` clause, so it could not have caught this).
-    # ⛔ THE NOUN IS OPTIONAL AND THE COUNT WORD IS OPEN (#15138 round 6, P2). The last alternative
-    # required the literal `` `core` `` before `registration`, and this block spells its delta
-    # "the pool gains TWO registrations over `origin/main`" and "the pool gains TWO rows" — neither
-    # matched, so the DELTA half was `None` on the live block and `_zero_delta_contradiction` was
-    # structurally incapable of firing on the very block it polices (measured: injecting the
-    # zero-delta sentence into the live header returned `None`). That is the same one-spelling
-    # no-op gate this test's own note records twice; the alternative is widened to the shape the
-    # block writes, and the fixture below plants the pair into the LIVE header rather than into a
-    # synthetic one, so the next rewording of it reds here.
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?)\b", re.IGNORECASE)
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13557,6 +13518,18 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # …and the CONTRAST case: naming a per-key table as the yardstick does not make a claim
         # about the map a per-key reading (round 10's exemption swallowed this one).
         "the `durations` map -- unlike `durations_floors` -- is identical to `main`'s row for row. The pool gains TWO rows.",
+        # ⛔ AND THE ROUND-12 SPELLINGS (#15138 round 12, P2): the same proposition by a different
+        # VERB, and one inflection away from a spelling already here — plus three claims about the
+        # POOL, which is where the delta is, so the per-key exemption must never reach them.
+        "the two `durations` maps contain the same keys as `main`'s. The pool gains TWO rows.",
+        "the `durations` map is unchanged from `main`'s. The pool gains TWO rows.",
+        "zero keys differ from `main`'s. The pool gains TWO rows.",
+        "`durations` matches `main`'s exactly. The pool gains TWO rows.",
+        "the two `durations` maps are the same. The pool gains TWO rows.",
+        "nothing has changed in `durations`. The pool gains TWO rows.",
+        "every file in `fast_pool()` is identical to `main`'s. The pool gains TWO rows.",
+        "all pool rows compare EQUAL to `main`'s. The pool gains TWO rows.",
+        "each entry of `fast_pool()` is identical to `main`'s. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
@@ -13667,6 +13640,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         # holds a different value, and one key is present on this tree alone — so it is a per-key
         # claim beside a true delta, and refusing it told the lane to delete the durable sentence.
         "every shared `durations` key holds a value identical to `main`'s — ONE key is present here and absent there. The pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE ROUND-12 FALSE BLOCKS (#15138 round 12, P2/P3), each TRUE on this tree:
+        # (a) the `no difference` spelling of a per-key reading — it names its subject AFTER the
+        # quantifier, so a scope test reading only the text before the match refused it while the
+        # same claim spelled `identical` was accepted; (b) a DECIMAL between a negator and its
+        # phrase — this block is dense with `0.96 m` figures, and a bare `.` severed the negator.
+        "no difference between `durations_floors` here and `main`'s, entry for entry. The pool gains TWO rows.\nfast_shards: 11\n",
+        "no difference in `durations_floors`: every entry is `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
+        "the `durations` map is not, at 0.96 m of drift, identical to `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
