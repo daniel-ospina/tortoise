@@ -1044,14 +1044,17 @@ def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> Non
     # The ARTIFACT's own order — read from `_ENTITY_READS_ROUTE_CITES`, in table order — so a swap
     # made in the table is caught. ⛔ An earlier cut compared `_ENTITY_READS_ORDERED` to its own
     # `sorted()`, which no edit to any artifact can falsify: an inert assertion dressing as a check.
+    # ⛔ `graded` (the set of EVERY table line) used to gate the comprehension below, which made
+    # that clause true for every row it iterated — an inert filter reading as if it enforced
+    # something module-scoped. Only `line in wanted` does the module/de-duplication work.
+    table_rows = {(module, line) for module, line, _ in _ENTITY_READS_ROUTE_CITES}
     for module, lines in _ENTITY_READS_ORDERED:
-        graded = {line for _, line, _ in _ENTITY_READS_ROUTE_CITES}
-        actual = [line for m, line, _ in _ENTITY_READS_ROUTE_CITES if m == module and line in graded]
-        actual = [line for line in actual if line in set(lines)]
+        wanted = set(lines)
+        actual = [line for m, line, _ in _ENTITY_READS_ROUTE_CITES if m == module and line in wanted]
         if actual != sorted(actual):
             wrong.append(f"{module}: the table lists these sub-cites out of order: {actual}")
         for line in lines:
-            if (module, line) not in {(m, l) for m, l, _ in _ENTITY_READS_ROUTE_CITES}:
+            if (module, line) not in table_rows:
                 wrong.append(f"{module}:{line} is asserted here but is not a graded table row")
 
     assert not wrong, "the prose binds a sub-locus to the wrong address:\n" + "\n".join(wrong)
