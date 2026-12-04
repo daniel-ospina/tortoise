@@ -323,7 +323,18 @@ WEIGHT_BEARING_METHODS: frozenset[str] = frozenset({
     # `mcp_server.py` were re-pointed to the private spelling, so the declaration follows
     # the ATTRIBUTE THE CODE CALLS — the same rule the `_checkpoint` row below states.
     "_create_point", "_create_operator", "_mitigate_operator", "write_question",
-    "record_decision", "_diary_write", "_ingest",
+    "record_decision", "_diary_write",
+    # ⛔ `_ingest` LEFT THIS SET IN #14919, for the same reason it left
+    # `DECLARED_WRITE_SURFACE_MAP` (see that row): the door was ARCHIVED, so
+    # `mcp_server.py` has no `_quota_gated(..., abuse_weight=)` site left for it and
+    # this set is the declaration that grades THOSE sites —
+    # `test_point_creating_wrap_sites_have_weights` asserts the weighted set equals
+    # this one, so a name with no site reds. The R1 weight did NOT go away: the REST
+    # route that replaced the door records it itself
+    # (`tortoise/hosted_api.py`: `points_created = int(created.get("points") or 0)`
+    # then `await _abuse_record_points(request, org, points_created)`), which
+    # `test_abuse_integration.py::test_weight_arithmetic_pins` pins. A route is not a
+    # `_quota_gated` wrap site, so it has no business in either declaration.
     # #11609 lane C retires the PUBLIC `checkpoint` method; its still-served door
     # wraps the SDK's private seam, and the weight is unchanged (the `filed`
     # count), so the weight class follows the name the wrap site actually calls.
