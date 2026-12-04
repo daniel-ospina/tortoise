@@ -327,3 +327,25 @@ def test_acl_verify_is_the_first_graph_in_the_plan_rendering(capsys):
     out = capsys.readouterr().out
     assert out.index("acl-verify") < out.index("live-v5")
     assert out.index("live-v5") < out.index("canonical")
+
+
+def test_team_waits_for_live_v5():
+    """The brief's order is acl-verify → live-v5 → team; each inherits the
+    previous graph's proof rather than re-earning it on data."""
+    _run_all_until("acl-verify", "tombstone_verified",
+                   **{"tombstone_verified": {"dumped_copy_path": "/a.dump"}})
+    _seed("team", "dumped", "frozen", "declared", "rehomed", "dumped_verified")
+    ok, why = rg.gate("team", "tombstoned", rg.read_ledger("team"))
+    assert ok is False
+    assert "live-v5" in why
+
+    _run_all_until("live-v5", "tombstone_verified",
+                   **{"tombstone_verified": {"dumped_copy_path": "/b.dump"}})
+    ok, why = rg.gate("team", "tombstoned", rg.read_ledger("team"))
+    assert ok is True, why
+
+
+def test_the_retirement_order_excludes_the_held_graph():
+    assert "live-v4" not in rg.RETIREMENT_ORDER
+    assert rg.RETIREMENT_ORDER[0] == "acl-verify"
+    assert all(g in rg.GRAPHS for g in rg.RETIREMENT_ORDER)

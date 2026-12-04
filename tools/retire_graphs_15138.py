@@ -147,6 +147,13 @@ STAGES: tuple[str, ...] = (
     "purged",            # Step 5 — the only step that erases bytes
 )
 
+#: The retirement ORDER across graphs — lowest risk first, as the plan and the
+#: brief both state. A graph may not be tombstoned until the graph BEFORE it has
+#: a recorded ``tombstone_verified``: the empty graph proves the tombstone stops
+#: the namespace returning, and each later graph inherits that proof rather than
+#: re-earning it on data. ⛔ `live-v4` is deliberately absent (held, #11469).
+RETIREMENT_ORDER: tuple[str, ...] = ("acl-verify", "live-v5", "team")
+
 #: What each stage REQUIRES to have been recorded first, per graph.
 PRECONDITIONS: dict[str, tuple[str, ...]] = {
     "dumped": (),
@@ -243,15 +250,21 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
             f"ledger records it. The order is the safety property; run the "
             f"missing stage(s) first.")
 
-    # ── the two order rules the plan states as prose ───────────────────
-    if stage in ("tombstoned", "tombstone_verified") and graph != "acl-verify":
-        rehearsal = read_ledger("acl-verify")
-        if "tombstone_verified" not in rehearsal.get("stages", {}):
-            return False, (
-                "the rehearsal is not finished: acl-verify has no recorded "
-                "tombstone_verified. `#15138`'s acceptance is that the empty "
-                "graph proves the tombstone stops the namespace returning "
-                "BEFORE anything holding data is touched.")
+    # ── the cross-graph order (the rehearsal IS the order) ─────────────
+    if stage in ("tombstoned", "tombstone_verified") and graph in RETIREMENT_ORDER:
+        idx = RETIREMENT_ORDER.index(graph)
+        if idx > 0:
+            previous = RETIREMENT_ORDER[idx - 1]
+            prev_led = read_ledger(previous)
+            if "tombstone_verified" not in prev_led.get("stages", {}):
+                who = "the rehearsal" if previous == "acl-verify" else previous
+                return False, (
+                    f"{graph} may not be tombstoned yet: {who} ({previous}) has "
+                    f"no recorded tombstone_verified. `#15138`'s acceptance is "
+                    f"that the EMPTY graph proves the tombstone stops the "
+                    f"namespace returning before anything holding data is "
+                    f"touched, and the order is "
+                    f"{' → '.join(RETIREMENT_ORDER)}.")
 
     # Plan §4 Step 5: the purge ALSO deletes the dumps of every graph it purges.
     # Without a copy outside the product's pool, step 5 erases the only verified
@@ -303,7 +316,7 @@ def _predicate_failures(row: dict[str, Any]) -> list[str]:
 def plan_text() -> str:
     lines = ["#15138 retirement — the order, and what each graph still needs",
              f"ledger: {_display(LEDGER_DIR)}/", ""]
-    order = ["acl-verify", "live-v5", "team", "live-v4", "canonical"]
+    order = [*RETIREMENT_ORDER, "live-v4", "canonical"]
     for graph in order:
         spec = GRAPHS[graph]
         led = read_ledger(graph)
