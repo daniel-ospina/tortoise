@@ -258,7 +258,7 @@ would have saved:
 
    It measures **both** counts on one connection in one transaction and prints the pair, so the artifact
    is not merely avoided — it is *shown*: `scoped rows: 2  (data rows, all data tables: 2  unscoped
-   rows: 0  node rows: 1)` on a populated record is the `#15170` reading beside its correction.
+   rows: 0  identity rows: 1)` on a populated record is the `#15170` reading beside its correction.
    `--graph-resident N` turns the count
    into a verdict: `RECORD-GAP` (exit `3`) when the graph has rows for the tenant and the record's
    **data** tables have none (a `record_cursor` or feed row does not count — see §6),

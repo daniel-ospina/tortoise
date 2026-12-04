@@ -36,8 +36,8 @@ WHY A COUNT AND NOT `read_record_view`. The question is "is this tenant's
 record empty?", not "what is in it": a per-table `count(*)` is two round trips
 and no row materialisation — and every one of those statements is BOUNDED by
 default (`DEFAULT_STATEMENT_TIMEOUT_MS`, overridable with `--statement-timeout`),
-because the connect bound is not a scan bound and twelve unbounded counts over the
-whole record is not "safe on a schedule". With both bounds in place it is safe to
+because the connect bound is not a scan bound and twenty-four unbounded counts over
+the whole record is not "safe on a schedule". With both bounds in place it is safe to
 run against production and safe to run on a schedule. ⛔ The DEFAULT is the whole
 claim: `--statement-timeout 0` DISABLES the scan bound on purpose
 (`#15170` post-merge review, P3 — the `if bound_ms:` guard made `0` a silent
@@ -140,7 +140,7 @@ DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
 
 
 def _non_negative_int(text: str) -> int:
-    """`--graph-resident` is a COUNT of nodes: a negative value is a usage error.
+    """`--graph-resident` is an IDENTITY-ROW count: negative is a usage error.
 
     \u26d4 Not clamped, not ignored (`#15176` review, P3). `type=int` alone accepted
     `-5`, which then flowed into `verdict_for` as "the graph has no rows" and was
@@ -151,9 +151,9 @@ def _non_negative_int(text: str) -> int:
 
     `0` is legal: an empty graph is a coherent pair, not a bad flag.
     """
-    value = _non_negative(text, what="node count",
+    value = _non_negative(text, what="identity-row count",
                           because="a graph cannot hold a negative number of "
-                                  "nodes, and accepting it would file a "
+                                  "identity rows, and accepting it would file a "
                                   "nonsense residency as an honest non-verdict")
     return value
 
@@ -216,7 +216,7 @@ def _non_negative(text: str, *, what: str, because: str) -> int:
             f"{text!r} is not an integer") from None
     if value < 0:
         raise argparse.ArgumentTypeError(
-            f"{value} is not a {what} \u2014 {because}")
+            f"{value} is not an acceptable {what} \u2014 {because}")
     return value
 
 
@@ -282,7 +282,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="bound each census statement, in milliseconds "
                         f"(default: {DEFAULT_STATEMENT_TIMEOUT_MS}). The "
                         "connect bound does not bound a scan, and this tool "
-                        "runs twelve `count(*)` scans over the whole record. "
+                        "runs twelve tables, each counted scoped AND unscoped — "
+                        "twenty-four `count(*)` statements over the whole record. "
                         "`0` DISABLES the scan bound on purpose and is the only "
                         "spelling that does — it is printed on the run's own "
                         "output so an unbounded run cannot be mistaken for a "
@@ -618,7 +619,7 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
               f"({data_label}: {data_scoped}  "
               f"unscoped rows: {result['rows_raw']}")
     if nodes is not None:
-        counts += f"  node rows: {nodes}"
+        counts += f"  identity rows: {nodes}"
     if resident is not None:
         counts += f"  graph resident: {resident}"
     lines = [

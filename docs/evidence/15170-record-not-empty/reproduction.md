@@ -116,11 +116,11 @@ tables rather than on the whole census: counting the cursor would have answered 
 over a record with every node table empty, and `RECORD-GAP` could never have fired (#15176 review
 P1). The transcript above is left exactly as it ran; this note is commentary, not part of it. The
 tool's render line has since gained the decisive readings — it now prints
-`scoped rows: N  (data rows, all data tables: D  unscoped rows: R  node rows: I  graph
-resident: G)` (the `node rows` and `graph resident` fields only when the census scoped
+`scoped rows: N  (data rows, all data tables: D  unscoped rows: R  identity rows: I  graph
+resident: G)` (the `identity rows` and `graph resident` fields only when the census scoped
 `node_identity` / `--graph-resident` was supplied, both of which the invocations in §4 and §5 do), so a
 reader who runs the tool today sees **three** more fields than the `scoped rows: 2  (unscoped rows:
-0)` line above and than the `scoped rows: 0  (unscoped rows: 0)` line in §5. `node rows` is the one
+0)` line above and than the `scoped rows: 0  (unscoped rows: 0)` line in §5. `identity rows` is the one
 reading comparable to `graph resident` — `node_identity` holds one row per **(label, key) the
 projection FILED**, which is **not** "one row per node of the six": a node of those labels the
 record never filed has zero rows, and a node filed under two of them has two (its CHECK,

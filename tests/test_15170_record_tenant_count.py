@@ -275,8 +275,11 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     assert "node count for this tenant" not in text, (
         "the UNJUDGED hint prescribes a node count, the under-count operand",
         text)
-    assert "IDENTITY-ROW count" in text, (
-        "the hint must name the operand on the record's axis", text)
+    # Tokens, not a spelled sentence: a case-only re-cut of the correct sentence
+    # red the suite when this read `"IDENTITY-ROW count"` (measured, round 8 P2).
+    assert "identity-row" in text.lower() and "count" in text.lower(), (
+        "the hint must name the operand on the record's axis (identity rows), not "
+        "a node count", text)
 
 
 def test_rows_present_is_present_even_when_the_graph_is_empty():
@@ -428,7 +431,7 @@ def test_a_half_tenant_is_usage_error_not_an_unscoped_count(armed):
     assert "conn" not in armed, "a refused half must not open a connection"
 
 
-def test_a_negative_residency_is_a_usage_error(armed):
+def test_a_negative_residency_is_a_usage_error(armed, capsys):
     """`-5` must not become an honest-looking non-verdict (#15176 review, P3).
 
     Without the type check, a negative count flows into `verdict_for` as "the
@@ -443,6 +446,12 @@ def test_a_negative_residency_is_a_usage_error(armed):
                   "--graph-resident", "-5"])
     assert exc.value.code == rtc.EXIT_USAGE
     assert "conn" not in armed, "a refused residency must not open a connection"
+    # …and the message names the RECORD's unit: the ONLY printed error path for
+    # this flag said "is not a node count" while `--help` says a count of nodes
+    # "IS NOT that number" — the surface an operator hits while getting the flag
+    # wrong (#15208 review round 8, P3).
+    err = capsys.readouterr().err       # argparse writes the message to stderr
+    assert "identity-row count" in err, err
     # 0 stays legal: an empty graph is a coherent pair, not a usage error.
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
                      "--graph-resident", "0"]) == rtc.EXIT_UNJUDGED
@@ -548,7 +557,7 @@ def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
               graph_resident=5)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
-    assert "node rows: 10" in text, text
+    assert "identity rows: 10" in text, text
     assert "FLOOR" not in text, (
         "10 node identities beside a 5-node graph is not a shortfall; a "
         "point-sourced count would have said it was", text)
@@ -708,9 +717,12 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     # node, so a reader who sees the sum next to `graph resident` without this
     # figure can read a complete record as oversupplied. Dropping the field left
     # the suite green (#15196 review cycle 2).
-    assert f"node rows: {payload['rows_nodes_scoped']}" in text, (
+    assert f"identity rows: {payload['rows_nodes_scoped']}" in text, (
         "the always-on line must carry the reading comparable to "
-        "`graph resident`", text)
+        "`graph resident`, and it must name it in the RECORD's unit: the same "
+        "figure is called `identity rows` in the warning below it, so calling it "
+        "`node rows` here is one quantity under two units beside the operand a "
+        "reader is about to supply (#15208 review round 8, P1)", text)
 
 
 def test_a_bypassing_role_refuses_rather_than_answering(armed, capsys):
@@ -989,25 +1001,26 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         practice one row per node),`` and the warning's ``not one row per graph
         node`` → ``-- i.e. one row per graph node`` BOTH left 30 passed, with
         `(label, key)` still sitting in the text. So every "one row per node"
-        form must be NEGATED (`not` within 8 chars before it), and the
-        affirmative form must name `(label, key)`.
+        form must be NEGATED (within three words before it, no clause break),
+        and the affirmative form must name `(label, key)`.
         """
         assert "(label, key)" in text, (
             f"{what} must state the (label, key) FILED row rule", text)
         low = text.lower()
-        for phrase in ("one row per node", "one row per graph node",
-                       "one row per node of the six"):
-            start = 0
-            while True:
-                i = low.find(phrase, start)
-                if i < 0:
-                    break
-                before = low[max(0, i - 8):i]
-                assert "not " in before or "never " in before, (
-                    f"{what} states {phrase!r} AFFIRMATIVELY — that is the rule "
-                    f"the record contradicts (a node never filed has zero rows, "
-                    f"a node filed under two labels has two): {low[max(0, i-60):i+60]!r}")
-                start = i + 1
+        negated = re.compile(r"\b(?:not|never)\s+(?:\w+\s+){0,3}$")
+        # A REGEX over the family, not three literals: round 8 measured that
+        # inserting the noun this file uses everywhere else ("one IDENTITY row
+        # per node") passed the literal list on both surfaces.
+        for match in re.finditer(r"one (?:[\w-]+ )?row per (?:graph )?node", low):
+            phrase, i = match.group(0), match.start()
+            # The negation may be separated by up to three words
+            # ("not in practice one row per node") but not by a clause break, so
+            # a denial in an EARLIER clause cannot bless this one.
+            prefix = low[max(0, i - 32):i]
+            assert negated.search(prefix), (
+                f"{what} states {phrase!r} AFFIRMATIVELY — that is the rule the "
+                f"record contradicts (a node never filed has zero rows, a node "
+                f"filed under two labels has two): {low[max(0, i-60):i+60]!r}")
 
     def _asserts_projected_as_source(text, what):
         """EVERY `:Document` mention says it is counted under `Source`.
@@ -1094,17 +1107,24 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         ), (
             f"{what} must say a `:Tag` contributes NO identity row (there is no "
             "`tag` table in NODE_TABLES)", window)
-        # The affirmation is graded on the `:Tag` CLAUSE only — up to `(`, or the
-        # next `;` — because a take-back placed in the explanatory parenthetical
-        # ("… (no `tag` table), but the record files its identity row
-        # nonetheless") is not separable from a TRUE sentence about ANOTHER
-        # label ("(no `tag` table) -- only a Point files one"), and round 7
-        # measured both directions: the possessive take-back passed, and the
-        # true Point sentence was RED. This arm therefore catches an affirmative
-        # filing INSIDE the clause, and the residual is stated rather than
-        # papered over: a take-back dressed as a trailing parenthetical is
-        # caught by review, not by a token rule.
-        clause = window.split("(")[0].split(";")[0]
+        # The affirmation is graded on the `:Tag` CLAUSE — up to the explanatory
+        # parenthetical, because a TRUE sentence about ANOTHER label lives there
+        # ("(no `tag` table) -- only a Point files one", measured RED by a wider
+        # arm). Two arms, because neither is complete alone:
+        #
+        #  * an affirmative FILING (verb + article/possessive + a row noun) …
+        #  * … and an ADVERSATIVE marker anywhere in the claim. A take-back is
+        #    nearly always marked ("…, but the record files one for it ANYWAY",
+        #    "… NONETHELESS", "… STILL"). Round 8 measured that a `;`-joined
+        #    take-back ("… no identity row of its own; the record files one for it
+        #    anyway") passed the first arm, because the second clause has no row
+        #    noun of its own.
+        #
+        # The residual is stated rather than papered over: a take-back phrased
+        # with NEITHER a row noun NOR an adversative ("…) is not detectable by a
+        # token rule, and the claim's truth rests on review against
+        # `record_projection.py:5578-5581`, not on this list.
+        clause = window.split("(")[0]
         assert not re.search(
             r"\b(?:files?|writes?|holds?|has|gets?)\s+"
             r"(?:a|an|one|its|their)\b[^.]{0,24}\b(?:row|identity|one)\b",
@@ -1112,6 +1132,12 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         ), (
             f"{what} takes the `:Tag` claim back with an AFFIRMATIVE filing in "
             f"the same clause — the record contradicts it", clause)
+        assert not re.search(
+            r"\b(?:anyway|nonetheless|nevertheless|even so|still)\b",
+            window.split(":document")[0],
+        ), (
+            f"{what} marks a TAKE-BACK ({what}'s adversative) after stating the "
+            f"`:Tag` claim — the record contradicts the take-back", window)
 
     def _tag_windows(text):
         """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
@@ -1146,6 +1172,16 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         help_text)
     for _tag_win in help_tag_windows:
         _tag_claim(_tag_win, "the help")
+    # The scan count the bound's justification rests on: twelve tables counted
+    # TWICE (scoped + unscoped). The help said "twelve `count(*)` scans" while
+    # this file's own comment said twenty-four — two numbers for one figure
+    # (#15208 review round 8, P3).
+    assert "twenty-four" in flat_help, (
+        "the help must state the statement count the bound bounds: twelve tables "
+        "x scoped+unscoped = twenty-four", help_text)
+    assert "twelve `count(*)` scans" not in flat_help, (
+        "that spelling understates the work by 2x", help_text)
+
     # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
     # literally; the caution beside it is pinned by keyword, not by sentence.
     assert "labels(n)[0]" in flat_help, (
