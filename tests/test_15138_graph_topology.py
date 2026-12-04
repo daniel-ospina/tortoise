@@ -151,10 +151,16 @@ def test_the_sweep_fails_closed_on_an_id_shaped_custom_namespace():
 
 
 def test_the_sweep_refuses_an_id_shaped_org_pointer():
-    from tortoise.backup_sweep import org_graph_name
+    from tortoise.backup_sweep import GraphLocatorRefused, org_graph_name
 
-    with pytest.raises(RuntimeError):
+    # ⛔ THE CLASS IS PINNED, not only the refusal: `hosted_api.import_org` answers
+    # 409 by catching `GraphLocatorRefused` specifically (its `try` there has only a
+    # `finally`, so an unclassified RuntimeError escaped as a 500), while every sweep
+    # and meter caller keeps catching `RuntimeError`. Both properties are the reason
+    # the type exists, so a widening or a narrowing of it reds here.
+    with pytest.raises(GraphLocatorRefused) as excinfo:
         org_graph_name(_FakeSource(org_graph_name=GID, graphs=[]), ORG)
+    assert isinstance(excinfo.value, RuntimeError)
 
 
 def test_the_sweep_default_pointer_states_the_embedded_id_residual():
