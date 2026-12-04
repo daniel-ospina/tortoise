@@ -254,10 +254,12 @@ version: 1
 # as a reading anywhere in this block). What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
 #
-# ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
-# LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
-# delta over `origin/main` is EMPTY — `set(fast_pool(head)) - set(fast_pool(main))` returns `[]`,
-# and so does the reverse. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
+# ⛔ THIS HEAD STANDS ON `origin/main` `189d883132eff`, AND THE PASSAGES ABOVE ARE `main`'S RECORD,
+# NOT THIS LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
+# delta over THAT REVISION (`base` below always means
+# `git show 189d883132eff:config/ci-surfaces.yml` — a fixed revision, never the moving ref, which is
+# what every `[]` in this block is true against) is EMPTY —
+# `set(fast_pool(head)) - set(fast_pool(base))` returns `[]`, and so does the reverse. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
 # `tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is `main`'s
 # too.) The three `core` rows an earlier cut
@@ -411,8 +413,11 @@ version: 1
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to
 # move, so restating it is the decay this docstring warns about; the derivation pointer is the
 # durable form". A test file landing on `main` moves a count only if it becomes a POOL MEMBER, which
-# a registration neither guarantees nor is required for — a file added with no row contributes
-# NOTHING (`#15170`'s suite landed at `c6d6ac1b56` and the pool was 1371 before and after), while a
+# a registration neither guarantees nor is required for — a file added with NO registration and no
+# `tier1` entry contributes NOTHING (`#15170`'s suite landed at `c6d6ac1b56` and the pool was 1371
+# before and after; ⛔ "row" here means a REGISTRATION, not a `durations` row — 18 pool members carry
+# no `durations` row at all, `test_13526_quota_refusal_figures.py` among them, and `#15125`'s landing
+# added its two `surfaces.core` entries a fold before `#15120` gave them weights), while a
 # registered file in `carve_out`/`slow_files`/`on_demand` is still outside the pool and a
 # `tier1`-only file is inside with no registration — so the set
 # difference is the durable form and a count is not. ⛔ THE HISTORY PARAGRAPHS BELOW DO QUOTE POOL
@@ -658,14 +663,15 @@ version: 1
 # `#11978` missing-classification class, and that registration is why THAT FILE is no longer
 # manifest drift — and took the split from `six at 792.7 / six at 792.8` to `792.9 / 793.0`; before
 # that `#13989`'s landing (`e525e5995d`, `#15135`) added `tests/test_13989_eviction_arming.py`
-# (`core`, no `durations` row) and took it from `792.5 / 792.6` to `792.7 / 792.8`; before that
-# `#10893`'s landing (`1cae28f4b511`, `#15081`) took it from `792.4 / 792.5` to `792.5 / 792.6`,
+# (`core`, no `durations` row) and took it from `792.6 / 792.5` to `792.7 / 792.8`; before that
+# `#10893`'s landing (`1cae28f4b511`, `#15081`) took it from `792.4 / 792.5` to `792.6 / 792.5`,
 # and `#15125`'s landing (`e297d88745`) took it from `791.9 / 792.0` to `792.4 / 792.5`; each time
 # the registrations that landing added raised the pool's total weight, the greedy packer re-packed
 # the bins, and the worst shard stayed at 27 m throughout. ⛔ EVERY
 # FIGURE HERE IS BOUND TO THE REVISION IT WAS MEASURED AT, because the split has moved at each of
 # them and a carried one is this block's own rot class: `792.4 / 792.5` at `e297d88745`,
-# `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.7 / 793.8` at
+# `792.6 / 792.5` at `1cae28f4b511` (the majority bin first, as everywhere else in this chain:
+# ten shards at `792.6`, two at `792.5`), `792.7 / 792.8` at `e525e5995d`, `793.7 / 793.8` at
 # `82abff1638` (and at `f4e40147fcbb6`, `#15198`'s parent — both measured, same partition),
 # `793.9 / 794.0` from `ea5ba926f28a` through `b6b1ad2a59dcf`, `794.1 / 794.0` at `adab217981017`,
 # `794.8 / 794.7` at `6524b41a38c0a` and `795.2 / 795.3` from `4926b9f369f51` on (the last five
