@@ -146,16 +146,22 @@ def classify(graph_name: str, *, sweep_index: dict[str, list[dict]],
     1. In an org's sweep list ⇒ ``SWEPT`` (metered AND dumped). A namespace listed
        by two orgs is reported as such — that is a control-plane defect, not a
        detail to hide.
-    2. Not swept, but an org OWNS the spelling ⇒ ``BLIND_SPOT``: the product will
-       never meter or back it up, and nothing will ever notice. This is the bucket
-       #15138 exists to surface.
-    3. Not swept, no owner ⇒ ``UNRESOLVED``: nobody's row claims it. A human
-       question — never a deletion candidate on this evidence (see the reaper's
-       refusal 2).
-    4. Owner present but its sweep list could not be produced ⇒
+    2. An org OWNS the spelling but its sweep list could not be produced ⇒
        ``SWEEP_UNREADABLE``: the honest answer is "not measured", never
        blind-spot and never swept. The distinction matters because a blind spot is
        a defect to file and an unreadable sweep is a tool failure to retry.
+       ⛔ **This arm is tested BEFORE the blind-spot arm below, and the numbering
+       follows the code.** A reader who numbered ``BLIND_SPOT`` second (as this
+       docstring once did) would predict a defect to file for the one case that is
+       a tool failure to retry — the two buckets disagree on exactly the graphs an
+       unreadable org owns, which is why the order is a safety property and not a
+       style choice.
+    3. Not swept, no owner ⇒ ``UNRESOLVED``: nobody's row claims it. A human
+       question — never a deletion candidate on this evidence (see the reaper's
+       refusal 2).
+    4. Not swept, but an org OWNS the spelling and its sweep list WAS produced ⇒
+       ``BLIND_SPOT``: the product will never meter or back it up, and nothing will
+       ever notice. This is the bucket #15138 exists to surface.
     """
     swept_by = sweep_index.get(graph_name, [])
     if swept_by:

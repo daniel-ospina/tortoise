@@ -580,9 +580,15 @@ scheme.**
 
 **The decision: canonicalise the LOCATOR, not the data.**
 
-1. `graphs.namespace` is the only authority for *where* a tenant graph lives, and
-   it is answered by ONE function (`tortoise/graph_identity.py`) that the meter,
-   the backup sweep, the write path and the ACL all call. The two legal shapes
+1. `graphs.namespace` is the only authority for *where* a tenant graph lives, and the one
+   derivation of it now lives in `tortoise/graph_identity.py`. ⛔ **It is NOT yet CALLED by every
+   reader, and this line used to say it was** — §7.5's producer/consumer inventory is the list.
+   Measured: `namespace_for` has exactly ONE production caller today
+   (`acl_graph_users._graph_namespace`, `tortoise/acl_graph_users.py:264`); the write path resolves
+   through `supabase_control._graph_namespace_for`, the backup sweep's DEFAULT pointer is still its
+   own `organizations.graph_name` reader (§7.4.1), and the census consumes only the id-shape guard
+   (`is_graph_id_shaped`). What the shared module buys TODAY is that these readers agree on the
+   legal SHAPES and refuse an id-shaped name — not that they share one call. The two legal shapes
    are `org_{org_id}` and `org_{org_id}_{gid}`; a name shaped like a graph **id**
    is REFUSED at that seam, so the "third scheme" cannot be created or opened.
 2. The tenant's canonical graph is its **default** — `organizations.graph_name`,
@@ -664,10 +670,14 @@ Buckets (mutually exclusive, exported as `SWEPT` / `BLIND_SPOT` / `UNRESOLVED` /
 OWNS but the sweep omits is a `blind-spot` (§7.2.1); a graph no row or org
 spelling claims is `unresolved` — a human question, never a deletion candidate;
 and an org whose sweep list raised is `sweep-unreadable`, because "not measured"
-is not "clean". It is READ-ONLY: the only commands issued are `GRAPH.LIST`,
-`MATCH (n) RETURN count(n)` and `GRAPH.MEMORY USAGE`, through the write-free
+is not "clean". It is READ-ONLY: the only commands issued are `GRAPH.LIST`, a per-graph
+`MATCH (n) RETURN count(n)` and one INSTANCE-WIDE `INFO memory`, through the write-free
 handle `reap_empty_test_graphs._read_handle` (the flag PAIR — `ensure_indexes=False`
-alone still creates a missing graph via the open-time probe, #11113).
+alone still creates a missing graph via the open-time probe, #11113). ⛔ **There is NO
+per-graph memory command: this line used to name `GRAPH.MEMORY USAGE`, and the tool never
+issues it** (`grep -c 'GRAPH.MEMORY' tools/graph_topology_census.py` reads 0). FalkorDB has no
+per-graph memory figure — `reap_empty_test_graphs._used_memory` (`conn.info("memory")`) says why —
+so the census reports no memory column at all rather than a number it cannot measure.
 
 ### 7.4 What may be retired, and in what order
 
