@@ -89,8 +89,8 @@ conclusion therefore rests on those tests, not on this run.
 
 ⚠️ **The handle-level guard does NOT refuse today** (`#9124` part 2), so the delete
 through `proj.g` is COUNTED AND LOGGED, not refused. The arming switch is
-`tortoise/projection/__init__.py:4412` `_HANDLE_GUARD_ENFORCES: bool = False`, read
-by BOTH statement doors (`:5063` at `proj.db.select_graph(...)`, `:6256` at
+`tortoise/projection/__init__.py:4658` `_HANDLE_GUARD_ENFORCES: bool = False`, read
+by BOTH statement doors (`:5309` at `proj.db.select_graph(...)`, `:6502` at
 `proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
 `raise`s `DirectCacheWriteRefused` (`:4349`) once armed. ⛔ **Do not grep for that
 name to find its state — read it, or read the census.** Round 12 concluded it was
@@ -106,7 +106,7 @@ the `*` LITERALLY, so the regex cannot match the line that quotes it (the quoted
 name is followed by a space and then a `*`, never by a run of spaces ending in
 `=`). What matters is whether any match ASSIGNS `True` outside a test, and there is
 none. The census is
-`tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the map that
+`tortoise/projection/__init__.py:4734` `undeclared_handle_writes()` — the map that
 today records each violation instead of refusing it. An undeclared `DETACH DELETE`
 at `proj.g` is that violation: the eviction executor writes the cache directly with
 no declared lane. So an arm-shaped fix must hold a handle the guard can SEE (not a
