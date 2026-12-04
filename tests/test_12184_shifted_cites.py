@@ -850,13 +850,17 @@ def test_the_resolve_content_arm_is_unchanged_by_the_token_arm() -> None:
 #
 # ⛔ AND IT ROTTED A SECOND TIME BEFORE THIS ARM LANDED, which is why the repair is graded rather
 # than re-anchored and forgotten: between `f4e40147fc` and `origin/main` `c5679bfdd7` — eleven
-# commits, none touching this comment — `tortoise/sdk.py` gained 42 lines (`#15214`'s
-# one-connection-per-process rewrite, `#15108`/`#15119`'s door changes) and
-# `tortoise/projection/__init__.py` gained 318. Re-measured BY CONTENT at `c5679bfdd7`, all nine
-# `sdk.py` cites had moved +40 and the `projection/__init__.py` cite +293, while
-# `navigation.py:111` and `ep.py:825`/`:839` were still right. A lane that repaired the numbers at
-# `f4e40147fc` and stopped would have shipped thirteen cites correct for exactly as long as it took
-# `main` to take one more insert.
+# commits, none touching this comment — `tortoise/sdk.py` gained 40 lines (`#15108`'s door change,
+# `+41/−1`) and `tortoise/projection/__init__.py` gained 302 (`#15214`'s one-connection-per-process
+# rewrite, `+310/−8`). Re-measured BY CONTENT at `c5679bfdd7`, all nine `sdk.py` cites had moved +40
+# and the `projection/__init__.py` cite +293, while `navigation.py:111` and `ep.py:825`/`:839` were
+# still right. A lane that repaired the numbers at `f4e40147fc` and stopped would have shipped
+# thirteen cites correct for exactly as long as it took `main` to take one more insert.
+# ⛔ THE GAINS ARE NET LINE COUNTS (`wc -l`) ON PURPOSE: `git diff --stat`'s third column is
+# insertions PLUS deletions, so it prints 42 and 318 for these two files, and quoting it as "gained
+# N lines" contradicts the +40 and +293 in the same paragraph — a net gain of 42 could not leave
+# every `sdk.py` cite exactly +40 unless two lines landed below all nine. Measured: `64868 -> 64908`
+# and `24149 -> 24451`, one commit per file (`33a6e2739a` / `adab217981`).
 #
 # ⛔ WHY THESE ARMS GRADE STRUCTURE AND NOT THE NUMBER — the same call this file's header records
 # for the document loop it cut. A `(file, line, verbatim fragment)` table over
