@@ -39,6 +39,8 @@ import random
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import tortoise.ranking as ranking
@@ -733,11 +735,8 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     the successor mid-page the tail branch is NEVER REACHED (measured: 0 of 101
     `_tag_between` calls) — a mid-page-only fixture would leave this pin
     vacuous for the very defect its name is about, and the plan's Task 2
-    requires BOTH positions. The tail-branch-entered assertion is accumulated
-    across the arms and checked AFTER the loop — nested in the `hub_at = n - 1`
-    arm it would be deleted together with that arm, so the fixture could
-    silently stop covering the tail and the suite would stay green (#15109
-    review F2).
+    requires BOTH positions. The `hub_at = n - 1` arm asserts the tail branch
+    was entered, so the fixture cannot silently stop covering it.
 
     The keys are read through a passthrough around `_tag_between`, which is
     handed the LIVE tag list; the object survives the call, so its contents are
@@ -776,8 +775,7 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
             "final key set is unique only if the gap-exhaustion signal reaches "
             "`_relabel_tags` (measured: an ARRAY-order relabel is what reds THIS "
             "check), so a duplicate here means that signal was ignored rather "
-            "than acted on, and only if a tail insertion takes `tag[s] + SPACE` "
-            "instead of reading `tag[-1]`. "
+            "than acted on. The TAIL branch is graded at its own call, above. "
             f"Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
     assert tail_entered, (
         "the tail branch was never entered on any arm — with the successor LAST "
@@ -876,7 +874,7 @@ def test_the_relabel_re_spaces_in_LIST_order_not_array_order():
 
 
 def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
-    """A real-valued `page_limit` is SERVED, not crashed on — and the route is in-process, not the MCP door.
+    """`page_limit` may be a REAL, and the route is in-process, NOT the MCP door.
 
     The shipped guard compared a POSITION against `page_limit` (`there >=
     page_limit`), so any real was accepted. `edge` is an INDEX, so a real must
@@ -885,17 +883,17 @@ def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
     indices must be integers or slices, not float` where the shipped code
     answered.
 
-    ⚠️ REACHABILITY, no wider than measured: this is a DIRECT Python call. The
-    MCP door cannot deliver a fractional limit — `tortoise_recall` declares
-    `limit: int | None` and pydantic coerces `2.0 → 2` while REJECTING `2.5`
-    (measured, pydantic 2.13.4) — so the earlier claim that `"limit": 2.0`
-    arrives here as a float from the MCP door was wrong (#15109 review, P2).
-    ⛔ And the in-process door is not a working end-to-end route for a real
-    either: `_recall_state(limit=2.5)` now REFUSES a non-integral limit in
-    `_whole_limit` (the float was a `ranked[:limit]` slice bound ~30 lines later),
-    so the route whose behaviour this fix changes is a direct
-    `StateRanker.rerank(page_limit=…)` caller. Defensive on today's call sites,
-    and cheap; the alternative is a crash the shipped code did not have.
+    ⛔ THE ROUTE IS THE IN-PROCESS ONE, not JSON-RPC: `tortoise_recall`
+    annotates `limit: int | None` and `FunctionTool.from_function` validates with
+    pydantic, which coerces `2.0` to `2` and REFUSES `2.5` (`int_from_float`).
+    Its gate is the `1 … 10000` range check, which admitted `2.5` until this
+    branch put `_whole_limit` (`sdk.py`) in front of that door: it now REFUSES a
+    non-integral limit, so `_recall_state(limit=2.5)` no longer reaches this
+    placement at all — the route whose behaviour this fix changes is a direct
+    `StateRanker.rerank(page_limit=…)` caller, and the float-slice crash that
+    used to sit ~30 lines later in that read is closed by the same door.
+    Defensive on today's call sites, and cheap; the alternative is a crash the
+    shipped code did not have.
     """
     rows = _page(6, shape="chain")
     for page_limit in (0.5, 2.0, 2.5, 3.0, 5.5):
@@ -907,51 +905,107 @@ def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
         assert got == want, (page_limit, want, got)
 
 
-def test_a_non_finite_page_limit_answers_where_ceil_would_raise():
-    """`±inf` and `nan` must ANSWER, not raise — the REFERENCE body answers all three.
+def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
+    """`±inf` is a real the shipped guard ANSWERED, so it must not raise.
 
-    `math.ceil` raises `OverflowError` on both infinities and `ValueError` on
-    `nan`, so a bare `ceil` turned inputs the reference body handled CORRECTLY into
-    exceptions (#15109 review, P2). The shipped guard is `there >= page_limit`
-    against an int position, which for a non-finite `page_limit` is False for
-    every position except under `-inf` — so `inf`/`nan` serve the whole page and
-    `-inf` serves nothing. This pin exists because the regression was reachable
-    only through a direct call, which is exactly what the old pin missed.
+    `math.ceil(inf)` raises `OverflowError` (and `math.ceil(nan)` a `ValueError`),
+    so normalising unconditionally is a regression AGAINST `origin/main` in the
+    very hunk that set out to accept any real: the shipped guard compares a
+    POSITION against the limit, so `inf >= n` served the WHOLE page and
+    `-inf <= 0` served NONE. Both arms are pinned against the shipped body, which
+    is this file's authority for the equivalence claim — a pin on our own new
+    guard would only restate it.
 
-    ⚠️ `nan` IS pinned here, and that resolves a stated DEVIATION the earlier
-    revision of this file carried: it refused `nan` and said so, because the
-    shipped body's SINGLE `there >= page_limit` guard falls through for `nan`
-    (measured: `_reference_placement(page_limit=nan)` does not raise and returns
-    the SAME order as `page_limit=None` — the whole page served), so its
-    "whole page" answer looked like an accident of an unordered comparison
-    rather than a rule. It is pinned anyway: the answer is the answer, it is
-    the REFERENCE body's — NOT `main`'s, which raises `ValueError` on `nan` here
-    — and a pin that agrees with that body is what the equivalence claim rests on.
-
-    Both arms are graded against the shipped body, which is this file's
-    authority for the equivalence claim — a pin on our own new guard would only
-    restate it.
+    `nan` is NOT pinned HERE — it has its own pin,
+    `test_an_unordered_page_limit_is_refused_rather_than_served`, because it is a
+    stated DEVIATION from this file's own
+    reference: the shipped body's SINGLE `there >= page_limit` guard falls
+    through for `nan` (measured: `_reference_placement(page_limit=nan)` does not
+    raise and returns the SAME order as `page_limit=None` — the whole page
+    served), so its "whole page" answer is an accident of an unordered
+    comparison, not a rule. The pre-#15113 body (#15107's placement, measured at
+    `0e99134287d`) raised `TypeError` there instead (`tag[nan]`); `origin/main`
+    after #15113 and this branch both raise `ValueError`: an unordered limit is
+    REFUSED rather than given a meaning, so
+    no pin asserts a *meaning* for it — the separate pin asserts the refusal.
     """
     rows = _page(6, shape="chain")
-    unchanged = [dict(r) for r in rows]
-    # `inf`/`nan` skip nothing: the placement runs in full.
-    wide = ranking._superseded_below_successor([dict(r) for r in rows],
-                                               page_limit=math.inf)
-    assert wide == ranking._superseded_below_successor([dict(r) for r in rows])
-    assert ranking._superseded_below_successor(
-        [dict(r) for r in rows], page_limit=math.nan) == wide
-    # `-inf` skips everything: the input order comes back untouched.
-    assert (ranking._superseded_below_successor([dict(r) for r in rows],
-                                                page_limit=-math.inf)
-            == unchanged), "-inf must serve nothing and leave the order alone"
-    # ...and BOTH arms are exercised against the shipped body, not just itself.
-    for page_limit in (math.inf, -math.inf, math.nan):
+    for page_limit in (math.inf, -math.inf):
         want = [r["content"] for r in
                 _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
         got = [r["content"] for r in
                ranking._superseded_below_successor([dict(r) for r in rows],
                                                    page_limit=page_limit)]
         assert got == want, (page_limit, want, got)
+
+
+def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
+    """An `int` of ANY magnitude is a limit the shipped guard answered.
+
+    ⛔ THE REGRESSION THIS PINS: a normalisation that converts the limit to a
+    float BEFORE comparing it against the page re-opens the `±inf` bug one value
+    class over. `math.isinf()`, `math.isfinite()` and `float()` convert through
+    `PyFloat_AsDouble`, so `10**400` — a perfectly ordinary `int`, and the
+    declared type of `StateRanker.rerank(page_limit=…)` — raises `OverflowError`
+    where the PRE-#15113 body's `page_limit >= n` (an int↔int comparison)
+    answered (measured at `0e99134287d`, #15107's placement; `origin/main` after
+    #15113 carries that `OverflowError`, which is the regression this branch
+    closes).
+
+    ⛔ `math.ceil()` IS NOT IN THAT FAMILY, and this docstring said it was in an
+    earlier revision — a false statement a reader would act on. Measured
+    (Python 3.12):
+
+        math.ceil(10**400)   -> 10**400 as an int, NO error (`int.__ceil__`)
+        math.isinf(10**400)  -> OverflowError
+        float(10**400)       -> OverflowError
+
+    So a `ceil`-ONLY body does NOT raise here — the round-2 head passed this pin,
+    and only the `±inf` pin reded on it. What breaks is `isinf`/`float`, which is
+    why a `float()` guard added "to protect `ceil`" is the exact way to
+    reintroduce the bug. The lesson is ORDERING (bounds first), not the choice of
+    normaliser.
+
+    Pinned against the shipped body (this file's reference), not against our own
+    guard — a pin on our own arithmetic would only restate it. The mutant that
+    reds this is "convert the limit with `float()`/`isinf()` before comparing the
+    bounds" (measured: 1 red, and this is the only pin that catches it).
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (10**400, -(10**400)):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+
+
+def test_an_unordered_page_limit_is_refused_rather_than_served():
+    """`nan` is REFUSED — a stated deviation, so it needs its own pin.
+
+    The deviation is stated in four places (`tortoise/ranking.py`'s comment, the
+    `±inf` pin's docstring above, the plan, and REPORT.md §5) and was enforced by
+    NO test: a later refactor that restored "whole page for `nan`" — by
+    reordering the guard arms, which is exactly the change
+    `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard`
+    invites — would pass every other test while silently reversing a decision.
+
+    The three behaviours, all measured:
+      * `_reference_placement(page_limit=nan)` does NOT raise and returns the SAME
+        order as `page_limit=None` — the whole page served. That is an accident of
+        an unordered comparison (`there >= nan` is False everywhere), not a rule;
+      * the pre-#15113 body (#15107's placement, `0e99134287d`) raised
+        `TypeError` from `tag[nan]`;
+      * this body raises `ValueError` from `math.ceil(nan)` — and so does
+        `origin/main` after #15113, which carries the same `ceil`.
+    Refusing is the documented choice; this pin is what makes it a choice rather
+    than a drift.
+    """
+    rows = _page(6, shape="chain")
+    with pytest.raises(ValueError):
+        ranking._superseded_below_successor([dict(r) for r in rows],
+                                            page_limit=math.nan)
 
 
 def test_the_widest_reachable_pool_resolves_within_the_wait_bound():

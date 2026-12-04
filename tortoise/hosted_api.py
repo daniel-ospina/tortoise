@@ -13978,6 +13978,37 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
     ``get_session_detail``). Retrying is safe for every one of them: the
     off-loaded unit is a CONSTRUCTION, and a submission that never ran did no
     work.
+
+    ``Retry-After`` (#10893, fresh-review finding): before this header the body
+    shipped a retryable error with NO advertised delay, while the transport 504
+    it substitutes for carries one (``_jsonrpc_error`` /
+    ``headers={"Retry-After": ...}``, from ``_mcp_auth``). That asymmetry was
+    latent while this body fired rarely — the graph pool needed 128 queued
+    submissions — but #10893 sizes that backlog to the caller's budget, which
+    makes THIS body the lane's PRIMARY saturation refusal. Returning it with no
+    delay would hand sixteen refusals per drain window to a population whose
+    documented behaviour is "treat any 5xx as retryable", i.e. immediate
+    re-entry into a lane that is by construction already at its ceiling. The
+    delay is the transport bound's own (``_TRANSPORT_WAIT_RETRY_AFTER_S``) for
+    the same one-source reason the 504 uses it: a capacity refusal says "this
+    lane is saturated NOW", and the caller's next attempt is worth making after
+    about the same patience budget, not in a tight loop.
+
+    ⛔ IT COVERS EVERY ARM THIS FACTORY SERVES, and the delay is chosen for the
+    one that is now the common one. The arms are THREE, not two: graph-lane
+    SATURATION (a full backlog — wants the transport delay, the lane is busy
+    NOW); a graph-lane BOUND MISS on a cold open (``graph_offload_timeout_s`` ≈
+    30 s, so 10 s is SHORTER than the bound that fired and a caller who obeys it
+    re-enters while the abandoned submission may still hold a slot); and the
+    READ lane, for which this is also the default refusal factory
+    (``_read_offload(..., unavailable=…)`` with no factory passed) at its own
+    8 s bound — where 10 s is LONGER than the bound that fired, the safe
+    direction, and also the arm a caller is most likely to actually see.
+    ⛔ Splitting the factory by arm is a separate change to a seam every graph
+    AND read caller shares, and the two cases where the delay does not match the
+    fired bound are both non-regressions: the graph bound-miss arm already
+    advertises exactly this delay on the same request's transport 504, and the
+    read arm's 10 s exceeds its 8 s bound.
     """
     return HTTPException(
         status_code=503,
@@ -13985,6 +14016,7 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
             "error_code": "graph_unavailable",
             "message": "The graph service is temporarily unavailable — try again in a moment.",
         },
+        headers={"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)},
     )
 
 

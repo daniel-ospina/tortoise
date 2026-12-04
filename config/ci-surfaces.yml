@@ -96,11 +96,13 @@ version: 1
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive: it ADDS ONE row
-# (`tests/test_11609_p12_query_destination.py`, registered on `api` — the graded clause below states
-# its `durations` provenance) and RETIRES FOUR suite files (each registered `api`+`core` — two
-# registrations, ONE pool member each, because the pool is a SET — and each taking its `durations`
-# row with it). ⛔ `main`'s rows include `#8694`'s
+# SET DIFFERENCE below, not by a possessive: it ADDS ONE registration
+# (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, dual `core`+`api`, so one pool
+# member) and RETIRES NOTHING. ⛔ The `#14916` pair this sentence used to state as this PR's own —
+# `tests/test_11609_p12_query_destination.py` added and four suite files retired — came with
+# `main`: `test_11609_p12_query_destination.py` is in BOTH pools here and the four retired suites
+# are in NEITHER, so no set difference on this tree can name either, and the graded clause below
+# records them as `main`'s. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
@@ -114,13 +116,12 @@ version: 1
 # `_pipeline_stages34.py`, and `main`'s `tests/test_13094_graphevent_record_home.py` and
 # `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
-# measured by the set difference below, not this PR's — and `tests/test_record_verb.py`
-# (`#14938`, dual `core`+`api`, no `durations` row) is on BOTH sides too, measured: it is in the pool
-# here and on `origin/main`, so it is not this delta either — the verb
-# packs ten shards at 792.4 s (a, b, d, f, g, h, i, j, k, l) and two at 792.5 s (c, e), so
-# `ceil(792.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# measured by the set difference below, not this PR's — beside
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
+# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
+# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.5 = 2.0442) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -130,8 +131,12 @@ version: 1
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's delta is ONE added `core` row and
-# nothing retired (see the fold paragraph below). Because `main`'s rows and this lane's one row are
+# `set(fast_pool(head)) - set(fast_pool(main))`, when that clause was written THIS lane's delta was
+# ONE added `core` row and nothing retired (see the fold paragraph below) — and `#10893` has since
+# added a SECOND, `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`),
+# the addition the emission above includes; both figures were re-emitted on the head that carries
+# it, where the previous cut stated `six at 791.7 / six at 791.8`. Because `main`'s rows and this
+# lane's rows are
 # both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
 # carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
 # retirements free weight that the greedy packer redistributes, which is why the bins differ from
@@ -139,8 +144,10 @@ version: 1
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
-# previous spellings of this sentence were `six at 791.7 / six at 791.8` (`main`'s, before this
-# PR's `tests/test_14853_search_door.py` registration re-packed the bins), `six at 791.5 / six at 791.4` (`main`'s, without this
+# previous spellings of this sentence were `six at 791.7 / six at 791.8` (`main`'s, before
+# `main`'s own `tests/test_14853_search_door.py` registration re-packed the bins — ⛔ NOT "this
+# PR's": that file and its registration arrived on `main` (`f5987d5db9` added it, `bbd0ce7c25`
+# registered it) and this branch never touched them), `six at 791.5 / six at 791.4` (`main`'s, without this
 # PR's retirements), `six at 791.3 / six at 791.2` (this branch before `main`'s
 # `#14986` row landed), `six at 790.9 / six at 791.0` (the pre-`#14938` fold),
 # the pre-registration `two at 790.7 / ten at 790.8`, this branch's
@@ -169,12 +176,14 @@ version: 1
 #
 # ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE: the pool
-# gains THREE `core` registrations over `origin/main` — this PR's
-# `tests/test_14984_certified_census.py`, plus `tests/test_15097_one_walk.py` and
-# `tests/test_core_state_decls_11927.py` (`#15097` / `#11927` merged them with no registration at
-# all, so the required `manifest-integrity` was red on `main` and on every PR through a missing
-# classification, not a code failure; that class is #11978's, recorded there, and repairing it here
-# is what lets this PR reach a green aggregation at all) — and the reverse difference is EMPTY.
+# gains ONE `core` registration over `origin/main` — this PR's
+# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`; the pool is a
+# SET, so its two registrations are ONE member) — and the reverse difference is EMPTY. The three
+# rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
+# `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` (`#14984` / `#15097` /
+# `#11927` merged them with no registration at all, so the required `manifest-integrity` was red on
+# `main` and on every PR through a missing classification, not a code failure; that class is
+# #11978's, recorded there) — are in BOTH pools here, so no set difference can name them.
 # ⛔ An earlier revision of THIS sentence said "exactly one file, this lane's
 # `tests/test_14924_nand_constraint.py`". That was the delta of the lane whose fold introduced the
 # `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
@@ -183,9 +192,9 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `ten at 792.4 / two at 792.5` here and `ten at 791.9 / two at 792.0` in `main`'s own
-# copy: three added `core` rows re-pack the greedy bins by +0.5 s without moving the worst shard off
-# 27 m (measured, `--emit-push-matrix` on both trees).
+# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
+# copy: the pool difference between the two trees re-packs the greedy bins by +0.1 to +0.2 s without
+# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -225,8 +234,8 @@ version: 1
 # from the single `core` registration that fold added (the pool is a SET, so a registration is one
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
-# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (three added
-# `core` rows, reverse difference empty binding). A second statement of the same span is how this
+# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (ONE added
+# `core` registration, reverse difference empty binding). A second statement of the same span is how this
 # block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
 # class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
@@ -260,8 +269,8 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; at THIS head the pool gains THREE `core` rows (stated once, above) and none of them
-# carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
+# fold's reading; at THIS head the pool gains ONE `core` row (stated once, above) and it
+# carries no `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
 # zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
@@ -429,8 +438,8 @@ version: 1
 # `ep` key alone was identical — the row there is `main`'s
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
-# with an EMPTY reverse difference; at THIS head the same set difference returns THREE added `core`
-# rows and an empty reverse difference, stated once above — ⛔ measured, and it is neither
+# with an EMPTY reverse difference; at THIS head the same set difference returns ONE added `core`
+# row and an empty reverse difference, stated once above — ⛔ measured, and it is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
@@ -442,8 +451,8 @@ version: 1
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
-# EMISSION STILL MOVES on this tree, and it is the added `core` rows that move it (one row for the
-# fold that measured this paragraph; three at THIS head, none carrying a `durations` row):
+# EMISSION STILL MOVES on this tree, and it is the added `core` row that moves it (one row for the
+# fold that measured this paragraph; ONE at THIS head, carrying no `durations` row):
 # the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
 # 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
@@ -1675,6 +1684,19 @@ surfaces:
   # tortoise/monitoring.py and tortoise/supabase_control.py, which select the
   # `api` surface.
   - test_org_create_pool_7678.py
+  # #10893: the graph lane's BACKLOG DEPTH against the caller's wait budget. The
+  # constant lives in tortoise/monitoring.py, whose diff selects `core` (the row
+  # below is what delivers the pin for a monitoring.py-only change); this `api`
+  # row exists for the other half — the capacity refusal that now carries
+  # `Retry-After` is emitted by `_graph_unavailable()` in tortoise/hosted_api.py,
+  # an EXACT `api` SOURCE_PATTERN that REPLACES the `core` fallback, so an
+  # api-only edit that dropped the header would otherwise run no guard for it
+  # (a `tests/`-only diff is covered by the `core` row, not by this one —
+  # measured: with this `api` row removed, `select(['tests/test_10893_…'])`
+  # still names the file, while `select(['tortoise/hosted_api.py'])` does not).
+  # Same dual registration, same reason, as test_control_plane_offload_3498.py
+  # above.
+  - test_10893_graph_lane_backlog_inside_wait_budget.py
   # #8920 (review P3): the harness-pointer integrity guard. `tortoise/hosted_api.py`
   # is the file that RECORDS `tests/_http_fixtures.quiesce_testclient_background_work`
   # as the canonical #3472/#3505 seam, and it is an EXACT `api` SOURCE_PATTERN
@@ -7311,6 +7333,13 @@ surfaces:
   - test_13722_projection_open_round_trips.py
   - test_13722_stamp_chain_off_loop.py  # #13722: stamp chain off-loop (dual: api)
   - test_control_plane_offload_3498.py  # #3498: control-plane auth/session off-loop (dual: api)
+  # #10893: the graph lane's backlog depth must keep a queued submission inside
+  # the caller's transport wait budget (mcp_auth._TRANSPORT_WAIT_BOUND_S). `core`
+  # is what covers a diff touching nothing but tortoise/monitoring.py or this
+  # test file; the `api` row above covers the hosting half (`_graph_unavailable`'s
+  # `Retry-After`). The file also carries the wave-drain derivation that makes 16
+  # the largest depth that fits, so the `core` row is the primary one.
+  - test_10893_graph_lane_backlog_inside_wait_budget.py
   # #10892: the OTHER half of the served-liveness pair (the `api` row above is
   # the first). `core` is what covers a diff touching nothing but THIS test
   # file; it does NOT cover the prober: `.github/**` matches no SOURCE_PATTERNS
@@ -14654,7 +14683,7 @@ durations:
   test_9649_update_entity_point_lifecycle.py: 20.0  # new in #9649; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts it in `fast_pool()` and the `slow_files` row puts it on the gated slow leg. ⚠️ MEASURED LOCALLY as context, NOT as the weight: whole-file through `tools/test_lane.py run` measured **45 passed in 12.8 s** on a private lane container at the review-round head (2026-11-13; 44 passed in 14.3 s before the `#12403` residual pin was added), so the flat 2.0 UNDERSTATED it until this sweep re-based it, exactly as every embedded-file row here records. The "~110-127 s" this row carried before that re-measurement is NOT supported by any reading taken at this head; it is replaced rather than kept beside the measurement, because a context figure that is off by ~8x is the stale-reading class the neighbouring rows forbid. What the weight covers: both measured probes (`supersede_point` then `status='live'`; a terminal point's `validTo`/`validFrom`/precision/`expiredAt`/`when`), the legacy `outdated=true` flag arm, the AX three-part refusal wording, the declared-transition gate (`_ALLOWED_TRANSITIONS`, incl. `draft -> live` staying legal and an identical restatus remaining a no-op), the preserved #3305 content-revision scope, the journal/row atomicity of a refusal, and non-leakage onto the Object/Subject labels the same door serves. Also pins the DECLARED residual (#12403): a declared terminalizing target (`superseded`) through this door writes `status` + `restatus` and NOTHING else — no `PointSuperseded`, no `CORRECTS` successor, no window close — with the verb's behaviour as the non-vacuity contrast. ⛔ The CASE COUNT is deliberately not quoted as a weight input — `tools/ci_selection.py --integrity` is the authority and `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 14.2
   test_3311_multilabel_status_vocab.py: 1.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.3
   test_url_keyed_source_write_4649.py: 2.7  # #4649: 169.5s wall for the whole file; the >=90% coverage floor (#2876) fails by construction for any test-adding PR. Refresh from CI junit once this file has run on main — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.6
-  test_e2e_wrangler_prewarm.py: 6.9  # #8743/#8816: WHAT THE FILE WAS AT #8874's HEAD (24 test functions, 25 executions): 23 in-memory plus ONE function parametrized over both `from_repo_root` values, which EXECUTES `website/apps/dashboard/deploy.sh` against a scratch tree with stubbed npm/npx (no DB, no fixture). Of the 23 in-memory arms, 5 exercise the guard's own helpers on literal text or hand-built documents (so "each reads the workflow files" was not true of them); the other 18 read a repo file — of the 15 that read the workflow/action files, 11 parse them by `yaml.safe_load` and 4 scan their text, 2 read `website/README.md`, and 2 read `deploy.sh`, one of which also scans a workflow. WHERE THE TIME GOES: the parsing arms, NOT the shared conftest import — nearly every arm re-globs and re-parses all 36 files (32 workflows + the 4 composite actions) (ci.yml and deploy-pages.yml are large). MEASURED at the #8874 head: session totals 11.4 s on an idle host, 18.9 s cold, and 15.9 s on a loaded one where `--durations=0` attributes call 12.8 s / setup 4.3 s / slowest single call 1.2 s. 15.9 is committed as the weight; the 4.0 this row used to carry was about a third of the measured session, and its "the conftest import dominates" sentence was wrong in the other direction. PR #8852 review: the note said 11 before that, which was wrong even for the 12-arm file it described; #10214 appended FOUR arms for the browser install (`--with-deps` races apt on the shared runner host; the install now goes through `.github/actions/playwright-install`, which writes a `Dpkg::Lock::Timeout` fragment covering the DPKG lock and retries through a contended LISTS lock — the retry, not the fragment, is what covers the measured red, #10337): 28 test functions / 29 executions, two of the four synthetic self-tests of the arms themselves, so the census above is history, not the current shape. Re-measured on this host at the #10214 head: 18.23 s for the whole file (29 passed) — the weight the row carried THEN, and no longer what it holds. #10523 appended SIX arms for the npm-prefix wedge (the measured residue reproduces from npm's own formula; the healer is exercised against the real `rename(2)`; clean prefix; surviving residue; relative path; and the text arm requiring the heal inside every install loop), so the file held 34 functions / 35 executions at THAT head (re-derived 2026-11-02 with `--collect-only`; pytest collected 35, one function parametrized), and #14414 appended EIGHT arms for the abuse-alert delivery lane — that landing is the cycle which moved this count, and it did so without touching this row — so on `main` the row was STALE AND UNGRADED (`test_no_durations_row_states_a_stale_case_count` is absent there: the #14439 merge deleted the arm that grades it, while this row itself was left untouched — measured: the row is byte-identical between `origin/main` and `e6b3cf2908`, and it is re-derived only here, below — so nothing read this figure) until #14481 re-derived it here: at THIS head `grep -c '^def test_'` -> 42 (this instrument spelling is the only claim in this row the pin grades; the prose counts above are history). Measured 13.39 s for 35 passed on an idle host here; the committed 18.2 WAS kept rather than lowered on that reasoning, because a lower cold/loaded figure would under-weight the file on the runners that matter — and that reasoning is exactly what the 2026-11-16 census overrode when it re-based the row to `5.1`, BELOW both this 13.39 s local wall and the 18.23 s reading below: keep those as the contrary evidence and re-check 5.1 before the next refresh leans on it. PLATFORM: that reading is a LINUX host (and CI is `ubuntu-latest` only) — and after the #10523 review it is the whole story, because those two healer legs used to reproduce the wedge by shelling out to `mv -T`, which is a GNU Coreutils option (`--no-target-directory`) that BSD/macOS `mv` rejects with `illegal option -- T`. The arms now call `os.rename` (i.e. `rename(2)`, the syscall npm actually fails on) and key the failure on `errno.ENOTEMPTY`/`EEXIST`, so the file no longer depends on which `mv` the host ships and the 35-passed count above is reproducible on macOS as well as on the runners — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 5.1
+  test_e2e_wrangler_prewarm.py: 6.9  # #8743/#8816: WHAT THE FILE WAS AT #8874's HEAD (24 test functions, 25 executions): 23 in-memory plus ONE function parametrized over both `from_repo_root` values, which EXECUTES `website/apps/dashboard/deploy.sh` against a scratch tree with stubbed npm/npx (no DB, no fixture). Of the 23 in-memory arms, 5 exercise the guard's own helpers on literal text or hand-built documents (so "each reads the workflow files" was not true of them); the other 18 read a repo file — of the 15 that read the workflow/action files, 11 parse them by `yaml.safe_load` and 4 scan their text, 2 read `website/README.md`, and 2 read `deploy.sh`, one of which also scans a workflow. WHERE THE TIME GOES: the parsing arms, NOT the shared conftest import — nearly every arm re-globs and re-parses all 36 files (32 workflows + the 4 composite actions) (ci.yml and deploy-pages.yml are large). MEASURED at the #8874 head: session totals 11.4 s on an idle host, 18.9 s cold, and 15.9 s on a loaded one where `--durations=0` attributes call 12.8 s / setup 4.3 s / slowest single call 1.2 s. 15.9 is committed as the weight; the 4.0 this row used to carry was about a third of the measured session, and its "the conftest import dominates" sentence was wrong in the other direction. PR #8852 review: the note said 11 before that, which was wrong even for the 12-arm file it described; #10214 appended FOUR arms for the browser install (`--with-deps` races apt on the shared runner host; the install now goes through `.github/actions/playwright-install`, which writes a `Dpkg::Lock::Timeout` fragment covering the DPKG lock and retries through a contended LISTS lock — the retry, not the fragment, is what covers the measured red, #10337): 28 test functions / 29 executions, two of the four synthetic self-tests of the arms themselves, so the census above is history, not the current shape. Re-measured on this host at the #10214 head: 18.23 s for the whole file (29 passed) — the weight the row carried THEN, and no longer what it holds. #10523 appended SIX arms for the npm-prefix wedge (the measured residue reproduces from npm's own formula; the healer is exercised against the real `rename(2)`; clean prefix; surviving residue; relative path; and the text arm requiring the heal inside every install loop), so the file held 34 functions / 35 executions at THAT head (re-derived 2026-11-02 with `--collect-only`; pytest collected 35, one function parametrized), and #14414 appended EIGHT arms for the abuse-alert delivery lane — that landing is the cycle which moved this count, and it did so without touching this row — so on `main` the row was STALE AND UNGRADED (`test_no_durations_row_states_a_stale_case_count` is absent there: the #14439 merge deleted the arm that grades it, while this row itself was left untouched — measured: the row is byte-identical between `origin/main` and `e6b3cf2908`, and it is re-derived only here, below — so nothing read this figure) until #14481 re-derived it here: at THAT head it read forty-two — and `#15106` ("the deploy-bound pins are able to fail for every shape they claim", `#15069`) appended TEN arms to this file (`567` insertions, no deletions), so at THIS head `grep -c '^def test_'` -> 52 (this instrument spelling is the only claim in this row the pin grades; the prose counts above are history). Measured 13.39 s for 35 passed on an idle host here; the committed 18.2 WAS kept rather than lowered on that reasoning, because a lower cold/loaded figure would under-weight the file on the runners that matter — and that reasoning is exactly what the 2026-11-16 census overrode when it re-based the row to `5.1`, BELOW both this 13.39 s local wall and the 18.23 s reading below: keep those as the contrary evidence and re-check 5.1 before the next refresh leans on it. PLATFORM: that reading is a LINUX host (and CI is `ubuntu-latest` only) — and after the #10523 review it is the whole story, because those two healer legs used to reproduce the wedge by shelling out to `mv -T`, which is a GNU Coreutils option (`--no-target-directory`) that BSD/macOS `mv` rejects with `illegal option -- T`. The arms now call `os.rename` (i.e. `rename(2)`, the syscall npm actually fails on) and key the failure on `errno.ENOTEMPTY`/`EEXIST`, so the file no longer depends on which `mv` the host ships and the 35-passed count above is reproducible on macOS as well as on the runners — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 5.1
   test_8474_ontology_record.py: 0.1  # #8474/#8736: reads docs/ONTOLOGY.md only, no DB, no fixture; pytest session total 1.1s on an idle host, 3.1-4.2s on a loaded one, 2026-10-16 re-measure — the earlier 16.0 was taken on a private tools/test_lane.py container and included container lifecycle, not the pytest session; the >=90% coverage floor (#2876) fails by construction for any test-adding PR. Refresh from CI junit once this file has run on main — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 4.0
   test_write_verb.py: 5.6  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 5.8
   test_index_restore.py: 2.6  # ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 3.1

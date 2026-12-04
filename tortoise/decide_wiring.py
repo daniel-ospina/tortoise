@@ -34,6 +34,168 @@ duplicate the very edge this guards.
 from __future__ import annotations
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# #15147 S5 — WHAT THE DECISION'S NODES ARE (one implementation, both doors)
+#
+# Both decide entry points used to mint THREE kinds the model does not have:
+# `option` for a candidate, `criterion` for a criterion and `evidence` for a
+# finding. `#14910` settled that those are ROLES, never kinds, and the kind
+# vocabulary never declared them — so both doors wrote an idiom no reader could
+# resolve, and the ranks they produced came from claims outside the evidence
+# set (a `criterion` kind escaped the EP calibration gate that `statement` is
+# subject to, so the old flow ranked on uncalibrated claims and the escape was
+# invisible).
+#
+# The replacement is the model (`docs/plans/2026-12-03-decision-process-and-options.md`):
+#
+#   * an OPTION is any ENTITY playing that role. A candidate that does not
+#     exist yet is a `draft` entity; one that already exists is named by id and
+#     is never re-minted or re-labelled.
+#   * a CRITERION and a FINDING are claims, so they are `statement` Points.
+#     Evidence proper is the `:Source` behind a claim, never a node kind.
+#
+# ⛔ HOISTED HERE, not copied into both callers: the #9631 defect above is
+# exactly what a second hand-maintained copy of this logic does.
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: The Object kind a freshly-minted option gets when the caller names none.
+#: Size picks the kind, the ROLE does not (the design note §2): a small "do" is
+#: a `WorkItem` (core; `dev:issue` is its subclass) and a large one is a
+#: `Project` (core; `dev:epic` is its subclass), so a caller with a large option
+#: declares `{"kind": "Project"}`.
+DEFAULT_OPTION_KIND = "WorkItem"
+
+#: A not-yet-real candidate is a DRAFT entity — what makes "considered and never
+#: committed" a state rather than a cleanup problem, and what lets the candidate
+#: pool filter itself. ⚠️ A draft is EP-INERT in the COMMITTED calculation, so a
+#: draft-only pool ranks nothing: ranking drafts read-only is the scenario's job
+#: (#15147 S8). A caller comparing things that already exist declares
+#: `{"status": "live"}`.
+DEFAULT_OPTION_STATUS = "draft"
+
+#: The credibility a criterion/finding gets when the caller names none. ⛔ THE
+#: WORD IS NOT A BETA(3,1) BASELINE, and an earlier version of this comment said
+#: it was (#15147 review P3). Measured on a `statement`, which is what a
+#: criterion IS after #14910:
+#:
+#:   credibility="medium" → credibility=T2, baseline_source="set-by-author",
+#:                           ep_alpha=1.1, ep_beta=1.0
+#:   omitted            → credibility=None, baseline_set=None, ep_alpha=None
+#:                           → `compute_confidence` raises CalibrationError
+#:
+#: The Beta(3,1) `system-default` provision is granted only to the decide-part
+#: kinds (`DECIDE_PART_KINDS`, #2199) — exactly the kinds this writer no longer
+#: mints — so for a `statement` the word is ONE weak evidence body over the flat
+#: Beta(1,1) (#398, owner ruling 2026-10-12), and omitting it is a REFUSAL, not a
+#: default. So the word must be passed EXPLICITLY: it is the minimum that keeps
+#: the EP calibration gate (#1157/#9063) from refusing the ranking, and it is a
+#: WEAKER prior than the retired `criterion` kind's Beta(3,1) — a real
+#: consequence of retiring the kind, stated here rather than implied.
+DEFAULT_CLAIM_CREDIBILITY = "medium"
+
+
+def create_decision_nodes(sdk, options: dict, criteria: dict,
+                          findings: dict, *,
+                          report=None
+                          ) -> tuple[dict[str, str], dict[str, str],
+                                     dict[str, str]]:
+    """Create the decision's nodes; return ``(id_by_key, option_ids, statuses)``.
+
+    ``id_by_key`` maps EVERY input key (options and claims) to its graph id, so
+    the edge resolver in either caller is unchanged; ``option_ids`` is the
+    option subset — the ranking population and the menu; ``statuses`` is what
+    each option's lifecycle word **IS IN THE GRAPH** — the STORED word, for a
+    minted entity and for one named by id (where it is read back; `"existing"`
+    means the read failed, i.e. UNKNOWN, not "not a draft") — because an object
+    write never rewrites `status` on a re-run. A caller that has to explain an
+    empty ranking can then name the real cause instead of guessing one.
+
+    ``report`` is an optional ``callable(str)`` for the caller's own progress
+    line — the two doors print differently and that is not this module's
+    business.
+    """
+    say = report or (lambda _line: None)
+    id_by_key: dict[str, str] = {}
+    option_ids: dict[str, str] = {}
+    statuses: dict[str, str] = {}
+
+    for pid, spec in (options or {}).items():
+        # An EXISTING entity, named by id: "an existing option is whatever it
+        # already is". Never re-minted, never re-labelled.
+        if isinstance(spec, dict) and spec.get("id"):
+            node_id = str(spec["id"])
+            option_ids[pid] = id_by_key[pid] = node_id
+            # ⛔ THE STORED WORD, not a placeholder (#15147 review P3). The
+            # caller's cause-derivation distinguishes a draft-inert pool from a
+            # calibration refusal, and the old placeholder `"existing"` told it
+            # nothing — so an EXISTING `draft` (declared live, which the clobber
+            # guard declines to apply) was reported as "not a draft-inertness
+            # issue" while it was exactly that. A read failure degrades to
+            # `"existing"`, which the caller now treats as UNKNOWN rather than
+            # as evidence of anything.
+            stored = "existing"
+            try:
+                stored = sdk._get_entity(node_id).get("status") or "existing"
+            except Exception as e:  # a read failure must not lose the option
+                say(f"  ⚠ {pid}: could not read the stored status ({e})")
+            statuses[pid] = stored
+            say(f"  ✓ {pid} → {node_id} (existing entity, {stored})")
+            continue
+        if isinstance(spec, dict):
+            text = str(spec.get("text") or spec.get("name") or "")
+            kind = spec.get("kind") or DEFAULT_OPTION_KIND
+            status = spec.get("status") or DEFAULT_OPTION_STATUS
+        else:
+            text, kind, status = str(spec), DEFAULT_OPTION_KIND, DEFAULT_OPTION_STATUS
+        if not text:
+            say(f"  ⚠ {pid}: no text/name — skipped")
+            continue
+        try:
+            node = sdk.create_entity(
+                "object", text, objectKind=kind, status=status)["node"]
+            option_ids[pid] = id_by_key[pid] = node["id"]
+            # ⛔ THE STORED WORD, never the requested one. An entity's object
+            # write MERGEs on the node id and its ON MATCH lane deliberately
+            # never rewrites `status` (the clobber guard,
+            # `projection/entities.py` — *"status ON CREATE only — ON MATCH never
+            # touches it (a re-mention cannot reset superseded→live)"*). So a
+            # re-run that declares `{"status": "live"}` over an existing `draft`
+            # LEAVES IT draft, and recording the requested word here made the
+            # caller's empty-ranking diagnosis print *"This is not a
+            # draft-inertness issue"* while it was exactly that (#15147 review
+            # P3-6b — a false diagnosis is worse than none, which is that
+            # caller's own standard). The returned node already carries the
+            # stored word; measured, not assumed: a re-run returns
+            # `node["status"] == "draft"`.
+            stored = node.get("status") or status
+            statuses[pid] = stored
+            if stored != status:
+                say(f"  ✓ {pid} → {node['id']} ({kind}, still {stored} — "
+                    f"already existed; requested {status} is NOT applied in "
+                    "place, #1350's clobber guard)")
+            else:
+                say(f"  ✓ {pid} → {node['id']} ({kind}, {stored})")
+        except Exception as e:  # one bad option must not lose the others
+            say(f"  ⚠ {pid}: {e}")
+
+    for pid, spec in {**(criteria or {}), **(findings or {})}.items():
+        if isinstance(spec, dict):
+            text = str(spec.get("text") or spec.get("name") or "")
+            cred = spec.get("credibility") or DEFAULT_CLAIM_CREDIBILITY
+        else:
+            text, cred = str(spec), DEFAULT_CLAIM_CREDIBILITY
+        try:
+            # dedup=True keeps the write idempotent by content hash (#6671).
+            point = sdk._create_point(
+                "statement", text, dedup=True, credibility=cred)
+            id_by_key[pid] = point["id"]
+            say(f"  ✓ {pid} → {point['id']} (statement, credibility {cred})")
+        except Exception as e:
+            say(f"  ⚠ {pid}: {e}")
+
+    return id_by_key, option_ids, statuses
+
+
 def find_operators(proj, op_type: str, source_id: str, target_id: str,
                    label: str | None, *,
                    any_label: bool = False) -> list[dict]:

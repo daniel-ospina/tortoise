@@ -959,50 +959,79 @@ def _superseded_below_successor(ann: list[dict], *,
     # The placement structure (#15076): a doubly linked list over the SAME
     # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
     # increasing integer tag per node as its order key, and ``edge`` = the node
-    # at position ``ceil(page_limit) - 1`` — which for an integer ``page_limit``
-    # is ``page_limit - 1``, and for a real is the last SERVED position (``2.5``
-    # -> 2, see the ceiling note below), never ``page_limit - 1`` itself.
-    # Nothing below compares positions; the two
+    # at position ``page_limit - 1``. Nothing below compares positions; the two
     # order guards compare tags, which is what makes a placement O(1).
     nxt = [*range(1, n), -1]
     prv = [-1, *range(n - 1)]
     head = 0
     tag = [i * _TAG_SPACE for i in range(n)]
+    # ⛔ The ORDER of these arms is load-bearing, and it is the SHIPPED guard's
+    # order (``page_limit >= n`` / ``page_limit <= 0`` / ``page_limit - 1``):
+    # both bounds are compared NATIVELY, before anything is converted to a float.
+    # ``page_limit`` may be
+    #   * an ``int`` of ANY magnitude — ``10**400`` has no float value, and
+    #     ``math.isinf()``, ``math.isfinite()`` AND ``float()`` convert via
+    #     ``PyFloat_AsDouble``, so any of them raises ``OverflowError`` before
+    #     the bounds are reached, where the PRE-#15113 body's native
+    #     ``page_limit >= n`` answered (measured at ``0e99134287d``, #15107's
+    #     placement; ``origin/main`` after #15113 carries that ``OverflowError``,
+    #     and fixing it forward is what this branch does). That is how the
+    #     ``±inf`` fix RE-OPENED its own regression one value class over.
+    #     ⛔ ``math.ceil()`` is NOT in that family and must not be blamed for it:
+    #     it delegates to ``int.__ceil__`` and returns ``10**400`` unchanged
+    #     (measured). Putting a ``float()`` guard in front of ``ceil`` "for
+    #     safety" is exactly what reintroduces the bug — what matters is
+    #     ORDERING (bounds first), not which normaliser is used.
+    #     Pinned by ``test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard``;
+    #   * a FLOAT, from an IN-PROCESS caller — not the MCP door: ``tortoise_recall``
+    #     annotates ``limit: int | None`` and ``FunctionTool.from_function``
+    #     validates with pydantic, which coerces ``2.0`` to ``2`` and REFUSES
+    #     ``2.5`` (``int_from_float``). ``_recall_state`` annotates ``limit: int``
+    #     and its doors (``_whole_limit``, ``sdk.py``) refuse a non-integral float,
+    #     so ``2.5`` arrives only from a DIRECT ``StateRanker.rerank`` call.
+    #     The shipped guard compared a POSITION against the limit, so for ``2.5``
+    #     the last SERVED position is 2 — not 1 (truncation) and not the row at
+    #     2.5 (an index);
+    #   * ``±inf``, which the shipped guard ANSWERED (``inf > n - 1`` serves the
+    #     whole page, ``-inf <= 0`` serves none) and which both bounds answer
+    #     natively here, without a float conversion at all.
+    # ⛔ ``edge`` is INITIALISED into ``[0, n - 2]`` and never ``n - 1`` — that is
+    # what this arithmetic buys. It does NOT make ``n - 1`` unreachable during the
+    # walk: the pop-step (``edge = nxt[edge]``) produces it from ``n - 2`` on every
+    # page whose last row moves, and what keeps ``-1`` out of the two tag guards is
+    # the in-loop correction block below (``if prv[edge] == s … elif tag[s] <
+    # tag[edge]: edge = prv[edge]``), NOT this initialisation. Measured with a line
+    # tracer over this file's suite: ``edge == n - 1`` is read on the BODY lines and
+    # ZERO times on the guard lines, and ``edge == -1`` never occurs. Deleting the
+    # correction block reds the random-pages differential; clamping the ADVANCE
+    # instead changes nothing. So the two mechanisms are both load-bearing and
+    # neither is "structural" on its own.
+    #
+    # The whole page being served is ``None``, NOT position ``n - 1``: initialising
+    # ``edge`` at ``n - 1`` is what let the pop-step advance it to ``-1``.
+    # ``page_limit > n - 1`` is exactly "the last row is served", so that arm
+    # subsumes ``page_limit >= n`` for every type.
+    # ``nan`` is NOT ordered against either bound. On the pre-#15113 body (#15107's
+    # placement, measured at ``0e99134287d``) it fell through both arms and was
+    # used as an index (``TypeError`` from ``tag[nan]``); ``origin/main`` after #15113 and
+    # this branch both raise ``ValueError`` from ``math.ceil(nan)`` — so it is
+    # refused either way. ⚠️ That is a DEVIATION from the pre-#15076 shipped body
+    # (this repo's test reference), whose SINGLE ``there >= page_limit`` guard
+    # falls through for ``nan`` and therefore serves the whole page — an accident
+    # of an unordered comparison, not an answer. Deliberately not reproduced, and
+    # pinned as a refusal by
+    # ``test_an_unordered_page_limit_is_refused_rather_than_served``.
     if page_limit is None:
         edge = None          # no page is being cut: the guard never fires
-    elif not math.isfinite(page_limit):
-        # ⛔ NON-FINITE FIRST — `math.ceil` RAISES on both infinities, and main
-        # ANSWERED for them: the shipped guard is `there >= page_limit` against an
-        # int position, so `inf` never skips (whole page served ⇒ `None`) and
-        # `-inf` always skips (nothing served ⇒ `-2`). For `nan` every comparison
-        # is False, so the shipped guard skipped nothing either ⇒ `None`. Raising
-        # here instead would be a REGRESSION against main for `±inf`, which the
-        # #15109 review MEASURED (P2). `nan < 0` is False, which is what lets one
-        # expression cover all three.
-        edge = -2 if page_limit < 0 else None
+    elif page_limit > n - 1:
+        edge = None          # the last row is served: no page is being cut
+    elif page_limit <= 0:
+        edge = -2            # nothing served: the guard always fires
     else:
-        # ⛔ ``ceil``, and the comparison is on the CEILING: ``page_limit`` may be a
-        # FLOAT. ⚠️ REACHABILITY, no wider than measured: the MCP door CANNOT
-        # deliver a fractional one — ``tortoise_recall`` declares
-        # ``limit: int | None`` and ``FunctionTool.from_function`` validates with
-        # pydantic, which coerces ``2.0 → 2`` and REFUSES ``2.5``/``inf``/``nan``
-        # (``int_from_float``) — so the real that reaches here is an IN-PROCESS
-        # caller: a DIRECT ``StateRanker.rerank(page_limit=2.0)``. NOT
-        # ``_recall_state(limit=…)``: its ``_whole_limit`` door (``sdk.py``)
-        # refuses a non-integral one, admitting ``2.0`` but not ``2.5``; that door
-        # also refuses ``±inf``/``nan``, so the direct call is the only route. The
-        # shipped guard compared a POSITION against the limit, so for ``2.5`` the
-        # last SERVED position is 2 — not 1 (truncation) and not the row at 2.5 (an
-        # index). And when the ceiling reaches ``n`` the whole page is served,
-        # which is ``None``: leaving ``edge`` at ``n - 1`` there lets the pop-step
-        # advance it to ``-1`` and silently alias ``tag[-1]``.
-        last_served = math.ceil(page_limit) - 1
-        if last_served < 0:
-            edge = -2        # nothing served: the guard always fires
-        elif last_served >= n - 1:
-            edge = None      # the last row is served: no page is being cut
-        else:
-            edge = last_served
+        # 0 < page_limit <= n - 1, so ``ceil(page_limit)`` is in ``[1, n - 1]``
+        # and the INITIAL ``edge`` is in ``[0, n - 2]``. Safe to ``ceil`` here:
+        # the value is already bounded, so no conversion can overflow.
+        edge = math.ceil(page_limit) - 1
     for depth in sorted(by_depth):
         for k in by_depth[depth]:
             s = where[succ_of[k]]

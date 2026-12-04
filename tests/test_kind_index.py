@@ -96,7 +96,14 @@ class TestKindIndexBuild:
         # declared point kind: #7848 made `requirement` an Object kind declared
         # by product-strategy, so asserting its absence would be vacuous)
         assert "dev:risk" not in spec
-        assert "product-strategy:jobToBeDone" not in spec
+        # #15147 S11 MOVED the pin: `product-strategy:jobToBeDone` used to be
+        # the absence example here, and it is now a declared OBJECT kind — so it
+        # is CLASSIFIABLE, which is the whole point of the promotion. Pinned
+        # both ways: a kind that is still point-only stays absent, and the
+        # promoted one is present on the object axis.
+        assert "dev:technicalDebt" not in spec
+        assert spec["product-strategy:jobToBeDone"]["section"] == "objects"
+        assert spec["product-strategy:useCase"]["section"] == "objects"
 
     def test_points_section_contains_only_statement(self, spec):
         """FIX A candidate/write-gate alignment: the index's "points"
