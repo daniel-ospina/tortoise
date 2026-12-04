@@ -965,6 +965,24 @@ def test_the_help_does_not_point_row_at_a_stage_that_refuses_it(capsys):
     row_help = " ".join(capsys.readouterr().out.split())
     assert "required for tombstone_verified" not in row_help
     assert "a row (tombstoned, purged)" in row_help
+    # ⛔ and the CLEAR the help advertises must be SCOPED: offering it for
+    # `purged` (where the gate refuses it) is the same unusable remedy.
+    assert "tombstoned (the ONLY stage that accepts the clear form" in row_help
+
+
+def test_the_help_clear_form_is_refused_nowhere_it_is_offered(capsys):
+    """Every stage the help tells an operator to CLEAR must actually accept a
+    clear — read the claim from the help, then test the stages it names."""
+    rg.LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    for graph in ("acl-verify",):
+        _seed_tombstone(graph, deleted_at=OLD_TS, copy_out=True)
+        assert rg.main(["record", "--graph", graph, "--stage", "tombstoned",
+                        "--evidence", "clear", "--row", ""]) == 0
+    capsys.readouterr()
+    # `purged` must refuse (a purged row can be re-supplied, not cleared), and
+    # the help must not have promised otherwise.
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                    "--evidence", "clear", "--row", ""]) == 2
 
 
 def test_the_clear_form_cannot_bypass_the_row_owner_guard(capsys):

@@ -758,7 +758,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="JSON of the row as observed — only the stages that "
                          "OWN a row (tombstoned, purged); tombstone_verified "
                          "verifies the row recorded on tombstoned. Pass the "
-                         "empty string to CLEAR a row already recorded.")
+                         "empty string to CLEAR the row recorded on "
+                         "tombstoned (the ONLY stage that accepts the clear "
+                         "form: a purged row can be re-supplied, never "
+                         "cleared).")
     sp.add_argument("--reopen-11469", default=None, metavar="URL")
 
     args = p.parse_args(argv)
