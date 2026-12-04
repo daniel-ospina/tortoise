@@ -158,7 +158,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND THE WHOLE BLOCK BELOW ROTATED +51 AT #15076/#15109 — THREE causes, re-measured at the
     # merged head. `main` carried +13 un-repaired (`#15117`'s `sdk.py` additions; the required
     # `test (a)` shard was red on `main` for exactly that) and #15142 has since re-derived it; the
-    # merge added +4 more (`#15140`'s insert at `sdk.py:1230`); and this branch adds 34 by defining
+    # merge added +4 more (`#15136`'s insert at `sdk.py:1230`); and this branch adds 34 by defining
     # `_whole_limit` above `class TortoiseSDK` — which invalidates every `sdk.py:<line>` cite below
     # it. Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
