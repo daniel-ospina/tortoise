@@ -138,8 +138,9 @@ RECORD-GAP — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c9d1a
 exit 3
 ```
 
-`--graph-resident 1` is the count the CALLER takes from the graph, over the six labels `node_identity`
-indexes (see `README.md` §5 for what that figure can and cannot be). ⛔ Not "the graph's node
+`--graph-resident 1` is the IDENTITY-ROW count the CALLER takes from the graph, over the six labels
+`node_identity` indexes (see `README.md` §6 for what that figure can and cannot be) — ⛔ and a
+six-label NODE count is NOT it: it is smaller, so it silences the warning rather than tightening it. ⛔ Not "the graph's node
 count": an all-labels count over-states this reading, because the record's identity rows exist only
 for those six (`:Tag` has none at all — `record_projection.py:5578-5581`). ⛔ And not a
 tidy per-label sum either, nor `labels(n)[0]`: `node_identity` is keyed

@@ -344,12 +344,13 @@ def identity_labels() -> tuple[str, ...]:
     nothing here may call it "one row per node", because the graph-side figure
     is a FLOOR. The two directions that make a wrong operand dangerous:
 
-    * a `:Point`-only operand (this file's own README recipe before the
-      post-merge review) grades only Point rows. Over a COMPLETE record the
-      warning can never fire on it — six labels' worth of rows never fall below
-      a Point-only count — which is the inert direction; over a short record it
-      fires, but only when the missing rows happen to take the total below the
-      Point count. Both readings are therefore weaker than they look.
+    * a `:Point`-only operand (a shape the README's §6 note names as the wrong
+      dimension, and one an operator reaches for first) grades only Point rows.
+      Over a COMPLETE record the warning can never fire on it — six labels'
+      worth of rows never fall below a Point-only count — which is the inert
+      direction; over a short record it fires, but only when the missing rows
+      happen to take the total below the Point count. Both readings are
+      therefore weaker than they look.
     * an all-labels operand (what `--graph-resident`'s help said) includes
       labels that file no identity row at all and can exceed the record on a
       complete one.
@@ -657,9 +658,11 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
         # (#15170 post-merge review, P1).
         labels = identity_labels()
         lines.append(
-            f"  ⚠️ node rows ({nodes}) < resident nodes of the six recorded "
-            f"labels ({resident}) — PRESENT is a FLOOR, not a reconciliation: "
-            f"this tenant's record may be missing nodes.")
+            f"  ⚠️ identity rows ({nodes}) < resident identity rows on the six "
+            f"recorded labels ({resident}) — PRESENT is a FLOOR, not a "
+            f"reconciliation: this tenant's record may be missing nodes. ⛔ The "
+            f"operand is ROWS on the record's axis; a six-label NODE count is "
+            f"smaller and silences this line.")
         lines.append(
             f"  ⚠️ the comparison is over {', '.join(labels)} ONLY, and "
             f"`node_identity` is keyed `(org_id, graph_id, node_label, "
@@ -701,8 +704,9 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
         if resident is None:
             lines.append(
                 "  (no --graph-resident given: an empty record is UNJUDGED, not "
-                "healthy. Re-run with the graph's node count for this tenant to "
-                "get RECORD-GAP or a clean scope.)")
+                "healthy. Re-run with the graph's IDENTITY-ROW count on the six "
+                "recorded labels — not a node count, which understates — to get "
+                "RECORD-GAP or a clean scope.)")
         else:
             lines.append(
                 f"  (the graph holds no node for this tenant either (resident "

@@ -266,6 +266,17 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     assert rc == rtc.EXIT_UNJUDGED
     text = capsys.readouterr().out
     assert "no --graph-resident given" in text, text
+    # ⛔ AND IT MUST NOT HAND BACK THE FORBIDDEN OPERAND. Round 7 measured that
+    # this hint said "Re-run with the graph's node count for this tenant" while
+    # the help 450 lines above says a count of nodes "IS NOT that number" — a
+    # node count understates (a bare `:Document` scores 0), so following the hint
+    # later silences the shortfall warning. A deny, because no correct hint tells
+    # the operator to supply a node count.
+    assert "node count for this tenant" not in text, (
+        "the UNJUDGED hint prescribes a node count, the under-count operand",
+        text)
+    assert "IDENTITY-ROW count" in text, (
+        "the hint must name the operand on the record's axis", text)
 
 
 def test_rows_present_is_present_even_when_the_graph_is_empty():
@@ -499,12 +510,12 @@ def test_the_bookkeeping_warning_never_contradicts_a_present_verdict(armed, caps
 
 
 def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
-    """`--graph-resident` is a node count, so only a node count may be compared.
+    """The comparison is on identity ROWS, never on a row SUM of data tables.
 
     The first version compared the SUM of eight data tables (≈ 2×nodes + edges)
-    against the resident node count, so a record missing two thirds of its nodes
-    still satisfied `sum >= resident` and printed no warning — an inert warning
-    in the dangerous direction, on an eviction gate (#15176 review P2).
+    against the resident count, so a record missing two thirds of its nodes still
+    satisfied `sum >= resident` and printed no warning — an inert warning in the
+    dangerous direction, on an eviction gate (#15176 review P2).
     """
     # 100 nodes recorded, 100 points, 100 identity rows, 100 edges: the row SUM
     # (300) equals the resident count, but 200 of 300 nodes are MISSING.
@@ -514,9 +525,9 @@ def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
               graph_resident=300)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
-    assert "node rows (100)" in text and "FLOOR" in text, (
-        "the comparison must be on node rows, or it cannot see a 2/3 shortfall",
-        text)
+    assert "identity rows (100)" in text and "FLOOR" in text, (
+        "the comparison must be on the record's identity ROWS, or it cannot see "
+        "a 2/3 shortfall", text)
 
     # …and a complete record must not warn.
     rc = _run(armed, scoped_by_table={"node_identity": 300, "point": 300,
@@ -863,12 +874,12 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     the gap (`record_projection.py:5578-5581`: ":Tag has no `tag` table, so the
     record holds no `(Tag, key)` identity"; `:5755` repeats it).
 
-    So the floor warning's operand has to be a SIX-LABEL count. With a
-    `:Point`-only operand (this file's own README recipe) `node_identity` can
-    never fall below it and the warning is inert; with an all-labels operand
-    (what `--graph-resident`'s help used to say) it fires on a complete record.
-    Both were measured against `_render` by the post-merge review, and an
-    eviction gate reads this line.
+    So the floor warning's operand has to be on the record's own axis over those
+    SIX labels. With a `:Point`-only operand `node_identity`'s total can never
+    fall below it over a COMPLETE record, so the warning is inert there; with an
+    all-labels operand (what `--graph-resident`'s help used to say) it fires on a
+    complete record. Both were measured against `_render` by the post-merge
+    review, and an eviction gate reads this line.
 
     Pinned in both directions: the labels ARE the record's declaration, and the
     text SAYS so.
@@ -926,6 +937,7 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         # that denies the claim is caught even when it avoids the first spelling.
         "exempt", "skips", "omit", "exclude", "ignore", "absent",
         "contributes nothing", "no such", "asks nothing", "nothing of it",
+        "never filed", "not filed", "nothing is filed",
     )
     def _claim_window(text, start, cap=600):
         """The CLAIM's own sentence, starting at index *start*: to the next `. `.
@@ -968,6 +980,34 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
                 break
             k = win.find("`:", k + 1)
         return win.lower()
+
+    def _asserts_row_rule(text, what):
+        """"one row per (label, key) FILED" — asserted with its POLARITY.
+
+        Token presence is not a claim: round 7 measured that
+        ``holds ONE row per (label, key) the PROJECTION filed`` → ``… filed (in
+        practice one row per node),`` and the warning's ``not one row per graph
+        node`` → ``-- i.e. one row per graph node`` BOTH left 30 passed, with
+        `(label, key)` still sitting in the text. So every "one row per node"
+        form must be NEGATED (`not` within 8 chars before it), and the
+        affirmative form must name `(label, key)`.
+        """
+        assert "(label, key)" in text, (
+            f"{what} must state the (label, key) FILED row rule", text)
+        low = text.lower()
+        for phrase in ("one row per node", "one row per graph node",
+                       "one row per node of the six"):
+            start = 0
+            while True:
+                i = low.find(phrase, start)
+                if i < 0:
+                    break
+                before = low[max(0, i - 8):i]
+                assert "not " in before or "never " in before, (
+                    f"{what} states {phrase!r} AFFIRMATIVELY — that is the rule "
+                    f"the record contradicts (a node never filed has zero rows, "
+                    f"a node filed under two labels has two): {low[max(0, i-60):i+60]!r}")
+                start = i + 1
 
     def _asserts_projected_as_source(text, what):
         """EVERY `:Document` mention says it is counted under `Source`.
@@ -1032,10 +1072,7 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # "holds ONE row per (label, key) the PROJECTION filed" to "holds ONE row per
     # node" left the suite green on BOTH surfaces — the same falsehood this round
     # fixed in the docs, free to return in the two texts an operator reads.
-    assert "(label, key)" in flat_help, (
-        "the help's row rule must be the (label, key) FILED rule — 'one row per "
-        "node' is false in both directions and is exactly what the docs were "
-        "corrected away from", help_text)
+    _asserts_row_rule(flat_help, "the help")
 
     def _tag_claim(window, what):
         """`:Tag` contributes NO identity row — polarity AND no take-back.
@@ -1057,11 +1094,24 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         ), (
             f"{what} must say a `:Tag` contributes NO identity row (there is no "
             "`tag` table in NODE_TABLES)", window)
+        # The affirmation is graded on the `:Tag` CLAUSE only — up to `(`, or the
+        # next `;` — because a take-back placed in the explanatory parenthetical
+        # ("… (no `tag` table), but the record files its identity row
+        # nonetheless") is not separable from a TRUE sentence about ANOTHER
+        # label ("(no `tag` table) -- only a Point files one"), and round 7
+        # measured both directions: the possessive take-back passed, and the
+        # true Point sentence was RED. This arm therefore catches an affirmative
+        # filing INSIDE the clause, and the residual is stated rather than
+        # papered over: a take-back dressed as a trailing parenthetical is
+        # caught by review, not by a token rule.
+        clause = window.split("(")[0].split(";")[0]
         assert not re.search(
-            r"\b(?:files?|writes?|holds?|has|gets?)\s+(?:a|an|one)\b", window,
+            r"\b(?:files?|writes?|holds?|has|gets?)\s+"
+            r"(?:a|an|one|its|their)\b[^.]{0,24}\b(?:row|identity|one)\b",
+            clause,
         ), (
-            f"{what} takes the `:Tag` claim back with an AFFIRMATIVE filing — "
-            f"the record contradicts it", window)
+            f"{what} takes the `:Tag` claim back with an AFFIRMATIVE filing in "
+            f"the same clause — the record contradicts it", clause)
 
     def _tag_windows(text):
         """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
@@ -1119,9 +1169,21 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # graph node", and the `:Tag` sentence → "HAS its own identity" — a false
     # statement about `:Tag` in the text printed immediately before an operator
     # arms #13989's irreversible eviction.
-    assert "(label, key)" in rendered, (
-        "the warning's row rule must be the (label, key) FILED rule; 'one row per "
-        "graph node' is the reading the tool forbids", rendered)
+    _asserts_row_rule(rendered, "the warning")
+    # …and the warning may not label the caller's figure with the unit the help
+    # forbids: round 7 measured "resident nodes of the six recorded labels" and
+    # "the graph's node count" in the printed output while the help said a count
+    # of nodes "IS NOT that number". A deny is stable here — no correct rewrite
+    # of this warning calls the operand a node count.
+    assert "resident nodes" not in rendered.lower(), (
+        "the warning labels the supplied figure 'resident nodes'; the operand is "
+        "identity ROWS, and a node count understates it", rendered)
+    # The wrong INSTRUCTION, not the words: a corrective sentence legitimately
+    # says "a six-label NODE count is smaller" (that is the warning), so a deny on
+    # "node count" false-blocks the very sentence that names the trap (measured).
+    assert "re-run with the graph's node count" not in rendered.lower(), (
+        "the warning's UNJUDGED hint tells the operator to re-run with a node "
+        "count, which is the under-count operand the help rules out", rendered)
     # ...and the warning's claim must EXIST too, for the reason measured above: the
     # `:Tag` sentence is new in this commit, so an absent one reds nothing unless
     # it is asserted here (#15208 review, F2 — the same mutant left the warning
