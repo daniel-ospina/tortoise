@@ -1057,7 +1057,7 @@ def _same_kind(a: object, b: object) -> bool:
     folds (they resolve as ``cross-pipeline`` afterwards). A bare/``core:`` pair
     is therefore ONE kind only when the bare name IS a core kind —
     ``pack_registry.CORE_ALIASED_KINDS``, the very set the registry registers
-    ``k ≢ core:k`` for, so this binding agrees with ``expand_kind`` by
+    ``k ≡ core:k`` for, so this binding agrees with ``expand_kind`` by
     construction instead of by a second, independently-drifting rule.
 
     ⛔ NOT ``CORE_KIND_STATE_DECLS``, which is what this function consulted first
