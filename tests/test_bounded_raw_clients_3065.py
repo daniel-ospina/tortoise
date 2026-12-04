@@ -601,9 +601,14 @@ def _nested_mutation_exists(scope: ast.AST, name: str) -> bool:
 
     Measured ACCEPTED before this arm existed, in four forms (a nested ``def``, a nested lambda body,
     a nested default argument, and the module-scope-helper spelling that is the most plausible of
-    them). Only the SINKS are refused — attribute access (``.pop``/``.clear``/``.update``), a
-    subscript, and a nested rebinding — so a nested READ (``return dict(socket_kwargs)``, or a
-    ``**`` spread) still passes and this does not become a blanket refusal of nested scopes.
+    them). Only the SINKS are refused HERE — attribute access (``.pop``/``.clear``/``.update``), a
+    subscript, an escape (a store into a name, an attribute, a container or a ``return``), and a
+    nested rebinding. ⛔ A NESTED READ IS REFUSED ELSEWHERE, and deliberately: review cycle 7 found
+    that the census was symmetric, so a class body's ``LOAD_CLASSDEREF`` write and an undeclared
+    closure were never graded — the caller now refuses ANY nested scope that mentions the name
+    (see the nested-scope arm below), which also refuses a harmless ``return
+    dict(socket_kwargs)``. That is a declared over-block, not an oversight: no production call site
+    reads the dict from a nested scope.
     """
     own_ids = {id(node) for node in _own_scope_nodes(scope)}
     parents: dict[ast.AST, ast.AST] = {}
@@ -998,7 +1003,9 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
         return False
     # ⛔ AND A NESTED WRITE IS THE FOURTH (review cycle 6, MEASURED): the own-scope census that stops
     # a nested STORE proving this scope also hides a nested MUTATION of the dict we do read. See
-    # `_nested_mutation_exists` — only sinks refuse, so a nested read still passes.
+    # `_nested_mutation_exists` — it grades the SINKS and the ESCAPES a nested scope can reach. (A
+    # nested scope that merely MENTIONS the name is refused by the caller's own nested-scope arm,
+    # which is the broader rule; this one adds the escape direction it does not cover.)
     if _nested_mutation_exists(scope, name):
         return False
     # ⛔ AN IMPORT ALIAS IS THE THIRD BINDING THIS WALK CANNOT SEE (review cycle 5, MEASURED):
