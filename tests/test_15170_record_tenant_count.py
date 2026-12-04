@@ -1655,6 +1655,21 @@ def test_the_warning_puts_the_verdict_and_the_operand_axis_in_one_line():
         "the line AFTER the verdict carries the labels and the keying; the "
         "operand clause must not have been moved there", rendered)
 
+    # ⛔ AND THE DOC CLAIM IS GRADED HERE, not only asserted in this docstring:
+    # round 17 measured that editing the README back to "on its NEXT LINE"
+    # left this suite GREEN — the pin graded the render while the sentence it
+    # promised to protect lived in a file nothing read. The README is read here
+    # so the claim and the artifact fail together.
+    readme = " ".join((REPO_ROOT / "docs/evidence/15170-record-not-empty"
+                       "/README.md").read_text(encoding="utf-8").split()).lower()
+    assert "on its next line" not in readme, (
+        "the README places the operand clause on the warning's NEXT line, but "
+        "the render puts it in the same line as the FLOOR verdict and the "
+        "following line carries the labels and the keying")
+    assert "same line" in readme, (
+        "the README must state where the operand clause actually is, or a "
+        "reader has no pointer to check")
+
 
 def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
     """§6's recipe must not hand the operator the figure the help calls WRONG.

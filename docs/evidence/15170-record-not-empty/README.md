@@ -59,7 +59,7 @@ a reading, and §4 cites two of the elided keys from the same response.
 **`record_writes_applied: 3099`, and `record_last_write_at` is the instant of the request.** The
 process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` rules out
 one specific skip shape — the journal-less lane (`sdk._record_write_without_journal`,
-`tortoise/sdk.py:16849`) — **but on its own it does NOT establish that no pre-socket skip occurred**,
+`tortoise/sdk.py:16883`) — **but on its own it does NOT establish that no pre-socket skip occurred**,
 and a first draft of this record claimed it did. Four other tokens in `LIVE_WRITE_REFUSALS`
 (`tortoise/record_writer.py:2766-2769`: `malformed_dsn`, `no_tenant`, `no_tenant_carried`,
 `circuit_open`) are refused before any socket and are counted in `record_write_failures`, **not** in

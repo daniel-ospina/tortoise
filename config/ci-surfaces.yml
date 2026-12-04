@@ -130,6 +130,8 @@ version: 1
 # registration, and nothing in `durations` — the two rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
+# lane's contribution is the ONE `core` row the head-delta paragraph above states, together with its
+# single `durations` entry.
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
