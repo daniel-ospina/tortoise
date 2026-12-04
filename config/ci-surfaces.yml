@@ -706,22 +706,14 @@ version: 1
 # "row for row", which a `#15198`-era head's own registration falsified, and a cut after it said the
 # same for every map — a single-map equality is the same defect as the whole-map one, and is dropped
 # with it. What the block states is the set difference, once, in the head-delta paragraph above.
-# `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.9 / 794.0` on `b6b1ad2a`
-# and `794.1 / 794.0` on `adab2179` — the pair moves per head, and the GRADED clause above states
-# THIS tree's, measured with `--emit-push-matrix` rather than carried from any page (once, THERE).
-# ⛔ NONE OF THOSE IS "the last move": each landing that adds a `core` registration raises the
-# pool's total weight and the greedy packer re-packs the bins again, so no successor figure is
-# promised here. ⛔ An earlier cut of this clause spelled `#13989`'s step as `792.5 / 792.6` ->
-# `792.8 / 792.7`, which is not what that tree emits (measured: SIX shards at `792.7`, SIX at
-# `792.8`) — the same bound-to-its-revision rule is why that pair is corrected rather than carried.
-# The worst shard stayed at 27 m across all of them, which is why the watchdog moved for none.
 # ⛔ THE HEAD-DELTA IS A MEASURED READING OF THIS TREE, NOT A BLANKET WORD, and it is stated with
 # the head it was read against: against `origin/main` at the tip this fold takes,
 # `set(fast_pool(head)) - set(fast_pool(main))` is `[]` and the REVERSE difference is `[]` —
 # EMPTY in BOTH directions. ⛔ WHAT THE POOL DELTA CANNOT SAY IS `_carry_row_claims`' READING OF THIS BLOCK: over
-# THIS header it returns exactly ONE entry — `test_14371_offline_embed_json.py` at `2.0` — which
-# is the seat the carry arm grades; the `#15170` row is in the map but spelled with no
-# carry-shaped claim, so the arm reads one entry rather than two. Both readings are of the same
+# THIS header it returns TWO entries, and they are different KINDS — one CARRYING
+# (`test_14371_offline_embed_json.py` at `2.0`) and one ABSENCE
+# (`test_13526_quota_refusal_figures.py` carries NO row) — both of which the arm grades; the
+# `#15170` row is in the map but spelled with no carry-shaped claim, so it is NOT a third. Both readings are of the same
 # block, and the difference between them is the point: a set difference counts MEMBERS, a carry
 # claim counts SENTENCES (measured on the header the grader itself reads). ⛔ An earlier cut named `['test_15144_filing_discipline.py']` as the
 # forward member and called it "the filing-discipline pin THIS branch registers in `sdk`", with THREE
@@ -737,9 +729,6 @@ version: 1
 # which head a reading describes), and this reading is bound to the tip this fold takes — but NO sha
 # is typed in that seat, because a sha there documents the tree it was measured at only until the
 # next landing, which is the rot this block exists to remove.
-# ⛔ An earlier cut of this sentence said `surfaces` was `main`'s "row for row" — the BLANKET
-# word — and the cut before it said the pools were EQUAL and no bin moved: each was refuted by the
-# tree it was written on, which is why the reading is per key and per direction here.
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
