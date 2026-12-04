@@ -1009,21 +1009,29 @@ def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
     assert "data rows, data tables counted: 0" in text, text
     assert "all data tables" not in text, (
         "a one-table census may not claim it counted every data table", text)
-    # ⛔ An UNCOUNTED table must be reported as absent, never as a zero: `node
-    # rows: 0` here would be the "not-measured filed as a zero" collapse this
-    # tool exists to prevent, and `nodes = … or 0` survived the suite without
-    # this line (#15196 review cycle 3).
-    assert "node rows" not in text, (
+    # ⛔ An UNCOUNTED table must be reported as absent, never as a zero: printing
+    # the figure here as `0` would be the "not-measured filed as a zero" collapse
+    # this tool exists to prevent. ⚠️ The spelling is the renderer's LIVE one —
+    # `identity rows:` on `_render`'s `counts` line. An earlier cut of this
+    # assertion pinned `node rows`, a label the tool no longer emits at all, so it
+    # passed over ANY implementation, one that printed the zero included (measured
+    # on this rebase: that string occurs nowhere in `tools/record_tenant_count.py`).
+    assert "identity rows:" not in text, (
         "`node_identity` was not in the census; the figure must be omitted, "
         "not printed as 0", text)
 
-    # …and the full census still says so.
+    # …and the full census still says so — and DOES print the figure, which is what
+    # keeps the assertion above from passing over a renderer that never emits the
+    # label at all (the vacuity it was just repaired from).
     armed["scoped_by_table"] = {"node_identity": 1, "point": 1}
     rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
               graph_resident=1)
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
     assert "data rows, all data tables: 2" in text, text
+    assert "identity rows: 1" in text, (
+        "the counted census must PRINT the identity-row figure — otherwise the "
+        "omission asserted above is vacuous", text)
 
 
 def test_a_tool_only_diff_selects_this_pin():
