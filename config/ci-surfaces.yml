@@ -17298,9 +17298,14 @@ durations:
   # implicit header default and #15120 contributed the rows above. At THIS head's base that fold has
   # caught up — `origin/main` carries BOTH rows, at the same flat `DEFAULT_FAST_WEIGHT` as here, which
   # is why the delta paragraph at this block's head says neither row is this lane's. ⛔ The history is
-  # kept for the RULE it records: the map's own doctrine — "a default is not a reading" — is why the
-  # row must EXIST, and `--integrity` stays green over an absent one, so an absent row leaves no
-  # record of the weight at all. Both take the flat `DEFAULT_FAST_WEIGHT` and NOT a local
+  # kept for the RULE it records: the map's own doctrine — "a default is not a reading" — is why THESE
+  # TWO rows must EXIST, and `--integrity` stays green over an absent one, so an absent row leaves no
+  # record of the weight at all. ⛔ Scoped to these two ON PURPOSE (`#15204` review, P2-1): this lane's
+  # OWN contribution is ONE `surfaces.core` registration and NO `durations` row — said at this block's
+  # head and in its delta paragraphs — so the doctrine is not a claim that every file a lane registers
+  # must also carry a row; it is why these two, whose weight nothing else in this block records,
+  # cannot be left implicit.
+  # Both take the flat `DEFAULT_FAST_WEIGHT` and NOT a local
   # reading (#3400/#4348: a file the refresher's push-to-main window has never sampled cannot carry a
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
