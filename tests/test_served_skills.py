@@ -169,13 +169,17 @@ KNOWN_STALE_TOOL_NAMES = {
         "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
         # #15164 (issue #14919) ARCHIVED `tortoise_ingest` — the last off-target MCP door,
         # replaced by the REST ingest route — and the mirror's "Ingest Workflow" block
-        # (`skills/how-to-use-tortoise/SKILL.md:581`) still opens with
-        # "`tortoise_ingest` / `sdk.ingest` takes ONE heterogeneous bundle…", so BOTH names
-        # rotted in one step. Measured at this head: `tortoise_ingest` is in NEITHER
+        # still opens with "`tortoise_ingest` / `sdk.ingest` takes ONE heterogeneous
+        # bundle…", at line 581 of BOTH copies: the in-repo mirror
+        # `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` and its
+        # upstream source `skills/how-to-use-tortoise/SKILL.md` in the authoring repo
+        # (`upstream_path` in `config/served-skills-upstream.yml`; there is no repo-root
+        # `skills/` tree here, so the upstream spelling is NOT a path to cite alone).
+        # BOTH names rotted in one step. Measured at this head: `tortoise_ingest` is in NEITHER
         # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
         # `tortoise_query` rows above — the reference is BROKEN rather than redirected
         # (no `RETIRED_USE_INSTEAD` pointer, no #3883 shim), and `sdk.ingest` is not a
-        # public `TortoiseSDK` member (`grep -n '^\s*def ingest' tortoise/sdk.py` → none;
+        # public `TortoiseSDK` member (`grep -nE '^\s*def ingest' tortoise/sdk.py` → none;
         # #12901 retired that surface). RATCHETED rather than re-pointed for the reason
         # stated at the top of this map: the file is a sha-pinned MIRROR
         # (`config/served-skills-upstream.yml`), so an edit here DRIFTS it
@@ -186,6 +190,9 @@ KNOWN_STALE_TOOL_NAMES = {
         # (`tortoise/sdk.py:36210`); re-cutting the mirror upstream SHRINKS this row out.
         # Tracked upstream in `daniel-ospina/tortoise-skills-and-integrations#12`,
         # measured 2026-12-04 — the sibling of the `#10` block, a different section.
+        # The tortoise-side root is #15268 (the post-merge review of #15164), which
+        # already carries this class for `mcp_server.py` and the vacuous
+        # `test_wait_bound_write_ack` cases; the served mirror is the third site.
         "tortoise_ingest",             # → POST /v1/graphs/{graph_id}/ingest · sdk.write_knowledge_batch
     },
     "research-domain": {
