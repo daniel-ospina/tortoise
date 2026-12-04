@@ -617,6 +617,16 @@ version: 1
 # the ONE `core` row an earlier cut of this clause credited here is `main`'s own `#15198` landing —
 # and the re-derived sentence above states this tree's split.
 # ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# ⛔ THE EMISSION LAST MOVED at `#13989`'s landing (`e525e5995d`, `#15135`), which added
+# `tests/test_13989_eviction_arming.py` (`core`, no `durations` row) and took the split from
+# `792.5 / 792.6` to `792.8 / 792.7`; before it, `#10893`'s landing (`1cae28f4b511`, `#15081`) took
+# it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
+# `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
+# the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
+# ⛔ At THIS head the emission moves ONCE from `main`'s — this lane's ONE added `ep` REGISTRATION
+# and `#15176`'s ONE added `core` REGISTRATION (`tests/test_15170_record_tenant_count.py`; no
+# `durations` row, so it takes the flat default weight) take the
+# split from `792.9 / 793.0` to `793.9 / 794.0` — and the re-derived sentence above states it. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
@@ -3828,7 +3838,7 @@ surfaces:
   # `NODE_TABLES`, `THE_RECORD_TABLES`, `record_writer`'s DSN seam) is a
   # `core`-selecting path, and the suite is HERMETIC — every surface is a fake
   # cursor/connection, no DB, no URI, no network — so it costs `core` nothing.
-  # ⛔ THIS ROW IS THE WHOLE REASON `main` WAS RED (#15176 follow-up): `#15176`
+  # ⛔ THIS REGISTRATION IS THE WHOLE REASON `main` WAS RED (#15176 follow-up): `#15176`
   # merged the suite with NO registration, so `tools/ci_selection.py --integrity`
   # failed on `main` at `82abff1` with
   # `❌ manifest drift: ['test_15170_record_tenant_count.py']` — the REQUIRED
@@ -17276,7 +17286,7 @@ durations:
   # `--emit-push-matrix`, not assumed.
   # these rows moves NO shard: `origin/main` emits ten at 792.9 s / two at 793.0 s and this head
   # ten at 793.9 s / two at 794.0 s — the +1.0 s move is `test_15147_ep_scenario.py`'s ONE added
-  # `ep` registration plus `#15176`'s ONE added `core` row being packed, not these rows. Measured
+  # `ep` registration plus `#15176`'s ONE added `core` REGISTRATION being packed, not these rows. Measured
   # with `--emit-push-matrix`, not assumed.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
