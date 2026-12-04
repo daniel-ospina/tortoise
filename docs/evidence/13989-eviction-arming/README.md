@@ -212,12 +212,13 @@ before an arm can be justified.
   `null`/absent in this run, so nothing measured is missing; regenerating the file
   needs a fresh lane container and would rewrite every figure in it, which is not
   this fix's call to make.
-  **⛔ FOURTEEN MORE EMITTED FIELDS ARE ABSENT FROM THE ARTIFACT, and all fourteen
-  are listed below** (review round 5, P3-F; the count was corrected in round 6 —
-  it used to say "five" over a list of six — and re-counted in round 7, which
-  found `unmeasured` was missing from the list) so a reader who runs the command
-  above and diffs against `measurement.json` knows exactly what will differ.
-  Every one is a field the recorded run PREDATES, not a figure this run lost, and
+  **⛔ THE EMITTED FIELDS THE ARTIFACT PREDATES ARE LISTED BELOW — and NO COUNT IS
+  TYPED HERE**, because the count was wrong twice: it said "five" over a list of
+  six (round 6), then "twelve" over fourteen (round 7), and it went stale again the
+  moment round 9 added `execute` and split `evicted` in two. This is the file's own
+  rule applied to itself — a typed count rots, the list is the number — so a reader
+  who runs the command above and diffs against `measurement.json` reads the list.
+  Every entry is a field the recorded run PREDATES, not a figure this run lost, and
   each bullet names the fields it contributes:
   * **`non_vacuity` on the graph-handle arm — six fields:** `cause` and `errors`
     (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
@@ -232,14 +233,20 @@ before an arm can be justified.
     `admits_at_stop_boundary` (the org figure the boundary target lands on, and
     whether it is admitted — the boundary is not a target, because
     `used >= refuse_at` refuses);
-  * **top level — two fields:** `nodes_planned` (0 without `--execute`) and
+  * **top level — three fields:** `execute` (the discriminator the `graph_reset`
+    bullet below tells you to read `graph_reset` beside — it did not exist at the
+    top level until round 9), `nodes_planned` (0 without `--execute`) and
     `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh
     run even when the named graph did not exist, since there was nothing to
     delete), which separate what the fixture was ASKED to create from what the
     graph holds. ⛔ `graph_reset` does NOT distinguish a read-only run from a
     failed reset: it is `false` whenever `--execute` was absent **as well as**
-    when a delete was refused on a graph that exists — read it beside `execute`,
-    never on its own;
+    when a delete was refused on a graph that exists — read it beside the
+    report's top-level `execute`, never on its own;
+  * **`evidence` — one RENAME and one new field** (round 9): `evicted` is gone
+    (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
+    replace it), so `measurement.json`'s `evicted: 0.0` has no successor by that
+    name;
   * **both seam arms — one field each:** `unmeasured` (always emitted, `null` or
     the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
     null` is a diagnosis rather than a hole);

@@ -391,7 +391,17 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         # `searched_ranked_candidates` is the population the graph probe really
         # visited; `checked_record_rows` names the thing it counts.
         "searched_ranked_candidates": searched,
-        "evicted": len(gone),
+        # ⛔ AN ABSENCE IS NOT AN EVICTION (review round 9, P2). `gone` is "ranked
+        # coordinates the graph does NOT hold" — which, on a READ-ONLY run against a
+        # graph that never held the fixture, is the WHOLE rank order: the arm
+        # published `evicted: 200, checked_record_rows: 200, missing_from_record: 0`
+        # ("200 evicted, 200/200 still readable from the record") for a run that
+        # deleted nothing. The keys are absent, not evicted; only `execute` makes
+        # absence this run's doing, and this run's own `graph_reset` says whether
+        # the absence predates it. Publish BOTH readings under names that cannot be
+        # mistaken for each other, so a read-only run cannot be read as a pass.
+        "absent_from_graph": len(gone),
+        "evicted_by_this_run": len(gone) if execute else None,
         "checked_record_rows": 0,
         "missing_from_record": 0,
     }
@@ -1168,6 +1178,15 @@ def default_port() -> int:
     this one's. So an UNUSABLE variable is a refusal (``ValueError``, which
     `main` turns into the usage exit) rather than a silent fallback to a port
     this run has no reason to believe is ours.
+
+    ⛔ AN ABSENT VARIABLE IS NOT AN UNUSABLE ONE, and this docstring used to blur
+    the two (review round 9, P3): with ``TORTOISE_TEST_DOCKER_PORT`` UNSET this
+    returns ``FALLBACK_PORT`` — a guess, stated as such in ``--help`` and in the
+    run's own report — because refusing outright would make the tool unusable
+    outside a `test_lane` shell. What the refusal covers is a value that IS set
+    and is not a port. `--execute` on a guessed port still resets whatever answers
+    there, which is why the help names it and why the lane's own command passes the
+    variable explicitly.
     """
     raw = (os.environ.get(PORT_ENV) or "").strip()
     if not raw:
@@ -1357,6 +1376,13 @@ def main(argv: list[str] | None = None) -> int:
         # `--execute`, because no fixture was created.
         "nodes": nodes,
         "nodes_planned": planned,
+        # ⛔ TOP-LEVEL `execute` (review round 9, P3): the README tells a reader to
+        # read `graph_reset` BESIDE `execute`, and there was no such field here —
+        # only the two seam arms carried one. Every other field in this report is
+        # conditional on it (the fixture was written, the graph was reset, an
+        # eviction is this run's), so it belongs at the top level, where a reader
+        # arriving from the artifact can find it without descending into a stage.
+        "execute": bool(args.execute),
         "graph_reset": reset,
         "live_graph_mb": live_mb,
         "cap_mb": args.cap_mb,

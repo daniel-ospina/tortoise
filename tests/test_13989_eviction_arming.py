@@ -953,11 +953,47 @@ def test_the_evicted_arm_publishes_the_population_it_SEARCHED(monkeypatch):
                             target_mb=1.0, execute=False, handle=proj.g)
     evidence = out["evidence"]
     assert evidence["searched_ranked_candidates"] == 5, evidence
-    assert evidence["evicted"] == 3, evidence
+    assert evidence["absent_from_graph"] == 3, evidence
+    # ⛔ A READ-ONLY RUN EVICTED NOTHING (review round 9, P2): `gone` is "the graph
+    # does not hold it", which on `execute=False` is an ABSENCE, not this run's
+    # deletion — it used to be published as `evicted: 3`.
+    assert evidence["evicted_by_this_run"] is None, evidence
     assert evidence["checked_record_rows"] == 3, evidence
     assert evidence["searched_ranked_candidates"] > evidence["checked_record_rows"], (
         "the report must name the population it searched, or a partial sweep reads "
         f"as a complete one: {evidence}")
+
+
+def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
+    """Review round 9, P2: `evicted` was `len(gone)` — "the graph does not hold it".
+
+    On a read-only run against a graph that never held the fixture (the
+    `--i-mean-it org_acme` route now permits any name already in `GRAPH.LIST`, i.e.
+    a real production graph) that is the WHOLE rank order, so the arm published
+    "200 evicted, 200/200 still readable from the record" for a run that deleted
+    nothing. `evicted_by_this_run` is the only field allowed to say "evicted", and
+    it is `None` unless `--execute` was passed.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+        keys = [f"p{i:03d}" for i in range(4)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0  # NOTHING is resident: a graph that never held the fixture
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=False, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+    evidence = out["evidence"]
+    assert evidence["absent_from_graph"] == len(keys), evidence
+    assert evidence["evicted_by_this_run"] is None, (
+        "a read-only run published an eviction count")
 
 
 def test_the_units_stage_DERIVES_the_stop_from_the_gates_band(monkeypatch):

@@ -432,7 +432,10 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     reading: the hook is a mutation, and the gate re-reads the meter itself so a
     hook's word can never authorise a write. A caller therefore has to RE-READ the
     org figure to call this correctly, with the gate's own reader
-    (``allowance_gate._graph_storage_mb(org_id)``) or the door's meter;
+    (``allowance_gate._graph_storage_mb(org_id)``, whose **`.used`** is the MB
+    figure this function wants — it returns a ``MeterReading``, not a number, and
+    may be ``None``; passing the object straight through reaches
+    ``float(org_used_mb)`` and raises ``TypeError``) or the door's meter;
     ``org_target_mb`` is the target it wants the org under — the CAP for headroom,
     or ``refuse_at`` for the bare minimum that stops the refusal. Handing in
     ``(allowance, refuse_at)`` in the reading's place makes the excess NEGATIVE,
