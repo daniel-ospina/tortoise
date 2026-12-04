@@ -319,13 +319,17 @@ def _no_server_retry():
 # `client.py:718 execute_command` -> `connection.py:1006 connect_check_health`
 # -> `connection.py:2015 _wrap_socket_with_ssl` -> `ssl.py:712
 # create_default_context` -> `ssl.py:534 load_default_certs`.
-# ⚠️ Those are the CAPTURE's numbers, quoted as recorded, and the two stdlib ones
-# are NOT re-derivable on a local CPython 3.12 (`python:3.12-slim-bookworm`, the
-# hosted image's base): there the call into `load_default_certs` is at
-# `ssl.py:724` and its Linux branch at `ssl.py:546`. So either the capture ran a
-# different interpreter or the sampler caught `load_default_certs` on entry —
-# which one is UNMEASURED, and the three redis frames above (verified exact
-# against the pinned `redis 7.4.1`) are what the claim rests on. One CA re-parse blocked the
+# ⚠️ Those are the CAPTURE's numbers, quoted as recorded, and BOTH stdlib frames
+# re-derive EXACTLY on the hosted image's base — `python:3.12-slim-bookworm`,
+# CPython 3.12.16 (`Dockerfile.hosted:3`): `create_default_context` calls
+# `load_default_certs` at `ssl.py:712`, and `load_default_certs` itself sits at
+# `ssl.py:534` (`self.set_default_verify_paths()`) while the store is parsed
+# beneath it — measured in that image, not inferred. A host CPython 3.12.13 gives
+# 724 / 546 for the same two calls (+12 lines between patch releases), which is
+# why an earlier cut of this note read them as "not re-derivable" and left the
+# cause UNMEASURED: that was FALSE, and the capture is the image's own
+# interpreter. The three redis frames above are verified exact against the pinned
+# `redis 7.4.1` — all five frames agree. One CA re-parse blocked the
 # single event loop for seconds, which is the shape of the 6 s read: every
 # concurrent request waits behind it. The earlier per-call-site fixes
 # (#4661's cached registry probe, #2924's offloaded onboarding projection)
