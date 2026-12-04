@@ -46,7 +46,7 @@ classifiers = [
 # declared directly (transport floor, mirroring the server's own httpx>=0.27
 # floor — #310/#494).
 dependencies = [
-    "fastmcp-slim[client]==3.4.10",
+    "fastmcp-slim[client]==4.2.6",
     "httpx>=0.27",
 ]
 
