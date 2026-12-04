@@ -13314,12 +13314,39 @@ _IDENTICAL_MAP_NAME_RE = re.compile(
     re.IGNORECASE)
 
 
+#: A sentence boundary for `_enclosing_sentence`: end punctuation followed by whitespace, or a
+#: newline. ⛔ A COLON IS NOT A BOUNDARY: `both maps hold the same keys: `tier1` and `slow_files`` is
+#: ONE sentence, and splitting at the colon scoped the claim to the part that names no map — the
+#: guard then treated a TRUE claim about two identical collections as a blanket one and refused it
+#: (#15163 round-6, measured on the fixture below).
+_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.;!?])\s+|\n")
+
+
+def _enclosing_sentence(text: str, start: int, end: int) -> str:
+    """The SENTENCE of *text* that contains ``text[start:end]`` — never the whole of a long line.
+
+    ⛔ WHY THIS EXISTS (#15163 round-6 F1, MEASURED): a newline scope is the whole subject when the
+    subject is a comment block JOINED into one line (`_emission_block_header` does exactly that), so
+    a claim's scope silently became every sentence in the block. Boundaries are found from the text
+    itself, so a claim is scoped by what it says rather than by how the file happens to be wrapped.
+    """
+    _lo = 0
+    for _b in _SENTENCE_BOUNDARY_RE.finditer(text, 0, start):
+        _lo = _b.end()
+    _hi = len(text)
+    _next = _SENTENCE_BOUNDARY_RE.search(text, end)
+    if _next is not None:
+        _hi = _next.start()
+    return text[_lo:_hi]
+
+
 def _zero_delta_claim(text: str):
     """The zero-delta family in *text*, or ``None`` — narrowed to what is actually gradeable.
 
     ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 reviews F9/P3 and round-3 F5,
-    both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and four of
-    head leaves identical compare equal to `main`'s — so reading them unconditionally reds TRUE
+    both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and several
+    collections this head leaves unchanged compare equal to `main`'s — so reading them
+    unconditionally reds TRUE
     prose. Reading them only where `durations` is named lets a FALSE claim about `surfaces` through.
     So the mapping-blind pair is read when the claim's OWN SENTENCE names a map the block measures as
     DIFFERING (`durations`, `surfaces`, or the prose spelling ``the surface map``), **or names no map
@@ -13328,17 +13355,15 @@ def _zero_delta_claim(text: str):
     claim. The ONLY case passed over is a sentence naming an identical collection and no differing
     one — measured TRUE, and refusing it would push the repair onto correct prose (#15163 F9/P3).
     """
-    _lines = text.split("\n")
-    # The candidate match's own LINE and the one after it — the claim's own sentence, wrapped, and
-    # never the line BEFORE it: a `durations` mention in the previous sentence lent its scope to a
-    # following claim about `durations_floors` (which really is identical to `main`'s) and refused
-    # TRUE prose — measured on the fixture below. ⚠️ STATED RESIDUAL: a block that wrapped a
-    # zero-delta claim so that the map's name sat only on the PRECEDING line would not be read here;
-    # no such wrapping exists in this block, and the unit is a sentence rather than a character
-    # window on purpose, because a window has no boundary a reader can reason about.
+    # ⛔ THE SCOPE IS A SENTENCE OF THE TEXT IT IS GIVEN, NOT A LINE OF IT (#15163 round-6 F1,
+    # MEASURED). Round 3 scoped the claim by newline, and `_emission_block_header` JOINS the whole
+    # comment block into ONE line — so on the artifact this guard actually grades `_sentence` was the
+    # entire 66 KB block, which always names `durations` and `surfaces`: the accept branch could
+    # never fire there, and a TRUE per-collection sentence written into the block RED the required
+    # leg. A sentence boundary is derived from the text, so the same code scopes a wrapped comment
+    # block and a one-line fixture identically.
     for _m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text):
-        _line_no = text.count("\n", 0, _m.start())
-        _sentence = " ".join(_lines[_line_no:_line_no + 2])
+        _sentence = _enclosing_sentence(text, _m.start(), _m.end())
         if _DIFFERING_MAP_NAME_RE.search(_sentence):
             return _m
         # ⛔ A BLANKET CLAIM THAT NAMES NO MAP IS THE FORM F9 WAS FILED ABOUT, so it is READ. What is
@@ -13515,8 +13540,9 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             f"the reader no longer reads the live spelling {spelling!r} where the sentence "
             "names `durations` — a zero-delta claim spelled that way is ungraded, which is "
             "#15163 F9 itself")
-    # ⛔ AND THE MAPPING-BLIND PAIR IS NOT READ WHERE NO MAP IS NAMED (#15163 review F9/P3): four of
-    # this head leaves identical ARE identical to `main`'s, so a blanket alternative reds TRUE prose.
+    # ⛔ AND THE MAPPING-BLIND PAIR IS NOT READ WHERE NO MAP IS NAMED (#15163 review F9/P3): several
+    # collections this head leaves unchanged compare equal to `main`'s, so a blanket alternative reds
+    # TRUE prose.
     for true_sentence in ("`durations_floors` and `tier1` are IDENTICAL row for row",
                           "both maps hold the same keys: `tier1` and `slow_files`"):
         assert _zero_delta_claim(true_sentence) is None, (
@@ -13556,6 +13582,22 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         assert _zero_delta_claim(accepted_true) is None, (
             f"the reader refuses a TRUE claim about a collection that really is identical to "
             f"`main`'s: {accepted_true!r}")
+    # ⛔ AND THE ACCEPT BRANCH MUST FIRE ON THE SUBJECT THIS GUARD GRADES (#15163 round-6 F1,
+    # MEASURED): `_emission_block_header` JOINS the block into ONE line, so a newline-scoped claim was
+    # scoped by the WHOLE 66 KB block — which always names `durations` and `surfaces`. The accept path
+    # was then unreachable on the real artifact and a TRUE per-collection sentence written into the
+    # block RED the required leg. Both directions are pinned against the JOINED block itself.
+    for true_in_block in (" `tier1` and `slow_files` are IDENTICAL row for row.",
+                          " `durations_floors` compares IDENTICAL row for row to `main`'s."):
+        assert _zero_delta_contradiction(header + true_in_block) is None, (
+            f"a TRUE sentence written into the block reds the required leg: {true_in_block!r} — "
+            "the claim's scope must be its own sentence, not the whole joined block")
+    for false_in_block in (
+            " `tier1` is unchanged; the surface map compares IDENTICAL row for row to `main`'s.",
+            " `surfaces` compares IDENTICAL row for row to `main`'s.",
+            " This tree's map state is IDENTICAL row for row."):
+        assert _zero_delta_contradiction(header + false_in_block) is not None, (
+            f"a FALSE sentence written into the block stays green: {false_in_block!r}")
     # …and a `durations` mention in a NEIGHBOURING sentence must not lend its scope to a claim about
     # an identical map (the proximity-window leak round 2 shipped).
     leaky = ("the `durations` keys differ.\n"
