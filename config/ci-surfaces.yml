@@ -159,6 +159,9 @@ version: 1
 # `manifest-integrity` drift the registration repairs) — the verb
 # packs ten shards at 793.9 s (a, b, c, d, e, g, h, i, j, k) and two shards at 794.0 s (f, l), so
 # `ceil(794.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
+# packs ten shards at 793.9 s (a, b, c, d, e, g, h, i, j, k) and two shards at 794.0 s (f, l), so
+# `ceil(794.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 794.0 = 2.0403) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
@@ -293,6 +296,15 @@ version: 1
 # file takes the header default); nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
+# they read `ten at 793.9 / two at 794.0`, while `origin/main` (`82abff163863`) packs `six at 793.7 /
+# six at 793.8` — both measured with `--emit-push-matrix`, and the move is this change's ONE added
+# `core` REGISTRATION (the new `#10893` file) re-packing the greedy bins. ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S
+# EXCEPT for ONE `core` registration this change adds — `tests/test_10893_shared_graph_connection.py`,
+# which carries no weight entry of its own and so takes the header default; nothing is retired, no
+# existing weight is re-cut and no `main` note is rewritten. ⛔ An earlier cut of this sentence named
+# "this lane's OWN two rows: ONE `ep` registration … and ONE `durations` row", which is the OTHER
+# lane's delta — `tests/test_15147_ep_scenario.py` is in BOTH pools here, so reading it as this
+# change's would credit a registration this change does not add. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
@@ -3729,6 +3741,7 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  - test_10893_shared_graph_connection.py
   - test_13192_consent_bookkeeping.py
   - test_13094_graphevent_record_home.py
   - test_13989_projection_eviction.py

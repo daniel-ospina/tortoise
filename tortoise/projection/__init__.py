@@ -13,6 +13,7 @@ Backends behind the `Projection` protocol:
 """
 from __future__ import annotations  # noqa: I001
 
+import atexit
 import bisect
 import contextlib
 import functools
@@ -292,6 +293,227 @@ def _no_server_retry():
     from redis.retry import Retry as _Retry
 
     return _Retry(NoBackoff(), 0)
+
+
+# ── #10893: the read path reuses ONE graph CONNECTION per endpoint ──────────
+#
+# THE DEFECT THIS EXISTS FOR, MEASURED. Every hosted request builds its own
+# `TortoiseSDK` (`hosted_api._data_sdk` -> `_make_sdk`) and therefore its own
+# `FalkorProjection` and its own graph client, so every request pays a FULL
+# TRANSPORT SETUP against the graph store before it can run one query. On the
+# server lane that setup is not free:
+#
+#   * `ssl.create_default_context()` -> `load_default_certs()` re-parses the
+#     system CA bundle — 297 files in the deployed image — PER CONNECTION.
+#     Measured on a `python:3.12-slim` + `ca-certificates` box at CPU quotas
+#     that bracket a Fly `shared` 2x machine (30 samples each, warm cache):
+#     6.4 ms at 2.0 cpus, 6.9 ms p50 / 61 ms p95 at 0.5, **14.4 ms p50 /
+#     92 ms p95 at 0.2**, **93 ms p50 / 186 ms p95 / 192 ms max at 0.125**.
+#     That is PURE CPU thrown away once per request, on the one resource the
+#     production box is shortest of;
+#   * the TCP connect + TLS handshake + `Is_Sentinel` INFO round trips follow it.
+#
+# And the production box has MEASURED this stack on the event loop: `/health`
+# publishes `loop_blocks.last.frames` ending
+# `client.py:718 execute_command` -> `connection.py:1006 connect_check_health`
+# -> `connection.py:2015 _wrap_socket_with_ssl` -> `ssl.py:712
+# create_default_context` -> `ssl.py:534 load_default_certs`, captured at
+# `loop_age_s: 5.436` on 2026-12-04T03:14:47Z. One CA re-parse blocked the
+# single event loop for seconds, which is the shape of the 6 s read: every
+# concurrent request waits behind it. The earlier per-call-site fixes
+# (#4661's cached registry probe, #39928's offloaded onboarding projection)
+# each removed ONE such site; the DATA lane still rebuilt its client per
+# request.
+#
+# WHAT IS CACHED, AND WHAT IS NOT. Only the CONNECTION (the vendor client and
+# its pool) — the same discipline #4661 recorded for the registry probe: "Only
+# the CONNECTION is cached — the LISTING never is". Nothing graph-shaped is
+# shared: each `FalkorProjection` still selects its OWN graph handle from this
+# client (`db.select_graph(graph_name)`), each SDK still carries its own
+# `_bind_record_tenant` / `_bind_journal` state, and no read result is reused.
+# Two processes never share anything — this is a per-process map.
+#
+# ⛔ THE KEY IS THE FULL ENDPOINT IDENTITY, CREDENTIALS INCLUDED. A pool is
+# authenticated at connect time, so two tenants whose URIs differ only in
+# password must NOT meet on one entry: the second would run its queries on a
+# connection opened with the first's credential. The password is compared by
+# DIGEST so the plaintext is not copied into a second long-lived structure.
+# `db`/protocol/socket bounds are in the key too — a different `db` or a
+# different read bound is a different connection, and reusing one across that
+# difference would silently apply another lane's budget (#2969's property).
+#
+# ⛔ CLOSING A PROJECTION DOES NOT CLOSE A SHARED CONNECTION. `close()` is a
+# pool `disconnect()`, so a per-request close would drop every other in-flight
+# request's socket and restore the defect one request later. The MARKER lives on
+# the CLIENT (`_SHARED_CLIENT_MARKER`), not on the projection: only a client the
+# cache actually published may outlive its projection, so an over-cap (uncached)
+# client keeps the pre-#10893 `close()`. One `atexit` hook drains the map.
+# A caller that genuinely wants the transport torn down
+# (`reset_shared_server_clients()`) is a TEST seam, not a production path.
+#
+# ⛔ THE LOCK IS NEVER HELD ACROSS THE CONSTRUCTOR. `guarded_client(...)` ->
+# `FalkorDB.__init__` -> `Is_Sentinel(conn)` -> `conn.info(section="server")` is
+# a REAL round trip (falkordb 1.6.2 `sentinel.py`), bounded by `socket_timeout`
+# — 10 s by default and 120 s on the eval lane. Holding the lock across it would
+# serialize every host-lane construction in the process behind one slow or
+# unreachable endpoint, including constructions for a DIFFERENT endpoint: a
+# latency fix that introduces a global stall. So the order is: look up under the
+# lock, CONSTRUCT outside it, then publish first-wins under the lock.
+_SHARED_SERVER_CLIENTS: dict[tuple, Any] = {}
+_SHARED_SERVER_LOCK = threading.Lock()
+#: Set on a client the cache PUBLISHED. A projection built on one leaves its
+#: pool open (`close()`), because the pool outlives the request.
+_SHARED_CLIENT_MARKER = "_tortoise_shared_pool"
+#: One exit hook for the whole map, not one per client (`atexit` cannot be
+#: unregistered without keeping the bound callable, and `reset` re-registers).
+_EXIT_HOOK_REGISTERED = False
+#: How many distinct endpoints one process will hold open. A hosted process
+#: serves one graph store; the handful of extra entries are a self-host's
+#: registry/secondary lanes and a test session's private ports. Past the cap a
+#: new endpoint is simply NOT cached (it behaves exactly as before this
+#: change), so the failure mode of an exhausted cache is the old behaviour
+#: rather than an unbounded map of sockets.
+_SHARED_SERVER_CLIENTS_CAP = 16
+
+
+def _credential_digest(password: str | None) -> str:
+    """Stable non-reversible tag for the credential in a cache key."""
+    if not password:
+        return ""
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()[:16]
+
+
+def _shared_server_client_key(host, port, username, password, ssl,
+                              bounds: dict | None = None) -> tuple:
+    """The identity a graph CONNECTION may be reused across (#10893).
+
+    Endpoint + credential + transport configuration. Deliberately NOT the graph
+    name: the graph is selected per projection from the shared client, and
+    including it would restore one connection per tenant graph — the defect.
+
+    ⛔ EVERY COMPONENT MUST BE A STABLE VALUE. The bounds dict carries a live
+    `Retry` OBJECT, whose default `repr` embeds its own memory address: keying
+    on `str()` of it makes the key unique per call, so the cache misses every
+    time and the fix measures as a no-op (measured: 16/16 requests still built
+    a transport). The retry half is therefore reduced to the attributes that
+    define its behaviour, and the numeric bounds are normalised (`None` for the
+    documented unbounded spelling).
+
+    ``bounds`` is passed IN by the caller so the key and the constructor are
+    derived from ONE ``_bounded_server_socket_kwargs()`` read: two reads could
+    straddle an env change and key an entry on bounds the client does not carry.
+    """
+    bounds = dict(_bounded_server_socket_kwargs() if bounds is None else bounds)
+    retry = bounds.pop("retry", None)
+    retry_key = (
+        type(retry).__name__ if retry is not None else "",
+        _retry_attempts(retry),
+        type(getattr(retry, "_backoff", None)).__name__,
+    )
+    return (
+        str(host), int(port), str(username or ""),
+        _credential_digest(password), bool(ssl),
+        tuple(sorted((k, "none" if v is None else str(v))
+                     for k, v in bounds.items())),
+        retry_key,
+    )
+
+
+def _retry_attempts(retry) -> int | None:
+    """The attempt count behind a redis `Retry`, without its repr (#10893).
+
+    redis-py 7.4.1 stores it as `_retries` (measured: `redis/retry.py`), and
+    that is the only producer on this path (`_no_server_retry()`), so the
+    recognised shape is the whole live set. ⛔ WHAT AN UNRECOGNISED SHAPE COSTS,
+    stated rather than advertised as a fail-safe: it returns None, and TWO
+    unknown policies with the same class and backoff class therefore collapse
+    onto ONE key. That is a connection shared under a retry policy it may not
+    have — bounded in practice to the same attempt count, but not a property
+    this function can promise. Widening the key (e.g. `_supported_errors`) would
+    not close it either: an unknown object can differ in ways no attribute list
+    captures, so the honest reading is "one producer, known shape".
+    """
+    for attr in ("_retries", "retries"):
+        value = getattr(retry, attr, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _disconnect_quietly(client) -> None:
+    """Close a shared client at exit, never raising out of an atexit hook."""
+    with contextlib.suppress(Exception):
+        client.close()
+
+
+def _disconnect_all_shared() -> None:
+    """Drain the map and close what it held. The ONE exit hook + the test seam."""
+    with _SHARED_SERVER_LOCK:
+        clients = list(_SHARED_SERVER_CLIENTS.values())
+        _SHARED_SERVER_CLIENTS.clear()
+    for client in clients:
+        _disconnect_quietly(client)
+
+
+def shared_server_client(host, port, *, username=None, password=None,
+                         ssl: bool = False):
+    """The process's graph client for this endpoint — built once, reused.
+
+    Returns a `cypher_guard.guarded_client` instance (the ONE construction
+    seam), so every handle it yields is guarded exactly as a per-request client
+    would be. Concurrent callers get the SAME object: redis-py's pool is
+    thread-safe and hands each command its own connection, which is the point
+    (`ConnectionPool.get_connection`).
+
+    A cache miss past :data:`_SHARED_SERVER_CLIENTS_CAP` returns a FRESH, UNCACHED
+    client — the pre-#10893 behaviour, INCLUDING its ownership: it carries no
+    :data:`_SHARED_CLIENT_MARKER`, so the projection that built it still closes
+    it. (Marking every client shared would leak the uncached ones: no `atexit`
+    hook holds them and `close()` would skip them.) Eviction is not an option —
+    it would close a pool other requests are using.
+
+    ⛔ THE CONSTRUCTOR RUNS OUTSIDE THE LOCK — see the block comment above: it
+    opens a socket and issues an `INFO`. Two racing misses therefore BOTH build
+    a client and one is discarded (`_disconnect_quietly`) — one wasted connect
+    at cold start, against a process-wide stall on every connect.
+    """
+    global _EXIT_HOOK_REGISTERED
+    from falkordb import FalkorDB
+
+    bounds = _bounded_server_socket_kwargs()
+    key = _shared_server_client_key(host, port, username, password, ssl, bounds)
+    with _SHARED_SERVER_LOCK:
+        client = _SHARED_SERVER_CLIENTS.get(key)
+    if client is not None:
+        return client
+
+    client = guarded_client(FalkorDB, host=host, port=port,
+                            username=username, password=password,
+                            ssl=ssl, **bounds)
+    with _SHARED_SERVER_LOCK:
+        winner = _SHARED_SERVER_CLIENTS.get(key)
+        if winner is not None:      # a concurrent miss published first
+            _disconnect_quietly(client)
+            return winner
+        if len(_SHARED_SERVER_CLIENTS) < _SHARED_SERVER_CLIENTS_CAP:
+            setattr(client, _SHARED_CLIENT_MARKER, True)
+            _SHARED_SERVER_CLIENTS[key] = client
+            if not _EXIT_HOOK_REGISTERED:
+                atexit.register(_disconnect_all_shared)
+                _EXIT_HOOK_REGISTERED = True
+        return client
+
+
+def reset_shared_server_clients() -> None:
+    """Close + forget every shared graph connection. TESTS ONLY (#10893).
+
+    Production never calls this: the connections live for the process by
+    design, and the single `atexit` hook is what ends them (it reads the map at
+    EXIT time, so a reset does not need to unregister anything). A test that
+    swaps the store under a fixed port needs the next construction to build a
+    NEW client.
+    """
+    _disconnect_all_shared()
 
 
 # ── #3585: the fail-closed run boundary (R8/R9) ───────────────────────────
@@ -11936,10 +12158,21 @@ class FalkorProjection(
             # that way (ZERO retries, so `socket_timeout` is the wait — see
             # `_no_server_retry`). The eval lane reaches the DB here too, and
             # its 120s read budget must stay 120s, not become ~240s.
-            self.db = guarded_client(FalkorDB, host=host, port=port,
-                                     username=username, password=password,
-                                     ssl=ssl,
-                                     **_bounded_server_socket_kwargs())
+            # #10893: the CONNECTION is process-wide (see
+            # `shared_server_client`). A hosted process builds a fresh
+            # `TortoiseSDK`/`FalkorProjection` per request, so constructing the
+            # client here paid a full transport setup — on the TLS lane,
+            # `create_default_context()` -> `load_default_certs()` re-parsing
+            # the whole system CA bundle — on EVERY request, on the box that
+            # was already CPU-starved. The graph handle below is still
+            # per-projection, and `close()` below leaves a shared pool open.
+            self.db = shared_server_client(host, port, username=username,
+                                           password=password, ssl=ssl)
+            # Only a client the CACHE published outlives this projection. An
+            # over-cap (uncached) client is this projection's to close, exactly
+            # as before #10893 — marking those shared would leak them, since no
+            # exit hook holds them.
+            self._db_shared = bool(getattr(self.db, _SHARED_CLIENT_MARKER, False))
             # Epic #1647 (cycle-3 P0-1): record the host ON THE PROJECTION so
             # wipe_server/session sweep/tripwire read it instead of the raw
             # client (redis-py 8.1.0 has no .host on the client — the host
@@ -23088,8 +23321,17 @@ class FalkorProjection(
             # (a bare `db.close()` now releases the owner record too — see
             # `tortoise.FalkorDB.close`). Host-mode db (no _t_close) keeps
             # the plain close.
-            close = getattr(self.db, "_t_close", None) or self.db.close
-            close()
+            # #10893: a SHARED connection outlives this projection. `close()`
+            # is a pool `disconnect()`, so closing it here would drop every
+            # other in-flight request's socket and rebuild the transport on the
+            # next request — the defect this change removes. The shared pool is
+            # disconnected once, at process exit (`atexit` in
+            # `shared_server_client`). Everything ELSE close() does (the
+            # idempotence flag, the journal/owner registrations, the finalizer)
+            # is unchanged: those are per-projection facts, not transport.
+            if not getattr(self, "_db_shared", False):
+                close = getattr(self.db, "_t_close", None) or self.db.close
+                close()
         except Exception:
             pass
 
