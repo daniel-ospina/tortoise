@@ -118,14 +118,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
-# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 792.8 s (b, c, e, g, h, j) and six at 792.7 s (a, d, f, i, k, l), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
-# packs ten shards at 792.4 s (a, b, d, f, g, h, i, j, k, l) and two at 792.5 s (c, e), so
-# `ceil(792.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.5 = 2.0442) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -180,9 +176,11 @@ version: 1
 #
 # ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE: the pool
-# gains ONE `core` registration over `origin/main` — this PR's
-# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`; the pool is a
-# SET, so its two registrations are ONE member) — and the reverse difference is EMPTY. The three
+# gains ONE `core` registration over `origin/main` — this lane's
+# `tests/test_13989_eviction_arming.py`, the pins for the `#13989` arming measurement — and the
+# reverse difference is EMPTY. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, which
+# the previous spelling of this sentence named as "this PR's" delta, is `main`'s: it is in BOTH
+# pools here, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` (`#14984` / `#15097` /
 # `#11927` merged them with no registration at all, so the required `manifest-integrity` was red on
@@ -196,8 +194,8 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: the pool difference between the two trees re-packs the greedy bins by +0.1 to +0.2 s without
+# they read `six at 792.7 / six at 792.8` here and `two at 792.5 / ten at 792.6` in `main`'s own
+# copy: the ONE added `core` row re-packs the greedy bins by +0.2 s without
 # moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
@@ -3574,15 +3572,6 @@ surfaces:
   # the six cases that need a real graph are `skipif`-guarded on redislite.
   - test_13989_eviction_arming.py
   - test_14853_search_door.py
-  # #15097/#15119: two test modules landed on `main` WITHOUT a registration and
-  # reddened `manifest-integrity` for every open PR (`--integrity` drifted on
-  # exactly these two names). Registered here — `core` is where their subjects
-  # select (`tortoise/navigation.py`, `lifecycle_vocabulary.py`,
-  # `pack_registry.py`, `status_folds.py`, `pipeline.py` are all `core`), so the
-  # registration also makes them RUN on the diffs that can break them rather than
-  # only silencing the drift gate.
-  - test_15097_one_walk.py
-  - test_core_state_decls_11927.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
   # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
   # owner-membership seed, `/internal/provision`, `/v1/organizations`,

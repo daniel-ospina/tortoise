@@ -11,8 +11,6 @@ census has one command:
     uv run python tools/hosted_api_cite_census.py            # human-readable
     uv run python tools/hosted_api_cite_census.py --json     # for a script
     uv run python tools/hosted_api_cite_census.py --pivot 30264
-||||||| parent of a5a468ce50 (fix(13989): re-state the hosted-api cite census at the pivot #15117 moved)
-    uv run python tools/hosted_api_cite_census.py --pivot 30229
     uv run python tools/hosted_api_cite_census.py --check    # exit 1 when a note is stale
     uv run python tools/hosted_api_cite_census.py --refresh  # re-state every figure in place
 
@@ -168,8 +166,6 @@ _CITE_CANDIDATE_RE = r"[[:alnum:]_.-]*hosted_api\.py:[0-9]+"
 #: `test_the_census_sees_and_restates_its_own_fallback_pivot` reds on the pre-row
 #: table (it exited 0 there).
 DEFAULT_PIVOT = 30264
-||||||| parent of a5a468ce50 (fix(13989): re-state the hosted-api cite census at the pivot #15117 moved)
-DEFAULT_PIVOT = 30229
 
 _SCORECARD = "tortoise/activation_scorecard.py"
 _HOSTED = "tortoise/hosted_api.py"
