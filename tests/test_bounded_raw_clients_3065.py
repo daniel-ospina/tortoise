@@ -756,8 +756,12 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
                        else [node.target])
             if any(_target_binds(target, name) for target in targets):
                 return True
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension,
-                               ast.NamedExpr)):
+        # ⛔ NOT `ast.comprehension` (re-review, MEASURED): a comprehension target binds in the
+        # comprehension's OWN implicit scope, so a nested `def` whose only "binding" is
+        # `[0 for socket_kwargs in [{}]]` still reads OUR dict — exempting it certified BOUNDED
+        # while the constructor received `{'host': 'h'}` with the bound stripped. A `for`/walrus in
+        # the SAME scope really does bind, so those stay.
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.NamedExpr)):
             if _target_binds(node.target, name):
                 return True
         elif isinstance(node, ast.ExceptHandler):
@@ -870,8 +874,12 @@ def _nested_scope_binds(scope: ast.AST, name: str) -> bool:
                 (args.kwarg is not None and args.kwarg.arg == name):
             return True
     # ⛔ A DECLARATION IS NOT A BINDING (review delta, MEASURED — it REGRESSED a refusal).
-    # `nonlocal name` / `global name` ANNOUNCES that the name refers to the ENCLOSING (or module)
-    # binding, so an `Assign` under that declaration writes OUR dict rather than creating a local.
+    # `nonlocal name` ANNOUNCES that the name refers to the ENCLOSING binding, so an `Assign` under
+    # it writes OUR dict rather than creating a local. ⛔ ONLY `nonlocal`, NOT `global` (re-review,
+    # MEASURED): a nested `global name` binds the MODULE name, and our dict is an enclosing
+    # FUNCTION local for this predicate to have accepted it at all, so that shape cannot mutate what
+    # we spread — including it was a false block, and the re-review measured the constructor
+    # receiving the bound dict intact.
     # Counting the Assign as a local bind exempted exactly the one nested shape that provably
     # mutates what we spread:
     #
@@ -884,7 +892,7 @@ def _nested_scope_binds(scope: ast.AST, name: str) -> bool:
     # The own-scope arm already refuses this declaration (`replaceable from another scope`); this
     # is the same fact one scope in, and the transitive nested rule must not exempt it.
     for node in _own_scope_nodes(scope):
-        if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+        if isinstance(node, ast.Nonlocal) and name in node.names:
             return False
     for node in _own_scope_nodes(scope):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
@@ -892,8 +900,11 @@ def _nested_scope_binds(scope: ast.AST, name: str) -> bool:
                        else [node.target])
             if any(_target_binds(target, name) for target in targets):
                 return True
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension,
-                               ast.NamedExpr)):
+        # ⛔ NOT `ast.comprehension` (re-review, MEASURED): a comprehension target binds in
+        # the comprehension's OWN implicit scope, so a nested `def` whose only "binding" is
+        # `[0 for socket_kwargs in [{}]]` still reads OUR dict — exempting it certified
+        # BOUNDED while the constructor received `{'host': 'h'}` with the bound stripped.
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.NamedExpr)):
             if _target_binds(node.target, name):
                 return True
         elif isinstance(node, (ast.With, ast.AsyncWith)):
@@ -1702,6 +1713,12 @@ _BOUND_REFUSALS = (
      "a `nonlocal` REBIND"),
     ("    def give():\n        return socket_kwargs\n    g = give()\n"
      "    g.pop('socket_timeout', None)\n", "a nested RETURN escape"),
+    # ⛔ A COMPREHENSION TARGET IS NOT A BINDING OF THIS SCOPE (re-review, MEASURED): Python binds it
+    # in the comprehension's own implicit scope, so the nested body still reads OUR dict — and this
+    # row is why `ast.comprehension` is not in `_nested_scope_binds`' census.
+    ("    def g():\n        [0 for socket_kwargs in [{}]]\n"
+     "        socket_kwargs.pop('socket_timeout', None)\n    g()\n",
+     "a COMPREHENSION target that does not bind, followed by a sink"),
 )
 
 
