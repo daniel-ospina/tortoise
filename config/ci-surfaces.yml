@@ -173,7 +173,7 @@ version: 1
 # pre-`#14911` `six at 789.9 / six at 790.0`, and the `ten at 791.3 / two at 791.2` and
 # `ten at 791.1 / two at 791.2` this block stated before these registrations re-packed the bins —
 # NONE of which describes this tree, and a carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
+# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
@@ -210,8 +210,7 @@ version: 1
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is EMPTY IN BOTH DIRECTIONS — the three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
-# `#14916`'s one `api` row plus its four retirements are all `main`'s now. That is the ONE statement
-# of this head's delta in this block.
+# `#14916`'s one `api` row plus its four retirements are all `main`'s now.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
 # base `5ab9f09aece` it gained THREE `core` registrations —
 # `tests/test_14984_certified_census.py`, plus `tests/test_15097_one_walk.py` and
@@ -304,7 +303,7 @@ version: 1
 # cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
 # same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE is
 # identical across the recent spellings while the HEADROOM is not: `2.05` for the 791.x/792.0
-# readings, `2.04` here (`27 / (792.6 / 60)` = 2.0439), and coarser on the older, slower-pool era —
+# readings and `2.04` here (the graded ratio stated above is the derivation), and coarser on the older, slower-pool era —
 # so the pairing is stated, never assumed from the rounded minute.
 # ⛔ No pool SIZE is restated BY THIS RE-DERIVATION, and the reason is a recorded ruling rather
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
@@ -368,7 +367,7 @@ version: 1
 # `#14726`'s dual registration, `tests/test_own_site_fragment_targets.py` row in
 # `durations`, on `core` AND `onboarding`, and `#14304`'s
 # `tests/test_relation_orientation_14304.py` row in `durations` (`core`). ⛔ NO emission is restated
-# HERE: the merged tree's partition is the re-derivation above (#14723's
+# HERE: this tree's partition is the re-derivation above (#14723's
 # `tests/test_14691_structure_evidence.py` is in the pool as the fold's row, and this lane's own row
 # is in it too), and this list is the rows it carries — a second spelling of the bins is the splice
 # this block refuses.
@@ -627,7 +626,7 @@ version: 1
 # `a0cea31078`…`0204a219aa90` line differs from both bases before it, and those two differ from each
 # other — so no carried copy
 # can be right about the tree being folded, which is why neither side is picked: both are DELETED
-# and the re-derivation above is computed with `--emit-push-matrix` on the merged tree. Each
+# and the re-derivation above is computed with `--emit-push-matrix` on this tree. Each
 # earlier fold's figures live on the commit that measured them (`git log`), which is where a
 # spliced copy belongs.
 # ⛔ NO WINDOW IS STATED HERE, and the reason is a measurement: "the folds after `a0cea310786d`
