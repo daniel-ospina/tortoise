@@ -1,0 +1,415 @@
+"""#14919 — the REST ingest door, and the tenant rule that makes it safe.
+
+The door exists so `tortoise_ingest` can be dropped: #11609's 2026-11-12 ruling
+REMOVES everything outside the approved 27, and the only reason this one door
+survived lane P12 is that its only product caller (`tools/curate_graph.py`) reaches
+it over the MCP wire from outside the server. The destination the ruling wanted is
+`POST /v1/graphs/{graph_id}/ingest` (owner-authored #14919, option 1).
+
+What each test FAILS ON:
+
+* **the write contract** — the route performs the SAME write the door did:
+  `TortoiseSDK.write_knowledge_batch` → `_ingest`, with bulk granularity and
+  content-hash dedup. A re-send folds instead of duplicating.
+* **the tenant rule (P0)** — a per-graph write files the record under the SAME
+  `(org_id, graph_id)` it wrote, resolved from the TARGET and scope-limited to the
+  caller's org. ⛔ The naive version of this is silently wrong: `graph_metadata`
+  mints the literal `"default"` in the `graph_id` field and `record_tenant_for`'s
+  sentinel refusal guards `default_graph_id` ONLY, so the raw row yields
+  `("o", "default")` — a pair the record's FK cannot satisfy. That leg is asserted
+  first (it documents the footgun), then the route is asserted to return the REAL
+  id.
+* **cross-tenant refusals** — a graph-bound credential naming a sibling graph, and
+  a credential naming another org's graph, are both refused before any write, with
+  a fixable third part (`docs/ax/ax-principles.md` rule 2).
+* **no tenant from the body** — `{"org_id": …}` / `{"graph": …}` are refused, not
+  ignored.
+* **the refusal contract** — a Phase-2 partial commit answers 409 carrying the
+  `batch_id`; an out-of-vocabulary body answers 422 naming what to send.
+
+Runnable with:
+    uv run python tools/test_lane.py run -- tests/test_14919_rest_ingest.py -v
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import pytest
+from fastapi.testclient import TestClient
+
+import tortoise.hosted_api as ha
+from tests._http_fixtures import patched_tortoise_sdk
+from tests.fake_control_plane import FakeControlPlane
+from tests.test_export_delete import _close_seed_sdks, _enable_supabase
+
+TEAM = "team-14919"
+OTHER_TEAM = "team-14919-other"
+DEFAULT_ID = "g_14919default01"
+CUSTOM_ID = "g_14919custom002"
+FOREIGN_ID = "g_14919foreign003"
+
+_ORG = {
+    "id": TEAM, "name": "Ingest Org", "tier": "free",
+    "max_users": 5, "max_graphs": 5, "graph_size_cap": 500000,
+    "max_points": 100000, "max_sessions": None, "ops_allowance": None,
+    "graph_name": f"org_{TEAM}",
+}
+_OTHER_ORG = {**_ORG, "id": OTHER_TEAM, "name": "Other Org",
+              "graph_name": f"org_{OTHER_TEAM}"}
+
+
+def _graph_row(org_id: str, gid: str, kind: str, namespace: str) -> dict:
+    return {"id": gid, "org_id": org_id, "name": f"{gid}-name", "kind": kind,
+            "namespace": namespace, "status": "active", "recording": None}
+
+
+def _seed(fake: FakeControlPlane) -> None:
+    fake.seed("organizations", [dict(_ORG), dict(_OTHER_ORG)])
+    fake.seed("graphs", [
+        _graph_row(TEAM, DEFAULT_ID, "default", f"org_{TEAM}"),
+        _graph_row(TEAM, CUSTOM_ID, "custom", f"org_{TEAM}_{CUSTOM_ID}"),
+        _graph_row(OTHER_TEAM, FOREIGN_ID, "custom",
+                   f"org_{OTHER_TEAM}_{FOREIGN_ID}"),
+    ])
+
+
+def _credential(**over) -> dict:
+    """An org-wide, full-access key for TEAM — what `curate_graph` ships with."""
+    ctx = {"org_id": TEAM, "key_id": "k-14919", "scopes": [],
+           "legacy_full_access": True, "delegation_depth": None,
+           "tier": "free", "max_points": 100000, "max_sessions": None,
+           "graph_id": None}
+    ctx.update(over)
+    return ctx
+
+
+@pytest.fixture
+def sb(monkeypatch):
+    """Supabase-mode TestClient: fake control plane + a temp embedded graph."""
+    from tests._http_fixtures import quiesce_testclient_background_work
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    quiesce_testclient_background_work(monkeypatch)
+    fake = FakeControlPlane({"organizations": [], "api_keys": [],
+                             "org_memberships": [], "invitations": [],
+                             "graphs": []})
+    _enable_supabase(monkeypatch, fake)
+    _seed(fake)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = os.path.join(tmpdir, "ingest.db")
+        with patched_tortoise_sdk(db_path):
+            try:
+                with TestClient(ha.app) as tc:
+                    yield tc, fake
+            finally:
+                _close_seed_sdks()
+
+
+@pytest.fixture
+def reg(monkeypatch):
+    """Registry (self-host) lane: no control plane, so no `public.graphs` rows.
+
+    The tenant question is different there — the registry graph id is a Falkor
+    node id the record's FK cannot hold — so the route must write and bind NO
+    record tenant (the declared single-tenant pair, if any, stays in charge).
+    """
+    from tests._http_fixtures import quiesce_testclient_background_work
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    for var in ("SUPABASE_URL", "SUPABASE_SERVICE_KEY",
+                "SUPABASE_SERVICE_ROLE_KEY", "TORTOISE_CONTROL_PLANE"):
+        monkeypatch.delenv(var, raising=False)
+    quiesce_testclient_background_work(monkeypatch)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with patched_tortoise_sdk(os.path.join(tmpdir, "reg.db")):
+            try:
+                with TestClient(ha.app) as tc:
+                    yield tc
+            finally:
+                _close_seed_sdks()
+
+
+@pytest.fixture(autouse=True)
+def _clear_overrides():
+    yield
+    ha.app.dependency_overrides.pop(ha.get_current_org, None)
+
+
+def _as(credential: dict) -> None:
+    ha.app.dependency_overrides[ha.get_current_org] = lambda: credential
+
+
+def _bundle(content: str = "a curated statement", **extra) -> dict:
+    return {"points": [{"kind": "statement", "content": content, **extra}]}
+
+
+def _capture_tenant(monkeypatch) -> list[dict]:
+    """Record what the route handed the tenancy resolver, and what came back.
+
+    Three things are observed per call, and each catches a DIFFERENT defect:
+
+    * `resolved` — the `graph_id`/`graph_namespace` handed to `_data_sdk`. This is
+      the pair `record_tenant_for` reads, so a resolver that passes the `"default"`
+      SENTINEL reds HERE even if a downstream ownership check would later refuse
+      the request for an unrelated reason (it does: `_assert_graph_owned` 404s a
+      sentinel id — which is defence in depth, not this rule).
+    * `tenant` — `sdk._record_tenant`, the BY-VALUE carrier the write runs under.
+    * `graph` — `sdk._graph_name`, the physical graph opened.
+    """
+    seen: list[dict] = []
+    real = ha._data_sdk
+
+    def _wrapped(org: dict):
+        sdk = real(org)
+        seen.append({"resolved": (org.get("graph_id"), org.get("graph_namespace")),
+                     "tenant": sdk._record_tenant,
+                     "graph": sdk._graph_name})
+        return sdk
+
+    monkeypatch.setattr(ha, "_data_sdk", _wrapped)
+    return seen
+
+
+# ── 1. The write contract ──────────────────────────────────────────────────
+
+def test_the_route_writes_the_same_bundle_the_door_did(sb):
+    """A bulk write lands, returns the SDK envelope, and dedups on a re-send."""
+    tc, _fake = sb
+    _as(_credential())
+    first = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                    json={"bundle": _bundle(), "granularity": "bulk",
+                          "promotion_policy": "auto"})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    # The SDK's own envelope crosses the wire verbatim.
+    for key in ("granularity", "batch_id", "created", "deduped", "ids", "nudges"):
+        assert key in body, (key, sorted(body))
+    assert body["granularity"] == "bulk"
+    assert body["created"]["points"] == 1, body["created"]
+    # The target echoes the REAL id — never the display sentinel.
+    assert body["target_graph_id"] == CUSTOM_ID
+    assert body["target_graph_id"] != "default"
+
+    # Content-hash dedup is preserved: the same point folds, it does not append.
+    again = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                    json={"bundle": _bundle(), "promotion_policy": "auto"})
+    assert again.status_code == 200, again.text
+    assert again.json()["created"]["points"] == 0, again.json()["created"]
+    assert again.json()["deduped"]["points"] == 1, again.json()["deduped"]
+
+
+def test_the_default_graph_is_addressed_by_the_sentinel_the_list_publishes(sb):
+    """`graph_id="default"` is accepted (the list surface publishes it) and the
+    response still names the row's real id."""
+    tc, _fake = sb
+    _as(_credential())
+    r = tc.post("/v1/graphs/default/ingest",
+                json={"bundle": _bundle("point in the default graph"),
+                      "promotion_policy": "auto"})
+    assert r.status_code == 200, r.text
+    assert r.json()["target_graph_id"] == DEFAULT_ID
+
+
+# ── 2. The tenant rule — P0 ────────────────────────────────────────────────
+
+def test_the_naive_row_tenant_is_the_footgun_this_route_must_not_reproduce(sb):
+    """The reason the route resolves before it files — asserted, not assumed.
+
+    `record_tenant_for` reads the CREDENTIAL. Hand it the row the graph LIST
+    built and the answer is `(org, "default")`: the sentinel is refused in the
+    `default_graph_id` arm ONLY, so this pair passes the guard and then cannot
+    satisfy the record's `(org_id, graph_id) -> public.graphs` FK. If this ever
+    stops being true, the resolver below may be simplified — but not until.
+    """
+    from tortoise.mcp_auth import resolve_graph_target
+    from tortoise.record_writer import record_tenant_for
+    from tortoise.supabase_control import graph_metadata
+
+    _tc, fake = sb
+    rows = graph_metadata(fake, TEAM)
+    default_row = resolve_graph_target(TEAM, "default", rows=rows)
+    assert default_row["graph_id"] == "default"
+    assert default_row["stable_id"] == DEFAULT_ID
+    assert record_tenant_for(default_row, control_plane_ids=True) == (TEAM, "default")
+
+
+def test_the_record_tenant_is_the_target_graphs_real_id(sb, monkeypatch):
+    """The route files under `(credential org, target's REAL id)` — for both a
+    named graph and the default one."""
+    tc, _fake = sb
+    seen = _capture_tenant(monkeypatch)
+    _as(_credential())
+
+    assert tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                   json={"bundle": _bundle("t1"), "promotion_policy": "auto"}).status_code == 200
+    assert seen[-1]["resolved"] == (CUSTOM_ID, f"org_{TEAM}_{CUSTOM_ID}"), seen[-1]
+    assert seen[-1]["tenant"] == (TEAM, CUSTOM_ID), seen[-1]
+    assert seen[-1]["graph"] == f"org_{TEAM}_{CUSTOM_ID}", seen[-1]
+
+    assert tc.post("/v1/graphs/default/ingest",
+                   json={"bundle": _bundle("t2"), "promotion_policy": "auto"}).status_code == 200
+    # ⛔ THE SENTINEL NEVER REACHES THE RECORD — not in what the resolver handed
+    # on, and not in the tenant the write ran under.
+    assert seen[-1]["resolved"] == (DEFAULT_ID, f"org_{TEAM}"), seen[-1]
+    assert seen[-1]["tenant"] == (TEAM, DEFAULT_ID), seen[-1]
+    assert seen[-1]["tenant"][1] != "default", seen[-1]
+    assert seen[-1]["graph"] == f"org_{TEAM}", seen[-1]
+
+
+def test_a_graph_bound_credential_cannot_write_a_sibling_graph(sb, monkeypatch):
+    """The key's own graph or nothing — a sibling in the SAME org is refused."""
+    tc, _fake = sb
+    seen = _capture_tenant(monkeypatch)
+    _as(_credential(graph_id=CUSTOM_ID,
+                    graph_namespace=f"org_{TEAM}_{CUSTOM_ID}"))
+
+    r = tc.post(f"/v1/graphs/{DEFAULT_ID}/ingest",
+                json={"bundle": _bundle("cross-graph")})
+    assert r.status_code == 404, r.text
+    assert r.json()["detail"]["error_code"] == "GRAPH_NOT_FOUND"
+    # Refused BEFORE any SDK was opened, so nothing could have been written.
+    assert not seen
+
+    ok = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                 json={"bundle": _bundle("own graph"), "promotion_policy": "auto"})
+    assert ok.status_code == 200, ok.text
+    assert seen[-1]["tenant"] == (TEAM, CUSTOM_ID)
+
+
+def test_another_orgs_graph_is_not_found_never_written(sb, monkeypatch):
+    """The org comes from the credential: naming a foreign graph is a 404, and
+    the refusal does not widen onto anything."""
+    tc, _fake = sb
+    seen = _capture_tenant(monkeypatch)
+    _as(_credential())
+    r = tc.post(f"/v1/graphs/{FOREIGN_ID}/ingest",
+                json={"bundle": _bundle("foreign")})
+    assert r.status_code == 404, r.text
+    assert not seen
+
+
+# ── 3. The body cannot name a tenant ───────────────────────────────────────
+
+@pytest.mark.parametrize("field", ["org_id", "graph", "graph_id", "tenant"])
+def test_a_tenant_or_target_in_the_body_is_refused_not_ignored(sb, field):
+    """pydantic's default `extra="ignore"` would make this a silent drop; the
+    model forbids it, and the refusal says what to send."""
+    tc, _fake = sb
+    _as(_credential())
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                json={"bundle": _bundle(), field: "attacker-chosen"})
+    assert r.status_code == 422, (field, r.status_code, r.text)
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "INVALID_INGEST_BODY"
+    assert detail["fix"], "a refusal needs a fixable third part"
+
+
+@pytest.mark.parametrize("field,value,code", [
+    ("granularity", "everything", "INVALID_GRANULARITY"),
+    ("promotion_policy", "instant", "INVALID_PROMOTION_POLICY"),
+])
+def test_an_out_of_vocabulary_option_names_the_vocabulary(sb, field, value, code):
+    tc, _fake = sb
+    _as(_credential())
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                json={"bundle": _bundle(), field: value})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == code
+    assert detail["fix"]
+
+
+# ── 4. The refusal contract ────────────────────────────────────────────────
+
+def test_an_oversized_body_is_refused_with_the_knob_that_raises_it(sb, monkeypatch):
+    """The cap is the handler's (the path is parameterised, so the middleware's
+    EXACT-path table cannot express it) and the refusal names the setting."""
+    tc, _fake = sb
+    _as(_credential())
+    monkeypatch.setattr(ha, "_batch_cap_bytes", lambda: 2048)
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                json={"bundle": _bundle("x" * 4096)})
+    assert r.status_code == 413, r.text
+    assert "TORTOISE_BATCH_MAX_INLINE_BYTES" in r.text
+
+
+def test_a_partial_commit_is_a_409_that_carries_the_batch_id(sb, monkeypatch):
+    """Phase 2 is NOT atomic. Reporting it as a clean 4xx would hide a
+    half-written bundle, so the refusal says so and names the re-send."""
+    from tortoise.exceptions import Phase2Error
+    from tortoise.sdk import TortoiseSDK
+
+    tc, _fake = sb
+    _as(_credential())
+
+    def _boom(self, bundle, granularity="bulk", *, promotion_policy="gated"):
+        raise Phase2Error("connection write failed after points", batch_id="b-14919")
+
+    monkeypatch.setattr(TortoiseSDK, "write_knowledge_batch", _boom)
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                json={"bundle": _bundle()})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "INGEST_PARTIAL_COMMIT"
+    assert detail["batch_id"] == "b-14919"
+    assert detail["fix"]
+
+
+def test_a_phase_one_violation_writes_nothing_and_lists_every_violation(sb):
+    """Phase-1 validation is the atomic half: zero mutation, all violations."""
+    tc, _fake = sb
+    _as(_credential())
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                json={"bundle": {"points": [{"content": ""}],
+                                 "connections": [{"from": "nope", "to": "nah",
+                                                  "relation": "about"}]},
+                      "promotion_policy": "auto"})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "ERR_BUNDLE_INVALID"
+    assert detail["violations"], detail
+    assert detail["fix"]
+    # Nothing landed: the graph holds none of the refused bundle.
+    sdk = ha._make_sdk(graph_name=f"org_{TEAM}_{CUSTOM_ID}")
+    try:
+        rows = sdk._get_proj().g.query("MATCH (p:Point) RETURN count(p)").result_set
+        assert rows[0][0] == 0, rows
+    finally:
+        sdk.close()
+
+
+# ── 5. The registry (self-host) lane: the same route, no record FK ─────────
+
+def test_the_route_works_in_the_registry_lane_without_a_record_tenant(reg, monkeypatch):
+    """Self-host has no `public.graphs` row, so there is no FK to file under —
+    the route must NOT bind one (binding the registry graph id would displace a
+    correctly declared single-tenant pair with a value the FK cannot satisfy)."""
+    seen = _capture_tenant(monkeypatch)
+    _as(_credential())
+
+    sdk = ha._make_sdk(namespace="registry")
+    try:
+        # The quota lane reads limits off the org's `:Team` node; a graph with
+        # no owning org is refused before any write (#310), so both are seeded.
+        sdk._get_registry().query(
+            "CREATE (t:Team {id:$tid, tier:'free', max_points:100000, max_users:5, "
+            "max_graphs:5, max_api_keys:5, max_sessions:null})",
+            params={"tid": TEAM})
+        sdk._get_registry().query(
+            "CREATE (g:Graph {id:$gid, org_id:$tid, name:'reg', kind:'custom', "
+            "namespace:$ns, status:'active'})",
+            params={"gid": CUSTOM_ID, "tid": TEAM,
+                    "ns": f"org_{TEAM}_{CUSTOM_ID}"})
+    finally:
+        sdk.close()
+
+    r = reg.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+                 json={"bundle": _bundle("registry lane"),
+                       "promotion_policy": "auto"})
+    assert r.status_code == 200, r.text
+    assert r.json()["created"]["points"] == 1, r.json()
+    assert seen[-1]["tenant"] is None, seen[-1]
