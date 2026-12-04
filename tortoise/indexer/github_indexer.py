@@ -149,6 +149,7 @@ from tortoise.live import (
 from tortoise.pipeline import (
     CORE_WORK_ITEM_PIPELINE,
     CORE_WORK_ITEM_PIPELINE_KEY,
+    _same_kind,
 )
 from tortoise.quota import QuotaCheckError, QuotaExceededError
 from tortoise.sdk import (  # #5475: a refused kind fails the RUN
@@ -331,7 +332,7 @@ def _row_is_frozen(status, outdated) -> bool:
     ⚠️ The invariant is "the CLOSING direction has no live holder", NOT "no
     writer can clear it" — the stronger claim is false. A coherent un-supersede
     (``update_entity(obj, status='live', supersededBy=None, supersededAt=None)``,
-    admitted at ``sdk.py:57350-57359`` — the NOT MONOTONE exception, documented
+    admitted at ``sdk.py:57614-57623`` — the NOT MONOTONE exception, documented
     at ``cache_projection.py:811``) DOES clear ``superseded``, and this read
     resumes the moment it does because the answer is derived from the stored row
     and never cached. What ``_upsert_object`` guarantees is narrower and is the
@@ -363,7 +364,7 @@ def _row_is_frozen(status, outdated) -> bool:
     # refuse it at intake (`lifecycle_vocabulary.py:279-286`, reached from S0's
     # `_read_caller_status` on both the update and create paths). It is kept readable
     # because rows persist — `lifecycle_vocabulary.py:263-264` records the history
-    # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py:57198-57200`
+    # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py:57462-57464`
     # enumerates the routes from the other side (a pre-fix SDK, a raw Cypher producer, a
     # JSONL replay of either) — and this repo deliberately keeps readers wider than its
     # doors (`live.py:100-108`). ⛔ Deliberately NOT citing the individual `sdk.py` call
@@ -420,7 +421,9 @@ def _declared_stage_slot(pipeline_key, stage_id) -> str | None:
     F2, and restoring the fallback reintroduces the `-reopened` loop. A row whose
     id resolves to no slot by declaration is one of `apply_stage_fold`'s two
     refusals (`cross-pipeline`, `unresolvable-current-stage`), so the reader
-    answers `None`.
+    answers `None`. ⚠️ "Resolves by declaration" goes through the SAME predicate
+    the fold binds with (``_same_kind``), so a casing variant the fold admits is
+    not one of those refusals and must not answer `None` here (#15215).
 
     ⚠️ A FALSY id (`''`) is a third case and not a refusal at all:
     `apply_stage_fold`'s `if cur_id:` (`pipeline.py:490`) SKIPS the IDENTITY
@@ -446,12 +449,23 @@ def _declared_stage_slot(pipeline_key, stage_id) -> str | None:
     # code, and says so.
     key = str(pipeline_key or "")
     if key:
-        decl = _PIPELINE_DECLS.get(key)
-        if decl is None:
+        # ⛔ THE LOOKUP ASKS THE WRITER'S PREDICATE, NOT BYTE EQUALITY (#15215). A
+        # stored `core:WorkItem` (or `WorkItem`, or `workitem`) IS the connector
+        # pipeline to `apply_stage_fold`, which guards with `_same_kind`
+        # (`pipeline.py:1381`) — so a byte-exact `.get(key)` answered `None` for a
+        # row the fold had just CLOSED, and the caller's "no opinion" arm silently
+        # dropped every transition on it, for ever. That is the same `[0,0,0]`
+        # shape this function exists to remove (#13289 F4), one casing over: a
+        # reader may never be narrower than the writer it reconciles against.
+        # A PACK key is still no opinion here — `_same_kind` is bounded by
+        # `CORE_ALIASED_KINDS`, so `venture:deal` and every other pack casing
+        # answer False and fall to the `None` below, exactly as before.
+        if not _same_kind(key, CORE_WORK_ITEM_PIPELINE_KEY):
             # The docstring above promises no guessing, and this is what that
             # costs: no opinion on this arm. The caller does NOT fall back to the
             # prop when a `stageId` is present (F4) — it answers `None`.
             return None
+        decl = _PIPELINE_DECLS.get(CORE_WORK_ITEM_PIPELINE_KEY)
     else:
         # An ABSENT key falls back to the CONNECTOR's own declaration, because
         # that is the only pipeline a fold can put on an indexed issue Object — a
@@ -1353,7 +1367,7 @@ class GitHubIndexer:
         and `"closed"` where there is no position unless the word maps to `open`
         (`_row_is_frozen` — the close fold is unreachable for them, the reopen fold
         is not). "Written once and never cleared" was the earlier, WRONG summary:
-        a coherent un-supersede does clear `superseded` (`sdk.py:57350-57359`). Answering `"closed"` there was the fix's own regression:
+        a coherent un-supersede does clear `superseded` (`sdk.py:57614-57623`). Answering `"closed"` there was the fix's own regression:
         it is a SUPERSET of the fold's guard set, and a superset re-fires exactly
         as a subset does.
         """
@@ -1405,7 +1419,7 @@ class GitHubIndexer:
         # `deprecated`) on an issue that stays OPEN on GitHub: `[1, 1, 1]` before
         # this arm.
         # ⚠️ "While set", not "for ever": a coherent un-supersede DOES clear
-        # `superseded` (`sdk.py:57350-57359`; the NOT-MONOTONE bullet at
+        # `superseded` (`sdk.py:57614-57623`; the NOT-MONOTONE bullet at
         # `cache_projection.py:811`), so the earlier "permanent" wording was one claim
         # too strong. It does not weaken the answer: this read derives from the
         # STORED row, so it resumes on the write that clears the word, and until
@@ -1651,8 +1665,8 @@ class GitHubIndexer:
         # Cost, stated: the shape the bug was measured on (a falsy marker on a LIVE
         # position, the row every props door can produce — `update_knowledge(id,
         # isClosed=0)` stores the integer verbatim: `update_knowledge`
-        # (`sdk.py:23295-23470`) relays through `_update_entity_any` to
-        # `_update_entity`, whose per-label `SET n += $props` (`sdk.py:57865`)
+        # (`sdk.py:23361-23536`) relays through `_update_entity_any` to
+        # `_update_entity`, whose per-label `SET n += $props` (`sdk.py:58129`)
         # applies the caller's props unchanged — `isClosed` is no reserved name, so
         # nothing coerces it) then records NO transition at all: `prev_state is None`
         # gates the mint off and nothing repairs the marker, so nothing re-fires.
