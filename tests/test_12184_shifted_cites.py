@@ -161,9 +161,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # review measured the earlier cut of this paragraph false rather than reading it. It claimed
     # `main` was ~80 short of its own tree and cited `:37815` as what `main`'s table named; measured,
     # `main`'s own copy of THIS file already pins `38395`/`38437`/`37895`/`37926` (its rows 178, 179,
-    # 198, 199 — `git show origin/main:tests/test_12184_shifted_cites.py`), `tortoise/sdk.py` is
-    # byte-identical on both sides (`git diff --stat origin/main...HEAD -- tortoise/sdk.py` is empty)
-    # and `:37815` in `main`'s `sdk.py` is unrelated prose (`# (`[src, src]`…`). `main`'s tables
+    # 198, 199 — `git show origin/main:tests/test_12184_shifted_cites.py`), and NO `sdk.py` LINE
+    # MOVED — `git diff --numstat origin/main...HEAD -- tortoise/sdk.py` is `2 2`, and BOTH hunks are
+    # comment-cite rewrites this PR made (`:3493`→`:3528`, `:4545`→`:4580), so the file is NOT
+    # byte-identical: an earlier cut of this sentence claimed it was and quoted the `--stat` that
+    # refutes it (2 insertions, 2 deletions) — a round-9 review measured that. `:37815` in
+    # `main`'s `sdk.py` is unrelated prose (`# (`[src, src]`…`). `main`'s tables
     # were made whole by `#15189` BEFORE this branch merged it, which is why nothing moved here.
     # What DID move at this merge is the `mcp_server.py` pair (+34, below); no `sdk.py` address did.
     # ⛔ These SEVEN pairs are the addresses the table carried BEFORE the `#15076`/`#15109` fold →
@@ -172,8 +175,10 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # by adding a constant, and this branch adds NO `sdk.py` line at any of them (`_whole_limit`,
     # cited above as this branch's, is `main`'s at `:14287`): 37764→37895, 37795→37926,
     # 38244→38375, 38263→38394, 38284→38415, 38264→38395, 38306→38437.
-    # ⛔ The LEFT-hand value is the PRE-fold address, superseded by that fold; it lives nowhere on
-    # this tree (`37764` occurs in no file here) and was never what the TABLE carried at the fold —
+    # ⛔ The LEFT-hand value is the PRE-fold address, superseded by that fold; it survives here only
+    # inside this comment (measured: `rg -n 'sdk\.py:37764'` → 0; the bare token also occurs in a
+    # commit hash in `docs/runbook/4408-branch-reaper.md`, which is why the narrow pattern is the
+    # one to quote) and was never what the TABLE carried at the fold —
     # at `c54317769ed5` the table already read `38315`/`38357`/`37815`/`37846`/`38295`/`38314`/`38335`,
     # and the left column survives only inside that commit's own superseded-values paragraph
     # (measured). A round-8 review caught an earlier cut naming that commit as the baseline for these

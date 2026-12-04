@@ -13278,38 +13278,63 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
 #: fixed-width assertion: any of `not` / `never` / `no longer` / `isn't` / `aren't` / `n't` / `non-`
 #: inside that window makes the phrase a NEGATION, not a zero-delta claim.
 _IDENTICAL_TO_MAIN_RE = re.compile(r"identical\s+to\s+`main`'s", re.IGNORECASE)
-#: ⛔ CLAUSE-BOUND, not a trailing window (#15138 round 8, P2). Round 7 filtered the ~24 characters
-#: before the phrase for a negation WORD, which fails in BOTH directions, each measured: a negation
-#: belonging to the previous clause made a POSITIVE claim read as negated ("the durations are not
-#: different — identical to `main`'s", "not fewer, they are identical …"), and three natural
-#: negations were absent from the enumeration ("cannot be identical", "nothing like identical",
-#: "hardly identical"). So the window is cut at the last clause boundary and only the FINAL segment
-#: is tested, and the alternation carries the possibility-negations as well as the copula ones.
-_CLAUSE_BREAK_RE = re.compile(r"[,;:—–]|\b(?:but|yet|however|while|whereas|although)\b", re.IGNORECASE)
-_NEGATION_BEFORE_RE = re.compile(
-    r"\b(?:not|never|none|null|nothing|hardly|barely|scarcely|no\s+longer|no\s+way|"
-    r"cannot|can\s+not|is\s*n[o']?t|are\s*n[o']?t|was\s*n[o']?t|"
-    r"isn't|aren't|wasn't|n't)\b"
-    r"|\bnon-$", re.IGNORECASE)
+#: ⛔ NEGATION IS DECIDED BY STRUCTURE, not by enumerating spellings (#15138 rounds 7-9).
+#: Three rounds of widening this taught the same lesson, each measured: a lookbehind enumerated
+#: `NOT`/`not` and false-blocked `NEVER identical` / `isn't identical` / `not byte-identical`; a
+#: trailing window then false-blocked `cannot` / `nothing like` / `hardly` AND false-ACCEPTED
+#: "the durations are not different — identical to `main`'s"; a clause boundary then false-blocked
+#: `by no means` / `far from` / `anything but` and a negator severed from its phrase by a
+#: parenthetical ("not — as measured — identical"). Enumerating the next word is how this loop
+#: continues, so the rule below is structural:
+#:
+#:   a negation token in the SAME SENTENCE before the phrase is a NEGATION of the phrase unless the
+#:   text between the token and the phrase carries a PREDICATE of its own — in which case the token
+#:   negates THAT clause and the `identical` is a positive restatement.
+#:
+#: That single rule covers every spelling above in both directions, because it does not care which
+#: negation word it is, nor whether a parenthetical or a dash sits in between. Residual, stated
+#: rather than hidden: a NEW sentence whose predicate is outside `_PREDICATE_AFTER_NEGATION_RE`
+#: would read as a negation (a false ACCEPT), and the arm grades the LIVE block in both
+#: directions below, so a regression there is caught by the block's own fixtures rather than by
+#: this note.
+_IDENTICAL_TO_MAIN_RE = re.compile(r"identical\s+to\s+`main`'s", re.IGNORECASE)
+_NEGATION_TOKEN_RE = re.compile(
+    # ⛔ `n't` is its own alternative, WITHOUT a leading `\b`: in "isn't" the `n` follows the word
+    # character `s`, so no boundary exists there and the contracted forms all read as positive
+    # (measured — `isn't identical` RED, the round-7/8 regression reintroduced by the rewrite).
+    r"\b(?:not|never|none|null|nothing|nobody|nowhere|cannot|can't|hardly|barely|scarcely|"
+    r"without|unlike|by\s+no\s+means|far\s+from|anything\s+but|no\s+way)\b"
+    r"|n't\b|\bno\s+longer\b|\bnon-",
+    re.IGNORECASE)
+#: A predicate that makes the segment its OWN clause — so the negation belongs to it, not to the
+#: `identical` that follows. Deliberately about MEANING (`different`, `fewer`, `changed`), not about
+#: syntax: `not different — identical …` asserts equality (positive), while
+#: `not — as measured — identical …` denies it.
+_PREDICATE_AFTER_NEGATION_RE = re.compile(
+    r"\b(?:different|differs?|differed|differing|fewer|more|equal|equals|same|changed|changes|"
+    r"matches?|matched|moved|moves)\b", re.IGNORECASE)
+_SENTENCE_BREAK_RE = re.compile(r"[.;?!]")
 
 
 def _identical_to_main_stated(text: str):
     """The first NON-NEGATED ``identical to `main`'s`` in *text*, or ``None``.
 
-    The negation is looked for in the SAME CLAUSE only — the final segment of the ~32 characters
-    preceding the phrase — because a `not` in an earlier clause negates that clause, not this
-    claim. See the fixture block in
-    `test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have`, which drives every one of
-    these spellings in both directions.
+    See `_NEGATION_TOKEN_RE`'s note for the rule and for why every earlier version of this was
+    spelling-bound. The fixtures in
+    `test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have` drive fourteen spellings in
+    both directions, including the parenthetical and dash cases.
     """
     for match in _IDENTICAL_TO_MAIN_RE.finditer(text):
-        before = text[max(0, match.start() - 32):match.start()]
-        cuts = list(_CLAUSE_BREAK_RE.finditer(before))
-        segment = before[cuts[-1].end():] if cuts else before
-        if _NEGATION_BEFORE_RE.search(segment):
-            continue
+        window = text[max(0, match.start() - 140):match.start()]
+        cuts = list(_SENTENCE_BREAK_RE.finditer(window))
+        segment = window[cuts[-1].end():] if cuts else window
+        tokens = list(_NEGATION_TOKEN_RE.finditer(segment))
+        if tokens and not _PREDICATE_AFTER_NEGATION_RE.search(segment[tokens[-1].end():]):
+            continue  # the negation governs THIS phrase
         return match
     return None
+
+
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13513,6 +13538,17 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the map cannot be identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
         "the map is nothing like identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
         "the map is hardly identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE ROUND-9 SPELLINGS (#15138 round 9, P3): two idiom negations, and two where a
+        # PARENTHETICAL sits between the negator and its phrase — em-dash and comma, this repo's house
+        # style. A clause-boundary rule severed the negator from the phrase in both, so a truthful
+        # sentence false-RED; the structural rule below decides by the ABSENCE of a predicate for the
+        # negator to govern, so it does not care what sits in between.
+        "the map is by no means identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is far from identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is anything but identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is not — as measured on this tree — identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is not, as measured on this tree, identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "`durations` doesn't appear identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "

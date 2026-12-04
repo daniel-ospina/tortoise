@@ -2161,8 +2161,11 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     ⛔ THE `sdk.py` CITES DID **NOT** NEED RE-DERIVING AT THE `#15138` MERGE, and a
     round-6 review measured this paragraph's earlier claim false: `main`'s own copy of
     THIS file already carried `:38395` / `:38437` (its rows for the move list's eighth
-    item), and `tortoise/sdk.py` is byte-identical on both sides, so nothing here moved
-    and `#15189` is what had already made `main`'s tables whole. What this merge DID move
+    item), and NO `sdk.py` LINE moved at this merge — `git diff --numstat
+    origin/main...HEAD -- tortoise/sdk.py` is `2 2`, both hunks being this PR's own
+    comment-cite rewrites, so the file is NOT byte-identical (a round-9 review measured
+    an earlier cut of this paragraph claiming it was) — so nothing here moved, and
+    `#15189` is what had already made `main`'s tables whole. What this merge DID move
     is the `mcp_server.py` pair (→ `:4583` / `:4691`, +34), which is re-derived BY
     CONTENT above; every `sdk.py` number here is grepped at this head rather than carried.
     `test_the_move_lists_second_copy_cites_the_lines_that_carry_document` pins all
