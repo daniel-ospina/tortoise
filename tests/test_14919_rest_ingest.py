@@ -477,3 +477,96 @@ def test_the_route_works_in_the_registry_lane_without_a_record_tenant(reg, monke
     assert r.status_code == 200, r.text
     assert r.json()["created"]["points"] == 1, r.json()
     assert seen[-1]["tenant"] is None, seen[-1]
+
+
+# ── 6. The target ref: the DOOR's spellings, not a narrower set ────────────
+
+@pytest.mark.parametrize("ref", [
+    CUSTOM_ID,                              # the row id
+    f"org_{TEAM}_{CUSTOM_ID}",              # the storage namespace
+    f"{CUSTOM_ID}-name",                    # the unique name
+    f"{CUSTOM_ID.upper()}-NAME",            # …case-insensitively
+])
+def test_the_target_accepts_the_refs_the_archived_door_accepted(sb, monkeypatch, ref):
+    """`tools/curate_graph.py --target` takes any ref `resolve_graph_target` takes.
+
+    The door resolved the `graph` argument by id, `stable_id`, namespace or unique
+    name, so a route that accepted only an id would force the caller's migration to
+    change its `--target` semantics as well as its transport — and the caller's
+    `--target` goes into the PATH segment, so the route is the thing that must
+    accept it. Each spelling here must land on the SAME graph.
+    """
+    tc, _fake = sb
+    seen = _capture_tenant(monkeypatch)
+    _as(_credential())
+    r = tc.post(f"/v1/graphs/{ref}/ingest",
+                json={"bundle": _bundle(f"ref {ref}"), "promotion_policy": "auto"})
+    assert r.status_code == 200, (ref, r.text)
+    assert r.json()["target_graph_id"] == CUSTOM_ID, r.json()
+    assert seen[-1]["tenant"] == (TEAM, CUSTOM_ID), seen[-1]
+
+
+def test_two_graphs_with_one_name_are_refused_not_guessed(sb, monkeypatch):
+    """A name matching two graphs is a 409 with the candidates.
+
+    Picking one silently is a wrong-graph write the caller cannot detect — the
+    failure class `resolve_graph_target` refuses for, and the reason the route
+    resolves refs in the same precedence order (an id always wins over a name).
+    """
+    tc, fake = sb
+    seen = _capture_tenant(monkeypatch)
+    twin = "g_14919twin00004"
+    fake.seed("graphs", [_graph_row(TEAM, twin, "custom", f"org_{TEAM}_{twin}")])
+    # Both custom rows now carry the SAME name.
+    for row in fake.tables["graphs"]:
+        if row["id"] in (CUSTOM_ID, twin):
+            row["name"] = "shared-name"
+    _as(_credential())
+
+    r = tc.post("/v1/graphs/shared-name/ingest", json={"bundle": _bundle()})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "INGEST_TARGET_AMBIGUOUS"
+    assert sorted(detail["candidates"]) == sorted([CUSTOM_ID, twin]), detail
+    assert detail["fix"]
+    # …and NOTHING was opened, so no wrong graph could have been written.
+    assert not seen
+    # An ID still wins over the collided name.
+    ok = tc.post(f"/v1/graphs/{twin}/ingest",
+                 json={"bundle": _bundle("by id"), "promotion_policy": "auto"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["target_graph_id"] == twin
+
+
+def test_a_target_row_with_no_namespace_is_refused_before_the_write(sb, monkeypatch):
+    """A namespace-less CUSTOM row is a 409 naming the MISSING FIELD, before any SDK.
+
+    An earlier cut filled a namespace-less row from `_default_graph_name` and claimed
+    parity with that helper's org-wide branch — but the value is consumed by
+    `_data_sdk`'s GRAPH-BOUND branch, where `_assert_graph_owned` compares it to the
+    row's own (EMPTY) namespace, so the route's own 409 was unreachable and the
+    outcome was `_assert_graph_owned`'s 403 GRAPH_MISMATCH, whose copy tells the
+    caller their credential drifted and to mint a fresh key. The fallback is gone;
+    this pins that the refusal is now OURS, names the field, and opens no SDK.
+
+    ⛔ THE DEFAULT ROW IS A DIFFERENT CASE AND IS DELIBERATELY NOT THIS ARM: the
+    `list_memory_graphs` seam fills a default row's namespace from the org pointer
+    (`teams.graph_name`) when the row's own is empty, so the route cannot see the
+    emptiness — and a default row that disagrees with its org pointer then fails
+    closed inside `_assert_graph_owned` (403), which is the pre-existing contract for
+    every graph-bound write, not something this route introduced.
+    """
+    tc, fake = sb
+    seen = _capture_tenant(monkeypatch)
+    for row in fake.tables["graphs"]:
+        if row["id"] == CUSTOM_ID:
+            row["namespace"] = ""
+    _as(_credential())
+
+    r = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest", json={"bundle": _bundle()})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["error_code"] == "INGEST_TARGET_UNRESOLVED", detail
+    assert "namespace" in detail["message"], detail
+    assert detail["fix"]
+    assert not seen, "no SDK may be opened for a target with no namespace"
