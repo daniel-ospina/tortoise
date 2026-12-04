@@ -94,6 +94,6 @@ untouched.
 
 16 sequential requests and 3 × 16-way concurrent bursts, base `82abff16` vs this
 branch: transports per request 1.00 → 0.00 (bursts 2–3), CA parses 16/16 → 0,
-burst p50 160–253 ms → 68–73 ms. The CA-parse share of the production saving is
+burst p50 160–253 ms → 54–71 ms. The CA-parse share of the production saving is
 the separately measured 93–186 ms under the prod CPU quota; the end-to-end
 production number stays UNMEASURED until this deploys.
