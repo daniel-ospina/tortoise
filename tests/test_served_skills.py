@@ -188,20 +188,25 @@ KNOWN_STALE_TOOL_NAMES = {
     },
     # `tortoise-decide` is one of the three sha-pinned mirrors
     # (`config/served-skills-upstream.yml`), so its references are NOT re-pointed here:
-    # #11609 P2's arm retirement moved both names off the advertised surface, and both
-    # still resolve through the #3883 shim, whose warning names the arm. A "`--sync`"
-    # from upstream would overwrite a local fix, which is why the ratchet records the
-    # stale name instead of editing the text.
+    # those retirements are upstream's to fix. Both remaining #11609 P2 names still
+    # resolve through the #3883 shim, whose warning names the arm.
+    #
+    # ⛔ #15147 S5 SHRANK this row by one, and the ratchet is behaving as designed
+    # ("the map shrinks by default"): the skill was re-cut from upstream
+    # (`tortoise-skills-and-integrations@f81bd97`) to stop teaching
+    # `option`/`criterion`/`evidence` as Point kinds — options are entities and
+    # criteria/findings are `statement` Points — and the rewritten text no longer
+    # names an operator verb at all, so `tortoise_create_operator` left the file,
+    # and `tortoise_create_point` went with it when the create steps were
+    # re-pointed at the advertised container. That is a CONSEQUENCE of the
+    # rewrite, not a #8080 fix — and naming a retired verb in NEW text would be
+    # ADDING a stale row, which this ratchet forbids. The surviving retired
+    # names below (`compute_confidence`, `recall`, `calibrate_summary`,
+    # `check_structure`) were deliberately LEFT STALE: re-pointing them is
+    # #8080's scope, and this lane must not fork the mirror.
     "tortoise-decide": {
         "tortoise_compute_confidence",  # → tortoise_check_confidence(recompute=True, ...)
         "tortoise_recall",              # → tortoise_check_confidence(recall=True, ...)
-        # #11609 lane P7: the operator door retired FORWARD into `tortoise_link_entities`
-        # (row 19). This skill is sha-pinned upstream (`config/served-skills-upstream.yml`),
-        # so the row is RATCHETED rather than re-pointed; the name still resolves through
-        # the #3883 shim, which names the container and its `target_ids=` spelling.
-        "tortoise_create_operator",     # → tortoise_link_entities(relation, from_id, target_ids=...)
-        # → tortoise_create_entity(type="point", ...); see the note at the top.
-        "tortoise_create_point",
         # #11609 lane P11 retired these two forward; sha-pinned mirror, RATCHETED (see the
         # note above). Each still resolves through the #3883 shim, whose warning names the
         # container.
