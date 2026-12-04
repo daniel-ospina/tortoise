@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15138-census-1796356832-p2033818-1ffd6993",
+  "_sha": "578b6380057163f396ba5d1f7ff1e46aa0105814",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15138-census.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15138-census-and-retire"
+    },
+    {
+      "kind": "sha",
+      "value": "751c49338b84a558740c8084f1e403580728ef99"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15138b-census"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1393,
+  "ended_at": 1796358225,
+  "exit_code": 0,
+  "heartbeat_at": 1796358225,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15138-census-1796356832-p2033818-1ffd6993",
+  "lease_until": 1796394825,
+  "pid": 2033818,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796356832,
+  "state": "DONE",
+  "tag": "15138-census",
+  "worktree": "/home/cmux/tortoise/.worktrees/15138b-census"
+}
