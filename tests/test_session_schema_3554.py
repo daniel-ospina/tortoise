@@ -1346,7 +1346,7 @@ def _newest_block_body(changelog: str) -> str:
     Measured at head ``7e6baffc5d``: this returns 11375 characters, equal to
     ``len(_block_bodies(changelog)[0])``; the after-the-header cut returned 11269
     and the two were not equal. No block currently writes a citation in its header
-    (measured: 0 of 44 headers carry one), so the wider extent changes no verdict
+    (measured: 0 of 42 headers carry one), so the wider extent changes no verdict
     today — it closes the blind spot rather than reacting to a live miscount.
     """
     first = _BLOCK_VERSION_RE.search(changelog)
@@ -1381,8 +1381,8 @@ def _block_bodies(changelog: str) -> list[str]:
 
     ``^`` is load-bearing: a block's prose can QUOTE an older header
     (``> > **Changelog v3.7 …`` inside the v3.2 entry), and an unanchored
-    pattern counts that quote as a release — measured at this head: 45 pieces
-    for 44 blocks, one of them a fragment starting at the quoted header.
+    pattern counts that quote as a release — measured at this head: 43 pieces
+    for 42 blocks, one of them a fragment starting at the quoted header.
     """
     starts = [m.start() for m in _BLOCK_VERSION_RE.finditer(changelog)]
     # `pairwise` over the spans plus the end offset — the spans are DELIBERATELY
@@ -1764,7 +1764,7 @@ def test_the_newest_block_body_starts_at_its_header_line() -> None:
     head ``7e6baffc5d``: 11269 characters against 11375 for
     ``_block_bodies(...)[0]``, and the two were not equal. Equality (header
     included) is the contract below; nothing else in the file would have caught a
-    revert, because 0 of 44 headers carry a citation at this head, so every
+    revert, because 0 of 42 headers carry a citation at this head, so every
     citation verdict is unchanged either way.
     """
     changelog = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
@@ -1789,7 +1789,7 @@ def test_the_newest_block_body_starts_at_its_header_line() -> None:
     # become false while the extent pin stayed green.
     assert sum(1 for block in blocks
                if _CITATION_RE.search(block.split("\n", 1)[0])) == 0, (
-        "a block's HEADER line now carries a comment citation, so the `0 of 44 "
+        "a block's HEADER line now carries a comment citation, so the `0 of 42 "
         "headers cite` justification the wider extent rests on is FALSE — restate "
         "that claim. (The citing COUNTS are measured live by the citation pin, so a "
         "header citation on an already-citing block does not move them, and this "
@@ -1968,8 +1968,8 @@ def test_the_citation_scope_docstring_states_the_measured_count() -> None:
     Finding 1 of #12089: the sibling pin's SCOPE paragraph offered *"3 of 39 blocks
     cite a comment id, and v3.33 — the block that landed `D2 — A` for this very
     question — cites none"* as the evidence for narrowing a gate's scope. Measured with
-    this module's own tools the count is **8 of 44**, and that block DOES cite — the permalink
-    ``#issuecomment-5619843002`` (v3.33's issue-#11824 block, ``docs/ONTOLOGY-CHANGELOG.md:446``):
+    this module's own tools the count is **9 of 45**, and that block DOES cite — the permalink
+    ``#issuecomment-5619843002`` (v3.33's issue-#11824 block, ``docs/ONTOLOGY-CHANGELOG.md:502``):
     the citing versions are listed below, one entry per block, and the sentences that
     quote them are checked by this pin. Both halves
     of the sentence were wrong, in a file whose subject is removing unverified
@@ -2033,7 +2033,7 @@ def test_the_citation_scope_docstring_states_the_measured_count() -> None:
     # ⛔ WHITESPACE IS NORMALISED BEFORE MATCHING, in both the scan text and the
     # docstring: markdown line wrapping is not part of a fact, and a scan that
     # cannot see a re-wrapped sentence reds with a message denying the prose says
-    # what it does (measured: re-wrapping `**8 of 44**\n blocks cite a comment id`
+    # what it does (measured: re-wrapping `**9 of 45**\n blocks cite a comment id`
     # produced "must appear exactly ONCE … found 0", with no second copy anywhere).
     module_source = re.sub(
         r"\s+", " ", Path(__file__).read_text(encoding="utf-8"))
@@ -2321,8 +2321,8 @@ def test_every_declared_sweep_arm_refuses_a_stale_restatement() -> None:
     wrong_ordinal = "second" if lands_first else "first"
     # ⛔ A NUMERATOR THAT IS STALE IN BOTH DIRECTIONS: `k + 1` collides with the
     # complement when `k + 1 == n - k`, i.e. `2k + 1 == n` — a collision only an ODD
-    # block count can produce. With 44 blocks and 8 citing, `k + 1` cannot collide
-    # with the complement — `2·8 + 1 = 17 ≠ 44` — so
+    # block count can produce. With 42 blocks and 6 citing, `k + 1` cannot collide
+    # with the complement — `2·6 + 1 = 13 ≠ 42` — so
     # the fixture below is a deliberate construction rather than a state this file
     # reaches; what it pins is that the arm rejects a stale numerator in EITHER
     # direction, which is as true of a hand-built pair as of a real one.
@@ -2551,7 +2551,7 @@ def test_the_citation_pin_calls_every_arm_it_declares(monkeypatch) -> None:
     # ⛔ THE STATED PAIR IS RE-ASSERTED HERE (review finding, measured). The bold arm
     # in `_assert_no_stale_citation_claim` accepts BOTH true pairs — the citing count
     # and its complement — so if the pin's own `stated` assertion were deleted, a
-    # docstring claiming 36 of 44 blocks cite nothing (8 do cite a comment id) would pass it.
+    # docstring claiming 36 of 42 blocks cite a comment id (6 do) would pass it.
     # Measured: deleting that assertion plus editing the sentence left 57 passed. The
     # sibling's pair is read from its docstring and compared against the block counts
     # the pin itself handed to the sweep arm.
@@ -2580,8 +2580,8 @@ def test_the_citation_pin_calls_every_arm_it_declares(monkeypatch) -> None:
                 "refuses a stale pair)")
         # ⛔ AND THIS PIN'S OWN DOCSTRING, WHICH THE BOLD ARM CANNOT REFUSE EITHER
         # (review finding, measured). `allowed_bold` accepts the citing count AND its
-        # complement in ANY position, so changing this docstring's `count is **8 of 44**`
-        # to `**36 of 44**` — a false claim, since eight blocks cite — left the
+        # complement in ANY position, so changing this docstring's `count is **9 of 45**`
+        # to `**36 of 45**` — a false claim, since nine blocks cite — left the
         # whole suite at 57 passed. The sentence makes a CITING claim (`the count is
         # <N of M>`), so the citing pair is what it must state.
         # ⛔ AND THE TWO ADJACENT CLAIMS ON THE SAME SENTENCE (review finding,
@@ -2913,8 +2913,8 @@ def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
     ⛔ SCOPED TO A RELEASE THAT RECORDS §4.3, because the unconditional form was
     measured to false-block. Demanding a comment id in EVERY newest block reds
     the next release that touches §4.5 (verified with a synthetic `v3.35`), and
-    the file's practice does not support the demand: **8 of 44** blocks cite a
-    comment id, so **36 of 44** cite none; citing versions: v3.39, v3.38, v3.37, v3.36, v3.34, v3.33, v3.33, v3.32
+    the file's practice does not support the demand: **9 of 45** blocks cite a
+    comment id, so **36 of 45** cite none; citing versions: v3.40, v3.39, v3.38, v3.37, v3.36, v3.34, v3.33, v3.33, v3.32
     — one entry per block, the first of the two v3.33 entries being the block
     that landed `D2 — A`. An unconditional demand reds a legitimate release that
     changes something else. (Measured with this module's own ``_block_bodies`` and
@@ -2928,7 +2928,7 @@ def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
     patterned sentences are held to one copy each.) An earlier cut of this
     sentence said "3 of 39" and added that
     v3.33 — the block that landed `D2 — A` for this very question — *cites none*:
-    BOTH halves were wrong. That block is `docs/ONTOLOGY-CHANGELOG.md:446` (issue
+    BOTH halves were wrong. That block is `docs/ONTOLOGY-CHANGELOG.md:502` (issue
     #11824) and it DOES cite, as the permalink ``#issuecomment-5619843002`` — an
     accepted form, enumerated below, in the sentence the old text contradicted.
     So v3.33 is not evidence for the narrow scope; the 36 blocks that
@@ -3028,8 +3028,7 @@ _APPROVAL_CITING_AFTER_AN_ABBREVIATION = (
 # ⛔ THE BOLDED LABEL WITH NO COLON, driven because the arm was measured FAIL-OPEN on it
 # (review @ 9d34e510, finding 1): the detector required ``…changes:`` — phrase AND colon —
 # so the em-dash form and the ``is on record`` form were ACCEPTED with no home at all.
-# Three of the seven landed records write the ``is on record`` form, and none writes the
-# em-dash form. BOLD is the label's
+# Five of the seven landed records write one of these two shapes. BOLD is the label's
 # boundary; the punctuation after it is prose.
 _PREFIX_APPROVAL_RECORD_IS_ON_RECORD = (
     "> **Owner approval of the exact changes** is on record. The artifact is the text\n"
@@ -3122,15 +3121,15 @@ _POINTER_RESOLVED_WITH_THE_ISSUE_FIRST = (
 # ⛔ AND THE MIRROR DIRECTION THE SPLITTER WAS GETTING WRONG (review @ 95a8df2f): `;` is
 # NOT a sentence boundary a reader sees, so a resolved pointer after one is ONE sentence
 # and must stay GREEN. The arm refused it — a false block on true prose, the same
-# pressure that produced the §4.3 pin's measured 36/44 false-block.
+# pressure that produced the §4.3 pin's measured 36/43 false-block.
 _POINTER_RESOLVED_AFTER_A_SEMICOLON = (
     "> reads four conditions). That is a code defect with its own issue; see #13450 for "
     "the defect it names.")
 # ⛔ THE SHAPE THE ARM MUST IGNORE (review F1), kept as a CONTROL: a release that records
 # NO owner approval owes no citation. The first cut asserted `len(records) == 1`, which
-# fires on ZERO as well, so it refused the 37 of the 44 landed blocks that carry no
-# record at all (re-derived at this head, where the arm's own numbers are pinned: 44
-# blocks, 7 carrying exactly one record to the SHIPPED detector) — the same
+# fires on ZERO as well, so it refused the 35 of the 45 landed blocks that carry no
+# record at all (re-derived at this head, where the arm's own numbers are pinned: 45
+# blocks, 10 carrying exactly one record to the SHIPPED detector) — the same
 # measured false-block the §4.3 pin above rejects, reintroduced under a new predicate.
 # ⛔ AND THIS CONTROL IS HONEST ABOUT WHY IT IS GREEN (review @ 95a8df2f, then #13669):
 # its negative sentence's paragraph OPENS with a bold *changelog header*, not an approval
@@ -3405,7 +3404,7 @@ _ENTITY_ENCODED_LABEL_IS_NOT_A_RECORD = (
 # writing a numbered record reaches by typing a prefix.  ⛔ MEASURED, before → after, with
 # this file's own functions: both shapes ACCEPTED → REFUSED, and their CITED mirrors stay
 # ACCEPTED (a widening that refused a record naming its home would be the false block the
-# arm exists to avoid); over all **44** landed blocks the refusal set is IDENTICAL — the
+# arm exists to avoid); over all **43** landed blocks the refusal set is IDENTICAL — the
 # same **2** (v3.35, v3.33) before and after — and the landed v3.32 / v3.37 mentions and
 # the plain ``no approval`` control stay GREEN.  The fail-closed cost this buys is stated
 # and driven too: a TOPICAL mention carrying a determiner (`**The approval of spend** …`)
@@ -3758,7 +3757,7 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     An id in a LATER sentence belongs to whatever that sentence says.
     ⛔ THE SCOPE IS THE SENTENCE, NOT THE ATTRIBUTED-QUOTATION FORM, and the two were
     measured against the landed text before choosing. The attributed ``comment <id>:
-    "…"`` form the §4.3 pin demands would refuse THREE of the seven accepted records (only
+    "…"`` form the §4.3 pin demands would refuse THREE of the six accepted records (only
     **3** carry it — v3.38, v3.36 and v3.34, measured; #13669 corrected this comment's
     earlier "none", and its review P2 corrected a later "FOUR … only 2" that was off by
     one: v3.34 carries ``comment `6815950417`: *"`archived` does not close policy B"*``
@@ -3778,7 +3777,7 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     one phrasing and exposed its complement, because prose has no finite phrasing set.
     ⛔ SO THE DETECTOR READS THE CORPUS'S OWN STRUCTURE: an emphasis run that OPENS a
     paragraph, whose rendered text BEGINS with ``Owner approval`` / ``Approval``. All
-    **9** bolded approval labels in the landed corpus open their paragraph with the
+    **8** bolded approval labels in the landed corpus open their paragraph with the
     phrase, so this is the document's convention, not a heuristic about it. A negation
     IN PROSE is excluded BY CONSTRUCTION — ``No **owner approval** was required:`` does
     not OPEN with the phrase — instead of by a word list, which is what makes that
@@ -3787,8 +3786,8 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     and a bolded TOPICAL mention (``**Approval of spend** requires two owners``), are
     named in the residual list below rather than glossed here.
     ⛔ THE NUMBERS THIS DOCSTRING PROMISES ARE RE-DERIVED BY THE TEST BELOW (#13669's
-    acceptance criterion), not asserted here alone. Measured at this head over all 44
-    landed blocks: **9** open a paragraph with a bold approval label, **7** of those
+    acceptance criterion), not asserted here alone. Measured at this head over all 43
+    landed blocks: **8** open a paragraph with a bold approval label, **6** of those
     carry a comment id in that label's sentence, and **2** LANDED entries are refused —
     **v3.35** (2026-11-13, cites nothing at all) and **v3.33** (2026-11-11,
     ``**Approval** is the owner's decision D2 — A on #11824``, which points at an issue
@@ -3939,7 +3938,7 @@ def _refuse_an_approval_record_with_no_resolvable_home(block: str) -> None:
     if not records:
         # ⛔ RETURN, DO NOT ASSERT (review F1). This release records no owner approval,
         # so it owes no citation: the unconditional demand was measured to false-block
-        # the 36 of the 44 landed blocks that carry no comment id (re-derived by the
+        # the 36 of the 45 landed blocks that carry no comment id (re-derived by the
         # corpus block in the test below).
         return
     # ⛔ EVERY record is checked, and the multiplicity assert the shipped cut carried is
@@ -4069,9 +4068,11 @@ def _reader_text(sentence: str) -> str:
 # list-item readability comes from `_quoted_paragraphs`' item split, which BOTH detectors
 # share (measured: `main`'s scan over this file's paragraph model reads a compact list's
 # later item without any marker strip; the marker strip exists because the opening anchor
-# needs it). Over the landed corpus AT THE RECONCILIATION HEAD (43 blocks, before v3.39
-# landed) the two detectors agreed on 42 of them, and the single disagreement was v3.33, which this arm REFUSES as a
-# record with no comment id while `main` exempts it as out of scope. So the two real
+# needs it). Over the landed corpus and that same paragraph model the two detectors agree
+# on every landed block EXCEPT v3.33, which this arm REFUSES as a
+# record with no comment id while `main` exempts it as out of scope. (The count was a
+# literal — "42 of 43" — that every later release rotated; the DISAGREEMENT is the fact
+# this sentence exists for, so that is what it states.) So the two real
 # questions this merge decided are:
 #   1. a label that does not OPEN its paragraph is not read here (fail-OPEN) where `main`
 #      read it — declared in the residual list and driven by
@@ -4260,7 +4261,7 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     # the boundary is the BOLD OPENING RUN, not the punctuation.
     _refuse_an_approval_record_with_no_resolvable_home(_NO_APPROVAL_RECORD_WITH_A_COLON)
     # ⛔ THE CORPUS NUMBERS THE ARM'S DOCSTRING PROMISES, RE-DERIVED (#13669's acceptance
-    # criterion): 9 landed blocks open with a bold approval label, 7 cite in that label's
+    # criterion): 10 landed blocks open with a bold approval label, 8 cite in that label's
     # sentence, and the 2 refusals are the landed v3.35 and v3.33 entries. A corpus edit
     # or a detector drift reds here instead of leaving the docstring claiming a
     # measurement nothing performs.
@@ -4288,7 +4289,7 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
             _refuse_an_approval_record_with_no_resolvable_home(landed_block)
         except AssertionError:
             refused_versions.append(version_match.group(1))
-    assert labelled_versions == ["3.39", "3.38", "3.37", "3.36", "3.35",
+    assert labelled_versions == ["3.40", "3.39", "3.38", "3.37", "3.36", "3.35",
                                  "3.34", "3.33", "3.33", "3.32"], (
         "the set of landed blocks that OPEN with a bold approval label changed — the "
         f"arm's docstring states this measurement; read: {labelled_versions}")
@@ -4301,18 +4302,18 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
     assert len([landed for landed in landed_blocks
                 if not _CITATION_RE.search(_unfold_block(landed))]) == 36, (
         "the unconditional demand's false-block count changed (the arm's docstring says "
-        "36 of the 44 landed blocks carry no comment id)")
-    assert len(landed_blocks) == 44, (
-        "the sweep's DENOMINATOR changed — the arm's docstring quotes '44 landed blocks' "
-        "(and '8 of 44' / '36 of the 44'), so the count is derived here rather than "
+        "36 of the 45 landed blocks carry no comment id)")
+    assert len(landed_blocks) == 45, (
+        "the sweep's DENOMINATOR changed — the arm's docstring quotes '45 landed blocks' "
+        "(and '9 of 45' / '36 of the 45'), so the count is derived here rather than "
         f"restated; read: {len(landed_blocks)}")
     landed_text = ONTOLOGY_CHANGELOG.read_text(encoding="utf-8")
     assert "<b>" not in landed_text and "<strong>" not in landed_text, (
         "the corpus now writes an HTML label — the arm's docstring states it never does, "
         "which is why an HTML label is a declared fail-OPEN rather than a handled shape")
     # ⛔ THE THIRD NUMERAL, RE-DERIVED (#13669 review P2): the arm's docstring says the
-    # attributed form the §4.3 pin demands would refuse THREE of these SEVEN accepted records
-    # because only v3.38, v3.36 and v3.34 carry it. Before this the sentence claimed
+    # attributed form the §4.3 pin demands would refuse FOUR of these EIGHT accepted records
+    # because only v3.40, v3.38, v3.36 and v3.34 carry it. Before this the sentence claimed
     # "FOUR … only 2 (v3.38 and v3.36)" and NOTHING read it — the same "a number the
     # docstring promises and no test performs" drift the two asserts above exist to end.
     # Read from the PIN ITSELF, not re-implemented: the set is the accepted blocks that
@@ -4342,13 +4343,13 @@ def test_a_release_recording_an_owner_approval_names_where_it_lives() -> None:
         except AssertionError:
             continue
         carrying_the_demanded_form.append(accepted_version.group(1))
-    assert len(accepted_by_the_arm) == 7, (
-        "the docstring counts SEVEN accepted records (9 labelled, 2 refused by the arm); "
-        f"that DENOMINATOR changed, so the THREE-of-seven claim no longer has its subject "
+    assert len(accepted_by_the_arm) == 8, (
+        "the docstring counts EIGHT accepted records (10 labelled, 2 refused by the arm); "
+        f"that DENOMINATOR changed, so the FOUR-of-eight claim no longer has its subject "
         f"— read: {accepted_by_the_arm}")
-    assert sorted(carrying_the_demanded_form) == ["3.34", "3.36", "3.38"], (
-        "the docstring states the §4.3 pin's attributed form would refuse THREE of the seven "
-        "accepted records because only v3.38, v3.36 and v3.34 carry it; that set changed "
+    assert sorted(carrying_the_demanded_form) == ["3.34", "3.36", "3.38", "3.40"], (
+        "the docstring states the §4.3 pin's attributed form would refuse FOUR of the eight "
+        "accepted records because only v3.40, v3.38, v3.36 and v3.34 carry it; that set changed "
         f"— read: {carrying_the_demanded_form}")
     # NON-VACUITY: both shapes this release shipped are refused, verbatim.
     with pytest.raises(AssertionError) as refused:

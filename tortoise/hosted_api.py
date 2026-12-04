@@ -17265,8 +17265,8 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
                 "neutral Beta(1,1) EP would coalesce to is NOT returned here, "
                 "because it is a fallback rather than a measurement."),
             "entityLabel": label,
-            # `:Event` has no lifecycle and is never an EP participant; saying
-            # which labels CAN carry a belief keeps the answer diagnosable.
+            # `:Event` is never an EP participant (its lifecycle is not a
+            # belief); saying which labels CAN carry one keeps this diagnosable.
             "beliefCarriedBy": ["Point", "Subject", "Object"],
         }),
         "lastBeliefWrite": (

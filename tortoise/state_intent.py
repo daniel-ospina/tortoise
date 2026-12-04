@@ -1235,7 +1235,7 @@ MISSED_ROUTE_HINT = (
 #: refused again for the same family.
 MISSED_ROUTE_FAMILY_HINT = (
     "this IS a state question, but the ended population has no arm for this "
-    "entity_type: that family has no lifecycle (an Event does not \u2014 design \u00a78), "
+    "entity_type: this family is enumerated elsewhere (an Event's lifecycle is read by the decision reads), "
     "so the relevance read answered instead. Re-read it with a family that has "
     "one (entity_type='point', 'object' or 'subject'); every row of the ended "
     "population carries its own ending fields \u2014 status, "

@@ -841,8 +841,8 @@ def test_an_ending_question_on_a_family_with_no_lifecycle_keeps_the_text_read(
     """A family with no lifecycle is not GIVEN an ended population it cannot have.
 
     ``ended.enumerate_ended`` REFUSES a family it does not serve rather than
-    answering it empty (an Event has no lifecycle — design §8, `ended.py`'s family
-    table), and the two must not read the same. So the route must not derive a
+    answering it empty (an Event's ending is the DECISION lifecycle's, not this
+    table's — #15147), and the two must not read the same. So the route must not derive a
     scope the population cannot serve: an Event-scoped ending question keeps the
     relevance read it had.
 
