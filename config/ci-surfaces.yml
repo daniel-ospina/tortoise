@@ -381,14 +381,18 @@ version: 1
 # stated ONCE, in the head-delta paragraph above, and neither is re-derived here. The two
 # `durations` rows this clause used to credit to the PR — `tests/test_15097_one_walk.py` and
 # `tests/test_core_state_decls_11927.py`, both at the flat `DEFAULT_FAST_WEIGHT` worth 2.0 — are
-# `main`'s (`#15125` registered them before this head was cut). ⛔ AN EARLIER CUT OF THIS SENTENCE
+# `main`'s (`#15125` added the two `surfaces.core` ENTRIES; the `durations` rows are later still,
+# from `8b572fd36669` / `#15120` — so `#15125` registered the files and did NOT give them weights).
+# ⛔ AN EARLIER CUT OF THIS SENTENCE
 # said the maps were "IDENTICAL row for row, zero keys differing", and a later one said they
 # differed by those two rows; BOTH were readings of OTHER heads, which is why the figures live in
 # the one graded place and this clause does not restate them.
 # `tests/test_11609_p12_query_destination.py` and
 # fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
-# (stated once, above), and none of them carries a `durations` row either — the `durations` delta
-# lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
+# (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
+# `durations` rows — the pair the paragraph above names, both at the flat default — and those are
+# `main`'s rows as well, which is WHY the delta is empty rather than because no row exists. The
+# `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
