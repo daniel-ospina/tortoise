@@ -123,6 +123,31 @@ def declared_goal():
             reg._status_fold_index = None
 
 
+@pytest.fixture
+def shipped_empty_decl_table():
+    """Run one test against the SHIPPED state of the core declaration table.
+
+    ``CORE_KIND_STATE_DECLS`` ships EMPTY (``status_folds``: which stages a core
+    kind's default pipeline has is "a declaration to fill in, not a design
+    question"). Every test that needs the table empty must say so, because it is
+    process-global and another test may have installed a declaration.
+    """
+    from tortoise.domain_loader import _get_registry
+
+    reg = _get_registry()
+    saved = dict(CORE_KIND_STATE_DECLS)
+    CORE_KIND_STATE_DECLS.clear()
+    if reg is not None:
+        reg._status_fold_index = None
+    try:
+        yield reg
+    finally:
+        CORE_KIND_STATE_DECLS.clear()
+        CORE_KIND_STATE_DECLS.update(saved)
+        if reg is not None:
+            reg._status_fold_index = None
+
+
 # ── 1. A fold may never write a lifecycle ending (#11927) ────────────────
 
 
@@ -559,31 +584,86 @@ class TestCoreKindBinding:
         ("core:tranche", "venture:tranche", False),
         ("goal", "target", False),
     ])
-    def test_same_kind(self, a, b, expected, declared_goal):
+    def test_same_kind(self, a, b, expected):
         from tortoise.pipeline import _same_kind
 
-        # `declared_goal` is load-bearing for the two `goal` rows: the alias is
-        # bounded by a CORE DECLARATION (see the test below), so without one
-        # `goal`/`core:goal` would correctly be two different pipelines.
+        # No declaration fixture: the alias is a property of the CORE KIND
+        # VOCABULARY, not of the declaration table (see the test below).
         assert _same_kind(a, b) is expected
 
-    def test_the_alias_is_bounded_by_a_core_declaration(self, declared_goal):
+    def test_the_alias_is_bounded_by_the_core_kind_vocabulary(self,
+                                                              shipped_empty_decl_table):
         """⛔ Without the bound, ``tranche`` == ``core:tranche`` — and a bare
         spelling is a FIRST-CLASS stored form of a pack kind (the fold index is
         form-widened), so the key ``core:tranche`` would bind a venture Object,
         stamp ``pipelineStageKey='core:tranche'``, and permanently inert that
         kind's own folds (they resolve as ``cross-pipeline`` afterwards).
 
-        The bounded rule: a bare/``core:`` pair is ONE pipeline only when CORE
-        declared a pipeline for that kind.
+        The bounded rule: a bare/``core:`` pair is ONE kind only when the bare
+        name IS a core kind — ``pack_registry.CORE_ALIASED_KINDS``, the set the
+        registry registers ``k ≡ core:k`` for.
+
+        ⛔ ``shipped_empty_decl_table`` is the whole point of this test. Bounding
+        the alias on a core DECLARATION instead asked "does this kind have a
+        pipeline", a different question, and since the table ships EMPTY that
+        made the alias 0 kinds wide: ``advance_stage(<goal>, 'core:goal', …,
+        declared=…)`` raised ``pipeline 'core:goal' does not apply to …`` on the
+        ``declared=`` and graph-override routes, which serve a pipeline the table
+        never saw. That regression is pinned end to end in
+        ``test_a_core_kind_binds_under_the_core_spelling_with_no_declaration``.
         """
         from tortoise.pipeline import _same_kind
 
-        # `goal` HAS a core declaration now -> the alias holds.
-        assert _same_kind("goal", "core:goal") is True
-        # `tranche` has NONE (it is a pack kind) -> the alias must not.
-        assert _same_kind("tranche", "core:tranche") is False
-        assert _same_kind("core:tranche", "tranche") is False
+        assert CORE_KIND_STATE_DECLS == {}, "the shipped table must be empty here"
+        # Core kinds: the alias holds with NOTHING declared.
+        for kind in ("goal", "target", "indicator", "deployment", "WorkItem"):
+            assert _same_kind(kind, f"core:{kind}") is True, kind
+            assert _same_kind(f"core:{kind}", kind) is True, kind
+        # Pack kinds: a bare spelling is a stored form of the PACK kind, so the
+        # core spelling of the same name is a DIFFERENT kind.
+        for kind in ("tranche", "investment", "contract"):
+            assert _same_kind(kind, f"core:{kind}") is False, kind
+            assert _same_kind(f"core:{kind}", kind) is False, kind
+
+    def test_a_core_kind_binds_under_the_core_spelling_with_no_declaration(
+            self, shipped_empty_decl_table):
+        """``declared=`` wins over the table (``advance_stage``'s own docstring),
+        so the alias must not be conditional on a declaration.
+
+        Measured before the fix at the reviewed head: this exact call raised
+        ``ValueError: pipeline 'core:goal' does not apply to 'G9': its kind is
+        'goal'`` — while the same call applied on ``main``. A pipeline key is the
+        NAMESPACED kind (#2767), and ``core:goal`` is that spelling for a core
+        kind, so refusing it strands the reopen route the alias exists for.
+        """
+        from tortoise.pipeline import advance_stage
+
+        assert CORE_KIND_STATE_DECLS == {}, "the shipped table must be empty here"
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G9", objectKind="goal")
+            move = advance_stage(sdk, "G9", "core:goal", "achieved",
+                                 declared=GOAL_PIPELINE)
+            assert move.applied is True, move.reason
+            assert _stage_state(sdk, "G9")[0] == "achieved"
+        finally:
+            sdk.close()
+
+    def test_a_pack_kind_is_not_bindable_under_a_core_spelling(
+            self, shipped_empty_decl_table):
+        """The bound's other half, end to end: the alias must not let
+        ``core:tranche`` bind a venture ``tranche`` Object, or that Object's
+        declared folds go silently inert (``cross-pipeline``)."""
+        from tortoise.pipeline import advance_stage
+
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "T9", objectKind="venture:tranche")
+            with pytest.raises(ValueError, match="does not apply to"):
+                advance_stage(sdk, "T9", "core:tranche", "active",
+                              declared=GOAL_PIPELINE)
+        finally:
+            sdk.close()
 
     def test_core_pipeline_lookup_resolves_both_spellings(self, declared_goal):
         from tortoise.pipeline import _core_declared_pipeline
