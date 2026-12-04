@@ -1121,8 +1121,12 @@ class TestProtectedDoorsStayLive:
     # `sorted(PROTECTED)`, and `PROTECTED` is EMPTY — so it collected ZERO cases while the
     # class docstring claimed the one remaining name was "pinned below for it too". An empty
     # `parametrize` is the #13052 false-green shape, and the ONE held door (`tortoise_ingest`)
-    # was riding it: named by the population test, never asserted LIVE and never asserted
-    # absent from `RETIRED_USE_INSTEAD`.
+    # was riding it. What was actually missing is narrower than "no assertion at all": the
+    # population test above did assert liveness and absence from `RETIRED_USE_INSTEAD`, but
+    # only as one aggregate over a ONE-name population — so no case was ever collected for
+    # the name, and a failure could not say WHICH door, or why, in its own message. Verified
+    # at the head that closed this: `PROTECTED` is empty and the parametrization collects
+    # `[tortoise_ingest]`.
     @pytest.mark.parametrize("name", sorted(set(PROTECTED) | set(NO_CONTAINER_YET)))
     def test_the_door_is_live_and_not_retired(self, name):
         reason = PROTECTED.get(name) or NO_CONTAINER_YET[name]
@@ -1304,14 +1308,21 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         process with a bearer key and no database, which is why the door exists at all.
         """
         params = set(inspect.signature(TortoiseSDK.__init__).parameters)
-        endpoint_shaped = params & {"url", "endpoint", "base_url", "api_url", "host",
-                                    "token", "api_key", "api_secret", "transport"}
-        assert not endpoint_shaped, (
-            f"`TortoiseSDK.__init__` gained an endpoint-shaped parameter "
-            f"({sorted(endpoint_shaped)}). If the SDK can now reach a REMOTE deployment, "
-            "`write_knowledge_batch` may be reachable from `tools/curate_graph.py` — which "
-            "is exactly the blocker this table records for `tortoise_ingest`. Re-measure "
-            "the door and archive it in THIS batch if the conversion is now mechanical")
+        # ⛔ AN ALLOWLIST, NOT a denylist of endpoint-shaped names (#11609 lane P17 review).
+        # The denylist this replaced named nine spellings (`url`, `endpoint`, `base_url`, …),
+        # so a remote-capable parameter called `api_base`, `server`, `mcp_url`, `dsn`,
+        # `addr` or `hostname` intersected NONE of them and the leg stayed green while its
+        # reason died. Any new parameter is a re-measure, which is cheap here and is the
+        # direction this file exists to force: a false red costs one read, a false green
+        # holds a door by memory.
+        allowed = {"self", "db_path", "namespace", "event_log_path", "graph_name"}
+        unexpected = params - allowed
+        assert not unexpected, (
+            f"`TortoiseSDK.__init__` gained parameter(s) {sorted(unexpected)} — this leg "
+            "pins the constructor as a LOCAL database handle and nothing else. If any of "
+            "them can reach a REMOTE deployment, `write_knowledge_batch` may be reachable "
+            "from `tools/curate_graph.py`, which is ONE of the four reasons this table "
+            "records for `tortoise_ingest`. Re-measure the other three before archiving")
         assert "write_knowledge_batch" in dir(TortoiseSDK), (
             "the approved SDK row (beta-sdk-surface row 13) is gone from the declaration — "
             "re-derive `tortoise_ingest`'s destination before touching this table")
@@ -1341,25 +1352,43 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         root = Path(__file__).resolve().parent.parent / "tortoise"
         # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
         # `selfhost_api.py` mounts on a `router` (measured — a `@app.`-only pattern
-        # matched ZERO of its 12 routes and made this leg a green that graded nothing).
+        # matched ZERO of its 9 route decorators and made this leg a green that graded
+        # nothing).
         for module in ("hosted_api.py", "selfhost_api.py"):
             src = (root / module).read_text()
             routes = re.findall(r'@(?:app|router)\.(?:post|put|patch)\(\s*"([^"]+)"', src)
             assert routes, (
                 f"the route pattern matched nothing in `{module}` — this leg would grade "
                 "nothing, which is worse than not having it")
+            # ⛔ A NON-EMPTY MATCH IS NOT A COMPLETE ONE: a route written
+            # `@app.post(PATH_CONST)` has no literal path, so it is silently ungraded
+            # while the guard above stays green. Grading a SUBSET is the defect this leg
+            # exists to avoid, so the literal matches must account for every decorator.
+            decorators = re.findall(r'@(?:app|router)\.(?:post|put|patch)\(', src)
+            assert len(routes) == len(decorators), (
+                f"`{module}` has {len(decorators)} post/put/patch decorator(s) but only "
+                f"{len(routes)} carry a literal path this leg can read — the rest are "
+                "ungraded, so a new route would look absent. Give the route a literal "
+                "path, or extend this leg to resolve the constant")
             hits = sorted(r for r in routes if "ingest" in r.lower())
             assert not hits, (
-                f"`{module}` now serves {hits} — a REST route for the structured bundle "
-                "clears `tortoise_ingest`'s blocker. Move `tools/curate_graph.py`'s writer "
-                "onto it and archive the door in THIS change")
+                f"`{module}` now serves {hits}. That is a REST route for the structured "
+                "bundle, which may clear ONE of the four reasons this door is held for "
+                "(reason 3) — ⛔ NOT the blocker as a whole: reason 4 (the route must file "
+                "its record under the SAME tenant it wrote) is still a DESIGN (#9188, "
+                "#14919). Re-measure reasons 1, 2 and 4 before archiving; archiving on "
+                "this red alone would move the writer under a wrong-tenant write")
             # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
             # This one is semantic and is the real claim: no route in this module reaches
             # the approved method or the engine's `_ingest` at all.
             assert "write_knowledge_batch" not in src, (
                 f"`{module}` calls the approved `write_knowledge_batch` — the REST ingest "
                 "destination this door is held for now EXISTS. Re-measure and archive")
-            assert "sdk._ingest(" not in src, (
+            # ⛔ RECEIVER-AGNOSTIC on purpose: the literal `"sdk._ingest("` this replaces
+            # was bound to the name `sdk`, so `_data_sdk(req)._ingest(…)`, `graph._ingest(…)`
+            # or `engine._ingest(…)` all evaded it while the leg stayed green. Nothing in
+            # either module calls `._ingest(` today, so widening the pattern costs no red.
+            assert not re.search(r"\._ingest\(", src), (
                 f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
                 "structured bundle exists that is not a named REST ingest route. Read it "
                 "before concluding the door still needs to exist")
@@ -1374,7 +1403,27 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         nothing reds: `resolve_graph_target` returns the `"default"` SENTINEL in the
         `graph_id` field, and the sentinel refusal below guards `default_graph_id` ONLY.
         """
+        from tortoise.mcp_auth import resolve_graph_target
         from tortoise.record_writer import record_tenant_for
+
+        # ⛔ THE FOOTGUN'S OWN SOURCE, CALLED — not assumed (#11609 lane P17 review). The
+        # three assertions below feed literal dicts to `record_tenant_for`, so nothing here
+        # observed WHERE the sentinel-in-`graph_id` comes from: if `resolve_graph_target`
+        # stopped putting it there, the leg stayed green while its reason died. `rows=` is
+        # injectable, so this measures the resolver with no database.
+        default_row = resolve_graph_target("o", "default", rows=[{
+            "graph_id": "default", "stable_id": "g_0123456789abcdef", "org_id": "o",
+            "name": "Default", "kind": "default", "namespace": "org_o",
+            "status": "active"}])
+        assert default_row.get("graph_id") == "default", (
+            "`resolve_graph_target` no longer returns the `\"default\"` SENTINEL in the "
+            f"`graph_id` field (it returns {default_row.get('graph_id')!r}) — the footgun "
+            "this reason records is GONE, so a per-graph route may now be a wrapper. "
+            "Re-derive reason 4 before archiving the door")
+        assert default_row.get("stable_id") == "g_0123456789abcdef", (
+            "the default row's real id is its `stable_id` — if that is gone, a per-graph "
+            "route has NO id to file under, which is a different blocker and not the one "
+            "recorded here")
 
         assert record_tenant_for({"org_id": "o", "graph_id": "g_0123456789abcdef"},
                                  control_plane_ids=True) == ("o", "g_0123456789abcdef"), (
@@ -1387,9 +1436,11 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "a per-graph route would be using")
         assert record_tenant_for({"org_id": "o", "graph_id": "default"},
                                  control_plane_ids=True) == ("o", "default"), (
-            "the `resolve_graph_target` default row binds the SENTINEL as a tenant id. This "
-            "row records a FOOTGUN, not an endorsement: if it now refuses, a per-graph "
-            "route is a wrapper again — re-measure and archive the door")
+            "`record_tenant_for` now REFUSES the sentinel presented as `graph_id`. The "
+            "footgun this reason records is narrower than it was — but a refusal makes the "
+            "NAIVE rewrite fail CLOSED (no_tenant), which is not the same as the route "
+            "becoming a wrapper: filing under `stable_id` is still a design decision. "
+            "Re-derive reason 4 rather than archiving the door on this red")
 
 
 class TestEveryReaderNamesTheLiveListingDoor:
