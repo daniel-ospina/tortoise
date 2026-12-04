@@ -188,7 +188,7 @@ a staged rollout one of them can land a patch ahead of the other until its
 partner lands; the versions themselves are deliberately NOT restated in this
 file (it ships as the PyPI long description, where a stale number cannot be
 corrected without a release) — the live pair, and the bumps that close it, are
-recorded in §4 of the policy doc below, and the parity is checked by
+recorded in §4 of the linked policy doc, and the parity is checked by
 `tests/test_client_surface.py`
 (`test_client_and_server_protocol_pins_are_in_lockstep_or_declared`).
 Policy details:
