@@ -417,6 +417,26 @@ NO_CONTAINER_YET = {
     #     owner's 2026-11-12 ruling removes everything outside the target, and this is the
     #     named precondition for doing it.
     #
+    # ⛔ WHY THE CONVERSION IS NOT A ONE-LINE DELEGATION — measured in #11609 lane P17, and
+    # the reason three separate reasons are recorded instead of "move the caller":
+    #   (1) `write_knowledge_batch` and `tortoise_ingest` share an IMPLEMENTATION but not a
+    #       TRANSPORT. `TortoiseSDK.__init__` takes `db_path` / `TORTOISE_DB_URI` and nothing
+    #       endpoint-shaped, so the approved SDK method is a LIBRARY call over a DATABASE; the
+    #       caller (`tools/curate_graph.py`) reaches a REMOTE deployment over the MCP wire and
+    #       holds no database handle. "Same implementation, forwarded verbatim" is true and
+    #       does not make it a drop-in replacement.
+    #   (2) The caller still names the tool, in the product package (`IngestWriter.TOOL`), and
+    #       the CLI injects the MCP adapter — so the door has a LIVE caller by construction.
+    #   (3) No REST route carries the structured bundle, and the obvious replacement is not
+    #       merely unbuilt — a per-graph write route must file the Postgres record under the
+    #       SAME `(org_id, graph_id)` it wrote (#9188), and `record_tenant_for` reads the
+    #       CREDENTIAL, not the target. The obvious rewrite (hand it the resolved row) is
+    #       WRONG for the default graph: `resolve_graph_target` puts the `"default"` SENTINEL
+    #       in the `graph_id` field, and that function's sentinel refusal guards
+    #       `default_graph_id` ONLY. So the route is a DESIGN, not a wrapper.
+    # Each reason is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so the
+    # reason reds when it stops holding instead of surviving as prose.
+    #
     # ⛔ `tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12, and it left by the
     # ARCHIVE mechanism rather than a pointer — its destination
     # (`tenancy:create_memory_graph`) is a router path, never a tool, so it had no MCP row
@@ -430,14 +450,18 @@ NO_CONTAINER_YET = {
     # the same batch, pinned at the destination by
     # `tests/test_11609_p12_query_destination.py`. It sits here for one line of history
     # only — the table it left is EMPTY, see the `PROTECTED` block above.
-    # ⛔ The precondition is MEASURED, not asserted: `IngestWriter`
-    # (`tortoise/curation.py:1246`) writes through `tools/curate_graph.py:1098
-    # _live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, the approved
-    # SDK row (`write_knowledge_batch`) runs SERVER-SIDE only, and no REST route carries
-    # the structured bundle (`/v1/batches` is document capture). Recorded on #14919.
-    "tortoise_ingest": "write_knowledge_batch is SDK-only and the caller writes over the "
-                       "MCP wire from outside the server; no REST ingest route exists "
-                       "— move the caller first (#14919)",
+    # ⛔ The precondition is MEASURED, not asserted — by
+    # `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, not by this comment:
+    # `IngestWriter` (`tortoise/curation.py`) writes through `tools/curate_graph.py`'s
+    # `_live_call_tool` → `tortoise.mcp_client.call_tool` to a REMOTE server, the approved SDK
+    # row (`write_knowledge_batch`) runs SERVER-SIDE only (the SDK has NO endpoint), and no
+    # REST route carries the structured bundle (`/v1/batches` is document capture). The
+    # remaining work is a REST ingest route whose tenant filing is DELIBERATE, recorded on
+    # #14919.
+    "tortoise_ingest": "write_knowledge_batch is a library call over a DATABASE and the "
+                       "caller holds no database handle; it writes over the MCP wire from "
+                       "outside the server, and the REST replacement needs its own tenant "
+                       "filing (#14919)",
 }
 
 
@@ -1092,11 +1116,18 @@ class TestProtectedDoorsStayLive:
         retired = sorted(n for n in population if n in RETIRED_USE_INSTEAD)
         assert not retired, f"protected doors must not carry a retirement pointer: {retired}"
 
-    @pytest.mark.parametrize("name", sorted(PROTECTED))
+    # ⛔ PARAMETRIZED OVER BOTH TABLES, not just `PROTECTED` (#11609 lane P17). This read
+    # `sorted(PROTECTED)`, and `PROTECTED` is EMPTY — so it collected ZERO cases while the
+    # class docstring claimed the one remaining name was "pinned below for it too". An empty
+    # `parametrize` is the #13052 false-green shape, and the ONE held door (`tortoise_ingest`)
+    # was riding it: named by the population test, never asserted LIVE and never asserted
+    # absent from `RETIRED_USE_INSTEAD`.
+    @pytest.mark.parametrize("name", sorted(set(PROTECTED) | set(NO_CONTAINER_YET)))
     def test_the_door_is_live_and_not_retired(self, name):
+        reason = PROTECTED.get(name) or NO_CONTAINER_YET[name]
         assert name in _live(), (
             f"{name} is not advertised. If you retired it, you reversed a recorded "
-            f"decision ({PROTECTED[name]}) — reopen that decision instead; the batch that "
+            f"decision ({reason}) — reopen that decision instead; the batch that "
             "unblocks it updates this table in the same change")
         assert name not in RETIRED_USE_INSTEAD, name
 
@@ -1244,6 +1275,110 @@ class TestProtectedDoorsStayLive:
             f"`tortoise_search_knowledge` no longer accepts {missing}: both retired "
             "pointers advertise those arguments, so a caller following its own retirement "
             "hint would get a TypeError")
+
+
+class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
+    """`NO_CONTAINER_YET`'s reason, as a MEASUREMENT rather than prose (#11609 lane P17).
+
+    The table above states that its precondition "is MEASURED, not asserted". Until this
+    class existed, that sentence was itself an assertion — and the batch this lane was
+    briefed to do (`move the writer onto TortoiseSDK.write_knowledge_batch`, then archive)
+    rested on it, so the measurement was re-derived from scratch instead of read.
+
+    Each test measures ONE independent reason `tortoise_ingest` cannot be archived on this
+    tree. Each reds the moment its reason stops being true, and that red IS the signal that
+    the door became retirable — the batch that moved the reason archives the door in the
+    same change, which is the whole contract of this file.
+
+    Why a reason must be able to fail: a prose precondition is a claim about a tree nobody
+    re-reads. This programme's history is retirements that happened only after someone made
+    the recorded reason FALSE; a reason that cannot fail is a door held by memory.
+    """
+
+    def test_the_approved_sdk_method_is_a_library_call_over_a_database(self):
+        """Reason 1 — the implementations match; the TRANSPORTS do not.
+
+        `write_knowledge_batch`'s own docstring calls itself "a delegation to ``ingest``",
+        and it is — one process, one graph handle. `tortoise_ingest`'s caller is a DIFFERENT
+        process with a bearer key and no database, which is why the door exists at all.
+        """
+        params = set(inspect.signature(TortoiseSDK.__init__).parameters)
+        endpoint_shaped = params & {"url", "endpoint", "base_url", "api_url", "host",
+                                    "token", "api_key", "api_secret", "transport"}
+        assert not endpoint_shaped, (
+            f"`TortoiseSDK.__init__` gained an endpoint-shaped parameter "
+            f"({sorted(endpoint_shaped)}). If the SDK can now reach a REMOTE deployment, "
+            "`write_knowledge_batch` may be reachable from `tools/curate_graph.py` — which "
+            "is exactly the blocker this table records for `tortoise_ingest`. Re-measure "
+            "the door and archive it in THIS batch if the conversion is now mechanical")
+        assert "write_knowledge_batch" in dir(TortoiseSDK), (
+            "the approved SDK row (beta-sdk-surface row 13) is gone from the declaration — "
+            "re-derive `tortoise_ingest`'s destination before touching this table")
+
+    def test_the_curation_writer_still_reaches_the_wire_through_the_tool(self):
+        """Reason 2 — the one production caller names the tool, so the door has a caller."""
+        from pathlib import Path
+
+        from tortoise import curation
+
+        assert curation.IngestWriter.TOOL == "tortoise_ingest", (
+            "`IngestWriter` no longer names `tortoise_ingest` (it is "
+            f"{getattr(curation.IngestWriter, 'TOOL', None)!r}). If the writer moved onto "
+            "the SDK, the door's blocker is FALSE — archive it in this batch")
+        cli = (Path(__file__).resolve().parent.parent
+               / "tools" / "curate_graph.py").read_text()
+        assert "def _live_call_tool(" in cli and "mcp_client.call_tool(name, args or {})" in cli, (
+            "`tools/curate_graph.py` no longer reaches the surface through "
+            "`_live_call_tool` -> `mcp_client.call_tool`. Re-read where the curation writes "
+            "go before archiving the door: a CLI writing through the SDK in-process would "
+            "also clear this blocker")
+
+    def test_no_rest_route_carries_a_structured_bundle(self):
+        """Reason 3 — there is no REST destination, so archiving removes the only path."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / "tortoise"
+        # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
+        # `selfhost_api.py` mounts on a `router` (measured — a `@app.`-only pattern
+        # matched ZERO of its 12 routes and made this leg a green that graded nothing).
+        for module in ("hosted_api.py", "selfhost_api.py"):
+            src = (root / module).read_text()
+            routes = re.findall(r'@(?:app|router)\.(?:post|put|patch)\(\s*"([^"]+)"', src)
+            assert routes, (
+                f"the route pattern matched nothing in `{module}` — this leg would grade "
+                "nothing, which is worse than not having it")
+            hits = sorted(r for r in routes if "ingest" in r.lower())
+            assert not hits, (
+                f"`{module}` now serves {hits} — a REST route for the structured bundle "
+                "clears `tortoise_ingest`'s blocker. Move `tools/curate_graph.py`'s writer "
+                "onto it and archive the door in THIS change")
+
+    def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
+        """Reason 4 — and the one that makes the REST route a DESIGN, not a wrapper.
+
+        A per-graph write route must file the Postgres record under the SAME
+        `(org_id, graph_id)` it wrote, or it files rows under another tenant (#9188).
+        `record_tenant_for` reads the CREDENTIAL, never the target, so the only way to name
+        a chosen graph is to rewrite the dict — and the obvious rewrite is wrong in a way
+        nothing reds: `resolve_graph_target` returns the `"default"` SENTINEL in the
+        `graph_id` field, and the sentinel refusal below guards `default_graph_id` ONLY.
+        """
+        from tortoise.record_writer import record_tenant_for
+
+        assert record_tenant_for({"org_id": "o", "graph_id": "g_0123456789abcdef"},
+                                 control_plane_ids=True) == ("o", "g_0123456789abcdef"), (
+            "a credential that names a graph must be answered by that graph — if this "
+            "changed, re-derive the tenant rule before building a per-graph route")
+        assert record_tenant_for({"org_id": "o", "graph_id": None,
+                                  "default_graph_id": "default"},
+                                 control_plane_ids=True) is None, (
+            "the sentinel is refused in the `default_graph_id` arm — that is NOT the arm "
+            "a per-graph route would be using")
+        assert record_tenant_for({"org_id": "o", "graph_id": "default"},
+                                 control_plane_ids=True) == ("o", "default"), (
+            "the `resolve_graph_target` default row binds the SENTINEL as a tenant id. This "
+            "row records a FOOTGUN, not an endorsement: if it now refuses, a per-graph "
+            "route is a wrapper again — re-measure and archive the door")
 
 
 class TestEveryReaderNamesTheLiveListingDoor:
