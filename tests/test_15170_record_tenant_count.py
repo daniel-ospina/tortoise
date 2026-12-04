@@ -30,16 +30,32 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 #: A count AGGREGATE — `count(*)` in ANY spelling (`COUNT(*)`, `count (*)`,
-#: `count( * )`) AND `count(1)` / `count(id)` / `count(DISTINCT x)`. The
-#: bound/transaction pins decide which handles NEEDED a bound from this match, so
-#: a literal lowercase substring let a differently-spelled count ride on an
-#: unbound handle with every assertion green (#15206 review cycle 4).
+#: `count( * )`, `"count"(*)`) AND `count(1)` / `count(id)` / `count(DISTINCT x)`,
+#: schema-qualified (`pg_catalog.count(*)`) included. The bound/transaction pins
+#: decide which handles NEEDED a bound from this match, so a literal lowercase
+#: substring let a differently-spelled count ride on an unbound handle with every
+#: assertion green (#15206 review cycle 4).
 #: ⛔ The `*` argument is NOT part of the match: the argument a second count site
 #: picks is exactly as unconstrained as its spelling, and a `count(1)` is an
 #: unbounded scan too — measured on this branch before the widening: a stray first
 #: handle running `SELECT count(1) FROM public.point`, with no `set_config` on it,
 #: left all 35 green.
-_COUNTS_SQL = re.compile(r"\bcount\s*\(", re.IGNORECASE).search
+#: A quoted identifier (`"count"(…)`) folds to the same function in Postgres and
+#: escaped the unquoted match — the lookbehind (not `\b`) is what lets the quote
+#: through while still refusing a longer name (`recount(…)`).
+_COUNTS_SQL = re.compile(r'(?<![A-Za-z0-9_])"?count"?\s*\(', re.IGNORECASE).search
+
+#: The record TABLE a statement reads (`… FROM public.<table>`). The artifact
+#: claims are per-table, so "the census ran eight statements" is not the property
+#: — "it read each of the eight tables" is, and only the second one refuses a
+#: census that counts ONE table eight times (#15271 review cycle 3).
+_TABLE_READ_SQL = re.compile(r"from\s+public\.([a-z_][a-z0-9_]*)", re.IGNORECASE)
+
+
+def _tables_read(statements: list[str]) -> set[str]:
+    """The record tables `statements` read — the per-table claim's evidence."""
+    return {m.group(1).lower() for s in statements
+            for m in _TABLE_READ_SQL.finditer(s)}
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
@@ -232,7 +248,13 @@ def test_scoped_count_is_the_tenant_population(armed):
     # deletion. #15176 review P3.)
     scoped_stmts = [s for s, _ in armed["conn"].statements
                     if "WHERE org_id = %s AND graph_id = %s" in s]
-    assert len(scoped_stmts) == len(TABLES)
+    #: The mirror of the raw claim: per TABLE, not per statement — the arity form
+    #: of this pin refused a batched census and blessed eight counts of one table
+    #: (#15271 review cycle 3). Duplicate counting is still caught by the
+    #: `rows_scoped` total asserted above.
+    assert _tables_read(scoped_stmts) == set(TABLES), (
+        "the scoped census must READ every table it reports on: it named "
+        f"{sorted(_tables_read(scoped_stmts))} for {sorted(set(TABLES))}")
     for sql, params in armed["conn"].statements:
         if "WHERE org_id" in sql:
             assert params == (ORG, GRAPH), (
@@ -270,20 +292,22 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
                      if "WHERE org_id = %s AND graph_id = %s" in s]
     guc = [i for i, s in enumerate(stmts) if "app.current_org_id" in s]
     assert raw_counts, "the unscoped counts must run at all"
-    #: ONE per table, the mirror of `len(scoped_stmts) == len(TABLES)` above: a
-    #: census that issues ONE unscoped statement and reuses its value for every
-    #: table satisfies the ordering claim below and reports one table's number
-    #: as all of them — measured green before this line existed (#15271 review
-    #: cycle 2).
+    #: ⛔ …and they must READ every table, not merely run once per table: a census
+    #: that issues EIGHT statements counting `point` eight times reports that one
+    #: table's number as the whole population and satisfied the arity form of this
+    #: pin — measured green (#15271 review cycle 3). Keyed on the tables the
+    #: statements NAME, so a batched single statement (`SELECT (SELECT count(*)
+    #: FROM public.point), …`) is blessed: the claim is per-table, not per-statement
+    #: — a test proves the product, it does not pin the design (#15256).
     assert guc, "the scope must be installed"
     assert max(raw_counts) < min(guc), (
         "every unscoped count must run BEFORE scope_connection() installs the "
         "GUC, or the raw number is already scoped and proves nothing")
-    assert len(raw_counts) == len(TABLES), (
-        "one unscoped count per table: "
-        f"{len(raw_counts)} statement(s) for {len(TABLES)} tables — a single "
-        "statement reused for every table reports one table's number as the "
-        "whole population")
+    _raw_tables = _tables_read([stmts[i] for i in raw_counts])
+    assert _raw_tables == set(TABLES), (
+        "the unscoped census must READ every table it reports on: it named "
+        f"{sorted(_raw_tables)} for {sorted(set(TABLES))} — one table's number "
+        "repeated across the population is not a census")
     assert min(guc) < min(scoped_counts), (
         "no scoped count may run before the GUC is installed")
 
@@ -860,17 +884,31 @@ def test_each_census_statement_is_bounded(armed):
     #: block on a shape this file has no opinion about (#15206 review cycle 4).
     #: The match is spelling-tolerant: a literal `"count(*)"` substring let an
     #: uppercase `COUNT(*)` on a stray handle ride unseen (measured, same cycle).
-    #: ⛔ Declared RESIDUAL of the `counting` predicate, recorded rather than
-    #: silently assumed away: it keys on a scalar function NAMED count, so a
-    #: stray handle running an unbounded `SELECT SUM(1) FROM public.point` (or
-    #: `SELECT * FROM public.point`) is not a "counting" handle and gets no bound,
-    #: mode or end pin — measured green here and on `origin/main` alike. Not
-    #: widened to "any read of a record table" because the pin's claim is about
-    #: the census's counts, and no such statement exists in the tool; the same
-    #: respelling on the PRIMARY handle reddens (`assert counting`, and
-    #: `assert raw_counts` below), so only ``second handle AND non-count
-    #: aggregate`` escapes. Named here so the next editor meets the limit instead
-    #: of rediscovering it as a surprise (#15271 review cycle 2).
+    #: The bound is installed ONCE per handle and the pin below reads it per
+    #: statement — a handle that never counted is not `counting`, so it is guarded
+    #: by the TABLE-READ pin immediately below instead (see there).
+    for h in conns:
+        # ⛔ NO handle may read a record table BEFORE the bound is installed on
+        # that same handle. Stated over the TABLE READS, not over the count
+        # shape: a pin keyed on the count function cannot see an unrelated scan,
+        # and a scan with no bound on it is unbounded whatever it counts —
+        # measured on #15271 review cycle 3: a `SELECT SUM(1) FROM public.point`
+        # (or `SELECT *`) placed before `set_config(..., true)` left all 35 green,
+        # on the census handle itself and on a stray one, because `assert counting`
+        # passes (the handle still counts) and `raw_counts` is unchanged. This is
+        # the file's central defect class (#15176), so it is pinned on the read
+        # rather than documented as a residual of the predicate. A handle that
+        # reads NO record table (`SELECT 1` health check) needs no bound and stays
+        # blessed — the fold is scoped to the reads, `conns` is not.
+        _bound_at_stmt = [i for i, (s, _p) in enumerate(h.statements)
+                          if "statement_timeout" in s]
+        for _i, (_sql, _p) in enumerate(h.statements):
+            if _TABLE_READ_SQL.search(_sql) is None:
+                continue
+            assert _bound_at_stmt and min(_bound_at_stmt) < _i, (
+                "a record-table read ran BEFORE this handle's bound: the "
+                "transaction-local `set_config` was not installed yet, so that "
+                f"scan is unbounded — exactly the #15176 defect: {_sql!r}")
     counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
     bound_at: dict[int, int] = {}
