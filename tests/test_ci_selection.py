@@ -13258,8 +13258,22 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: Matched on masked text (`_unquoted_block`), so the QUOTED record of the deleted spelling is not
 #: read as the live claim it corrects.
 _ZERO_DELTA_CLAIM_RE = re.compile(
+    # ⛔ THE FIRST TWO ALTERNATIVES BELOW READ HISTORY, NOT THIS TREE (review cycle 10, P2, measured):
+    # on the masked live header the DELTA family matches 12 times and the ZERO family matched ZERO
+    # — `zero differing` and `compare EQUAL to `main`'s` appear only inside a masked QUOTED record of
+    # the deleted spelling. A self-consistency arm whose zero half reads nothing live is a no-op
+    # gate: it returns `None` on every block, which is the class this very comment block records.
+    # The live vocabulary is the three alternatives below, each scoped to the POOL/`surfaces`
+    # subject so the TRUE `durations` readings ("the two `durations` maps are IDENTICAL row for row",
+    # "`durations` is UNCHANGED") stay accepted.
     r"zero\s+differing"
-    r"|compare\s+EQUAL\s+to\s+`main`'s"
+    # `compares` — the fixture that looks like it exercises this alternative says "compares EQUAL",
+    # and `compare\s+` does not match it, which is why NEUTRALISING this branch left the arm green
+    # (review cycle 10, P2). The plural is part of the spelling, not a widening.
+    r"|compares?\s+EQUAL\s+to\s+`main`'s"
+    r"|(?:fast_pool|pool)[^.\n]{0,60}(?:IDENTICAL|identical)\b[^.\n]{0,30}(?:to\s+`main`'s|row\s+for\s+row)"
+    r"|(?:fast_pool|pool)[^.\n]{0,60}zero\s+(?:\w+\s+){0,2}differing"
+    r"|(?:fast_pool|pool)[^.\n]{0,60}value-for-value\s+`main`'s"
     # ⛔ THE BLOCK'S OTHER ZERO-DELTA SPELLINGS, which neither alternative above reads
     # (measured 2026-12-04 at `c563a71ce1a6`: `_zero_delta_contradiction` returned `None` and BOTH
     # matchers found NOTHING in the live header while it carried these — the no-op gate this arm
@@ -13283,13 +13297,24 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # (`NO new row`, `NO added row`, `NO extra row`, `NO single row`). The subject stays the POOL so
     # the TRUE `durations` readings are untouched, and the `in that/the map` exclusion stays exactly
     # as narrow as the claim it excuses.
-    r"|(?:fast_pool|pool)[^.\n]{0,80}(?:difference|delta)[^.\n]{0,40}is\s+empty\b"
+    r"|(?:fast_pool|pool)[^.\n]{0,80}(?:difference|delta)[^.\n]{0,40}(?:is\s+|:\s*|—\s*)?empty\b"
     # (the verb is a SET, not `gains`: `the pool has NO added row` is the same claim with a
     # different verb and it survived `gains`-only — measured, review cycle 9)
-    # (the subject gap is 40, not 80: at 80 the verb could be bound to a LATER noun — measured, the
+    # ⛔ AND IT IS ANCHORED ON THE CLAIM, NOT ON A VERB LIST (review cycle 10, P2/P3, measured):
+    # enumerating `gains|has|carries|holds|adds` left `shows`/`gained` accepted, and counting
+    # `(?:\w+\s+){0,2}` treated the `or` in "NO new or added row" as a token. The claim is a
+    # NEGATED COUNT about the pool, so the negation itself is the anchor.
+    # ⛔ the subject gap is 40, not 80: at 80 the negation could bind to a LATER noun — measured, the
     # live block's "`durations` is UNCHANGED (this registration carries no row" read as a POOL claim,
-    # a false red on true prose. 40 keeps `the fast pool has NO added row` and drops that.)
-    r"|(?:fast_pool|pool)[^.\n]{0,40}(?:gains|has|carries|holds|adds)\s+NO\s+(?:\w+\s+){0,2}rows?(?!\s+in\s+(?:that|the)\s+map\b)"
+    # a false red on true prose. 40 keeps `the fast pool has NO added row` and drops that.
+    # ⛔ and the exclusion names the MAP, not two literal words (review cycle 10, P3): "the pool gains
+    # NO row in the `durations` map" is TRUE here and was refused by matching only
+    # `that`/`the map`.
+    # ⛔ …AND THE GAP IS WORD-BOUNDED, because a bare `[^.\n]{0,40}` let "NO POOL SIZE, NO ROW
+    # COUNT" read as a pool claim about ROW COUNT (measured: it reded the live block, a false red).
+    # `(?:\w+\s+){0,3}` cannot cross the comma in "SIZE,", so the negation must sit on the pool.
+    r"|(?:fast_pool|pool)\s+(?:(?!and\b|or\b|nor\b)\w+\s+){0,3}NO\b\s+(?:\w+\s+){0,3}rows?"
+    r"(?!\s+in\s+(?:that|the)\s+(?:`?\w+`?\s+)?map\b)"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
     # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
@@ -13312,7 +13337,12 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # `main`'s all shipped GREEN — `identical` being this family's own docstring word. The adverbs
     # are allowed through, but negation is not, because `surfaces` are NOT `main`'s is a TRUE
     # sentence at a head that registers nothing and must not be red.
-    r"|`surfaces`\s+(?:(?!not\b|no\b)\w+\s+){0,3}(?:are|is)\s+(?:(?!not\b|no\b)\w+\s+){0,3}`main`'s"
+    # ⛔ AND THE INSERTION WINDOWS ADMIT PUNCTUATION, and the copula is a SET (review cycle 10, P3,
+    # measured): `\w+\s+` could not cross the comma in "`surfaces` are, in effect, `main`'s", and
+    # `are|is` missed `remain`/`stay`. Negation stays excluded — "`surfaces` are NOT `main`'s" is
+    # TRUE at a head that registers nothing.
+    r"|`surfaces`\s+(?:(?!not\b|no\b)[\w,]+\s+){0,3}"
+    r"(?:are|is|remain|remains|stay|stays)\s*(?:(?!not\b|no\b)[\w,]+\s+){0,3}`main`'s"
     # ⛔ THE QUALIFIER MUST COMPOSE WITH THE CLAIM: bare `but`/`other`/`differ` do not, so a lookahead
     # that excused them accepted two FALSE blankets at this head (`surfaces.core` = `main`'s + one
     # added `core` row) — "`surfaces` are `main`'s but the pool gains one `core` row" is still the
@@ -13459,6 +13489,24 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "registration.\nfast_shards: 11\n",
         "the pool difference is empty. The pool delta over `origin/main` is ONE added `core` "
         "registration.\nfast_shards: 11\n",
+        # ⛔ AND THE FIVE THE CYCLE-10 REVIEW MEASURED AS GREEN: the zero half of this arm read
+        # NOTHING in the block's live vocabulary, so a false blanket written in the words the block
+        # itself uses was invisible. Each spelling below is one the live block carries about
+        # `durations` (TRUE there), re-pointed at the POOL (FALSE here, the pools differ by one file).
+        "the two pools are IDENTICAL row for row, measured, zero keys differing in either "
+        "direction. The pool delta over `origin/main` is ONE added `core` registration."
+        "\nfast_shards: 11\n",
+        "the pool on this tree is IDENTICAL to `main`'s, key for key. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the pool is value-for-value `main`'s. The pool delta over `origin/main` is ONE added "
+        "`core` registration.\nfast_shards: 11\n",
+        "the fast pool has zero keys differing from `main`'s. The pool delta over `origin/main` "
+        "is ONE added `core` registration.\nfast_shards: 11\n",
+        # ⛔ the `compares` spelling: the fixture that LOOKED like it drove this branch said
+        # "compares EQUAL", which `compare\s+` cannot match — neutralising the branch left the arm
+        # green, so the plural is pinned here on its own (review cycle 10, P2).
+        "it compares EQUAL to `main`'s. The pool delta over `origin/main` is ONE added `core` "
+        "registration.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
             f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
@@ -13517,6 +13565,12 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "is ONE added `core` registration.\nfast_shards: 11\n",
         "`durations` gains NO row here — the added file takes the flat header default. The pool "
         "delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        # ⛔ …and the MAP may be NAMED (review cycle 10, P3): "the pool gains NO row in the
+        # `durations` map" is TRUE — the added file carries no `durations` row — and an exclusion
+        # bound to the two literal words `that`/`the map` refused it: a false red on true prose.
+        "the pool gains NO row in the `durations` map, so the added file takes the flat header "
+        "default. The pool delta over `origin/main` is ONE added `core` registration."
+        "\nfast_shards: 11\n",
         # ⛔ AND THE QUALIFIED `surfaces` FORM IS TRUE AT THIS HEAD, so it must stay accepted
         # (review cycle 7, P2): `surfaces` ARE `main`'s plus exactly one added `core` row, and a
         # bare token-prefix alternative refused that — the same subject-blindness one layer down.
