@@ -892,3 +892,220 @@ def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, capl
     assert all("superseded_by" not in r for r in ep_rows), ep_rows
     assert any("#14853" in rec.message and rec.levelno == logging.WARNING
                for rec in caplog.records), [r.message for r in caplog.records]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The LAST #14721 door: an :Object's successor is a NAME, not an id (#14853)
+# ─────────────────────────────────────────────────────────────────────────────
+# `_supersede_entity` stores the successor's NAME, verbatim (§4.2/§4.3): the door
+# takes an ID and stores the name, because every name-keyed reader of
+# `supersededBy` — audit 4b/4c, `assembly._probe_visible_successors`, the
+# renderer — resolves a name. The constraint compared ids, so on an Object page it
+# found nothing to compare and returned the page untouched: MEASURED on the
+# object door below, the replaced Object at index 0 above its successor.
+#
+# ⛔ THE RESOLUTION IS PAGE-LOCAL AND FAILS CLOSED. A name is not a key: the
+# product's create door dedupes by `canonical_name`, but FalkorDB has no
+# uniqueness-constraint index type (docs: range / full-text / vector / CCH), so a
+# raw or imported graph can hold two nodes with the same name. A name that names
+# zero rows, two rows, an UNaddressable row, or a row of another family is left
+# alone: moving a replaced row below the WRONG node is worse than leaving it where
+# its score put it.
+
+OBJECT_QUERY = "Does ColdPath hold a validated cold-chain certificate?"
+OBJECT_STALE = "ColdPath Logistics holds a validated cold-chain certificate"
+OBJECT_SUCCESSOR = ("Two of ColdPath's vehicles could not show a certificate, "
+                    "so we reverted to NordicFreight")
+OBJECT_NEUTRAL = "The temperature log is retained for twelve months"
+
+
+def _object(sdk: TortoiseSDK, name: str) -> str:
+    return sdk._create_object(name, objectKind="commitment")["id"]
+
+
+def _build_object_pair(sdk: TortoiseSDK) -> tuple[str, str]:
+    """Two rival OBJECTS with the replacement recorded through the product door.
+
+    The renamed pair is the door's own shape: `supersede_knowledge` on Objects
+    writes `status='superseded'` + `supersededBy=<successor NAME>` and no edge.
+    """
+    old = _object(sdk, OBJECT_STALE)
+    new = _object(sdk, OBJECT_SUCCESSOR)
+    _object(sdk, OBJECT_NEUTRAL)
+    res = sdk.supersede_knowledge(old, new)
+    assert res.get("superseded") is True, res
+    assert res.get("label") == "Object", res
+    return old, new
+
+
+def test_the_replaced_object_never_outranks_its_successor():
+    """The complete view serves a replaced Object — it must sit BELOW its successor.
+
+    MEASURED before the fix: replaced at index 0 (fts 0.8889) above the successor
+    at index 1 (fts 0.4286). The scores are unchanged after it — the constraint
+    moves rows, it does not rescore them.
+    """
+    sdk = _sdk()
+    s, n = _build_object_pair(sdk)
+
+    rows = sdk.search_knowledge(OBJECT_QUERY, entity_type="object", limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served, f"the replaced Object must still be SERVED: {_page(rows)}"
+    assert n in served, f"its successor must be in the same page: {_page(rows)}"
+    assert served.index(n) < served.index(s), (
+        "a replaced Object outranked the Object that replaced it: " + _page(rows))
+    # The label survives the move and keeps its NAME shape (#10183 AX).
+    stale = next(r for r in rows if r["id"] == s)
+    assert stale.get("superseded_by") == OBJECT_SUCCESSOR, stale.get("superseded_by")
+
+
+def test_the_premise_a_replaced_object_leads_without_the_constraint(_no_constraint):
+    """NEGATIVE CONTROL — same door, same rows, constraint off ⇒ the stale row LEADS.
+
+    Without this the invariant test above could pass because the retrieval legs
+    happened to order the pair, not because the constraint did anything.
+    """
+    sdk = _sdk()
+    s, n = _build_object_pair(sdk)
+
+    rows = sdk.search_knowledge(OBJECT_QUERY, entity_type="object", limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(s) < served.index(n), (
+        "PREMISE BROKEN: the replaced Object no longer wins on the retrieval "
+        "legs, so the invariant test measures nothing: " + _page(rows))
+
+
+def _order(rows: list[dict]) -> list[dict]:
+    """The constraint itself, with no door and no graph around it."""
+    import tortoise.ranking as ranking
+
+    return ranking._superseded_below_successor([dict(r) for r in rows])
+
+
+def test_a_name_carrier_holds_its_row_below_the_row_it_names():
+    """The arm's positive case: one candidate row, mode moves."""
+    out = _order([
+        {"id": "stale", "content": "the old claim", "superseded_by": "the new claim"},
+        {"id": "impostor_other", "content": "unrelated"},
+        {"id": "succ", "content": "the new claim"},
+    ])
+    assert [r["id"] for r in out] == ["impostor_other", "succ", "stale"], out
+
+
+def test_a_name_naming_TWO_rows_is_left_alone():
+    """FAIL CLOSED: two addressable candidates ⇒ no move (a wrong move is worse)."""
+    rows = [
+        {"id": "stale", "content": "the old claim", "superseded_by": "ambiguous"},
+        {"id": "a", "content": "ambiguous"},
+        {"id": "b", "content": "ambiguous"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["stale", "a", "b"]
+
+
+def test_a_name_shared_with_an_UNaddressable_row_is_ambiguous_too():
+    """⛔ The count is over CANDIDATE rows, the map only over addressable ones.
+
+    An id-less row is a documented real shape (`search_engine` mints `:Object`
+    stubs with `MERGE (o:Object {name:$name})`), and `where` drops it. Counting
+    over `by_name` alone would read this page as "one candidate", resolve the name
+    to `b`, and move the replaced row below a row the corpus cannot pronounce on —
+    the wrong-row move this rule exists to prevent.
+    """
+    rows = [
+        {"id": "stale", "content": "the old claim", "superseded_by": "ambiguous"},
+        {"id": "", "content": "ambiguous"},
+        {"id": "b", "content": "ambiguous"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["stale", "", "b"]
+
+
+def test_a_name_naming_a_row_that_is_not_served_is_left_alone():
+    """The successor is one row past the page edge — nothing to hold it below."""
+    rows = [
+        {"id": "stale", "content": "the old claim", "superseded_by": "absent"},
+        {"id": "other", "content": "unrelated"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["stale", "other"]
+
+
+def test_a_name_naming_an_UNaddressable_row_is_left_alone():
+    rows = [
+        {"id": "stale", "content": "the old claim", "superseded_by": "nameless"},
+        {"id": "", "content": "nameless"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["stale", ""]
+
+
+def test_a_POINT_whose_prose_equals_the_name_is_not_the_successor():
+    """FAMILY SCOPE: `_recall_state` serves ONE page merging Points and Objects.
+
+    On that page `content` is a Point's PROSE as well as an Object's NAME, so an
+    unscoped name map resolves to an unrelated Point whose text happens to be the
+    name — `entity_type` is stamped on every row there, so the map must only
+    accept the families whose carrier is a name.
+    """
+    rows = [
+        {"id": "stale", "content": "the old claim",
+         "superseded_by": "shared text", "entity_type": "object"},
+        {"id": "p1", "content": "shared text", "entity_type": "point"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["stale", "p1"]
+    # …and the same page WITH the Object successor served still moves.
+    rows.append({"id": "succ", "content": "shared text", "entity_type": "object"})
+    out = [r["id"] for r in _order(rows)]
+    assert out.index("succ") < out.index("stale"), out
+
+
+def test_a_row_that_names_itself_by_name_is_left_alone():
+    """A behaviour pin for a newly reachable input — not part of the revert matrix.
+
+    Even without the self-guard this cannot loop (a 1-cycle is absorbed by
+    `_successor_depths`), so it asserts the OUTCOME the guard exists for: no crash,
+    no move.
+    """
+    rows = [
+        {"id": "s", "content": "self claim", "superseded_by": "self claim"},
+        {"id": "o", "content": "other"},
+    ]
+    assert [r["id"] for r in _order(rows)] == ["s", "o"]
+
+
+def test_a_chain_of_NAME_carriers_resolves_deepest_first():
+    """`A ← B ← C` written in names must resolve to `C, B, A` — not a pair swap."""
+    rows = [
+        {"id": "A", "content": "claim A", "superseded_by": "claim B"},
+        {"id": "B", "content": "claim B", "superseded_by": "claim C"},
+        {"id": "C", "content": "claim C", "superseded_by": None},
+        {"id": "N", "content": "neutral"},
+    ]
+    out = [r["id"] for r in _order(rows)]
+    assert out.index("C") < out.index("B") < out.index("A"), out
+
+
+def test_a_dict_carrier_is_decided_by_the_id_arm_unchanged():
+    """R2: the Point shape still resolves by ID, and the name arm cannot touch it."""
+    rows = [
+        {"id": "p_old", "content": "old point",
+         "superseded_by": {"id": "p_new", "content_snippet": "new point"}},
+        {"id": "p_new", "content": "new point"},
+        {"id": "unrelated", "content": "something else"},
+    ]
+    out = [r["id"] for r in _order(rows)]
+    assert out.index("p_new") < out.index("p_old"), out
+
+
+def test_a_name_and_a_dict_carrier_on_the_SAME_page_both_resolve():
+    """The two arms are exclusive per row and compose on one page."""
+    rows = [
+        {"id": "p_old", "content": "old point",
+         "superseded_by": {"id": "p_new", "content_snippet": "new point"}},
+        {"id": "p_new", "content": "new point"},
+        {"id": "o_old", "content": "old object", "superseded_by": "new object"},
+        {"id": "o_new", "content": "new object"},
+    ]
+    out = [r["id"] for r in _order(rows)]
+    assert out.index("p_new") < out.index("p_old"), out
+    assert out.index("o_new") < out.index("o_old"), out

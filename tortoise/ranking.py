@@ -770,13 +770,17 @@ def _superseded_below_successor(ann: list[dict], *,
     position the score gave it relative to every row that is not its successor.
 
     WHAT DECIDES "SUPERSEDED". Nothing new, and nothing this module invents: the
-    row's own ``superseded_by`` carrier — ``{id, content_snippet, created_at,
-    superseded_at?, source?}`` — which ``search_engine.
-    fetch_point_epistemic_state`` builds from the Point's incoming ``CORRECTS``
-    edge, the same edge ``supersede_point`` writes. A row with no successor, or
-    whose successor is not in this result set, is untouched (there is nothing
-    for it to outrank). Retracted-correcting points are already excluded as
-    superseding authority at that source, so this does not re-decide it.
+    row's own ``superseded_by`` carrier, in EITHER of the two shapes the product
+    writes. A Point's is ``{id, content_snippet, created_at, superseded_at?,
+    source?}`` — ``search_engine.fetch_point_epistemic_state`` builds it from the
+    Point's incoming ``CORRECTS`` edge, the same edge ``supersede_point`` writes.
+    An ``:Object``/``:Subject`` row's is the successor's **NAME, stored
+    verbatim** (ONTOLOGY §4.2/§4.3 via ``sdk._supersede_entity``: the ARGUMENT is
+    an id, the STORED value is the name), and it is resolved against THIS page by
+    :func:`_successor_by_name` below. A row with no successor, or whose successor
+    is not in this result set, is untouched (there is nothing for it to
+    outrank). Retracted-correcting points are already excluded as superseding
+    authority at that source, so this does not re-decide it.
 
     ⛔ THE INVARIANT IS "BELOW", NOT "IMMEDIATELY BELOW". A row is inserted
     directly after its successor at the moment it moves, but a LATER move can
@@ -892,11 +896,13 @@ def _superseded_below_successor(ann: list[dict], *,
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
-      * ``entity_type="object"`` rows — their carrier is the successor's NAME
-        string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
-        the successor's name — ``sdk.py:26034-26036``), and this function
-        requires a dict ``id``. Making that arm
-        live needs a name→row resolution, not a call site.
+      * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
+        (``sdk.py:49419``) reads ``id, name, subjectKind`` and no
+        ``status``/``supersededBy`` at all, so there is no carrier to resolve:
+        that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
+        arm below. (``entity_type="object"`` rows USED to be here for the same
+        reason a lane kept re-deriving — their carrier is a NAME string — and are
+        now covered by :func:`_successor_by_name`.)
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
@@ -935,10 +941,47 @@ def _superseded_below_successor(ann: list[dict], *,
         counts[rid] = counts.get(rid, 0) + 1
     where = {rid: i for i, rid in enumerate(ids)
              if rid and counts[rid] == 1}
+    # NAME carriers (#14853, the last #14721 door): an :Object row's
+    # ``superseded_by`` is the successor's NAME stored verbatim (§4.2/§4.3), so
+    # the dict arm above finds no ``id`` and the row used to be skipped — measured
+    # on the object door, replaced Object at index 0 above its successor. Resolve
+    # the name against THIS page only, and ONLY when exactly one candidate row
+    # carries it.
+    #
+    # ⛔ THE COUNT IS OVER EVERY CANDIDATE ROW, THE MAP ONLY OVER ADDRESSABLE
+    # ONES. ``where`` drops id-less and duplicate-id rows, and counting over the
+    # map would let a name shared by one addressable row and one UNaddressable
+    # row read as unique — the wrong-row move this rule exists to prevent, on
+    # exactly the raw/imported graph that mints id-less ``:Object`` stubs
+    # (``search_engine``'s ``MERGE (o:Object {name:$name})``). So a name with two
+    # candidates never resolves, however many of them are addressable.
+    #
+    # ⛔ FAMILY-SCOPED, because ``_recall_state`` serves ONE page merging Points
+    # and Objects (``sdk.py``'s ``merged = points + objects``). ``content`` on
+    # that page is a Point's PROSE as well as an Object's NAME, so an unscoped
+    # map could resolve a name to an unrelated Point whose text happens to be
+    # that name — measured in the verifier's probe. Rows that carry no
+    # ``entity_type`` (the entity-scoped ``_tortoise_fts_query`` page) stay
+    # eligible: that page is single-family by construction.
+    name_hits: dict[str, int] = {}
+    by_name: dict[str, int] = {}
+    for i, row in enumerate(ann):
+        name = row.get("content")
+        if not (isinstance(name, str) and name):
+            continue
+        family = row.get("entity_type")
+        if family is not None and family not in ("object", "subject"):
+            continue
+        name_hits[name] = name_hits.get(name, 0) + 1
+        if ids[i] in where:
+            by_name[name] = i
     succ_of: list[str | None] = []
     for row, rid in zip(ann, ids, strict=True):
         succ = row.get("superseded_by")
         succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
+        if (succ_id is None and isinstance(succ, str) and succ
+                and name_hits.get(succ) == 1 and succ in by_name):
+            succ_id = ids[by_name[succ]]
         # Nothing this pass can hold the row below: no successor, a successor
         # that is not in this result set, an unaddressable row, or a row that
         # names ITSELF. The self-naming guard is load-bearing: without it the
