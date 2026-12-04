@@ -352,7 +352,7 @@ tombstone is to shorten the window in the request**: `grace_days` below
 that: no `grace_days`, no `confirm_short_grace`.
 
 ⛔ **It also deletes the graph's DUMP — the copy Step 0 verified.** `_purge_tombstone` calls
-`_purge_graph_storage` (`backup_sweep.py:3867`, called at `:4053`), which removes every key
+`_purge_graph_storage` (`backup_sweep.py:3867`, called at `:4041`), which removes every key
 under `backups/{ORG}/{GID}/` and `ops/teams/{ORG}/graphs/{GID}/` (`:3894-3906`) — the exact
 prefix Step 0's verify names. ⛔ **So before this step, copy the verified dump OUT of the
 product's backup pool and record where it lives.** Otherwise the retirement's last step
