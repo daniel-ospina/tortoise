@@ -13259,6 +13259,15 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: read as the live claim it corrects.
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
+    # ⛔ THE SPELLINGS THIS BLOCK ACTUALLY USES (#15163 review F9, MEASURED). The two
+    # alternatives above recognised only `zero differing` and `compare EQUAL to `main`'s`, while
+    # the live block spelled the same claim `zero KEYS differing`, `IDENTICAL row for row` and
+    # `both maps hold the same keys` — none of which the matcher read, so a block that was
+    # provably not identical to `main` stayed GREEN over the exact contradiction this arm names.
+    # A matcher that recognises a spelling the block no longer uses is a no-op gate.
+    r"|zero\s+keys?\s+differ(?:ing|s)?"
+    r"|IDENTICAL\s+row\s+for\s+row"
+    r"|both\s+maps\s+hold\s+the\s+same\s+keys"
     r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
@@ -13374,6 +13383,23 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the contradiction window returned a FALSY residue for a block stating both families "
         "with the delta first — the window must span BOTH claims in EITHER order")
     assert "EQUA" in residue.upper()[:200] or "gains ONE" in residue, residue
+    injected_live_spellings = (
+        "the pool gains ONE `core` registration over `origin/main` — and the two `durations` "
+        "maps are IDENTICAL row for row, zero keys differing.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(
+        _emission_block_header(injected_live_spellings)) is not None, (
+        "the checker does not read the SPELLINGS this block actually uses (`zero keys "
+        "differing` / `IDENTICAL row for row` / `both maps hold the same keys`), so a "
+        "zero-delta claim injected beside a stated delta stays GREEN — the no-op gate the "
+        "review measured at this head (#15163 F9)")
+    # …and each spelling is READ ON ITS OWN, so narrowing the regex back to one of them reds here
+    # rather than silently re-opening the gap.
+    for spelling in ("zero keys differing", "IDENTICAL row for row",
+                     "both maps hold the same keys"):
+        assert _ZERO_DELTA_CLAIM_RE.search(spelling) is not None, (
+            f"`_ZERO_DELTA_CLAIM_RE` no longer reads the live spelling {spelling!r} — a "
+            "zero-delta claim spelled that way is ungraded, which is #15163 F9 itself")
     # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
     # satisfied by reding on the block's own delta sentence.
     for accepted in (
