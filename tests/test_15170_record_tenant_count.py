@@ -62,6 +62,12 @@ class _Cursor:
 
     def execute(self, sql: str, params=None):
         self._conn.statements.append((sql, params))
+        #: The handle's mode AT THIS STATEMENT, not at the end of `measure()`.
+        #: A transaction-local `set_config` covers the statements that run
+        #: while the handle is non-autocommit, so a tool that flipped the mode
+        #: for the census and restored it before returning would defeat the
+        #: bound and still leave the handle `autocommit is False` afterwards.
+        self._conn.autocommit_seen.append(self._conn.autocommit)
 
     def fetchone(self):
         sql, _params = self._conn.statements[-1]
@@ -97,12 +103,17 @@ class _Conn:
         self.scoped_by_table = dict(scoped_by_table or {})
         self.rolled_back = 0
         self.closed = 0
-        #: `set_config(..., true)` bounds THIS transaction, so it covers the
-        #: census only while the handle is not autocommit. Nothing in the tool
-        #: may flip it; asserting the property (and not only the SQL spelling)
-        #: is what makes a `conn.autocommit = True` on the measurement path go
-        #: red instead of silently unbounding 24 scans (#15196 review cycle 3).
+        #: `set_config(..., true)` bounds THIS transaction, so it covers a
+        #: statement only while the handle is not autocommit. Nothing in the
+        #: tool may flip it; asserting the property per statement (and not only
+        #: the SQL spelling, nor only the flag at exit) is what makes a
+        #: `conn.autocommit = True` on the measurement path go red instead of
+        #: silently unbounding the twelve unscoped counts before
+        #: `scope_connection()`'s read-back refuses the scoped half (#15196
+        #: review cycle 3).
         self.autocommit = False
+        #: One entry per executed statement — see `_Cursor.execute`.
+        self.autocommit_seen: list[bool] = []
 
     def scoped_for(self, sql: str) -> int:
         """The scoped count for the table this statement names."""
@@ -781,9 +792,21 @@ def test_each_census_statement_is_bounded(armed):
             f"onto the next pooled borrower: {sql!r}")
         assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
     # …and the PRECONDITION that makes `true` cover the census: on an autocommit
-    # handle it would bound only its own statement and the 24 counts would run
-    # unbounded. Pinning the SQL spelling alone left `conn.autocommit = True` on
-    # the measurement path green (measured, #15196 review cycle 3).
+    # handle it bounds only its own statement, so the twelve UNSCOPED counts
+    # (`measure()` runs them before the scope is installed,
+    # `tools/record_tenant_count.py:341-346`) run unbounded and the scoped half
+    # is then refused by the GUC read-back
+    # (`record_projection._apply_tenant_scope`). Pinning the SQL spelling alone
+    # left `conn.autocommit = True` on the measurement path green (measured,
+    # #15196 review cycle 3), and pinning only the flag AT EXIT is half a pin:
+    # a tool that set it for the census and restored it before returning still
+    # passes. So the property is asserted over EVERY statement the run issued.
+    seen = armed["conn"].autocommit_seen
+    assert seen, "the census issued no statements — this assertion would be vacuous"
+    assert not any(seen), (
+        "every census statement must run on a NON-autocommit handle: on an "
+        "autocommit one, `set_config(..., true)` bounds only its own "
+        "statement, so the unscoped counts run unbounded")
     assert armed["conn"].autocommit is False, (
         "the measurement must not leave (or put) the handle in autocommit mode")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
