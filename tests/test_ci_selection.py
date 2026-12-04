@@ -13277,7 +13277,13 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # widens nor narrows what the arm can read today; if a future block reintroduces a key-count
     # claim beside a pool delta, that is a NEW arm, not this one (review cycle 5, P3).
     r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
-    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row", re.IGNORECASE)
+    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row"
+    # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match unscoped: this
+    # head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the sentence is
+    # false whenever it appears beside a stated delta — it sat five lines above its own opposite
+    # claim, matching nothing (review cycle 6, P2). A head that registers nothing cannot be red by
+    # this: without a delta claim the checker returns `None` before the pair is judged.
+    r"|`surfaces`\s+(?:are|is)\s+`main`'s", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13369,6 +13375,18 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     assert _zero_delta_contradiction(_emission_block_header(pre_fix)) is not None, (
         "the contradiction checker does not read the SHIPPED pre-fix block, so it is grading "
         "something other than this class — a recurrence would ship GREEN")
+    # ⛔ AND THE `surfaces`-SUBJECT BLANKET, which shipped five lines above its own opposite claim
+    # and which no alternative here read until review cycle 6 (P2). `surfaces` genuinely differ at
+    # this head, so nothing TRUE is refused by scoping it in.
+    surfaces_blanket = (
+        "what `#15125`'s landing changed is `surfaces`, by those three `core` registrations only "
+        "(this head's `surfaces` are `main`'s, measured). The pool delta over `origin/main` is "
+        "ONE added `core` registration.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(_emission_block_header(surfaces_blanket)) is not None, (
+        "the checker does not read the `surfaces`-subject blanket (`this head's `surfaces` are "
+        "`main`'s`), which is FALSE on any head whose lane registers a row — the sentence that "
+        "shipped beside this head's own measurement")
     # ⛔ AND IT MUST READ THIS TREE'S OWN SECTION OF THAT CLASS — the FOLD paragraph's spelling,
     # which none of the three alternatives above matched (measured 2026-12-04 at `64b80cef57`: the
     # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH

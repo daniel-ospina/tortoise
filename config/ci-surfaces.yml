@@ -674,6 +674,9 @@ version: 1
 # `surfaces` are `main`'s plus the ONE `core` row above, measured: the only per-surface
 # difference against `origin/main` is
 # `core` -> `test_15170_record_tenant_count.py`) — and `main`'s `#14858` triple
+# landing changed is `surfaces`, by those three `core` registrations only (this head's `surfaces`
+# differ from `main`'s by this lane's ONE added `core` row,
+# `tests/test_15170_record_tenant_count.py`) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
