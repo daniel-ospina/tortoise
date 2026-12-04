@@ -13278,17 +13278,35 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
 #: fixed-width assertion: any of `not` / `never` / `no longer` / `isn't` / `aren't` / `n't` / `non-`
 #: inside that window makes the phrase a NEGATION, not a zero-delta claim.
 _IDENTICAL_TO_MAIN_RE = re.compile(r"identical\s+to\s+`main`'s", re.IGNORECASE)
+#: ⛔ CLAUSE-BOUND, not a trailing window (#15138 round 8, P2). Round 7 filtered the ~24 characters
+#: before the phrase for a negation WORD, which fails in BOTH directions, each measured: a negation
+#: belonging to the previous clause made a POSITIVE claim read as negated ("the durations are not
+#: different — identical to `main`'s", "not fewer, they are identical …"), and three natural
+#: negations were absent from the enumeration ("cannot be identical", "nothing like identical",
+#: "hardly identical"). So the window is cut at the last clause boundary and only the FINAL segment
+#: is tested, and the alternation carries the possibility-negations as well as the copula ones.
+_CLAUSE_BREAK_RE = re.compile(r"[,;:—–]|\b(?:but|yet|however|while|whereas|although)\b", re.IGNORECASE)
 _NEGATION_BEFORE_RE = re.compile(
-    r"\b(?:not|never|none|null|no\s+longer|is\s*n[o']?t|are\s*n[o']?t|was\s*n[o']?t|"
-    r"isn't|aren't|wasn't|n't)\b[^.;]{0,20}$"
+    r"\b(?:not|never|none|null|nothing|hardly|barely|scarcely|no\s+longer|no\s+way|"
+    r"cannot|can\s+not|is\s*n[o']?t|are\s*n[o']?t|was\s*n[o']?t|"
+    r"isn't|aren't|wasn't|n't)\b"
     r"|\bnon-$", re.IGNORECASE)
 
 
 def _identical_to_main_stated(text: str):
-    """The first NON-NEGATED ``identical to `main`'s`` in *text*, or ``None``."""
+    """The first NON-NEGATED ``identical to `main`'s`` in *text*, or ``None``.
+
+    The negation is looked for in the SAME CLAUSE only — the final segment of the ~32 characters
+    preceding the phrase — because a `not` in an earlier clause negates that clause, not this
+    claim. See the fixture block in
+    `test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have`, which drives every one of
+    these spellings in both directions.
+    """
     for match in _IDENTICAL_TO_MAIN_RE.finditer(text):
-        before = text[max(0, match.start() - 24):match.start()]
-        if _NEGATION_BEFORE_RE.search(before):
+        before = text[max(0, match.start() - 32):match.start()]
+        cuts = list(_CLAUSE_BREAK_RE.finditer(before))
+        segment = before[cuts[-1].end():] if cuts else before
+        if _NEGATION_BEFORE_RE.search(segment):
             continue
         return match
     return None
@@ -13410,6 +13428,17 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the same keys, no key changed value. The pool gains ONE `core` registration over "
         "`origin/main`.\nfast_shards: 11\n"
     )
+    # ⛔ THE CLAUSE BOUNDARY, refused direction: a `not` in the PREVIOUS clause does not negate this
+    # claim, so each of these IS a zero-delta assertion beside a stated delta and must RED. Round 7
+    # read both as negated (measured), i.e. the arm was blind exactly where the prose was wordiest.
+    for previous_clause in (
+        "the durations are not different — identical to `main`'s",
+        "the durations are not fewer, they are identical to `main`'s",
+    ):
+        assert _zero_delta_contradiction(_emission_block_header(
+            previous_clause + ", and the pool gains TWO rows.\nfast_shards: 11\n")) is not None, (
+            f"a POSITIVE `identical to `main`'s` was read as negated because an EARLIER clause "
+            f"carried the `not`: {previous_clause!r} — the negation test must be clause-bound")
     assert _zero_delta_contradiction(_emission_block_header(durations_identical)) is not None, (
         "the checker does not read the `durations`-IDENTICAL spelling, so the block can ship "
         "\"both maps hold the same keys\" beside its own added row and stay GREEN — verified on "
@@ -13477,6 +13506,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`durations` isn't identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
         "the map is not byte-identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
         "the map is no longer identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE POSSIBILITY-NEGATIONS plus the CLAUSE-BOUND cases (#15138 round 8, P2): the
+        # first three are negations the round-7 enumeration missed (they false-RED), the last two
+        # are POSITIVE claims whose preceding clause carries the `not` (they must RED, and round 7
+        # read them as negated).
+        "the map cannot be identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is nothing like identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
+        "the map is hardly identical to `main`'s, and the pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "

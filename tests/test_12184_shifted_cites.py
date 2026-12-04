@@ -166,15 +166,19 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # and `:37815` in `main`'s `sdk.py` is unrelated prose (`# (`[src, src]`…`). `main`'s tables
     # were made whole by `#15189` BEFORE this branch merged it, which is why nothing moved here.
     # What DID move at this merge is the `mcp_server.py` pair (+34, below); no `sdk.py` address did.
-    # ⛔ These SEVEN pairs are the addresses the table and its second copy carried at `c54317769ed5`
-    # (the `#15109` fold) → the addresses that carry the same fragment at THIS head. They are
-    # re-derived BY CONTENT — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on
-    # the line carrying it — never by adding a constant, and this branch adds NO `sdk.py` line at
-    # any of them (`_whole_limit`, cited above as this branch's, is `main`'s at `:14287`):
-    # 37764→37895, 37795→37926, 38244→38375, 38263→38394, 38284→38415,
-    # 38264→38395, 38306→38437. ⛔ The left-hand value is a PRE-`#15109` address and is
-    # named as such: `37764` occurs nowhere on this tree, so an unlabelled arrow here reads as a
-    # rotation this merge caused, which is false — no `sdk.py` address moved at this merge.
+    # ⛔ These SEVEN pairs are the addresses the table carried BEFORE the `#15076`/`#15109` fold →
+    # the addresses that carry the same fragment at THIS head. They are re-derived BY CONTENT — each
+    # fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line carrying it — never
+    # by adding a constant, and this branch adds NO `sdk.py` line at any of them (`_whole_limit`,
+    # cited above as this branch's, is `main`'s at `:14287`): 37764→37895, 37795→37926,
+    # 38244→38375, 38263→38394, 38284→38415, 38264→38395, 38306→38437.
+    # ⛔ The LEFT-hand value is the PRE-fold address, superseded by that fold; it lives nowhere on
+    # this tree (`37764` occurs in no file here) and was never what the TABLE carried at the fold —
+    # at `c54317769ed5` the table already read `38315`/`38357`/`37815`/`37846`/`38295`/`38314`/`38335`,
+    # and the left column survives only inside that commit's own superseded-values paragraph
+    # (measured). A round-8 review caught an earlier cut naming that commit as the baseline for these
+    # arrows, which a lane re-deriving by content cannot reconcile — so the arrows are labelled as
+    # `pre-fold → this head` and no commit is claimed to have held both columns.
     (_SUBSTRATE, 'tortoise/sdk.py:38395', _SDK, 38395, "``:Document`` node)."),
     (_SUBSTRATE, '`:38437` in `_file_human_approval`', _SDK, 38437, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed

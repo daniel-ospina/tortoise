@@ -94,6 +94,89 @@ def test_the_acl_resolves_the_name_the_writer_opens_for_a_legacy_row():
     assert acl_graph_users._graph_namespace(ORG, GID) == f"org_{ORG}_{GID}"
 
 
+def test_the_mint_gives_the_ACL_the_namespace_the_row_declares(monkeypatch):
+    """The headline claim, PINNED at its call site (#15138 round 8, P3).
+
+    ⛔ It was pinned by NOTHING. Every existing stub accepts and discards the kwarg
+    (`lambda gid, org, **kw: ...`), and nothing referenced `_declared_graph_namespace` outside
+    `hosted_api.py` — so deleting `namespace=_declared_graph_namespace(...)` from the mint, i.e.
+    reverting "the ACL must govern the graph the WRITER opens" to a re-derivation, left the whole
+    suite green. This grades the CHAIN, not the helper: the resolver is the one the writer reads,
+    so a row that declares `team_{org}_{gid}` must reach `create_acl_user` as that string.
+    """
+    import tortoise.hosted_api as ha
+
+    legacy = f"team_{ORG}_{GID}"
+    captured: dict[str, object] = {}
+
+    def _fake_create(graph_id, org_id, **kw):
+        captured.update(graph_id=graph_id, org_id=org_id, **kw)
+        return type("R", (), {"status": type("S", (), {"value": "provisioned"})(),
+                              "reason": "", "detail": ""})()
+
+    monkeypatch.setattr("tortoise.acl_graph_users.create_acl_user", _fake_create)
+    # The chain: `_declared_graph_namespace` → `supabase_control._graph_namespace_for`, which is
+    # the resolver the write path itself reads. A registry/embedded lane (no Supabase) declares
+    # nothing and the historical derivation stands — that arm is asserted too, below.
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: True,
+                        raising=False)
+    monkeypatch.setattr("tortoise.supabase_control.get_control_plane", lambda: object(),
+                        raising=False)
+    monkeypatch.setattr("tortoise.supabase_control._graph_namespace_for",
+                        lambda cp, org_id, graph_id, declared: legacy, raising=False)
+
+    ha._acl_user_create_hook(GID, ORG)
+    assert captured.get("namespace") == legacy, (
+        "the mint did NOT hand the row's declared namespace to the ACL seam — the ACL is then "
+        "confined to a re-derived graph while the writer opens the declared one, which is the "
+        f"divergence this PR removes (captured: {captured!r})")
+    assert captured.get("graph_id") == GID and captured.get("org_id") == ORG
+
+    # ⛔ The FALLBACK arm: an unreadable declaration degrades to the pre-#15138 behaviour
+    # (`None` → `acl_graph_users` derives), rather than to some other name or to a refusal.
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: False,
+                        raising=False)
+    assert ha._declared_graph_namespace(ORG, GID) is None
+    captured.clear()
+    ha._acl_user_create_hook(GID, ORG)
+    assert captured.get("namespace") is None, captured
+
+
+def test_the_reconcile_gives_the_ACL_the_rows_own_graph_name(monkeypatch):
+    """The SECOND call site of the same claim (#15138 round 8, P3).
+
+    `acl-reconcile` passes `namespace=row.get("graph_name")` — the namespace the reconcile ALREADY
+    read from the control plane. Nothing pinned it either, and the two sites can drift
+    independently: the mint reads through `_declared_graph_namespace`, the reconcile reuses its own
+    row. This asserts the reconcile's own spelling rather than a shared helper, because that is
+    what it actually calls.
+    """
+    import tortoise.hosted_api as ha
+
+    legacy = f"team_{ORG}_{GID}"
+    captured: dict[str, object] = {}
+
+    def _fake_create(graph_id, org_id, **kw):
+        captured.update(graph_id=graph_id, org_id=org_id, **kw)
+        return type("R", (), {"status": type("S", (), {"value": "provisioned"})(),
+                              "reason": "", "detail": ""})()
+
+    monkeypatch.setattr("tortoise.acl_graph_users.create_acl_user", _fake_create)
+    monkeypatch.setattr(ha, "_backup_config_safe", lambda: object())
+    monkeypatch.setattr(ha, "_control_plane_source", lambda: object())
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_eligible_orgs",
+                        lambda source: [ORG])
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list",
+                        lambda source, org_id: [{"graph_id": GID, "kind": "custom",
+                                                 "namespace": legacy,
+                                                 "graph_name": legacy}])
+    summary = ha._reconcile_acl_users_sync()
+    assert summary["results"][ORG]["errors"] == [], summary
+    assert captured.get("namespace") == legacy, (
+        "the reconcile did not pass the row's own `graph_name` to the ACL seam — the two call "
+        f"sites of this claim have drifted (captured: {captured!r})")
+
+
 def test_the_acl_refuses_an_id_shaped_pattern():
     with pytest.raises(acl_graph_users.AclLayerError):
         acl_graph_users._graph_namespace(ORG, GID, declared=GID)

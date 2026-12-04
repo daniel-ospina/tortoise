@@ -162,6 +162,19 @@ def accepts_as_namespace(org_id: str, graph_id: str | None, name: Any) -> bool:
     * the `team_` spellings of both, unchanged, because no data migration rewrote
       the stored namespace (`#3543`) and refusing them would make a legacy org's
       own graph unopenable.
+
+    ⛔ **`org_id` is used RAW here, unlike `org_namespace`, which STRIPS a leading
+    `org_`/`team_` (`sdk.canonical_org_graph_name`, `#13205`).** That asymmetry is
+    recorded rather than resolved, and it is filed as #15224: for a prefixed id this
+    function refuses `org_{bare}` and `per_graph_namespace` composes
+    `org_{prefixed}_{gid}`, while `org_namespace` returns `org_{bare}` — so
+    `namespace_for` can warn that a name its own sibling mints "is not a legal locator
+    for this tenant". Resolving it means choosing between normalising in all four
+    writers (`hosted_api._provision_graph`, `sdk._graph_create`,
+    `acl_graph_users._graph_namespace`, this module) and normalising in none, and that
+    choice changes WHICH GRAPH THE ACL GOVERNS — so it needs the control plane, not a
+    guess from the shape of the string. Every caller that passes a BARE id — which is
+    what the provision paths mint — is unaffected either way.
     """
     if not isinstance(name, str) or not name:
         return False
