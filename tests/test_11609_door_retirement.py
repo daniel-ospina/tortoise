@@ -1893,7 +1893,7 @@ class TestTheClearedDoorsReasonsAreMeasured:
 
         def _walk(node, stack):
             if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                stack = stack + [node.name]
+                stack = [*stack, node.name]
             if isinstance(node, _ast.Call):
                 func = node.func
                 called_name = getattr(func, "attr", None) or getattr(func, "id", None)
@@ -2210,9 +2210,7 @@ class TestTheDroppedDoorsDestinationIsMeasured:
         """
         from pathlib import Path
 
-        from tortoise.mcp_auth import resolve_graph_target
         from tortoise.record_writer import record_tenant_for
-        from tortoise.supabase_control import graph_metadata
 
         default_row = _resolve_default_row()
         assert default_row.get("graph_id") == "default"

@@ -8,7 +8,7 @@ it over the MCP wire from outside the server. The destination the ruling wanted 
 
 What each test FAILS ON:
 
-* **the write contract** — the route performs the SAME write the STILL-LIVE door does:
+* **the write contract** — the route performs the SAME write the ARCHIVED door did:
   `TortoiseSDK.write_knowledge_batch` → `_ingest`, with bulk granularity and
   content-hash dedup. A re-send folds instead of duplicating.
 * **the R1 abuse record** — the door's `_quota_gated` did three things, not two:
@@ -216,8 +216,8 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
     assert again.json()["deduped"]["points"] == 1, again.json()["deduped"]
 
 
-def test_the_route_records_the_r1_point_create_the_door_does(sb, monkeypatch):
-    """The still-live door records a WEIGHTED `point_create` event; so must this.
+def test_the_route_records_the_r1_point_create_the_door_did(sb, monkeypatch):
+    """The archived door recorded a WEIGHTED `point_create` event; so must this.
 
     `tortoise_ingest` wrapped `_ingest` in
     `_quota_gated(..., abuse_weight=lambda r, a, k: int(((r or {}).get("created") or {}).get("points") or 0))`,
@@ -561,7 +561,7 @@ def test_the_route_works_in_the_registry_lane_without_a_record_tenant(reg, monke
     f"{CUSTOM_ID}-name",                    # the unique name
     f"{CUSTOM_ID.upper()}-NAME",            # …case-insensitively
 ])
-def test_the_target_accepts_the_refs_the_still_live_door_accepts(sb, monkeypatch, ref):
+def test_the_target_accepts_the_refs_the_archived_door_accepted(sb, monkeypatch, ref):
     """`tools/curate_graph.py --target` takes any ref `resolve_graph_target` takes.
 
     The door resolved the `graph` argument by id, `stable_id`, namespace or unique

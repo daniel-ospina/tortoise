@@ -352,14 +352,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_BLOCKERS, "`TortoiseSDK.list_knowledge` (`sdk.py:31422`)", _SDK, 31422,
      'def list_knowledge(self, kind: str = "claim", *,'),
     # ⛔ AND THE PAIR `#15142` RE-POINTED IN §5 HAD NO PIN EITHER (`#15142` review round 2, P2):
-    # the `mcp_server.py:4548`/`:4656` pair was re-pointed to `:4549`/`:4657` in the document AND in
+    # the `mcp_server.py:4549`/`:4657` pair was re-pointed to `:4548`/`:4656` in the document AND in
     # its second copy (`tests/test_substrate_map.py`), and NOTHING graded it — the exact
     # "re-point nobody grades ships green" shape this file exists for, and the same commit added a
     # row for `list_knowledge` for that reason. Each token below occurs exactly once in the
     # document, so the uniqueness arm accepts them.
-    (_SUBSTRATE, 'mcp_server.py:4549', "tortoise/mcp_server.py", 4549,
+    (_SUBSTRATE, 'mcp_server.py:4548', "tortoise/mcp_server.py", 4548,
      '# prop named "error" must not suppress the onboarding observation.'),
-    (_SUBSTRATE, '`:4657`', "tortoise/mcp_server.py", 4657,
+    (_SUBSTRATE, '`:4656`', "tortoise/mcp_server.py", 4656,
      'D10 retires :Document —'),
 )
 

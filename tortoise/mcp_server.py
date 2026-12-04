@@ -24,8 +24,7 @@ from tortoise.auth import is_dev_mode as _is_dev_mode
 from tortoise import deletion as _deletion  # #9660 preview-then-confirm
 from tortoise import dotenv_file as _dotenv_file  # #12407 shared .env parser
 from tortoise.config import is_db_uri as _is_db_uri
-from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES, _type_text,
-                          INGEST_PROMOTION_POLICIES, _first_non_draft_status,
+from tortoise.sdk import (TortoiseSDK, _type_text,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
                           _ledger_record as _ledger_record_page)

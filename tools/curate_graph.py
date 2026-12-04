@@ -1181,7 +1181,7 @@ def _rest_refusal(resp: Any) -> str:
     status = getattr(resp, "status_code", "?")
     try:
         detail = (resp.json() or {}).get("detail")
-    except Exception:  # noqa: BLE001 — a non-JSON body is still a refusal
+    except Exception:
         detail = None
     if isinstance(detail, dict):
         msg = str(detail.get("message") or detail.get("error_code") or "")[:400]

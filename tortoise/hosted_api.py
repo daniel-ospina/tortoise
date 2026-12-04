@@ -35138,9 +35138,9 @@ async def delete_graph(graph_id: str, org_id: str,
 # destination. This route IS that destination (owner-authored #14919, option 1).
 #
 # WHAT IT PRESERVES — measured against `TortoiseSDK.write_knowledge_batch`, which
-# ⛔ is the SAME call the STILL-LIVE `tortoise_ingest` door makes TODAY (the door is
-# not archived until #14919's next batch moves its caller; its body is
-# `_safe(_quota_gated(_get_org_sdk()._ingest, …))`):
+# ⛔ is the SAME call the ARCHIVED `tortoise_ingest` door made (its body was
+# `_safe(_quota_gated(_get_org_sdk()._ingest, …))`). #14919 archived it once this route
+# gave its caller a destination — `archive/mcp-tools/b13-last-door/`:
 #   · BULK GRANULARITY — one coherent pass per call, and the SDK's aggregated
 #     `{granularity, batch_id, created, deduped, ids, nudges, warnings}` envelope
 #     crosses the wire verbatim (`granularity="granular"` is forwarded too, and
@@ -35218,7 +35218,7 @@ def _ingest_wire_cap() -> tuple[int, str]:
 class GraphIngest(BaseModel):
     """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
 
-    The SAME three fields the still-live `tortoise_ingest` door takes: `bundle` is the
+    The SAME three fields the archived `tortoise_ingest` door took: `bundle` is the
     structured `{points, entities, sources, connections}` payload `_ingest`
     documents, `granularity` is `bulk`/`granular`, and `promotion_policy` is
     `gated`/`auto`.

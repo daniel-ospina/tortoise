@@ -260,7 +260,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 7e70e6fcc846fcf67714f0d76a289a76d21a0343
+cut_at_commit: a7323c9e7d434c51f74363b103dac43ebb2397d3
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
