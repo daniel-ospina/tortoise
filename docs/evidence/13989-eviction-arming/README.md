@@ -92,7 +92,7 @@ through `proj.g` is COUNTED AND LOGGED, not refused. The arming switch is
 `tortoise/projection/__init__.py:4658` `_HANDLE_GUARD_ENFORCES: bool = False`, read
 by BOTH statement doors (`:5309` at `proj.db.select_graph(...)`, `:6502` at
 `proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
-`raise`s `DirectCacheWriteRefused` (`:4349`) once armed. ⛔ **Do not grep for that
+`raise`s `DirectCacheWriteRefused` (`:4595`) once armed. ⛔ **Do not grep for that
 name to find its state — read it, or read the census.** Round 12 concluded it was
 "DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches
 nothing **in `tortoise/`** because the declaration carries a `: bool` annotation
@@ -112,7 +112,7 @@ at `proj.g` is that violation: the eviction executor writes the cache directly w
 no declared lane. So an arm-shaped fix must hold a handle the guard can SEE (not a
 raw second client, which it is blind to) **and declare a lane**. The LANE is what
 authorises the write, and ⛔ routing through `proj.db.select_graph(...)` is not the
-fix: that is the same door (`:5063`), `:5066` raises on it, and the guard's own
+fix: that is the same door (`:5309`), `:5312` raises on it, and the guard's own
 refusal text names `select_graph` as a FORBIDDEN spelling. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client

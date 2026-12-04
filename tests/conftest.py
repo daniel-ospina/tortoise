@@ -670,6 +670,29 @@ def _isolate_process_env():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_shared_graph_connections():
+    """⛔ THE #10893 SHARED GRAPH CONNECTION MUST NOT CROSS TESTS.
+
+    `tortoise.projection` caches ONE graph client (and pool) per endpoint for
+    the life of the process, which is the point of the fix. In a test process
+    that makes the cache a piece of state every test in the shard shares: a
+    test that counts pools, asserts a socket identity, or closes `proj.db`
+    directly would become order-dependent, and one test's leftover client would
+    silently serve the next test's endpoint.
+
+    Reset per test, exactly like the coalescing gate above (`#10893`'s other
+    process-global). Imported lazily: `tortoise.projection` is heavy, and a
+    module-scope import here would also reorder the suite's own import graph.
+    """
+    yield
+    try:
+        from tortoise.projection import reset_shared_server_clients
+    except Exception:                     # pragma: no cover - import shape only
+        return
+    reset_shared_server_clients()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_last_used_gate():
     """⛔ THE #10893 COALESCING WINDOW MUST NOT CROSS TESTS.
 

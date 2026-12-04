@@ -355,9 +355,18 @@ def test_redirect_connection_boundedness(uri_env):
         assert isinstance(conn, redis.Redis), "host branch is the raw redis client"
         p.close()
     gc.collect()
-    live = [r for r in pools if r() is not None]
-    assert len(live) <= 1, \
-        f"close() leaked {len(live)} of 20 live ConnectionPool instances (weakref)"
+    # ⛔ #10893: twenty projections of ONE endpoint now legitimately hold the
+    # SAME pool — the graph CONNECTION is per-endpoint per process, which is the
+    # fix. So the leak question is how many DISTINCT pools survived, not how many
+    # references to one. Distinct-object counting is the half that still works
+    # as a leak signal: it reds if a second pool is ever built per request
+    # again (the pre-#10893 shape, where this measured 20), and it cannot be
+    # satisfied by one pool referenced twenty times.
+    live = [r() for r in pools if r() is not None]
+    distinct = {id(pool) for pool in live}
+    assert len(distinct) <= 1, \
+        (f"close() leaked {len(distinct)} distinct live ConnectionPool "
+         f"instances (weakref); {len(live)} references to them")
     probe = redis.Redis(host=_live_utils.service_host(),
                     port=_live_utils.docker_port(),
                         password=_live_utils.docker_password(),
