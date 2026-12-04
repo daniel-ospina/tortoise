@@ -418,14 +418,41 @@ class TestGetChainStatus:
             assert isinstance(status[key], int), f"{key} should be int"
 
     def test_gate_total_matches_gate_sum(self, sdk):
-        """#2205 total-vs-gate semantics: gate_total is the gate-kind
-        subtotal (the pre-#2205 meaning of 'total'); total spans ALL kinds
-        and is >= the gate-only subtotal."""
+        """#2205 total-vs-gate semantics: gate_total is the gate-kind subtotal.
+
+        ⛔ #15147 SUBTRACTED ONE CLAIM FROM THIS TEST, deliberately. It used to
+        assert `total >= gate_total` as a model invariant. Since the gate kinds
+        are promoted STATE kinds (`jobToBeDone`/`useCase`/`userJourney` by #15147
+        S11, `requirement` by #7848), the gate keys count Points **and** Objects
+        while `total` stays the Point-only "N points" measure — so containment is
+        no longer true in general and asserting it would pin a falsehood that
+        happens to hold on an empty fixture. The sum identity is still a
+        contract; a real graph can have `gate_total > total`.
+        """
         status = sdk._summarize_structure()
         gate_keys = ("gate0_jtbds", "gate1_use_cases", "gate2_user_journeys",
                      "gate3_workflows", "gate4_requirements")
         assert status["gate_total"] == sum(status[k] for k in gate_keys)
-        assert status["total"] >= status["gate_total"]
+
+    def test_promoted_object_kinds_are_counted_by_the_gates(self, sdk):
+        """#15147 post-merge review P2-2 — a Promoted kind is an OBJECT now.
+
+        The gate queries read `MATCH (n:Point {pointKind:$k})` alone, so after
+        the promotion every gate key read 0 on a graph full of these states:
+        measured before this test, an object `useCase` + an object `jobToBeDone`
+        left all five keys at 0. This reds under the Point-only query.
+        """
+        sdk.create_entity("object", "As a PM I can see the roadmap",
+                          objectKind="useCase", status="live")
+        sdk.create_entity("object", "Plan the release",
+                          objectKind="jobToBeDone", status="live")
+        sdk.create_entity("object", "The exporter must stream",
+                          objectKind="requirement", status="live")
+        status = sdk._summarize_structure()
+        assert status["gate1_use_cases"] >= 1, status
+        assert status["gate0_jtbds"] >= 1, status
+        # `requirement` was promoted by #7848 and has read 0 for the same reason.
+        assert status["gate4_requirements"] >= 1, status
 
 
 # ── file_jtbd ────────────────────────────────────────────────────────

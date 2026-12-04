@@ -1788,3 +1788,71 @@ class TestDecisionNodesAreNotRoleKinds:
         # …and the stored node agrees with what was reported.
         kinds = self._kinds_by_id(sdk, [ids_second["opt:a"]])
         assert kinds[ids_second["opt:a"]][1] == "WorkItem", kinds
+
+
+class TestADecisionRecordIsNeverRewrittenByARerun:
+    """#15147 post-merge review P2-1 — the re-run printed an outcome the graph did not hold.
+
+    `_decision_event` reuses the event for a context (correct: a decision is
+    revised by writing a NEW event, never by editing the old one), but the
+    caller then printed the run's REQUESTED `outcome` unconditionally. Measured
+    before this test: run 1 with `opt:a` stored `opt:a`; run 2 with `opt:b`
+    printed `(outcome … [opt:b])` while the record still held `[opt:a]`. On the
+    script's most-invested idempotence path (#6671), that is a false report
+    about the record — the same class as reporting the REQUESTED lifecycle word
+    for an option, which this PR already fixed.
+
+    The assertion reds under the old unconditional print: the marker `[opt:b]`
+    would appear in the second run's output.
+    """
+
+    def _decision(self, outcome):
+        return {
+            "context": "issue-15147-rerun-outcome",
+            "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
+            "criteria": {"crit:1": "Criterion 1"}, "findings": {},
+            "edges": [["crit:1", "IMPL", "opt:a"]],
+            "truth_edges": [], "relevance_edges": [],
+            "decision": {"outcome": outcome, "endedAt": "2026-12-03T17:00:00Z"},
+        }
+
+    def test_a_rerun_reports_the_stored_outcome_not_the_requested_one(self, sdk, capsys):
+        decide = _load_decide_script()
+
+        decide.file_decision(sdk, self._decision("opt:a"))
+        capsys.readouterr()  # discard run 1's output
+
+        decide.file_decision(sdk, self._decision("opt:b"))
+        out = capsys.readouterr().out
+
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=10) or [])
+                  if e.get("name") == "issue-15147-rerun-outcome"]
+        assert len(events) == 1, (
+            f"the re-run minted a second decision record: {events}")
+        # The stored outcome is the SELECTED OPTION'S NODE ID (measured — the
+        # record holds the id, not the caller's key).
+        ids = dict(sdk._get_proj().g.query(
+            "MATCH (o:Object) WHERE o.name IN ['Option A', 'Option B'] "
+            "RETURN o.name, o.id").result_set)
+        a_id, b_id = ids["Option A"], ids["Option B"]
+        stored = str(events[0].get("outcome") or "")
+        assert stored == a_id, (
+            f"the record's outcome is {stored!r}, expected the opt:a node {a_id!r}")
+
+        # Scoped to the DECISION-EVENT lines: the option ids legitimately appear
+        # elsewhere in the run's output (each option's own creation line), so a
+        # whole-output search would be satisfied by the wrong line.
+        decision_lines = [ln for ln in out.splitlines() if "decision event" in ln]
+        assert decision_lines, out
+        said = "\n".join(decision_lines)
+        # The old bug was the SHAPE `(outcome <requested>)` — the requested id
+        # rendered as though it were the record's: that exact form must be gone.
+        # The new message may (and should) still NAME the requested id, in the
+        # clause that says it was NOT applied.
+        assert f"(outcome {b_id})" not in said, (
+            "the re-run printed `(outcome <requested>)`, i.e. reported the outcome "
+            f"it ASKED for while the record still holds opt:a:\n{said}")
+        assert a_id in said, (
+            f"the re-run did not say which outcome the record holds:\n{said}")
+        assert "NOT applied" in said, (
+            f"the re-run did not disclose that its request was declined:\n{said}")

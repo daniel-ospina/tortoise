@@ -140,8 +140,17 @@ from tortoise.decide_wiring import (  # noqa: E402
 )
 
 
-def _decision_event(sdk, ctx: str, props: dict) -> str:
+def _decision_event(sdk, ctx: str, props: dict) -> tuple[str, bool, object]:
     """The decision Event for ``ctx`` — ONE per context, reused on a re-run.
+
+    Returns ``(id, created, stored_outcome)``. ``created`` is False on the reuse
+    path, and ``stored_outcome`` is then what the EXISTING record holds — not
+    what this call asked for. ⛔ The caller must print the stored one: measured
+    before this signature existed, a second run with ``outcome: opt:b`` printed
+    ``(outcome … [opt:b])`` while the graph still held ``[opt:a]`` — a false
+    report about the record on the script's most-invested idempotence path
+    (#15147 post-merge review P2-1), the same class as reporting the REQUESTED
+    lifecycle word for an option.
 
     Events are not content-addressed (a ULID per write), so a blind
     ``_create_event`` would append a second decision record on every re-run —
@@ -159,7 +168,7 @@ def _decision_event(sdk, ctx: str, props: dict) -> str:
         events = sdk._get_events(eventKind="decision", limit=200) or []
         for ev in events:
             if ev.get("name") == ctx:
-                return ev["id"]
+                return ev["id"], False, ev.get("outcome")
         if len(events) >= 200:
             # ⛔ THE BOUNDED LOOKUP, SAID OUT LOUD (#15147 review P3-6a).
             # `_get_events` is `ORDER BY e.startedAt DESC LIMIT $lim`, so this
@@ -176,7 +185,7 @@ def _decision_event(sdk, ctx: str, props: dict) -> str:
                   "is not available at this head)")
     except Exception as e:  # a read failure must not lose the write
         print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
-    return sdk._create_event(ctx, "decision", **props)["id"]
+    return sdk._create_event(ctx, "decision", **props)["id"], True, props.get("outcome")
 
 
 def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
@@ -371,9 +380,26 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 all_points.get(str(raw_outcome), str(raw_outcome))
                 if raw_outcome is not None else None)
         try:
-            decision_id = _decision_event(sdk, ctx, extra)
-            print(f"  ✓ decision event {ctx} → {decision_id}"
-                  + (f" (outcome {extra['outcome']})" if extra.get("outcome") else ""))
+            decision_id, created, stored_outcome = _decision_event(sdk, ctx, extra)
+            requested = extra.get("outcome")
+            if created:
+                print(f"  ✓ decision event {ctx} → {decision_id}"
+                      + (f" (outcome {requested})" if requested else ""))
+            elif requested is None or requested == stored_outcome:
+                # Reused and nothing contradicts the record: say the word that
+                # is actually stored, never the requested one.
+                print(f"  ✓ decision event {ctx} → {decision_id} (reused"
+                      + (f"; outcome {stored_outcome}" if stored_outcome else "")
+                      + ")")
+            else:
+                # ⛔ THE REQUEST IS NOT THE RECORD (measured, #15147 post-merge
+                # review P2-1). A decision is revised by writing a NEW event,
+                # never by editing the old one, so this run's `outcome` did NOT
+                # apply and saying it did would be a false report.
+                print(f"  ⚠ decision event {ctx} → {decision_id} REUSED: the "
+                      f"record keeps outcome {stored_outcome!r}; this run's "
+                      f"requested outcome {requested!r} is NOT applied "
+                      "(revise a decision by writing a NEW event)")
         except Exception as e:
             print(f"  ⚠ decision event {ctx}: {e}")
             decision_id = None

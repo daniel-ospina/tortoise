@@ -75,9 +75,14 @@ domains:
       - requirements
     # The object arm must carry the promoted kinds or a `useCase` OBJECT matches
     # neither arm (the half-promotion #15147 S11 exists to remove; `requirement` was
-    # added to that arm for the same reason in #7848). No live caller reads this
-    # template at this head — see #15147's review P3-1 — so this is consistency, and
-    # a caller that appears later starts from the post-promotion shape.
+    # added to that arm for the same reason in #7848).
+    # ⛔ A LIVE CALLER DOES READ THIS — an earlier version of this comment said
+    # otherwise and was measurably false (#15147 post-merge review P3-2):
+    # `DomainRouter()` loads the manifest and keeps this template
+    # (`tortoise/memory_orchestrator.py`), and `crossDomainQuery` executes it
+    # (`tests/test_memory_orchestrator.py` exercises that dispatch). So the object
+    # arm is not cosmetic: without it a post-promotion `useCase` Object matches
+    # neither arm and the query returns nothing.
     cypher_template: >-
       MATCH (p)
       WHERE (p:Point OR p:Object)

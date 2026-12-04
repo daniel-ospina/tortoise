@@ -31889,8 +31889,26 @@ class TortoiseSDK:
 
         P1 #49: gate keys are pointKind-based (jobToBeDone, useCase,
         userJourney, workflow, requirement) after the context-string re-key.
+        ⛔ THE KEYS DID NOT CHANGE, BUT THE KIND PROPERTY DID (#15147 S11 + #7848).
+        `jobToBeDone`/`useCase`/`userJourney` are expansion-pack OBJECT kinds now,
+        and `requirement` has been one since #7848 — all four are promoted state
+        kinds. A gate query reading `pointKind` alone therefore counted ZERO for
+        every post-promotion graph (measured: an object `useCase` + an object
+        `jobToBeDone` returned every gate key as 0 while the graph held both).
+        The queries now read BOTH labels and BOTH kind properties, the same shape
+        `domain_validators` uses for the chain rules.
+        ⚠️ CONSEQUENCE, stated rather than implied: the gate keys count Points AND
+        Objects, while `total` remains a Point-only measure ("N points") — so
+        `gate_total`, which is documented below as the pre-#2205 meaning of
+        `total`, is no longer a SUBSET of `total`. That is the honest reading of
+        the model (these kinds are Objects now); a caller comparing the two must
+        not assume containment.
         """
         proj = self._get_proj()
+        # `workflow` was NOT promoted (it stays in the point/object overlap until
+        # #2786's cross-layer work); it is listed here because the KEY is a
+        # contract, and the widened predicate matches legacy `pointKind` nodes for
+        # it exactly as before.
         gates = [
             ("gate0_jtbds", "jobToBeDone"),
             ("gate1_use_cases", "useCase"),
@@ -31906,8 +31924,13 @@ class TortoiseSDK:
         result: dict[str, int] = {}
         for key, kind in gates:
             result[key] = proj.g.query(
-                "MATCH (n:Point {pointKind:$k}) "
-                f"WHERE {not_operator} "
+                # BOTH labels, BOTH kind properties: a promoted state kind is an
+                # Object now, and `not_operator` already excludes the operator
+                # shape on either label (#15147 post-merge review P2-2).
+                "MATCH (n) "
+                "WHERE (n:Point OR n:Object) "
+                "AND (n.pointKind = $k OR n.objectKind = $k) "
+                f"AND {not_operator} "
                 "RETURN count(n)",
                 params={"k": kind},
             ).result_set[0][0]
