@@ -307,7 +307,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address
-    # (`entity_verdict.py:43`) besides the pinned `sdk.py:22127`; the neighbour was unpinned, so a
+    # (`entity_verdict.py:43`) besides the pinned `sdk.py:29128`; the neighbour was unpinned, so a
     # rotation of `entity_verdict.py` under that cite would have moved it silently.
     (_INDEX, "`entity_verdict.py:43`", _EV, 43, "writing `dedup_reviewed='link'` is worse than inert"),
     # ⛔ AND THIS PR'S OWN `#2684` RE-POINT WAS GRADED BY NOTHING (#15142 review round 3, P2). The
@@ -328,27 +328,28 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:29128`), so any non-NULL', _SDK, 29128, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29492`', _SDK, 29492, "result = apply_entity_merge("),
     # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
-    # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
+    # `docs/00_index.md:124` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
     # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
     # head it reads `29128` (`grep -n 'dedup_reviewed IS NULL' tortoise/sdk.py` — one line, the
-    # filter), which is `+90` from `28907`. ⛔ The components this clause used to sum — `main`'s `+24`
+    # filter), which is `+221` from `28907` (`+90` to `28997` before `#15144`, then that fold's `+131`).
+    # ⛔ The components this clause used to sum — `main`'s `+24`
     # advance after that base, this PR's `+28` block, `main`'s `+4` comment insert, i.e. `+56` — are
-    # what THAT fold moved; the remaining `+34` arrived with `main`'s later landings, which is why the
+    # what that `+90` comprised; the remaining `+34` arrived with `main`'s later landings, which is why the
     # figure is read at the head being merged rather than summed. So it was stale on that
     # base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
-    # this head's `:28673` reads `company to a topic's name appended its decisions to that topic's`
-    # (the id-less-stub comment sits at `:28725`), so what the reader lands in is not the filter either. Same file, a function the
+    # this head's `:28804` reads `company to a topic's name appended its decisions to that topic's`
+    # (the id-less-stub comment sits at `:28856`), so what the reader lands in is not the filter either. Same file, a function the
     # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
     # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
-    # survivor-rejection sentence cited `sdk.py:28759`, which at this head is a line of
+    # survivor-rejection sentence cited `sdk.py:28759`, which at this head (`:28980`) is a line of
     # `_dedup_content_candidates`'s docstring about `fold_allowed` (the pre-merge base's `:28759`,
-    # `f0753381ca09^`, was `# Tier 1: hash vs existing decisions`, now `:28796` — never `origin/main`'s).
+    # `f0753381ca09^`, was `# Tier 1: hash vs existing decisions`, `:28796` at `f0753381ca09` and `:29017` here — never `origin/main`'s).
     # The statement that HONOURS a named survivor is
     # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
     # is graded here by content so the pair of cites in this file cannot rot apart again.
