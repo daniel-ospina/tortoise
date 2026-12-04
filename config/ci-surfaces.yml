@@ -663,7 +663,7 @@ version: 1
 # `#13989`'s landing (`e525e5995d`, `#15135`) — `tests/test_13989_eviction_arming.py`, `core`, no
 # `durations` row — took it from `792.5 / 792.6` to `792.8 / 792.7`; before that, `#10893`'s landing
 # (`1cae28f4b511`, `#15081`) took it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing
-# took it from `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing
+# took it from `791.9 / 792.0` to `792.4 / 792.5`; each time the registrations that landing
 # added raised the pool's total weight, the greedy packer re-packed the bins, and the worst shard
 # stayed at 27 m.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — this lane's ONE added `core` row takes the
