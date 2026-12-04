@@ -777,16 +777,25 @@ def test_each_door_reads_the_carrier_once_per_arm(monkeypatch):
     query = arm(20, lambda lim: sdk._recall_gaps(
         query="validated cold-chain certificate ColdPath",
         include_superseded=True, min_load=0, limit=lim))
-    substring = arm(5, lambda lim: sdk._suggest_entry_points(EP_QUERY, limit=lim))
+    # ⛔ The substring leg is called at limit=2 against FOUR `CONTAINS` matches,
+    # so "the served page" and "the match pool" are different numbers: reading
+    # the pool would record 4 here, the page records 2.
+    substring = arm(2, lambda lim: sdk._suggest_entry_points(EP_QUERY, limit=lim))
     fallback = arm(5, lambda lim: sdk._suggest_entry_points(EP_FALLBACK_QUERY, limit=lim))
 
     assert len(kind) == 1, kind
-    assert len(query) == 1, query
     assert len(substring) == 1, substring
+    # Bound ONLY the reads the DOOR makes, against the limit that door was
+    # given. The other two legs' single read is the PRE-EXISTING pool read
+    # inside `_tortoise_fts_query` (the `query=` arm pays it at
+    # `pool = min(max(limit*3, 50), 10000)`, so comparing it against the door's
+    # `limit` would grade a call this change did not add and would false-block a
+    # correct tree on a wider fixture). Their COUNT is pinned; their width is
+    # that call's own business — and door 2b makes no read at all.
+    assert kind[0][0] <= 20, kind
+    assert substring[0][0] <= 2, substring
+    assert len(query) == 1, query
     assert len(fallback) == 1, fallback
-    for reads in (kind, query, substring, fallback):
-        size, limit = reads[0]
-        assert size <= limit, (reads, "a read wider than the page it serves")
     # A ONE-row page pays no read at all: the constraint cannot act there
     # (`if n < 2: return ann`) and `explore_connections` calls this door at
     # `limit=1` on every walk — measured at 33 % of that call's wall time.
