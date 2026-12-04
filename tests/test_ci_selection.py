@@ -13263,7 +13263,15 @@ _DELTA_CLAIM_RE = re.compile(
     r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
     r"|returns\s+exactly\s+ONE\s+entry"
     r"|the\s+row\s+this\s+lane\s+registers"
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?)\b",
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?)\b"
+    # ⛔ AND THE DELTA RESTATEMENTS (#15138 round 13, P1): a lane that re-words its own delta turned
+    # the whole arm off — `ADDS two core registrations`, `fast_pool() grows by TWO files`, `the delta
+    # against origin/main is TWO core rows`, `registers a core row`, `one more pool row`.
+    r"|\badds?\s+\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?|files?)\b"
+    r"|\b(?:fast_)?pool\b[^.;]{0,24}?\bgrows?\b[^.;]{0,24}?\b(?:files?|rows?)\b"
+    r"|\bdelta\s+against\s+`?(?:origin/)?main`?\s+is\b"
+    r"|\bregisters?\s+a\s+`?core`?\s+row\b"
+    r"|\bone\s+more\s+(?:pool\s+)?row\b",
     re.IGNORECASE)
 
 #: ⛔ ONE STRUCTURAL PREDICATE FOR THE ZERO-DELTA HALF (#15138 rounds 5-12). Every earlier cut was a
@@ -13300,6 +13308,27 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     r"|\b(?:hold|contain)s?\s+the\s+same\s+keys\b"
     r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?'s"
     r"|\bcompares?\s+EQUAL\s+to\b"
+    # ⛔ THE IDENTITY VERBS (#15138 round 13, P1): `equal`, `equals`, `agree`, `untouched`,
+    # `byte-for-byte` and `a strict match` state the same proposition as `identical`, and every one
+    # of them was silent beside a stated delta. Bound to a copula/verb shape so a bare `equal` in
+    # "an equal share" is not read as a claim.
+    # ⛔ AND EACH IS BOUND TO THIS BLOCK'S SUBJECT (#15138 round 13, measured): the live header says
+    # "so the two agree by construction" about the SHARDS and the emitted figures, not about `main`,
+    # so a bare `agree` refused the live block. These verbs only ever state a zero delta here when
+    # the comparison is WITH `main`, so the `main` reference is required in the same clause.
+    r"|(?=[^.;]{0,90}?\b(?:origin/)?main\b)\b(?:is|are|was|were)\s+(?:an?\s+)?(?:strict\s+)?"
+    r"(?:exact\s+)?(?:match|equal)\b"
+    r"|(?=[^.;]{0,90}?\b(?:origin/)?main\b)(?:\bequals\b|\bagrees?\b|\buntouched\b"
+    r"|\bbyte-for-byte\b|\bstrict\s+match\b)"
+    # ⛔ AND THE NEGATED-DIFFERENCE SPELLINGS (#15138 round 13, P1): "did not change" and "no key
+    # has a different value" ASSERT identity, and a design that vetoes on the presence of a negator
+    # can never read them — the arm now reads them as the zero-delta claims they are.
+    r"|\b(?:did|does|do|was|were|is|are|has|have)\s+not\s+(?:change[sd]?|differ(?:ed)?)\b"
+    r"|\bnothing\s+(?:`?\w+`?\s+){0,4}?mov(?:ed|es)\b"
+    # ⛔ the quantified noun may be BACKTICKED (`no `durations` key`), and `\w+` does not span a
+    # backtick — measured: the pattern without it was a no-op on the very fixture it was added for.
+    r"|\bno\s+(?:`?\w+`?\s+){0,4}?(?:key|row|entry|value|node)\s+has\s+a\s+different\s+value\b"
+    r"|\bno\s+delta\b"
     # the bare `zero differing` tail (no noun between) is the spelling the arm's own live-delta
     # fixture uses — dropping it in the consolidation made that fixture unreadable (measured).
     r"|\bzero\s+(?:\w+\s+){0,2}?differing\b",
@@ -13325,8 +13354,11 @@ _PREDICATE_AFTER_NEGATION_RE = re.compile(
     r"matches?|matched|moved|moves)\b", re.IGNORECASE)
 #: ⛔ A DECIMAL POINT IS NOT A SENTENCE BOUNDARY (#15138 round 12, P3): this block is dense with
 #: `0.96 m` / `2.0361`, so a negator sitting before a figure was severed from its phrase and
-#: "the map is not, at 0.96 m of drift, identical to `main`'s" — TRUE prose — was refused.
-_SENTENCE_BREAK_RE = re.compile(r"(?<!\d)\.(?!\d)|[;?!]")
+#: "the map is not, at 0.96 m of drift, identical to `main`'s" — TRUE prose — was refused. And a
+#: DOTTED TOKEN is not one either (#15138 round 13): `tools/ci_selection.py` inside the window cut a
+#: negator from its claim, and 123 of the block's 392 boundaries were dots inside paths — so the
+#: boundary is a period that CLOSES a word and is followed by whitespace or the end.
+_SENTENCE_BREAK_RE = re.compile(r"(?<!\d)\.(?!\d)(?=\s|$)|[;?!]")
 
 #: ⛔ PER-KEY SCOPE IS A QUALIFICATION ON THE CLAIM, not a noun near a quantifier (#15138 rounds
 #: 10-12). A claim about the pinned tables, or about "every shared key", is a per-key reading — TRUE
@@ -13530,6 +13562,18 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "every file in `fast_pool()` is identical to `main`'s. The pool gains TWO rows.",
         "all pool rows compare EQUAL to `main`'s. The pool gains TWO rows.",
         "each entry of `fast_pool()` is identical to `main`'s. The pool gains TWO rows.",
+        # ⛔ AND THE ROUND-13 IDENTITY VERBS (#15138 round 13, P1): each states the same proposition
+        # as `identical` and every one was silent beside a stated delta — `equal`, `equals`, `agree`,
+        # `untouched`/`byte-for-byte`, the NEGATED-difference spellings ("did not change", "no key
+        # has a different value", "nothing moved"), and "no delta".
+        "the two `durations` maps are equal to `main`'s. The pool gains TWO rows.",
+        "`durations` equals `main`'s. The pool gains TWO rows.",
+        "the two maps agree with `main`'s. The pool gains TWO rows.",
+        "`durations` did not change from `main`'s. The pool gains TWO rows.",
+        "no `durations` key has a different value from `main`'s. The pool gains TWO rows.",
+        "nothing about the `durations` weights moved. The pool gains TWO rows.",
+        "the weights are untouched from `main`. The pool gains TWO rows.",
+        "there is no delta between the two maps. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
@@ -13648,6 +13692,14 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "no difference between `durations_floors` here and `main`'s, entry for entry. The pool gains TWO rows.\nfast_shards: 11\n",
         "no difference in `durations_floors`: every entry is `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
         "the `durations` map is not, at 0.96 m of drift, identical to `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND A DOTTED TOKEN IS NOT A SENTENCE BOUNDARY (#15138 round 13, P2): the block is built
+        # out of file paths, and a bare `.` inside `tools/ci_selection.py` cut a negator (or a
+        # per-key qualifier) from its claim — 123 of the block's 392 boundaries were such dots.
+        "`durations` is not, per `tools/ci_selection.py`, identical to `main`'s. The pool gains TWO rows.\nfast_shards: 11\n",
+        "every shared `durations` key, per `tools/ci_selection.py`, holds a value identical to `main`'s — ONE key is present here and absent there. The pool gains TWO rows.\nfast_shards: 11\n",
+        # …and a bare `agree` between the SHARDS and the emitted figures is not a claim about
+        # `main`, which is why the identity verbs require a `main` reference in their clause.
+        "the emitted figures and the shards agree by construction. The pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "

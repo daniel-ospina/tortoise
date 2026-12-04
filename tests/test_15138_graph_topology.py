@@ -563,6 +563,43 @@ def test_the_census_opens_the_store_with_the_WRITE_FREE_flag_pair(monkeypatch):
     assert seen["ensure_indexes"] is False
 
 
+def test_the_census_CALL_SITE_opens_through_the_write_free_handle(monkeypatch):
+    """The OPEN itself, not only the helper (#15138 round 13, P1).
+
+    ⛔ The round-10 test graded the helper (`_read_handle`) and an identity pin said the census
+    delegates to it — neither observes `build_report`, which is the only place the handle is
+    acquired for a real run. Measured: replacing `proj or _read_handle()` with a direct
+    `FalkorProjection(path=…, graph_name=…)` — whose defaults are `skip_health_check=False,
+    ensure_indexes=True`, i.e. the write-capable open whose health probe CREATES a graph (#11113) —
+    left all 37 arms green. This drives the call site.
+
+    The zero-org guard is used as the stopping point deliberately: it is a LEGAL control-plane
+    answer that fails loud, so the test is deterministic and asserts nothing about the census's
+    arithmetic — only that the store was opened through the write-free acquisition.
+    """
+    import tortoise.supabase_control as cp_mod
+    from tools import graph_topology_census as census
+
+    opened: list[str] = []
+
+    def _sentinel():
+        opened.append("_read_handle")
+        return object()
+
+    monkeypatch.setattr(census, "_read_handle", _sentinel)
+    monkeypatch.setattr(cp_mod, "is_supabase_enabled", lambda: True, raising=False)
+    monkeypatch.setattr(cp_mod, "get_control_plane", lambda: object(), raising=False)
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs", lambda cp: [], raising=False)
+
+    with pytest.raises(RuntimeError):
+        census.build_report()
+
+    assert opened == ["_read_handle"], (
+        "`build_report` did not acquire its store through `_read_handle` — a direct "
+        "`FalkorProjection(...)` there defaults to skip_health_check=False and "
+        "ensure_indexes=True, the write-capable open this tool must never make")
+
+
 def test_the_census_refuses_an_empty_graph_list_as_unmeasured(monkeypatch):
     """`GRAPH.LIST` -> [] is a REFUSED enumeration, not "every graph is clean".
 
