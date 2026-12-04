@@ -51,6 +51,12 @@ from tortoise.live import EPISTEMIC_LABELS
 
 # ── Graph fixtures ───────────────────────────────────────────────
 
+#: The fixture's graph-wide EP epoch and the ``ep_dirty_at`` stamp its dirty
+#: nodes carry. Deliberately NON-ZERO and asserted by value: a 0 here is what an
+#: arm that never read ``:EpMeta`` would also report, so it cannot distinguish
+#: reading the epoch from inventing it.
+_FIXTURE_EPOCH = 41
+
 
 def _build_graph(proj) -> dict:
     """A boundary/interior/draft graph with an untouched out-of-scope arm.
@@ -100,6 +106,27 @@ def _build_graph(proj) -> dict:
         "CREATE (o)-[:IMPL {idx: 0}]->(s), (o)-[:IMPL {idx: 1}]->(t)",
         params={"rows": ops},
     )
+    # ⛔ A DIRTY NODE AND A NON-ZERO EPOCH, deliberately. `scenario()`'s basis
+    # claims to carry the graph-wide `:EpMeta.ep_version` it READ, and the
+    # dirty-flag half of the differential is only a claim if a flag EXISTS to be
+    # cleared. Built here, with raw Cypher, for two reasons:
+    #   * without an `:EpMeta` the epoch reads 0 and `before == after` compares
+    #     `0 == 0` — an arm that hardcoded the epoch would pass the assertion
+    #     while breaking the contract S9 keys its cache invalidation on;
+    #   * without a dirty node `ep_dirty` is None on both sides, so a scenario
+    #     that CLEARED a flag (`_sweep_dirty_roots`-shaped, the plausible
+    #     regression) would pass every assertion in this file.
+    # `scn-mid` and `scn-other` are an interior node and a clamped boundary node,
+    # so both arms a scenario actually touches carry a flag.
+    g._query(
+        "MATCH (n:Point) WHERE n.id IN $ids "
+        "SET n.ep_dirty = true, n.ep_dirty_at = $epoch",
+        params={"ids": ["scn-mid", "scn-other"], "epoch": _FIXTURE_EPOCH},
+    )
+    g._query(
+        "CREATE (m:EpMeta {id: 'scn-meta', ep_version: $epoch})",
+        params={"epoch": _FIXTURE_EPOCH},
+    )
     return {
         "bnd": "scn-bnd",
         "mid": "scn-mid",
@@ -107,9 +134,9 @@ def _build_graph(proj) -> dict:
         "other": "scn-other",
         "far": "scn-far",
         "iso": "scn-iso",
+        # `op1` is used by `test_the_basis_states_what_the_epoch_does_NOT_
+        # invalidate` (the model-shape write); `op4` by the control-arm test.
         "op1": "scn-op1",
-        "op2": "scn-op2",
-        "op3": "scn-op3",
         "op4": "scn-op4",
     }
 
@@ -233,6 +260,13 @@ def test_a_scenario_leaves_the_dirty_flags_and_epoch_alone(sdk_factory):
     sdk, proj, ep, ids = _open(sdk_factory)
     try:
         before = _persisted_state(proj)
+        # ⛔ The fixture CARRIES both, so these assertions can fail: a non-zero
+        # epoch and two dirty nodes. Asserting the values, not just their
+        # stability, is what stops "read nothing and report its default" from
+        # satisfying the run-stability claim below.
+        assert before["ep_version"] == (_FIXTURE_EPOCH,), before["ep_version"]
+        assert before["nodes"][ids["mid"]][5] is True
+        assert before["nodes"][ids["other"]][5] is True
         ep.scenario([ids["mid"], ids["dft"]])
         after = _persisted_state(proj)
         assert before["ep_version"] == after["ep_version"]
@@ -240,6 +274,32 @@ def test_a_scenario_leaves_the_dirty_flags_and_epoch_alone(sdk_factory):
             # ep_dirty / ep_dirty_at are positions 5 and 6 of the capture.
             assert row[5] == before["nodes"][nid][5], nid
             assert row[6] == before["nodes"][nid][6], nid
+    finally:
+        sdk.close()
+
+
+# ── 2b. The out-of-scope control arm is never reached ────────────
+
+
+def test_the_out_of_scope_arm_is_never_reached(sdk_factory):
+    """FAR/OP4 are the control arm: the scenario must not even reach them.
+
+    `_build_graph`'s own docstring claims this, so it is asserted rather than
+    left as prose: the arm sits one hop past a CLAMPED boundary, and a clamp
+    that silently expanded into it would still return plausible interior
+    numbers. OTHER, by contrast, is a factor participant, so it MUST appear as
+    a boundary id and must never be recomputed as interior.
+    """
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        result = ep.scenario([ids["mid"], ids["dft"]])
+        assert ids["far"] not in result["nodes"]
+        assert ids["far"] not in result["boundary"]["ids"]
+        assert ids["op4"] not in {
+            f.get("operator_id") for f in result["skipped_factors"]
+        }, "an out-of-scope operator was assembled into the scenario"
+        assert ids["other"] in result["boundary"]["ids"]
+        assert ids["other"] not in result["nodes"]
     finally:
         sdk.close()
 
@@ -279,13 +339,29 @@ def test_a_second_scenario_is_unaffected_by_the_first(sdk_factory):
         sdk.close()
 
 
-def test_two_disjoint_scopes_do_not_interfere(sdk_factory):
-    """MID's two neighbours are scored separately; neither run leaks into the other."""
+def test_two_nested_scopes_clamp_each_other_and_stay_deterministic(
+        sdk_factory):
+    """MID and DFT are each other's CLAMPED BOUNDARY — they are NOT disjoint.
+
+    `scenario([dft])` derives its participants from OP2 (MID, DFT), so MID is a
+    clamped boundary of that scope; `scenario([mid])` derives them from
+    OP1/OP2/OP3, so DFT is a clamped boundary of that one. Neither is
+    recomputed, and neither run persists anything that could seed the other —
+    which is the property this test establishes, and it is NOT the stronger
+    "independent scopes" reading the old name implied.
+    """
     sdk, proj, ep, ids = _open(sdk_factory)
     try:
         before = _persisted_state(proj)
         dft_only = ep.scenario([ids["dft"]])
+        # The structural claim, asserted rather than assumed.
+        assert ids["mid"] in dft_only["boundary"]["ids"]
+        assert ids["mid"] not in dft_only["nodes"]
+
         mid_scope = ep.scenario([ids["mid"]])
+        assert ids["dft"] in mid_scope["boundary"]["ids"]
+        assert ids["dft"] not in mid_scope["nodes"]
+
         dft_again = ep.scenario([ids["dft"]])
         _assert_untouched(before, _persisted_state(proj))
 
@@ -393,6 +469,49 @@ def test_the_boundary_is_never_recomputed(sdk_factory):
         sdk.close()
 
 
+# ── 4b. Constructor evidence survives a NON-EMPTY baseline map ────
+
+
+def test_constructor_evidence_survives_a_scope_that_also_holds_a_baseline(
+        sdk_factory):
+    """Evidence `run()` honours must reach the arm even when a baseline is in scope.
+
+    `test_fixed_evidence_priors_reach_the_scenario` pins the plain case, and that
+    case passes on an arm which merely forwards the sibling's evidence map,
+    because the prior map the recompute hands `_update_claim_posterior` is EMPTY
+    there and `(run_evidence or self._evidence)` falls through to the
+    constructor map by accident. Put a `baseline_set` node in the SAME scope and
+    that map is non-empty, the `or` short-circuits, and a constructor prior on a
+    sibling INTERIOR node is dropped again — silently, with `run()` still
+    honouring it.
+
+    This is the case that distinguishes "forwarded" from "merged", and it reds
+    on a forwarding-only arm.
+    """
+    sdk, proj, _unused, ids = _open(sdk_factory)
+    try:
+        # `scn-bnd` is `baseline_set`, so it is an immutable prior and lands in
+        # the recompute's baseline map as soon as it is inside the scope.
+        scope = [ids["bnd"], ids["mid"]]
+        plain = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        with_ev = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
+                             evidence={ids["mid"]: (40.0, 1.0)})
+
+        before = _persisted_state(proj)
+        a = plain.scenario(scope)["nodes"][ids["mid"]]
+        b = with_ev.scenario(scope)["nodes"][ids["mid"]]
+        _assert_untouched(before, _persisted_state(proj))
+
+        assert a["alpha"] != b["alpha"], (
+            "a constructor-supplied prior was dropped because the scope also "
+            "carried a baseline prior: the baseline map is non-empty, so the "
+            "constructor map never reached the calculation "
+            f"({a['alpha']!r} == {b['alpha']!r}) while run() honours it")
+        assert b["draft"] is False
+    finally:
+        sdk.close()
+
+
 # ── 5. Drafts participate, and are marked ────────────────────────
 
 
@@ -456,6 +575,12 @@ def test_the_basis_carries_the_epoch_and_its_stability(sdk_factory):
         basis = result["basis"]
         assert basis["kind"] == "scenario"
         assert basis["boundary"] == TortoiseEP.SCENARIO_BOUNDARY_MODE
+        # ⛔ BY VALUE, not just stable-vs-itself: the fixture sets the epoch to
+        # `_FIXTURE_EPOCH`, so "carries the epoch it read" is falsifiable. An
+        # arm that never read `:EpMeta` would report 0 and still satisfy
+        # `ep_version == ep_version_after`.
+        assert basis["ep_version"] == _FIXTURE_EPOCH
+        assert basis["ep_version_after"] == _FIXTURE_EPOCH
         assert basis["ep_version"] == basis["ep_version_after"]
         assert basis["ep_version_stable"] is True
         assert basis["scope_key"]

@@ -2997,12 +2997,14 @@ class TortoiseEP:
         # absent emitter is what makes "no journal record" structural. Fixed
         # evidence priors ARE carried: `run()` merges `self._evidence` into its
         # run-scoped evidence, so a scenario on the same engine must see them too
-        # or the two arms disagree about the same node.
+        # or the two arms disagree about the same node. A DICT COPY, for the same
+        # reason `run()` copies: `__init__` only stores it, so nothing is
+        # written, and no later mutation of this engine's map can reach a sibling.
         work = TortoiseEP(
             self.proj, damping=self.damping, n_quad=self.n_quad,
             max_iter=self.max_iter if max_iter is None else max_iter,
             tol=self.tol if tol is None else tol,
-            evidence=self._evidence, emit=None,
+            evidence=dict(self._evidence), emit=None,
         )
         return work._scenario_compute(interior, seed=seed)
 
@@ -3064,6 +3066,23 @@ class TortoiseEP:
                 for cid in self._immutable_priors
                 if cid in interior_set and cid in self._node_cache
             }
+            # #330: CONSTRUCTOR evidence applies on EVERY pass. `run()` merges
+            # `dict(self._evidence)` into `run_evidence` and hands it to every
+            # `_update_claim_posterior`; the sibling carries this engine's map
+            # (`scenario()` passes it in), so the same priors apply here. It
+            # WINS over the baseline value for the same claim, exactly as
+            # `run_evidence` does. Without this the one engine returned TWO
+            # numbers for one belief — `run()` honouring the prior and
+            # `scenario()` ignoring it — and this arm has no `evidence=` knob to
+            # work around it.
+            # ⛔ A `{**a, **b}` merge, NOT `a.update(b)`: `tools/sdk_privatise.py
+            # --check` is a ratchet on untyped `.update(` receivers and this file
+            # had none at the baseline.
+            prior_evidence = {**baseline_evidence, **{
+                cid: self._evidence[cid]
+                for cid in self._evidence
+                if cid in interior_set
+            }}
             rng = random.Random(seed)  # NEVER the module-global stream
             if live_interior:
                 for _iteration in range(self.max_iter):
@@ -3077,7 +3096,7 @@ class TortoiseEP:
                     # boundary node never enters this loop, so its cache entry
                     # stays the committed marginal loaded above.
                     for cid in live_interior:
-                        self._update_claim_posterior(cid, baseline_evidence)
+                        self._update_claim_posterior(cid, prior_evidence)
                     max_change = 0.0
                     for cid in live_interior:
                         new_a, new_b = self._node_cache.get(cid, (1.0, 1.0))
