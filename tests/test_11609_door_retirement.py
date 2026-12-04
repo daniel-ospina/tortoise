@@ -431,10 +431,10 @@ NO_CONTAINER_YET = {
     #   (4) And the replacement is not merely unbuilt — a per-graph write route must file the
     #       Postgres record under the SAME `(org_id, graph_id)` it wrote (#9188), while
     #       `record_tenant_for` reads the CREDENTIAL, not the target. The obvious rewrite
-    #       (hand it the resolved row) is WRONG for the default graph: `resolve_graph_target`
-    #       puts the `"default"` SENTINEL in the `graph_id` field, and that function's
-    #       sentinel refusal guards `default_graph_id` ONLY. So the route is a DESIGN, not a
-    #       wrapper.
+    #       (hand it the resolved row) is WRONG for the default graph: `graph_metadata` MINTS
+    #       the `"default"` SENTINEL in the `graph_id` field and `resolve_graph_target` merely
+    #       CARRIES it, while `record_tenant_for`'s sentinel refusal guards `default_graph_id`
+    #       ONLY. So the route is a DESIGN, not a wrapper.
     # Each of the four is a TEST in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below, so a
     # reason reds when it stops holding instead of surviving as prose.
     #
@@ -1298,11 +1298,20 @@ class _StubControlPlane:
     def query(self, table, select=None, filters=None, **_kw):
         where = {k: v for k, _op, v in (filters or [])}
         if table == "organizations":
-            return [{"id": where.get("id", "o"), "graph_name": "org_o"}]
-        if table == "graphs" and where.get("kind") == "default":
-            return [{"recording": None, "name": "Default",
+            rows = [{"id": where.get("id", "o"), "graph_name": "org_o"}]
+        elif table == "graphs" and where.get("kind") == "default":
+            rows = [{"recording": None, "name": "Default",
                      "id": self.default_id, "namespace": "org_o"}]
-        return []
+        else:
+            return []
+        # ⛔ PROJECT THROUGH `select`, like the real client does (#11609 lane P17 review).
+        # Returning every key regardless of the requested columns hid the failure this leg
+        # exists to catch: if `graph_metadata`'s graphs SELECT dropped `id`, the REAL client
+        # would hand back a row with no `id`, `stable_id` would be `None`, and a stub that
+        # ignores `select` would still supply one — a green over a dead reason.
+        if not select:
+            return rows
+        return [{k: v for k, v in rows[0].items() if k in select}]
 
 
 def _resolve_default_row() -> dict:
@@ -1345,8 +1354,9 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
     def test_the_approved_sdk_method_is_a_library_call_over_a_database(self):
         """Reason 1 — the implementations match; the TRANSPORTS do not.
 
-        `write_knowledge_batch`'s own docstring calls itself "a delegation to ``ingest``",
-        and it is — one process, one graph handle. `tortoise_ingest`'s caller is a DIFFERENT
+        `write_knowledge_batch`'s own docstring says it plainly — *"A DELEGATION, and that is
+        the design rather than a shortcut"*, the approved **SPELLING** of ``ingest`` — and it
+        is. One process, one graph handle. `tortoise_ingest`'s caller is a DIFFERENT
         process with a bearer key and no database, which is why the door exists at all.
         """
         params = set(inspect.signature(TortoiseSDK.__init__).parameters)
@@ -1477,6 +1487,20 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "route has NO id to file under, which is a different blocker and not the one "
             "recorded here")
 
+        # ⛔ THE HANDOFF ITSELF, not two hand-written dicts standing in for it (#11609 lane
+        # P17 review). The literals this replaced read back their own input — the same defect
+        # this class records 170 lines above — so a change to the row's `org_id` was ungraded
+        # while the leg stayed green. Feeding the PRODUCTION row exercises the handoff a
+        # per-graph route would actually make.
+        assert default_row.get("org_id") == "o", (
+            "`graph_metadata` no longer carries `org_id` on the default row — a per-graph "
+            "route could not name its tenant even with the row in hand")
+        assert record_tenant_for(default_row, control_plane_ids=True) == ("o", "default"), (
+            "`record_tenant_for` no longer binds the PRODUCTION default row to the SENTINEL "
+            "as a tenant id. If it now refuses, the naive rewrite fails CLOSED rather than "
+            "becoming correct — filing under `stable_id` is still a design decision, so "
+            "re-derive reason 4 rather than archiving the door on this red")
+
         assert record_tenant_for({"org_id": "o", "graph_id": "g_0123456789abcdef"},
                                  control_plane_ids=True) == ("o", "g_0123456789abcdef"), (
             "a credential that names a graph must be answered by that graph — if this "
@@ -1486,13 +1510,6 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                                  control_plane_ids=True) is None, (
             "the sentinel is refused in the `default_graph_id` arm — that is NOT the arm "
             "a per-graph route would be using")
-        assert record_tenant_for({"org_id": "o", "graph_id": "default"},
-                                 control_plane_ids=True) == ("o", "default"), (
-            "`record_tenant_for` now REFUSES the sentinel presented as `graph_id`. The "
-            "footgun this reason records is narrower than it was — but a refusal makes the "
-            "NAIVE rewrite fail CLOSED (no_tenant), which is not the same as the route "
-            "becoming a wrapper: filing under `stable_id` is still a design decision. "
-            "Re-derive reason 4 rather than archiving the door on this red")
 
 
 class TestEveryReaderNamesTheLiveListingDoor:
