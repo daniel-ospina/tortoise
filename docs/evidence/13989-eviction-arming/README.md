@@ -246,13 +246,16 @@ before an arm can be justified.
   who runs the command above and diffs against `measurement.json` reads the list.
   Every entry is a field the recorded run PREDATES, not a figure this run lost, and
   each bullet names the fields it contributes:
-  * **`non_vacuity` on the graph-handle arm — six fields:** `cause` and `errors`
+  * **`non_vacuity` on the graph-handle arm — seven fields:** `cause` and `errors`
     (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
     `not-run-read-only` — instead of a bare `0 node(s) removed`), `held` (now the
     EXECUTOR's own withheld count read out of its verdict line, not
-    `still_resident` as an integer) and `removed`, and `presented` / `considered`
+    `still_resident` as an integer) and `removed`, `presented` / `considered`
     (the candidate set the policy was handed and its own count of it, so a reader
-    can see the arm selected the key whose record row it dropped);
+    can see the arm selected the key whose record row it dropped), and
+    `record_probe_errors` (the probe's OWN raised errors, or `null` — so a broken
+    record transport cannot publish as `record-held`, which is the answer the
+    non-vacuity arm exists to rule out);
   * **`non_vacuity` on the projection-handle arm — one field:** `cause`, which is
     `not-run-read-only` there;
   * **`C_units` — two fields:** `org_after_at_stop_boundary_mb` and
