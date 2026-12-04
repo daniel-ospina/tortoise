@@ -1,7 +1,7 @@
 """#15251: the security baseline's two load-bearing claims, pinned as BEHAVIOUR.
 
 `.github/workflows/security.yml` carries ~40 lines of executable shell whose whole purpose is to
-stop a *green scan that looked at nothing*, and `pyproject.toml` carries a band of 21 `S` (bandit)
+stop a *green scan that looked at nothing*, and `pyproject.toml` carries a band of 22 `S` (bandit)
 ids whose whole purpose is to fire the day the guarded construct reappears. Both were **claims in
 a PR body**, not assertions in the tree: `rg -n 'security\\.yml|gitleaks' tests/ tools/ config/`
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
@@ -170,18 +170,28 @@ _SCAN_CASES = [
         dict(event="pull_request"),
         dict(
             fails=False,
-            output=("scanned 2 commit(s)",),
+            output=("holds 1 commit(s)", "gitleaks examined 2 commit fragment(s)"),
             gitleaks_ran=True,
             range_="change",
         ),
         id="valid-pr-range-passes",
     ),
     # THE FALSE PASS: measured on gitleaks 8.30.1, an empty range exits 0 with "0 commits
-    # scanned". Mutation pinned: `if [ "$scanned" -lt 1 ]` → `if false` turns this green.
+    # scanned". Mutation pinned: dropping the `git rev-list --count` arm turns this green.
     pytest.param(
         dict(event="pull_request", same_range=True, stub_output="0 commits scanned.\nno leaks found\n"),
-        dict(fails=True, output=("scanned 0 commits",), gitleaks_ran=True, range_=None),
+        dict(fails=True, output=("resolves to 0 commits",), gitleaks_ran=False, range_=None),
         id="empty-range-refused",
+    ),
+    # THE MIRROR-IMAGE FAILURE, and the one that got this step wrong once: gitleaks counts
+    # commit FRAGMENTS, not commits, so a delete-only / rename-only / binary-only change
+    # honestly reports "0 commits scanned" over a range that holds commits. Gating on that
+    # number false-REDS an honest PR. Mutation pinned: using `scanned` as the emptiness test
+    # turns this red.
+    pytest.param(
+        dict(event="pull_request", stub_output="0 commits scanned.\nno leaks found\n"),
+        dict(fails=False, output=("gitleaks examined 0 commit fragment(s)",), gitleaks_ran=True, range_="change"),
+        id="fragmentless-commit-is-not-an-empty-range",
     ),
     # A force-pushed-away `before`/`base.sha` is not in the clone. Mutation pinned: deleting the
     # `rev-parse --verify` loop lets gitleaks run on a range whose end does not exist.

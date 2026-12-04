@@ -4,8 +4,8 @@
 #   `python-ci-gate` is already this repo's critical path. Every job here is
 #   INDEPENDENT of the test suite — it needs a checkout and nothing else — so as a
 #   separate workflow it runs in parallel with `python-ci` and adds no serial time
-#   to a PR. It also keeps the security surface reviewable in one 100-line file
-#   instead of a 5,831-line one.
+#   to a PR. It also keeps the security surface reviewable in one file instead of a
+#   5,831-line one.
 #
 # WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
 # REQUIREDNESS BELOW: detecting is not blocking, and NONE of these three jobs can block a
@@ -130,15 +130,19 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             range="${PR_BASE}..${PR_HEAD}"
             ends="${PR_BASE} ${PR_HEAD}"
+            count_range="${range}"
           elif [ -n "${PUSH_BEFORE:-}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
             range="${PUSH_BEFORE}..${SHA}"
             ends="${PUSH_BEFORE} ${SHA}"
+            count_range="${range}"
           else
             # First push to a branch, or a manual dispatch: scan the tip commit only.
             # `-1 <sha>` rather than `<sha>~1..<sha>` so a root/orphan commit cannot
-            # make the range unparseable.
+            # make the range unparseable. `-1` is a gitleaks log-opt, not a rev-list
+            # range, so the emptiness check is satisfied by construction here.
             range="-1 ${SHA}"
             ends="${SHA}"
+            count_range=""
           fi
           for rev in $ends; do
             if ! git rev-parse --verify --quiet "${rev}^{commit}" >/dev/null; then
@@ -152,8 +156,27 @@ jobs:
           # empty range (`HEAD..HEAD`) BOTH exit 0, print "0 commits scanned" and
           # "no leaks found". A force-pushed-away `before`/`base.sha`, or a base that
           # moved, would therefore produce a GREEN GATE THAT LOOKED AT NOTHING — the one
-          # outcome worse than a red. So the count gitleaks reports is required to be
-          # non-zero, on top of the endpoint resolution above.
+          # outcome worse than a red.
+          #
+          # ⛔ THE EMPTINESS TEST IS `git rev-list --count`, NOT gitleaks' OWN COUNT LINE.
+          # Those are different numbers and only one of them answers the question.
+          # gitleaks populates its commit map PER FRAGMENT (detect/detect.go: `addCommit` is
+          # called from the fragment callback), so a commit with no textual additions —
+          # delete-only, rename-only, binary-only, a lockfile replaced wholesale — is
+          # reported as "0 commits scanned" while the RANGE legitimately holds commits.
+          # Gating on that number would false-RED an honest PR, which is how a gate gets
+          # bypassed. `git rev-list --count` counts commits, which is the thing we asked.
+          # gitleaks' own line is still required to be PRESENT (a scan that printed nothing
+          # did not run) and is reported in the message — never used as the emptiness test.
+          if [ -n "${count_range}" ]; then
+            commits=$(git rev-list --count "${count_range}")
+            if [ "$commits" -lt 1 ]; then
+              echo "::error::range ${range} resolves to 0 commits — a green result here would be meaningless"
+              exit 1
+            fi
+            echo "range ${range} holds ${commits} commit(s)"
+          fi
+
           log=$(mktemp)
           rc=0
           gitleaks git --redact --no-banner --log-opts="${range}" --verbose >"$log" 2>&1 || rc=$?
@@ -164,11 +187,9 @@ jobs:
             echo "::error::gitleaks reported no commit count — the scan did not run"
             exit 1
           fi
-          if [ "$scanned" -lt 1 ]; then
-            echo "::error::gitleaks scanned 0 commits for range ${range} — a green result here would be meaningless"
-            exit 1
-          fi
-          echo "scanned ${scanned} commit(s)"
+          # Reported, deliberately NOT gated: see the note above on why this number can be 0
+          # for a range that holds commits.
+          echo "gitleaks examined ${scanned} commit fragment(s)"
           exit $rc
 
   dependencies:
