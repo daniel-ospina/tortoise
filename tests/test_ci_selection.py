@@ -13278,11 +13278,16 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # claim beside a pool delta, that is a NEW arm, not this one (review cycle 5, P3).
     r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
     r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row"
-    # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match unscoped: this
-    # head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the sentence is
-    # false whenever it appears beside a stated delta — it sat five lines above its own opposite
-    # claim, matching nothing (review cycle 6, P2). A head that registers nothing cannot be red by
-    # this: without a delta claim the checker returns `None` before the pair is judged.
+    # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
+    # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the sentence
+    # is false whenever it appears beside a stated delta — it sat five lines above its own opposite
+    # claim, matching nothing (review cycle 6, P2).
+    # ⚠️ DECLARED RESIDUAL, not a guarantee: this alternative is SUBJECT-scoped, not HEAD-scoped, so
+    # a head whose `surfaces` legitimately ARE `main`'s can be refused if the block also carries a
+    # HISTORY delta spelling (`returns exactly ONE entry`, the fold paragraph's own form, which
+    # survives on every head). That direction is a FALSE RED, never a false PASS — the arm grades
+    # self-consistency and says so at the bottom of this test — and it cannot be closed here without
+    # head-scoping the whole delta family, which is a new arm (review cycle 7, P3).
     r"|`surfaces`\s+(?:are|is)\s+`main`'s", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
