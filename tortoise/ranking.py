@@ -952,9 +952,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # ONES. ``where`` drops id-less and duplicate-id rows, and counting over the
     # map would let a name shared by one addressable row and one UNaddressable
     # row read as unique — the wrong-row move this rule exists to prevent, on
-    # exactly the raw/imported graph that mints id-less ``:Object`` stubs
-    # (``search_engine``'s ``MERGE (o:Object {name:$name})``). So a name with two
-    # candidates never resolves, however many of them are addressable.
+    # exactly the raw/imported graph that mints id-less ``:Object`` stubs (the
+    # ``MERGE (o:Object {name:$name})`` shape a hand-import can leave behind — the
+    # LIVE writer merges on ``id`` since #3590, ``projection/entities.py``). So a
+    # name with two candidates never resolves, however many are addressable.
     #
     # ⛔ FAMILY-SCOPED BY THE KEY, on both sides, because ``_recall_state`` serves
     # ONE page merging Points and Objects (``sdk.py``'s ``merged = points +
@@ -969,11 +970,23 @@ def _superseded_below_successor(ann: list[dict], *,
     # entity-scoped ``_tortoise_fts_query`` page) form their own namespace, which
     # is right: that page is single-family by construction.
     #
-    # ⛔ NO SEPARATE ALLOWLIST GUARD — measured, not assumed. A `family not in
-    # (object, subject): continue` beside this key was tried first and DELETED: it
-    # was unreachable defence (the key already isolates 'point' and every other
-    # family) and a guard no mutation can red is the vacuous-pin shape this
-    # module has paid for before.
+    # ⛔ NO SEPARATE ALLOWLIST GUARD — and the SPELLING is what matters, so both
+    # were measured instead of reasoned about (2026-12-04):
+    #   * `if family is not None and family not in (object, subject): continue`
+    #     is REDUNDANT: 41/41 green with it added, because the key already gives
+    #     every family its own namespace;
+    #   * `if family not in (object, subject): continue` (no `None` exemption)
+    #     DISABLES THE ARM ON THE DOOR IT EXISTS FOR: 5 red, the object-door
+    #     invariant first — the entity-scoped `_tortoise_fts_query` page never
+    #     stamps `entity_type` (`SearchResult.to_dict` emits no such key), so
+    #     every row there would be skipped.
+    # Neither form is present. The reason the point family is safe is NOT the key
+    # alone — a string carrier ON a point row would resolve within the point
+    # namespace, against prose. It is that no read path WRITES a string carrier on
+    # a point row (``fetch_point_epistemic_state`` and ``_decorate_fallback_hits``
+    # write dicts; the string comes only from the object entity fetch), plus the
+    # key, which stops an :Object's name from resolving to a Point at all.
+    #
     # ⛔ BOTH SIDES ARE STRIPPED, because the WRITE door strips and the PAGE does
     # not. ``_supersede_entity`` stores ``str(n).strip()`` of the successor's name
     # (``sdk.py``), while the entity fetch serves ``content = n.name`` verbatim
@@ -984,11 +997,18 @@ def _superseded_below_successor(ann: list[dict], *,
     # names differ only in padding collapse onto ONE key, so they read as
     # ambiguous and the arm fails closed, which is the audit reader's own ruling
     # (``audit.py`` strips before matching too).
+    #
+    # ⛔ A BLANK-ONLY NAME IS NOT A NAME, on either side. Stripping makes `"   "`
+    # into the empty key, and an unguarded version let a whitespace-only CARRIER
+    # resolve to a whitespace-only-NAMED row (measured: `blank` moved above
+    # `stale`). The write door cannot produce one (``_supersede_entity`` refuses an
+    # empty stripped name), so this is the raw/imported shape — but the arm's own
+    # contract is that a name nobody can pronounce on is inert.
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):
         name = row.get("content")
-        if not (isinstance(name, str) and name):
+        if not (isinstance(name, str) and name.strip()):
             continue
         key = (row.get("entity_type"), name.strip())
         name_hits[key] = name_hits.get(key, 0) + 1
@@ -998,7 +1018,7 @@ def _superseded_below_successor(ann: list[dict], *,
     for row, rid in zip(ann, ids, strict=True):
         succ = row.get("superseded_by")
         succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
-        if succ_id is None and isinstance(succ, str) and succ:
+        if succ_id is None and isinstance(succ, str) and succ.strip():
             key = (row.get("entity_type"), succ.strip())
             if name_hits.get(key) == 1 and key in by_name:
                 succ_id = ids[by_name[key]]

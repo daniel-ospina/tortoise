@@ -1025,10 +1025,13 @@ def test_a_name_shared_with_an_UNaddressable_row_is_ambiguous_too():
 def test_a_name_naming_a_row_that_is_not_served_is_left_alone():
     """NEGATIVE CONTROL — NO MUTANT FOUND, declared rather than sold as a guard.
 
-    An absent name has no target row at all, so no edit to the resolution can
-    make this page move; it is here to pin the OUTCOME for a shape that is
-    reachable (a successor one row past the page edge) and to keep the two
-    ambiguity tests honest about what they add.
+    An absent name has no target row at all, so none of the arm's OWN rules can
+    make this page move: arm-off, family-key-removed, uniqueness-removed,
+    strip-removed and count-scope mutations all leave it green. (A fabricated
+    default such as `else: succ_id = ids[-1]` does red it — that is not one of the
+    rules, it is a different resolver.) It is here to pin the OUTCOME for a shape
+    that is reachable — a successor one row past the page edge — and to keep the
+    two ambiguity tests honest about what they add.
     """
     rows = [
         {"id": "stale", "content": "the old claim", "superseded_by": "absent"},
@@ -1176,3 +1179,27 @@ def test_a_name_never_resolves_ACROSS_families():
     rows.append({"id": "o2", "content": "NordicFreight", "entity_type": "object"})
     out = [r["id"] for r in _order(rows)]
     assert out.index("o2") < out.index("o1"), out
+
+
+def test_a_BLANK_ONLY_carrier_or_name_is_inert():
+    """A whitespace-only string is not a name, on EITHER side of the match.
+
+    Stripping turns `"   "` into the empty key, and before this guard a
+    whitespace-only CARRIER resolved to a whitespace-only-NAMED row (measured:
+    `blank` moved above `stale`). The write door cannot produce either shape
+    (`_supersede_entity` refuses an empty stripped name), so this is the
+    raw/imported one — but the arm's contract is that a name nobody can pronounce
+    on is inert, and an empty key is the one key that would match anything padded.
+    """
+    blank_carrier = [
+        {"id": "stale", "content": "old claim", "superseded_by": "   "},
+        {"id": "blank", "content": "   "},
+        {"id": "other", "content": "unrelated"},
+    ]
+    assert [r["id"] for r in _order(blank_carrier)] == ["stale", "blank", "other"]
+    # A whitespace-only row is not a candidate for a REAL name either.
+    padded = [
+        {"id": "stale", "content": "old claim", "superseded_by": "real name"},
+        {"id": "blank", "content": "   "},
+    ]
+    assert [r["id"] for r in _order(padded)] == ["stale", "blank"]
