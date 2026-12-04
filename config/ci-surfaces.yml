@@ -119,12 +119,10 @@ version: 1
 # measured by the set difference below, not this PR's — and `tests/test_record_verb.py`
 # (`#14938`, dual `core`+`api`, no `durations` row) is on BOTH sides too, measured: it is in the pool
 # here and on `origin/main`, so it is not this delta either — the verb
-# measured by the set difference below, not this PR's — beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
-# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 792.7 s (a, d, f, i, k, l) and six at 792.8 s (b, c, e, g, h, j), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -195,13 +193,11 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `two at 792.5 / ten at 792.6` here and `ten at 791.9 / two at 792.0` in `main`'s own
-# copy: three `core` rows `main` carries late plus `#15144`'s OWN added `sdk` row
-# (`tests/test_15144_filing_discipline.py`, 2.0 s) re-pack the greedy bins by +0.6 s without moving
-# the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
-# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: the pool difference between the two trees re-packs the greedy bins by +0.1 to +0.2 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# they read `six at 792.7 / six at 792.8` here and `ten at 792.4 / two at 792.5` in `main`'s own
+# copy: this branch carries `main`'s rows PLUS `#15144`'s OWN added `sdk` row
+# (`tests/test_15144_filing_discipline.py`, 2.0 s), and the greedy packer spreads eleven bins' worth
+# of weight across twelve, so the pairs re-pair without moving the worst shard off 27 m (measured,
+# `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
