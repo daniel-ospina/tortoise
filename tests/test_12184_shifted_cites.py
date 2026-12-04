@@ -116,14 +116,16 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # and for ONE cause, and in TWO bands: that PR inserts 28 lines at `sdk.py:14258` (the
     # `CONSTRAINT_LABEL_PREFIX` block and `is_constraint_provenance_label`), and replaces ONE
     # line at `:29517` with 13 (the narrowed `undeclared_relation` exemption). So every address
-    # in `(14258 … 29516]` rotates `+28` and every address ABOVE `29516` rotates `+28+12 = +40`.
-    # ⛔ THE TWO BANDS ARE THE POINT: a single flat `+28` would have left every row in the upper
+    # in `(14258 … 29516]` rotates `+32` and every address ABOVE `29516` rotates `+28+12+4 = +44`
+    # (this PR's `+28`/`+40` PLUS the `+4` that `main`'s own comment insert at `sdk.py:1230` added
+    # before this branch merged it).
+    # ⛔ THE TWO BANDS ARE THE POINT: a single flat shift would have left every row in the upper
     # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. ⛔ AND THE
-    # UPPER-BAND ROWS BELOW MOVED `+53`, NOT `+40` — the extra `13` is INHERITED, not this PR's:
+    # UPPER-BAND ROWS BELOW MOVED `+57`, NOT `+44` — the extra `13` is INHERITED, not this PR's:
     # `main`'s rows in that band were ALREADY 13 short (measured: `git show origin/main:tortoise/sdk.py
     # | sed -n 38277p` is the `:Document` line, 13 lines below the `:38264` `main` pinned;
-    # likewise `:37795` -> `:37808`, `:38263` -> `:38276`). So `+13` (stale on `main`) `+40` (this
-    # PR's shift) is the `+53` each of them moved. Re-derived
+    # likewise `:37795` -> `:37808`, `:38263` -> `:38276`). So `+13` (stale on `main`) `+44` (this
+    # merge's shift) is the `+57` each of them moved. Re-derived
     # by CONTENT at this head — each pinned fragment was grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it; the offsets above are the EXPLANATION, not the
     # method. The documents and this table moved TOGETHER, as every rotation here has.
@@ -158,8 +160,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # an insert above a pin moves every pin under it. Re-derived by CONTENT (each fragment
     # grepped, the pin re-anchored on the line that carries it), never by adding a constant.
     # ⛔ AND +7 MORE IN THE SAME ROUND, when the round-8 comment corrections were written into the
-    # two `SearchResult` blocks above — EVERY row rotates a further +7 (`3534`→`3541`,
-    # `3532`→`3539`, `2813`→`2820`, `2971`→`2978`, `3164`→`3171`, `5019`→`5026`, `5100`→`5107`), so
+    # two `SearchResult` blocks above — EVERY row rotates a further +7 (`3534`→`3544`,
+    # `3532`→`3542`, `2813`→`2823`, `2971`→`2981`, `3164`→`3174`, `5019`→`5029`, `5100`→`5110`), so
     # the total over `5fc92e3` is **+29** and the two paragraphs above are the record of the
     # intermediate trees, not a description of this one. Re-grepped per row at this tree.
     (_SUBSTRATE, "tortoise/search_engine.py:3544", _SE, 3544, "``:Source``/``:Document`` row must not contribute"),
@@ -254,8 +256,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
     # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
-    # head it is `28959`, where this branch's own `sdk.py` edits have carried it (`main`'s own `+24`
-    # advance after that base, plus this PR's `+28` block, is the `+52` from `28907` to `28959`). So it was stale on that
+    # head it is `28963`, where this branch's own `sdk.py` edits have carried it (`main`'s own `+24`
+    # advance after that base, plus this PR's `+28` block, is the `+52` from `28907` to `28963`). So it was stale on that
     # base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at

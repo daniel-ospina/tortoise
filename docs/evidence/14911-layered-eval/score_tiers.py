@@ -1,10 +1,16 @@
 #!/usr/bin/env python
 """#14911 — score the layered eval from the committed artifacts.
 
-Pure function of `out/tier-*.json` + `corpus/corpus.json` + `corpus/packs.json`.
-No graph, no network, no model call — which is what makes the run re-scorable by a
-reviewer with no container and no key, and what makes the thresholds in
-`PREREGISTRATION.md` checkable against an artifact they were written before.
+Pure function of `out/tier-*.json` + `corpus/corpus.json` + `corpus/packs.json`, plus ONE
+catalog read: the class-(d) constraint credit asks the installed packs which ids they declare
+(`declared_constraints()` → `PackRegistry(default_packs_dir())`), because that is the only
+reading of "declared" the write path honours. No graph, no network, no model call — which is
+what makes the run re-scorable by a reviewer with no container and no key, and what makes the
+thresholds in `PREREGISTRATION.md` checkable against an artifact they were written before.
+⛔ That catalog read resolves `TORTOISE_PACKS_DIR` first, so a scorer host with a custom pack
+directory can credit a different declared set than the committed corpus does; the `packs.json`
+profiles stay the VARIABLE the run measures, and the catalog is read through the same
+`[]`-means-empty / `None`-means-unreadable discipline the rest of this file uses.
 
 Every verdict is a RULE over numbers printed beside it. The rules are `RULE_*`
 constants so the bundle's suite can pin them, and so a reader who disagrees with a
