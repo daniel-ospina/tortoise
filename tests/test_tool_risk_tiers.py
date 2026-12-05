@@ -89,9 +89,9 @@ def read_hint_violations(entries) -> list[str]:
         if e.annotations is None:
             out.append(f"{e.name}: no annotations at all")
             continue
-        if (e.annotations.readOnlyHint is True) != (e.risk == "read"):
+        if (e.annotations.read_only_hint is True) != (e.risk == "read"):
             out.append(
-                f"{e.name}: readOnlyHint={e.annotations.readOnlyHint} disagrees "
+                f"{e.name}: readOnlyHint={e.annotations.read_only_hint} disagrees "
                 f"with risk={e.risk!r} (#4122)")
     return out
 
@@ -405,22 +405,22 @@ class TestHintsCannotDrift:
         read = annotations_for_risk("read")
         maint = annotations_for_risk(MAINTENANCE_TIER)
         write = annotations_for_risk("write")
-        assert (read.readOnlyHint, read.destructiveHint, read.idempotentHint) \
+        assert (read.read_only_hint, read.destructive_hint, read.idempotent_hint) \
             == (True, False, False)
-        assert (maint.readOnlyHint, maint.destructiveHint, maint.idempotentHint) \
+        assert (maint.read_only_hint, maint.destructive_hint, maint.idempotent_hint) \
             == (False, False, True)
-        assert (write.readOnlyHint, write.destructiveHint, write.idempotentHint) \
+        assert (write.read_only_hint, write.destructive_hint, write.idempotent_hint) \
             == (False, False, False)
         # … and a `maintenance` row may still declare itself non-idempotent, which
         # is the only way `_RISK_HINTS` can be the single statement: the measured
         # case is `tortoise_compute_confidence` (call 2 starts from call 1's write).
-        assert annotations_for_risk(MAINTENANCE_TIER, False).idempotentHint is False
+        assert annotations_for_risk(MAINTENANCE_TIER, False).idempotent_hint is False
         # A genuinely idempotent write keeps the retry-safety hint …
-        assert annotations_for_risk("write", True).idempotentHint is True
+        assert annotations_for_risk("write", True).idempotent_hint is True
         # … and the destructive/admin tiers are the ones that may overwrite.
         for tier in ("destructive", "admin"):
-            assert annotations_for_risk(tier).destructiveHint is True
-            assert annotations_for_risk(tier).readOnlyHint is False
+            assert annotations_for_risk(tier).destructive_hint is True
+            assert annotations_for_risk(tier).read_only_hint is False
 
     def test_no_registry_entry_overrides_its_derived_hints(self):
         """`annotations_override` exists ONLY so a probe can construct a
@@ -677,7 +677,7 @@ class TestTheReadThroughToolsRegressionPin:
         for name in MAINTENANCE_TOOLS:
             entry = entries[name]
             assert entry.risk == MAINTENANCE_TIER, name
-            assert entry.annotations.readOnlyHint is False, (
+            assert entry.annotations.read_only_hint is False, (
                 f"{name}: readOnlyHint must be false — clients auto-approve on it "
                 f"and this tool refreshes stored state (#4122)")
             # and it is NOT a write, so it never needs graphs:write
@@ -685,7 +685,7 @@ class TestTheReadThroughToolsRegressionPin:
         # idempotent by default — except the two that re-store a re-derived score on
         # a repeat call (both take the same lazy `dream(dirty_only=True)` path).
         for name in ("tortoise_get_confidence", "tortoise_compute_confidence"):
-            assert entries[name].annotations.idempotentHint is False, name
+            assert entries[name].annotations.idempotent_hint is False, name
 
     def test_the_hint_the_client_sees_is_the_false_one(self):
         """The regression is about the SERVED hint, not the registry value — read
@@ -713,8 +713,8 @@ class TestTheReadThroughToolsRegressionPin:
         for name in (n for n in MAINTENANCE_TOOLS if n in tools):
             ann = tools[name].annotations
             assert ann is not None, f"{name}: no annotations on the served tool"
-            assert ann.readOnlyHint is False, (
-                f"{name}: served readOnlyHint is {ann.readOnlyHint!r} — clients "
+            assert ann.read_only_hint is False, (
+                f"{name}: served readOnlyHint is {ann.read_only_hint!r} — clients "
                 f"auto-approve on it and this tool refreshes stored state (#4122)")
         # The served surface must equal the derivation for every advertised tool.
         by_name = {e.name: e for e in served()}
@@ -726,9 +726,16 @@ class TestTheReadThroughToolsRegressionPin:
                 continue
             ann = tool.annotations
             for attr, expected in (
-                ("readOnlyHint", entry.annotations.readOnlyHint),
-                ("destructiveHint", entry.annotations.destructiveHint),
-                ("idempotentHint", entry.annotations.idempotentHint),
+                # ⛔ The v2 field names. `readOnlyHint`/`destructiveHint`/
+                # `idempotentHint` only resolve once `fastmcp` has been imported
+                # (its `_compat` module installs warn-once camelCase property
+                # shims, documented as a temporary bridge), and `getattr(…, None)`
+                # would read an absent attribute as "disagrees with the tier" — the
+                # same silent-default shape that made `tools/bridge_table.py` claim
+                # every tool was not read-only on the fastmcp 4 bump (#15311).
+                ("read_only_hint", entry.annotations.read_only_hint),
+                ("destructive_hint", entry.annotations.destructive_hint),
+                ("idempotent_hint", entry.annotations.idempotent_hint),
             ):
                 served_value = getattr(ann, attr, None)
                 if served_value is not expected:
@@ -791,10 +798,10 @@ class TestTheIdentityUpsertFamilyKeepsItsConfirmation:
             assert entry.risk == "destructive", (
                 f"{name}: re-applying props over an existing node is "
                 f"`destructive`, not additive (#4122 axis)")
-            assert entry.annotations.destructiveHint is True, (
+            assert entry.annotations.destructive_hint is True, (
                 f"{name}: destructiveHint must stay true — `main` served it true "
                 f"and a bare repeat call re-applies caller props ON MATCH")
-            assert entry.annotations.readOnlyHint is False, name
+            assert entry.annotations.read_only_hint is False, name
             # write and destructive BOTH derive `writes`, so nothing about key
             # scope moves: a `graphs:read` key was refused before and is refused now.
             assert entry.writes is True, name
@@ -814,11 +821,11 @@ class TestTheIdentityUpsertFamilyKeepsItsConfirmation:
         for name in IDENTITY_UPSERT_OVERWRITERS_LISTED:
             ann = tools[name].annotations
             assert ann is not None, f"{name}: no annotations on the served tool"
-            assert ann.destructiveHint is True, (
-                f"{name}: served destructiveHint is {ann.destructiveHint!r} — a "
+            assert ann.destructive_hint is True, (
+                f"{name}: served destructiveHint is {ann.destructive_hint!r} — a "
                 f"client gates its confirmation on this and a bare repeat call "
                 f"re-applies caller props ON MATCH (#4122 axis)")
-            assert ann.readOnlyHint is False, name
+            assert ann.read_only_hint is False, name
 
 
 class TestReadTierCannotHideAnOutOfBoundaryWrite:
@@ -884,10 +891,10 @@ class TestPureReadsStillOnlyNeedReadScope:
 
     def test_a_read_tier_entry_carries_the_read_hint(self):
         read = next(e for e in served() if e.risk == "read")
-        assert read.annotations.readOnlyHint is True
+        assert read.annotations.read_only_hint is True
         assert read.writes is False
         # sanity: the two shorthands still describe the two pre-existing states
-        assert _ro().readOnlyHint is True and _rw().readOnlyHint is False
+        assert _ro().read_only_hint is True and _rw().read_only_hint is False
 
 
 class TestThisGuardSuiteIsActuallySelected:

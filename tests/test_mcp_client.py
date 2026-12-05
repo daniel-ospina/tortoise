@@ -563,10 +563,18 @@ class TestCredentialResolution:
         assert "TORTOISE_API_KEY" in message
         assert "credentials.json" in message
         # The server's rejection still travels WITH the refusal (evidence, not
-        # replacement). fastmcp wraps the body in its own RuntimeError, so the
-        # status line — not the body text — is what survives here; the bridge
-        # (`tortoise/mcp_bridge.py`), which owns its HTTP calls, carries the body.
-        assert "401" in message, message
+        # replacement) — but WHICH spelling of it survives is the transport's
+        # choice, not this client's, so the pin is on the evidence and not on one
+        # vendor's wording. Under fastmcp 3.4.6 / mcp 1.30 a bare HTTP 401 surfaced
+        # as `httpx.HTTPStatusError` ("Client error '401 Unauthorized' for url …"),
+        # so the status LINE was what survived. Under fastmcp 4.2.6 / mcp 2.3 the
+        # SDK surfaces the server's own JSON-RPC error instead —
+        # `MCPError(-32001, 'Unauthorized: invalid or missing Bearer token. …')` —
+        # i.e. the BODY text with no status code, which is strictly BETTER evidence
+        # (it names the format the server expects). `"401"` alone therefore redded
+        # on the upgrade rather than on a regression; the property that must hold
+        # either way is that the server's rejection is quoted at all.
+        assert "401" in message or "unauthorized" in message.lower(), message
 
     def test_status_reports_the_refusal_as_unconfigured(
         self, refusing_daemon, monkeypatch, isolated_home,
@@ -599,7 +607,12 @@ class TestCredentialResolution:
             mcp_client.list_tools()
 
         assert not isinstance(caught.value, mcp_client.MCPKeyEmptyError), caught.value
-        assert "401" in str(caught.value), caught.value
+        # Same evidence arm as
+        # `test_an_unresolvable_credential_against_an_auth_endpoint_is_a_named_refusal`:
+        # the server's rejection must be quoted, in whichever spelling the transport
+        # delivers it (status line on mcp 1.x, body text on mcp 2.x).
+        message = str(caught.value)
+        assert "401" in message or "unauthorized" in message.lower(), caught.value
         # …and the probe reports an outage, not a set-up gap.
         payload = mcp_client.status()
         assert payload["status"] == "tortoise_unavailable", payload
