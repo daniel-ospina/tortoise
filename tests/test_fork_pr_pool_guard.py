@@ -61,8 +61,14 @@ WORKFLOWS = REPO / ".github" / "workflows"
 #: The two arms a pool guard must carry, spelled exactly. Normalised whitespace, so the
 #: YAML's folded `>-` and a single-line `if:` compare equal — the spelling is the
 #: contract, because both arms are expressions GitHub evaluates, not prose.
+#: ⛔ THE `||` IS PART OF THE FIRST ARM, NOT PUNCTUATION. Pinned without it, the detector
+#: asked only whether both OPERANDS appear, and swapping the operator for `&&` keeps both
+#: substrings while inverting the guard into the exact defect it exists to prevent: a
+#: `push` / `schedule` / `workflow_call` run carries no `pull_request` payload, so a
+#: leading fork comparison is false and the whole predicate is false — the job is
+#: silently off on main. `test_a_guard_with_a_swapped_operator_does_not_count` is the arm.
 GUARD_ARMS = (
-    "github.event_name != 'pull_request'",
+    "github.event_name != 'pull_request' ||",
     "github.event.pull_request.head.repo.full_name == github.repository",
 )
 
@@ -235,3 +241,30 @@ def test_a_guard_without_the_non_pull_request_arm_does_not_count():
     )
     assert _is_guard(folded), folded
     assert _is_guard(one_line), one_line
+
+
+def test_a_guard_with_a_swapped_operator_does_not_count():
+    """Non-vacuity of the DETECTOR against the OPERATOR, not just the operands.
+
+    The two arms are pinned as substrings, so a detector that ignores the operator accepts
+    `… && …`: both operands are present and the predicate still reads as a guard, while
+    its meaning is inverted. On a `push` / `schedule` / `workflow_call` run
+    `github.event.pull_request` is absent, so a LEADING fork comparison is false, the whole
+    `&&` is false, and the job is skipped on main — the precise failure the
+    `event_name != 'pull_request' ||` arm exists to prevent (measured: this file stayed
+    `4 passed` with `redis-guard.yml`'s `||` flipped to `&&` before the operator was
+    folded into the arm).
+    """
+    swapped_folded = (
+        "github.event.pull_request.head.repo.full_name == github.repository &&\n"
+        "      github.event_name != 'pull_request'"
+    )
+    swapped_one_line = (
+        "!cancelled() && (github.event.pull_request.head.repo.full_name == "
+        "github.repository && github.event_name != 'pull_request')"
+    )
+    for swapped in (swapped_folded, swapped_one_line):
+        assert not _is_guard(swapped), (
+            "the detector accepted a guard whose operator was swapped for `&&` — that "
+            f"predicate skips the job on every non-pull_request run. Got: {swapped!r}"
+        )

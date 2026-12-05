@@ -1760,7 +1760,7 @@ jobs:
 
   repo-harnesses:
     needs: changes
-    # ALWAYS RUNS (no gate of its own) because `sigpipe-guard` must: the whole
+    # ALWAYS RUNS for non-fork events (its only gate is #15267 A's fork skip) because `sigpipe-guard` must: the whole
     # defect class it covers is "a file a path filter decided is not shell", and
     # two of the four sites that shipped this false negative were extensionless
     # `.github/scripts/` entries that a `*.sh` filter read as clean. It costs
@@ -1771,7 +1771,7 @@ jobs:
     # `!cancelled()` rather than no `if:` at all: this job has `needs: changes`
     # (it must, to read those outputs), and without the guard a FAILING
     # `changes` job would skip the whole job — losing the sigpipe coverage that
-    # does not depend on `changes` at all. It runs unless the RUN was cancelled.
+    # does not depend on `changes` at all. It runs unless the RUN was cancelled, or the PR is a fork.
     #
     # That `!cancelled()` IS the consolidation's form of the guarantee the
     # standalone `sigpipe-guard` job got by having no `needs:` at all (#841):

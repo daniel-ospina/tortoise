@@ -790,8 +790,8 @@ What the unit carries, and what each part buys:
 
 1. **Plan on one box.** `--dry-run` (above) — paste the printed `service user:` line and the unit
    plan into the PR/issue for the ops run. A dry run creates nothing, so this step is free.
-2. **One runner only**, on a canary box: `--count 1 --user ci-runner`. Everything is per-instance,
-   so instance 1 is converted while the rest of that box keeps serving.
+2. **One runner only**, on a canary box: `--count 1 --user ci-runner`. Everything is per-instance, so
+   instance 1 (only) gains the rewritten drop-in now; its identity still waits for step 3.
 3. ⛔ **RE-POINT THE UNIT AND HAND IT THE DIRECTORY — the installer will NOT do either, and says so.** Every fleet box's unit
    already exists, and a re-run prints `WARNING: … already exists and its unit runs as '<old>',
    not 'ci-runner'`. That is deliberate: `runner_autoscale.py` calls this installer **on a
@@ -825,8 +825,8 @@ What the unit carries, and what each part buys:
 "$SERVICE_USER"` when the unit is ABSENT (a rebuilt box), and only the already-installed case needs
 the manual step above. The drop-in is written on every run either way; the `chown -R` and the
 `_work` mode are applied **only** where the unit does not exist yet or already runs as
-`$SERVICE_USER`. A mismatched box is reported and left untouched — assign ownership on purpose as
-step 3, never on a scheduled pass.
+`$SERVICE_USER`. On a mismatched box those, and `User=`, are reported and left alone — assign
+ownership on purpose as step 3, never on a scheduled pass.
 
 **Revert (write it down before step 2).** The SAME TWO HALVES, reversed — re-pointing the
 unit without handing the directory back leaves the old account unable to start it: the tree is

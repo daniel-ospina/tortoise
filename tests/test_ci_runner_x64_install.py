@@ -6839,7 +6839,9 @@ def test_the_pool_split_rows_are_counted_and_named_in_the_departure_record(monke
 
 
 # ── 9. the unit's survival drop-in: a death is retried, and one unit's memory is bounded (#13774) ──
-def _dropin_env(tmp_path: Path, *, unit_present: bool, **extra: str) -> dict[str, str]:
+def _dropin_env(
+    tmp_path: Path, *, unit_present: bool, unit_user: str | None = None, **extra: str
+) -> dict[str, str]:
     """An INSTALL-mode env whose unit directory is hermetic and whose `sudo`/`systemctl` are stubs.
 
     `sudo` LOGS its argv and then EXECs it, so a `sudo install -D` really creates the file — a no-op
@@ -6847,10 +6849,15 @@ def _dropin_env(tmp_path: Path, *, unit_present: bool, **extra: str) -> dict[str
     PATH for the same reason: the sudo stub would otherwise exec the REAL `systemctl daemon-reload`
     against this host's units.
 
-    `unit_present` CREATES the unit file (the already-installed branch every live box takes); without
+    The `unit_present` CREATES the unit file (the already-installed branch every live box takes); without
     it the installer takes its fresh-install path and runs `svc.sh install`. It used to be a dead
     parameter — declared, passed by all nine call sites and never read — so the flag advertised a
     distinction the fixture did not make and no mutant of it could red anything.
+
+    `unit_user` is what `systemctl show -p User --value` ANSWERS (`None` = the historical silent stub,
+    which the installer reads as "unit not loaded"). The installer gates its `chown`/`chmod` half on
+    the unit's ACTUAL `User=`, so without this an arm cannot express the "already runs as
+    `$SERVICE_USER`" branch at all and that half is pinned by nothing.
 
     ⛔ THIS FIXTURE MUST NOT DEPEND ON THE HOST, and the file's header requires it. `_env` pins the
     sizing knobs, `_NEUTRAL_HEADROOM` pins the three HEADROOM readings this fixture used to inherit
@@ -6867,7 +6874,17 @@ def _dropin_env(tmp_path: Path, *, unit_present: bool, **extra: str) -> dict[str
     """
     bin_dir = tmp_path / "bin"
     _stub_tool(bin_dir, "sudo", f'printf "%s\\n" "$*" >> {tmp_path / "sudo.log"}\nexec "$@"')
-    _stub_tool(bin_dir, "systemctl", f'printf "%s\\n" "$*" >> {tmp_path / "systemctl.log"}\nexit 0')
+    # ⛔ `-p User --value` IS ANSWERED WHEN `unit_user` IS GIVEN — a silent stub is "unit not loaded",
+    # which is a DIFFERENT branch, and conflating the two is what left the chmod/chown half unpinned.
+    show_user = (
+        "case \"$*\" in *\"-p User\"*)"
+        f' printf "%s\\n" {shlex.quote(unit_user)} ;; esac' if unit_user is not None else ""
+    )
+    _stub_tool(
+        bin_dir,
+        "systemctl",
+        f'printf "%s\\n" "$*" >> {tmp_path / "systemctl.log"}\n{show_user}\nexit 0',
+    )
     _stub_tool(bin_dir, "gh", 'echo "tok"')
     # ⛔ THE ACCOUNT OPERATIONS ARE STUBBED FOR EXACTLY THE REASON `systemctl` IS (#15267 B1): this
     # fixture runs the REAL install path as an unprivileged test user, and a real `useradd`/`chown`
@@ -7024,6 +7041,79 @@ def test_the_dropin_is_written_for_an_already_installed_unit_and_before_start(tm
     assert not [ln for ln in log.splitlines() if re.search(r"(systemctl|svc\.sh)\s+(restart|stop)\b", ln)], (
         f"installing must never restart or stop a serving runner:\n{log}"
     )
+
+
+def test_the_work_dir_mode_is_set_on_the_branch_that_actually_sets_it(tmp_path: Path):
+    """`_work` at 0700 ON AN ALREADY-INSTALLED BOX — the only path that ever sets it.
+
+    The drop-in's `mkdir -p -m 700` is pinned by the source fragment test, but `-m` applies
+    only when `-p` CREATES the directory: for an existing `_work` — every live box — the mode
+    comes from this `chmod`, and 0700 is the property the runbook sells ("writable by the
+    service user and nobody else"). With `chmod 700` mutated to `755` every arm used to stay
+    green, because no `unit_present=True` fixture ever answered the unit's `User=` and so the
+    whole `chown`/`chmod` block was skipped. Non-vacuity: mutate `700` -> `755` here and this
+    arm reds.
+    """
+    env = _dropin_env(tmp_path, unit_present=True, unit_user="ci-runner")
+    unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
+    unit = _unit_for()
+    _svc_stub(Path(env["CI_RUNNER_BASE"]), unit_dir, unit, log=tmp_path / "sudo.log")
+    # ⛔ THE DIRECTORY MUST ALREADY EXIST — that is the state `mkdir -m` cannot correct, and the
+    # reason this line has to exist at all.
+    (Path(env["CI_RUNNER_BASE"]) / "_work").mkdir()
+
+    r = _run("--count", "1", "--fallback", "off", env=env)
+    assert r.returncode == 0, f"install must succeed, got {r.returncode}: {r.stderr}"
+    log = (tmp_path / "sudo.log").read_text()
+    assert f"chmod 700 {env['CI_RUNNER_BASE']}/_work" in log, (
+        "`_work` was not restricted to 0700 on a box whose unit already runs as the service "
+        f"user — a job's checkout stays writable by any other identity:\n{log}"
+    )
+    assert "chmod 755" not in log, f"`_work` was WIDENED:\n{log}"
+
+
+def test_status_reports_the_units_actual_User_not_the_one_a_rerun_would_request(tmp_path: Path):
+    """B1's ACCEPTANCE CRITERION: `--status` prints systemd's own `User=`, never `--user`'s.
+
+    The runbook's rollout step 3 is "`--status` shows the new `User=`", so this line is the
+    PROOF the migration happened. Re-deriving it from the requested `--user` would answer a
+    different question (what the next install would set) and would stay green on a box where
+    the migration never ran — with several arms red-green on nothing. Non-vacuity: replace
+    `run_user="$(systemctl show -p User --value …)"` with `run_user="$SERVICE_USER"` and this
+    arm reds; the three cases below also pin the EMPTY answer as `<unset>` rather than a blank,
+    which is the state of a unit that sets no `User=` at all.
+    """
+    covered = "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: []\n"
+    for answer, expected in (
+        ("the-old-login-user", "user=the-old-login-user"),
+        ("ci-runner", "user=ci-runner"),
+        ("", "user=<unset>"),
+    ):
+        case = tmp_path / (answer or "unset")
+        case.mkdir()
+        gh_dir = _stub_gh(case / "gh", "r1\tubuntu-latest")
+        bin_dir = case / "bin"
+        _stub_tool(
+            bin_dir,
+            "systemctl",
+            f'printf "%s\\n" "$*" >> {case / "systemctl.log"}\n'
+            f'case "$*" in *"-p User"*) printf "%s\\n" {shlex.quote(answer)} ;; esac\n'
+            "exit 0",
+        )
+        repo = _repo_with_workflows(case, covered)
+        base = case / "base"
+        base.mkdir()
+        (base / ".runner").write_text('{"agentName": "pi-runner-x64-1"}\n')
+        env = _env(base, PATH=f"{gh_dir}:{bin_dir}:{os.environ['PATH']}")
+
+        r = _run("--status", env=env, cwd=repo)
+        assert r.returncode == 0, (answer, r.returncode, r.stderr)
+        # ⛔ `say` writes to STDERR (the sibling `--status` arms assert the coverage line there), so
+        # reading stdout would have been a test that passes on its own fixture and measures nothing.
+        assert expected in r.stderr, (
+            f"`--status` did not report systemd's own User= ({answer!r}) — the rollout step "
+            f"that proves the migration has no observable: {expected!r} not in {r.stderr!r}"
+        )
 
 
 def test_the_dropin_write_is_idempotent_and_reloads_only_on_change(tmp_path: Path):

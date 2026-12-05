@@ -1910,9 +1910,9 @@ for i in $(seq 1 "$COUNT"); do
   # (re)start would run `ExecStartPre` as that old user against a `ci-runner`-owned tree — the
   # `mkdir`/`find` above would fail and the unit would not start at all. So ownership moves only
   # where the unit does not exist yet (it is installed as $SERVICE_USER just below) or already runs
-  # as $SERVICE_USER. A MISMATCHED box is reported and left fully untouched: the migration transfers
-  # ownership as its own step (runbook, "Staged rollout", step 3), which is what makes it a
-  # single, deliberate maintenance window instead of a scheduled-pass outage.
+  # as $SERVICE_USER. On a MISMATCHED box ownership, the `_work` mode and the unit's `User=` are
+  # reported and left alone (they migrate in runbook step 3) — but NOT the drop-in: see below.
+  # A scheduled pass MUST NOT cause an outage, while a rewritten drop-in is not an outage at all.
   unit_name="$(unit_for "$name")"
   unit_path="$UNIT_DIR/$unit_name"
   cur_user="$(systemctl show -p User --value "$unit_name" 2>/dev/null || true)"
