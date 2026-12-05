@@ -195,9 +195,9 @@ Rules that hold regardless of granularity or policy:
       "supports": [],
       "contradicts": [],
       "supersedes": {"available": false, "reason": "…"},
-      "checked": {"rows_scanned": 0, "scan_cap": 400, "truncated": false,
+      "checked": {"rows_scanned": 1, "scan_cap": 400, "truncated": false,
                   "method": "token-overlap over :Point name/content/label",
-                  "inputs": ["…"]}
+                  "inputs": ["entities[0]", "entities[1]", "points[0]", "points[1]"]}
     },
     "batch": {"checked": true,
               "wired": ["pA", "pB", "src1"],
@@ -245,7 +245,11 @@ Key points:
   `stored` (compare the batch against the stored graph: `supports` /
   `contradicts` / `supersedes`, each with `checked` coverage so a bounded read
   cannot read as a complete one) and `batch` (wire this batch's own story:
-  `wired` / `unwired` refs). `supersedes` is an OBJECT while no detector
+  `wired` / `unwired` refs). ⚠️ `checked.rows_scanned` counts the `:Point` rows
+  the scan READ, and the exclusion set covers the batch's own points and
+  entities but not a reified operator it just wrote — so a batch carrying an
+  `IMPL`/`NAND` connection scans its own operator node as one row. The count is
+  a coverage fact, not a claim that a foreign row was compared. `supersedes` is an OBJECT while no detector
   exists, never an empty list — an empty list would claim "nothing supersedes"
   about a question nobody asked. ⛔ ADVISORY, NEVER A GATE: nothing in this
   key refused, blocked or changed what was stored. `nudges` is derived FROM
@@ -263,14 +267,15 @@ with its primitive result and a `deduped` flag:
   "batch_id": "01J8…",
   "created": {"points": 1, "entities": 0, "sources": 0, "connections": 0},
   "deduped": {"points": 0, "entities": 0, "sources": 0, "connections": 0},
-  "ids": {"points": ["01J8…"], "entities": [], "sources": [], "connections": [], "refs": {}},
+  "ids": {"points": ["01J8…"], "entities": [], "sources": [], "connections": [],
+          "refs": {"pA": "01J8…"}},
   "connections": {
     "stored": {
       "supports": [], "contradicts": [],
       "supersedes": {"available": false, "reason": "…"},
       "checked": {"rows_scanned": 0, "scan_cap": 400, "truncated": false,
                   "method": "token-overlap over :Point name/content/label",
-                  "inputs": ["…"]}
+                  "inputs": ["points[0]"]}
     },
     "batch": {"checked": true, "wired": [], "unwired": ["pA"], "reason": "…"}
   },
