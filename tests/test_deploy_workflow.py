@@ -11895,8 +11895,16 @@ _PARITY_EXPORT_CMD = ("uv", "export", "--frozen", "--no-dev", "--no-editable")
 # `version:` LINE — `python-version:` sits in the same step and a loose
 # `version:` search reads it as the pin (measured: it returned '3.12').
 _GATE_UV_PIN = re.compile(
-    r"astral-sh/setup-uv[\s\S]{0,400}?\n[ \t]+version:[ \t]*'([^']+)'"
+    r"astral-sh/setup-uv[\s\S]{0,2000}?\n[ \t]+version:[ \t]*'([^']+)'"
 )
+# ⛔ THE WINDOW IS A SPAN, SO IT NEEDS A PINNED MARGIN (#15312 review cycle 3).
+# Measured at the head this landed on: the `astral-sh/setup-uv` line to the
+# `version: '0.12.3'` line is **232** chars apart (2 comment lines of prose in
+# between). At the original 400 the slack was only 168 — adding ~2 more prose
+# lines to that step, the house style of this very workflow, made `_gate_uv_pin`
+# return None and red an unrelated PR with a message blaming a RE-SPELLED pin.
+# 2000 is ~8.6x the measured distance, so ordinary comment growth cannot trip it;
+# a change that does trip it is a real move of the pin out of the step.
 # The gate's own normalisation, restated so the premise assertion can GRADE it:
 # if this stops appearing in the workflow, the comparison below is no longer the
 # gate's comparison and must be re-pointed rather than left green.
@@ -12176,15 +12184,31 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
     # this premise exists to close. Each premise is therefore matched at a
     # COMMAND position: line start (optionally after a pipe) and ending at a
     # word/line boundary.
-    for pattern, required in (
-        (r"^\s*uv lock --check\s*$", "uv lock --check"),
+    for pattern, required, expected in (
+        (r"^\s*uv lock --check\s*$", "uv lock --check", 1),
         (
             r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
             "uv export --frozen --no-dev --no-editable",
+            1,
+        ),
+        # ⛔ THE STEP THAT MAKES THE GATE **FAIL** (#15312 review cycle 3). The
+        # two commands above only PRODUCE the two files; this `diff -u` is the
+        # only line in the step that can exit non-zero. Delete it and the step
+        # still runs both greps, compares nothing and fails on nothing — a NO-OP
+        # GATE — while every other premise here, and all 21 parity rows, stay
+        # green. Measured: removing that line left `21 passed`.
+        # (The BOTH-SIDES normalisation is asserted on its own below, where the
+        # per-side count is stated rather than folded into this loop.)
+        (
+            r"^\s*diff -u /tmp/committed-reqs\.txt /tmp/expected-reqs\.txt\s*$",
+            "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
+            1,
         ),
     ):
-        assert re.search(pattern, workflow, re.M), (
-            f"deploy-hosted.yml no longer RUNS {required!r} — its dependency "
+        found = len(re.findall(pattern, workflow, re.M))
+        assert found == expected, (
+            f"deploy-hosted.yml no longer RUNS {required!r} "
+            f"({found} occurrence(s), {expected} expected) — its dependency "
             "parity gate (#494) moved or was retired, so this test is grading a "
             "command (or a normalisation) the deploy does not run. Re-point it at "
             "the gate's current command (or delete it with the gate) rather than "
