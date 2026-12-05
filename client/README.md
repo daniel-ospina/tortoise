@@ -182,11 +182,14 @@ A clean install of this package cannot import any engine module.
 version number**, and a client of minor version `X.Y` targets a server of
 the same minor `X.Y` (the MCP tool surface is additive within a minor — the
 server never removes or renames tools mid-minor). The two dists' PROTOCOL
-dependency pins are deliberately NOT identical: this dist pins
-`fastmcp-slim[client]==3.4.10` while the engine moved to `fastmcp==4.2.6` /
-`mcp==2.3.0` (#15311), and they interoperate at the protocol level — `mcp`
-2.3.0's `HANDSHAKE_PROTOCOL_VERSIONS` still carries the version `mcp` 1.30
-speaks. Policy details:
+dependency pins are NOT required to match: the engine moved to fastmcp 4 / `mcp`
+2 (the `mcp-server-stack` bump, #15311) and this dist followed it in #15310, so
+today both carry the same one — that is this batch, not a rule. They interoperate
+either way, at the protocol level: `mcp-types` 2.3's
+`mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` still carries the version `mcp`
+1.30 speaks, so a 3.x client negotiates with a 4.x server. The pins themselves
+are declared once each, in each dist's `pyproject.toml`.
+Policy details:
 [docs/client-server-split.md §Version coupling](https://github.com/daniel-ospina/tortoise/blob/main/docs/client-server-split.md).
 
 ## License

@@ -267,8 +267,17 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # §1 of the brief must move TOGETHER, and both name `2981`/`2823`/`5110`/`5029` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2981", _SE, 2981, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
-    (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, 5110, "for rank, (pid, _score) in enumerate(ranked)"),
-    (_M3_BRIEF, "`search_engine.py:5029`", _SE, 5029, "def rrf_fusion("),
+    # ⛔ THEN +144 AT #15326 (`#13911`): the dense leg's INDEX branch gained the
+    # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
+    # `_window_size` and the widening loop) — +104 — and its review round 1 added the
+    # guard that keeps the window when a widened attempt fails — a further +24, plus a further +16 for the review rounds that guarded the widened attempt and pinned the loop. All
+    # ABOVE `rrf_fusion`, so the two rows below rotate together — `5110`→`5254` and
+    # `5029`→`5173`. Re-derived by CONTENT at the FINAL head (each fragment grepped in
+    # the file, the pin re-anchored on the line that carries it), never by adding a
+    # constant — the first pass of this very round re-derived them EARLY, against a
+    # file the guard then moved again, and the pin redded for it.
+    (_M3_BRIEF, "tortoise/search_engine.py:5254", _SE, 5254, "for rank, (pid, _score) in enumerate(ranked)"),
+    (_M3_BRIEF, "`search_engine.py:5173`", _SE, 5173, "def rrf_fusion("),
     # ⛔ AND THE ROW'S CYPHER RANGE WAS GRADED BY NOTHING (#15142 review round 3, P2). The `the leg`
     # row states TWO addresses — `run_fts_query` at `:2981` and "Cypher at `:3193-3202`" — and only
     # the first had a row above. `#15136`'s `search_engine.py` hunks moved both, so the range was
@@ -324,7 +333,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `+0`, because the anchor was already at that height when they landed; naming them would have
     # been a false provenance record. Re-derived BY CONTENT, never by adding 112:
     # `grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`. The document's row
-    # and this token move TOGETHER, so a re-point of one alone reds.
+    # and this token move TOGETHER, so a re-point of one alone reds. Main's own `#15326` note says
+    # the same end state (re-derived, never offset): the refusal sits at `:6161-6162`.
     (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
@@ -433,12 +443,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
     # matches, so re-pointing the document alone reds here (`0x, not 1x`).
-    # ⛔ …AND BOTH MOVED A FURTHER +1 AT `#15311` (`f234aa32d3`), which adds a line above this block, so
-    # the pair is `:4560`/`:4668`. Re-derived BY CONTENT
-    # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
-    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
-    # why THIS row is edited together with the document: the token is what the uniqueness arm
-    # matches, so re-pointing the document alone reds here (`0x, not 1x`).
+    # ⛔ AND AGAIN at #15326: the merges between that cut and this head moved both anchors by one
+    # line, so the pair is `:4560`/`:4668`. Same re-derivation, same rule — document and row
+    # re-pointed together, by CONTENT.
     (_SUBSTRATE, 'mcp_server.py:4560', "tortoise/mcp_server.py", 4560,
      '# prop named "error" must not suppress the onboarding observation.'),
     (_SUBSTRATE, '`:4668`', "tortoise/mcp_server.py", 4668,
@@ -492,14 +499,14 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
     the note — the do-nothing control then failed for the wrong reason (the note check, not the
     content arm).
     """
-    loop_line = 5110
+    loop_line = 5254
     note_line = next(
         i + 1
         for i, line in enumerate((REPO / _SE).read_text(encoding="utf-8").splitlines())
         if "#7704 (MEASURED MECHANISM" in line
     )
     assert note_line > loop_line, "the `#7704` note must sit BELOW the loop it annotates"
-    row = (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, loop_line,
+    row = (_M3_BRIEF, "tortoise/search_engine.py:5254", _SE, loop_line,
            "for rank, (pid, _score) in enumerate(ranked)")
     doubled = (row[0], row[1], row[2], note_line, row[4])
     errors = _resolve((doubled,))
