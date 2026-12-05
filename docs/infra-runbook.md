@@ -4792,9 +4792,13 @@ operator who read the line above as "CI defends this" would never run it.
 > import or a comment that spells the identifier is not a flag read (entry 4 above cited exactly such
 > a span while the real gate had moved below it, and every other check passed) — so a merge that
 > moves the code reds instead of rotting it silently. The CALL rule is an AST check and applies to the
-> Python cites; entry 5 is a shell read (`_flag` assigned from the variable, then dispatched by
-> `case` on it), so it is held to the needle on lines that neither comment on it nor merely print it —
-> a span that only spells the variable in a comment or an `echo` no longer satisfies it (#15335). The manifest used to carry a sibling copy and
+> Python cites, which must make a **DECIDING** call (a bare log/print line reports the flag, it does not
+> branch on it); entry 5 is a shell read (`_flag` assigned from the variable, then dispatched by `case`
+> on it), so it is held to the needle on lines that neither comment on it nor print it (bare, `command`,
+> `builtin` or a path form). A span that only spells the variable — in a comment, an import, a log line or
+> an `echo` — no longer satisfies the arm (#15335). Residual, on both arms: a line that mentions the
+> variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes the needle.
+> The manifest used to carry a sibling copy and
 > its own pin; **this change** deletes the
 > `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that
 > block landed on top of it seven minutes later — which is what produced the duplicate), so there is

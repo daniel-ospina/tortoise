@@ -3048,21 +3048,56 @@ def _called_name(func: ast.expr) -> str | None:
 
 
 def _reader_call_lines(source: str) -> set[int]:
-    """1-based lines on which *source* **calls** the warm-up flag reader.
+    """1-based lines on which *source* **DECIDES** with the warm-up flag reader.
 
-    A call BY BARE OR DOTTED NAME (`_embedder_warmup_enabled()`, `self.…()`): an
-    aliased or `getattr` dispatch is not recognised, so such a cite over-blocks
-    (fail-CLOSED — it reports "no call" about code that does read the flag).
-    AST, deliberately: the substring test below cannot tell
-    `elif _embedder_warmup_enabled():` from an IMPORT, a COMMENT that spells
-    `_embedder_warmup_enabled()` or a docstring — measured, #15335, which is why
-    this arm now requires the call and not the name.
+    A call BY BARE OR DOTTED NAME (`_embedder_warmup_enabled()`, `self.…()`), in a
+    DECIDING position: the call must not be the whole of a bare expression
+    statement. `if not _embedder_warmup_enabled():`, `x = _embedder_warmup_enabled()`
+    and `return _embedder_warmup_enabled()` decide; `_logger.debug("gate=%r",
+    _embedder_warmup_enabled())`, `print(…)` and a decorator argument only REPORT the
+    flag — the Python twin of the diagnostic `echo` that the round-2 review measured
+    (#15344), and the reason a cite left pointing at a freshly added log line stays
+    green otherwise.
+
+    Residual, stated: an aliased or `getattr` dispatch is not recognised, so such a
+    cite over-blocks (fail-CLOSED — it reports "no call" about code that does read
+    the flag); and a call in a deciding position that still only reports (e.g. a
+    logging factory returning a value an `if` ignores) is not distinguishable here.
     """
-    return {
-        node.lineno
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call) and _called_name(node.func) == _WARMUP_READER
-    }
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and _called_name(node.func) == _WARMUP_READER):
+            continue
+        stmt: ast.AST | None = node
+        while stmt is not None and not isinstance(stmt, ast.stmt):
+            stmt = parent.get(stmt)
+        if isinstance(stmt, ast.Expr):
+            # A bare call statement is a SIDE EFFECT (a log, a print, a warm-up): it
+            # reports the flag, it does not branch on it.
+            continue
+        lines.add(node.lineno)
+    return lines
+
+
+def _deciding_shell_lines(lines: list[str]) -> str:
+    """The lines of a shell span that can DECIDE — comments and prints dropped.
+
+    A comment that spells the variable and a diagnostic `echo`/`printf` that prints
+    it are the same shape #15335 is about: they NAME the flag without reading it to
+    decide anything. Measured (`#15344` review rounds 1-2): the comment line at
+    `entrypoint.sh:428` and the diagnostic `echo` at `:446` each satisfied the needle
+    while gating nothing. Both are dropped here, also behind `command`/`builtin`/
+    `exec` and a path prefix.
+    """
+    return "\n".join(
+        ln for ln in lines
+        if not ln.lstrip().startswith("#")
+        and not re.match(
+            r"\s*(?:(?:command|builtin|exec|/usr/bin/|/bin/)\s*)?(?:echo|printf)\b", ln
+        )
+    )
 
 
 def _assert_every_citation_reads_the_flag(
@@ -3096,19 +3131,13 @@ def _assert_every_citation_reads_the_flag(
             f"{artifact}: {fname}:{lo}-{hi} is outside the file ({len(body)} lines)"
         )
         span = "\n".join(body[lo - 1:hi])
-        # The needle is read over lines that DECIDE something for the shell cite: a
-        # comment that spells the variable is the same shape #15335 is about, and a
-        # diagnostic `echo`/`printf` that prints it decides nothing (round 2 of the
-        # review measured the `echo` inside `_prewarm_embedder` satisfying the
-        # needle). The shell has no AST to ask for the call, so those line kinds are
-        # dropped rather than the rule (`entrypoint.sh:432` assigns `_flag` from the
+        # The needle is read over the lines that can DECIDE something for the shell
+        # cite (`_deciding_shell_lines`: comments and print verbs dropped) — the
+        # shell has no AST to ask for the call, so those line kinds are dropped
+        # rather than the rule (`entrypoint.sh:432` assigns `_flag` from the
         # variable, `:435` dispatches on it with `case "${_flag,,}"`; neither is a
         # comment or a print). Python cites take the exact AST answer below.
-        haystack = span if fname.endswith(".py") else "\n".join(
-            ln for ln in body[lo - 1:hi]
-            if not ln.lstrip().startswith("#")
-            and not re.match(r"\s*(?:echo|printf)\b", ln)
-        )
+        haystack = span if fname.endswith(".py") else _deciding_shell_lines(body[lo - 1:hi])
         assert _READER_NEEDLE[fname] in haystack, (
             f"{artifact}: {fname}:{lo}-{hi} is cited as a TORTOISE_EMBEDDER_WARMUP "
             f"reader, but the cited lines do not read it — a merge moved the code "
@@ -3125,23 +3154,28 @@ def _assert_every_citation_reads_the_flag(
         # check above cannot tell `elif _embedder_warmup_enabled():` from an
         # import, a comment or a docstring that spells the same identifier while
         # this arm — and the runbook sentence it enforces — promises operators it
-        # can. Python only: `entrypoint.sh` reads the env var into `_flag` and
-        # dispatches on it with `case`, so its needle
-        # (`TORTOISE_EMBEDDER_WARMUP`) is the right unit there and has no AST; its
-        # comment lines AND its `echo`/`printf` lines are excluded above, because a
-        # line that merely REPORTS the variable decides nothing (measured: the
-        # diagnostic `echo` inside `_prewarm_embedder` satisfied the needle,
-        # #15344 round 2). The residual is stated, not hidden: a shell line that
-        # tests the variable for some OTHER purpose still satisfies the needle —
-        # the arm cannot tell read-to-decide from read-to-report without a shell
-        # parser, and no such line is cited today.
+        # can.
+        # Python only: `entrypoint.sh` reads the env var into `_flag` and dispatches
+        # on it with `case`, so its needle (`TORTOISE_EMBEDDER_WARMUP`) is the right
+        # unit there and has no AST. Its comment lines and its print lines (`echo`,
+        # `printf`, also behind `command`/`builtin`/a path) are excluded above, so a
+        # line that merely REPORTS the variable cannot satisfy the needle (measured:
+        # the diagnostic `echo` inside `_prewarm_embedder` did, #15344 round 2).
+        # RESIDUALS, stated rather than implied — on BOTH arms the arm cannot tell
+        # read-to-decide from read-to-report in every shape: a shell line that
+        # mentions the variable for another purpose (`export NAME=…`, `: "${NAME}"`, a
+        # bare literal) still satisfies the needle, and a Python call in a deciding
+        # position that still only reports is not distinguishable. No cited line is
+        # any of those today; `_reader_call_lines` states the aliased/`getattr`
+        # over-block, which fails CLOSED.
         if fname.endswith(".py") and symbol != _READER_NEEDLE[fname]:
             if fname not in call_lines_by_file:
                 call_lines_by_file[fname] = _reader_call_lines(path.read_text())
             assert any(lo <= n <= hi for n in call_lines_by_file[fname]), (
                 f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol}, and it MENTIONS "
-                f"{_READER_NEEDLE[fname]} — but no line in that span makes a call "
-                f"to it (by bare or dotted name). An import, a comment or a "
+                f"{_READER_NEEDLE[fname]} — but no line in that span makes a "
+                f"DECIDING call to it (by bare or dotted name; a bare log/print "
+                f"line reports the flag, it does not branch on it). An import, a "
                 f"docstring that spells the identifier is not a flag read "
                 f"(#15335), so the cite points a reader of {artifact} at code that "
                 f"does not do what the sentence says. "
@@ -3156,6 +3190,47 @@ def _assert_every_citation_reads_the_flag(
             f"enclosing that line is {enclosing!r} — the number was re-pinned against "
             f"the wrong reader, or the names and numbers have drifted apart."
         )
+
+
+def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
+    """The two rules this arm enforces, pinned at the UNIT level (#15335/#15344).
+
+    Both were false PASSes measured by review before they were fixed: a cite at an
+    IMPORT, at a COMMENT, at a diagnostic `echo`, and at a Python LOG line all
+    satisfied the arm while deciding nothing. Nothing else in the suite feeds those
+    shapes through the helpers — the integration arm only sees the cites that
+    happen to be in the runbook today, all of which are real reads — so a revert of
+    either rule would be silent without this test.
+    """
+    # (1) The Python rule: a DECIDING call counts; a REPORTING call does not.
+    assert _reader_call_lines("if not _embedder_warmup_enabled():\n    pass\n") == {1}
+    assert _reader_call_lines("x = _embedder_warmup_enabled()\n") == {1}
+    assert _reader_call_lines("return _embedder_warmup_enabled()\n") == {1}
+    assert _reader_call_lines('_logger.debug("gate=%r", _embedder_warmup_enabled())\n') == set()
+    assert _reader_call_lines("print(_embedder_warmup_enabled())\n") == set()
+    # …and the NAME alone, or a dispatch the AST cannot follow, is not a call: that
+    # direction over-blocks (fail-CLOSED), which `_reader_call_lines` states.
+    assert _reader_call_lines("from m import _embedder_warmup_enabled\n") == set()
+    assert _reader_call_lines('_w = _embedder_warmup_enabled\n_w()\n') == set()
+    assert _reader_call_lines("getattr(m, '_embedder_warmup_enabled')()\n") == set()
+    # (2) The shell rule: comments and print verbs decide nothing, the assignment
+    # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature.
+    shell_span = [
+        '    # with TORTOISE_EMBEDDER_WARMUP=0 while the embedder could not load',
+        '    echo "skipped (TORTOISE_EMBEDDER_WARMUP=${TORTOISE_EMBEDDER_WARMUP})"',
+        '    command printf "%s" "$TORTOISE_EMBEDDER_WARMUP"',
+        '    /bin/echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    builtin echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    local _flag="${TORTOISE_EMBEDDER_WARMUP:-}"',
+        '    case "${_flag,,}" in',
+    ]
+    deciding = _deciding_shell_lines(shell_span)
+    assert deciding.splitlines() == shell_span[5:]
+    assert "TORTOISE_EMBEDDER_WARMUP" in deciding
+    # A span of comments and prints alone carries NO read: that is the hole the two
+    # review rounds measured, and it must stay shut.
+    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:5])
+    assert _deciding_shell_lines(shell_span[:1]) == ""
 
 
 def test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers():
