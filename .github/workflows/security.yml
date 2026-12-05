@@ -456,8 +456,13 @@ jobs:
               echo "::error::the base .gitleaks.toml at ${config_base} is not parseable TOML — a scan cannot apply a policy it cannot load, and gitleaks exits 1 with no finding for it (indistinguishable from 'the policy fired' to a check that reads only the exit code). Refusing."
               exit 1
             fi
-            if python3 -c 'import sys, tomllib; cfg = tomllib.load(open(sys.argv[1], "rb")); ext = cfg.get("extend") or {}; sys.exit(0 if isinstance(ext, dict) and ext.get("path") else 1)' \
-                 "$RUNNER_TEMP/gitleaks.toml"; then
+            # ⛔ THE TOML KEYS ARE CASE-FOLDED BEFORE THE GUARD READS THEM. gitleaks' decoder is
+            # case-insensitive (this workflow already relies on that for `UseDefault` / `Rules`),
+            # so `[extend]\nPath = "…"` and `[Extend]` load the change's rule file exactly like
+            # the lowercase spelling, while `cfg.get("extend")` / `ext.get("path")` see nothing.
+            # Measured: `path` refused, `Path` and `[Extend]` PASSED — the whole bypass one capital
+            # letter wide, in the guard written to close it.
+            if python3 -c 'import sys, tomllib; c = {str(k).lower(): v for k, v in tomllib.load(open(sys.argv[1], "rb")).items()}; e = c.get("extend") or {}; sys.exit(0 if isinstance(e, dict) and any(str(k).lower() == "path" for k in e) else 1)' "$RUNNER_TEMP/gitleaks.toml"; then
               echo "::error::the base .gitleaks.toml at ${config_base} uses '[extend] path', which gitleaks resolves against the process CWD — the CHECKOUT — so a change that ships the extend target controls the rule set of the scan that grades it. The behavioural probe cannot detect this: an absolute path resolves to the change's own file in BOTH the probe and the real scan, so both fire while the loaded rules allowlist the line the real secret sits on. Inline the rules, or use '[extend] useDefault = true'. Refusing."
               exit 1
             fi
