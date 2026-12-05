@@ -216,8 +216,11 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     fail, and so does the check — the shape is reproduced, not narrated.
     """
     assert tool(wt, "init").returncode == 0
+    # ⛔ DISTINCT COMMANDS, one per suite: three runs of the SAME verbatim command are a
+    # re-run, which #4157 makes supersede the row it replaces (`superseded_suites`), so they
+    # would not build the numbering gap this case is about.
     for name in ("one", "two", "three"):
-        assert tool(wt, "run", "--cmd", GREEN, "--name", name).returncode == 0
+        assert tool(wt, "run", "--cmd", f"{GREEN}; echo {name}", "--name", name).returncode == 0
 
     # Drop the middle ENTRY but keep its log: exactly what a lost suite leaves behind.
     state = state_of(wt)
@@ -225,7 +228,7 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     put_state(wt, state)
     assert (wt / dropped["log"]).exists()
 
-    assert tool(wt, "run", "--cmd", GREEN, "--name", "four").returncode == 0
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo four", "--name", "four").returncode == 0
 
     suites = state_of(wt)["suites"]
     numbers = [suite["n"] for suite in suites]
@@ -485,3 +488,59 @@ def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path)
         "re-running the command did not supersede the stale row, so an honest lane "
         f"can never clear its own INVALID: {repaired.stdout}")
     assert "suite-log-hash-mismatch" not in repaired.stdout, repaired.stdout
+
+
+# ── #4157 (P0): the gate's own printed remedy must CONVERGE ──────────────────
+# The merge gate refuses a report whose evidence finished at or before the merging
+# commit, and its code-4 remedy is "re-run the suites AT THE HEAD through the tool,
+# `run --cmd <the exact command>` for each suite". `run` used to only APPEND, so the
+# pre-head row stayed in `suites`, the gate's per-suite `any()` kept reading it, and the
+# refusal was PERMANENT: measured on tortoise PR #15098 at 8312800794 — `VERDICT=STALE
+# reason=evidence-not-produced-after-the-merging-commit`, `rc=4`, no `ai-review-gate`,
+# one lane consumed per pass. These two cases pin the tool half of that contract.
+
+
+def test_a_rerun_supersedes_the_row_it_replaces_and_keeps_its_log(wt: Path) -> None:
+    """The remedy converges: one CURRENT row per command, the old one kept as audit trail.
+
+    Asserted at the grain the gate reads — `state["suites"]` — because that list IS the
+    current statement of the lane's evidence. A pre-head row left in it is what made the
+    remedy unable to ever converge.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+    first_log = wt / state_of(wt)["suites"][0]["log"]
+
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+
+    state = state_of(wt)
+    assert [suite["n"] for suite in state["suites"]] == [2], (
+        "the re-run must REPLACE the row it re-ran as current evidence, not stack a second "
+        f"one beside it — the merge gate grades every row in `suites`: {state['suites']}")
+    (old,) = state["superseded_suites"]
+    assert (old["n"], old["superseded_by"]) == (1, 2), old
+    assert old["finished_at"], "the audit trail keeps the evidence it recorded"
+    assert first_log.exists(), "retiring a row must never delete the output behind it"
+
+    # The rendered report shows the audit trail, and `check` still verifies the seal.
+    report = (wt / REPORT_NAME).read_text(encoding="utf-8")
+    assert "## Superseded re-runs" in report, report
+    assert tool(wt, "check").returncode == 0
+
+
+def test_a_reused_label_over_a_different_command_does_not_supersede(wt: Path) -> None:
+    """The anti-laundering guard on the KEY: a label is reusable, the command is the action.
+
+    If supersession keyed on `--name` instead, a lane could retire a real pre-head suite by
+    re-running a trivial command under the same label — the exact hole the gate's `any()`
+    arm exists to close, reopened by the fix. A DIFFERENT command supersedes nothing.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", GREEN, "--name", "smoke").returncode == 0
+    assert tool(wt, "run", "--cmd", "printf 'ok\n'", "--name", "smoke").returncode == 0
+
+    state = state_of(wt)
+    assert [suite["n"] for suite in state["suites"]] == [1, 2], (
+        "a different command under a reused label must NOT retire the earlier suite: "
+        f"{state['suites']}")
+    assert state["superseded_suites"] == []
