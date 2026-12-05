@@ -12476,13 +12476,38 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # Only the shipped step's EXACT name is admitted, and only one of them (a
     # second copy is refused below).
     _bypass_report_step = "Bypass report — pack smoke (#1929,"
+    # ⛔ BYTE-EQUAL, and that is the point (#15312 review round 14). Every
+    # round of this guard that tried to describe the command instead of pinning it
+    # was obfuscated in a new spelling: `flyctl deploy` -> `flyctl "deploy"` ->
+    # a `name-prefix` predicate -> `fly""ctl` inside the admitted step's own run
+    # (quote removal makes it literally the deploy, and `"flyctl" in run` is
+    # False). A substring rule over shell source is a losing game; string
+    # EQUALITY is not: the admitted step may run exactly this command and nothing
+    # else, so no substitution, concatenation, separator or installer can ride
+    # along. A change to it goes red here, and updating this constant is the
+    # deliberate, visible edit the guard wants.
+    _bypass_report_run = (
+        "bash .github/scripts/deploy-bypass.sh report \\\n"
+        "  --key SKIP_PACK_SMOKE \\\n"
+        '  --input-fired "$BYPASS_INPUT_FIRED" \\\n'
+        '  --variable-fired "$BYPASS_VARIABLE_FIRED" \\\n'
+        '  --set-at "$SKIP_PACK_SMOKE_SET_AT" \\\n'
+        '  --effect "the hosted image ships without a pack gate (the whole '
+        'packaging-smoke job is skipped)"\n'
+    )
+    # The keys a `run:` step may carry AT ALL. `shell:` is the S2 hole in a
+    # different place: GitHub composes `shell: <command> {0}`, so it can execute
+    # a deploy from ANY run body. `working-directory` cannot execute, but it can
+    # redirect the command, so it stays out too.
+    _bypass_report_keys = {"name", "run", "if", "env"}
 
     def _may_precede(candidate: dict) -> bool:
         if candidate.get("uses") in _allowed_above_uses and "run" not in candidate:
             return True
         return (
             candidate.get("name") == _bypass_report_step
-            and "flyctl" not in str(candidate.get("run", ""))
+            and set(candidate) <= _bypass_report_keys
+            and candidate.get("run") == _bypass_report_run
         )
 
     above = steps[:parity_at]
