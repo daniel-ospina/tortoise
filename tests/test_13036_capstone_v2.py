@@ -1340,16 +1340,16 @@ class TestWritesAreReadableBack:
         `_create_direct_edge`, where `created = (pre[0][0] == 0)` IS a genuine
         creation flag and a re-link answers `created=False`, `deduped=True`.
 
-        ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is built
-        from the caller's own arguments (`sdk.py`,
-        `{"relation": relation, "from": from_id, "to": to_id}`), so the two
-        direction assertions below echo the input — a write that landed reversed
-        passes both. (`relation` is the narrow exception: that field carries the
-        CANONICAL spelling the door resolved via `_canonical_relation_spelling`,
-        so the relation assertion is not a pure echo — the endpoints are.)
-        `tortoise_link_entities` has no get lane of its own, so a readback would
-        have to walk the edge from a point; that gap is recorded here rather than
-        claimed as coverage."""
+        ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is a
+        function of the tokens THIS CALL passed — the ids as given, and the door's
+        resolved spelling of the caller's token, resolved against the DECLARED
+        relation table (`relation_guards.canonical_predicate`) and never read from
+        the graph — so all three assertions below hold of a write that landed
+        reversed. They pin what the door REPORTS about the call it made, not the
+        edge on the graph; this arm catches a door that throws or renames, nothing
+        else. `tortoise_link_entities` has no get lane of its own, so a readback
+        would have to walk the edge from a point; that gap is recorded here rather
+        than claimed as coverage."""
         door, s, _ = seeded
         status, out = door.call("tortoise_link_entities",
                                 {"relation": "produces", "from_id": s["claim"],
