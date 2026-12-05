@@ -12366,6 +12366,28 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "`working-directory` then apply to every `run` step in EVERY job, "
         "including the parity gate, while all of the step-level checks pass"
     )
+    # ⛔ `env:` HOISTS THE SAME WAY `defaults:` DOES (#15312 review round 9, P1,
+    # demonstrated end to end). `BASH_ENV=/x` in a JOB- or WORKFLOW-level env is
+    # sourced by bash for non-interactive shells BEFORE the script runs, so a
+    # two-line file containing `exit 0` makes the gate exit 0 on a genuinely
+    # drifted requirements.txt while every assertion here and both body tests
+    # stay green. Measured: gate body on drift -> exit 1; same body with
+    # `BASH_ENV=<exit 0>` -> exit 0. `BASH_FUNC_*` is the same class (it shadows
+    # the functions a step might rely on).
+    # ⛔ Only these NAMES are refused — not `env` generally, which would
+    # false-block legitimate job envs the deploy needs.
+    for _label, _block in (("job", job), ("workflow", workflow)):
+        _injected = sorted(
+            _key
+            for _key in (_block.get("env") or {})
+            if _key == "BASH_ENV" or _key.startswith("BASH_FUNC_")
+        )
+        assert not _injected, (
+            f"the {_label} binds {_injected} — bash sources `BASH_ENV` before it "
+            "runs a non-interactive script, so the parity gate can exit 0 over a "
+            "drifted requirements.txt while every assertion here and both body "
+            "tests stay green (#15312 review round 9)"
+        )
     # ⛔ ORDER, TOO (#15312 review round 7, P1). The gate protects the DEPLOY, so
     # it must run BEFORE the deploy step. Moving it after `flyctl deploy` leaves
     # every assertion above green while the drifted image is already released and
@@ -12444,10 +12466,28 @@ def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
     )
     committed = tmp_path / "requirements.txt"
     original = committed.read_text(encoding="utf-8")
-    drifted = original.replace("exceptiongroup==1.3.2", "exceptiongroup==1.3.1")
+    # ⛔ DERIVE the drift; never name a version (#15312 review round 9). The
+    # fixture used to hardcode `exceptiongroup==1.3.2`, so the NEXT bump of the
+    # very package this PR bumps would make the replace a no-op and red this
+    # guard on an otherwise-clean dependabot PR — the false block this file
+    # refuses by design. Bumping the first pin's PATCH component always produces
+    # a requirements.txt that disagrees with uv.lock, which is the drift the gate
+    # exists to catch.
+    first_pin = re.search(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\d+)\.(\d+)\.(\d+)", original, re.M)
+    assert first_pin, (
+        "requirements.txt carries no `name==X.Y.Z` pin to drift, so the gate's "
+        "red cannot be provoked here (this is a refusal, not a pass)"
+    )
+    name, major, minor, patch = first_pin.groups()
+    drifted = original.replace(
+        f"{name}=={major}.{minor}.{patch}",
+        f"{name}=={major}.{minor}.{int(patch) + 1}",
+        1,
+    )
     assert drifted != original, (
-        "the drift this test introduces (`exceptiongroup` 1.3.2 -> 1.3.1) no "
-        "longer changes requirements.txt — the fixture, not the gate, is stale"
+        f"the derived drift ({name} {major}.{minor}.{patch} -> "
+        f"{major}.{minor}.{int(patch) + 1}) no longer changes requirements.txt — "
+        "the fixture, not the gate, is stale"
     )
     committed.write_text(drifted, encoding="utf-8")
     red = _run_gate()
