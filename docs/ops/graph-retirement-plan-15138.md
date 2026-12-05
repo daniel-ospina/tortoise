@@ -759,8 +759,8 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   by 5,413 Points like for like (4,294 non-operator + 1,119 operators), and no reading in this
   bundle establishes which of several explanations happened.**
   ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3's *“was hand-deleted … came back”*
-  paragraph — cited by its words, not by a line number, because every insertion above it re-stales a number
-  that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
+  paragraph (cited by its WORDS, not by a line number — every insertion above it re-stales a number)
+  records that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
   retired without retiring the graph — and `#15138` comment `7398446108` measures the recreation at
   **38,168 nodes / 11,331 Points / 71 MB** (posted 2026-12-04T01:58:59Z; the text is dated 2026-12-03,
   which is the provenance this bundle's own `readings.json` records for that reading). That figure is
