@@ -38,14 +38,40 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE / "out"
-OUT.mkdir(exist_ok=True)
+#: Output directory. Defaults to `out/` BESIDE THIS SCRIPT, which is what every committed
+#: run used. `TORTOISE_OUT` exists because three scripts write here and the bundle keeps
+#: more than one run's artifacts: without it, re-measuring into a new subdirectory is
+#: impossible and the recipe would silently overwrite the run it is comparing against.
+OUT = Path(os.environ.get("TORTOISE_OUT") or (HERE / "out"))
+OUT.mkdir(parents=True, exist_ok=True)
 
-GRAPH = "xv14691_noise"
+#: The graph name is FIXED by default so a run cannot land on another lane's data even
+#: on a shared container. `TORTOISE_GRAPH` exists so a re-measurement can target a NEW
+#: fresh graph without editing this file (the freshness guard compares against `GRAPH`,
+#: so the override moves both the write target and the guard together).
+GRAPH = os.environ.get("TORTOISE_GRAPH") or "xv14691_noise"
 
 #: (pass number, session-id suffix). Pass 2 must NOT reuse pass 1's session ids —
 #: see the module docstring for why that is a different test.
 PASSES = ((1, ""), (2, "-replay"))
+
+
+def _git_head() -> str | None:
+    """The commit this run measured, or None when it cannot be read.
+
+    The receipt recorded every input EXCEPT the code, so a bundle could claim any head in
+    prose and no artifact could contradict it: `docs/evidence/14691-noise-validation/clean-c70009db/`
+    is exactly that case, and its headline head is only a label (`xv14691_clean_c70009db`)
+    unless a run reads it from git. Best-effort and never fatal — a tarball checkout has no
+    `.git`, and a run that produced its artifacts is worth more than a run that refused to.
+    """
+    import subprocess
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(HERE),
+                             capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None if out.returncode == 0 else None
 
 
 def corpus_chars(corpus: dict) -> int:
@@ -223,6 +249,8 @@ def main() -> int:
 
     receipt["graph_overview_after"] = sdk.graph_overview()
     sdk.close()
+
+    receipt["git_head"] = _git_head()
 
     (OUT / "ingest-receipt.json").write_text(
         json.dumps(receipt, indent=2, default=str) + "\n")

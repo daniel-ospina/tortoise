@@ -37,10 +37,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE / "out"
+#: Output directory — see `run_ingest.py`'s note; `TORTOISE_OUT` keeps a re-measurement from
+#: overwriting the run it is being compared against.
+OUT = Path(os.environ.get("TORTOISE_OUT") or (HERE / "out"))
 WT = HERE.parent.parent.parent
 
-GRAPH = "xv14691_noise"
+#: Must match `run_ingest.py`'s target; `TORTOISE_GRAPH` is the same override (see there).
+GRAPH = os.environ.get("TORTOISE_GRAPH") or "xv14691_noise"
 
 #: T2 turns on this question: if the two wordings merged into ONE entity, the answer
 #: names one thing; if they multiplied, the answer surfaces both.
@@ -182,10 +185,61 @@ def edge_endpoints(receipt: dict) -> list[str]:
     return ids
 
 
+def db_identity(uri: str | None) -> str:
+    """A container identity that is insensitive to how the URI is SPELLED.
+
+    `ingest-receipt.json` records `TORTOISE_DB_URI.split("@")[-1]`, which strips
+    credentials — and, when userinfo is present, the SCHEME with them
+    (`redis://:pw@h:p/d` -> `h:p/d`) while keeping it when they are absent
+    (`redis://h:p/d` -> `redis://h:p/d`). Two spellings of the SAME container therefore
+    record as different strings, and this bundle carries both: the root receipt records
+    `127.0.0.1:16420/tortoise_test_matrix` and the clean one records
+    `redis://127.0.0.1:16400/tortoise_test_matrix`. Comparing the raw strings REFUSES a
+    correct invocation — reproduced in review cycle 3 on both committed bundles — which is
+    the opposite failure from the one the refusal exists to prevent.
+
+    So compare what identifies a container and nothing else: host, port and path. The
+    scheme is not identity (`redis://` and `docker://` reach the same instance) and neither
+    are credentials, and a trailing slash is spelling. The literal record keeps its old form
+    on purpose: a receipt states what the environment held, and re-formatting it would make
+    every earlier artifact disagree with a re-run.
+    """
+    if uri is None:
+        return ""
+    text = uri.strip().split("@")[-1]      # credentials never identify a container
+    text = text.split("://", 1)[-1]        # nor does the scheme
+    return text.rstrip("/")
+
+
 def main() -> int:
     from tortoise.sdk import TortoiseSDK
 
     receipt = json.loads((OUT / "ingest-receipt.json").read_text())
+    # The receipt names the graph it wrote. Now that the name is overridable per script, an
+    # unset `TORTOISE_GRAPH` on a second invocation would read a DIFFERENT graph and grade
+    # T3/T4/T5 from it while `provenance.graph` still named the receipt's — the scorer
+    # would then be comparing a receipt against another run's graph and no artifact would
+    # say so. Refuse instead of silently grading the wrong graph.
+    if receipt.get("graph_name") != GRAPH:
+        raise SystemExit(
+            f"REFUSING: the receipt at {OUT / 'ingest-receipt.json'} was written to graph "
+            f"{receipt.get('graph_name')!r} but this invocation targets {GRAPH!r} — set "
+            "TORTOISE_GRAPH to the receipt's graph, or ingest into the graph you mean")
+    # The SERVER matters as much as the name, and the recipe varies both per run
+    # (`TORTOISE_DB_URI` and `TORTOISE_GRAPH` are set together). Two containers can hold a
+    # graph of the same name, so a name-only check passes while the door rows are read from
+    # a different database than the receipt describes — fail-open on exactly the axis the
+    # recipe tells an operator to change. Compared through `db_identity`, because the
+    # receipt's own record of the URI is spelling-sensitive (see that function).
+    here_uri = db_identity(os.environ.get("TORTOISE_DB_URI"))
+    receipt_uri = db_identity(receipt.get("db_uri"))
+    # Fail CLOSED on an absent record: `None == None` would pass a receipt that says nothing
+    # about its container, which is the same hole the freshness guard refuses by design.
+    if not here_uri or not receipt_uri or here_uri != receipt_uri:
+        raise SystemExit(
+            f"REFUSING: the receipt was written against db {receipt.get('db_uri')!r} but this "
+            f"invocation targets {here_uri!r} — the container and the graph name are read "
+            "together; set TORTOISE_DB_URI to the receipt's container")
     sdk = TortoiseSDK(graph_name=GRAPH,
                       event_log_path=str(OUT / "events-readback.jsonl"))
     report: dict = {
