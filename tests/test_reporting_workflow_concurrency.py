@@ -179,8 +179,9 @@ UNFILTERED_PUSH_OK = {
         "a secret scanner cannot take a path filter: ANY merged tree can carry a "
         "credential, in a doc, a fixture, or a generated file, and the file that "
         "carries it is exactly the one a `paths:` list would be written to exclude. "
-        "The scan is range-scoped to the pushed commits and costs ~2 s, so the "
-        "whole-tree question is affordable on every push (#15251)"
+        "The scan STEP is range-scoped to the pushed commits and costs ~1 s; the job "
+        "is ~1 min, dominated by the `fetch-depth: 0` clone it needs. That is what the "
+        "whole-tree question costs on every push (#15251)"
     ),
 }
 

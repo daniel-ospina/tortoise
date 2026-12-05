@@ -159,7 +159,7 @@ jobs:
             *) echo "::error::unsupported runner architecture $(uname -m) — no pinned gitleaks asset for it"; exit 1 ;;
           esac
           url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
-          # ⛔ $RUNNER_TEMP, never /tmp (#15287 review F7): the self-hosted pool runs more
+          # ⛔ $RUNNER_TEMP, never /tmp: the self-hosted pool runs more
           # than one runner per host, so a fixed `/tmp/gitleaks.tar.gz` is shared state —
           # a concurrent job can replace it between `sha256sum -c` and `tar -xzf` and have
           # its binary installed as this gate. `$RUNNER_TEMP` is private to the job.
@@ -171,11 +171,14 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/gitleaks" version
 
-      # RANGE-SCOPED ON PURPOSE. A full-history scan of this repo is 42,301 commits and
-      # ~35 minutes, and finds 2,422 hits dominated by entropy heuristics on SQL/Python
-      # test fixtures — a day-one red that would teach everyone to bypass the job. The
-      # question this job answers is the one that matters and is cheap: "does THIS
-      # change introduce a secret?"
+      # RANGE-SCOPED ON PURPOSE. A full-history scan of this repo is ~8.4k commits and tens
+      # of minutes, and the result is dominated by entropy heuristics on SQL/Python test
+      # fixtures — a day-one red that would teach everyone to bypass the job. ⛔ No exact
+      # figures here on purpose: a commit count moves with every merge, and an earlier draft
+      # carried one (42,301) that no instrument reproduces — GitHub's own count for `main` is
+      # 8,403 today (`gh api "repos/<o>/<r>/commits?sha=main&per_page=1"` → the `rel="last"`
+      # page number) and a SHALLOW clone reports fewer still. The question this job answers is
+      # the one that matters and is cheap: "does THIS change introduce a secret?"
       #
       # FORK PRs: `pull_request.base.sha`/`head.sha` are present for forks, so the same
       # range works; only the token is read-limited, and gitleaks needs no token.
@@ -246,9 +249,11 @@ jobs:
           #   FRAGMENT (`detect/detect.go:262`, added at `:218`/`:221`) — and
           #   `sources/git.go:323` skips every deleted file while `:329` skips
           #   non-archive binaries, so a delete-only, rename-only or image-only PR
-          #   reports `0 commits scanned` and exits 0. gitleaks prints that caveat itself
+          #   reports `0 commits scanned` and exits 0. gitleaks RECORDS that caveat itself
           #   one line below the count (`detect.go:263`: "this number might be smaller than
-          #   expected due to commits with no additions"). A `>= 1` gate on it therefore
+          #   expected due to commits with no additions"), but as a `Debug()` line — the step
+          #   runs at the default log level, so it does NOT appear in this job's output
+          #   (measured: the captured log holds `INFO 0 commits scanned` and no caveat). A `>= 1` gate on it therefore
           #   REFUSED legitimate PRs — a screenshot refresh, a dead-file deletion, a docs
           #   move — and would have hard-blocked them the moment #15291 made this job a
           #   required check. The count is REPORTED, never used as the emptiness test.
@@ -315,7 +320,7 @@ jobs:
       - uses: actions/dependency-review-action@v5.0.1
         with:
           # HIGH and above blocks. Everything lower is reported in the job summary —
-          # ⛔ NOT "annotates the PR" (#15287 review F5, corrected again in cycle 2): in v5.0.1
+          # ⛔ NOT "annotates the PR": in v5.0.1
           # `issueFound` is computed from the already-severity-filtered `vulnerableChanges`, and
           # `src/comment-pr.ts` comments on THREE disjuncts — `comment_summary_in_pr === 'always'`
           # ‖ (`on-failure` && issueFound) ‖ (`on-failure` && !issueFound && an existing comment
@@ -325,14 +330,14 @@ jobs:
           # honest cost of that choice.
           fail-on-severity: high
           comment-summary-in-pr: on-failure
-          # ⛔ BOTH SCOPES (#15287 review F4). The vendor default is `runtime` alone
+          # ⛔ BOTH SCOPES. The vendor default is `runtime` alone
           # (v5.0.1 `src/schemas.ts`: `fail_on_scopes` defaults to `['runtime']`), so a
           # vulnerable DEVELOPMENT dependency could never fail this job while the header
           # says it catches "a vulnerable dependency merged in a PR" unqualified. This repo
           # ships dev tooling that runs against the graph in tests, so the unscoped claim
           # would be false.
           fail-on-scopes: runtime, development
-          # ⛔ A LAGGING SNAPSHOT IS NOT A CLEAN DIFF (#15287 review F4): without this the
+          # ⛔ A LAGGING SNAPSHOT IS NOT A CLEAN DIFF: without this the
           # action logs `snapshot_warnings` and proceeds, so an incomplete comparison could
           # exit 0 having reviewed nothing.
           retry-on-snapshot-warnings: true
