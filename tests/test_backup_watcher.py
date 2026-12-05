@@ -3531,3 +3531,55 @@ def test_short_eligibility_read_cannot_silence_a_live_org():
     # the driver's scope gate fail open instead of trusting the labels.
     assert status["eligible_degraded"] is True
     assert ch.telegram != []
+
+
+def test_watcher_a_returning_org_is_not_redeparted_by_the_next_census_blip():
+    """#15104 review P2 — the carry's revocation must be DURABLE, not poll-local.
+
+    A certified census that NAMES an org revokes its `departed` label for that
+    poll, and the docs promise the org therefore "re-asserts on the first poll
+    that reads AND certifies the census". Measured before the fix: it re-asserted
+    for exactly ONE poll and was re-departed on the very next census blip, off a
+    blind read, with the certified census that named it sitting in
+    `prior_census` unread — its per-tenant kinds resolved and its per-graph keys
+    dropped for the length of a control-plane outage. That is the silencing
+    direction #15104 forbids.
+
+    One functional assertion, at the grain a user sees: once a live org has been
+    named by a certified census, no later unreadable poll may publish it
+    `departed` again without fresh absence evidence."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)   # genuinely stale — a live org's pool
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)  # keeps the census overlapping the pool
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()
+
+    # team_a's row goes missing for two certified polls -> departed.
+    w._orgs = lambda: ["team_live"]
+    assert w.poll()["per_team"]["team_a"] == "stale"
+    assert w.poll()["per_team"]["team_a"] == "departed"
+
+    # The org RETURNS to census while the R2 read is degraded: the carry must
+    # yield on the naming alone (that half already worked).
+    broken = _R2Unreachable()
+    broken._objects = dict(storage._objects)   # cached ages survive the outage
+    w._storage = broken
+    w._orgs = lambda: ["team_a", "team_live"]
+    assert w.poll()["per_team"]["team_a"] != "departed", (
+        "a certified census that names the org must revoke the carried label")
+
+    # …and now the census blips. The revocation must HOLD across it.
+    w._storage = storage
+
+    def _boom():
+        raise RuntimeError("control plane unreadable")
+
+    w._orgs = _boom
+    status = w.poll()
+    assert status["per_team"]["team_a"] != "departed", (
+        "one blind poll after a certified census named the org must not re-depart "
+        "it — the revocation is a memory fact, not a single-poll yield")
+    assert status["per_team"]["team_a"] == "stale"

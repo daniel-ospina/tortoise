@@ -240,19 +240,30 @@ class as `per_team: departed`, and the direct leg:
   not asserted) only until a **certified census NAMES it** — a poll does NOT have
   to be fully credible to revoke the carry: a certified census that names the org
   revokes it even on a degraded R2 poll (`not (census_certified and org in
-  orgs_set)`), which is why a returning org re-asserts on the first poll that
-  reads AND certifies the census, not on the first fully credible one. Bounded by
+  orgs_set)`). That revocation is DURABLE, not poll-local: the carry is bound by
+  the same previous-certified-census (`prior_census`) hysteresis the credible arm
+  uses, and a census that names a pooled org always advances that reference — so
+  an unreadable poll AFTER the naming cannot re-depart it. A returning org
+  therefore re-asserts on the first poll that reads AND certifies the census and
+  STAYS asserted; the next census blip cannot take it back. Bounded by
   the outage, and visible
   because the class is counted on the verdict line and named on its own log line.
 
-⚠️ **Residual that fail-open buys** (named so it is not re-discovered as a bug):
-because a departure claim needs a census that OVERLAPS the pool, a pool in which
-*every* prefix belongs to a departed org — live orgs exist but own no prefix —
-declares no departure at all and reads permanently stale, i.e. the original
-`POOL_MEASURED_FRESH`-unreachable shape at 100% departure instead of 82%. That is
-the deliberate direction (`_eligible_set`'s credibility test, applied here): with
-no id in common we cannot tell "these orgs were deleted" from "this census
-describes some other population", and the latter must not silence a real pool.
+⚠️ **Residual that fail-open buys** (named so it is not re-discovered as a bug),
+stated as measured rather than only as the direction it points: because a
+departure claim needs a census that OVERLAPS the pool, a pool in which *every*
+prefix belongs to a departed org — live orgs exist but own no prefix — certifies
+no departure at all. On a **cold** process that is the fail-open shape: nothing is
+declared and the pool reads permanently stale, the original
+`POOL_MEASURED_FRESH`-unreachable state at 100% departure instead of 82%. On a
+**warm** process that certified the cohort earlier, the carry path keeps it
+`departed`, and that is deliberate — a non-comparable read is not evidence that
+revokes a control-plane fact, and re-deriving ages across one is exactly the
+per-blip churn the memory exists to prevent. The consequence to plan around: an
+all-departed pool **can** read measured-fresh on a warm process. The alarm for a
+fleet disappearing is not this one — `ENUM_DELTA` (see the dependency note below)
+remains the mass-deletion signal, so retiring or weakening it while this class is
+in place would leave a bulk org deletion detected by nothing on this surface.
 
 ⚠️ **This is a disclosure layer, NOT a substitute for erasure.** The archives
 are still there and are still not deleted — a departed org's pool is never

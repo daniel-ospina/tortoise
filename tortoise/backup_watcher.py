@@ -418,10 +418,17 @@ def compute_status(
     #     population (a foreign/wrong-dialect read), so "absent from it" is not
     #     evidence about these prefixes.
     # This is `_eligible_set`'s credibility test applied to the same decision.
-    # ⚠️ RESIDUAL it carries: a pool in which EVERY prefix belongs to a departed
-    # org (live orgs exist but own no prefix) has no overlap, so no departure is
-    # ever declared and the pool reads permanently stale. That is the fail-open
-    # side, named in the runbook.
+    # ⚠️ RESIDUAL it carries, stated as MEASURED rather than as the direction it
+    # points: a pool in which EVERY prefix belongs to a departed org (live orgs
+    # exist but own no prefix) has no census∩pool overlap, so no departure is ever
+    # CERTIFIED. On a COLD process that means no departure is declared at all and
+    # the pool reads permanently stale (red — the fail-open side the runbook
+    # names). On a WARM process that certified the cohort earlier the carry path
+    # keeps it `departed` — a non-comparable read is not evidence that revokes a
+    # control-plane fact, and re-deriving ages across one is the churn this memory
+    # exists to prevent — so an all-departed pool CAN read measured-fresh. What
+    # catches a fleet disappearing is `ENUM_DELTA`, still the mass-deletion alarm:
+    # a documented dependency, not a side note.
     r2_orgs_set = set(r2_orgs)
     # `r2_ok` is part of the certificate for a different reason than the census
     # one: on a DEGRADED poll this function substitutes the census for `r2_orgs`
@@ -481,13 +488,27 @@ def compute_status(
         # resolving its per-tenant kinds AND dropping its per-graph keys. That is
         # the silencing direction #15104 forbids, and the revocation evidence was
         # in hand: the census was read, certified, and says the org is alive.
+        # ⛔ AND THE CARRY IS BOUND BY THE SAME `prior_census` HYSTERESIS AS THE
+        # CREDIBLE ARM. The naming clause above only yields the carry for THAT
+        # poll; without this conjunct the memory keeps the org, and the very next
+        # poll whose census cannot be read (`raw_orgs is None`) re-departs a live
+        # org off a blind read — with the certified census that named it sitting
+        # in `prior_census` right here, unread. Measured: a live org that the
+        # preceding certified census named was published `departed` on the
+        # following blip (`carried=True`), so it did NOT "re-assert on the first
+        # poll that reads AND certifies the census" as the runbook and the
+        # docstring above promise. `prior_census` is None until a certified,
+        # overlapping census has been seen, and a census that NAMES a pooled org
+        # always overlaps the pool — so "named in `prior_census`" is exactly
+        # "a certified census has since contradicted the departure".
         is_departed = org in r2_orgs_set and (
             (departures_credible
              and org not in orgs_set and org not in prior_census)
             or (not departures_credible
                 and carried_departed is not None
                 and org in carried_departed
-                and not (census_certified and org in orgs_set))
+                and not (census_certified and org in orgs_set)
+                and (prior_census is None or org not in prior_census))
         )
         if is_departed:
             result["per_team"][org] = "departed"
@@ -1072,6 +1093,13 @@ class BackupWatcher:
         # #15104: advance the DEPARTED memory ONLY from a poll that certified the
         # population. A read that could not support a claim neither adds nor
         # clears a member, which is what makes the carry-forward above one-way.
+        # ⛔ There is deliberately NO cleaning pass for an entry a certified census
+        # has since NAMED, and none is needed: `compute_status`'s carry is bound by
+        # `prior_census`, and a census that names a pooled org always overlaps the
+        # pool, so it always advances that reference — a revoked entry can never be
+        # carried again. `departed_carried` is derived from the PUBLISHED set, not
+        # from this memory, so an unswept entry is not observable either. A second
+        # owner of that invariant here would only be able to drift from it.
         if status.get("departed_credible"):
             self._last_departed = set(status.get("departed") or ())
         self._known_good = r2_ok or self._known_good
