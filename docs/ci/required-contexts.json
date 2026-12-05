@@ -136,6 +136,18 @@
         "dedup-check"
       ]
     ],
+    "dependencies (dependency-review)": [
+      [
+        "security.yml",
+        "dependencies"
+      ]
+    ],
+    "dependency-audit (pip-audit, scheduled)": [
+      [
+        "security.yml",
+        "dependency-audit"
+      ]
+    ],
     "deploy": [
       [
         "deploy-pages.yml",
@@ -448,6 +460,12 @@
         "schema-drill"
       ]
     ],
+    "secrets (gitleaks)": [
+      [
+        "security.yml",
+        "secrets"
+      ]
+    ],
     "smoke": [
       [
         "publish-selfhost.yml",
@@ -567,7 +585,7 @@
       ]
     ]
   },
-  "gate_digest": "5cb62cd56cec8819f8843188e0aa365a90ebf9ab055b5aeeb9ac1e63d4866576",
+  "gate_digest": "813a86774c32afa3a17709aac6ea46dda0bd30d0e02eaa9c49e71c03c155082c",
   "live_checked_at": "2026-09-29T02:35:26Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -591,5 +609,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-11-24T22:25:44Z"
+  "verified_at": "2026-12-04T18:25:39Z"
 }

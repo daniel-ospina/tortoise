@@ -238,9 +238,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # graded. The `:Document` line itself is the one the merge LEFT BEHIND while shifting the
     # four numbers around it (`:38317` where the tree reads `:38321`), and rewriting it back
     # redded nothing: its anchors above are token-pinned on `:38320`/`opening :38301`, never on
-    # the `:Document` word. The `mcp_server.py` retirement prose cannot move at all
-    # (`mcp_server.py` is byte-identical base→head) and was still one low. One row each.
-    (_SUBSTRATE, '`:Document` retirement prose is at `:4668`', _MCP, 4668, "D10 retires :Document"),
+    # the `:Document` word. The `mcp_server.py` retirement prose DID move on this branch: it is
+    # re-pointed here by CONTENT (see the `#15348` note below), not by offset. One row each.
+    (_SUBSTRATE, '`:Document` retirement prose is at `:4676`', _MCP, 4676, "D10 retires :Document"),
     # ⛔ RESTORED BY THE `origin/main` `8b19a388` MERGE, re-derived by content at the merged tree.
     # The conflict resolution re-pointed the DOCUMENT's figures and left these rows pointing at the
     # numbers it had just replaced, so the resolution pass dropped them as "gone" — which is exactly
@@ -267,8 +267,17 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # §1 of the brief must move TOGETHER, and both name `2981`/`2823`/`5110`/`5029` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2981", _SE, 2981, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
-    (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, 5110, "for rank, (pid, _score) in enumerate(ranked)"),
-    (_M3_BRIEF, "`search_engine.py:5029`", _SE, 5029, "def rrf_fusion("),
+    # ⛔ THEN +144 AT #15326 (`#13911`): the dense leg's INDEX branch gained the
+    # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
+    # `_window_size` and the widening loop) — +104 — and its review round 1 added the
+    # guard that keeps the window when a widened attempt fails — a further +24, plus a further +16 for the review rounds that guarded the widened attempt and pinned the loop. All
+    # ABOVE `rrf_fusion`, so the two rows below rotate together — `5110`→`5254` and
+    # `5029`→`5173`. Re-derived by CONTENT at the FINAL head (each fragment grepped in
+    # the file, the pin re-anchored on the line that carries it), never by adding a
+    # constant — the first pass of this very round re-derived them EARLY, against a
+    # file the guard then moved again, and the pin redded for it.
+    (_M3_BRIEF, "tortoise/search_engine.py:5254", _SE, 5254, "for rank, (pid, _score) in enumerate(ranked)"),
+    (_M3_BRIEF, "`search_engine.py:5173`", _SE, 5173, "def rrf_fusion("),
     # ⛔ AND THE ROW'S CYPHER RANGE WAS GRADED BY NOTHING (#15142 review round 3, P2). The `the leg`
     # row states TWO addresses — `run_fts_query` at `:2981` and "Cypher at `:3193-3202`" — and only
     # the first had a row above. `#15136`'s `search_engine.py` hunks moved both, so the range was
@@ -317,10 +326,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # would have re-staled the cite with nothing red — the exact class this table exists to close,
     # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
     # on the refusal statement the row quotes, re-derived by CONTENT at this head.
-    # ⛔ AND IT MOVED AGAIN at `#14691`'s CUMULATIVE net insertions (`74cd504f68`), +112 carrying it
-    # `:6049-6050` -> `:6161-6162` — the move this PR exists to record. Re-derived by CONTENT
-    # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`), never by adding
-    # 112: the document's row and this token moved TOGETHER, so a re-point of one alone reds.
+    # ⛔ RE-DERIVED AGAIN at #15326: the merges landing between the base that row was cut on and its
+    # head grew `extractor_v2.py` past it, so the refusal sits at `:6161-6162` and
+    # `test_every_pinned_cite_lands_on_the_content_the_document_quotes` redded on EVERY head until
+    # the document above and this row were re-pointed TOGETHER (re-pointing either alone reds the
+    # other arm — the token is what the uniqueness arm matches). Re-derived BY CONTENT
+    # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py` -> 6161), never by
+    # adding an offset.
     (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
@@ -429,15 +441,18 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
     # matches, so re-pointing the document alone reds here (`0x, not 1x`).
-    # ⛔ …AND BOTH MOVED A FURTHER +1 AT `#15311` (`f234aa32d3`), which adds a line above this block, so
-    # the pair is `:4560`/`:4668`. Re-derived BY CONTENT
-    # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
-    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
-    # why THIS row is edited together with the document: the token is what the uniqueness arm
-    # matches, so re-pointing the document alone reds here (`0x, not 1x`).
-    (_SUBSTRATE, 'mcp_server.py:4560', "tortoise/mcp_server.py", 4560,
+    # ⛔ AND AGAIN at #15326: the merges between that cut and this head moved both anchors by one
+    # line, so the pair is `:4560`/`:4668`. Same re-derivation, same rule — document and row
+    # re-pointed together, by CONTENT.
+    # ⛔ AND ONCE MORE at `#15348`: THIS PR's own `tortoise/mcp_server.py` change (#15311 review
+    # residuals) added eight lines above both anchors, so the pair is `:4568`/`:4676`. Re-derived
+    # by CONTENT (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
+    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — and the
+    # doc rows in `docs/architecture/SUBSTRATE-REBUILD-MAP.md` are re-pointed in the SAME change,
+    # because the token is what the uniqueness arm matches.
+    (_SUBSTRATE, 'mcp_server.py:4568', "tortoise/mcp_server.py", 4568,
      '# prop named "error" must not suppress the onboarding observation.'),
-    (_SUBSTRATE, '`:4668`', "tortoise/mcp_server.py", 4668,
+    (_SUBSTRATE, '`:4676`', "tortoise/mcp_server.py", 4676,
      'D10 retires :Document —'),
 )
 
@@ -488,14 +503,14 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
     the note — the do-nothing control then failed for the wrong reason (the note check, not the
     content arm).
     """
-    loop_line = 5110
+    loop_line = 5254
     note_line = next(
         i + 1
         for i, line in enumerate((REPO / _SE).read_text(encoding="utf-8").splitlines())
         if "#7704 (MEASURED MECHANISM" in line
     )
     assert note_line > loop_line, "the `#7704` note must sit BELOW the loop it annotates"
-    row = (_M3_BRIEF, "tortoise/search_engine.py:5110", _SE, loop_line,
+    row = (_M3_BRIEF, "tortoise/search_engine.py:5254", _SE, loop_line,
            "for rank, (pid, _score) in enumerate(ranked)")
     doubled = (row[0], row[1], row[2], note_line, row[4])
     errors = _resolve((doubled,))

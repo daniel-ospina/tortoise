@@ -416,6 +416,137 @@ class TestDrStatus:
         assert "watcher" not in body
         assert body["telemetry"]["sites"]["degraded_site|subject"] == 1
 
+    # The REAL shapes, not synthetic ones: this repo derives the R2 endpoint from
+    # `R2_ACCOUNT_ID` (`hosted_backup._r2_endpoint_from_env`) and hands it to
+    # botocore, whose `EndpointConnectionError` embeds the URL verbatim, and an
+    # R2 failure can carry a presigned URL in its text.
+    _CF_ACCOUNT = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
+    _CF_HOST = f"https://{_CF_ACCOUNT}.r2.cloudflarestorage.com"
+    _TENANT_ERROR = (
+        "R2 read failed for backups/acme/data/g1/dump.enc: "
+        f'Could not connect to the endpoint URL: "{_CF_HOST}" (presigned: '
+        f'"{_CF_HOST}/backups/acme/data/g1/dump.enc?X-Amz-Signature=deadbeef")'
+    )
+
+    def _assert_published_is_scrubbed(self, published: str, arm: str) -> None:
+        assert published, f"the {arm} arm must actually have produced text"
+        assert self._CF_ACCOUNT not in published, (
+            f"[{arm}] the CF account id reached a field published into a public "
+            f"issue: {published!r}"
+        )
+        assert "deadbeef" not in published, (
+            f"[{arm}] the signed-URL credential reached the public field: {published!r}"
+        )
+        # The opposite failure: the field exists to name which artifact failed, so
+        # collapsing it to `***` (i.e. `redact_paths=True`) is not a fix.
+        assert "backups/acme/data/g1/dump.enc" in published, (
+            f"[{arm}] the artifact key is what a triager restores; it must "
+            f"survive: {published!r}"
+        )
+
+    @classmethod
+    def _storage_failing_on(cls, key: str) -> MemoryStorage:
+        """A `MemoryStorage` whose read of ONE key raises the tenant-shaped error."""
+
+        class _FailingRead(MemoryStorage):
+            def download(self, k: str) -> bytes:
+                if k == key:
+                    raise RuntimeError(cls._TENANT_ERROR)
+                return super().download(k)
+
+        return _FailingRead()
+
+    def test_every_status_field_published_publicly_is_scrubbed(self, client, monkeypatch):
+        """#15352: `config_error` and all four `storage_error` arms are published
+        into a PUBLIC GitHub issue body by `.github/scripts/registry-cron.sh`.
+
+        ONE coarse case over every arm, rather than one per arm: the behaviour is
+        a single boundary, and a revert of ANY arm removes the only scrub that
+        field has for these shapes (`redact_error` measurably does not strip them,
+        and the cron's own `redact()` catches the account id only incidentally).
+        """
+        import tortoise.backup_config as backup_config
+        from tortoise.backup_watcher import HEARTBEAT_KEY
+
+        # 1. The `_backup_storage()` raise -> degraded early-return arm.
+        def _broken_storage():
+            raise RuntimeError(self._TENANT_ERROR)
+
+        monkeypatch.setattr(ha_mod, "_backup_storage", _broken_storage)
+        body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+        self._assert_published_is_scrubbed(body["storage_error"], "_backup_storage")
+
+        # 2. The four READ arms, each accumulating into `storage_error`.
+        for key, arm in (
+            (HEARTBEAT_KEY, "heartbeat read"),
+            ("ops/state.json", "ops-state read"),
+            (ha_mod._DRIVER_HEARTBEAT_KEY, "driver-heartbeat read"),
+            (ha_mod._DRILL_RECORD_KEY, "drill-record read"),
+        ):
+            store = self._storage_failing_on(key)
+            monkeypatch.setattr(ha_mod, "_backup_storage", lambda s=store: s)
+            body = client.get("/v1/internal/backups/status",
+                              headers=INTERNAL_HEADERS).json()
+            published = body["storage_error"]
+            # The PREFIX names WHICH arm produced the text, so a failure points at
+            # the arm instead of failing anonymously on shared `storage_error`
+            # content. (Measured: the scrub assertion alone still catches a single
+            # arm being reverted — the prefix does not add that discrimination, only
+            # the attribution. It stays because 5 arms share one field.)
+            assert f"{arm}:" in (published or ""), (
+                f"the {arm} arm did not fire; storage_error={published!r}"
+            )
+            self._assert_published_is_scrubbed(published, arm)
+
+        # 3. The `load_config()` raise -> `config_error` arm. `backups_status`
+        #    imports it INSIDE the handler, so the MODULE attribute is the seam.
+        def _broken_config():
+            raise backup_config.ConfigError(self._TENANT_ERROR)
+
+        monkeypatch.setattr(ha_mod, "_backup_storage", lambda: MemoryStorage())
+        monkeypatch.setattr(backup_config, "load_config", _broken_config)
+        body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+        self._assert_published_is_scrubbed(body["config_error"], "config_error")
+
+
+    def test_status_lock_detail_is_scrubbed_and_prefixed(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#15352: `lock.detail` is the OTHER `redact_error` site, and it has a
+        second, PUBLIC sink the endpoint auth does not gate.
+
+        `.github/scripts/registry-cron.sh:2070` logs the first 600 chars of this
+        whole body into a public Actions log
+        (`log "raw status: $(redact_truncate "$STATUS" 600)"`), and `lock` is the
+        body's fifth key. This asserts what the substitution buys here: the
+        exception CLASS is named and the diagnostic message survives — so a reader
+        witnessing the log can tell a lock failure from an auth or storage one, and
+        can still see what failed. (The 200-char cap is `redact_error`'s own
+        contract, not this site's; it is not asserted here.)
+
+        RED (mutation): revert `detail` to `str(e)` -> the prefix assertion fails.
+        """
+        monkeypatch.setenv("BACKUP_LOCK_ENABLED", "true")
+        monkeypatch.setenv("CF_API_TOKEN", "cf-token")
+        import tortoise.hosted_backup as hb_mod
+
+        def _boom(url, headers, timeout):
+            from tortoise.hosted_backup import LockVerificationError
+            raise LockVerificationError("cannot read R2 bucket-lock rules: boom")
+
+        monkeypatch.setattr(hb_mod, "_lock_rules_http_get", _boom)
+
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+
+        assert body["lock"]["status"] == "unverifiable", body["lock"]
+        detail = body["lock"]["detail"]
+        assert detail.startswith("LockVerificationError: "), (
+            f"the scrub must name the exception class: {detail!r}"
+        )
+        assert "boom" in detail, (
+            f"and must KEEP the diagnostic message, not collapse it: {detail!r}"
+        )
+
     def test_status_surfaces_last_sweep_rollup(self, client, dr_env, mem_storage):
         """#2372: /status surfaces the sweep's per-graph roll-up (totals,
         failures, streaks) from ops/state.json — not just the watcher's
@@ -729,6 +860,10 @@ class TestDrLock:
         r = client.post("/v1/internal/backups/verify-lock", headers=INTERNAL_HEADERS, json={})
         assert r.status_code == 200
         assert r.json()["status"] == "unverifiable"
+        # #15352: this arm's `detail` is a `redact_error` substitution too — it must
+        # name the exception class and keep the diagnostic, not collapse or echo.
+        # RED (mutation): revert to `str(e)` -> the prefix assertion fails.
+        assert r.json()["detail"].startswith("LockVerificationError: "), r.json()["detail"]
 
     def test_verify_lock_override_target_store(
             self, client, dr_env, mem_storage, monkeypatch):
@@ -2191,6 +2326,66 @@ class TestDrDrill:
         assert token not in detail
         assert "deadbeefdeadbeef1234" not in detail
         assert detail.startswith("Drill failed: restore failed: https://")
+
+    @pytest.mark.parametrize("exc,http_status,record_status", [
+        # The two `except` arms in `_drill_execute` are SEPARATE write sites, so a
+        # single-exception case cannot tell "both pinned" from "one pinned, one
+        # dead" — measured: reverting only the `ValueError`/`rejected` arm left the
+        # whole file green. Both are exercised, one case, coarsest grain.
+        (RuntimeError, 503, "failed"),
+        (ValueError, 409, "rejected"),
+    ])
+    def test_drill_failure_RECORD_detail_is_scrubbed(
+            self, client, dr_env, mem_storage, monkeypatch, exc, http_status,
+            record_status):
+        """#15352: the persisted record's `detail["error"]` carries the same text.
+
+        `_drill_execute` writes the raw exception into `ops/drills/last.json`, which
+        `/status.last_drill` returns verbatim — the same endpoint, one
+        indirection away from the response `detail` the case above pins. The scrub
+        is at the WRITE site, so a revert is invisible to the response-only test.
+
+        RED (mutation): restore `detail={"error": str(e)}` on EITHER arm of
+        `_drill_execute` → the account id and the signature appear in the record.
+        """
+        _seed_team("team_x", nodes=1)
+        client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
+        manifest = next(
+            k for k in mem_storage.list("backups/team_x/")
+            if k.endswith("manifest.json")
+        )
+        backup_key = manifest.replace("/manifest.json", "/dump.enc")
+
+        account = TestDrStatus._CF_ACCOUNT
+        host = TestDrStatus._CF_HOST
+
+        def _boom(*_a, **_kw):
+            raise exc(
+                f"restore failed: {host}"
+                f"/backups/team_x/default/x/dump.enc?X-Amz-Signature=deadbeef"
+            )
+
+        # `_drill_execute` imports `restore_backup` INSIDE the function, so the
+        # module attribute is the seam.
+        import tortoise.hosted_backup as hb_mod
+        monkeypatch.setattr(hb_mod, "restore_backup", _boom)
+        monkeypatch.setattr(ha_mod, "_LAST_DRILL_AT", 0.0)
+
+        r = client.post(
+            "/v1/internal/backups/drill", headers=INTERNAL_HEADERS,
+            json={"org_id": "team_x", "backup_key": backup_key},
+        )
+        assert r.status_code == http_status, r.text
+
+        record = json.loads(mem_storage.download(ha_mod._DRILL_RECORD_KEY))
+        assert record["status"] == record_status, record
+        published = record["detail"]["error"]
+        assert account not in published, (
+            f"the CF account id was persisted into the drill record: {published!r}"
+        )
+        assert "deadbeef" not in published, (
+            f"the signed-URL credential was persisted into the drill record: {published!r}"
+        )
 
 
 class TestDrRebaselinePerGraph:
