@@ -23,12 +23,15 @@ pin them.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE / "out"
+#: Output directory — see `run_ingest.py`'s note; `TORTOISE_OUT` keeps a re-measurement from
+#: overwriting the run it is being compared against.
+OUT = Path(os.environ.get("TORTOISE_OUT") or (HERE / "out"))
 
 #: The five tests' rules. A rule change is a claim change, so they live here in one
 #: place and the report quotes them verbatim.
@@ -867,6 +870,17 @@ def build_result() -> dict:
     produced a diff — the one property the bundle sells.
     """
     receipt = load("ingest-receipt.json")
+    readback_graph = load("readback.json").get("graph_name")
+    # The scorer takes the graph from the RECEIPT and then grades T3/T4/T5 out of
+    # `readback.json`. If those two disagree, every door-derived row below describes a
+    # different graph than the one the receipt says was written — and nothing downstream
+    # can tell. The names are overridable (`TORTOISE_GRAPH`), so this is now reachable by
+    # forgetting a variable on one of two invocations, not only by editing a literal.
+    if readback_graph != receipt.get("graph_name"):
+        raise SystemExit(
+            f"REFUSING: readback.json describes graph {readback_graph!r} but "
+            f"ingest-receipt.json describes {receipt.get('graph_name')!r} — the door-derived "
+            "rows would be graded against a different graph than the receipt")
     corpus = json.loads((HERE / "corpus" / "noise-corpus.json").read_text())
 
     result = {

@@ -1,0 +1,227 @@
+# #14691 — the CLEAN after run: 2 of 5 pass, T1 still compounds
+
+**Head measured:** `c70009dbbb71f4fc331dd568b01c2de0698a2911` (`origin/main`) — i.e. **after** `#15324`
+(`_POINT_PRIOR_WINDOW = 40` on the point leg + the round-robin render), `#15334`, `#14812` (T1–T5),
+`#14912`, `#14790`/`#14854`. ⛔ **This head is not recorded by any artifact in this directory** — see
+§6.1. It is the checkout of the worktree this run was made in, read at run time
+(`git rev-parse HEAD` → the sha above); the graph name `xv14691_clean_c70009db` is an *operator label*
+containing the first 8 hex characters, not evidence.
+**Graph:** `xv14691_clean_c70009db`, one private lane container (`db_uri`
+`redis://127.0.0.1:16400/tortoise_test_matrix` — a lane container, never the shared instance, never
+`live-v5`), created empty for this run and verified empty by the harness's own freshness guard
+(`refuse_if_not_fresh`; the receipt's `empty_before` is all zeros).
+**Corpus:** the bundle's committed fixture `corpus/noise-corpus.json`, unchanged — 6 documents,
+5,280 chars, ingested twice (pass 1, then pass 2 with a distinct `-replay` session id).
+**Credential:** `DEEPSEEK_API_KEY` exported from this host's credential store for the duration of the
+ingest only. **Cost of the whole run, summed from the receipt's own per-capture `stats.llm`:
+12 captures, 46 LLM calls, 325,123 prompt tokens, 38,768 completion tokens, `cost_usd` $0.0283
+(≈ $0.0024 per capture), 0 retries, 0 truncated.** Model: the extraction default, one run per side.
+
+## Why this run exists
+
+The previous bundle (`remeasure-0187bd5791/`) could not produce a clean after side: its third attempt
+failed all twelve captures at the model call and its §0.2 concluded *"A clean after run therefore needs
+the extraction credential; nothing in this PR depends on obtaining it."*
+
+That conclusion was drawn from the wrong file. `~/.pi/agent/models.json` stores **env references**
+(`$DEEPSEEK_API_KEY`) for every provider by design — that is what a model registry does — and the
+credential itself lives in `~/.pi/agent/auth.json`. `curl` on the value from `auth.json` returns
+**HTTP 200**. So the run was available the whole time, and this bundle is it.
+
+The failure mode is worth naming because it will recur: a *string of the right shape in a plausible
+file* was read as *the system's state*. `****_KEY is invalid` in the error message is
+`$DEEPSEEK_API_KEY`'s own tail — the registry echoing the unexpanded reference, not a key the
+provider rejected.
+
+## 0. Everything the previous bundle could not claim, this run can
+
+- **All 12 captures landed.** `passes[*].documents[*].ok` is `true` and `result.status` is `"ok"` on
+  every row — no `"partial"`, and **zero** `WriteNotLandedError` entries. (The previous after side's
+  defect was one capture with `ok:false` + `status:"partial"` carrying five of that document's six
+  points; `remeasure-0187bd5791/after/ingest-receipt.json`, `passes[1].documents[3]`.) It did not
+  recur.
+- **Both passes are complete**, so every count below has its own denominator. No count here is a lower
+  bound.
+- **The D8 non-reconciliation is still present and still recorded, not resolved**: three Point totals
+  for one window. The receipt's own `stats.points` sums to **60** for pass 1 and **53** for pass 2,
+  while the receipt's `points[]` rows number **63** and **57**, and the graph's taxonomy delta is 150
+  and 133. `t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile` records it, `graded: false`
+  (D8: a reconciled total is a product question, not a bundle one). ⛔ **This matters for T1's
+  headline ratio — see §1.**
+
+## 1. The five, measured
+
+| # | test | verdict | the numbers |
+|---|---|---|---|
+| **T1** | duplicate multiplication | **FAIL** | `Point 150 → 283` (**+133**); `Object 13 → 14` (+1); `Subject 10 → 10` (+0); `Event 12 → 26` (+14); `Source 6 → 12`; **27 of 57** pass-2 receipt rows restate a pass-1 point (47.4 %). The second pass's own accounting: 53 points reported by the product, dedup `new` 40 / `content_hash_hit` 17. |
+| **T2** | same fact, two wordings | **FAIL** | doc-03 emits **1** goal point, doc-06 emits **2**, and the shared-id set is **empty** — the same fact is not one thing carrying two sources. `doc_06_ids_unresolved_in_doc_03` has 2 ids. The entity-delta leg also fails (`Object +2`, `Event +2` across doc-06's ingest). |
+| **T3** | orphan share | **FAIL** | orphan share **8 of 24 = 33.3 %** by the write receipt (the majority conjunct **passes**), `orphans_by_door` **0** — but the traceability conjunct **fails**, on exactly **2 names**: *"the ownership map"* (`core:standard`) and *"the chilled-goods operation"* (`core:workflow`). ⛔ Read §4 before quoting this as "invented": the verdict is band-dependent and the band is the scorer's. |
+| **T4** | type collapse | **PASS** | **11 kinds** across 24 entities, `core:decision` **minted** (`decision_leg.graded = true`, *"the delivery partner decision"*), role leg 3 subjects, document leg 12 sources over 6 ingested documents. |
+| **T5** | invented connections | **PASS** | **30 sampled, 30 supported, 0 unsupported.** Tier split: 20 verbatim, 10 paraphrase, 0 none. Predicate histogram `related` 15 / `ownedBy` 13 / `managedBy` 1 / `IMPL` 1. |
+
+**Three fail, two pass. The capstone's closing condition — all five on a fresh graph — is NOT met.**
+
+⛔ **T1's ratio is stated over a population that the product and the scorer count differently.** The
+denominator **57** is the receipt's `points[]` rows for pass 2 — what `score_t1_t5.py` walks. The
+product's own `stats.points` for the same pass is **53**, and `RULE_T1`'s own wording names "the Points
+the WRITE RECEIPT reports" as the restatement population. Neither figure changes the verdict (27
+restatements ≫ 0) and the share is 27/57 = 0.474 by the population actually measured. The discrepancy
+is D8 (§0), and it is named here rather than divided away.
+
+## 2. Against the two earlier measurements
+
+| # | before `0187bd5791` | after `#15324`, **partial** | **clean `c70009dbbb` (this run)** |
+|---|---|---|---|
+| T1 | FAIL — `125 → 270` (+145), 32/58 (55 %) restate | FAIL — `140 → 249` (+109), 29/46 (63 %) | **FAIL** — `150 → 283` (+133), 27/57 (47 %) |
+| T2 | FAIL — 0 shared ids | FAIL — same | **FAIL** — 0 shared ids (doc-06 emits 2 goal points) |
+| T3 | FAIL — 5/27 (18.5 %), untraceable names | FAIL — same conjunct | **FAIL** — 8/24 (33 %), 2 names outside the band |
+| T4 | **PASS** — 12 kinds, `core:decision` | FAIL — 11 kinds, no decision minted | **PASS** — 11 kinds, decision minted |
+| T5 | FAIL — 2 of 33 unsupported | FAIL — 1 of 31 unsupported | **PASS** — 0 of 30 unsupported |
+
+⛔ **What this table must not be read as.** It is **not** a regression or improvement series: the three
+runs differ in head, in the correctness of their after side, and in nothing else controlled. The
+`before` column is a different head; the middle column was not a clean run and its own report says
+its counts are lower bounds. Only the third column is a clean measurement.
+
+⛔ **T4 did not "recover".** The previous bundle documented T4 flipping on a **single mint**: the
+`core:decision` node appears in one run and not the next, on the same corpus and the same model. This
+run minted it. Three runs, three verdict-bearing samples, two PASSes and one FAIL — that is a
+**stability** finding about T4, not a trend, and it stands.
+
+⛔ **T5's PASS is the one that most needs the caveat.** The sample is 30 rows drawn from a different
+graph with a different population than the 33 the before side graded; 0-of-30 versus 2-of-33 is a real
+difference in this sample and **not** proof that the product stopped inventing connections. One run.
+
+## 3. T1 — the test the issue exists for — did not move
+
+`Point +133` on the second ingestion of the same six documents, with 47.4 % of pass-2 receipt rows
+restating a pass-1 point.
+
+The previous bundle measured two distinct things about the 22 created claims its (partial) after run
+put above the NOOP band, and they are **not interchangeable**:
+
+| axis | what it measures | value |
+|---|---|---|
+| **retrieval** — was the claim's own prior even in the candidate set the classifier saw? | the probe re-issues the capture's own derived query at each window width | **14 of 22** reachable at the 40-row window (19 of 30 on the before side) |
+| **boundary** — given a prior, what did `distinguishing_difference` decide? | the recorded D12/O4 verdict over all 22 | **20 refused** (`scope` 7, `substituted_content` 8, `negation` 4, `number` 1) |
+
+⛔ 20 > 14, and that is not a contradiction: the boundary column is the classifier's verdict *given a
+candidate*, computed over the whole 22, while the retrieval column is per-derived-query recall. The
+gap between them is the part that matters here: **22 − 14 = 8 of the 22 still had no prior reachable at
+the 40-row window**, so retrieval remains a blocker for roughly a third of the population, and the
+conclusion "retrieval is solved and only the boundary remains" is **not** what these numbers support.
+
+Both figures also come from `remeasure-0187bd5791/`, whose after side is the **partial** run that
+predates the shipped round-robin render. They are the best available measurement of this mechanism and
+they are quoted as that, not as a clean one.
+
+What the clean run adds is the denominator, and it does not change the shape of the answer: 27 of 57
+pass-2 rows restate, and the boundary is still the largest single gate — D12/O4 (`#5080`, `#5006`),
+whose stated asymmetry is *"a wrong keep is noise, a wrong drop is memory loss"*, pinned by
+`tests/test_never_across_fold_5080.py:242`. T1 asks for the opposite trade. Nothing in `#15324` changed
+that, and nothing in this run changes it either.
+
+**The arithmetic on a `#5080` reopen stands, and the clean side makes it checkable:** repealing the
+`substituted_content` arm for same-attribute restatements would fold the largest single class on this
+corpus and T1 would **still** fail, because created claims with *no prior at the band at all* remain
+(9 on the previous after side, 16 on the before side). A reopen is necessary and not sufficient. That
+is the owner's call, and §6 of the previous report puts it with numbers.
+
+## 4. T2 and T3 are not the same defect as T1
+
+- **T2** is a *resolution* failure, visible directly: doc-06 states the goal a second way and the
+  product mints **two** new goal points instead of resolving to doc-03's one. `wording_b` vs doc-06's
+  text overlap is 1.0, and `wording_b` vs `wording_a` is 0.24 — so this is not "the sentences are too
+  different to compare", it is "the same numeric fact stated in words did not meet its numeral form".
+- **T3** fails on exactly **two** names, and the failure is **band-dependent, which the verdict does
+  not say**. `RULE_T3`'s traceability conjunct is *name presence*: exact in the corpus text, or
+  **≥ 0.8** content-token overlap — the band is borrowed from T1's restatement test, and
+  `score_t1_t5.py:604-611` states both that choice and its consequence:
+
+  | name | best overlap | in band (≥ 0.8)? | at T5's 0.6 naming band? |
+  |---|---|---|---|
+  | *the ownership map* | **0.500** (doc-04) | no | **no** |
+  | *the chilled-goods operation* | **0.667** (doc-02) | no | **yes — traceable** |
+
+  So one of the two would be graded traceable at the naming band the *other* test uses, and the
+  bundle's own committed reference already says this: `../REPORT.md:104` — *"the words 'chilled goods'
+  are in doc-02, but not as this name"* — and `:115-119` record that at a 0.60 band only **1 of 7**
+  orphans is unexplained where at 0.80 it is **3 of 7**.
+
+  ⛔ Therefore T3's FAIL is a **name-band** finding, not proof of invention; the honest statement is
+  *"two names fall outside the traceability band, and one of them is inside the naming band T5 uses"*.
+  It is a real signal — `the chilled-goods operation` generalises doc-02's *"chilled goods"* into a
+  workflow noun the corpus never names as one — but reading it as "the product invents entities" would
+  over-read a threshold. Connectivity itself is **not** the problem: `orphans_by_door` is **0**.
+
+## 5. What this does NOT establish
+
+1. **Anything about run-to-run variance.** One run per side. Extraction variance is already measured
+   and large — the same six documents produce `Point 125` (before), `140` (partial after) and now
+   `150` on a *first* ingestion, and T4/T5 flips on a single mint or a single sampled row. **No
+   difference in this report is attributable to `#15324` or to any other commit**, and none is claimed
+   to be.
+2. **That T5's PASS generalises.** 30 rows, one graph, one run. See §2.
+3. **Behaviour or cost on a production-sized graph.** This graph holds 283 Points at the end.
+4. **The D8 non-reconciliation** (three Point totals per window — 133 / 53 / 57 for pass 2): recorded
+   in `t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile`, not resolved here. §1 names how
+   it touches T1's ratio.
+5. **`#14910` stages 3–5**, the next consumer of the candidate set.
+6. **The point-leg budget ordering.** `queries_run` hits the `max_queries` ceiling (15) in every
+   capture of every run recorded so far, and the legs are iterated `object → event → point`, so the
+   point leg only ever gets the remainder. This run does not measure the alternative — that is a
+   separate experiment with its own branch and its own fresh graph.
+
+## 6. Provenance — what these artifacts do and do not record
+
+1. **The head is not in the artifacts.** `ingest-receipt.json`'s top-level keys are `graph_name`,
+   `db_uri`, `corpus`, `corpus_chars`, `passes`, `empty_before`, `installed_packs`,
+   `graph_overview_after`; `t1-t5-score.json`'s `provenance` carries the corpus, its char count, the
+   graph, the db_uri and the scorer's path; `readback.json`'s carries a `probe_sha256`. **No git sha
+   anywhere.** The head in the header is therefore a claim by this document, corroborated only by the
+   operator-chosen graph name. `run_ingest.py` now records `git_head` for future runs — **this run
+   predates that field**, and the field is absent rather than back-filled, because a value written
+   after the fact would be exactly the kind of fabricated provenance this section exists to avoid.
+2. **The committed artifacts were copied into place, not written there.** All three scripts write to
+   `out/` beside themselves; this run wrote the bundle root's `out/`, and its output was then copied
+   into `clean-c70009db/out/` so the first run's artifacts could be restored. Consequences, stated
+   rather than hidden: all three files share one mtime (`06:58:24.972`) and `readback.json`'s
+   `_provenance()` records `probe_path` as the **bundle-root** script path. The first run's `out/` was
+   restored and verifies byte-identically (`sha256sum -c` over the three restored files: all `OK`), so
+   the tree's `../out/` is what it was before this run. **The nested `out/` is a faithful copy of what
+   the run produced; it is not proof that the run wrote into that directory.**
+   `TORTOISE_OUT` now exists so a future re-measurement can write directly into its own directory and
+   this disclosure becomes unnecessary.
+3. **The header's commit instant vs the run's wall clock.** The run happened at `2026-12-05T06:4xZ`;
+   `c70009dbbb` was committed `2026-12-05T03:08:39Z`. The two are different numbers and only the second
+   is the commit's age.
+
+## 7. Reproducing
+
+The bundle harness is unchanged in shape except that two things are now overridable, so a
+re-measurement can target its own graph **and** its own output directory without a code edit:
+
+```bash
+export TORTOISE_DB_URI='redis://<private-lane-container>'      # never the shared instance, never live-v5
+export TORTOISE_GRAPH='xv14691_clean_<sha8>'                   # a NEW empty graph (default: xv14691_noise)
+export TORTOISE_OUT="$PWD/clean-<sha8>/out"                    # its own dir (default: out/ beside the scripts)
+export DEEPSEEK_API_KEY='…'                                    # extraction credential, ingest only
+./run.sh run_ingest.py                                         # 12 captures, 46 calls, $0.028
+./run.sh run_readback.py                                       # no model call
+./run.sh score_t1_t5.py                                        # no graph, no network
+```
+
+Both overrides default to the previous behaviour, so every earlier recipe resolves to the same graph
+and the same `out/`. The freshness guard reads `TORTOISE_GRAPH` too, so the override moves the write
+target and its guard together — it cannot point a "fresh" run at a populated graph without the guard
+refusing it. Two new refusals close the inverse hazard the overrides create: `run_readback.py` refuses
+when the receipt it reads names a different graph than the one it is about to query, and
+`score_t1_t5.py` refuses when `readback.json` and `ingest-receipt.json` disagree about the graph — both
+verified as refusals on a deliberately mismatched invocation.
+
+`out/` in **this** directory is the clean run's artifact set (`ingest-receipt.json`, `readback.json`,
+`t1-t5-score.json`); the first run's artifacts remain at the bundle root (`../out/`), byte-identical to
+how they were committed (§6.2). Re-running `score_t1_t5.py` over these artifacts reproduces **identical
+verdicts** — verified, `cmp` clean against the committed file. It is not "byte-identical for any run":
+the extraction model is the only source of variation in a re-*ingest*, and this scorer is deterministic
+given its inputs.

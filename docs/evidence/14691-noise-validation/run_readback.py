@@ -37,10 +37,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE / "out"
+#: Output directory — see `run_ingest.py`'s note; `TORTOISE_OUT` keeps a re-measurement from
+#: overwriting the run it is being compared against.
+OUT = Path(os.environ.get("TORTOISE_OUT") or (HERE / "out"))
 WT = HERE.parent.parent.parent
 
-GRAPH = "xv14691_noise"
+#: Must match `run_ingest.py`'s target; `TORTOISE_GRAPH` is the same override (see there).
+GRAPH = os.environ.get("TORTOISE_GRAPH") or "xv14691_noise"
 
 #: T2 turns on this question: if the two wordings merged into ONE entity, the answer
 #: names one thing; if they multiplied, the answer surfaces both.
@@ -186,6 +189,16 @@ def main() -> int:
     from tortoise.sdk import TortoiseSDK
 
     receipt = json.loads((OUT / "ingest-receipt.json").read_text())
+    # The receipt names the graph it wrote. Now that the name is overridable per script, an
+    # unset `TORTOISE_GRAPH` on a second invocation would read a DIFFERENT graph and grade
+    # T3/T4/T5 from it while `provenance.graph` still named the receipt's — the scorer
+    # would then be comparing a receipt against another run's graph and no artifact would
+    # say so. Refuse instead of silently grading the wrong graph.
+    if receipt.get("graph_name") != GRAPH:
+        raise SystemExit(
+            f"REFUSING: the receipt at {OUT / 'ingest-receipt.json'} was written to graph "
+            f"{receipt.get('graph_name')!r} but this invocation targets {GRAPH!r} — set "
+            "TORTOISE_GRAPH to the receipt's graph, or ingest into the graph you mean")
     sdk = TortoiseSDK(graph_name=GRAPH,
                       event_log_path=str(OUT / "events-readback.jsonl"))
     report: dict = {
