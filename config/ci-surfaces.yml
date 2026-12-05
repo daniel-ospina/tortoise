@@ -311,8 +311,8 @@ version: 1
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the only
 # pool difference this delta creates is the member pair stated above, and THAT fold retired
-# nothing (this head's TWO removals are stated in the head-delta clause ABOVE — the convention
-# there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# nothing (the reverse direction — empty — is stated in the head-delta clause ABOVE; the
+# convention there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -440,8 +440,8 @@ version: 1
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and TRUE HERE AGAIN for a third reason: `#15198` (`ea5ba926f28a`) took the ONE `core` registration this
 # lane then carried (`test_15170_record_tenant_count.py`), so that head's both set differences
-# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds one `core` member and one `durations`
-# key, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
+# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds its own `core` members and its own
+# `durations` keys, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
 # other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -780,8 +780,8 @@ version: 1
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and no shared
 # `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
-# tree's delta is the one `core` member and the one `durations` key its own THIS HEAD'S DELTA
-# clause names above, so neither map is equal to `main`'s here;
+# tree's delta is the members and `durations` keys its own THIS HEAD'S DELTA clause names above,
+# so neither map is equal to `main`'s here;
 # while `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
