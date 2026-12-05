@@ -118,7 +118,12 @@ def _accepted_value(value: object) -> bool:
 _MERGING_ACTIONS = frozenset({".github/actions/install-cpu-torch"})
 
 #: The exact extent of `install-cpu-torch`'s merge, the ONLY block in the tree allowed to write
-#: `PIP_CONSTRAINT`. Shared verbatim with `tests/test_install_cpu_torch_constraint_15284.py`,
+#: `PIP_CONSTRAINT`. Shared with `tests/test_install_cpu_torch_constraint_15284.py`, and ⛔ the two
+#: copies are HELD EQUAL BY A TEST (`test_the_merge_block_sentinels_are_the_SAME_in_the_gate_and_the_suite`)
+#: because they used to be independent: round 28 closed a fail-open that was exactly a DIVERGENCE
+#: between this file's cut and the suite's cut (this one removed through the newline AFTER the end
+#: sentinel, the suite stops at its START, and a shadow on that line was invisible to both). A
+#: comment saying "verbatim" is what let that happen, so the claim is now an assertion.
 #: which RUNS that slice.
 _MERGE_BLOCK_START = "constraint=\"${RUNNER_TEMP:-/tmp}/torch-cpu-constraint.txt\""
 _MERGE_BLOCK_END = 'echo "Pinned torch=='
@@ -126,25 +131,56 @@ _MERGE_BLOCK_END = 'echo "Pinned torch=='
 
 
 def _strip_trailing_comment(line: str) -> str:
-    """The line up to an unquoted `#` that starts a comment.
+    r"""The line up to an unquoted `#` that starts a comment.
 
     ⛔ A TRAILING COMMENT IS STILL A COMMENT (#15284 review round 8). Only whole-line comments were
     dropped, so a provable read followed by `# PIP_CONSTRAINT= must be set` reddened — blaming the
     read for what the comment said, which is exactly the misattribution the round-7 paragraph
-    declares fixed. Quote-aware and deliberately simple: a `#` opens a comment only when it is at
-    the start or preceded by whitespace, and outside both quote kinds.
+    declares fixed. A `#` opens a comment only at the start of a word, outside both quote kinds.
+
+    ⛔ AND BACKSLASH IS AN ESCAPE (#15284, round-29 review P2 — measured). Without that, this function cut
+    the line at a `#` BASH TREATS AS DATA, and since it runs over every body before any arm sees the
+    text, one such `#` blinded the assign, `$GITHUB_ENV`, `--isolated`, `uv pip` and catch-all arms
+    for the rest of the line at once. Measured rc 0 on each of:
+        `echo done\ # ; echo "PIP_CONSTRAINT=/tmp/e" >> "$GITHUB_ENV"`
+        `echo done\ # ; pip install --isolated -e .`
+        `echo done\ # ; uv pip install -e .`
+    Bash keeps that `#` as DATA because the escaped space did not end the word — verified:
+    `bash -c 'echo done\ # ; echo RAN'` prints `done #` and then `RAN`, so the trailing install
+    really runs. The same happened inside a quoted span (`echo "a \" # " ; …` looked unterminated).
+    So: outside single quotes, a backslash consumes the next character, and a `#` only opens a
+    comment when it begins a word — not after an escaped space.
     """
     quote: str | None = None
+    escaped = False
+    # ⛔ BASH'S RULE IS "AT THE START OF A WORD", NOT "AFTER WHITESPACE" (#15284, round-29).
+    # Tracking the word boundary directly is what makes the escaped-space case fall out: `done\ #`
+    # has `#` MID-WORD because the space it follows was escaped, so it is DATA — which is why
+    # `bash -c 'echo done\ # ; echo RAN'` prints `done #` and then runs RAN. An earlier attempt asked
+    # "is a backslash immediately before this `#`?" which is the wrong question (measured: still cut).
+    at_word_start = True
     for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            at_word_start = False
+            continue
         if quote is not None:
-            if char == quote:
+            if quote == '"' and char == "\\":
+                escaped = True
+            elif char == quote:
                 quote = None
+            continue
+        if char == "\\":
+            escaped = True
+            at_word_start = False
             continue
         if char in "\"'":
             quote = char
+            at_word_start = False
             continue
-        if char == "#" and (index == 0 or line[index - 1].isspace()):
+        if char == "#" and at_word_start:
             return line[:index]
+        at_word_start = char.isspace()
     return line
 
 
@@ -776,7 +812,8 @@ def _run_bodies(
             if not isinstance(uses, str) or not uses.startswith("./"):
                 continue
             if repo_root is not None:
-                _collect_action(Path(uses[2:].rstrip("/")), repo_root, where, set(), 1,
+                # ⛔ A LIST, not a set: it is the RECURSION STACK (round-29, see `_collect_action`).
+                _collect_action(Path(uses[2:].rstrip("/")), repo_root, where, [], 1,
                                 bodies, refusals)
     return bodies, refusals
 
@@ -792,7 +829,7 @@ def _collect_action(
     action_dir: Path,
     repo_root: Path,
     where: str,
-    seen: set[str],
+    path: list[str],
     depth: int,
     bodies: list[tuple[str, str, str | None]],
     refusals: list[tuple[str, str]],
@@ -803,9 +840,16 @@ def _collect_action(
     is the same code at every level — a second copy at depth 2 is how the first one rots.
     """
     posix = action_dir.as_posix()
-    if posix in seen:
-        refusals.append((where, f"`{posix}` references itself (or a cycle through local actions), so "
-                                 "the bodies reachable from it are unbounded and unread"))
+    # ⛔ `path` IS THE RECURSION STACK, NOT A WALK-WIDE VISITED SET (#15284, round-29 review P2 —
+    # measured FALSE BLOCK). With a walk-wide set, the second visit to any action on ONE path was
+    # reported as a self-reference, so a legitimate tree reddened the required `manifest-integrity`
+    # job with a claim that was not true: a composite `uses:` the same local action twice (measured
+    # rc 1, "references itself"), and a DIAMOND `decoy → a, b`, `a → inner`, `b → inner` (measured
+    # rc 1 on `inner`). GitHub permits both; only a repeat on the CURRENT path is a cycle.
+    if posix in path:
+        refusals.append((where, f"`{posix}` references itself (a cycle through local actions: "
+                                 f"{' -> '.join([*path, posix])}), so the bodies reachable from it "
+                                 "are unbounded and unread"))
         return
     if depth > _MAX_ACTION_DEPTH:
         refusals.append((where, f"local actions nest deeper than {_MAX_ACTION_DEPTH} at `{posix}` — "
@@ -828,7 +872,25 @@ def _collect_action(
                                  "code this static scan cannot read, and an unreadable writer is not "
                                  "an absent one"))
         return
-    seen.add(posix)
+    path.append(posix)
+    try:
+        _collect_steps(posix, parsed, repo_root, where, path, depth, bodies, refusals)
+    finally:
+        # ⛔ THE STACK MUST UNWIND ON EVERY PATH, or the next branch of a diamond reads a stale
+        # ancestor as a cycle — the same false block this change removes, one level down.
+        path.pop()
+
+
+def _collect_steps(
+    posix: str,
+    parsed: dict,
+    repo_root: Path,
+    where: str,
+    path: list[str],
+    depth: int,
+    bodies: list[tuple[str, str, str | None]],
+    refusals: list[tuple[str, str]],
+) -> None:
     for step_index, inner in enumerate((parsed or {}).get("runs", {}).get("steps") or [], 1):
         if not isinstance(inner, dict):
             continue
@@ -855,7 +917,7 @@ def _collect_action(
             bodies.append((f"{where} `with:`", script, None))
         inner_uses = inner.get("uses")
         if isinstance(inner_uses, str) and inner_uses.startswith("./"):
-            _collect_action(Path(inner_uses[2:].rstrip("/")), repo_root, where, seen,
+            _collect_action(Path(inner_uses[2:].rstrip("/")), repo_root, where, path,
                             depth + 1, bodies, refusals)
 
 
