@@ -12215,15 +12215,16 @@ _code_freshness.observe(deep=True)
 # (`tests/test_capture_session.py`'s `:10879`) is now the highest LINE-NUMBER
 # address anywhere in the tree. The SAME PATTERN RUN OVER THE WHOLE TREE returns
 # two larger hits, both `served_from:` git shas at `config/surface-manifest.yml:2146,2388`,
-# not line numbers; the cite suites grade neither, they grade `sdk.py` rows and
-# symbol-anchored anchors, addressed by NUMBER and re-derived
-# by no test, so a shift in this file reddens NOTHING while every address past it
+# not line numbers; the cite suites grade `sdk.py` rows and symbol-anchored anchors,
+# and of THIS file's addresses they re-derive only the `:4568`/`:4676` rows that
+# `tests/test_12184_shifted_cites.py` pins by content. Every OTHER address here is
+# re-derived by no test, so a shift reddens those rows while every other address past it
 # silently points at different code (fresh-context review of #14846, measured: a
 # 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
 # cited as `:4543` and living at `:4561`).
 #
 # ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
-# `_scrub_error`'s own body IS rewritten (two lines for two, at `:3925-3926`),
+# `_scrub_error`'s own body IS rewritten (two lines for two, at `:4003-4004`),
 # which is exactly why the COUNT is what has to hold — and nothing mechanically
 # checks it, so a comment claiming more than that would read as if something did.
 #
