@@ -230,6 +230,10 @@ _FAKE_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 class TestRedactForPublication:
     """The boundary control for PUBLIC sinks (issue bodies, chat messages)."""
 
+    # A Cloudflare-shaped account id: exactly 32 lowercase hex, the width the R2
+    # endpoint host carries (#15352).
+    _R2_ACCOUNT = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
+
     def test_redacts_credential_shaped_token(self):
         out = redact_for_publication(f"R2 config error: SECRET_ACCESS_KEY={_FAKE_TOKEN}")
         assert _FAKE_TOKEN not in out
@@ -300,6 +304,16 @@ class TestRedactForPublication:
             f"https://h/x?X-Amz-Signature=deadbeefdeadbeef1234 key={_FAKE_TOKEN}"
         )
         assert redact_for_publication(once) == once
+        # The R2 endpoint-host shape is the one rule whose replacement could be
+        # re-matched if it ever carried hex back (>32 chars would re-satisfy
+        # `{32}`), so it is pinned here explicitly (#15352).
+        host = redact_for_publication(
+            "connect "
+            f"https://{self._R2_ACCOUNT}.r2.cloudflarestorage.com/b/k failed",
+            redact_paths=False,
+        )
+        assert self._R2_ACCOUNT not in host
+        assert redact_for_publication(host, redact_paths=False) == host
 
     def test_never_returns_non_str(self):
         assert redact_for_publication(None) == ""  # type: ignore[arg-type]
