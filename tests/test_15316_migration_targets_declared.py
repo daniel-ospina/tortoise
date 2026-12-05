@@ -2,7 +2,7 @@
 
 ⚠️ WHY THAT WORDING AND NOT "a spelling a declaration produces": arm 1 grades
 `read_filter_kinds(<bare kind>)`, and that set also carries legacy STORED ALIASES
-(`pack_registry.STORED_ALIASES`), e.g. `dev:requirement` for `requirement`, which no
+(`pack_registry.LEGACY_KIND_ALIASES`), e.g. `dev:requirement` for `requirement`, which no
 declaration produces (measured: `read_filter_kinds('requirement')` carries it while the pack
 declares only `product-strategy:requirement`). Grading "declared" strictly would red a row that
 is HARMLESS, because the defect in this file is UNREADABILITY, not provenance: a target inside

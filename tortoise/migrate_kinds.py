@@ -153,7 +153,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("indicator",    "core:indicator",                "object"),
     # ── Repair rows: phantom spellings an EARLIER release of this tool wrote ──
     # #15316: `dev:indicator` was `indicator`'s migration target before #7860
-    # promoted the kind to CORE, so every graph migrated by such a release stores
+    # promoted the kind to CORE, so a graph in which that row MATCHED stores
     # it — and NO read filter expands to it (`read_filter_kinds('indicator')` is
     # `{'indicator','core:indicator','dev:doraMetric'}`), so those nodes are
     # invisible to their own kind. Idempotent: a second run matches 0.
