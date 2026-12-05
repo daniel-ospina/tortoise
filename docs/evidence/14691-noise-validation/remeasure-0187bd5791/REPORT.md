@@ -7,8 +7,11 @@ source attach) and `#14790`/`#14854`.
 `xv14691_noise` (before) and `xv14691_noise_fix` (after the change in this PR).
 **Corpus:** the bundle's own committed fixture, `corpus/noise-corpus.json`, unchanged (6 documents,
 5,280 chars). **Model:** the extraction default, one run per side.
-**Method rule unchanged:** every write through `mine_knowledge_from_session`, every read through
-`graph_overview` / `search_knowledge` / `get_entity` / `explore_connections` / `list_knowledge`.
+**Method note.** The bundle's rule is that writes go through `mine_knowledge_from_session` and reads
+through the SDK's doors (`graph_overview` / `search_knowledge` / `get_entity` / `explore_connections` /
+`list_knowledge`). `probe_claim_priors.py` is the deliberate exception: it re-issues **the capture's own**
+`_tortoise_fts_query` call, because the question is what that exact call returns at each window, and no
+public door exposes it. It is a read-only re-issue of the same query with the same kwargs.
 
 This directory holds the artifacts: `before/` (main, no diff) and `after/` (this PR), each with the
 ingest receipt, the score, and `claim-priors.json` — the decomposition produced by
@@ -92,9 +95,14 @@ shows the prior was **not in the candidate set the classifier saw**:
 | **40 — what this PR uses for the POINT leg** | **19 of 30** | **14 of 22** (partial run, §0.1) |
 | 120 | 27 of 30 | 19 of 22 |
 
-This is a *deterministic* property: the same receipt text, the same graph, the same query builder, one
-parameter varied. It is the whole of the change's justification, and it does not depend on the
-partially-failed after run.
+This is a *deterministic* property: the same receipt text, the same graph, the same query builder and **the same call shape the leg issues** — `include_terminal=False`, `_record_reads=False`, the read-path valid-time selection off (`_valid_time_rerank=False`), and this capture's own session excluded so the echo drop happens before the cut (`_fts_rows`, `extractor_v2.py:2958-3031`) — with one parameter varied. It is the whole of the change's justification, and it does not depend on the partially-failed after run.
+
+⛔ The probe's call shape was CORRECTED after review cycle 3, which caught that it had been issuing a bare
+`_tortoise_fts_query(q, limit=w)` — no echo exclusion, selection not disabled — i.e. a *different
+ranking* than the leg. Re-derived under the exact shape, `before/claim-priors.json` and
+`after/claim-priors.json` are **byte-identical to the previous run** (same sha256), so the table above is
+unchanged and now measures the query the capture actually issues. The echo omission had biased the
+column *low*; the correct shape did not move a single case on this corpus.
 
 The NOOP/ATTACH_SOURCE ladder (`#14912`) was therefore adjudicating a claim against a candidate set
 that, at the window it used, contained the claim it duplicates 10 % of the time. The entity/event legs
@@ -110,8 +118,9 @@ the graph.
   (`extractor_v2.py:3781`), so the S4 prompt cannot grow past a window it already declares, and rows
   above 40 are provably never rendered there.
 - Comments beside the pin (§2) record *why* the boundary is not touched, so the next lane does not
-  re-derive it. Nothing marks a prior attempt as reverted in this branch — the branch is one commit,
-  and the reverted attempts exist only in this lane's history, not in the tree.
+  re-derive it. Nothing marks a prior attempt as reverted in this branch: the code change is one commit
+  (plus the review-fix commit), and the reverted attempts exist only in this lane's history, not in the
+  tree.
 
 ### ⛔ What this change does NOT establish (corrected after review)
 
@@ -132,20 +141,27 @@ the graph.
 ## 5. Risks disclosed, not resolved
 
 1. **Wider candidate net → memory-loss direction.** Per D12/O4 a wrong fold is worse than a wrong
-   keep, and this change admits more pairs to the fold guards. The criterion is unchanged (same
-   band, same boundary, same #5006 check); only whether it is *consulted* changed. Untested: whether
-   any newly enabled fold is a wrong one. §3's 0.45-band population says only 2 of 22 reachable priors
-   carry verdict `none` on the after side, so the exposure at the band is small — but it is not zero
-   and it is not measured.
+   keep, and this change admits more pairs to the fold guards. **The criterion and both guards are
+   unchanged, but selection is max-overlap over the whole union** (`best_noop` / `best_update`,
+   `extractor_v2.py:9500`/`:9512`), so the change does more than admit *new* pairs: it can **re-target**
+   a fold — and, in the UPDATE arm, the point that gets **superseded/retired** — for a claim that
+   already had a qualifying candidate at 3 rows (the band prior sat outside the 3-row window for 16 of
+   the 30 on the before side, so re-targeting is the ordinary case, not the corner). Both guards are
+   re-evaluated for the new winner, and **neither the re-targeting frequency nor its correctness is
+   measured**. §3's band population says 2 of the 22 carry verdict `none`; how many of those two the
+   40-row window actually returns is **not recorded** (the probe counts recall per window, not per
+   claim), so the exposure is small but unquantified — and not zero.
 2. **Prompt composition.** Rows accumulate query-major and are rendered as `search["points"][:40]`
    (`extractor_v2.py:3482`, `:3781`), so one query's 40 rows can fill the rendered section and starve
    later queries' priors out of the text the S4 gap reviewer sees. The fold decision reads the full
    union, so it is unaffected — but the reviewer's *hint* degrades. Not fixed here.
 3. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
    `classify_consolidation` scans the whole prior list per candidate claim with no
-   `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document
-   ack time did not move materially (slowest document: 17.8 s before, 20.1 s after; ranges
-   10.5–17.8 s and 10.3–20.1 s). **A production-sized graph is untested.**
+   `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document ack
+   did not move materially. Two different clocks are in the receipts and both are quoted so neither can
+   be read as the other: **wall `ack_seconds`** 10.53–17.80 s before → 10.29–20.05 s after (slowest
+   document 17.80 s → 20.05 s); **extractor `stats.elapsed_s`** 9.4–15.9 s before → 9.5–17.8 s after.
+   **A production-sized graph is untested.**
 4. **A failed capture is itself a product defect.** The doc-04 `WriteNotLandedError` (§0.1) is a
    journal-append failure that discarded five points, on a capture whose **harness** row reads
    `ok:true` while its **payload** reads `result.ok:false`/`partial` (both committed in

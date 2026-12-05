@@ -1504,9 +1504,13 @@ class TestS3:
                 if entity_type != "point":
                     return []
                 # ⛔ NO ``rows[:limit]`` here: the callee's own truncation must
-                # not mask the extractor's. 96 rows always.
+                # not mask the extractor's — and the offer scales with the
+                # window, so the fixture is never a CEILING on the constant
+                # (a fixed 96 would fail a legitimate move to 120 for a fixture
+                # reason).
                 return [{"id": f"pt_{i}", "content": f"claim {i}",
-                         "point_kind": "statement"} for i in range(96)]
+                         "point_kind": "statement"}
+                        for i in range(v2._POINT_PRIOR_WINDOW * 2)]
 
         res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
         # 96 offered by the callee, the declared window is the cut: exactly that

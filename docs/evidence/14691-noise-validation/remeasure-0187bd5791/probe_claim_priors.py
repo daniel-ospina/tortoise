@@ -51,7 +51,14 @@ def main() -> int:
 
     def rows(p: dict) -> list[dict]:
         return [{"id": e.get("point_id"), "text": e.get("text") or "",
-                 "dedup": e.get("dedup")}
+                 "dedup": e.get("dedup"),
+                 # ⛔ #14691 review cycle 3: the recall column MUST re-issue the
+                 # capture's OWN call, and that call names the capture's session
+                 # so the callee excludes the capture's own turn echoes BEFORE
+                 # its ``[:limit]`` cut (``_fts_rows``, #4509).  Without the
+                 # session the probe measured a more crowded ranking than the
+                 # leg ever sees.
+                 "session": (d.get("result") or {}).get("session_id") or d.get("session_id")}
                 for d in p["documents"]
                 for e in ((d.get("result") or {}).get("points") or [])]
 
@@ -89,9 +96,18 @@ def main() -> int:
             with_prior += 1
             dims[entry["boundary"]] += 1
             q = _candidate_query_text("point", r["text"])
+            # The capture leg's EXACT call shape (``_fts_rows``,
+            # extractor_v2.py:2958-3031): include_terminal=False for the point
+            # leg, _record_reads=False, the read-path valid-time selection OFF
+            # (#8487\u2192#12297), and this capture's session excluded so the
+            # echo drop happens BEFORE the cut.  Any of these missing makes this
+            # column a measurement of a DIFFERENT query.
+            extra = ({"exclude_turn_echo_session": r["session"]}
+                     if r.get("session") else {})
             for w in WINDOWS:
                 ids = {row.get("id") for row in sdk._tortoise_fts_query(
-                    q, entity_type="point", limit=w, _record_reads=False)}
+                    q, entity_type="point", limit=w, include_terminal=False,
+                    _record_reads=False, _valid_time_rerank=False, **extra)}
                 if any(t == prior for i, t in byid.items() if i in ids):
                     recall[w] += 1
         report["created_claims"].append(entry)

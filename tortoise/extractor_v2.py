@@ -7209,12 +7209,15 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: every other long sentence in the graph.
 #:
 #: ⛔ MEASURED (#14691, `docs/evidence/14691-noise-validation/` corpus, 6 docs,
-#: a second ingestion of the same six documents): of the claims that DO have a
-#: prior at the committed ``NOOP_MIN_OVERLAP`` band, the derived query returned
-#: that prior at **3 rows in 3 of 30 cases**, at 10 rows in 6, at **40 rows in
-#: 19**, at 120 in 27. The classifier that decides NOOP/ATTACH_SOURCE therefore
-#: almost never SAW the claim it was supposed to compare against. The window, not
-#: the band, was the RETRIEVAL half of the blocker.
+#: a second ingestion of the same six documents), by re-issuing this leg's EXACT
+#: call shape (``include_terminal=False``, ``_record_reads=False``,
+#: ``_valid_time_rerank=False``, the capture's own session excluded) at several
+#: widths: of the claims that DO have a prior at the committed
+#: ``NOOP_MIN_OVERLAP`` band, the query returned that prior at **3 rows in 3 of
+#: 30 cases**, at 10 rows in 6, at **40 rows in 19**, at 120 in 27. The classifier
+#: that decides NOOP/ATTACH_SOURCE therefore almost never SAW the claim it was
+#: supposed to compare against. The window, not the band, was the RETRIEVAL half
+#: of the blocker.
 #:
 #: ⛔ WHAT THIS DOES NOT BOUND — read before assuming the fold is safe. The
 #: classifier is handed ``search["points"]``, the FULL union of every row the
@@ -7231,10 +7234,11 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #:
 #: The COST is bounded per query, not globally: 40 rows/query instead of 3, and
 #: ``classify_consolidation`` scans the whole prior list per candidate claim
-#: (there is no ``_MAX_PARAPHRASE_CANDIDATES``-style bound on this path). Measured
-#: on a ~250-Point graph the per-document ack time did not move materially (the
-#: two runs' slowest documents were 17.8 s and 20.1 s); a production-sized graph
-#: is UNTESTED.
+#: (there is no ``_MAX_PARAPHRASE_CANDIDATES``-style bound on this path) and picks
+#: the MAX-overlap winner — so the change can also re-target a fold, or the prior
+#: an UPDATE supersedes, for a claim that already had a candidate. Measured on a
+#: ~250-Point graph the per-document wall ack did not move materially (slowest
+#: document 17.80 s -> 20.05 s); a production-sized graph is UNTESTED.
 #:
 #: The PROMPT does not grow past ``_render_search_results``'s existing 40-row cap
 #: for points — but rows accumulate query-major, so one query's wide window can
