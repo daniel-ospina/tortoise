@@ -7,7 +7,9 @@
 # `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
 # on purpose: `client/pyproject.toml`'s requirement comment states the rule (the client's
 # `fastmcp-slim[client]` pin MUST equal `tortoise-graph`'s `fastmcp` pin — protocol/API
-# lockstep, so the two move in one batch and never one alone).
+# lockstep, so a lone bump of one without the other is a BLOCK for the reviewer, NOT
+# something this config can pair: it opens one PR per ECOSYSTEM, and a `groups` rule
+# cannot span package managers — see WHAT THIS ACHIEVES below).
 #
 # ⛔ THE VERSION LITERAL IS NOT RESTATED HERE (#15310). This comment used to quote that
 # file's old text, which named the client's previous protocol version; the 3.4.6 -> 4.2.6
