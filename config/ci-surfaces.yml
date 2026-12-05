@@ -16900,15 +16900,12 @@ durations:
   # which is the same "a PR ADDS a case to a file it also weighs" rot that
   # `test_no_durations_row_states_a_stale_case_count` exists to grade. What the file
   # covers: pure registry reads — the shipped
-  # box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 pytest
-  # tests/test_15316_migration_targets_declared.py -q` → 6 passed in 3.81 s in the embedded
-  # carve-out lane. ⛔ The bare-`pytest` form of that quote is NOT reproducible: a URI-less
-  # DEFAULT run errors on the session gate, so the command must name the carve-out. ⛔ The
-  # CASE COUNT is deliberately not quoted as an input — this file gained a case in its own
-  # review rounds, which is exactly how a hand-written count re-stales
-  # (`tools/ci_selection.py --integrity` is the authority). What the file covers: pure registry reads — the shipped
   # pack vocabulary, `read_filter_kinds`, the packs' own axis declarations and
-  # `MIGRATIONS`; no graph, no network, no model. `tools/ci_timing.py --refresh-durations`
+  # `MIGRATIONS`; no graph, no network, no model. ⛔ That reading is a HOST figure and
+  # the same command re-measured `6 passed in 3.81 s` on a second box: the SECONDS are
+  # context, never the weight, and ⛔ the bare-`pytest` form is NOT reproducible — a
+  # URI-less DEFAULT run errors on the session gate, so the command above must name the
+  # carve-out. `tools/ci_timing.py --refresh-durations`
   # replaces this from junit once a push-to-main sweep includes the file.
   test_15316_migration_targets_declared.py: 2.0
   test_5321_embedder_accessor_liveness.py: 0.1
