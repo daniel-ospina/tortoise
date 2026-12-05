@@ -40,8 +40,11 @@ classifiers = [
 ]
 # Dependency split (#526): CLIENT-ONLY deps. fastmcp-slim[client] provides
 # the `fastmcp.client` surface mcp_client.py imports (Client /
-# StreamableHttpTransport) WITHOUT the server extra (uvicorn/websockets/cyclopts)
-# and WITHOUT fastapi/numpy/scipy/falkordb. The pin matches tortoise-graph's
+# StreamableHttpTransport) WITHOUT the server extra's own declarations (cyclopts,
+# websockets) and WITHOUT fastapi/numpy/scipy/falkordb. `uvicorn` is NOT a
+# server-extra marker: fastmcp-slim[client] requires `mcp`, and `mcp` declares
+# `uvicorn>=0.31.1; sys_platform != "emscripten"` unconditionally, so it arrives
+# whatever extra is named. The pin matches tortoise-graph's
 # fastmcp==3.4.10 — protocol/API lockstep between client and server. httpx is
 # declared directly (transport floor, mirroring the server's own httpx>=0.27
 # floor — #310/#494).

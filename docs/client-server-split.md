@@ -126,9 +126,11 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
   falkordb / falkordblite / numpy / scipy / fastapi (enforced by
   `client/verify_client.sh`, wired into CI).
-- websockets/uvicorn are intentionally NOT declared: the streamable-HTTP
-  client transport runs over httpx; websockets/uvicorn belong to the
-  server/SSE surface.
+- websockets/cyclopts are intentionally NOT declared: the streamable-HTTP
+  client transport runs over httpx; they belong to the server/SSE surface.
+  `uvicorn` is not declared either, but it is not ours to withhold — it arrives
+  as a base dependency of `mcp` (above), so its presence says nothing about
+  which extra was installed.
 
 ## 5. Version coupling
 
