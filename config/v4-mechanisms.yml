@@ -1462,19 +1462,19 @@ mechanisms:
       compaction rule may drop HINTS (the matched-domain granularity block, the
       story-selected pack sections), never the guarantee. `VALUE_FIDELITY_RULE`
       rides the S2/S4 `{anti_routine}` slot via `_s2s4_rules()` — never S1,
-      never a master render. Pinned, in five places because each catches a
-      different insertion: never-S1 by
+      never a master render. Pinned, in four places because each catches a
+      different insertion: never-S1, and the `VALUE_FIDELITY_RULE` text absent
+      from all three renders, by
       `tests/test_v4_declared_mechanisms.py::test_the_value_fidelity_rule_rides_the_s2s4_slot_and_no_master_render`
-      (its S1 `_granularity_text` arm, which asserts the rule is absent from that render; the
-      `tests/test_extractor_v4_citation_rot.py` arm that used to carry this half was a
-      document-shape pin deleted by `#14924`); the core-only render
-      byte-for-byte by `tests/test_extractor_v2.py`; the `VALUE_FIDELITY_RULE`
-      text absent from all three renders by
-      `tests/test_v4_declared_mechanisms.py::test_the_value_fidelity_rule_rides_the_s2s4_slot_and_no_master_render`
-      (which also asserts the rule still rides `_s2s4_rules()`, so the absence
+      (its `_granularity_text` arm IS the never-S1 half — one of the three renders
+      it asserts the rule is absent from, so this is ONE place and not two; that
+      half used to be carried by `tests/test_extractor_v4_citation_rot.py`, a
+      document-shape pin deleted by `#14924`; the test also asserts the rule still
+      rides `_s2s4_rules()`, so the absence
       cannot pass by vacancy — measured before that pin: appending the rule to
       `_render_master_verbose`, the DEFAULT render, shipped a second copy of one
-      instruction inside one prompt with every gate green); and the carve-out
+      instruction inside one prompt with every gate green); the core-only render
+      byte-for-byte by `tests/test_extractor_v2.py`; and the carve-out
       PRESENT, whole, on every render path, the vocabulary it
       names on all three master renders (S1 renders granularity, never the
       master list), and through both dispatch entry points, by

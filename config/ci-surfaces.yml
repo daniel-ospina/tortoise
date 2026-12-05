@@ -216,8 +216,8 @@ version: 1
 # `test_10554_remeasurement_claims.py`, `test_10191_record_move_doc_pin.py`,
 # `test_11923_goal_measurement_doc_consistency.py`, `test_memory_md_hygiene.py`,
 # `test_blog_authoring_doc.py`, `test_10000_cache_projection_cite_pin.py`,
-# `test_evidence_8503_claims.py`). `14.4 s` of committed weight leaves the map, the pool shrinks
-# `1375 -> 1364` members, and NO existing weight is re-cut. THAT is the only bin move at this
+# `test_evidence_8503_claims.py`). `14.4 s` of committed weight leaves the map, ELEVEN members
+# leave the pool, and NO existing weight is re-cut. THAT is the only bin move at this
 # delta: it takes `origin/main`'s `seven at 794.4 / five at 794.5` to this head's `seven at 793.2
 # / five at 793.3` — the greedy packer re-cuts every bin from the smaller pool, so EVERY shard
 # moves and none of it is a measurement — with the worst shard staying on the same 27 m watchdog
@@ -363,7 +363,7 @@ version: 1
 # `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
 # it (or any `main` row) as this PR's delta credits a move this PR did not make. The four suite
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
-# (`#14916`) — this change retires nothing.
+# (`#14916`) — this change's own retirements are the eleven stated in the head-delta clause above.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
