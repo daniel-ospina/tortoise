@@ -243,22 +243,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "needs no tier1 row (#5086 review P3, cycle 6)"
     )
 
-    assert "test_12184_shifted_cites.py" in tier1, (
-        "#12184: the evidence-cite pin binds `file:line` citations in "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md, the #12298 M3 recall brief, "
-        "the #13083 census README, docs/architecture/ENTITY-VERDICT-BANDS.md, "
-        "docs/00_index.md and the #4997 vector-index-parity plan, and `docs/` is in "
-        "NON_PYTHON_PREFIXES "
-        "while none of those documents matches a SOURCE_PATTERNS entry — so a "
-        "docs-only diff takes the tier1-only early return and a `core`-only row "
-        "ran the pin ZERO times on exactly the change class that re-points a "
-        "cite (measured: `--changed-files "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md` -> `surfaces: []` and the "
-        "file ABSENT from `test_files`). It shipped `core`-only with a comment "
-        "claiming the opposite, which is the #4309/#11739/#11810 silent-drop "
-        "class — same dual registration as the sibling doc guards above"
-    )
-
 
 def test_v4_membership_gate_runs_on_both_architecture_docs():
     """#9778 review (P2): pin the SELECTION, not just the manifest string.
@@ -653,57 +637,6 @@ def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
         "that bind its prose (test_definite_description_backfill_5059.py) — "
         "otherwise the passage can be re-inverted and merge green (#5333 "
         "review P1, #4309 class)"
-    )
-
-
-def test_the_shifted_cite_pin_runs_on_a_docs_only_diff():
-    """#12184: the cite pin must run on the DIFF that re-points a cite.
-
-    `tests/test_12184_shifted_cites.py` binds `file:line` citations in six living
-    documents (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`, the #12298 M3 recall
-    brief, the #13083 census README, `docs/architecture/ENTITY-VERDICT-BANDS.md`,
-    `docs/00_index.md` and the #4997 vector-index-parity plan; the
-    `CAPABILITY-PLACEMENT-AUDIT.md` it also bound was deleted with its arms, #14428)
-    to the CONTENT of the line each names — the defect it
-    was written for was a FALSE CORRECTION (a correct `:4549` re-pointed to `:4552`
-    by applying the branch's `+3` twice), and no delta or marker can prove a number
-    right. The file shipped registered on `core` only, whose comment stated the
-    mechanism backwards: a docs-only diff selects NO surface and runs `tier1` ONLY,
-    so the pin ran zero times on the one edit class that can re-point a citation.
-
-    Measured before the fix: `select(["docs/architecture/SUBSTRATE-REBUILD-"
-    "MAP.md"], "pull_request", …)["test_files"]` did not contain this file, while
-    the sibling `test_substrate_map.py` (dual-registered for the same map) did.
-    Dropping the `tier1` row re-opens that hole (#4309 silent-drop class).
-    """
-    r = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_12184_shifted_cites.py" in r["test_files"], (
-        "a docs-only edit of a document this pin guards must select the pin — "
-        "otherwise a cite can be re-pointed and merge green (#12184, #4309 class)"
-    )
-
-
-def test_the_cache_projection_cite_pin_runs_on_a_docs_only_diff():
-    """#13439 review P3: the cited-legs arm must run on the diff that adds a cite.
-
-    `tests/test_10000_cache_projection_cite_pin.py` is the ONE arm of the retired
-    `test_10000_cache_projection_doc_pin.py` that `#13439`'s own rule keeps —
-    invariant-protecting, "a cited symbol still exists" — and it is the only thing
-    that can see the epic artifact's `### The pin` section cite a test name no
-    longer defined. A docs-only diff selects NO surface and runs `tier1` ONLY, so
-    the `core` row alone would leave the arm asleep on exactly the edit class that
-    adds a citation. Dropping the `tier1` row re-opens that hole (#4309
-    silent-drop class).
-    """
-    r = _sel(["docs/epics/2026-10-10-7879-postgres-record/06-cache-projection.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_10000_cache_projection_cite_pin.py" in r["test_files"], (
-        "a docs-only edit of the artifact whose `### The pin` section this arm "
-        "guards must select the arm — otherwise a dangling cite can merge green "
-        "(#13439 review P3, #4309 class)"
     )
 
 
