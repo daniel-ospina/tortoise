@@ -138,7 +138,7 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   and the staged-rollout wording above are deleted together, so this section
   cannot keep describing a window that has closed. It runs
   on any diff that moves either pin, because neither path matches a
-  `SOURCE_PATTERN` in `config/ci-surfaces.yml` (an unknown path is a
+  `SOURCE_PATTERNS` row in `tools/ci_selection.py` (an unknown path is a
   fail-closed FULL-matrix selection, not a no-op).
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
