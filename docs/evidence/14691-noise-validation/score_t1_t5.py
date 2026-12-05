@@ -893,15 +893,19 @@ def build_result() -> dict:
     """
     receipt = load("ingest-receipt.json")
     readback_graph = load("readback.json").get("graph_name")
+    receipt_graph = receipt.get("graph_name")
     # The scorer takes the graph from the RECEIPT and then grades T3/T4/T5 out of
     # `readback.json`. If those two disagree, every door-derived row below describes a
     # different graph than the one the receipt says was written — and nothing downstream
     # can tell. The names are overridable (`TORTOISE_GRAPH`), so this is now reachable by
     # forgetting a variable on one of two invocations, not only by editing a literal.
-    if readback_graph != receipt.get("graph_name"):
+    # Fails CLOSED on an absent record, for the same reason the container arm below does:
+    # `None == None` compares EQUAL, so two artifacts that both say nothing about their
+    # graph would pass this guard silently and be graded anyway (review finding, P2).
+    if not readback_graph or not receipt_graph or readback_graph != receipt_graph:
         raise SystemExit(
             f"REFUSING: readback.json describes graph {readback_graph!r} but "
-            f"ingest-receipt.json describes {receipt.get('graph_name')!r} — the door-derived "
+            f"ingest-receipt.json describes {receipt_graph!r} — the door-derived "
             "rows would be graded against a different graph than the receipt")
     # Same reasoning for the SERVER: the name and the container are chosen together, and two
     # containers can hold the same graph name. A name-only check would grade door rows read
