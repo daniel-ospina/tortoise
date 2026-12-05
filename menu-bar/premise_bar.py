@@ -116,7 +116,10 @@ def launch_service(service):
             subprocess.Popen(["docker", "compose", "up", "-d"], cwd=d,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif ltype == "shell":
-            subprocess.Popen(launch["command"], shell=True,
+            # S602 suppressed below: the shell IS the feature here — `command` is a shell
+            # line the operator wrote in their OWN launcher config, not data from a
+            # request, and this process runs as that same user already.
+            subprocess.Popen(launch["command"], shell=True,  # noqa: S602
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif ltype == "open":
             subprocess.Popen(["open", launch["path"]],
@@ -135,7 +138,9 @@ def stop_service(service):
             subprocess.run(["docker", "compose", "down"], cwd=d,
                            capture_output=True, timeout=30)
         elif stype == "shell":
-            subprocess.run(stop["command"], shell=True,
+            # S602 suppressed below: same reason as start_service — the operator's own
+            # shell line from their own launcher config, executed as that same user.
+            subprocess.run(stop["command"], shell=True,  # noqa: S602
                            capture_output=True, timeout=10)
     except Exception as e:
         rumps.notification("Premise", f"Failed to stop {service['name']}", str(e))

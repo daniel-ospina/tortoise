@@ -102,10 +102,25 @@ fail closed (#15176 review P1).
 
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import would fail first (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    print(
+        f"tools/record_tenant_count.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/record_tenant_count.py`",
+        file=sys.stderr,
+    )
+    # `EXIT_USAGE` (2), not `EXIT_ERROR` (1): 1 means "the record could not be
+    # read", and an old interpreter is not a read failure. Defined below, so
+    # the literal is spelled here rather than referenced before assignment.
+    raise SystemExit(2)
+
 import argparse
 import contextlib
 import json
-import sys
 from collections.abc import Iterable
 from typing import Any
 
@@ -249,7 +264,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "projected as a `Source` row, so the RECORD counts it "
                         "while a count over those six labels does not — the "
                         "node carries `Document`, not `Source`, until "
-                        "`migrate_kinds.py:430` relabels it), and every such "
+                        "`migrate_kinds.py`'s `relabel_legacy_documents` "
+                        "relabels it), and every such "
                         "omission makes the count SMALLER, so `rows < resident` "
                         "falls silent. That is why the comparison is a FLOOR "
                         "and not a reconciliation. Supplying it turns the count "
