@@ -87,7 +87,15 @@ def resolve_document(node: ast.AST, tracked: list[str], tracked_set: set[str]) -
     candidates = [s for s in lits if s.lower().endswith(GRADED_SUFFIXES)]
     if not candidates:
         return None
-    # Exact tracked path wins outright (the common ``Path("docs/X.md")`` form).
+    # A JOIN of the path literals IS the read path, so it is tried BEFORE any single
+    # literal: ``ROOT / "archive" / "README.md"`` carries "README.md", which is
+    # itself a tracked path, so the leaf rule credited the row to the ROOT README and
+    # the verdict was decided against a document the assertion never reads.
+    for start in range(len(lits)):
+        joined = "/".join(lits[start:]).lstrip("./")
+        if joined in tracked_set:
+            return joined
+    # Exact tracked path (the common ``Path("docs/X.md")`` form).
     for cand in candidates:
         cleaned = cand.lstrip("./")
         if cleaned in tracked_set:
@@ -97,16 +105,25 @@ def resolve_document(node: ast.AST, tracked: list[str], tracked_set: set[str]) -
     matches = [p for p in tracked if p == leaf or p.endswith("/" + leaf)]
     if len(matches) == 1:
         return matches[0]
-    # Multi-literal join: "docs" + "ONTOLOGY.md" -> docs/ONTOLOGY.md
-    for start in range(len(lits)):
-        joined = "/".join(lits[start:]).lstrip("./")
-        if joined in tracked_set:
-            return joined
     if len(matches) > 1:
-        # Ambiguous leaf (two tracked files share a name) — prefer the shortest path,
-        # and say so by returning it with a marker the report can surface.
+        # Ambiguous leaf (two tracked files share a name) — prefer the shortest path.
         return min(matches, key=len)
     return None
+
+
+def _path_expr(call: ast.Call) -> ast.AST:
+    """The PATH expression of a read call — never the call's own arguments.
+
+    ``(ROOT / "archive" / "README.md").read_text(encoding="utf-8")`` reads the
+    receiver. Passing the whole call made ``"utf-8"`` one more literal to join and
+    let the leaf ``README.md`` look like a top-level tracked path.
+    """
+    fn = call.func
+    if isinstance(fn, ast.Attribute):
+        return fn.value
+    if call.args:
+        return call.args[0]
+    return call
 
 
 def _is_text_read(call: ast.Call, tracked: list[str], tracked_set: set[str]) -> str | None:
@@ -114,7 +131,7 @@ def _is_text_read(call: ast.Call, tracked: list[str], tracked_set: set[str]) -> 
     fn = call.func
     name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
     if name in TEXT_READS or name == "open":
-        return resolve_document(call, tracked, tracked_set)
+        return resolve_document(_path_expr(call), tracked, tracked_set)
     return None
 
 

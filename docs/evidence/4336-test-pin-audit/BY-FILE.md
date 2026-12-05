@@ -21,7 +21,7 @@ Total **333 rows** across **74 files**.
 | `tests/test_ci_selection.py` | 5 | 0 | 0 | 0 | 5 | 0 |
 | `tests/test_evidence_8503_claims.py` | 5 | 0 | 0 | 0 | 0 | 5 |
 | `tests/test_extractor_cost_measure.py` | 5 | 5 | 0 | 0 | 0 | 0 |
-| `tests/test_mcp_bridge.py` | 5 | 5 | 0 | 0 | 0 | 0 |
+| `tests/test_mcp_bridge.py` | 5 | 3 | 2 | 0 | 0 | 0 |
 | `tests/test_state_value_verbatim_10360.py` | 5 | 5 | 0 | 0 | 0 | 0 |
 | `tests/test_window_quality_m2.py` | 5 | 5 | 0 | 0 | 0 | 0 |
 | `tests/test_11739_composed_gate_probe.py` | 4 | 4 | 0 | 0 | 0 | 0 |

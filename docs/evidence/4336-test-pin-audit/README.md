@@ -79,7 +79,7 @@ That excludes the two shapes a text grep gets wrong, and both were observed and 
 
 - a `.md` string in a **comment or docstring** (not an AST literal operand);
 - a **temp artifact the test wrote itself** (`$RUNNER_TEMP/deploy-api-alert-body.md`,
-  `$STUB_TMP/searched.txt`) — 48 such rows in `.github/scripts/deploy-api-alert.test.sh` assert the
+  `$STUB_TMP/searched.txt`) — 49 such rows in `.github/scripts/deploy-api-alert.test.sh` assert the
   *product's own generated output*. That is behaviour, not a document pin, and the shell scanner now
   refuses any `$`-rooted path.
 
@@ -105,7 +105,7 @@ Three precision passes shrank the population, and all three are part of the meth
 correction to it:
 
 1. **A temp artifact a shell test wrote is not a document.** `deploy-api-alert.test.sh` asserts the
-alert body the script had just generated — product output. A text grep counts 48 such rows there; the
+alert body the script had just generated — product output. A text grep counts 49 such rows there; the
 shell scanner refuses any `$`-rooted path and reports none.
 2. **A path handed to the product as INPUT is not a document read.** `test_ci_selection.py` passed
 a doc path to the CI selector and graded the selector's answer; the document was the *input*, so
@@ -138,7 +138,7 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 |---|---|---|
 | #15330 | **MERGED** | `tests/test_docs_citation_refs.py` (−818 lines) — **already gone from `main`** |
 | [#15351](https://github.com/daniel-ospina/tortoise/issues/15351) | OPEN | `tests/test_12184_shifted_cites.py`, `tests/test_10000_cache_projection_cite_pin.py` (both still on `main`) |
-| [#15355](https://github.com/daniel-ospina/tortoise/issues/15355) | OPEN | 7 files / 103 tests, of which the doc-shape family intersects this audit |
+| [#15355](https://github.com/daniel-ospina/tortoise/issues/15355) | OPEN | 11 files / 103 tests (the issue's own tally: "103 of the functions were in the 11 deleted files"), plus 6 reduced |
 
 ## Classification
 
@@ -146,8 +146,8 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 | verdict | rows | what it means for the deletion lane |
 |---|---:|---|
-| **PIN** | **270** | delete — no owner permission is required to change this artifact |
-| **CANONICAL** | **32** | **keep** — the test is not the gate; gate the PERMISSION |
+| **PIN** | **268** | delete — no owner permission is required to change this artifact |
+| **CANONICAL** | **34** | **keep** — the test is not the gate; gate the PERMISSION |
 | **UNCERTAIN** | **11** | do not touch — the specific question that would settle each row is named |
 | **BEHAVIOUR** | **11** | scanner false positive — grades the product (a selector's answer), not a doc |
 | **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
@@ -158,7 +158,7 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 The deletion work batches well: **`tests/test_paired_expansion_ab_2518.py` alone carries 63 PIN rows**
 (pinning the prose of one research brief — 63 rows in this document tier, and 67 rows the tool reports
 for the file in total, the other 4 being source-text rows over `tortoise/sdk.py`), and
-`test_s3_prior_ablation.py` 29 (`README.md` + an architecture doc). Ten files carry 191 of the 270 pins.
+`test_s3_prior_ablation.py` 29 (`README.md` + an architecture doc). Ten files carry 188 of the 268 pins.
 
 ### `BEHAVIOUR` exists because the scanner cannot read intent
 
@@ -179,6 +179,7 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus 5 source-text rows over `config/surface-manifest.yml` | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
+| shipped client contract (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 2 rows** (`test_mcp_bridge.py`) | **NO** |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
 
 **The `docs/ONTOLOGY.md` finding, stated plainly.** That file carries its own rule, in the file:
@@ -187,7 +188,7 @@ the selector; the 12 installer rows that used to sit here have left the census e
 > changes by Daniel Ospina.
 
 Nothing enforces it. The only machinery in the tree that touches that rule is
-`tests/test_doc_affiliation_frontmatter.py:519`, which asserts **the sentence is still present** — a
+`tests/test_doc_affiliation_frontmatter.py:520` (the read is on `519`), which asserts **the sentence is still present** — a
 prose pin guarding the existence of an approval *statement*. That row is **CANONICAL** because the
 document it protects is owner-gated, and it is *also* the best illustration of the gap: as an
 instrument it cannot block any change, and it would red if the sentence were reworded. So the owner's
@@ -207,10 +208,28 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   confirmed instance, so this caveat is not hypothetical.
 - **A path composed from a module-level constant** (`_STORAGE = "docs/…"; (ROOT / _STORAGE).read_text()`)
   is resolved by neither the literal path nor the name-binding rule, so it produces **no row**. This is
-  not hypothetical and it is not counted above: `tests/test_10191_record_move_doc_pin.py` (46 asserts
-  over `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`, `docs/INGEST_CONTRACT.md` and
-  two epic docs) reports `0 rows`. Consequently `STORAGE-ARCHITECTURE.md` has **0 rows** in the census
+  not hypothetical and it is not counted above: `tests/test_10191_record_move_doc_pin.py` (38 assert
+  statements over `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`,
+  `docs/INGEST_CONTRACT.md` and two epic docs) reports `0 rows`. Consequently `STORAGE-ARCHITECTURE.md` has **0 rows** in the census
   even though a live pin on it exists, and this document's claim of fragmentary content-pin coverage
   is a *floor*, not an inventory. The fix (constant folding in `resolve_document`) is a scanner change
   that would add rows needing their own verdicts, so it is out of scope here and tracked on
   #15400; until it lands the list must not be read as exhaustive.
+- **The `artifact` column is a resolved path, and it degrades to a leaf when the path is held in a
+  variable.** `(BUNDLE / "README.md").read_text()` resolves to the root `README.md`, so **42 rows name
+  a document they may not read** (they are evidence-bundle and tool READMEs, and they are classified
+  PIN on the same reasoning, so no verdict depends on the label — but the label is a fallback, not a
+  measurement). Two rows that DID matter were corrected here: `test_mcp_bridge.py:89,92` resolve to
+  `client/README.md` / `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL**
+  rather than PIN. `_is_text_read()` now resolves the path expression instead of the whole call (the
+  encoding kwarg was being treated as a path literal) and the literal JOIN is tried before any single
+  literal — which is what corrected 11 rows off the root `README.md`. The name-held residual is #15400.
+- **The scanned population is the test tree minus five directories.** `repo_files()` globs
+  `tests/test_*.py` / `tests/*_test.py`, and git's wildmatch does not cross `/` before the prefix, so
+  `tests/e2e/`, `tests/bench/`, `tests/eval/`, `tests/longmem_eval/` and `tests/integration/` are never
+  opened — **100 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
+  doc-tier** (measured by running the scanner over the widened globs at this head: 723 → 734 rows).
+  The `723 / 333` figures above are therefore the population this tool scans, not the whole test tree,
+  and the candidate primitive printed above counts more files than it opens. Tracked on #15400, which
+  also records why the wider glob is not shipped alone: those 5 rows would all be mis-credited to the
+  root `README.md` until the constant folding lands.
