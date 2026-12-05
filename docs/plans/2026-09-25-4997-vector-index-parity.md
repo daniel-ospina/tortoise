@@ -19,7 +19,7 @@
 
 > **Findings date:** 2026-09-25
 
-**Library docs (preflight) —** no third-party deps introduced. The only engine surface touched is `CALL db.indexes()` (already used at `tortoise/projection/__init__.py:6112`). No new library, no version change.
+**Library docs (preflight) —** no third-party deps introduced. The only engine surface touched is `CALL db.indexes()` (already used at `tortoise/projection/__init__.py:22441`). No new library, no version change.
 
 > **Gate skipped: zero third-party dependencies in the plan.** Per `writing-plans` §Skip Rules the multi-call Perplexity gate does not apply — no library, no proprietary SDK, in-repo `self.g.query` exclusively. **Step A ran**: the scoping artifact's `### Axis Research` / `### Integration Docs` blocks were consumed (the architecture axis was deduplicated against `docs/architecture/STORAGE-ARCHITECTURE.md` §12.1b/§12.1c and `docs/research/2026-09-23-vector-index-ram-model/research-brief.md`), and the engine facts below are **measured**, not researched.
 

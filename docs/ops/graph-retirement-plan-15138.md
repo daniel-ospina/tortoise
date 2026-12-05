@@ -72,8 +72,11 @@ tool: PR `#15141`.
 > (which now resolves `live-v4`'s namespace, i.e. the canonical graph, not the unbacked one).
 >
 > **Live state measured the same day** (`docs/evidence/15138-live-door-matrix-20261205/`):
-> the meter reads **334 MB** against a **153 MB** hard stop on the `pro` tier, so the
-> tenant is 2.2× the 153 MB hard stop; the REST points door and the MCP `items=` ingest arm are **refused**
+> the meter reads **334 MB** against a **153 MB** hard stop on the plan the `402`
+> payload names (`Builder`), so the tenant is 2.2× the 153 MB hard stop; ⚠️ **the
+> `pro` in the same bundle's `tortoise_check_connection` payload is a DIFFERENT
+> dimension** — it is that call's `points` resource `tier`, not this hard stop's plan,
+> so §9.2 records the split rather than reconciling it; the REST points door and the MCP `items=` ingest arm are **refused**
 > (`402` / `-32006`); the MCP point-create door is **served with the derived-cache fold
 > declined** (`#13829` — verified as: the four probe writes added **0** to the projection, while
 > `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
@@ -933,6 +936,7 @@ plan can execute.
 |---|---|---|
 | meter reading the gate refuses on | **334 MB** | the `402` payload's `used` (§9.3) |
 | hard stop on the tier the payload names (`Builder`) | **153 MB** (1.5 × the 102 MB cap) | same payload's `limit`; `allowance_gate.HARD_STOP_MULTIPLE` |
+| ⛔ the bundle's OTHER payload names a different tier | **`pro`** (`tortoise_check_connection`) vs **`Builder`** (the `402`) | **named, not reconciled** — the two payloads describe different resources (`points` vs `graph_storage`), and nothing here establishes which plan name is current on this org. Same discipline as the 81-vs-86 MB and 28,842-vs-214,810 rows. |
 | store total, five namespaces | **415 MB** | owner-measured in-app 2026-12-04/05 |
 | store-minus-meter gap | **81 MB** (415 − 334) | arithmetic over the two rows above |
 | the namespace with **no control-plane row** | **86 MB** (in-app read) | `org_{org}`, invisible to `_sweep_graph_list`, hence to the meter **and** the dump (§1.1) |
