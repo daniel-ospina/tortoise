@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Enumerate tests whose ASSERTION SUBJECT is the text or shape of a tracked document.
+
+This is an ANALYSIS tool, not a check: it is never registered in CI and never fails a
+build. It exists so the population behind the docs-pin retirement (agent-infra#4336,
+tortoise#15351 / #15355 / #14924) is *reproducible* rather than grep-shaped: the next
+lane re-runs one command and gets the same rows.
+
+Mechanical rule, and the reason it is not a grep:
+
+    A row exists when a test READS a file that git tracks as a document (.md/.rst/.txt)
+    or as source text (.py/.sh/.yml), binds that text to a name, and then asserts a
+    constraint on that name.
+
+That excludes the two things a text grep gets wrong:
+  * a `.md` string in a COMMENT or a docstring (not an AST literal operand);
+  * a temp/fixture file the test wrote itself (not a tracked path).
+
+It reports the *assertion* line plus the document it derives from. It deliberately does
+not classify: pin-vs-canonical is an owner-permission question (agent-infra#4336), not a
+syntactic one, so a human must answer it per row.
+
+Usage:
+    uv run python tools/audit_doc_pins.py              # markdown table of rows
+    uv run python tools/audit_doc_pins.py --by-file     # per-file rollup
+    uv run python tools/audit_doc_pins.py --json        # machine-readable rows
+    uv run python tools/audit_doc_pins.py tests/foo.py  # restrict to paths
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+DOC_SUFFIXES = (".md", ".rst", ".txt")
+SRC_SUFFIXES = (".py", ".sh", ".yml", ".yaml")
+GRADED_SUFFIXES = DOC_SUFFIXES + SRC_SUFFIXES
+
+# "give me this file's text"
+TEXT_READS = {"read_text", "read", "readlines"}
+SHAPE_METHODS = {"startswith", "endswith", "count", "split", "splitlines", "index",
+                 "match", "search", "findall"}
+PATH_TESTS = {"exists", "is_file", "is_dir", "resolve"}
+
+
+def tracked_paths() -> list[str]:
+    out = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True,
+                         text=True, check=True).stdout
+    return out.split()
+
+
+def _literals(node: ast.AST) -> list[str]:
+    """String constants under `node`, in source order."""
+    found = [(n.lineno, n.col_offset, n.value) for n in ast.walk(node)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    found.sort()
+    return [value for _, _, value in found]
+
+
+def resolve_document(node: ast.AST, tracked: list[str], tracked_set: set[str]) -> str | None:
+    """Resolve a path expression (``ROOT / "docs" / "ONTOLOGY.md"``) to a tracked path."""
+    lits = [s for s in _literals(node) if s and "\n" not in s and len(s) < 200]
+    if not lits:
+        return None
+    candidates = [s for s in lits if s.lower().endswith(GRADED_SUFFIXES)]
+    if not candidates:
+        return None
+    # Exact tracked path wins outright (the common ``Path("docs/X.md")`` form).
+    for cand in candidates:
+        cleaned = cand.lstrip("./")
+        if cleaned in tracked_set:
+            return cleaned
+    # Otherwise the last graded literal is a filename: find tracked paths ending in it.
+    leaf = candidates[-1].lstrip("./")
+    matches = [p for p in tracked if p == leaf or p.endswith("/" + leaf)]
+    if len(matches) == 1:
+        return matches[0]
+    # Multi-literal join: "docs" + "ONTOLOGY.md" -> docs/ONTOLOGY.md
+    for start in range(len(lits)):
+        joined = "/".join(lits[start:]).lstrip("./")
+        if joined in tracked_set:
+            return joined
+    if len(matches) > 1:
+        # Ambiguous leaf (two tracked files share a name) — prefer the shortest path,
+        # and say so by returning it with a marker the report can surface.
+        return min(matches, key=len)
+    return None
+
+
+def _is_text_read(call: ast.Call, tracked: list[str], tracked_set: set[str]) -> str | None:
+    """If `call` reads a tracked file's text, return that path."""
+    fn = call.func
+    name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+    if name in TEXT_READS or name == "open":
+        return resolve_document(call, tracked, tracked_set)
+    return None
+
+
+def _names_in(node: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[dict]:
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, OSError):
+        return []
+    rel = str(path.relative_to(REPO))
+    rows: list[dict] = []
+
+    def bind(body: list[ast.stmt], into: dict[str, str]) -> None:
+        """name -> document, for both 'the text' and 'the path' bindings."""
+        for stmt in body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                targets, value = [stmt.targets[0]], stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            read = None
+            for sub in ast.walk(value):
+                if isinstance(sub, ast.Call):
+                    read = read or _is_text_read(sub, tracked, tracked_set)
+            if read is None:
+                read = resolve_document(value, tracked, tracked_set)
+            if read:
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        into[target.id] = read
+
+    module_bindings: dict[str, str] = {}
+    bind(tree.body, module_bindings)
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        bindings = dict(module_bindings)
+        bind(node.body, bindings)
+        if not bindings:
+            continue
+        for stmt in ast.walk(node):
+            if not isinstance(stmt, ast.Assert):
+                continue
+            referenced = _names_in(stmt.test) & set(bindings)
+            if not referenced:
+                continue
+            kind = _constraint(stmt.test)
+            if kind is None:
+                continue
+            document = bindings[sorted(referenced)[0]]
+            rows.append({
+                "file": rel,
+                "line": stmt.lineno,
+                "test": node.name,
+                "document": document,
+                "kind": kind,
+                "asserts": _excerpt(source, stmt.lineno),
+            })
+    return rows
+
+
+def _constraint(test: ast.expr) -> str | None:
+    """How the assertion constrains the document value."""
+    if isinstance(test, bool):
+        return None
+    if isinstance(test, ast.UnaryOp):  # assert not X
+        return _constraint(test.operand)
+    if isinstance(test, ast.BoolOp):  # assert A and B
+        for value in test.values:
+            kind = _constraint(value)
+            if kind:
+                return kind
+        return None
+    if isinstance(test, ast.Compare):
+        for op in test.ops:
+            if isinstance(op, ast.In):
+                return "substring"
+            if isinstance(op, ast.Eq):
+                return "equality"
+            if isinstance(op, (ast.Gt, ast.GtE, ast.Lt, ast.LtE)):
+                return "count-or-bound"
+        return "comparison"
+    names = {n.attr for n in ast.walk(test) if isinstance(n, ast.Attribute)}
+    for probe in PATH_TESTS:
+        if probe in names:
+            return f"path:{probe}"
+    for probe in SHAPE_METHODS:
+        if probe in names:
+            return f"shape:{probe}"
+    for call in (n for n in ast.walk(test) if isinstance(n, ast.Call)):
+        fn = call.func
+        name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+        if name in {"len", "all", "any", "sorted", "min", "max"}:
+            return f"aggregate:{name}"
+        if name in {"startswith", "endswith", "exists", "is_file", "match", "search"}:
+            return f"shape:{name}"
+    if isinstance(test, ast.Call):
+        return "call-truthiness"
+    if isinstance(test, ast.Name):
+        return "truthiness"
+    return None
+
+
+def _excerpt(source: str, lineno: int, width: int = 120) -> str:
+    lines = source.splitlines()
+    text = lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
+    return text[:width].replace("|", "\\|")
+
+
+def scan_shell(path: Path) -> list[dict]:
+    rel = str(path.relative_to(REPO))
+    rows: list[dict] = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return rows
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        doc = next((t.rstrip(";,)") for t in
+                    line.replace('"', " ").replace("'", " ").split()
+                    if t.rstrip(";,)").lower().endswith(DOC_SUFFIXES)
+                    # A temp path ($RUNNER_TEMP/…, $STUB_TMP/…) is an artifact the test
+                    # WROTE and then graded — that is product output, not a document
+                    # pin, so it must never enter the population.
+                    and not t.startswith(("$", "/", "~"))), None)
+        if not doc:
+            continue
+        if "grep" in stripped:
+            rows.append({"file": rel, "line": i, "test": "<shell>", "document": doc,
+                         "kind": "grep", "asserts": stripped[:120]})
+        elif "[[" in stripped or "assert" in stripped:
+            rows.append({"file": rel, "line": i, "test": "<shell>", "document": doc,
+                         "kind": "shell-assert", "asserts": stripped[:120]})
+    return rows
+
+
+def repo_files(restrict: list[str]) -> list[Path]:
+    if restrict:
+        return [REPO / r for r in restrict if (REPO / r).is_file()]
+    out = subprocess.run(
+        ["git", "ls-files", "tests/test_*.py", "tests/*_test.py",
+         ".github/scripts/*.sh", ".ci-checks/*.sh"],
+        cwd=REPO, capture_output=True, text=True, check=True,
+    ).stdout.split()
+    return [REPO / f for f in out]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--by-file", action="store_true")
+    args = parser.parse_args(argv)
+
+    tracked = tracked_paths()
+    tracked_set = set(tracked)
+
+    rows: list[dict] = []
+    for path in repo_files(args.paths):
+        if path.suffix == ".py":
+            rows += scan_python(path, tracked, tracked_set)
+        elif path.suffix == ".sh":
+            rows += scan_shell(path)
+    rows.sort(key=lambda r: (r["file"], r["line"]))
+
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+
+    if args.by_file:
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row["file"]] = counts.get(row["file"], 0) + 1
+        for file in sorted(counts, key=lambda f: (-counts[f], f)):
+            print(f"{counts[file]:5d}  {file}")
+        print(f"\n{len(rows)} rows across {len(counts)} files")
+        return 0
+
+    print("| file:line | test | asserts | document | kind |")
+    print("|---|---|---|---|---|")
+    for row in rows:
+        print(f"| `{row['file']}:{row['line']}` | `{row['test']}` | `{row['asserts']}` "
+              f"| `{row['document']}` | {row['kind']} |")
+    print(f"\n{len(rows)} rows across {len({r['file'] for r in rows})} files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
