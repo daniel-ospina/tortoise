@@ -361,9 +361,19 @@ def compute_status(
     `_drive_alerts` is skipped while the watcher is `in_grace`, and
     `watcher_grace_min` (default 120) exceeds two `watcher_poll_seconds`
     (default 600), so the watcher re-files nothing inside that window. That is a
-    CONFIGURATION invariant, not a guarantee: set `BACKUP_WATCHER_GRACE_MIN` at or
-    below two poll intervals and a restart files the cohort once (the sentinel is
-    deleted on resolve, so the re-file is a new issue set).
+    CONFIGURATION invariant, not a guarantee — but ⚠️ the lever is NOT "two poll
+    intervals", and picking that number reproduces nothing. The class is CERTIFIED
+    on the SECOND poll, so on a healthy census only the FIRST poll (which lands
+    60 s after boot — `WatcherThread._loop`'s delay) ever publishes the cohort
+    `stale`. The comparison is `elapsed < grace_min * 60`, so ANY `grace_min >= 1`
+    covers that first poll and the cohort is never re-filed; only `0` re-exposes it
+    (measured: `0` files, `1` and above do not — the reviewer's own table said
+    `1` files / `2` does not, which assumes a restart at exactly t=0 and is wrong
+    with the restart one second earlier, `59 < 60`). Do not quote a fractional
+    boundary: it depends on boot timing and rots. During a census OUTAGE the cohort
+    stays asserted for the whole outage, so there any grace shorter than the outage
+    files it once (the sentinel is deleted on resolve, so the re-file is a new
+    issue set).
 
     ⛔ WHAT IT DOES NOT COVER (#15104 review P2): the DR DRIVER. `registry-cron.sh`
     is a SEPARATE hourly process whose `POOL_STALE` leg is app-independent and
