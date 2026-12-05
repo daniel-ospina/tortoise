@@ -3745,11 +3745,21 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   live-cited file and the cites are not re-derived in the same commit.
 - **The measured shift.** numstat `193`/−`5` (net `+188`). The last hunk is a 6→21 replacement at
   old `:9057`, so the offset is `+173` inside it and **`+188` for every cite at or above old
-  `:9063`**; anything at or below old `:9056` is untouched. Measured per cite against this tree:
+  `:9063`**. The offset is CUMULATIVE, not one step: the twelve net insertions sum downwards, so
+  **every** cite at or above old `:2971` moved — by `+1` above old `:2971`, `+10` above `:3389`,
+  `+14` above `:3402`, `+17` above `:3418`, `+26` above `:3453`, `+42` above `:3466`, `+43` above
+  `:3561`, `+44` above `:3574`, `+112` above `:3732`, `+173` above `:7194`, and `+188` above
+  `:9057`; nothing below old `:2971` moved. (An earlier cut of this entry said "anything at or
+  below old `:9056` is untouched", which is false — a cite at old `:6049` moved `+112` to `:6161`,
+  and the same cut therefore missed a live cite: `docs/00_index.md`'s `#2684` row still published
+  old `:6049-6050`, now two blank lines. Re-derivation caught it; that row is corrected in this
+  same commit.) Measured per cite against this tree:
   `:11524`→`:11712` (the v2 write gate's statement repair), `:15292`→`:15480` (the entry point),
   `:15417`→`:15605` (the vet flag), `:15874`→`:16062` and `:15875`→`:16063` (the classify call and
   the gate it feeds), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
-  `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites).
+  `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites),
+  and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes — the one live cite
+  the first cut of this entry wrongly called untouched).
 - **Scope of this re-derivation.** LIVE cites only. §10's history is deliberately left on the head each
   entry names — `_without_change_history` strips §10 from every live-cite gate, and re-pointing an
   entry's own "original value" would make it describe a different revision than the one it recorded.
