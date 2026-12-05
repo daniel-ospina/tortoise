@@ -243,12 +243,15 @@ class as `per_team: departed`, and the direct leg:
   not asserted) only until a **certified census NAMES it** — a poll does NOT have
   to be fully credible to revoke the carry: a certified census that names the org
   revokes it even on a degraded R2 poll (`not (census_certified and org in
-  orgs_set)`). That revocation is DURABLE, not poll-local: the carry is bound by
-  the same previous-certified-census (`prior_census`) hysteresis the credible arm
-  uses, and a census that names a pooled org always advances that reference — so
-  an unreadable poll AFTER the naming cannot re-depart it. A returning org
-  therefore re-asserts on the first poll that reads AND certifies the census and
-  STAYS asserted; the next census blip cannot take it back. Bounded by
+  orgs_set)`). That revocation is DURABLE, not poll-local: the watcher
+  SUBTRACTS the org from its carried memory (`_last_departed`) on any certified
+  census that names it, so an unreadable poll after the naming cannot re-depart
+  it. A returning org therefore re-asserts on the first poll that reads AND
+  certifies the census and STAYS asserted; the next census blip cannot take it
+  back. (An earlier cut bound this to the single-poll `prior_census` register
+  instead, and it was measured ONE POLL too weak: one later answered census that
+  merely OMITS the org overwrites that register, and the blip after it re-departed
+  a live org on less evidence than the poll before it.) Bounded by
   the outage, and visible
   because the class is counted on the verdict line and named on its own log line.
 

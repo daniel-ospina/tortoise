@@ -378,8 +378,11 @@ def compute_status(
       a **certified census NAMES it** — a poll does NOT have to be fully credible
       to revoke the carry (``not (census_certified and org in orgs_set)``), so a
       returning org re-asserts on the first poll that reads AND certifies the
-      census, not on the first fully credible one — and the revocation is DURABLE
-      (bound by ``prior_census``, so a later blind read cannot re-depart it).
+      census, not on the first fully credible one — and the revocation is DURABLE:
+      ``_poll_inner`` subtracts it from ``_last_departed`` on that poll, so a later
+      blind read cannot re-depart it. An earlier version bound this to
+      ``prior_census`` instead, and that was measured to be ONE POLL too weak (the
+      register is overwritten by any answered census that merely omits the org).
       Bounded by the outage, and disclosed — the class is counted on the driver's
       verdict line and named in its own log line — so it is visible, not silent.
 
@@ -393,8 +396,10 @@ def compute_status(
 
     ``carried_departed`` is that carried set; ``None``/empty on a fresh boot, when
     nothing has ever been certified. ``_poll_inner`` advances it ONLY from a poll
-    whose ``departed_credible`` came back true, so the memory cannot be advanced
-    by a read that could not support a claim.
+    whose ``departed_credible`` came back true — so the memory cannot be advanced
+    by a read that could not support a claim — and SUBTRACTS any org a certified
+    census names, which is what makes the revocation durable rather than a
+    one-poll suppression of the label.
     """
     result: dict[str, Any] = {
         "per_team": {},
@@ -450,10 +455,12 @@ def compute_status(
     r2_orgs_set = set(r2_orgs)
     # `r2_ok` is part of the certificate for a different reason than the census
     # one: on a DEGRADED poll this function substitutes the census for `r2_orgs`
-    # (`if not r2_ok: r2_orgs = list(orgs)`), so the pool is not the population
-    # being walked — an R2-only id cannot even be SEEN, and an absence here is not
-    # evidence that anything departed. Without this clause a degraded poll would
-    # certify an EMPTY departed set and wipe the memory `_poll_inner` carries.
+    # (`if not r2_ok: r2_orgs = list(orgs)`), so the pool is not the listing being
+    # read and an absence here is not evidence that anything departed. Without this
+    # clause a degraded poll would certify an EMPTY departed set and wipe the
+    # memory `_poll_inner` carries. (That substitution now also re-adds
+    # `carried_departed`, so an R2-only id IS walked on that poll — which is why
+    # the justification is "cannot certify a POPULATION", not "cannot be seen".)
     # NOTE: the overlap test SUBSUMES the empty-census case (an empty census
     # cannot intersect a pool), so there is deliberately no separate `orgs_set`
     # conjunct — one guard, one thing to test, and a reviewer cannot mistake a
@@ -498,35 +505,33 @@ def compute_status(
         # that revokes it, so the last certified classification stands until a
         # credible census contradicts it.
         # ⛔ THE CARRY MUST YIELD TO A CERTIFIED CENSUS THAT NAMES THE ORG.
-        # On a degraded R2 poll this function substitutes `r2_orgs = list(orgs)`,
-        # so `org in r2_orgs_set` is true for EVERY census org and
+        # On a degraded R2 poll this function substitutes the census for
+        # `r2_orgs`, so `org in r2_orgs_set` is true for EVERY census org and
         # `departures_credible` is false (`r2_ok`) — without the last clause a
         # LIVE org the census explicitly names would be labelled `departed` off a
         # carried memory for as long as the R2 read kept failing, silently
         # resolving its per-tenant kinds AND dropping its per-graph keys. That is
         # the silencing direction #15104 forbids, and the revocation evidence was
         # in hand: the census was read, certified, and says the org is alive.
-        # ⛔ AND THE CARRY IS BOUND BY THE SAME `prior_census` HYSTERESIS AS THE
-        # CREDIBLE ARM. The naming clause above only yields the carry for THAT
-        # poll; without this conjunct the memory keeps the org, and the very next
-        # poll whose census cannot be read (`raw_orgs is None`) re-departs a live
-        # org off a blind read — with the certified census that named it sitting
-        # in `prior_census` right here, unread. Measured: a live org that the
-        # preceding certified census named was published `departed` on the
-        # following blip (`carried=True`), so it did NOT "re-assert on the first
-        # poll that reads AND certifies the census" as the runbook and the
-        # docstring above promise. `prior_census` is None until a certified,
-        # overlapping census has been seen, and a census that NAMES a pooled org
-        # always overlaps the pool — so "named in `prior_census`" is exactly
-        # "a certified census has since contradicted the departure".
+        # ⛔ AND THE REVOCATION MUST OUTLIVE THIS POLL. The naming clause above
+        # only yields the carry for THAT poll; if the memory kept the org, the
+        # next unreadable poll re-departs a live org off a blind read.
+        # `_poll_inner` therefore SUBTRACTS any org a certified census names — the
+        # memory owns the durable record, and it is the only thing that can: an
+        # earlier `prior_census` conjunct was measured to be insufficient, because
+        # that register is overwritten by ANY answered overlapping census
+        # (including a non-credible one), so a single later census that merely
+        # OMITS the org erases the naming evidence and the blip after it re-departs
+        # the org on less evidence than the poll before it. See the sequence in
+        # `_poll_inner`'s memory comment. One owner, tested by
+        # `test_watcher_a_certified_census_revokes_the_carry_permanently`.
         is_departed = org in r2_orgs_set and (
             (departures_credible
              and org not in orgs_set and org not in prior_census)
             or (not departures_credible
                 and carried_departed is not None
                 and org in carried_departed
-                and not (census_certified and org in orgs_set)
-                and (prior_census is None or org not in prior_census))
+                and not (census_certified and org in orgs_set))
         )
         if is_departed:
             result["per_team"][org] = "departed"
@@ -1111,16 +1116,27 @@ class BackupWatcher:
         )
         # #15104: advance the DEPARTED memory ONLY from a poll that certified the
         # population. A read that could not support a claim neither adds nor
-        # clears a member, which is what makes the carry-forward above one-way.
-        # ⛔ There is deliberately NO cleaning pass for an entry a certified census
-        # has since NAMED, and none is needed: `compute_status`'s carry is bound by
-        # `prior_census`, and a census that names a pooled org always overlaps the
-        # pool, so it always advances that reference — a revoked entry can never be
-        # carried again. `departed_carried` is derived from the PUBLISHED set, not
-        # from this memory, so an unswept entry is not observable either. A second
-        # owner of that invariant here would only be able to drift from it.
+        # clears a member in that direction.
+        # ⛔ BUT THE REVOCATION MUST BE RECORDED, NOT JUST APPLIED TO ONE LABEL.
+        # #15104 review round 2, measured: `prior_census` is a SINGLE-POLL register
+        # — any answered census that overlaps the pool overwrites it, whatever its
+        # credibility — so it cannot express "a certified census has since NAMED
+        # this org". Sequence that broke it:
+        #   P2 census absence #2          -> departed, memory={team_a}
+        #   P3 census NAMES it, R2 down    -> asserted (yield), memory={team_a}
+        #   P3b census OMITS it, R2 down   -> asserted (ONE absence), and
+        #                                     `prior_census` is overwritten WITHOUT
+        #                                     team_a — the naming evidence is gone
+        #   P3c census blip, R2 restored   -> departed  ❌ a LIVE org, on less
+        #                                     evidence than the poll before it
+        # The memory CAN express it, so the memory owns it: a certified census that
+        # names an org SUBTRACTS it here. That is the yield clause's own test
+        # (`census_certified and org in orgs_set`), applied to the memory instead of
+        # to one poll's label.
         if status.get("departed_credible"):
             self._last_departed = set(status.get("departed") or ())
+        elif census_confirmed:
+            self._last_departed -= set(orgs)
         self._known_good = r2_ok or self._known_good
 
         # ── #2313 per-graph status table (custom graphs; the default rides
