@@ -10661,9 +10661,10 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # `BaseSession` / `_receive_loop` / `ServerSession._handle_incoming`;
 # `mcp/shared/session.py` does not exist), so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
-# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS and fails
-# loudly if the seam returns. Nothing here shows the transport can reach that
-# state, so whether it is client-visible on ``/mcp`` is unestablished. It is
+# test_second_arm_of_the_signature_is_a_broken_incoming_stream -- arm (c), its
+# name predating the census -- now SKIPS and fails loudly if the seam returns.
+# Nothing here shows the transport can reach that state, so whether it is
+# client-visible on ``/mcp`` is unestablished. It is
 # reported rather than papered over: there is no "member" to name in that arm, and
 # inventing one would be a lie.
 #
@@ -10724,8 +10725,8 @@ def _tools_call_rejection(raw: Any, *,
     ``str | int``), and it admits ``meta`` only because that misspelling is an
     ignored extra. The claim is recorded here in its corrected form.
 
-    Gate 3 is also the producer of the arm this guard names (one exception SITE
-    with a second arm this guard cannot reach -- see the module comment above).
+    Gate 3 is also the producer of the arms this guard names (one exception SITE,
+    with TWO arms it cannot reach -- arms (b) and (c); see the module comment).
     On v2 that site is ``JSONRPCDispatcher._handle_request``'s ``except
     Exception`` (``mcp/shared/jsonrpc_dispatcher.py``), which answers a
     well-formed request out of the same mapping when a handler raises, and there

@@ -2571,9 +2571,9 @@ class TestToolCallAdmissionBoundary:
     in either, and the fix is the SDK's). Arm (a)'s params leg is what these
     tests bound, end to end. ⛔ Arm (c) is UNMEASURED on mcp 2.3 **and its wire
     form CHANGED**, so ``tortoise#15318`` must re-derive the NEW one rather than
-    look for this signature. Its v1
-    instrument was a ``ServerSession`` stream API v2 removed, so
-    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
+    look for this signature. Its v1 instrument was a ``ServerSession`` stream API
+    v2 removed, so ``test_second_arm_of_the_signature_is_a_broken_incoming_stream``
+    -- a name that predates this census; it measures arm (c) -- skips until
     it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
     the detector is dark.
 
@@ -2797,7 +2797,7 @@ class TestToolCallAdmissionBoundary:
                 f"guard={guard_rejected} sdk={sdk_rejected} ({live})")
 
     def test_second_arm_of_the_signature_is_a_broken_incoming_stream(self, caplog):
-        """Measures #3656's OTHER producer -- the one this change does NOT fix.
+        """Measures arm (c) -- the arm 2.3 no longer maps to this signature.
 
         The same ``except Exception`` in ``BaseSession._receive_loop`` answers a
         WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
@@ -2810,9 +2810,9 @@ class TestToolCallAdmissionBoundary:
         transient: there is no member to name in this arm, and no request-side
         guard can reach it (the envelope IS valid -- the envelope is not what
         failed). Whether the hosted surface can enter this state is not
-        established here; what is established is that the signature has a second,
-        request-agnostic producer, so the module comment says so instead of
-        claiming the parameter case is the only one.
+        established here; what is established is that the signature has MORE than
+        one request-agnostic producer (arms (b) and (c)), so the module comment
+        says so instead of claiming the parameter case is the only one.
 
         The wire form was the SDK's, not ours, and an upstream release that
         reported this arm correctly was never allowed to redden this repo — which
