@@ -2596,7 +2596,9 @@ class TestToolCallAdmissionBoundary:
       calls ``_tools_call_rejection(raw)`` with none, and all four
       ``HANDSHAKE_PROTOCOL_VERSIONS`` map ``tools/call`` to one surface class
       (``mcp_types._v2025_11_25.CallToolRequest``), so any wrong-but-handshake
-      version also passes.
+      version also passes. (The version's journey ACROSS the middleware boundary
+      is pinned separately, by spying on ``parse_client_request`` during real HTTP
+      posts in ``test_the_named_error_follows_the_version_header``.)
 
     A SURFACE-only gate 3 IS separable and in the case list (``inputResponses``, a
     numeric ``requestState``) -- reverting to stage 1 alone reds.
@@ -3151,14 +3153,16 @@ class TestToolCallAdmissionBoundary:
                         f"(widened): {raw} -> {body}")
 
     def test_the_guard_uses_the_sdk_composition_and_the_header_version(self):
-        """Pins the two things a verdict-equality test cannot: WHICH function the
-        guard uses, and that the middleware's version reaches it.
+        """Pins WHICH SDK function the guard uses, and the argument contract.
 
         ⛔ Without this, a guard reverted to the SDK's stage-1 surface check alone
-        agrees with the oracle on every shape whose two stages agree, and a
-        middleware that stopped passing ``mcp-protocol-version`` keeps every
-        assertion green (all four handshake versions share one surface class).
-        Spying on the SDK's own entry point measures both directly.
+        agrees with the oracle on every shape whose two stages agree, so the
+        function identity is otherwise unmeasured.
+
+        SCOPE, stated because the first version of this docstring overclaimed:
+        this calls the guard DIRECTLY, so it says nothing about what the
+        middleware passes. The version's journey across that boundary is pinned
+        by ``test_the_named_error_follows_the_version_header``.
         """
         from mcp_types import methods as _methods
 
@@ -3197,6 +3201,23 @@ class TestToolCallAdmissionBoundary:
         with its own JSON framing, so the legacy-framed guard must pass it
         through rather than answer for it.
         """
+        from mcp_types import methods as _methods
+
+        # ⛔ SPY ACROSS THE MIDDLEWARE BOUNDARY, not beside it. Calling the guard
+        # directly and asserting the version the TEST passed measures nothing:
+        # all four handshake versions share one surface class (measured: 0
+        # differing rows across them in `CLIENT_REQUESTS`), so an HTTP assertion
+        # cannot distinguish the header value. Dropping `version=` at
+        # `mcp_server`'s call site is invisible unless the spy sits on the path
+        # the middleware drives -- measured: it reds here, and it did not before.
+        seen: list[tuple[str, str]] = []
+        real = _methods.parse_client_request
+
+        def spy(method, version, params):
+            seen.append((method, version))
+            return real(method, version, params)
+
+        monkeypatch.setattr(_methods, "parse_client_request", spy)
         tc = self._client(tmp_path, monkeypatch)
         composition_only = {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -3207,6 +3228,13 @@ class TestToolCallAdmissionBoundary:
             assert r.status_code == 200, r.text
             assert "error" in body, body
             assert "params.inputResponses" in body["error"]["message"], body
+            assert ("tools/call", "2025-11-25") in seen, seen
+            # …and the transport's default when the caller sends no header, which
+            # is what the SDK substitutes for an ABSENT value.
+            seen.clear()
+            r_abs, _ = _mcp_post(tc, dict(composition_only))
+            assert r_abs.status_code == 200, r_abs.text
+            assert ("tools/call", "2025-03-26") in seen, seen
             # The modern ladder owns this header version: v2 routes it to
             # `handle_modern_request`, which answers a JSON body with its OWN
             # framing (`400`, envelope-key message) -- so the legacy-framed

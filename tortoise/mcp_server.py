@@ -10653,11 +10653,15 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # INVALID_PARAMS.
 #
 # The fix runs the SDK's OWN model for the ENVELOPE VERDICT, so an envelope is
-# never refused that the session would serve. That guarantee is exact for the
-# envelope and is pinned against a live ``ServerSession`` in
-# tests/test_mcp_http.py::TestToolCallAdmissionBoundary. It is NOT a claim about
-# the transport gates, which are a transcription with a documented drift edge --
-# see `_transport_would_dispatch_jsonrpc_post`.
+# never refused that the session would serve. That guarantee is pinned in
+# tests/test_mcp_http.py::TestToolCallAdmissionBoundary against the SDK's own
+# decode + ``parse_client_request`` (``_sdk_session_verdict``) -- NOT against a
+# live ``ServerSession``, which mcp 2.3 no longer offers and which that class's
+# docstring records as unmeasurable here. That oracle cannot detect SDK-side
+# drift (it calls the same functions the guard calls); what it pins is this
+# guard's USE of them. It is NOT a claim about the transport gates, which are a
+# transcription with a documented drift edge -- see
+# `_transport_would_dispatch_jsonrpc_post`.
 def _tools_call_rejection(raw: Any, *,
                           version: str | None = None) -> list[dict[str, Any]] | None:
     """The SDK's own validation errors for a ``tools/call`` envelope, or None.
