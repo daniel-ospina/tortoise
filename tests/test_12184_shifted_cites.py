@@ -453,9 +453,10 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # line, so the pair is `:4560`/`:4668`. Same re-derivation, same rule — document and row
     # re-pointed together, by CONTENT.
     # ⛔ AND ONCE MORE at `#15348`: its `tortoise/mcp_server.py` change `9b4e18787d153`
-    # (+12/−4, net `+8`) moved both anchors above them, so the pair is `:4568`/`:4676`. It is
-    # main's change, NOT this branch's — this branch's own `mcp_server.py` edit is `f234aa32d3`,
-    # `+17/−16` = net `+1`, which is the `#15311` landing the line above records. Re-derived
+    # (+12/−4, net `+8`) moved both anchors, so the pair is `:4568`/`:4676`. Both of the last
+    # two moves are `main`'s, not this branch's — this branch changes no `mcp_server.py` line at
+    # all. The `+1` the `#15326` note above records as "the merges between that cut and this
+    # head" is `#15311`'s landing (`f234aa32d3`, `+17/−16`, merged at `8893cfacc4`). Re-derived
     # by CONTENT (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — and the
     # doc rows in `docs/architecture/SUBSTRATE-REBUILD-MAP.md` are re-pointed in the SAME change,
