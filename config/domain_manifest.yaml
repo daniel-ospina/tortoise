@@ -111,14 +111,22 @@ domains:
     #      `SET n.pointKind = $new` and never moves a node between labels), so any
     #      graph migrated by one of those releases still carries them. ⛔ #15157
     #      retargeted the FOUR S11 kinds to the object arm, because a point row
-    #      was writing a spelling the model had retired — `workflow` is the only
-    #      kind of this five that the command still writes as a point. The
+    #      was writing a spelling the model had retired, and #15316 then RETIRED
+    #      the `workflow` row for the same reason (its target,
+    #      `product-strategy:workflow`, is a spelling no declaration produces, so
+    #      the row hid the points it re-typed) — so **no release of the command
+    #      writes ANY of these five as a point any more**. The
     #      spellings stay listed here regardless: they are the OUTPUT OF A COMMAND
     #      THAT RAN, not an assertion that the shape should exist — a migrated
     #      graph queried without them read EMPTY, which is why they are listed.
-    #      ⛔ Do NOT delete this row on the strength of #15157 having moved the
-    #      rows: that would reintroduce exactly that wrong-empty for every graph
-    #      migrated before it.
+    #      ⛔ Do NOT delete this row on the strength of #15157/#15316 having moved
+    #      the rows: that would reintroduce exactly that wrong-empty for every
+    #      graph migrated before them. The five `product-strategy:<k>` point
+    #      spellings above are GRADED — `tests/test_memory_orchestrator.py::
+    #      test_domain_template_arms_cover_every_stored_spelling` part 3 names them
+    #      literally, because no live `MIGRATIONS` row produces a
+    #      `product-strategy:<k>` POINT target any more (#15316 review P2: the
+    #      retirement had left this note, and the arm it protects, unenforced).
     #   3. POST-PROMOTION OBJECTS — `objectKind`, which is what the four S11 kinds
     #      are now (#15147 S11; `requirement` since #7848). The extractor renders
     #      the namespaced form (`core:workflow`, `product-strategy:<k>`) verbatim,
