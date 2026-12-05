@@ -93,11 +93,13 @@ import sys
 # #5128: refuse a <3.12 interpreter before the imports below — a module-level
 # 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
-    raise SystemExit(
+    print(
         f"tools/projection_eviction_shadow.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/projection_eviction_shadow.py`"
+        f"`uv run python tools/projection_eviction_shadow.py`",
+        file=sys.stderr,
     )
+    raise SystemExit(2)  # the tool's own "usage or refusal" code, never 1
 
 import argparse
 import json

@@ -188,7 +188,7 @@ Rules that hold regardless of granularity or policy:
       "01J8…",
       {"relation": "extractedFrom", "from": "01J8…", "to": "…"}
     ],
-    "refs": {"pA": "01J8…", "pB": "01J8…", "src1": "…"}
+    "refs": {"pA": "01J8…", "pB": "01J8…", "eA": "01J8…", "eB": "01J8…", "src1": "…"}
   },
   "connections": {
     "stored": {
@@ -199,7 +199,9 @@ Rules that hold regardless of granularity or policy:
                   "method": "token-overlap over :Point name/content/label",
                   "inputs": ["…"]}
     },
-    "batch": {"checked": true, "wired": ["pA"], "unwired": [], "reason": "…"}
+    "batch": {"checked": true,
+              "wired": ["pA", "pB", "src1"],
+              "unwired": ["eA", "eB"], "reason": "…"}
   },
   "nudges": [],
   "warnings": [],
@@ -270,7 +272,7 @@ with its primitive result and a `deduped` flag:
                   "method": "token-overlap over :Point name/content/label",
                   "inputs": ["…"]}
     },
-    "batch": {"checked": true, "wired": [], "unwired": [], "reason": "…"}
+    "batch": {"checked": true, "wired": [], "unwired": ["pA"], "reason": "…"}
   },
   "nudges": [],
   "warnings": [],
