@@ -23845,16 +23845,28 @@ def _shell_tokens(command: str) -> list[str]:
 def changed_set_git_diff_commands(text: str) -> list[tuple[int, str]]:
     """The changed-set diff invocations in `text`.
 
-    A command qualifies when its tokens contain `git` AND `diff` AND
+    A command qualifies when its tokens contain `git` AND (`diff` or `log`) AND
     `--name-only`. Token-based, not `"git diff" in command`, so
     `git -c <cfg> diff ...` is recognised, as is a diff living in a command
     substitution — both the unquoted `CHANGED=$(git diff ...)` form and the
     quoted `CHANGED="$(git diff ...)"` house style.
+
+    ⛔ `git log --name-only` IS A CHANGED-SET SELECTION TOO, and it needs the same
+    flag for the same reason: on a RANGE it enumerates every path any commit in
+    that range touched, so without `--no-renames` a rename reports only its
+    DESTINATION and the moved file's guard silently never runs — #4378 in the
+    `log` spelling. It was unparsed until `security.yml` began enumerating its
+    gitleaks policy-probe paths this way, where the fail-closed net below
+    reported a CORRECT change as "unparsed" rather than grading its flag.
     """
     found: list[tuple[int, str]] = []
     for lineno, command in iter_shell_commands(text):
         tokens = _shell_tokens(command)
-        if "git" in tokens and "diff" in tokens and "--name-only" in tokens:
+        if (
+            "git" in tokens
+            and ("diff" in tokens or "log" in tokens)
+            and "--name-only" in tokens
+        ):
             found.append((lineno, command))
     return found
 
@@ -23919,8 +23931,8 @@ def unparsed_changed_set_diff_lines(text: str) -> list[tuple[int, str]]:
     """Comment-stripped raw lines that carry a changed-set spelling the parser MISSED.
 
     This is the pin's fail-closed net. `changed_set_git_diff_commands` recognises
-    exactly one spelling (`git diff … --name-only`); any other way of writing a
-    changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
+    two spellings (`git diff … --name-only` and `git log … --name-only`); any other
+    way of writing a changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
     quoted argument names the command, a spelling added after this file was
     written) yields no parsed command, so before this check it passed silently —
     the failure mode every review cycle of #4378 kept re-closing one spelling at a
@@ -24145,6 +24157,31 @@ def test_changed_set_parser_reads_commands_not_lines():
         '|| git diff --no-renames --name-only "$BASE" HEAD)\n'
     )
     assert changed_set_git_diff_offenders(both_flagged) == []
+
+
+def test_changed_set_parser_reads_git_log_enumerations():
+    """#4378 in the `git log` spelling: a range enumeration needs `--no-renames` too.
+
+    `git log --name-only A..B` lists every path any commit in the range touched,
+    so a rename without `--no-renames` reports only its DESTINATION and the moved
+    file's guard never runs — the same defect as the `git diff` spelling, reached
+    through a command the parser did not recognise until `security.yml` enumerated
+    its gitleaks policy-probe paths this way. Unrecognised, a CORRECT line reached
+    the fail-closed net as "unparsed" (a red on a good change) instead of having
+    its flag graded. Both directions are pinned here.
+    """
+    flagged = (
+        "changed=$(git log --name-only --no-renames --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagged)) == 1, flagged
+    assert changed_set_git_diff_offenders(flagged) == []
+    flagless = (
+        "changed=$(git log --name-only --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagless)) == 1, flagless
+    assert len(changed_set_git_diff_offenders(flagless)) == 1, flagless
 
 
 def test_changed_set_parser_splits_on_every_documented_separator():

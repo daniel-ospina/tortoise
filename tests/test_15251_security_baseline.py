@@ -164,7 +164,16 @@ TABLE_BLIND_CONFIG = (
 )
 #: `[extend] path` is resolved against the process CWD, i.e. the CHECKOUT — so the change under
 #: review supplies the rule set of a scan whose config is "the policy BEFORE this change".
+#: Both spellings are listed because only the ABSOLUTE one defeats a behavioural probe: the probe
+#: asks "can this policy fire", and with an absolute path it and the real scan load the SAME
+#: change-supplied file, so the probe fires while the change's rules allowlist the real secret.
+#: A relative path fails inside the probe only because the probe's CWD is not the checkout, i.e.
+#: it is caught by accident by a probe-only guard and the absolute form is not caught at all.
 EXTEND_PATH_CONFIG = '[extend]\npath = "extra.toml"\n'
+EXTEND_ABS_CONFIG = '[extend]\npath = "/tmp/not-shared-rules.toml"\n'
+#: Not TOML at all. gitleaks exits 1 with NO finding for it — the same shape as "the policy
+#: fired" to anything that reads only an exit code, so the step must say which it is.
+UNPARSEABLE_CONFIG = 'this is not = = toml\n'
 
 BASE_CONFIG = """[extend]
 useDefault = true
@@ -516,16 +525,26 @@ def _run_scan_with_config(tmp_path: Path, *, where: str, **stub_env: str) -> tup
         # The repo's OWN ignore policy, landed BEFORE this change.
         (repo / IGNORE_NAME).write_text(BASE_IGNORE, encoding="utf-8")
         _git(repo, "add", "a.txt", IGNORE_NAME)
-    elif where in {"unreachable", "rulesless", "tableblind", "extendpath"}:
+    elif where in {
+        "unreachable",
+        "rulesless",
+        "tableblind",
+        "extendpath",
+        "extendabs",
+        "unparseable",
+    }:
         # The parent of the pushed commit carries the policy (`before` will not resolve), or the
         # base carries a config that can detect NOTHING — three shapes of that: no `[extend]` at
         # all, `useDefault = true` under the WRONG table (a line-oriented guard accepts it), and an
-        # `[extend] path` that gitleaks resolves against the CHECKOUT.
+        # `[extend] path` that gitleaks resolves against the CHECKOUT — plus a config that is not
+        # TOML at all.
         _base_policy = {
             "unreachable": BASE_CONFIG,
             "rulesless": RULELESS_CONFIG,
             "tableblind": TABLE_BLIND_CONFIG,
             "extendpath": EXTEND_PATH_CONFIG,
+            "extendabs": EXTEND_ABS_CONFIG,
+            "unparseable": UNPARSEABLE_CONFIG,
         }[where]
         (repo / ALLOWLIST_NAME).write_text(_base_policy, encoding="utf-8")
         _git(repo, "add", "a.txt", ALLOWLIST_NAME)
@@ -894,20 +913,43 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
     # nothing, and `[extend] path` names a file gitleaks resolves against the CHECKOUT — the
     # change under review would supply the policy. Both measured blind/hijacked on the pinned
     # binary, both accepted by a `grep` for the token.
-    for where in ("tableblind", "extendpath"):
+    # `useDefault = true` under a table that is not `[extend]` defines no rules and extends
+    # nothing — a pure SHAPE question, so it is caught by ASKING THE POLICY TO FIRE.
+    proc, _policy, _repo, runner_temp = _run_scan_with_config(
+        tmp_path / "tableblind", where="tableblind"
+    )
+    assert proc.returncode != 0, "a 'tableblind' base policy was ACCEPTED"
+    assert "cannot detect a secret at" in proc.stdout, proc.stdout
+    assert not (runner_temp / "gitleaks.argv").exists(), "gitleaks ran with a blind policy"
+
+    # ⛔ `[extend] path` IS NOT A SHAPE QUESTION, AND THE PROBE CANNOT ANSWER IT. The probe asks
+    # "can this policy fire", never "where did its rules come from" — so a probe-only guard is
+    # blind to the ABSOLUTE spelling (it and the real scan load the same change-supplied file and
+    # both fire, while the loaded rules allowlist the real secret). Refused mechanically, which is
+    # the only thing that covers the absolute form.
+    for where in ("extendpath", "extendabs"):
         proc, _policy, _repo, runner_temp = _run_scan_with_config(
             tmp_path / where, where=where
         )
         assert proc.returncode != 0, (
-            f"a '{where}' base policy was ACCEPTED — the guard is line-oriented, so this config "
-            "reaches gitleaks and the scan runs blind (or with a rule set the change supplied)"
+            f"a '{where}' base policy was ACCEPTED — a change that ships the extend target "
+            "controls the rule set of the scan that grades it"
         )
-        assert "cannot detect a secret at" in proc.stdout, (
-            f"the refusal did not name the reason:\n{proc.stdout}"
+        assert "'[extend] path'" in proc.stdout, (
+            f"the refusal did not name the extend path:\n{proc.stdout}"
         )
         assert not (runner_temp / "gitleaks.argv").exists(), (
             f"gitleaks ran with a '{where}' policy that cannot be trusted"
         )
+
+    # ⛔ A CONFIG THE SCANNER CANNOT LOAD IS REFUSED AS THAT, not reported as blindness at every
+    # path: gitleaks exits 1 with no finding for an unparseable policy, and the two causes are
+    # indistinguishable to anything that reads only the exit code.
+    proc, _policy, _repo, runner_temp = _run_scan_with_config(
+        tmp_path / "unparseable", where="unparseable"
+    )
+    assert proc.returncode != 0, "an unparseable base policy was ACCEPTED"
+    assert "not parseable TOML" in proc.stdout, proc.stdout
 
     # ⛔ THE PROBE MUST SIT AT THE PATHS THE SCAN READS. Planted beside them, a policy allowlisting
     # `paths = ['^tortoise/']` leaves the real scan blind while the probe still fires — measured:

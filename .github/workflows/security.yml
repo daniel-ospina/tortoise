@@ -327,12 +327,25 @@ jobs:
           # (a) when the base carries a config, scan with THAT copy — the policy as it stood
           #     before this change; (b) either way, move the checkout's copy out of the way, so
           #     an auto-load cannot happen and gitleaks falls back to its BUILT-IN defaults.
+          # ⛔ PREFLIGHT THE GIT FLAG HERE, ABOVE ITS FIRST USE. It is needed by the PROBE's own
+          # path enumeration below (the probe must enumerate with the same flag the scan reads
+          # with), so it cannot be deferred to the scan block. gitleaks fails OPEN when its own
+          # `git log` subprocess fails: it logs `ERR error="stderr is not empty"`, reports
+          # `0 commits scanned` / `no leaks found` and exits 0 — and the liveness check only
+          # requires a count line to EXIST, so it cannot tell "scanned nothing" from "could not
+          # scan". `--diff-merges` needs git >= 2.31, and `runs-on` is a label served by images
+          # this repo does not pin. Measured with a git that rejects the flag: `unknown option
+          # 'diff-merges'` / `0 commits scanned` / `no leaks found` / rc=0, over a range
+          # containing a real AWS key.
+          if ! git log --diff-merges=first-parent --oneline -1 "${SHA}" >/dev/null 2>&1; then
+            echo "::error::git $(git --version) does not support --diff-merges=first-parent (needs >= 2.31) — refusing to report a scan that would read nothing"
+            exit 1
+          fi
           config_base="${base_rev:-}"
           if [ -z "$config_base" ] && git rev-parse --verify --quiet "${SHA}^" >/dev/null 2>&1; then
             config_base="${SHA}^"
           fi
           if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaks.toml" 2>/dev/null; then
-            git show "${config_base}:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml"
             # ⛔ A POLICY THAT CANNOT FIRE IS A PERMANENTLY BLIND GATE, and the base copy is
             # applied VERBATIM: a supplied config REPLACES the embedded rule set unless it extends
             # the defaults or defines its own rules, and gitleaks says nothing at this log level.
@@ -374,6 +387,31 @@ jobs:
               echo "::error::the base .gitleaks.toml at ${config_base} could not be read (resolved to ${config_path}) — refusing"
               exit 1
             fi
+            # ⛔ THE PARSE CHECK AND THE `[extend] path` REFUSAL ARE MECHANICAL, AND THE PROBE
+            # BELOW CANNOT REPLACE EITHER — it asks whether the policy FIRES, never where its
+            # RULES came from. Both checks were removed once as "shape checks the probe
+            # supersedes"; restoring them is not a preference.
+            # * An unparseable policy makes gitleaks exit 1 with no finding. The probe reports
+            #   that as blindness at every path, which is the wrong diagnosis, and a check that
+            #   only reads an exit code cannot tell it from a clean run at all.
+            # * `[extend] path` is resolved against the PROCESS CWD, i.e. the CHECKOUT, so a
+            #   change that ships the extend target controls the rule set of the scan that grades
+            #   it. ⛔ THE PROBE CANNOT SEE THIS: with an ABSOLUTE extend path the probe and the
+            #   real scan load the SAME change-supplied file, so the probe legitimately fires on
+            #   the probe paths while the loaded rules allowlist the line the real secret sits on
+            #   — measured, `no leaks found`, rc=0 over a real key. (A relative path happens to
+            #   fail inside the probe because its CWD is not the checkout, so a relative-only
+            #   guard catches the bypass by accident and the absolute form not at all.)
+            if ! python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' \
+                 "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null; then
+              echo "::error::the base .gitleaks.toml at ${config_base} is not parseable TOML — a scan cannot apply a policy it cannot load, and gitleaks exits 1 with no finding for it (indistinguishable from 'the policy fired' to a check that reads only the exit code). Refusing."
+              exit 1
+            fi
+            if python3 -c 'import sys, tomllib; cfg = tomllib.load(open(sys.argv[1], "rb")); ext = cfg.get("extend") or {}; sys.exit(0 if isinstance(ext, dict) and ext.get("path") else 1)' \
+                 "$RUNNER_TEMP/gitleaks.toml"; then
+              echo "::error::the base .gitleaks.toml at ${config_base} uses '[extend] path', which gitleaks resolves against the process CWD — the CHECKOUT — so a change that ships the extend target controls the rule set of the scan that grades it. The behavioural probe cannot detect this: an absolute path resolves to the change's own file in BOTH the probe and the real scan, so both fire while the loaded rules allowlist the line the real secret sits on. Inline the rules, or use '[extend] useDefault = true'. Refusing."
+              exit 1
+            fi
             # ⛔ THE POLICY IS PROVEN BY ASKING IT TO FIRE, NOT BY READING ITS SHAPE. Static checks of
             # the config text are defeated by shapes they do not know about and false-block shapes
             # they spell differently — measured on the pinned binary, ALL of these print `ok` to a
@@ -400,10 +438,23 @@ jobs:
             # `git log --name-only` (one command for both range shapes), with `--no-renames` so a
             # rename does not hide the SOURCE path — the guard in tests/test_ci_selection.py
             # enforces that, and it caught this line when it used `git diff` without the flag.
+            # ⛔ `--diff-merges=first-parent` IS NOT OPTIONAL AND MUST MATCH THE SCAN. `git log
+            # --name-only` emits NO path list at all for a merge commit (measured on this branch's
+            # own `95f5780f`: 0 paths without the flag, 67 with it), so a range whose paths arrive
+            # in a merge would probe the FALLBACK shape alone — and a policy allowing exactly the
+            # merged directory would pass a probe that never looked there.
+            # ⛔ AND NO `| head`: under `set -o pipefail` the pipeline `git log … | head -50` kills
+            # the step with SIGPIPE (measured: exit 141, no `::error::`, no message) for any change
+            # touching more than 50 path lines — an infrastructure-looking red on the security
+            # gate, and a false block of exactly the kind this job exists to remove. `awk` drains
+            # its input and skips the blank separators `--pretty=format:` emits between commits, so
+            # the cap counts REAL paths instead of spending half the budget on empty lines.
             if [ "$revision_range" = 1 ]; then
-              changed=$(git log --name-only --no-renames --pretty=format: "${range}" 2>/dev/null | head -50)
+              changed=$(git log --name-only --no-renames --diff-merges=first-parent \
+                --pretty=format: "${range}" 2>/dev/null | awk 'NF && n < 50 { print; n++ }') || changed=""
             else
-              changed=$(git log --name-only --no-renames -1 --pretty=format: "${SHA}" 2>/dev/null | head -50)
+              changed=$(git log --name-only --no-renames --diff-merges=first-parent -1 \
+                --pretty=format: "${SHA}" 2>/dev/null | awk 'NF && n < 50 { print; n++ }') || changed=""
             fi
             # ⛔ ONE PROBE PER (DIRECTORY, EXTENSION) THE CHANGE TOUCHES — because a policy keys on
             # BOTH, and a fixed-shape probe grades neither. Measured false passes with an earlier
@@ -449,38 +500,65 @@ jobs:
             # `./tortoise/…`, which a `^tortoise/` allowlist does NOT match, while `gitleaks git`
             # reports `tortoise/…`, which it does — measured. So the probe is a throwaway git repo
             # scanned in GIT mode, exactly like the step's own run.
+            # ⛔ THE PROBE REPOSITORY IS BUILT SEPARATELY FROM THE VERDICT. Folded into one `&&`
+            # chain, a failure to `git init`/`add`/`commit` (or a global `commit.gpgsign`, or a
+            # missing binary) lands in `canary_rc` indistinguishable from "the policy cannot
+            # fire", and the refusal below would blame the POLICY and prescribe a policy change
+            # for a runner problem — a false block whose text names the wrong artefact.
+            if ! ( cd "$canary_dir" \
+                   && git init -q . \
+                   && git add -A \
+                   && git -c user.email=ci@invalid -c user.name=ci commit -qm "policy probe" ); then
+              rm -rf "$canary_dir"
+              echo "::error::the policy probe repository could not be created in ${canary_dir} — this is a runner/tooling failure, NOT a verdict about the policy"
+              exit 1
+            fi
             canary_rc=0
             ( cd "$canary_dir" \
-              && git init -q . \
-              && git add -A \
-              && git -c user.email=ci@invalid -c user.name=ci commit -qm "policy probe" \
               && gitleaks git --config "$RUNNER_TEMP/gitleaks.toml" --redact --no-banner --verbose \
                    --log-opts="--text -1 HEAD" >"$RUNNER_TEMP/canary.log" 2>&1 ) || canary_rc=$?
             rm -rf "$canary_dir"
+            # ⛔ AN EXIT ABOVE 1 IS THE PROBE FAILING TO RUN, NOT A VERDICT. gitleaks uses 1 both
+            # for "findings" and for "could not load the config"; a larger code (an exec failure,
+            # a signal) produces no log at all, and the per-path test below would report an EMPTY
+            # log as "the policy is blind at every path this change touches".
+            if [ "$canary_rc" -gt 1 ]; then
+              cat "$RUNNER_TEMP/canary.log" || true
+              echo "::error::the policy probe did not run (gitleaks rc=${canary_rc}) — refusing to report a policy verdict from a probe that failed"
+              exit 1
+            fi
             # ⛔ EVERY PROBED SHAPE MUST FIRE. A policy that sees the AWS canary but not the GitHub
             # one, or the `.py` probe but not the `.yaml` one, is blind exactly where this change
             # lives — and "at least one fired" is what let narrowing through.
+            # ⛔ THE MATCH IS THE WHOLE `File:` VALUE, NEVER A SUBSTRING OF THE LOG. A substring
+            # test lets one finding credit a DIFFERENT, SHORTER probe path: for a change touching
+            # both `LICENSE` (extensionless) and `README.md` at the root, the probe set holds
+            # `policy-probe-N-aws` AND `policy-probe-N-aws.md`, so `grep -F policy-probe-N-aws`
+            # matches the log line `File:        policy-probe-N-aws.md` — and a policy whose rules
+            # are scoped by extension is then never recognised as blind to extensionless files,
+            # while the real scan stays green over a key added to `LICENSE`. `-x` compares the
+            # whole line, so each probe is credited only by a finding for THAT path. The path is
+            # read out of the `File:` column rather than taken as `$2`, so a path containing a
+            # space is compared intact.
+            sed -n 's/^File:[[:space:]]*//p' "$RUNNER_TEMP/canary.log" | sed 's/[[:space:]]*$//' \
+              | sort -u > "$RUNNER_TEMP/canary.found"
             : > "$RUNNER_TEMP/canary.missing"
             while IFS= read -r probe_path; do
               [ -n "$probe_path" ] || continue
-              # the probe path appears in the finding's File line and in its fingerprint; match the
-              # path itself rather than one banner format
-              grep -qF "${probe_path}" "$RUNNER_TEMP/canary.log" || printf '%s\n' "$probe_path" >> "$RUNNER_TEMP/canary.missing"
+              grep -qxF -- "${probe_path}" "$RUNNER_TEMP/canary.found" \
+                || printf '%s\n' "$probe_path" >> "$RUNNER_TEMP/canary.missing"
             done < "$RUNNER_TEMP/canary.probes"
             if [ -s "$RUNNER_TEMP/canary.missing" ]; then
               echo "::error::the base .gitleaks.toml at ${config_base} cannot detect a secret at $(tr '\n' ' ' < "$RUNNER_TEMP/canary.missing") — a place this change touches. A path or extension allowlist, a rule scope or a disabled rule set covering it makes the scan blind exactly where the change lives. Refusing: make the policy able to see what this change introduces, or land that policy change separately."
               exit 1
             fi
-            # ⛔ THE POSITIVE EVIDENCE IS THE PER-PATH MATCH ABOVE, not the summary line: gitleaks
-            # also exits 1 when it cannot LOAD the config (FTL), so a bare `rc=1` is not "it
-            # fired" — but an FTL produces no `File:` lines, which the check above already treats
-            # as blindness. Stating it as a `leaks found: [1-9]` grep as well would be a second,
-            # untested copy of the same fact (a mutant that dropped it survived the suite).
-            if [ "$canary_rc" -ne 1 ]; then
-              cat "$RUNNER_TEMP/canary.log" || true
-              echo "::error::the base .gitleaks.toml at ${config_base} cannot detect a planted AWS key (gitleaks rc=${canary_rc}, expected 1 = a finding) — applying it would run the scan with a rule set that reports 'no leaks found' over anything, or with a rule set resolved from the checkout. Refusing. Fix it in a separate PR: use '[extend] useDefault = true' with no blanket allowlist or disabled rules, and no '[extend] path'."
-              exit 1
-            fi
+            # ⛔ NO SEPARATE `rc=1` REQUIREMENT HERE, AND ITS ABSENCE IS DELIBERATE. The per-path
+            # match above is the WHOLE property: an FTL (unloadable config) exits 1 with no
+            # `File:` lines, so every probe already lands in `canary.missing` and the run is
+            # refused; an `rc=0` run likewise has no `File:` lines. A `rc -ne 1` arm was a second
+            # copy of that same fact and was UNREACHABLE — the per-path refusal always fired
+            # first, so no test could discriminate it (the arm "pinning" it reddened on the
+            # earlier refusal). rc above 1 is the probe not running, refused above.
             export GITLEAKS_CONFIG="$RUNNER_TEMP/gitleaks.toml"
             echo "scanning with the .gitleaks.toml at ${config_base} (the policy BEFORE this change, never the checked-out copy)"
           else
@@ -516,17 +594,9 @@ jobs:
           # advice and the test that pins this behaviour. Guarding by meaning needs the model; a
           # flag needs neither, and the flag is the one that closes the bypass.
 
-          # ⛔ PREFLIGHT THE GIT FLAG. gitleaks fails OPEN when its own `git log` subprocess fails:
-          # it logs `ERR error="stderr is not empty"`, reports `0 commits scanned` / `no leaks
-          # found` and exits 0 — and the liveness check below only requires a count line to EXIST,
-          # so it cannot tell "scanned nothing" from "could not scan". `--diff-merges` needs git
-          # >= 2.31, and `runs-on` is a label served by images this repo does not pin. Measured
-          # with a git that rejects the flag: `unknown option 'diff-merges'` / `0 commits scanned`
-          # / `no leaks found` / rc=0, over a range containing a real AWS key.
-          if ! git log --diff-merges=first-parent --oneline -1 "${SHA}" >/dev/null 2>&1; then
-            echo "::error::git $(git --version) does not support --diff-merges=first-parent (needs >= 2.31) — refusing to report a scan that would read nothing"
-            exit 1
-          fi
+          # ⛔ THE `--diff-merges` PREFLIGHT HAS ALREADY RUN — see the top of this step. It could
+          # not be deferred to here: the PROBE enumerates the change's paths with that same flag,
+          # so a git that cannot honour it must be refused before the probe under-probes.
 
           log=$(mktemp)
           rc=0
