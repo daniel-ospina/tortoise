@@ -93,11 +93,18 @@ provider rejected.
   (b) A candidate the S4 gap reviewer **adds** has no derived query at all, so its identity was never
   checked (`failure_policy.py:324-331`, `:362-371`). Measured here: `stats.s4_merge.added_by_s4` is
   present on only two of each pass's six captures — **2 and 13** in pass 1, **2 and 11** in pass 2 — and
-  **present and EMPTY in the other four** (`s4_merge` is `{}` — the block is there, its `added_by_s4` is
-  not; an empty block is not a zero). The sum is therefore EXACT and not a
+  **present and EMPTY in the other four**. The label matters and is the same one everywhere below:
+  the block is **present** (`s4_merge` is `{}` — `extractor_v2.py:17117` assigns it unconditionally, so
+  the key is never missing), it is **empty** because the merge arm did not run, and what is **absent**
+  is `added_by_s4` inside it. An empty block is therefore a measured ZERO of additions, not a missing
+  value. The sum is EXACT and not a
   lower bound: `s4_merge_stats` is computed only inside the `if isinstance(s4, dict) and any(
-  _s4_section_is_content(k, v) ...)` arm (`tortoise/extractor_v2.py:16116-16119`), so an absent block
-  records a capture whose S4 returned no content-bearing section and added nothing. The per-pass SUM is
+  _s4_section_is_content(k, v) ...)` arm (`tortoise/extractor_v2.py:16116-16119`). An empty block records
+  a capture whose merge arm did not run, and a merge arm that does not run adds nothing. ⛔ "Did not run"
+  is not the same as "returned no content-bearing section": an S4 EXCEPTION leaves the same `{}`
+  (`:16147-16149`, `errors.append("S4 failed: …")` skips the `:16119` assignment), so this run's four
+  empty blocks are characterised as zero-addition only because **no capture here raised** — zero S4
+  entries in any `result.errors` across all 12. The per-pass SUM is
   **15** and **13**. That sizes the component; nobody has joined it
   to the 37/43, and **no single capture's field reads 15 or 13 in both passes**.
 
@@ -159,7 +166,7 @@ object in every artifact. This run's own pass-2 population is **57**
 the rule's PROVENANCE, not as a measurement of this run's data. It is not the only run figure the rules
 carry — `RULE_T1` also states the graph's `(40 -> 80 event-kind Points)` count, and that one this run
 reads the same way (`passes[0]`/`passes[1]` → `documents[5].overview_after.pointkinds` event = 40 and
-80) — it is the one figure there that DIFFERS from this run's data.
+80).
 
 | # | root `31a320e392` | before `0187bd5791` | partial after | **clean (this run)** |
 |---|---|---|---|---|
