@@ -719,10 +719,10 @@ version: 1
 # `793.9 / 794.0` from `ea5ba926f28a` through `b6b1ad2a59dcf`, `794.1 / 794.0` at `adab217981017`,
 # `794.8 / 794.7` at `6524b41a38c0a` and `795.2 / 795.3` from `4926b9f369f51` until `#15330`
 # (`bd08ba21199e5`) deleted `tests/test_docs_citation_refs.py` and its `durations` row, which moved
-# `main` to `nine at 794.3 / three at 794.2` — that `#15330` step did not re-emit this block, which
-# is why `main` carried the old figures until this delta restated both sides — and this delta then
-# takes it to the graded clause's split (the last six stated
-# once, above). ⛔ NONE OF THOSE IS
+# `main` to `nine at 794.3 / three at 794.2` — that `#15330` step did not re-emit this block, and
+# `main` itself re-derived it twice afterwards (`4d1cf139c849c`, then `8fd80ed441aa1`, the latter
+# the partition the head-delta clause quotes as this delta's input) — and this delta then takes it
+# to the graded clause's split (stated once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
 # cut of this clause spelled `#13989`'s step as `792.5 / 792.6` -> `792.8 / 792.7`, which is not
