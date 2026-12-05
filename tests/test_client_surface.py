@@ -333,18 +333,28 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     """A prose copy of the pin is a copy no dependency tool updates (#15310).
 
     RED before this change at FOUR prose homes — the requirement line is the only
-    place the literal may appear, and each of these carried a copy of the client's
-    previous `fastmcp*` pin that the bump left behind (measured with this guard's
-    own `_PIN_LITERAL` against the base):
+    place the literal may appear, and each of these carried a `fastmcp…==X.Y.Z`
+    literal that no dependency tool would ever have updated (measured with this
+    guard's own `_PIN_LITERAL` against the base, `origin/main`). **Two of the four
+    were already false at base; two were true at base and go stale on the next bump:**
 
-    * `client/README.md` §Version coupling — "Both dists pin the same
-      `fastmcp==<the previous pin>` protocol version";
-    * `docs/client-server-split.md` §4 — the dependency inventory;
-    * `docs/architecture/11609-STRUCTURAL-BLOCKERS.md` — the root-pin citation that
-      scopes its FastMCP source quote;
-    * `tortoise/mcp_client.py:973` — the driver's stale pin comment, fixed by hand in
-      `fc524ff`. This one is why the file is in the scan set: it was the highest-
-      consequence home and the first cut of this guard could not see it.
+    * `docs/architecture/11609-STRUCTURAL-BLOCKERS.md:109` — **already stale**: it
+      cited the engine's pin as `fastmcp==3.4.10` while base's root `pyproject.toml`
+      pinned `fastmcp==4.2.6`;
+    * `tortoise/mcp_client.py:973` — **already stale**: it said the client dist pins
+      `fastmcp-slim==3.4.6` while base pinned `==3.4.10`. Fixed by hand in `fc524ff`,
+      and this is why the file is in the scan set — it was the highest-consequence
+      home and the first cut of this guard could not see it;
+    * `client/README.md` §Version coupling — **true at base**: it quoted both live
+      pins, `fastmcp-slim[client]==3.4.10` and `fastmcp==4.2.6`, in a sentence saying
+      the two are "deliberately NOT identical";
+    * `docs/client-server-split.md` §4 — **true at base**, same shape: the dependency
+      inventory's `fastmcp-slim[client]==3.4.10` row.
+
+    ⛔ The two that were TRUE at base are the point of this guard, not a lesser case.
+    A correct copy is exactly what goes stale on the next bump, and its failure is that
+    it then asserts a pin the dist no longer has. Do not read "already stale" as "the
+    real ones" — the still-correct copies are the ones a reader trusts.
 
     ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
     stale *citation* — text that points at a comment which no longer says what was
