@@ -142,7 +142,7 @@ verbs:** `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `DELETE /v
 the same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892,22615`), so they are **403 by
 code, not by a second probe** — presenting them as four measured answers would break this bundle's own rule (`:18-19`:
 "nothing is inferred from code alone"). The key **mint**, `POST /v1/team/keys`, is behind the same gate and is a fifth by-code
-verb — named because it is the alternative §4 Step 3 offers, not because this lane performs it.
+verb — named because it is the alternative **plan** §4 Step 3 offers, not because this lane performs it.
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
