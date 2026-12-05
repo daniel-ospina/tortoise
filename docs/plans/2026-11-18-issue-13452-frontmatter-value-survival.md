@@ -101,7 +101,7 @@ is `test_pack_shipping.py`), and the issue body's `:13061` is a different module
 | Surface | Consumer | Test layer that proves it |
 |---|---|---|
 | the 8 `docs/research` blocks | `parse_frontmatter` → index pipeline | the pytest arm (this change) |
-| **4 pins that actually OPEN the 8 files** — `test_entity_attachment_brief_claims.py`, `test_m3_fts_leg_recall_12298.py`, `test_candidate_recall_11901.py`, and `test_entry_point_python_guard.py`'s docs scan (`test_capacity_page.py`, `test_name_entropy_12294.py` and `tools/edge_census.py` only NAME them in prose and open nothing — corrected after round 2). ⛔ A FIFTH, `test_12184_shifted_cites.py`, was a document-shape pin deleted by `#14924`, so this map's count drops 5 -> 4 and the **4 git-free** half below drops to **3** | those tests | the **3 git-free** pins run on both trees with identical results; the 4th (`test_entry_point_python_guard.py`) cannot run against `main` content and is **NOT** claimed identical — see §7 item 5. Re-measured at `ae275460df`, the 4 give `4 failed, 186 passed` (190 collected), so the earlier `3 failed, 182 passed` / `7 failed, 784 passed` figures are superseded: the latter was a SINGLE-tree whole-batch count, never an "either side" comparison, and quoting it as one contradicted §7 item 5 |
+| **4 pins that actually OPEN the 8 files** — `test_entity_attachment_brief_claims.py`, `test_m3_fts_leg_recall_12298.py`, `test_candidate_recall_11901.py`, and `test_entry_point_python_guard.py`'s docs scan (`test_capacity_page.py`, `test_name_entropy_12294.py` and `tools/edge_census.py` only NAME them in prose and open nothing — corrected after round 2). ⛔ A FIFTH, `test_12184_shifted_cites.py`, was a document-shape pin deleted by `#14924`, so this map's count drops 5 -> 4 and the **4 git-free** half below drops to **3** | those tests | the **3 git-free** pins run on both trees with identical results; the 4th (`test_entry_point_python_guard.py`) cannot run against `main` content and is **NOT** claimed identical — see §7 item 5. Re-measured at this head, the 3 git-free pins give `179 passed` (179 collected, no failures); the `4 failed, 186 passed` (190 collected) figure this cell carried was the PRE-deletion four — `#14924` deletes one of them, `test_12184_shifted_cites.py` — so it is not a reading of the set this cell now names, and the earlier `3 failed, 182 passed` / `7 failed, 784 passed` figures remain superseded: the latter was a SINGLE-tree whole-batch count, never an "either side" comparison, and quoting it as one contradicted §7 item 5 |
 | `tests/test_doc_affiliation_frontmatter.py` | CI `tier1` + `core` (dual-registered) | itself |
 | `config/ci-surfaces.yml` (2 registrations) | CI lane selection | unchanged; the file is not edited |
 | `tortoise/file_indexer.py` | `docs_miner`, `sdk`, `ingest` | **unchanged** — `tests/test_file_indexer.py` must stay green |
@@ -342,8 +342,10 @@ Run: `TORTOISE_TEST_CARVE_OUT=1 uv run --frozen python -m pytest tests/test_doc_
 
 4. `parse_frontmatter` on the dossier returns `aboutObjects` at its full raw length.
 5. `tests/test_file_indexer.py` untouched. The pins that actually OPEN these files were run on both
-   trees: the 4 git-free ones re-measure **identical** results at this head — `4 failed, 186 passed`
-   (190 collected). The 5th
+   trees: the 3 git-free ones re-measure **identical** results — `179 passed` (179 collected, no
+   failures) at this head. The `4 failed, 186 passed` (190 collected) figure this item carried was
+   the PRE-deletion four, one of which `#14924` deletes (`test_12184_shifted_cites.py`), so it is
+   not a reading of the set this item now names. The 4th
    (`test_entry_point_python_guard`) shells out to `git ls-files`, so it cannot run against main content
    in a scratch tree and is **not** claimed identical here; on this branch its contribution is 4 named
    pre-existing cases. The figures this item used to carry (`3 failed, 182 passed` either side; a
