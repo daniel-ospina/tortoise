@@ -303,9 +303,11 @@ spelling), and it **fails closed** when either record is absent, because `None =
 disable it — measured, before the fix.
 
 The event logs a run writes (`events*.jsonl` and their `.position` files) are ignored by this
-directory's `.gitignore` **by glob, at any `out/` depth** — verified with `git check-ignore` for
-`events.jsonl`, `events-readback.jsonl` and the not-yet-existing `events-probe.jsonl` /
-`events-turn.jsonl` — so following the recipe above does not leave untracked logs in the evidence tree,
+directory's `.gitignore` **by glob, at ANY depth below this directory** — not only under `out/`, so any
+future `TORTOISE_OUT` is covered — verified with `git check-ignore` for `events.jsonl`,
+`events-readback.jsonl` and the not-yet-existing `events-probe.jsonl` / `events-turn.jsonl`, and
+verified that no committed artifact is caught by the glob — so following the recipe above does not
+leave untracked logs in the evidence tree,
 and a future third handle is covered without touching the ignore file again.
 
 `out/` in **this** directory is the clean run's artifact set (`ingest-receipt.json`, `readback.json`,
