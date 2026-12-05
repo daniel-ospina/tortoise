@@ -332,7 +332,7 @@ _PIN_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[client\])?==\d+\.\d+\.\d+")
 def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose():
     """A prose copy of the pin is a copy no dependency tool updates (#15310).
 
-    RED before this change at THREE prose homes — the requirement line is the only
+    RED before this change at FOUR prose homes — the requirement line is the only
     place the literal may appear, and each of these carried a copy of the client's
     previous `fastmcp*` pin that the bump left behind (measured with this guard's
     own `_PIN_LITERAL` against the base):
@@ -341,7 +341,10 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
       `fastmcp==<the previous pin>` protocol version";
     * `docs/client-server-split.md` §4 — the dependency inventory;
     * `docs/architecture/11609-STRUCTURAL-BLOCKERS.md` — the root-pin citation that
-      scopes its FastMCP source quote.
+      scopes its FastMCP source quote;
+    * `tortoise/mcp_client.py:973` — the driver's stale pin comment, fixed by hand in
+      `fc524ff`. This one is why the file is in the scan set: it was the highest-
+      consequence home and the first cut of this guard could not see it.
 
     ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
     stale *citation* — text that points at a comment which no longer says what was
@@ -350,9 +353,11 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     change's history (`.github/dependabot.yml` quoted a comment the bump had rewritten)
     and is still uncaught, because a literal scan cannot see a citation. The third was
     also real, in `tortoise/mcp_client.py:973` — that file is now IN the scan set for
-    exactly that reason, so the residual is the files nobody has needed to touch yet,
-    not the one that already went stale. The scan set is what the rule covers; it is
-    not proof the tree is free of copies.
+    exactly that reason. The residual is therefore any file outside
+    `_PIN_PROSE_HOMES`, INCLUDING files this change touched (`CHANGELOG.md` is one) and
+    this test file's own comments, which carry the literal as an example — not "files
+    nobody has needed to touch yet". The scan set is what the rule covers; it is not
+    proof the tree is free of copies.
 
     The rule those files must state instead is version-free and NOT an equality
     claim: each dist owns its pin in its own `pyproject.toml`, and the two are not

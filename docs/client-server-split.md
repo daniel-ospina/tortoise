@@ -210,7 +210,8 @@ pattern as the engine's four-surface check).
 
 - **`ci.yml` → `client-build` job (every PR):** builds the client wheel via
   `client/build_client.sh`, runs the full acceptance gate
-  (`client/verify_client.sh` — clean-venv import + engine-dep checks), and
+  (`client/verify_client.sh` — clean-venv import + engine-dep checks + Gate 1b,
+  `client/verify_client_transport.py`), and
   verifies the wheel contains no engine modules. This is the per-PR guard
   that a future engine change can't leak into the client dist.
 - **`publish-pypi.yml` → `build-client` + `publish-client` jobs (tagged
