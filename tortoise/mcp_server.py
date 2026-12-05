@@ -10638,30 +10638,34 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception escaping a
-# request handler (demonstrated: ``anyio.BrokenResourceError`` when the session's
-# incoming-message stream was already broken) was ALSO answered with this exact
-# ``-32602`` / ``data: ""``, for a perfectly well-formed request, with no
-# validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2, AND ITS WIRE FORM
-# CHANGED -- so #15318 must be re-derived by measuring the NEW one, not by
-# looking for this signature. MEASURED on 2.3.0:
+# WHAT THIS CANNOT REACH (measured, not assumed): on v1, a non-validation
+# exception escaping a request handler (demonstrated: ``anyio.BrokenResourceError``
+# when the session's incoming-message stream was already broken) was ALSO answered
+# with this exact ``-32602`` / ``data: ""``, for a perfectly well-formed request --
+# the SDK's own defect, an internal failure reported as INVALID_PARAMS.
+#
+# ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2, AND ITS WIRE FORM CHANGED, so #15318
+# must be re-derived by measuring the NEW one rather than by looking for this
+# signature. MEASURED on 2.3.0: an internal failure is NOT reported as
+# INVALID_PARAMS any more.
 # ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` maps a
-# ``pydantic.ValidationError`` to the ``-32602`` / ``data: ""`` form AND passes an
-# ``MCPError`` through with its OWN ``ErrorData`` -- which can carry that same
-# ``-32602`` / ``data: ""`` signature, so "no validator involved" does not make
-# the signature validator-owned. Every OTHER exception returns ``None`` there and
-# the two request-agnostic sites answer differently from each other: the legacy
+# ``pydantic.ValidationError`` to the ``-32602`` / ``data: ""`` form and passes an
+# ``MCPError`` through with its OWN ``ErrorData`` (which can carry that same
+# signature, so "no validator involved" does not make the signature
+# validator-owned); every OTHER exception returns ``None`` there, and the two
+# request-agnostic sites then answer differently from each other -- the legacy
 # dispatcher emits ``code=0, message=str(e)`` and ``mcp/server/runner.py``'s
-# modern path emits ``-32603`` ``INTERNAL_ERROR``. The v1 session it was reproduced against is gone as
-# well (v2 deleted `BaseSession` / `_receive_loop` /
-# `ServerSession._handle_incoming`; `mcp/shared/session.py` does not exist), so
+# modern path emits ``-32603`` ``INTERNAL_ERROR``.
+#
+# The v1 session this was reproduced against is gone as well (v2 deleted
+# `BaseSession` / `_receive_loop` / `ServerSession._handle_incoming`;
+# `mcp/shared/session.py` does not exist), so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
-# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS and
-# fails loudly if the seam returns. Nothing here shows the transport can reach
-# that state, so whether it is client-visible on ``/mcp`` is unestablished. It is reported rather than papered over: there is no "member" to
-# name in that arm, and inventing one would be a lie. The underlying defect
-# there is the SDK's, not tortoise's -- an internal failure is reported as
-# INVALID_PARAMS.
+# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS and fails
+# loudly if the seam returns. Nothing here shows the transport can reach that
+# state, so whether it is client-visible on ``/mcp`` is unestablished. It is
+# reported rather than papered over: there is no "member" to name in that arm, and
+# inventing one would be a lie.
 #
 # The fix runs the SDK's OWN model for the ENVELOPE VERDICT, so an envelope is
 # never refused that the session would serve. That guarantee is pinned in
