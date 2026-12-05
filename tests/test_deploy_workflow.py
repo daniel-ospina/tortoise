@@ -12044,7 +12044,8 @@ def _logical_lines(text: str) -> list[str]:
     (`req_file.py: "%s line %s has --hash but no requirement, and will be
     ignored."`) and DROPS the hash. It then ABORTS, because pip's hash-checking
     mode turns on AUTOMATICALLY when any requirement carries a `--hash`
-    (`get_requirements`: `if not options.no_require_hashes and any(req.has_hash_options)
+    (`pip/_internal/cli/req_command.py::get_requirements`:
+    `if not options.no_require_hashes and any(req.has_hash_options)
     … options.require_hashes = True`), and every OTHER pin in this file is
     hashed — so the now-hashless requirement raises `HashMissing` and the image
     build FAILS. ⛔ Do not read "no `--require-hashes` on the command line" as
@@ -12288,8 +12289,9 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     `if: false`, returns all five premises `True` and `pin: 0.12.3` while the
     step can no longer fail the deploy (#15312 review round 3).
 
-    ⚠️ This covers the YAML-level ways only. A SHELL-level wrap (`if false; then
-    …; fi` around the body) leaves every key intact — that class is closed by
+    ⚠️ This covers the YAML-level ways only — and by ALLOWLIST, so an unlisted
+    key is refused by default. A SHELL-level wrap (`if false; then …; fi` around
+    the body) leaves every key intact — that class is closed by
     `test_the_parity_step_can_actually_fail` below, which runs the body.
 
     ⛔ The JOB's own `if:` is deliberately NOT asserted against: `deploy-api`
@@ -12304,31 +12306,41 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "gate is inert and requirements.txt can drift from uv.lock again "
         "(#15312's shape)"
     )
-    assert "if" not in step, (
-        "the `parity` step carries an `if:` — the step is SKIPPED on the "
-        "condition it names, and every text premise above still passes, so the "
-        "gate can be switched off without deleting a line of it"
+    # ⛔ AN ALLOWLIST, NOT A LIST OF REFUSALS (#15312 review rounds 3-6).
+    #
+    # Every attempt to enumerate the "silencer" keys found the next one, one per
+    # review round, and each is a category-A bypass — the step stops gating while
+    # every text premise, the uv pin and the body test stay green:
+    #
+    #   `continue-on-error: true`  the step cannot fail the deploy
+    #   `if: false`                the step is SKIPPED
+    #   `shell: 'echo {0}'`       nothing is handed to a shell; exits 0
+    #   `working-directory: /x`   it reads ANOTHER tree's requirements/uv.lock
+    #                             (measured: a decoy trio made the gate exit 0
+    #                             over an injected pin absent from uv.lock)
+    #
+    # The body test cannot cover this class BY CONSTRUCTION: it runs the script
+    # itself, under its own `cwd`, so it never sees how GitHub launches the step.
+    # So the DEFAULT is refuse: the step may carry only `name`, `id` and `run`.
+    # ⛔ A key added here is a deliberate change to what this guard protects —
+    # update this set IN THE SAME COMMIT and say why, rather than widening it to
+    # make a red go away. A false block on a new key is loud and one line to fix;
+    # an unlisted silencer is silent, which is the trade this guard exists for.
+    unexpected = sorted(set(step) - {"name", "id", "run"})
+    assert not unexpected, (
+        f"the `parity` step carries key(s) {unexpected} beyond `name`/`id`/`run` "
+        "— the allowlist exists because each unlisted key was a one-line way to "
+        "stop the gate without deleting it: `continue-on-error` (cannot fail), "
+        "`if` (skipped), `shell` (never runs the script), `working-directory` "
+        "(reads another tree), `env` (substitutes another project/lock). If the "
+        "new key cannot silence the step, add it to the set in the same commit "
+        "and say why in the message"
     )
     assert "continue-on-error" not in job, (
         f"the `parity` step's job ({job_name!r}) carries `continue-on-error` — "
         "that silences every step in it, including the parity gate, while all "
         "of the text premises above stay TRUE"
     )
-    # ⛔ A STEP-LEVEL `shell:` IS A ONE-LINE SILENCER (#15312 review round 5,
-    # P1). It does not delete or wrap the body — it changes how GitHub launches
-    # it, so `shell: 'echo {0}'` exits 0 having run nothing while every text
-    # premise, the YAML keys and the body test all stay green (the body test
-    # runs the script itself under bash, so by construction it cannot see this).
-    # A custom BASH template (`bash -eo pipefail {0}`) is legitimate and stays
-    # allowed; the check is on the program, not on the template's spelling.
-    custom_shell = step.get("shell")
-    if custom_shell is not None:
-        assert str(custom_shell).split()[0] == "bash", (
-            f"the `parity` step overrides `shell:` to {custom_shell!r} — a "
-            "template whose program is not `bash` (e.g. `echo {0}`) never runs "
-            "the gate and exits 0, while the text premises and the body test "
-            "both stay green. Use a `bash … {0}` template, or drop `shell:`"
-        )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
