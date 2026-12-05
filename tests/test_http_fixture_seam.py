@@ -6,9 +6,10 @@ It is the one assertion rescued from `tests/test_8920_harness_pointer.py` when t
 removed with the rest of the documentation-measuring pins (the #8920 pointer-resolution family:
 it graded `tests.<module>.<symbol>` spellings written into production comments and docstrings,
 and red whenever code moved). This test is NOT of that kind — it grades no prose, no `path:LINE`
-citation and no word count. It asserts a code-shape invariant by NAME (the repo's own standard,
-`docs/architecture/S2-DECISION-SEAM.md:503`): the helper is DEFINED exactly once, its consumers
-IMPORT it, and each named fixture CALLS it.
+citation and no word count. It asserts a code-shape invariant by NAME (the repo's own standard in
+`docs/architecture/S2-DECISION-SEAM.md`, the "assertions by NAME" rule: never by line number, and
+never by row ordinal — which is why that rule is cited here by name and not by `:line`): the helper
+is DEFINED exactly once, its consumers IMPORT it, and each named fixture CALLS it.
 
 THE DEFECT IT PINS
 ------------------

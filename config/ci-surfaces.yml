@@ -199,7 +199,7 @@ version: 1
 # `tests/test_13634_9063_pointer_resolves.py` (0.4 s) leave with the documentation-measuring
 # pins, and `tests/test_http_fixture_seam.py` joins on `core` at the flat
 # `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and NOT
-# a reading); no existing weight is re-cut. Net -0.3 s of pool weight did not move either
+# a reading); no existing weight is re-cut. Net +0.3 s of pool weight did not move either
 # `est_seconds` figure — the bins re-pack from `seven at 794.4 / five at 794.5` to
 # `four at 794.4 / eight at 794.5`, the worst shard stays on the same 27 m watchdog, and the
 # headroom ratio is unmoved at 2.04. ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK states the head it
@@ -226,7 +226,8 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta moves a bin by +0.2 s and that reading is stated ONCE above. ⛔ THIS CLAUSE IS GRADED BY
+# delta; the +0.2 s re-pack is `#15316`'s and the +0.3 s of pool weight above is this delta's, so
+# neither figure is restated here. ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
@@ -340,7 +341,7 @@ version: 1
 # tree with the verb rather than carried, which is why
 # they read `four at 794.4 / eight at 794.5` here against `origin/main`'s `seven at 794.4 /
 # five at 794.5` — each measured with the verb rather than one of them restated from the other, and the
-# -0.3 s of net pool weight between them is this delta's two removals plus one addition — and the
+# +0.3 s of net pool weight between them is this delta's two removals plus one addition — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
