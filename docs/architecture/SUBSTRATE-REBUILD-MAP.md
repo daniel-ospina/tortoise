@@ -319,7 +319,7 @@ reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried ar
 DELETED, re-measured at this head: `mcp_server.py:4560` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
 `:Document` retirement prose is at `:4668` (both moved `+1` at `#15311`'s landing,
-`f234aa32d3`, one commit inside PR #15311 (merged at `8893cfacc4`), re-derived BY CONTENT rather than by adding a constant); `sdk.py:38132` is a
+`f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — re-derived BY CONTENT rather than by adding a constant); `sdk.py:38132` is a
 ``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 `:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;

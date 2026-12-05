@@ -52780,6 +52780,16 @@ async def backups_status(request: Request):
             # `last_poll_at` fresh. Published so the DR driver's scope gate can
             # require it instead of trusting a cached classification (#14981).
             "eligible_degraded": watcher_status.get("eligible_degraded"),
+            # #15104 (raised by this change's cycle-3 review): whether the
+            # `departed` keys in `per_team` were CERTIFIED by this poll or
+            # CARRIED from an earlier certified one because this poll's census
+            # could not support a claim. `eligible_degraded` exists for exactly
+            # this "an exclusion derived from a cached classification" hazard,
+            # and a carried population is the same shape — possibly hours old if
+            # the census has been unreadable for a while — so it is published on
+            # the same seam rather than left inferable. The DR driver labels the
+            # population `CONFIRMED` only when `departed_carried` is false.
+            "departed_carried": watcher_status.get("departed_carried"),
         },
         "driver": {"last_heartbeat_at": driver_hb.get("ran_at"), "age_minutes": driver_age_min},
         # #3944: the analytics heartbeat the external DR driver reads to detect

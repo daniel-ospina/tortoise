@@ -317,13 +317,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # would have re-staled the cite with nothing red — the exact class this table exists to close,
     # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
     # on the refusal statement the row quotes, re-derived by CONTENT at this head.
-    # ⛔ RE-POINTED AGAIN at `#14691`'s cycles: `fb509ff8dd` (+7), `0b3c359719` (+85),
-    # `fc0f7132c8` (+2), `79a5ba8207` (+15), `447389efef` (+3) carried the refusal from `:6049` to
-    # `:6161`, so the row names `:6161-6162`. Each delta is measured against that commit's FIRST
-    # PARENT — `9715181c7d` and the merge `03ece9f3bf` each measure `+0`, because the anchor was
-    # already at that height when they landed; naming them would have been a false provenance
-    # record (a review round measured exactly that). Re-derived BY CONTENT
-    # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`).
+    # ⛔ AND IT MOVED AGAIN at `#14691`'s CUMULATIVE net insertions (`74cd504f68`), `+112` carrying it
+    # `:6049-6050` -> `:6161-6162` — the move this PR exists to record. The five commits,
+    # `fb509ff8dd` (+7), `0b3c359719` (+85), `fc0f7132c8` (+2), `79a5ba8207` (+15), `447389efef` (+3),
+    # each measured against its FIRST PARENT — `9715181c7d` and the merge `03ece9f3bf` each measure
+    # `+0`, because the anchor was already at that height when they landed; naming them would have
+    # been a false provenance record. Re-derived BY CONTENT, never by adding 112:
+    # `grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`. The document's row
+    # and this token move TOGETHER, so a re-point of one alone reds.
     (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
@@ -432,10 +433,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
     # matches, so re-pointing the document alone reds here (`0x, not 1x`).
-    # ⛔ AND ONCE MORE at `#15311`'s landing (`f234aa32d3`, a commit inside PR #15311, merged at `8893cfacc4`), one line above both anchors, so the
-    # pair is `:4560`/`:4668` — re-derived BY CONTENT at this head. It had shipped red on `main`
-    # because nothing re-pointed it when that merge landed; the document and its second copy
-    # (`tests/test_substrate_map.py`) carry the same pair and are corrected in this same commit.
+    # ⛔ …AND BOTH MOVED A FURTHER +1 AT `#15311` (`f234aa32d3`), which adds a line above this block, so
+    # the pair is `:4560`/`:4668`. Re-derived BY CONTENT
+    # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
+    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
+    # why THIS row is edited together with the document: the token is what the uniqueness arm
+    # matches, so re-pointing the document alone reds here (`0x, not 1x`).
     (_SUBSTRATE, 'mcp_server.py:4560', "tortoise/mcp_server.py", 4560,
      '# prop named "error" must not suppress the onboarding observation.'),
     (_SUBSTRATE, '`:4668`', "tortoise/mcp_server.py", 4668,
