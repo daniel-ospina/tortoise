@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -3094,6 +3095,38 @@ def _definition_time_names(tree: ast.AST) -> set[int]:
     return marked
 
 
+def _deciding_call_lines(
+    source: str, accept: Callable[[ast.Call], bool],
+) -> set[int]:
+    """1-based lines of every ``accept``ed ``ast.Call`` in a **DECIDING** position.
+
+    ONE implementation for both cite rules (#15344 review): the reader arm and the
+    resolver arm differ only in WHICH call they accept, and two near-identical
+    walks are how the position rules drift apart while both look pinned.
+
+    A bare call statement (`_logger.debug(…)`, `print(…)`) is a SIDE EFFECT — it
+    reports the flag, it does not branch on it — and a definition-time call (a
+    decorator argument, a parameter default, an annotation, a class base) is
+    evaluated while the definition is built, so neither decides anything.
+    """
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    definition_time = _definition_time_names(tree)
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and accept(node)):
+            continue
+        if id(node) in definition_time:
+            continue
+        stmt: ast.AST | None = node
+        while stmt is not None and not isinstance(stmt, ast.stmt):
+            stmt = parent.get(stmt)
+        if isinstance(stmt, ast.Expr):
+            continue
+        lines.add(node.lineno)
+    return lines
+
+
 def _reader_call_lines(source: str) -> set[int]:
     """1-based lines on which *source* **DECIDES** with the warm-up flag reader.
 
@@ -3114,24 +3147,49 @@ def _reader_call_lines(source: str) -> set[int]:
     reader CALLED INSIDE A LAMBDA BODY (`h = lambda: _embedder_warmup_enabled()`)
     counts, because its nearest statement is the assignment.
     """
-    tree = ast.parse(source)
-    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    definition_time = _definition_time_names(tree)
-    lines: set[int] = set()
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and _called_name(node.func) == _WARMUP_READER):
-            continue
-        if id(node) in definition_time:
-            continue
-        stmt: ast.AST | None = node
-        while stmt is not None and not isinstance(stmt, ast.stmt):
-            stmt = parent.get(stmt)
-        if isinstance(stmt, ast.Expr):
-            # A bare call statement is a SIDE EFFECT (a log, a print, a warm-up): it
-            # reports the flag, it does not branch on it.
-            continue
-        lines.add(node.lineno)
-    return lines
+    return _deciding_call_lines(
+        source, lambda node: _called_name(node.func) == _WARMUP_READER
+    )
+
+
+def _passes_the_flag_name(call: ast.Call) -> bool:
+    """True when this call hands the flag's NAME on as a string literal.
+
+    `env_flag("TORTOISE_EMBEDDER_WARMUP", True)` is the resolver's read; any other
+    resolver spelling (`os.getenv("TORTOISE_EMBEDDER_WARMUP")`) is accepted too,
+    because the arm cannot tell one resolution contract from another and does not
+    try to. The needles are read from `_READER_NEEDLE` so a rename of the variable
+    cannot leave this list silently stale.
+    """
+    needles = frozenset(_READER_NEEDLE.values())
+    return any(
+        isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value in needles
+        for arg in call.args
+    )
+
+
+def _flag_read_call_lines(source: str) -> set[int]:
+    """1-based lines on which *source* **DECIDES** by passing the flag's NAME on.
+
+    THE RESOLVER'S OWN CITE NEEDS THIS RULE, and `_reader_call_lines` cannot serve
+    it. That cite's named symbol IS the definition (`def _embedder_warmup_enabled`),
+    so there is no call site inside the span to find — the import/comment rule that
+    closes a ROTTED reader cite would find nothing to accept on a CORRECT resolver
+    span. What the resolver actually does is hand the variable's name to the
+    declared truthy contract, so THAT call is the deciding read here.
+
+    Without this the resolver cite was needle-only, and the needle sits on the
+    `def` line: a resolver whose body stopped reading the flag altogether — a
+    docstring and a constant — stayed green while the runbook went on telling an
+    operator that the cite points at the code that decides what the flag is
+    (#15344 review, class 2 on the fifth reader-facing cite).
+
+    Position rules are `_deciding_call_lines`': a call in a DECIDING position
+    (`return …`, `if …`, an assignment) counts; a bare call statement and a
+    definition-time call do not. Residual, stated: a call in a deciding position
+    that still only reports is not distinguishable, exactly as on the reader arm.
+    """
+    return _deciding_call_lines(source, _passes_the_flag_name)
 
 
 _SHELL_PRINT_WRAPPERS = frozenset(
@@ -3199,9 +3257,12 @@ def _deciding_shell_lines(lines: list[str]) -> str:
     each satisfied the needle while gating nothing. Dropped here: comment lines, and
     a print at LINE START in any of those spellings (`_print_verb_of`).
 
-    Residual, stated: a print that is not at line start (`… && echo …`,
-    `if …; then echo …; fi`, `{ echo …; }`) or that is a different command
-    (`cat <<< "$NAME"`, `logger "$NAME"`) still satisfies the needle — the arm has
+    Residual, stated: a print behind a wrapper this arm does not KNOW (`timeout 30
+    echo …`, `setsid echo …`, `bash -c 'echo …'`, a leading `!`) still satisfies the
+    needle — the wrapper set above is CLOSED, and so is the list of places the scan
+    looks; a print that is not at line start (`… && echo …`, `if …; then echo …; fi`,
+    `{ echo …; }`) or that is a different command (`cat <<< "$NAME"`,
+    `logger "$NAME"`) is the same shape. The arm has
     no shell parser, and no cited line is one of those today. So does a TRAILING
     comment on a line of code (`local _x=1  # NAME`): only whole-line comments are
     dropped, because stripping a trailing `#` needs the quoting rules this arm does
@@ -3226,12 +3287,16 @@ def _assert_every_citation_reads_the_flag(
     stays, so re-pointing it at another artifact is a marker change rather than a
     second implementation.
 
-    TWO rules, because the needle alone was a false PASS (#15335): the cited span
-    must NAME the reader (the substring) **and**, when the cite names a reader
-    that is not the reader's own definition, the span must CALL it. The runbook
+    THREE rules, because the needle alone was a false PASS (#15335): the cited span
+    must NAME the reader (the substring); a cite that names a READER — anything but
+    the resolver's own definition — must CALL it; and the RESOLVER's own cite, which
+    cannot contain a call site, must contain the read the resolver performs (the
+    flag's name handed to a resolver as a literal). The runbook
     publishes exactly that guarantee to operators — "an import or a comment that
     spells the identifier is not a flag read" — and it was not true until this
-    arm required the call: both shapes passed the needle.
+    arm required the call: both shapes passed the needle. The resolver arm exists
+    because the needle on its `def` line kept a body that stopped reading the flag
+    green (#15344 review).
     """
     # Non-vacuity: a parser that found nothing would clear every assertion below.
     assert len(cites) >= 8, f"{artifact}: the reader list's citations could not be read: {cites}"
@@ -3281,19 +3346,52 @@ def _assert_every_citation_reads_the_flag(
         # position that still only reports is not distinguishable. No cited line is
         # any of those today; `_reader_call_lines` states the aliased/`getattr`
         # over-block, which fails CLOSED.
-        if fname.endswith(".py") and symbol != _READER_NEEDLE[fname]:
-            if fname not in call_lines_by_file:
-                call_lines_by_file[fname] = _reader_call_lines(path.read_text())
-            assert any(lo <= n <= hi for n in call_lines_by_file[fname]), (
-                f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol}, and it MENTIONS "
-                f"{_READER_NEEDLE[fname]} — but no line in that span makes a "
-                f"DECIDING call to it (by bare or dotted name; a bare log/print "
-                f"line reports the flag, it does not branch on it). An import, a "
-                f"docstring that spells the identifier is not a flag read "
-                f"(#15335), so the cite points a reader of {artifact} at code that "
-                f"does not do what the sentence says. "
-                f"Cited lines: {span[:300]!r}"
+        if fname.endswith(".py"):
+            # TWO Python rules, one per KIND of cite, and the definition is not
+            # exempt (#15344 review):
+            #   * a cite naming a READER must span a deciding call to it;
+            #   * a cite naming the RESOLVER — the definition itself — must span the
+            #     read the resolver performs, because there is no call site inside a
+            #     `def` to find. Leaving that one needle-only let a body that stopped
+            #     reading the flag stay green while the runbook still promised the
+            #     cite lands on the code that decides what the flag is.
+            resolver = (
+                fname == "embeddings.py"
+                and symbol == _READER_NEEDLE[fname]
+                and lo >= _resolver_definition_span()[0] and hi <= _resolver_definition_span()[1]
             )
+            if resolver:
+                key = f"{fname}::resolver"
+                if key not in call_lines_by_file:
+                    call_lines_by_file[key] = _flag_read_call_lines(path.read_text())
+                assert any(lo <= n <= hi for n in call_lines_by_file[key]), (
+                    f"{artifact}: {fname}:{lo}-{hi} is cited as the flag resolver "
+                    f"({symbol}), and it MENTIONS {_READER_NEEDLE[fname]} — but no "
+                    f"line in that span DECIDES by passing the flag's name on (a "
+                    f"deciding call carrying "
+                    f"{sorted(_READER_NEEDLE.values())!r} as a literal — "
+                    f"`return env_flag(\"…\", True)` today; a bare log/print line "
+                    f"reports the flag, it does not resolve it). A resolver whose "
+                    f"body stopped reading the variable still satisfies the needle "
+                    f"on its `def` line, so without this rule the cite would point "
+                    f"a reader of {artifact} at code that does not do what the "
+                    f"sentence says (#15344 review). "
+                    f"Cited lines: {span[:300]!r}"
+                )
+            elif symbol != _READER_NEEDLE[fname]:
+                key = fname
+                if key not in call_lines_by_file:
+                    call_lines_by_file[key] = _reader_call_lines(path.read_text())
+                assert any(lo <= n <= hi for n in call_lines_by_file[key]), (
+                    f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol}, and it MENTIONS "
+                    f"{_READER_NEEDLE[fname]} — but no line in that span makes a "
+                    f"DECIDING call to it (by bare or dotted name; a bare log/print "
+                    f"line reports the flag, it does not branch on it). An import, a "
+                    f"docstring that spells the identifier is not a flag read "
+                    f"(#15335), so the cite points a reader of {artifact} at code that "
+                    f"does not do what the sentence says. "
+                    f"Cited lines: {span[:300]!r}"
+                )
         # NAME↔NUMBER: the cited line must sit inside the function named for it.
         # Without this, a swap between two byte-identical gate lines
         # (`if not _embedder_warmup_enabled():`) passes the needle check.
@@ -3372,7 +3470,13 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         '    case "${_flag,,}" in',
     ]
     deciding = _deciding_shell_lines(shell_span)
-    assert deciding.splitlines() == shell_span[20:]
+    # …the retained pair is selected by VALUE, not by an index into the fixture: an
+    # extra dropped shape above them is a legitimate extension of the surface this
+    # test covers, and a positional slice would red for that edit rather than for a
+    # behaviour change (#15344 review).
+    assert deciding.splitlines() == [
+        ln for ln in shell_span if "_flag" in ln
+    ]
     assert "TORTOISE_EMBEDDER_WARMUP" in deciding
     # A span of comments and prints alone carries NO read: that is the hole the review
     # rounds measured, and it must stay shut.
@@ -3398,29 +3502,120 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
             "the residual this arm states has changed: an in-line print now decides, so "
             "the runbook sentence and the docstring must be updated with it"
         )
+    # (3) The RESOLVER rule (#15344 review): the definition's own cite cannot use the
+    # reader rule (there is no call site inside a `def`), so it is held to the read
+    # the resolver performs — a DECIDING call carrying the flag's NAME as a literal.
+    # Without it the needle on the `def` line let the body stop reading the variable.
+    assert _flag_read_call_lines('return env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines('return os.getenv("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
+    assert _flag_read_call_lines('x = env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines("return True\n") == set()
+    assert _flag_read_call_lines('return "TORTOISE_EMBEDDER_WARMUP"\n') == set()
+    assert (
+        _flag_read_call_lines('_logger.debug("%r", env_flag("TORTOISE_EMBEDDER_WARMUP", True))\n')
+        == set()
+    )
+    assert (
+        _flag_read_call_lines("def g(x=env_flag('TORTOISE_EMBEDDER_WARMUP', True)):\n    pass\n")
+        == set()
+    )
+    # …and it is non-vacuous on the SHIPPED resolver: the read it does is found.
+    real_resolver = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
+    lo, hi = _resolver_definition_span()
+    assert _flag_read_call_lines(real_resolver) & set(range(lo, hi + 1)), (
+        "the shipped resolver has no deciding read of the flag inside its own "
+        "definition — either the cite rule below is checking nothing, or the "
+        "resolver was rewritten and the runbook sentence must be re-derived"
+    )
 
 
-def test_the_arm_CONSULTS_both_cite_rules(monkeypatch):
-    """The two rules must be REACHED by the arm, not merely correct in isolation.
+def _cite_tree(tmp_path: Path, embeddings_text: str | None = None) -> Path:
+    """A temp `REPO_ROOT` carrying the REAL cited files, optionally mutated.
 
-    #15344 review round 6 measured the gap: deleting both rule bodies from
-    `_assert_every_citation_reads_the_flag` left the whole suite green, because the
-    unit test above pins the HELPERS and nothing pinned the arm's use of them. A
-    gate whose rules can be unhooked without a red is not a gate. Each arm below
-    replaces one helper with a stub that finds nothing and requires the checker to
-    fail — so a revert of either rule reds here.
+    The cited files are copied verbatim — or with a SAME-LENGTH mutant of the
+    resolver — so every other cite in the runbook list still resolves and an
+    arm-level probe reds on the ONE rule it mutates rather than on a shifted line
+    number that a shorter file would cause.
+    """
+    root = tmp_path / "repo"
+    (root / "tortoise").mkdir(parents=True)
+    for rel in ("tortoise/embeddings.py", "tortoise/hosted_api.py", "entrypoint.sh"):
+        text = (REPO_ROOT / rel).read_text()
+        if rel == "tortoise/embeddings.py" and embeddings_text is not None:
+            text = embeddings_text
+        (root / rel).write_text(text)
+    return root
+
+
+def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
+    """Every rule must be REACHED by the arm, not merely correct in isolation.
+
+    #15344 review round 6 measured the gap this closes: deleting BOTH rule bodies
+    from `_assert_every_citation_reads_the_flag` left the whole suite green, because
+    the unit test above pins the HELPERS and nothing pinned the arm's USE of them —
+    a gate whose rules can be unhooked without a red is not a gate. Round 7 then
+    measured the same shape one rule further: the resolver's own cite was
+    NEEDLE-ONLY, so its rule was unhookable by construction.
+
+    Each probe below is the ROTTED ARTIFACT that rule exists to refuse — a re-pinned
+    cite, a resolver that stopped reading — fed through the real checker, never a
+    named helper replaced by a stub. A stub reds on a helper RENAME (the shape-pin
+    the repo's test rule rejects); a rotted artifact reds only on a behaviour change.
     """
     module = sys.modules[__name__]
     cites = _embedder_warmup_runbook_citations()
 
-    monkeypatch.setattr(module, "_deciding_shell_lines", lambda _lines: "")
-    with pytest.raises(AssertionError, match="do not read it"):
+    # (0) CONTROL: the shipped cites pass on the shipped tree, so the probes below
+    # cannot be satisfied by an arm that refuses everything.
+    _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
+
+    # (1) THE READER RULE: entry 4's cite re-pointed at the IMPORT that sits above
+    # the real `elif` (the shape #15335 was filed for), through the real resolver
+    # tree so the red can only come from the CALL rule.
+    reader_cites = [
+        (fn, 3717, 3721, sym) if (fn, lo) == ("hosted_api.py", 3747) else (fn, lo, hi, sym)
+        for fn, lo, hi, sym in cites
+    ]
+    assert reader_cites != cites, (
+        "the runbook no longer cites hosted_api.py:3747 — the probe is stale and "
+        "proves nothing about the CALL rule"
+    )
+    with pytest.raises(AssertionError, match="makes a DECIDING call"):
+        _assert_every_citation_reads_the_flag(reader_cites, "docs/infra-runbook.md")
+
+    # (2) THE RESOLVER RULE: the resolver's body stops reading the flag. The mutant is
+    # SAME-LENGTH on purpose, so every other cite still resolves and the arm must red
+    # on the resolver cite alone — before this rule it stayed green on the `def`
+    # line's needle and the runbook went on promising the cite lands on the code that
+    # decides what the flag is.
+    real = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
+    mutant = real.replace(
+        'return env_flag("TORTOISE_EMBEDDER_WARMUP", True)',
+        "return True  # no longer reads the flag",
+        1,
+    )
+    assert mutant != real, "the shipped resolver's read moved — the probe is stale"
+    assert len(mutant.splitlines()) == len(real.splitlines()), (
+        "the mutant must not shift lines, or it would red the OTHER cites and prove "
+        "nothing about the resolver rule"
+    )
+    monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, mutant))
+    with pytest.raises(AssertionError, match="DECIDES by passing the flag's name on"):
         _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
     monkeypatch.undo()
 
-    monkeypatch.setattr(module, "_reader_call_lines", lambda _src: set())
-    with pytest.raises(AssertionError, match="makes a DECIDING call"):
-        _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
+    # (3) THE SHELL RULE: the shell cite re-pointed at the diagnostic `echo` beneath
+    # the real `case` dispatch — a line that MENTIONS the variable and reads nothing.
+    shell_cites = [
+        (fn, 446, 446, sym) if fn == "entrypoint.sh" else (fn, lo, hi, sym)
+        for fn, lo, hi, sym in cites
+    ]
+    assert shell_cites != cites, (
+        "the runbook no longer cites entrypoint.sh — the probe is stale and proves "
+        "nothing about the shell rule"
+    )
+    with pytest.raises(AssertionError, match="do not read it"):
+        _assert_every_citation_reads_the_flag(shell_cites, "docs/infra-runbook.md")
 
 
 def test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers():

@@ -4797,12 +4797,16 @@ operator who read the line above as "CI defends this" would never run it.
 > only report the flag; entry 5 is a shell read (`_flag` assigned from the variable, then dispatched by `case`
 > on it), so it is held to the needle on lines that neither comment on it nor print it at line start
 > (optionally behind leading `NAME=value` assignments, a wrapper — `command`/`builtin`/`exec`/`sudo`/`env`/
-> `nohup`/`nice`/`time`, **with or without its own options** — or any path). A span that only spells the
+> `nohup`/`nice`/`time`, **with or without its own options** — or any path). The resolver's own cite (the
+> `def`) has no call site inside it, so it is held to the read the resolver performs — the flag's name passed
+> to a resolver as a literal — which is why a resolver that stopped reading the variable reds instead of
+> passing on its `def` line's name. A span that only spells the
 > variable in a comment, an import, a log line or an `echo` no longer satisfies the arm (#15335).
 > Residual, on both arms — named so it cannot be read as a stronger promise than the code makes: a line that
 > mentions the variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes
 > the needle; so does a shell print that is not at line start (`… && echo …`, `if …; then echo …; fi`,
-> `{ echo …; }`) or that is another command (`cat <<<`, `logger`), and a TRAILING comment on a line of code
+> `{ echo …; }`) or that is another command (`cat <<<`, `logger`), one behind a wrapper **outside the closed
+> set above** (`timeout`, `setsid`, `bash -c`, a leading `!`), and a TRAILING comment on a line of code
 > (only whole-line comments are dropped); and on the Python arm a call inside a
 > LAMBDA BODY counts, a deciding-position call that only reports is not distinguishable, and an
 > aliased/`getattr` dispatch over-blocks (fail-closed).
