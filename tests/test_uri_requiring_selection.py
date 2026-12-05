@@ -742,7 +742,7 @@ def test_docs_only_early_return_subtracts_the_lane() -> None:
 
 def test_slow_lane_subtracts_the_lane() -> None:
     """The test-slow legs get an EMPTY `TORTOISE_DB_URI` on a tier-2 PR too (not
-    an unset one — `python-ci.yml:1393-1399` writes `URI=""` into `$GITHUB_ENV`,
+    an unset one — `python-ci.yml:2528-2543` writes `URI=""` into `$GITHUB_ENV`,
     the same shape as the fast job), so a relocated
     `uri_requiring` file must not reach them.
 
