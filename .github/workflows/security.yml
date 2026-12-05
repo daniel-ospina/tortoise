@@ -227,8 +227,15 @@ jobs:
           # orphaned objects — so after a force-push `github.event.before` is absent from the
           # clone. Refusing there would RED `main` for a legitimate force-push, with a message
           # that reads like the gate working. Ask for the object explicitly, and if it still will
-          # not resolve, DEGRADE to the tip form: the pushed commit itself is always present, and
-          # scanning it is the honest answer to "does this push introduce a secret". Only a
+          # not resolve, DEGRADE to the tip form: the pushed commit itself is always present.
+          # ⛔ WHAT THAT COSTS, stated here rather than left to be discovered: this scans the pushed
+          # commit ONLY. Commits the push REWINDS PAST, and the intermediate commits of a rewritten
+          # branch, are NOT read on this path — measured: a two-commit force-push whose first commit
+          # introduces a key and whose tip removes it scans `0 commits`, `no leaks found`, rc=0,
+          # while the same range scanned whole reports the leak. The trade is taken because the
+          # alternative is a permanent RED on `main` for a legitimate force-push, with a message
+          # that reads like the gate working — and because push protection still covers provider
+          # patterns (GitHub secret scanning) before the push is accepted at all. Only a
           # pull_request base that is missing stays a refusal — there the base is fixed by the
           # event and a silent downgrade would change what was asked for.
           if [ "$revision_range" = 1 ] && [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ]; then
@@ -326,6 +333,19 @@ jobs:
           fi
           if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaks.toml" 2>/dev/null; then
             git show "${config_base}:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml"
+            # ⛔ A POLICY THAT CANNOT FIRE IS A PERMANENTLY BLIND GATE, and the base copy is
+            # applied VERBATIM: a supplied config REPLACES the embedded rule set unless it carries
+            # `[extend] useDefault = true` or defines its own rules, and gitleaks says nothing at
+            # this log level. Measured with the pinned binary: a base `.gitleaks.toml` holding only
+            # `title = "repo"` scanned a commit that adds a real AWS key as
+            # `no leaks found`, rc=0 — and because the PR that ADDS such a config is itself scanned
+            # with defaults (its own copy is moved aside), it lands green and every later PR is
+            # blind. So refuse a policy that cannot fire. `path =` counts: an `[extend] path`
+            # names another rule source.
+            if ! grep -qE '^[[:space:]]*(useDefault[[:space:]]*=[[:space:]]*true|\[\[rules\]\]|\[rules\]|path[[:space:]]*=)' "$RUNNER_TEMP/gitleaks.toml"; then
+              echo "::error::the base .gitleaks.toml at ${config_base} neither extends the default rule set nor defines any rules — applying it would run the scan with ZERO rules and report 'no leaks found' over anything. Add '[extend] useDefault = true' (or your own [[rules]]) to it in a separate PR."
+              exit 1
+            fi
             export GITLEAKS_CONFIG="$RUNNER_TEMP/gitleaks.toml"
             echo "scanning with the .gitleaks.toml at ${config_base} (the policy BEFORE this change, never the checked-out copy)"
           else
@@ -334,20 +354,20 @@ jobs:
           if [ -e .gitleaks.toml ]; then
             mv .gitleaks.toml "$RUNNER_TEMP/checked-out.gitleaks.toml"
           fi
-          # ⛔ THE IGNORE FILE IS THE SAME BYPASS ONE FILE OVER, and closing only the config half
-          # left it wide open: v8.30.1 loads `<cwd>/.gitleaksignore` AND `<source>/.gitleaksignore`
-          # unconditionally (`cmd/root.go:311-318`; `-i` defaults to `.`), and
-          # `detect/detect.go:712-731` drops every finding whose `file:rule:line` (or
-          # `commit:file:rule:line`) fingerprint is in that set. So a change that adds
-          # `.gitleaksignore` saying `leak.txt:aws-access-token:1` turned a REAL finding into
-          # `no leaks found`, rc=0 — measured, not theorised.
-          # Two halves again: honour the BASE's ignore file by copying it beside the config and
-          # pointing `-i` at that DIRECTORY (an explicit path, so nothing in the checkout is
-          # consulted), then move the checkout's copy aside — required because
-          # `root.go:317` reads `<source>/.gitleaksignore` regardless of `-i`.
+          # ⛔ THE POLICY IS NOT ONLY `.gitleaks.toml`. `gitleaks git` ALSO reads a
+          # `.gitleaksignore` (fingerprints to skip) and, by default, honours an inline
+          # `# gitleaks:allow` comment. Both are policy carriers a change can edit in its own
+          # checkout, so the `.toml` half above closes only one of three doors.
+          # Measured on the pinned binary (8.30.1): a two-commit branch whose second commit adds
+          # `.gitleaksignore` holding the FIRST commit's fingerprint scans rc=0 `no leaks found`
+          # with `--all`-style defaults, and rc=1 on the same range once the file is removed.
+          # The ignore path defaults to `.` = this checkout, so point it somewhere the change
+          # cannot write: $RUNNER_TEMP, holding the BASE's ignore file when it has one — and
+          # because `root.go:317` reads `<source>/.gitleaksignore` regardless of `-i`, the
+          # checkout's copy is moved aside as well.
           if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaksignore" 2>/dev/null; then
             git show "${config_base}:.gitleaksignore" > "$RUNNER_TEMP/.gitleaksignore"
-            echo "honouring the .gitleaksignore at ${config_base} (the policy BEFORE this change)"
+            echo "scanning with the .gitleaksignore at ${config_base} (the policy BEFORE this change)"
           fi
           if [ -e .gitleaksignore ]; then
             mv .gitleaksignore "$RUNNER_TEMP/checked-out.gitleaksignore"

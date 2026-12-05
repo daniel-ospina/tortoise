@@ -7,9 +7,10 @@ ids whose whole purpose is to fire the day the guarded construct reappears. Both
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-EIGHT behaviours, so nine tests (the #15256 granularity rule: one test per functionality, at the
+EIGHT behaviours, so ten tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
-Two behaviours take two tests each because their claims are graded by different mechanisms:
+Behaviour 7 takes two tests and behaviour 5 takes three, because their claims are graded by
+different mechanisms:
 behaviour 5 asserts both which asset/digest is chosen per architecture AND that a wrong digest makes
 the STEP fail (a recording stub cannot prove the second — it stays green when `sha256sum -c` is
 discarded), and behaviour 7 asserts both that the scan never takes its allowlist from the change it
@@ -65,7 +66,12 @@ silently discard the repository's allowlist — the false-block half).
    run still reports an ordinary green (`scanned N commit(s)`, exit 0, the "using existing gitleaks
    config" line being `Debug()`). The step now applies the BASE's config when there is one and
    moves the checked-out copy aside otherwise; both halves are graded, because a fix that only
-   moves it aside would silently discard a repository allowlist.
+   moves it aside would silently discard a repository allowlist. A policy that cannot FIRE is
+   refused too: a base config with neither `[extend] useDefault` nor its own rules replaces the
+   embedded rule set with nothing, so the gate would be permanently blind and silently green.
+8. **Neither the ignore file nor the diff can be read from the change.** The other two carriers:
+   `.gitleaksignore` (fingerprints to skip, loaded from BOTH the cwd and the source) and
+   `.gitattributes` (`binary`/`-diff` makes `git log -p` emit no hunk, so the file is never read).
 
 Hermetic: no network, no database, no lane — `git`, `bash` and `ruff`.
 """
@@ -140,6 +146,10 @@ BASE_IGNORE = "fixtures/known-key.txt:aws-access-token:1\n"
 #: The planted "secret", assembled from two halves so this FIXTURE cannot match the real scan's
 #: rules while still being a plausible key to the stub.
 AWS_FIXTURE = "AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU"
+
+#: A config that defines NO rules and does not extend the defaults: applied verbatim it replaces
+#: gitleaks' embedded rule set with an empty one, so the scan runs blind and green forever.
+RULELESS_CONFIG = 'title = "repo policy"\n'
 
 BASE_CONFIG = """[extend]
 useDefault = true
@@ -442,9 +452,12 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
         # The repo's OWN ignore policy, landed BEFORE this change.
         (repo / IGNORE_NAME).write_text(BASE_IGNORE, encoding="utf-8")
         _git(repo, "add", "a.txt", IGNORE_NAME)
-    elif where == "unreachable":
-        # The parent of the pushed commit carries the policy; `before` will not resolve.
-        (repo / ALLOWLIST_NAME).write_text(BASE_CONFIG, encoding="utf-8")
+    elif where in {"unreachable", "rulesless"}:
+        # The parent of the pushed commit carries the policy (`before` will not resolve), or — for
+        # "rulesless" — the base carries a config that can detect NOTHING.
+        (repo / ALLOWLIST_NAME).write_text(
+            BASE_CONFIG if where == "unreachable" else RULELESS_CONFIG, encoding="utf-8"
+        )
         _git(repo, "add", "a.txt", ALLOWLIST_NAME)
     else:
         _git(repo, "add", "a.txt")
@@ -736,11 +749,34 @@ def test_neither_the_ignore_file_nor_the_diff_can_be_read_from_the_change(
     #    is never reached and the repo policy silently degrades to gitleaks' defaults (the rewind
     #    arm's sibling line is pinned by the policy test; this one is pinned here).
     _proc, policy, _repo, runner_temp = _run_scan_with_config(tmp_path / "gone", where="unreachable")
-    assert "policy=NONE" not in policy, (
+    assert policy[0] != "NONE", (
         "with `before` unresolvable the scan fell back to gitleaks' built-in defaults instead of "
         "the pushed commit's parent policy"
     )
     assert (runner_temp / "gitleaks.toml").read_text(encoding="utf-8") == BASE_CONFIG
+
+
+def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
+    """A policy the base applies verbatim can be EMPTY, and an empty policy is a permanent green.
+
+    A supplied config REPLACES gitleaks' embedded rule set unless it extends the defaults or
+    defines its own rules — and at this log level gitleaks says nothing, so the run reports
+    `no leaks found`, exit 0, over a real key. The PR that lands such a config is scanned with
+    defaults (its own copy is moved aside), so it lands green and every later PR is blind. The
+    scan therefore refuses a base policy that cannot fire. Measured on the pinned binary: with
+    `title = "repo"` as the whole policy, a commit adding a real AWS key scans clean.
+    """
+    proc, _policy, _repo, runner_temp = _run_scan_with_config(tmp_path / "blind", where="rulesless")
+    assert proc.returncode != 0, (
+        "a base config that defines no rules was applied verbatim, leaving the scan with zero "
+        "rules — it reports 'no leaks found' over anything, forever"
+    )
+    assert "ZERO rules" in proc.stdout, (
+        f"the refusal did not say the policy could not fire:\n{proc.stdout}"
+    )
+    assert not (runner_temp / "gitleaks.argv").exists(), (
+        "gitleaks still ran with a policy that cannot detect anything"
+    )
 
 
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)
