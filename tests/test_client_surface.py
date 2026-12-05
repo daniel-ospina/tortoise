@@ -560,7 +560,7 @@ def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
     assert not defects, "\n".join(defects)
 
 
-def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens():
+def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_path):
     """Non-vacuity on an injected table AND injected wording.
 
     Without this, a `_pin_defects` that grew an early `return []` would let the
@@ -620,6 +620,34 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens():
     stale_extra = {**live_entry, ("3.4.9", "3.4.6"): _DeclaredDesync("#1", ("#2",))}
     extra = _pin_defects("3.4.10", "3.4.6", declared=stale_extra, texts=opened)
     assert any("STALE _DECLARED_DESYNCS ENTRY" in d for d in extra), extra
+
+    # Each keyed artifact is graded on its OWN: a loop that inspected only one of
+    # them satisfies every assertion above, so the pair that differs per file is
+    # the one that pins the loop.
+    for missing, stale in ((CLIENT_PYPROJECT, DOCS_SPLIT), (DOCS_SPLIT, CLIENT_PYPROJECT)):
+        half = {**opened, missing: closed[missing]}
+        assert any(
+            "MISSING STAGED-ROLLOUT WORDING" in d and str(missing) in d
+            for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=half)
+        ), f"{missing} is not graded — the wording loop skipped it"
+        half_closed = {**closed, stale: opened[stale]}
+        assert any(
+            "STALE STAGED-ROLLOUT WORDING" in d and str(stale) in d
+            for d in _pin_defects("3.4.9", "3.4.9", declared={}, texts=half_closed)
+        ), f"{stale} is not graded — the wording loop skipped it"
+
+    # The `==`-only refusal is what makes the comparison meaningful: with a range
+    # accepted, `>=3.4.10` vs `>=3.4.10` would certify a parity that does not exist.
+    ranged = tmp_path / "pyproject.toml"
+    ranged.write_text('[project]\ndependencies = ["fastmcp>=3.4.10"]\n', encoding="utf-8")
+    with pytest.raises(AssertionError, match="EXACT"):
+        _exact_pin(ranged, "fastmcp")
+
+    # The PyPI-description scanner must match the literal form a sibling bump's
+    # hunk reintroduces, or that assertion certifies nothing either.
+    assert _VERSION_LITERAL.search("Both dists pin the same `fastmcp==3.4.6` protocol version."), (
+        "the client/README.md scanner no longer matches a protocol-pin literal"
+    )
 
     # A reconciled pair leaves its entry dead, and the stale sentence goes with it.
     dead = _pin_defects("3.4.10", "3.4.10", declared=live_entry, texts=closed)
