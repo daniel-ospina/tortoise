@@ -660,8 +660,8 @@ def _accepted_uv_constraint(argument: str) -> bool:
 
 def _run_bodies(
     workflow: dict, repo_root: Path | None = None
-) -> list[tuple[str, str, str | None]]:
-    """Every `run:` script reachable from the workflow, labelled by the step that owns it.
+) -> tuple[list[tuple[str, str, str | None]], list[tuple[str, str]]]:
+    """Every `run:` script reachable from the workflow, plus every local action it could NOT read.
 
     ⛔ `uses:` IS WALKED TOO (#15284 review round 4, P2). A composite action's `run:` body can write
     `PIP_CONSTRAINT` to `$GITHUB_ENV` exactly as a step can, and the arm's own justification names
@@ -679,12 +679,46 @@ def _run_bodies(
     variable is a shadow, and is refused"), so the filename is not a spelling detail here: a
     fail-open that a one-character rename selects is the class this gate exists to close.
     GitHub's own order is honoured — `action.yml` is read first, and `action.yaml` is tried only
-    when it is absent — because the platform refuses a directory carrying both, and preferring the
-    first keeps this gate's answer identical to the platform's on every tree it can be given.
+    when it is absent — because that is what the RUNNER does: `actions/runner`'s
+    `ActionManager.cs` loads `action.yml` when it exists and falls back to `action.yaml` otherwise.
+    ⛔ An earlier cut of this paragraph gave the reason as "the platform refuses a directory carrying
+    both", and that is FALSE (round-26 review, P3 — checked against the runner source, which has no
+    such refusal; the docs list both formats and say nothing about a tree holding both). The order
+    above is right for the opposite reason: the platform PREFERS `action.yml`, so mirroring the
+    preference is what keeps this gate's answer identical to the platform's on a tree that carries
+    both — and the wrong reason mattered, because it told a reader the ambiguous case was
+    impossible and therefore needed no rule.
+
+    ⛔ AND A DIRECTORY REACHED IS THE FLOOR, NOT THE CEILING (round-26 review, P2 — each of these
+    was MEASURED at rc 0 before this arm existed, i.e. a shard of the same "invisible rather than
+    refused" class):
+
+      * a composite step's OWN `uses:` — a composite `decoy` whose single step is
+        `- uses: ./.github/actions/inner`, with the `$GITHUB_ENV` write in `inner`. GitHub permits
+        an inner `uses:` that is "defined in the same repository", so this runs in CI.
+      * a local action whose body is not composite at all (`using: node20` with a `dist/index.js`
+        that appends to `$GITHUB_ENV`, or `using: docker`). A static scan cannot read JS or a
+        Dockerfile, and "I could not look" is not "nothing is there" — so it is a REFUSAL, which
+        is the only fail-closed answer available to a reader that cannot read.
+      * a JOB-level `uses:` naming a LOCAL reusable workflow, whose own workflow-scope `env:` can
+        set `PIP_CONSTRAINT` in a file this gate does not walk.
+
+    The second return value is those refusals as `(where, why)`; the caller turns each into a
+    violation. ⛔ A refusal list is NOT an exemption list: nothing may be filtered out of it.
     """
     bodies: list[tuple[str, str, str | None]] = []
+    refusals: list[tuple[str, str]] = []
     for job_name, job in (workflow.get("jobs") or {}).items():
         if not isinstance(job, dict):
+            continue
+        job_uses = job.get("uses")
+        if isinstance(job_uses, str) and job_uses.startswith("./"):
+            refusals.append((
+                f"the `{job_name}` job",
+                f"calls the LOCAL reusable workflow `{job_uses}` — its own workflow-scope `env:` can "
+                "set `PIP_CONSTRAINT` in a file this gate does not walk, so a step-scoped audit of "
+                "the exporter proves nothing about the jobs it calls",
+            ))
             continue
         for index, step in enumerate(job.get("steps") or [], 1):
             if not isinstance(step, dict):
@@ -696,29 +730,79 @@ def _run_bodies(
             uses = step.get("uses")
             if not isinstance(uses, str) or not uses.startswith("./"):
                 continue
-            action_dir = Path(uses[2:].rstrip("/"))
             if repo_root is not None:
-                manifest = _action_manifest(repo_root / action_dir)
-                if manifest is not None:
-                    try:
-                        parsed = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-                    except (yaml.YAMLError, OSError):
-                        continue
-                    for inner in (parsed or {}).get("runs", {}).get("steps") or []:
-                        if isinstance(inner, dict) and isinstance(inner.get("run"), str):
-                            bodies.append((where, inner["run"], action_dir.as_posix()))
-    return bodies
+                _collect_action(Path(uses[2:].rstrip("/")), repo_root, where, set(), 1,
+                                bodies, refusals)
+    return bodies, refusals
+
+
+#: Depth bound for the composite-action walk. GitHub lets a composite step `uses:` an action
+#: "defined in the same repository", so the walk MUST recurse — but a chain of local actions is
+#: attacker-shaped input, so a cycle and a runaway depth are both REFUSALS (fail-closed), never a
+#: hang and never a silent stop.
+_MAX_ACTION_DEPTH = 8
+
+
+def _collect_action(
+    action_dir: Path,
+    repo_root: Path,
+    where: str,
+    seen: set[str],
+    depth: int,
+    bodies: list[tuple[str, str, str | None]],
+    refusals: list[tuple[str, str]],
+) -> None:
+    """Walk ONE local action directory: its readable `run:` bodies, or a refusal saying why not.
+
+    Split out of `_run_bodies` so the recursion (a composite step may `uses:` another local action)
+    is the same code at every level — a second copy at depth 2 is how the first one rots.
+    """
+    posix = action_dir.as_posix()
+    if posix in seen:
+        refusals.append((where, f"`{posix}` references itself (or a cycle through local actions), so "
+                                 "the bodies reachable from it are unbounded and unread"))
+        return
+    if depth > _MAX_ACTION_DEPTH:
+        refusals.append((where, f"local actions nest deeper than {_MAX_ACTION_DEPTH} at `{posix}` — "
+                                 "the bodies beyond that depth are unread"))
+        return
+    manifest = _action_manifest(repo_root / action_dir)
+    if manifest is None:
+        refusals.append((where, f"`{posix}` is a LOCAL action carrying neither `action.yml` nor "
+                                 "`action.yaml`, so this gate cannot read what it runs"))
+        return
+    try:
+        parsed = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, OSError) as exc:
+        refusals.append((where, f"`{posix}/{manifest.name}` could not be parsed ({exc.__class__.__name__}), "
+                                 "so this gate cannot read what it runs"))
+        return
+    using = ((parsed or {}).get("runs") or {}).get("using")
+    if using != "composite":
+        refusals.append((where, f"`{posix}` runs `using: {using}`, not `composite` — its body is "
+                                 "code this static scan cannot read, and an unreadable writer is not "
+                                 "an absent one"))
+        return
+    seen.add(posix)
+    for inner in (parsed or {}).get("runs", {}).get("steps") or []:
+        if not isinstance(inner, dict):
+            continue
+        if isinstance(inner.get("run"), str):
+            bodies.append((where, inner["run"], posix))
+        inner_uses = inner.get("uses")
+        if isinstance(inner_uses, str) and inner_uses.startswith("./"):
+            _collect_action(Path(inner_uses[2:].rstrip("/")), repo_root, where, seen,
+                            depth + 1, bodies, refusals)
 
 
 def _action_manifest(action_dir: Path) -> Path | None:
-    """The local action's metadata file, in GitHub's order, or None when it carries neither.
+    """The local action's metadata file, in the RUNNER's order, or None when it carries neither.
 
-    GitHub reads `action.yml` and accepts `action.yaml`; a directory carrying both is refused by
-    the platform, so "first that exists" is unambiguous on every tree this gate can be handed.
-    Returning None (rather than raising) is deliberate and is NOT a fail-open on its own: a `uses:`
-    naming a directory with no metadata cannot run in CI at all, so there is no shadow to miss —
-    the check that would matter is `tests/test_pip_constraints_gate.py`'s, which pins both spellings
-    through this function.
+    `actions/runner` loads `action.yml` when it exists and falls back to `action.yaml` otherwise,
+    so "first that exists" mirrors the platform exactly. ⛔ An earlier cut of this docstring said a
+    directory carrying BOTH is refused by the platform; it is not (round-26 review, P3, checked
+    against the runner source), and the wrong reason is why the preference — not a refusal — is
+    what this function must model.
     """
     for name in ("action.yml", "action.yaml"):
         candidate = action_dir / name
@@ -878,7 +962,15 @@ def main(argv: list[str] | None = None) -> int:
         # `install-cpu-torch` action, which is not a workflow file and now MERGES the inherited file
         # (`tests/test_install_cpu_torch_constraint_15284.py` pins that), so no `run:` body in a
         # workflow has any business touching this variable.
-        for where, body, action in _run_bodies(parsed or {}, root):
+        # ⛔ A LOCAL ACTION THIS GATE COULD NOT READ IS A DIVERGENCE, NOT A PASS (round-26 review,
+        # P2: a nested composite shadow, a `using: node20` body writing `$GITHUB_ENV`, and a
+        # job-level local `uses:` each measured rc 0). The arm below can only refuse a writer it can
+        # SEE; anything it cannot see is reported here, because "unread" and "clean" are the same
+        # exit code to every caller of this script and that is the fail-open.
+        run_bodies, unread_actions = _run_bodies(parsed or {}, root)
+        for where, why in unread_actions:
+            problems.append(f"{workflow}: {where} {why}")
+        for where, body, action in run_bodies:
             if action is not None and action in _MERGING_ACTIONS:
                 # ⛔ EXEMPT THE BLOCK, NOT THE FILE (#15284 review round 5, P2). Keying the
                 # exemption on the action's PATH exempted every body in it, so a second shadow
