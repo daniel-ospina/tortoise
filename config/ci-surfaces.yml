@@ -174,10 +174,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs seven shards at 794.4 s (a, e, g, h, i, k, l) and five at 794.5 s (b, c, d, f, j), so
-# `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eleven at 794.6 s (a, b, c, d, e, g, h, i, j, k, l) and one at 794.7 s (f), so
+# `ceil(794.7/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.7 = 2.0385) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -191,7 +191,15 @@ version: 1
 # members is the class this block
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
-# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
+# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is EMPTY IN BOTH DIRECTIONS
+# — the `core` registration of `tests/test_15170_record_tenant_count.py` that this lane once added
+# is `main`'s now (`#15198`, `ea5ba926f28a`) — with nothing retired, and `durations` differs by
+# NOTHING in either direction (measured: the keys-only-head, keys-only-main and VALUE-diff sets are
+# all `[]`).
+# ⛔ THE SET DIFFERENCE IS EMPTY IN BOTH DIRECTIONS AT THIS DELTA, so this tree's emission is
+# re-derived from ITS OWN pool rather than carried: there is no added row for a fold to bring in, so
+# nothing here is a figure read off another tree.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree: against
 # `origin/main` `f1ab791f5c0e` the forward set difference is ONE pool member and ONE `durations`
@@ -209,11 +217,9 @@ version: 1
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
 # are all still `main`'s, so none of them is this delta's — the ONE member named above is.
-# ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so this tree's emission is re-derived from ITS
-# OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
-# graded sentence above — measured here, not read off another tree — while `six at 793.7 /
-# six at 793.8` is the split at `82abff1638` (and unchanged
-# at `f4e40147fcbb6`, `#15198`'s own parent), which is where `#15198` cut its base. The
+# ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE — the figures in the graded sentence above are this
+# tree's own reading. `six at 793.7 / six at 793.8` is the split at `82abff1638` (at
+# `f4e40147fcbb6`, `#15198`'s own parent, which is where `#15198` cut its base). The
 # 6/6 -> 10/2 re-pack is THAT landing's, the step up to `794.1 / 794.0` is `#15214`'s, the one
 # after it to `794.8 / 794.7` is `#15164`'s, and `795.2 / 795.3` is where `#15144` left it —
 # none of the four is this head's.
@@ -1425,6 +1431,25 @@ surfaces:
   # FULL matrix and selects this file either way. DB-FREE: doubles and the gate's
   # own `meters=` seam.
   - test_13829_cache_cap_at_fold.py  # #13829: dual: core
+  # #13134: the capture door on the graph cap, and its over-cap arm as the FOLD.
+  # DUAL-REGISTERED `api` + `core` for the #13829 reason MEASURED again here:
+  # `tortoise/quota.py` is an EXACT `api` SOURCE_PATTERN that REPLACES the `core`
+  # fallback in `select()`, so a diff to the seam the `truth_carried`/returned-
+  # verdict passthrough lives in would collect this file only through `api` —
+  # while `tortoise/allowance_gate.py` (`core`, no SOURCE_PATTERN) needs the other
+  # arm. `tortoise/sdk.py` and `tortoise/hosted_api.py` ARE claimed by other
+  # surfaces, so the write-lane half also needs the `core` fallback.
+  # ⛔ NO CASE COUNT IN THIS COMMENT — derive it
+  # (`grep -c '^def test_' tests/test_13134_capture_cache_fold.py`); a literal
+  # goes stale the moment a test is added.
+  # DB-FREE: the gate halves use the `meters=` seam and doubles; the write-lane
+  # halves use the embedded SDK + a journal + a `write_live_record` double (no
+  # DSN, no Postgres driver, no model). Section 3 also drives the REAL hosted door
+  # (`hosted_api._capture_session_impl`) with the graph cap armed — the runner the
+  # fix's two keyword handoffs live in — on the same embedded SDK, with the
+  # extraction and the embedder pinned off (`force_sparse_tfidf`); still no server,
+  # no DSN, no model.
+  - test_13134_capture_cache_fold.py  # #13134: dual: core
   # #13526: the ruled-dimension refusal's FACTS on the health surface — the
   # dimension that refused, the figures the gate COMPARED, and a reason string
   # that may not be cut mid-number. DUAL-REGISTERED with `core` for the same
@@ -5153,6 +5178,15 @@ surfaces:
   # the gate's own `meters=` seam, and the door halves are SOURCE-order pins via
   # `inspect.getsource`. No DSN, no graph, no model.
   - test_13829_cache_cap_at_fold.py
+  # #13134: the `core` arm of the DUAL registration (see this file's `api:`
+  # block for the measured classification). `core` is what a diff to
+  # `tortoise/allowance_gate.py` (no SOURCE_PATTERN) resolves to, and it is the
+  # arm that runs the capture write lane's fold decisions against the embedded
+  # SDK, and (section 3) the hosted DOOR that hands the verdict over. DB-FREE:
+  # embedded graph in a tmp dir, a journal file, a
+  # `record_writer.write_live_record` double, a canned extraction, and the
+  # embedder pinned off — no DSN, no Postgres driver, no model.
+  - test_13134_capture_cache_fold.py
   # #13526: the `core` arm of the DUAL registration (see this file's `api:`
   # block for the measured classification). `core` is what a diff to
   # `tortoise/allowance_gate.py` resolves to — that module has no named

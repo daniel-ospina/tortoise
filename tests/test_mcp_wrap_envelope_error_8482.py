@@ -703,7 +703,13 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # rather than inferred from a smaller number. The typed floor is UNMOVED at 16: the
     # archive removed a union carrier, not a typed one, and a floor that drifts down with
     # the population it guards stops being a floor.
-    floor_typed, floor_unions = 16, 1
+    # ⛔ `floor_typed` 16 -> 15 (#15164): `tortoise_ingest` was the LAST typed-envelope MCP
+    # door outside the approved 27, and `#14919` gave it a REST destination, so the door left
+    # BOTH registries — it is archived, not shimmed (`RETIRED_USE_INSTEAD` never named it), and
+    # no retired name is left carrying its envelope. Shrinkage follows a DELIBERATE removal,
+    # which is what this line tracks: the floor sits on the measured value of the population it
+    # guards, and that population is now 15 typed + 1 union.
+    floor_typed, floor_unions = 15, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "
         f"{floor_typed} + {floor_unions}, each sitting ON its measured value over "

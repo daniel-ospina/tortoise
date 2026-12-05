@@ -102,10 +102,26 @@ fail closed (#15176 review P1).
 
 from __future__ import annotations
 
+import sys
+
+# #5128 (the repo's entry-point contract): refuse a <3.12 interpreter HERE,
+# before the rest of the imports, so a stale local `python3` fails LOUDLY with a
+# remedy instead of with whichever 3.12-only construct happens to trip first.
+# `tests/test_entry_point_python_guard.py` asserts structurally that this guard
+# precedes every other import and behaviourally that it names the floor, the
+# interpreter it got, and the invocation that works.
+if sys.version_info < (3, 12):  # noqa: UP036 -- intentional RUNTIME guard
+    print(
+        f"tools/record_tenant_count.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/record_tenant_count.py`",
+        file=sys.stderr,
+    )
+    raise SystemExit(70)
+
 import argparse
 import contextlib
 import json
-import sys
 from collections.abc import Iterable
 from typing import Any
 

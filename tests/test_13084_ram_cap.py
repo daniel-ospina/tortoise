@@ -232,6 +232,11 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "_capture_session_impl", "sessions"),
     ("tortoise/hosted_api.py", "_commit_region", "points"),
     ("tortoise/hosted_api.py", "_seed_demo_sync", "points"),
+    # #15164's REST ingest route: a WRITE door (it calls the domain writer, which
+    # writes points) that landed on main without its declaration here, so this
+    # drift check has been red for every lane since. Declared rather than
+    # deleted: it is exactly the door the list exists to make a reviewer look at.
+    ("tortoise/hosted_api.py", "ingest_graph_bundle", "points"),
     ("tortoise/hosted_api.py", "_run_docs_indexing", "documents"),
     ("tortoise/hosted_api.py", "_docs_quota_check", "documents"),
     # #15164 (#14919): the REST ingest route — `ingest_graph_bundle` gates the
@@ -352,10 +357,13 @@ def test_the_armed_cap_refuses_only_its_own_WRITE_doors():
     (#13102 review, finding 3). The positive control is what fixes that.
 
     ⚠️ ``sessions`` serving here is NOT a virtue: the capture lane writes turn
-    Points into the tenant's graph and this dimension does not gate it, so the
-    armed cap can be walked past on that door — tracked on #13134. This line is
-    also what reddens the day the door set is widened to close it, so the change
-    is made deliberately rather than silently.
+    Points into the tenant's graph and this dimension did not gate it, so the
+    armed cap could be walked past on that door — tracked on #13134. ⛔ #13134
+    CLOSED THAT: ``sessions`` is now one of this dimension's doors, so the arm
+    that used to prove "a resource this dimension does not gate" moved to
+    ``api_keys`` alone (a key mint moves no meter at all) and ``sessions`` now
+    proves the two-armed rule ON ITSELF — refused when the door cannot prove its
+    write is truth-carried, served-with-a-denial when it can.
 
     ⛔ #13829 CHANGED ASSERTION 2 — it did not delete it. ``graph_storage`` now
     declares ``derived_layer`` (it measures the FalkorDB hot cache, which
@@ -396,8 +404,28 @@ def test_the_armed_cap_refuses_only_its_own_WRITE_doors():
         denial = cache_fold_denial()
         assert denial is not None and denial.dimension == "graph_storage"
 
-    # 3. a resource this dimension does not gate still serves (see the caveat).
-    for door in ("api_keys", "sessions"):
+    # 3. #13134: ``sessions`` is now a door. The DEFAULT arm (no truth-carried
+    #    proof) REFUSES it — this is the bypass that was open, now closed for
+    #    every capture the record cannot hold.
+    clear_cache_fold_denial()
+    with pytest.raises(QuotaExceededError):
+        enforce_allowances(armed, resource="sessions", meters=over_cap)
+    assert cache_fold_denial() is None
+
+    # 4. #13134: the SAME door, with the capture's own proof (the record holds
+    #    the turns), is SERVED and the cap becomes a named cache-fold decline —
+    #    the 2026-11-23 ruling: the excess moves off the projection, the capture
+    #    is not refused.
+    clear_cache_fold_denial()
+    enforce_allowances(armed, resource="sessions", meters=over_cap,
+                       truth_carried=True)
+    denial = cache_fold_denial()
+    assert denial is not None and denial.dimension == "graph_storage"
+
+    # 5. a resource this dimension does not gate still serves, and publishes
+    #    nothing: an ``api_keys`` mint moves no meter.
+    for door in ("api_keys",):
+        clear_cache_fold_denial()
         enforce_allowances(armed, resource=door, meters=over_cap)
         assert cache_fold_denial() is None
 
