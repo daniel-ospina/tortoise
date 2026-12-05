@@ -10711,9 +10711,22 @@ def _tools_call_rejection(raw: Any, *,
     that arm -- the caller passes through and the SDK keeps the last word, which
     is why this guard is a message fix and not a fix for #3656's transient.
 
-    ``version`` is the request's ``mcp-protocol-version`` header (the middleware
-    passes it); absent means the SDK's default, which is what the transport
-    substitutes.
+    ``version`` is the request's ``mcp-protocol-version`` HEADER (the middleware
+    passes it); absent means ``DEFAULT_NEGOTIATED_VERSION``, which is what the
+    transport substitutes for era routing.
+
+    ⛔ THAT HEADER IS A PROXY FOR THE DATUM THE SERVER VALIDATES AGAINST, and the
+    two are not the same thing: the server's request path validates params with
+    ``self.connection.protocol_version`` — the version negotiated at ``initialize``
+    — not with the per-request header (measured on mcp 2.3.0: ``mcp/server/
+    runner.py`` binds ``version = self.connection.protocol_version``). They agree
+    today only because every version in ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves
+    ``tools/call`` to ONE surface class, so a stale or absent header cannot change
+    the verdict. If a future version carries a different ``tools/call`` surface,
+    a client that negotiated it and sent no header would be validated here against
+    2025-03-26 — the OVER-STRICT direction this guard forbids — and that is the
+    case where this function must be handed the negotiated version instead of the
+    header.
 
     Returns None when the envelope is one the SDK admits -- and ALSO whenever
     the reproduction cannot be made (funcs unavailable, a version whose surface
