@@ -12394,16 +12394,46 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # the red lands afterwards — #15312's harm exactly. A merge conflict in this
     # 1,600-line workflow is a realistic way to get there.
     steps = job.get("steps") or []
-    deploy_at = [
-        index
-        for index, candidate in enumerate(steps)
-        if "flyctl deploy" in str(candidate.get("run", ""))
-    ]
+    # ⛔ Identify the job that ACTUALLY deploys, WORKFLOW-WIDE (#15312 review
+    # round 10). Scoping this to the parity step's OWN job made S6 "moved to
+    # another job" fail open: moving the gate into a new job that also carries a
+    # step whose `run` merely MENTIONS `flyctl deploy` satisfied an in-job
+    # ordering check (parity at 0 < decoy at 1) while `deploy-api` kept the real
+    # deploy — so the gate no longer preceded the ship and every guard was green.
+    # Two edits, but a real fail-open of the declared threat surface.
+    # A comment mentioning the deploy is NOT the deploy, so comment lines are
+    # stripped before matching.
+    def _deploy_lines(run: object) -> list[str]:
+        return [
+            line
+            for line in str(run).splitlines()
+            if "flyctl deploy" in line.split("#", 1)[0]
+        ]
+
+    deploys = {
+        other_name: [
+            index
+            for index, candidate in enumerate(other.get("steps") or [])
+            if _deploy_lines(candidate.get("run", ""))
+        ]
+        for other_name, other in (workflow.get("jobs") or {}).items()
+    }
+    deploys = {other_name: index for other_name, index in deploys.items() if index}
+    assert len(deploys) == 1, (
+        "expected exactly one job invoking `flyctl deploy`, found "
+        f"{sorted(deploys)} — the deploy this gate protects is then "
+        "unidentifiable (a refusal, not a pass)"
+    )
+    deploy_job, deploy_at = next(iter(deploys.items()))
+    assert deploy_job == job_name, (
+        f"the parity gate lives in {job_name!r} but the image is deployed by "
+        f"{deploy_job!r} — a gate in another job does not protect the deploy, "
+        "and a step there merely MENTIONING `flyctl deploy` satisfied the old "
+        "in-job ordering check while the real deploy ran unguarded"
+    )
     assert len(deploy_at) == 1, (
-        f"expected exactly one `flyctl deploy` step in the parity gate's job "
-        f"({job_name!r}) to order against, found {len(deploy_at)} — the gate's "
-        "placement relative to the deploy is then unmeasured (a refusal, not a "
-        "pass)"
+        f"expected exactly one `flyctl deploy` step in {deploy_job!r} to order "
+        f"against, found {len(deploy_at)}"
     )
     parity_at = steps.index(step)
     assert parity_at < deploy_at[0], (
