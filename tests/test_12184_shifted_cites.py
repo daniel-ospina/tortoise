@@ -432,7 +432,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
     # matches, so re-pointing the document alone reds here (`0x, not 1x`).
-    # ⛔ AND ONCE MORE at `#15311`'s merge (`f234aa32d3`), one line above both anchors, so the
+    # ⛔ AND ONCE MORE at `#15311`'s landing (`f234aa32d3`, a commit inside PR #15311, merged at `8893cfacc4`), one line above both anchors, so the
     # pair is `:4560`/`:4668` — re-derived BY CONTENT at this head. It had shipped red on `main`
     # because nothing re-pointed it when that merge landed; the document and its second copy
     # (`tests/test_substrate_map.py`) carry the same pair and are corrected in this same commit.

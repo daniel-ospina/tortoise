@@ -205,7 +205,8 @@ naturally reach.
    `org_{org_id}_g_2b7e4c9d1a6f8035`)** — the only graph the record covers (214,810 points;
    the reading's provenance and its `+4`-row caveat are in the note under the CORRECTED
    2026-12-05 blockquote at the top of this document)
-   and the one every fleet key in use is bound to — and the control plane must **declare
+   and the one every fleet key **in active use** is bound to (the `live-v4` trio; the fourth
+   live graph-bound key, `tk_eb30094`, sits on `live-v5` — §4 Step 3) — and the control plane must **declare
    it** (promote it to `kind='default'`) rather than derive `org_{org_id}`. One name, one
    place, no tenant-data migration, no deletion. ⛔ Corrected 2026-12-05; §9.1 is the
    authority and §9.4 names the verb that performs it.
@@ -426,7 +427,8 @@ bound to (§5.4).
 
 Make the org's default pointer — and the row that ends up `kind='default'` — name
 `live-v4`'s namespace, `org_{ORG}_g_2b7e4c9d1a6f8035`: the graph the record covers, and the
-one every fleet key in use is already bound to. One product verb performs the whole move.
+one every fleet key **in active use** is already bound to (the `live-v4` trio — the fourth live
+graph-bound key, `tk_eb30094`, is on `live-v5`, §4 Step 3). One product verb performs the whole move.
 
 ```bash
 curl -X POST "$API/v1/graphs/g_2b7e4c9d1a6f8035/promote?org_id=$ORG" \
@@ -451,7 +453,7 @@ instance a graph the record cannot reproduce; and a raw operator `graphs` row-wr
 synthetic row. `live-v4`'s row is a normal, already-cut, already-written graph: no allocator
 seed, no by-name dump target, no ACL residual.
 
-**Verify — all four legs agree, with no residual.** `backup_sweep._sweep_graph_list(cp, ORG)`'s
+**Verify — all four legs agree, with no residual on the four the pointer reaches.** `backup_sweep._sweep_graph_list(cp, ORG)`'s
 **default entry**, `graph_metadata(cp, ORG)`'s default row, `hosted_api._data_graph_name(org)`
 and `acl_graph_users._graph_namespace(ORG, "g_2b7e4c9d1a6f8035")` must all name
 `org_{ORG}_g_2b7e4c9d1a6f8035`. ⛔ **The ACL leg passes FOR FREE on this target** — the reverse
@@ -483,6 +485,8 @@ changes the default entry's *name*, not whether its bytes are covered. Confirm i
 names `org_{ORG}_g_2b7e4c9d1a6f8035`; a green four-leg agreement over a dump of the old name is
 still a backup of nothing.
 
+⛔ **THE ONE RESIDUAL THIS STEP CREATES, named rather than left to be discovered: after the promote, the canonical graph is UNBINDABLE.** `hosted_api._ensure_graph_exists` refuses any row whose `kind == 'default'` (`hosted_api.py:21469-21470`, answered `404 Unknown graph` at `:21480`), and it guards **both** key-binding paths — a graph-bound mint (`create_api_key` → `:21990-21991`) and `POST /v1/team/keys/{id}/rotate`, which re-validates the `graph_id` it inherits from the displaced key and never lets the body replace (`:22263`, `:22321-22322`). So the `live-v4` trio keeps **working** (its binding is stored, not re-validated per request) but becomes **un-rotatable**: a lost or leaked fleet credential is replaceable only by an **org-wide key** — the same fallback Step 3 already names for `tk_eb30094`. `GET /v1/graphs` also reports that row's `key_count` as **`0`** (`:36171-36172` short-circuits `kind='default'` before the count), so the Graphs tab shows no keys on the row that holds three; their management path is the API-Keys tab (`GET /v1/team/keys`, unfiltered — the code says exactly this at `:36166-36171`), not the graph row. This does not argue for a different canonical: it is the same invariant (`supabase_control.py:5609-5612`, *"keys are REFUSED a binding to the default graph at admission"*) that makes the trio unable to be **re-homed** either, and Step 3's disposal list already rests on it.
+
 ⛔ **THIS STEP IS ONE-WAY FOR THE DEMOTED ROW, and it is stated rather than discovered later.**
 The demoted row carries the bare `team_{ORG}`, which the promote's guard refuses as a *target*
 (`…promote_default.sql:288-296`), so no product verb promotes it back; its only dispositions
@@ -498,11 +502,13 @@ exist.
 `census.json`'s `declared_keys` lists four live graph-bound keys: `tt_a889230`, `tt_e7dbea6` and
 `tk_f397e3f` are bound to **`live-v4` (`g_2b7e4c9d1a6f8035`)** — the canonical graph — and
 `tk_eb30094` (`graphs:read`/`graphs:write`, last used 2026-11-17) is bound to **`live-v5`**,
-which is being retired. So the `live-v4` trio **stays**; there is nothing to re-home.
+which is being retired. So the `live-v4` trio **stays**; there is nothing to re-home — but Step 2
+leaves it **un-rotatable**, which that step names as its one residual.
 
 ⛔ **`tk_eb30094` cannot be RE-POINTED, and this is the correction that matters:** binding a key
 to a graph goes through `hosted_api._ensure_graph_exists`, whose predicate refuses a row with
-`kind == 'default'` and answers `404 Unknown graph` (`hosted_api.py:21469-21470`; the
+`kind == 'default'` and answers `404 Unknown graph` (`hosted_api.py:21469-21470` for the predicate,
+`:21480` for the raise; the
 `supabase_control.py:5610-5612` docstring states the invariant — *"keys are REFUSED a binding to
 the default graph at admission"*). Step 2 makes `live-v4` exactly that row. `POST
 /v1/team/keys/{id}/rotate` is not an escape either: it inherits the displaced key's `graph_id`
@@ -781,7 +787,11 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   (`org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035`, identified at `:36-37`) at
   **19,595 Points** (15,868 non-operator + 3,727 operators), `Object` 5,379, `Subject` 26 —
   a non-episodic cap counter of **`25,000 / 25,000`** — and `:23` states that graph *"is at
-  its node cap … and therefore already refuses writes"*. This bundle's `census.json`
+  its node cap … and therefore already refuses writes"*. ⛔ **The same file's `:24`, `:73` and `:75`
+  still say *"the Postgres record holds 0 rows for that tenant"* — that is the pre-`#15170`
+  **unscoped read**, now refuted (§1: the rows are there and RLS hid them), so it is not a second
+  opinion on §9.1 and must not be read as one; `:45-53`'s figures above stand, and only the 0-row
+  premise in `:24`/`:73`/`:75` is superseded.** This bundle's `census.json`
   (`2026-12-04T04:07Z`) reads **11,574 Points / 2,608 operators** on that namespace. Both name
   the same graph, so they cannot both describe an unchanged one. ⛔ **THE DELTA MUST BE TAKEN
   LIKE FOR LIKE, and the two readings do not report the same counter:** `structure.total` is
@@ -870,8 +880,8 @@ instance and let the record feed it" would reproduce exactly the defect this iss
 exists to fix (an instance the record cannot reproduce), and the only thing that could
 make it reachable is a record-level re-key of 214,810 rows, which no product path
 offers and which this lane will not do. `live-v4` is the one graph the record covers,
-it is what every fleet key in use is bound to (`tt_e7dbea6…`, `tt_a889230…`,
-`tk_f397e3f…`), and its projection is a **derived layer** of that record under `#13082`
+it is what the fleet's `live-v4` trio is bound to (`tt_e7dbea6…`, `tt_a889230…`,
+`tk_f397e3f…` — the fourth live graph-bound key, `tk_eb30094`, sits on `live-v5`, §4 Step 3), and its projection is a **derived layer** of that record under `#13082`
 — while retiring it is the one move nothing can undo. **(a) it is.**
 
 ⛔ **BUT "REVERSIBLE BY REPLAY" IS NOT TRUE AT THIS HEAD, and the earlier revision of this
