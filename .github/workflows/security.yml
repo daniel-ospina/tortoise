@@ -417,8 +417,15 @@ jobs:
           # narrowed policy, one shipping the secret) then produce a green run over a real key
           # without merging anything. When the candidate is not an ancestor of the default branch,
           # the protected branch's own tip is used instead — never the change, never its parent.
+          # ⛔ THE CHECK APPLIES TO THE PUSH PATH ONLY, AND THAT IS DELIBERATE. On `pull_request`
+          # the base is `github.event.pull_request.base.sha` — the base BRANCH's own tip, supplied
+          # by the event, not by the author — so there is nothing to verify. On `push` the candidate
+          # IS author-supplied, which is the hole this closes. Keeping the check off the PR path
+          # also keeps it out of the way of a checkout that does not carry `origin/<default>` (a
+          # shallow or single-ref clone), where it would otherwise silently downgrade every PR to
+          # gitleaks' defaults.
           default_ref="origin/${DEFAULT_BRANCH:-main}"
-          if [ -n "$config_base" ] && ! git merge-base --is-ancestor "$config_base" "$default_ref" 2>/dev/null; then
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$config_base" ] && ! git merge-base --is-ancestor "$config_base" "$default_ref" 2>/dev/null; then
             echo "::warning::the policy base ${config_base} is not history on ${default_ref} — it is a commit this change supplies, so the policy is read from ${default_ref} instead"
             if git rev-parse --verify --quiet "$default_ref" >/dev/null 2>&1; then
               config_base=$(git rev-parse "$default_ref")
