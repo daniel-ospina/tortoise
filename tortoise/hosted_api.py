@@ -52657,17 +52657,14 @@ async def backups_status(request: Request):
         # found. This field is NOT internal-only: the DR driver reads
         # `/status.config_error`, scrubs it with its own `redact`, and puts it in the BODY of
         # a public GitHub issue (`SWEEP_CONFIG_ERROR`, in `.github/scripts/registry-cron.sh`
-        # — its `file_alert`; the Telegram message for that alert carries only the issue
-        # title and number, not this text). `redact` strips a 32-hex account id only
+        # — its `file_alert`; the Telegram message for that alert carries only the alert
+        # kind and the issue number, not this text). `redact` strips a 32-hex account id only
         # incidentally, through its generic 20+-character token rule, and leaves a bare short
         # bucket name, so it is not a guarantee. Hence the scrub HERE, at the boundary the
         # text is actually published from. `redact_paths=False` keeps the field an incident
         # exists to carry (which key/file failed); the query-string credential rule and the
         # vendor-token table still apply.
-        #
-        # ⛔ NO LINE NUMBERS IN THESE COMMENTS, deliberately: three review rounds in a row
-        # found a cited `:NNNN` that the next commit had already invalidated. Name the file
-        # and the thing it does; a line number is a defect waiting for the next diff.
+
         config_error = redact_for_publication(str(e), redact_paths=False)
     try:
         storage = _backup_storage()
