@@ -124,8 +124,9 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   other. At this commit `client/pyproject.toml` pins
   `fastmcp-slim[client]==3.4.10` while root `pyproject.toml` still pins
   `fastmcp==3.4.6` (and `requirements.txt` / `uv.lock` agree with the root pin).
-  The set closes when the server-side members land: #15281 (root `fastmcp` →
-  3.4.10) and #15283 (root `fastmcp-slim` → 3.4.10). Until then the client leads
+  The set closes when the root-side bump lands: #15281 and #15283 each carry
+  the coupled `fastmcp` / `fastmcp-slim` pair to 3.4.10 (the vendor coupling
+  makes them inseparable, so only one can land). Until then the client leads
   the server by one patch — a **pending** lockstep, not a divergence sanctioned
   for its own sake, and not a claim that the two are currently equal.
 - **The parity is checked, not asserted.** `tests/test_client_surface.py`
