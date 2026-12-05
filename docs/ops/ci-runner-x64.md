@@ -1128,7 +1128,7 @@ pins recorded in *Residual: the two #13596 housekeeping pins* below. A required 
 reddens the aggregate, which is why
 no required leg is pinned **by default**: the one exception is `pool-split`, which is OPT-IN, pins
 the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), and records its own cost
-under its `OVERRIDES:` block above (`:1039-1064`). It bypasses the label attachment
+under its `OVERRIDES:` block above (`:1043-1068`). It bypasses the label attachment
 `scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all — see the EOF record.
 
 ### Scope of the #10237 canary's proof — scheduling only; the ask's proof list is NOT discharged
@@ -1185,9 +1185,9 @@ them; `redis-guard.yml`'s own header records the same), so the departure is scop
 the #10237 canary above: a pin whose red costs a WAIT and a re-run, never a required leg.
 
 What it costs, stated rather than inherited, in the three modes this page records. A "WAIT with no
-hosted half" is only the first (`:963` states it as the canary's accepted cost, and `:977` records
+hosted half" is only the first (`:1096-1097` states it as the canary's accepted cost, and `:1110` records
 it as "one of its two modes"; the canary measures TWO — QUEUED and RED with ZERO steps
-(`:980-990`); the third, a red from a missing tool, is the #9018 mode recorded at `:269-272`). While
+(`:1113-1123`); the third, a red from a missing tool, is the #9018 mode recorded at `:269-272`). While
 the pool is down or the label is detached, `closes-coherence` never advises on **any** PR (that
 workflow carries no `paths:` filter) and `redis-guard`'s `push: main` run never measures — a QUEUED
 job with no red and no annotation.
@@ -1195,9 +1195,9 @@ job with no red and no annotation.
 ⛔ The other two modes are not a missing measurement, which is why this pin is not free: a pool box
 without `gh` reds `closes-coherence` by design (the `Ensure gh` bullet below fails closed), and a
 runner that claims the job and drops it reports ZERO steps (the canary's recorded mode above,
-`:982-990`). `closes-coherence` is unfiltered, so either red sits on every PR's tree, and the rail
+`:1115-1123`). `closes-coherence` is unfiltered, so either red sits on every PR's tree, and the rail
 merges with `--admin` — required-ness decides nothing, so any red on that tree blocks the head's
-landing until someone re-runs it (`:964-966`). Non-required is what keeps this work out of the
+landing until someone re-runs it (`:1097-1101`). Non-required is what keeps this work out of the
 aggregate; it is NOT what makes its red free.
 
 `redis-guard` is the cheaper half: it is filtered both ways (`paths:` on `pull_request` and on
@@ -1475,7 +1475,7 @@ MemoryMax=8G
   starts writing on such a box, remove the manual file: `sudo rm
   /etc/systemd/system/<unit>.service.d/restart.conf && sudo systemctl daemon-reload`. `--uninstall` removes
   **only** `10-restart-and-memory.conf`, and the `.d/` directory only if that leaves it EMPTY
-  (`sudo rmdir --ignore-fail-on-non-empty`, `:433`) — a drop-in another operator wrote is left where
+  (`sudo rmdir --ignore-fail-on-non-empty`, `:580`) — a drop-in another operator wrote is left where
   it is, which is why the directory survives on a box that carries one.
 - **`Restart=on-failure` does NOT cover the wrapper's `exit 0` deaths.** `run-helper.sh.template` exits `0`
   for listener codes 0/1/5 and for unknown codes; code 5 is *"Session Conflict — stop the service, no retry
