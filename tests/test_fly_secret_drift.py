@@ -3956,6 +3956,11 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, entrypoint_text=rotted_entrypoint))
     with pytest.raises(AssertionError, match="do not read it"):
         _assert_every_citation_reads_the_flag(shell_cites, "docs/infra-runbook.md")
+    # ⛔ UNDO BEFORE THE NEXT PROBE. A probe that leaves `REPO_ROOT` pointed at its own
+    # rotted tree makes every probe BELOW it measure the wrong tree — the next one here
+    # started failing with this probe's message, which is a false red dressed as a
+    # finding (#15344 review).
+    monkeypatch.undo()
 
     # (4) THE NAME<->NUMBER RULE, HOOKED ONCE PER CITED FILE. It is published in three
     # places (the runbook paragraph this PR edits, the rule's own comment, and the
