@@ -341,18 +341,26 @@ class TestMigrationScript:
             del sdk
 
     def test_migrate_updates_old_kind(self):
-        """Creating a point with an old core kind and running migrate updates it."""
+        """An OBJECT carrying the flat kind is re-typed to the pack spelling.
+
+        #15157: this row asserted the POINT spelling until the P0 was fixed. The
+        four `product-strategy` option/state kinds are objectKinds (#15147 S11),
+        so the migration row re-types `:Object {objectKind:'useCase'}`; a
+        `pointKind` assertion would pin the retired shape the migration must no
+        longer be able to produce.
+        """
         from tortoise.migrate_kinds import migrate
         sdk = TortoiseSDK()
         created = None
         try:
-            # Create a point with an old core kind
-            pt = sdk._create_point("useCase", "Migration test use case")
-            created = pt["id"]
+            # Create an OBJECT with an old core kind
+            obj = sdk._create_object("Migration test use case",
+                                     objectKind="useCase")
+            created = obj["id"]
 
             # Before migration, it should have old kind
-            fetched = sdk._get_point(created)
-            assert fetched.get("pointKind") == "useCase"
+            fetched = sdk._get_entity(created)
+            assert fetched.get("objectKind") == "useCase"
 
             # Run migration
             result = migrate(sdk)
@@ -360,29 +368,143 @@ class TestMigrationScript:
             assert result.get("useCase", {}).get("count", 0) >= 1
 
             # After migration, kind should be updated
-            fetched = sdk._get_point(created)
-            assert fetched.get("pointKind") == "product-strategy:useCase"
+            fetched = sdk._get_entity(created)
+            assert fetched.get("objectKind") == "product-strategy:useCase"
         finally:
             if created:
-                _cleanup_sdk(sdk, created)
+                sdk._delete_entity(created)
             del sdk
 
     def test_migrate_is_idempotent(self):
-        """Running migrate twice on already-migrated points produces 0 updates."""
+        """Running migrate twice on an already-migrated object produces 0 updates."""
         from tortoise.migrate_kinds import migrate
         sdk = TortoiseSDK()
         created = None
         try:
-            pt = sdk._create_point("jobToBeDone", "Idempotent test")
-            created = pt["id"]
+            obj = sdk._create_object("Idempotent test",
+                                     objectKind="jobToBeDone")
+            created = obj["id"]
 
             # First run
             first = migrate(sdk)
             assert first.get("jobToBeDone", {}).get("count", 0) >= 1
 
-            # Second run — should find 0 points with old kind
+            # Second run — should find 0 objects with old kind
             second = migrate(sdk)
             assert second.get("jobToBeDone", {}).get("count", 0) == 0
+        finally:
+            if created:
+                sdk._delete_entity(created)
+            del sdk
+
+    def test_migration_never_writes_a_promoted_kind_as_a_point(self):
+        """#15157: the four #15147 kinds must not be re-typed as POINT kinds.
+
+        ⛔ THE MEASURED DEFECT, not a hypothetical: until this fix the four rows
+        carried the third element `"point"`, and `_do_migrate` turns that into a
+        LABEL via `ENTITY_LABELS` — so the script emitted raw Cypher re-typing
+        nodes INTO `:Point {pointKind: 'product-strategy:useCase'}`, a spelling
+        the model declares only as an objectKind (`known_kinds('pointKind')`
+        dropped it in `_POINT_KINDS_REMOVED`) and which the hosted
+        `CreatePointRequest.valid_kind` refuses. No door screens this writer
+        (#9068), so the migration was the one writer that could still
+        manufacture it.
+
+        Three claims, all about the MODEL rather than this run's counters:
+          1. none of the four rows is on the POINT arm;
+          2. a legacy `:Point {pointKind:'useCase'}` is NOT re-typed — precedent
+             #7848 (`requirement`): a kind-property SET cannot relocate a node,
+             so it stays, readable through the BARE spelling only
+             (`read_filter_kinds('useCase')` carries the namespaced form; the
+             namespaced spelling does not expand back — #6146);
+          3. the migration ADDS no `:Point` carrying one of the four pack
+             spellings — measured on NODE IDENTITY, not on the set of spellings:
+             a spelling that already exists elsewhere in a session-shared graph
+             contributes nothing to a set difference, so a spelling-set comparison
+             would pass while the population grew.
+        """
+        from tortoise.migrate_kinds import MIGRATIONS, migrate
+        sdk = TortoiseSDK()
+        point_id = None
+        try:
+            promoted = {
+                "useCase", "jobToBeDone", "userJourney", "valueProposition",
+            }
+            for old_kind, new_kind, entity_type in MIGRATIONS:
+                if new_kind.split(":", 1)[-1] in promoted:
+                    assert entity_type == "object", (
+                        f"{old_kind!r} is re-typed as a {entity_type!r}; the pack "
+                        "declares these four as objectKinds")
+
+            def retired_point_nodes(_sdk) -> set[str]:
+                """The `:Point` NODES storing a pack spelling right now.
+
+                ⛔ Two scoping decisions, both measured:
+                * GLOBAL scans are wrong: the graph is SESSION-shared, so "no
+                  `:Point` carries a pack spelling" reds on a row an earlier test
+                  (or an older release's migration) left behind and blames THIS
+                  run for it. Hence a before/after difference.
+                * And the difference must be over NODE IDENTITY, not over the set
+                  of spellings: a spelling that already exists anywhere in the
+                  graph contributes nothing to a set-of-strings difference, so
+                  that form passes while the population it is about grows.
+                """
+                rows = _sdk._get_proj().g.ro_query(
+                    "MATCH (n:Point) WHERE n.pointKind IN $kinds "
+                    "RETURN n.id",
+                    params={"kinds": [f"product-strategy:{k}" for k in promoted]},
+                ).result_set
+                return {row[0] for row in rows}
+
+            before = retired_point_nodes(sdk)
+
+            # A legacy point (`_create_point` WARNS on an unrecognized kind, so
+            # an old graph's row is reproducible here).
+            point_id = sdk._create_point("useCase", "Legacy point spelling")["id"]
+            migrate(sdk)
+
+            fetched = sdk._get_point(point_id)
+            assert fetched.get("pointKind") == "useCase", (
+                "a legacy :Point was re-typed as a pack spelling — a kind-property "
+                "SET cannot relocate a node, and #7848's precedent is to leave it "
+                f"(got {fetched.get('pointKind')!r})")
+
+            produced = retired_point_nodes(sdk) - before
+            assert produced == set(), (
+                "the migration gave a retired point spelling to :Point node(s) "
+                f"{sorted(produced)}")
+        finally:
+            if point_id:
+                _cleanup_sdk(sdk, point_id)
+            del sdk
+
+    def test_the_point_arm_still_migrates_a_declared_point_kind(self):
+        """A declared point kind (`technicalDebt`) is still re-typed end to end.
+
+        Review cycle 2 (P3): retargeting the four S11 rows moved BOTH positive
+        migrate tests to the object arm, leaving no end-to-end coverage of the
+        point arm at all. `technicalDebt` is the row that keeps it: its target
+        `dev:technicalDebt` is a spelling `read_filter_kinds('technicalDebt')`
+        returns, so the migration leaves the row findable by its own kind
+        (measured — the surviving `workflow` row does NOT have that property;
+        see #15316).
+        """
+        from tortoise.migrate_kinds import migrate
+        from tortoise.pack_registry import PackRegistry, default_packs_dir
+        sdk = TortoiseSDK()
+        created = None
+        try:
+            target = "dev:technicalDebt"
+            reg = PackRegistry(default_packs_dir())
+            reg.load_all()
+            assert target in reg.read_filter_kinds("technicalDebt"), (
+                "the migration target must stay reachable by the kind it re-types")
+
+            created = sdk._create_point("technicalDebt", "Declared point arm")["id"]
+            migrate(sdk)
+
+            fetched = sdk._get_point(created)
+            assert fetched.get("pointKind") == target
         finally:
             if created:
                 _cleanup_sdk(sdk, created)

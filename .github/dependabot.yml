@@ -4,15 +4,17 @@
 # PR per (ecosystem x directory x advisory), so a single bump family arrived as three
 # PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
 # all 3.4.6 -> 3.4.10. Three independent PRs meant a partially-merged batch could leave
-# `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
-# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.6 —
-# protocol/API lockstep between client and server").
+# `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and those two ARE pinned in
+# lockstep within the root project (`fastmcp==X` requires `fastmcp-slim==X` exactly, per
+# PyPI metadata), so splitting them yields an unsatisfiable install set.
 #
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
 # combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to
 # 2 — root `uv` (fastmcp + fastmcp-slim together, atomically) and /client `pip`
-# (fastmcp-slim[client]). It does NOT make the two ecosystems share a PR, so the
-# root-vs-client lockstep is still a reviewer's job, not the config's. A single
+# (fastmcp-slim[client]). It does NOT make the two ecosystems share a PR, and since
+# #15311 the root-vs-client pins are deliberately NOT identical (the engine moved to
+# fastmcp 4 / mcp 2; the client dist stays on the 3.x line — see client/pyproject.toml),
+# so a reviewer, not this config, decides whether a `/client` PR belongs with a root one. A single
 # cross-ecosystem PR needs `multi-ecosystem-groups`; that is deliberately NOT used here,
 # because the docs do not state whether dependencies that fall OUTSIDE an entry's
 # `patterns` still receive their own updates — and if they do not, every non-MCP
@@ -35,11 +37,69 @@
 # declared directly. Dependencies that match NO rule still receive individual PRs
 # (groups only combine what they match) — this config does not suppress other updates.
 #
-# `applies-to` defaults to `version-updates`, so these groups cover version updates
-# only. THAT IS THE PATH THE THREE DUPLICATE PRS CAME THROUGH (their labels are
-# `dependencies,python:uv` / `dependencies,python`; the "Security" text in their bodies
-# is quoted upstream release notes, not Dependabot's security-update path). Grouping
-# the security-update path as well is a separate change (#15307).
+# BOTH UPDATE PATHS ARE GROUPED. The three motivating PRs were VERSION updates (their
+# labels are `dependencies,python:uv` / `dependencies,python`; the "Security" text in
+# their bodies is quoted upstream release notes, not the security-update path) — but
+# `applies-to` defaults to `version-updates`, so a `groups` rule alone leaves the
+# ALERT-DRIVEN path ungrouped and it can still open one PR per ecosystem (#15307).
+# Each ecosystem therefore carries a second group, `mcp-server-stack-security`, with
+# `applies-to: "security-updates"` and the same `patterns`.
+#
+# WHY THE TWO GROUPS CANNOT FIGHT OVER "the first group it matches": `applies-to` is
+# filtered BEFORE rule matching. dependabot-core's DependencyGroupEngine.from_job_config
+# does `groups.select { |g| g.applies_to == "security-updates" }` (or
+# `== "version-updates"`) and only then matches; DependencyGroup#contains? checks
+# patterns/exclude-patterns/dependency-type and never reads applies_to. So the two groups
+# never compete and their LIST ORDER IS IRRELEVANT — they are disjoint by construction,
+# each seeing only its own update type.
+#
+# KNOWN TRADE-OFF OF DECLARING A SECURITY GROUP — accepted, mechanism named, not hidden:
+# the presence of ANY group with `applies-to: "security-updates"` makes
+# GroupUpdateAllVersions.applies_to? return true for EVERY security job in that
+# ecosystem — it is a job-level test (`job.dependency_groups.any? { |g| g.applies_to
+# == "security-updates" }`), independent of which dependency the alert is about — and
+# GroupUpdateAllVersions is FIRST in Operations::OPERATIONS. So security alerts for
+# NON-MCP dependencies in these two ecosystems are handled by UpdateAllVersions rather
+# than CreateSecurityUpdatePullRequest, and UpdateAllVersions emits none of the
+# `security_update_not_found` / `security_update_not_possible` statuses that
+# CreateSecurityUpdatePullRequest records. THE BEHAVIOUR CHANGE IS LARGER THAN STATUS ALONE:
+# CreateSecurityUpdatePullRequest also GATES PR CREATION on facts its checker examines and
+# UpdateAllVersions does not — `unless checker.vulnerable?` → record_security_update_not_needed
+# and NO PR (create_security_update_pull_request.rb:125-131), and
+# `return record_security_update_not_possible_error(checker) if updated_deps.none? { |d|
+# job.security_fix?(d) }` (:174). UpdateAllVersions has NEITHER of those two predicates (grep: 0 for
+# both), so an alert whose locked version is already outside the advisory range, or that has no
+# security fix, can now produce a ROUTINE BUMP PR where the security path would have produced
+# nothing plus a status. That is extra noise, not a weaker fix: the bump targets a non-vulnerable
+# version or fails to resolve, and the advisory itself is unchanged. Accepted on that basis —
+# grouped security updates are upstream-supported behaviour (the repository-level "Grouped
+# security updates" setting selects this same path) and the duplicate-PR cost this file exists
+# to remove is the larger one. WORTH RE-MEASURING after the next advisory wave rather than
+# assumed; the #15307 follow-up carries the check.
+#
+# TWO UPSTREAM REPORTS BOUND THAT CLAIM, one for each direction:
+#   * dependabot/dependabot-core#16319 (open, unconfirmed) reports that ALERT-triggered security
+#     jobs on a non-root `directory` may not carry the repo's `dependency-groups` at all, which
+#     would mean this security group never fires for the `/client` entry below. THE OBSERVATION
+#     THAT WOULD CONFIRM IT IS NARROW: an **MCP-family** advisory (fastmcp / fastmcp-slim / mcp)
+#     arriving as a per-advisory PR whose TITLE DOES NOT CONTAIN THE GROUP NAME
+#     `mcp-server-stack-security`. Test for the group NAME, not for a "bump the … group" prefix:
+#     MessageBuilder#grouped_name titles a one-dependency group "<solo pr name> in the <group> group"
+#     and only a 2+ dependency group "bump the <group> group … with N updates" — so a single
+#     `fastmcp-slim` advisory, which is the common case, is correctly grouped under the first form.
+#     Do NOT read per-advisory PRs for OTHER packages as evidence either — a non-matching dependency
+#     keeps getting its own PR by design (see the trade-off above), so that signal is expected from a
+#     perfectly healthy config.
+#   * dependabot/dependabot-core#14665 (fixed upstream by #16238, 2026-09-10) is the mirror
+#     hazard for `uv` and the reason to distrust "the group simply matched nothing": a grouped
+#     security run DOES start, and a casing mismatch between the advisory name (`Django`) and the
+#     normalised lockfile name (`django`) made `DependencySnapshot#allowed_dependencies` a
+#     case-sensitive `Array#include?` against `job.dependencies`, so the dependency was dropped
+#     BEFORE the group ran — outcome: NO PR AT ALL, not a fallback to an individual one. #16238
+#     fixed that by reading the downcasing `job_dependencies` instead. So if an `mcp*` advisory
+#     ever produces no PR, do not assume the patterns were the problem: check whether the
+#     dependency was dropped from `allowed_dependencies` (the mechanism that produces exactly
+#     that symptom) — the fix belongs upstream, not in these patterns.
 version: 2
 updates:
   - package-ecosystem: "uv"
@@ -58,6 +118,11 @@ updates:
         patterns:
           - "fastmcp*"
           - "mcp*"
+      mcp-server-stack-security:
+        applies-to: "security-updates"
+        patterns:
+          - "fastmcp*"
+          - "mcp*"
 
   - package-ecosystem: "pip"
     directory: "/client"
@@ -66,6 +131,11 @@ updates:
     open-pull-requests-limit: 3
     groups:
       mcp-server-stack:
+        patterns:
+          - "fastmcp*"
+          - "mcp*"
+      mcp-server-stack-security:
+        applies-to: "security-updates"
         patterns:
           - "fastmcp*"
           - "mcp*"

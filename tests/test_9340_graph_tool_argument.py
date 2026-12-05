@@ -713,8 +713,7 @@ def test_the_wiring_scopes_the_dispatch_and_never_forwards_the_key(monkeypatch):
     monkeypatch.setattr(mcp_auth, "reachable_graph_rows", lambda org_id: OWN_ROWS)
     seen: dict = {}
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         seen["name"] = name
         seen["arguments"] = dict(arguments or {})
         seen["graph"] = mcp_auth._current_graph_id.get()
@@ -1327,8 +1326,7 @@ def test_a_transport_refused_graph_call_is_not_a_graph_error(monkeypatch):
     rows = _record_telemetry(monkeypatch)
     dispatched: list = []
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         dispatched.append(name)
         return "DISPATCHED"
 
@@ -1344,10 +1342,9 @@ def test_a_transport_refused_graph_call_is_not_a_graph_error(monkeypatch):
     real_scoped = mcp_server._scoped_dispatch
     scheduled: list = []
 
-    def _spy_scoped(name, arguments, graph_ref, *, version, task_meta):
+    def _spy_scoped(name, arguments, graph_ref, *, version):
         scheduled.append((name, graph_ref))
-        return real_scoped(name, arguments, graph_ref, version=version,
-                           task_meta=task_meta)
+        return real_scoped(name, arguments, graph_ref, version=version)
 
     monkeypatch.setattr(mcp_server, "_scoped_dispatch", _spy_scoped)
 
@@ -1411,8 +1408,7 @@ def test_a_dispatch_that_completes_as_the_deadline_expires_stays_scoped(
     monkeypatch.setattr(mcp_auth, "await_under_wait_bound", _finish_then_expire)
     seen: dict = {}
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         seen["graph"] = mcp_auth._current_graph_id.get()
         return "RESULT-FROM-THE-NAMED-GRAPH"
 
@@ -1421,7 +1417,7 @@ def test_a_dispatch_that_completes_as_the_deadline_expires_stays_scoped(
     org = mcp_auth._current_org_id.set(ORG_A)
     try:
         result = asyncio.run(mcp_server._await_under_mcp_wait_bound(
-            "tortoise_search_knowledge", {}, version=None, task_meta=None,
+            "tortoise_search_knowledge", {}, version=None,
             graph_ref="g_fund_a"))
     finally:
         mcp_auth._current_org_id.reset(org)
@@ -1454,8 +1450,7 @@ async def test_the_resolution_runs_in_the_dispatch_task(monkeypatch):
         seen["resolve_task"] = asyncio.current_task()
         return await real_resolve(ref, stack)
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         seen["dispatch_task"] = asyncio.current_task()
         seen["graph"] = mcp_auth._current_graph_id.get()
         return "DISPATCHED"
@@ -1492,7 +1487,7 @@ def test_the_wrapper_hands_the_ref_to_the_seam_instead_of_resolving_it(
     monkeypatch.setattr(mcp_auth, "reachable_graph_rows", lambda org_id: OWN_ROWS)
     seen: dict = {}
 
-    async def _fake_seam(name, arguments, *, version=None, task_meta=None,
+    async def _fake_seam(name, arguments, *, version=None,
                          graph_ref=None):
         seen["graph_ref"] = graph_ref
         seen["arguments"] = dict(arguments or {})
@@ -1533,8 +1528,7 @@ async def test_the_graph_scope_cannot_outlive_the_dispatch(monkeypatch):
     monkeypatch.setattr(mcp_server, "_check_mcp_op_budget", _async_noop)
     seen: dict = {}
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         # The record tenant is a ContextVar token too, so the same question
         # applies to it: what the WRITER sees inside the dispatch, and what the
         # caller's context holds afterwards.
@@ -1588,8 +1582,7 @@ def test_a_slow_graph_lookup_refuses_as_a_graph_error_every_time(monkeypatch):
     monkeypatch.setattr(mcp_auth, "reachable_graph_rows", _slow)
     dispatched: list = []
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         dispatched.append(name)
         return "DISPATCHED"
 
@@ -1644,8 +1637,7 @@ def test_a_refusal_that_lands_MID_SEAM_does_not_emit_a_second_breach(monkeypatch
                         lambda *a, **k: breaches.append(a))
     rows = _record_telemetry(monkeypatch)
 
-    async def _body(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _body(name, arguments, *, version=None, run_middleware=True):
         return "DISPATCHED"
 
     monkeypatch.setattr(mcp_server, "_original_call_tool", _body)

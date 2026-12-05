@@ -881,7 +881,7 @@ class TestMCPValidateTool:
         from tortoise.tool_registry import RETIRED_USE_INSTEAD, TOOL_REGISTRY
         entry = next(t for t in TOOL_REGISTRY
                      if t.name == "tortoise_graph_overview")
-        assert entry.annotations.readOnlyHint is True
+        assert entry.annotations.read_only_hint is True
         assert 'section="validate_domain"' in RETIRED_USE_INSTEAD[
             "tortoise_validate_domain"]
 
