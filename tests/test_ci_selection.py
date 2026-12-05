@@ -13353,9 +13353,21 @@ _DIFFERING_MAP_NAME_RE = re.compile(
 #: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
 #: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
 #: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
-#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES (see the
-#: residual in `_zero_delta_claim`: a paraphrase of the claim verb or the map noun is outside the
-#: class, and no such spelling appears in this block). ⚠️ A collection that STOPS being identical must be
+#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES. ⛔ THE
+#: RESIDUAL IS REAL AND NOW MEASURED, not "no such spelling appears in this block": a paraphrase of
+#: the claim verb or the map noun is OUTSIDE the class, and `#15287` shipped EIGHT of them green —
+#: "THIS head's manifest contribution is NONE", "The delta THIS head carries is NONE", "the SET
+#: DIFFERENCE against `origin/main` is EMPTY in both directions", "BOTH directions are `[]`", "the
+#: pool difference IS empty", "the delta against `main` is EMPTY" — every one of them FALSE at its
+#: head (the forward difference there was that lane's own added `core` registration) and read by
+#: NOTHING here, because this family matches only the three spellings in `_ZERO_DELTA_CLAIM_RE`.
+#: They were found by a fresh-context REVIEW, not by this arm. Widening is not a one-line change:
+#: `_ZERO_DELTA_CLAIM_RE` is matched against the WHOLE block with no sentence scoping (unlike the
+#: mapped pair above), so a broad pattern reads this block's many HISTORICAL zero-delta sentences —
+#: true of the trees that measured them — as live claims and false-blocks them. That redesign is
+#: tracked at `#15232` (siblings: `#14903`, `#15169`, `#15225`); until it lands, a survivor must be
+#: corrected at the source.
+#: ⚠️ A collection that STOPS being identical must be
 #: removed from here, or a true-prose red follows.
 _IDENTICAL_MAP_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
