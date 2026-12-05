@@ -754,12 +754,14 @@ SOURCE_PATTERNS = {
                    "docs/engineering/auth/consent-identity-bridge.md",
                    "docs/ops/auth-email-flows.md",
                    # #8334 review (P2, Finding 1): `test_csp_plan_doc_consistency.py`
-                   # guards the CSP plan doc's copyable policy blocks. `docs/` is in
-                   # NON_PYTHON_PREFIXES and is not itself a pattern, so without this
-                   # CONCRETE entry (the `docs/auth-architecture.md` shape above) a
-                   # docs-only edit to the plan doc selects NO surface and the guard never
-                   # runs on the only change that can break it — which is exactly what the
-                   # registration comment in `config/ci-surfaces.yml` claimed it did.
+                   # guarded the CSP plan doc's copyable policy blocks. ⛔ THAT GUARD NO
+                   # LONGER EXISTS — `#14924` deleted it as a document-shape pin. This
+                   # entry is DELIBERATELY KEPT anyway: dropping it changes which surface
+                   # a docs-only edit selects, which `tests/test_run_affected.py` uses as
+                   # a fixture, so retiring it is a `select()` change that needs its own
+                   # test rewrite rather than a tidy-up riding on a deletion. The cost of
+                   # keeping it is OVER-selection (the safe direction: the onboarding
+                   # surface runs on an edit it does not need to) — not a missed run.
                    "docs/plans/2026-09-22-3525-csp-no-store.md",
                    # #9121 review (P1): `tests/test_9121_onboarding_residual_pins.py`
                    # pins the §17.1 escape-(3) residual in TWO records beyond the
@@ -778,12 +780,14 @@ SOURCE_PATTERNS = {
                    # matches with `startswith` and has no glob support.
                    "docs/plans/2026-10-14-7951-atomic-write-outbox.md",
                    "docs/architecture/STORAGE-ARCHITECTURE.md",
-                   # #8379 (finding 2): `test_blog_authoring_doc.py` renders the
-                   # blog authoring contract with a real CommonMark parser. `docs/` is
-                   # in NON_PYTHON_PREFIXES and is not itself a pattern, so without this
-                   # CONCRETE entry a docs-only edit to the contract selects NO surface
-                   # and the guard never runs on the only change that can break it —
-                   # the same silent-drop class as the two docs records above.
+                   # #8379 (finding 2): `test_blog_authoring_doc.py` rendered the
+                   # blog authoring contract with a real CommonMark parser. ⛔ THAT GUARD
+                   # NO LONGER EXISTS — `#14924` deleted it as a document-shape pin. This
+                   # entry is DELIBERATELY KEPT for the same reason as the CSP entry
+                   # above: removing it changes `select()`'s answer for a docs-only edit
+                   # that `tests/test_run_affected.py` fixtures, so it is its own change.
+                   # Over-selection is the safe direction; the rationale above no longer
+                   # applies, and this comment is here so no reader re-derives it.
                    "docs/blog-authoring.md",
                    # The guards read the moved Functions themselves — and not only
                    # the gate: `test_admin_return_to.py` reads the gate by exact

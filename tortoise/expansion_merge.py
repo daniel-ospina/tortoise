@@ -12,12 +12,12 @@ exists as its own module for two reasons:
     through, and this module is a thin, documented call onto it. Nothing here
     introduces a formula, a constant, or a weight of its own.
 
-⛔ It does NOT live in ``search_engine.py`` on purpose: that module's line count
-is pinned by cite gates in this repo (``tests/test_12184_shifted_cites.py``,
-``tests/test_13098_cypher_inventory.py``) — every ``search_engine.py:<n>`` cited
-from a doc is content-checked — so a helper that is not part of the fusion
-itself must not be inserted into it. Same rule the ``sdk.py`` cite pins impose
-on that file (see ``47e28b549e76``).
+⛔ It does NOT live in ``search_engine.py`` on purpose: that module carries the
+``search_engine.py:<n>`` doc cites, and inserting above them re-stales them all
+— and no census content-checks them: ``hosted_api_cite_census`` counts only
+``hosted_api.py:`` cites. Their enumerator (``tests/test_12184_shifted_cites.py``)
+was deleted by ``#14924``; the surviving checks cover only the m3 brief's rows
+(``_S1_LOCATORS``, #12298); same rule the ``sdk.py`` pins impose (``47e28b549e76``).
 """
 from __future__ import annotations
 

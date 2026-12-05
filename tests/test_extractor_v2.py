@@ -7671,8 +7671,12 @@ class TestOperatorSelectionRules:
 # index row) takes `select()`'s docs-only early return, which runs tier1 ONLY.
 # The bundle-registration pin and the verdict-banner pin therefore ran in NO
 # leg on the exact diff class that breaks them. They are file scans, so they
-# now live in `tests/test_evidence_8503_claims.py`, registered in BOTH `core`
-# and `tier1` (`docs/evidence/8503/` matches no CORE_ALSO entry).
+# MOVED to `tests/test_evidence_8503_claims.py` (registered in BOTH `core` and
+# `tier1`, because `docs/evidence/8503/` matches no CORE_ALSO entry) — and that
+# file was itself deleted by `#14924` as a document-shape pin (a bundle README
+# row and a banner sentence), so those two pins now run in NO leg. The gap this
+# paragraph records is therefore OPEN again, deliberately: the bundle README is
+# a document, and a stale row in it is fixed in the document.
 #
 # What stays HERE is (3): the `_resolve_point_supersede` docstring claimed an
 # acceptance gate the shipped leg does not have (same negation + condition
