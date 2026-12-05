@@ -1326,8 +1326,15 @@ class TestWritesAreReadableBack:
         assert got.get("op_type") == "NAND", got
 
     def test_create_edge_writes_a_typed_relation(self, seeded):
-        """Asserts the edge the tool's REPLY carries, plus the `created` flag — a
-        no-op (an already-linked pair) answers `created=False` and fails here.
+        """Asserts the edge the tool's REPLY carries, plus the `created` flag.
+
+        ⛔ `created` is NOT a creation flag for THIS verb: it comes from
+        `MERGE … RETURN count(*) > 0`, which is TRUE on an idempotent re-MERGE
+        of an already-linked pair (`projection/edges.py`; pinned by
+        `tests/test_9553_class4_structural_edge_carrier.py`, which asserts the
+        second identical call is `created is True` while the edge count stays
+        one). So a NO-OP passes here — this arm does not catch it, and a
+        docstring saying it did was measured false in #15367's review cycle 3.
 
         ⛔ It cannot catch a WRONGLY-DIRECTED edge, and this docstring said it
         could until #15367's review cycle 2 measured it: the reply's `edge` is
