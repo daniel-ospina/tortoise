@@ -2708,8 +2708,8 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # ``k``, returning ids", and the call passes the same TWO lever flags the
         # capture leg passes (`_record_reads=False`, `_valid_time_rerank=False`)
         # while omitting `_rerank_candidates` — because `_fts_rows` omits it: the
-        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record at
-        # `tortoise/extractor_v2.py:2931`, which `tortoise/sdk.py` cites beside its
+        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record on
+        # `_fts_rows`' `_valid_time_rerank` keyword, which `tortoise/sdk.py` cites beside its
         # `_rerank_candidates` parameter, and #12297's measured recall@3 delta).
         # Opting the probe out would make
         # every M5 figure describe a reader `_fts_rows` does not run — the mirror
