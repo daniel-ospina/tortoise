@@ -5640,7 +5640,14 @@ def test_the_runbook_inventory_matches_the_tree_and_says_the_read_refuses(tmp_pa
     # `build-and-publish` + `smoke` LEFT `ubuntu-latest` for `[self-hosted, self-hosted-x64]` —
     # arch-coupled end to end, since the image they build and run is `platforms: linux/amd64` — so
     # the runbook's row, its `N / M` total and its pre-strip figure moved with it in the same change.
-    assert counts["ubuntu-latest"] == 78, (
+    # Re-derived again 2026-12-05 (78 -> 81) for `#15287`: `security.yml`'s `secrets`,
+    # `dependencies` and `dependency-audit` are three checkout-only `ubuntu-latest` jobs, and each
+    # contributes ONE pre-strip line against ONE job (bare `runs-on:`, no label-quoting comment) —
+    # so the runbook's row (78 -> 81) and its pre-strip `N / M` (89 -> 92) moved by THREE together,
+    # the `ubuntu-24.04` axis unmoved. Measured, not assumed: with `security.yml` taken back out of
+    # the tree the same probe returns 78 / 89, and "take the file out" is the only edit that can
+    # attribute the +3 to this PR rather than to the base.
+    assert counts["ubuntu-latest"] == 81, (
         "the `ubuntu-latest` job count moved (the runbook states it as a dated measurement, and "
         "this arm is what makes 'dated' honest) — re-derive the table and this number together, do "
         f"not assume {counts['ubuntu-latest']} is right: {counts}"

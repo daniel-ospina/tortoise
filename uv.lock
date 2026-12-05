@@ -2733,6 +2733,7 @@ test = [
     { name = "pytest-xdist" },
     { name = "pyyaml" },
     { name = "regex" },
+    { name = "ruff" },
     { name = "tiktoken" },
 ]
 
@@ -2783,6 +2784,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'test'", specifier = "==6.0.3" },
     { name = "redis", specifier = ">=7.1,<8" },
     { name = "regex", marker = "extra == 'test'", specifier = ">=2022.1.18" },
+    { name = "ruff", marker = "extra == 'test'", specifier = "==0.16.4" },
     { name = "scikit-learn", marker = "extra == 'embeddings'", specifier = ">=1.0" },
     { name = "scipy", specifier = ">=1.10" },
     { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=3,<6" },
