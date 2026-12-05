@@ -249,14 +249,32 @@ def test_status_empty_or_foreign_census_never_departs():
     cannot be told apart from a broken read (a fresh deployment and a
     permission/filter fault look identical), and a census sharing NO id with the
     pool describes some other population — neither may resolve a live org's DR
-    alarm by calling every prefix `departed`."""
+    alarm by calling every prefix `departed`. The same holds for an empty
+    PREVIOUS register: it carries no id, so a `is not None` test would treat the
+    first absence as the second one."""
     kw = dict(
-        r2_orgs=["team_gone"], state_orgs=[],
+        r2_orgs=["team_gone", "team_live"], state_orgs=[],
         newest_ts_by_org={"team_gone": _ts(200)},
         census_certified=True, prior_census=set(),
     )
     assert _status(orgs=[], **kw)["per_team"]["team_gone"] == "stale"
     assert _status(orgs=["other_org"], **kw)["per_team"]["team_gone"] == "stale"
+    # The third way in, and the one the overlap test does NOT cover (it grades
+    # `orgs`, not `prior_census`): the two id sets DO overlap on `team_live`, so
+    # credibility hinges on the prior register. An empty one must read as "no
+    # previous census", exactly like `None` — otherwise `team_gone` is declared
+    # departed on its FIRST absence and a live org's DR alarm is resolved on one
+    # reading, which is the resolution this change exists to forbid.
+    assert _status(orgs=["team_live"], **kw)["per_team"]["team_gone"] == "stale"
+    assert _status(orgs=["team_live"], **{**kw, "prior_census": None})["per_team"][
+        "team_gone"
+    ] == "stale"
+    # …and the contrast that makes the two lines above mean something: a prior
+    # register that also OMITS the org is the second consecutive absence, so it
+    # does depart. (A prior register that NAMED the org would be one absence.)
+    assert _status(
+        orgs=["team_live"], **{**kw, "prior_census": {"team_live"}}
+    )["per_team"]["team_gone"] == "departed"
 
 
 def test_status_departed_does_not_revoke_on_an_uncertifiable_read():

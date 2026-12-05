@@ -341,10 +341,14 @@ def compute_status(
     silencing a live org's DR alarm (fail open toward ALERTING).
 
     ``prior_census`` is the PREVIOUS certified census, and it is the second half
-    of that same guarantee: ``None`` (fresh boot — no certified read yet) or a
-    census that still CONTAINS the org means the absence is ONE reading, so the
-    org keeps today's asserted label and only a SECOND consecutive certified
-    absence produces ``departed``. That is what preserves
+    of that same guarantee: ``None`` (fresh boot — no certified read yet), an
+    EMPTY census, or a census that still CONTAINS the org means the absence is
+    ONE reading, so the org keeps today's asserted label and only a SECOND
+    consecutive certified absence produces ``departed``. ⚠️ Like
+    ``carried_departed`` this is CALLER-SUPPLIED: the function refuses an empty
+    register (``None`` and ``set()`` are treated identically) but it cannot know
+    whether a NON-EMPTY register was ever certified, so a second caller must pass
+    one it can vouch for. That is what preserves
     ``test_watcher_universe_shrink_keeps_an_org_that_still_has_archives``: a
     single short census read (the documented PostgREST ``db-max-rows``
     fail-open class, i.e. exactly the residual #14984 does not certify away)
@@ -506,12 +510,20 @@ def compute_status(
     # `_poll_inner` carries. (That substitution now also re-adds
     # `carried_departed`, so an R2-only id IS walked on that poll — which is why
     # the justification is "cannot certify a POPULATION", not "cannot be seen".)
-    # NOTE: the overlap test SUBSUMES the empty-census case (an empty census
-    # cannot intersect a pool), so there is deliberately no separate `orgs_set`
-    # conjunct — one guard, one thing to test, and a reviewer cannot mistake a
-    # dead clause for a second line of defence.
+    # NOTE: the overlap test SUBSUMES the empty-census case for the CURRENT
+    # census (an empty census cannot intersect a pool), so there is deliberately
+    # no separate `orgs_set` conjunct — one guard, one thing to test, and a
+    # reviewer cannot mistake a dead clause for a second line of defence.
+    # ⛔ `prior_census` is the OTHER register and the overlap test does NOT cover
+    # it: this test is TESTED for truthiness, never for `is not None`. An empty
+    # previous census carries no id, so `org not in prior_census` below is true
+    # for EVERY org and a departure would be declared on the FIRST absence —
+    # exactly the one-reading resolution the two-absence rule at the top of this
+    # docstring forbids. `None` and `set()` must mean the same thing here, because
+    # an empty read is indistinguishable from a broken one (the same reason the
+    # current census is refused above).
     departures_credible = bool(
-        census_certified and r2_ok and prior_census is not None
+        census_certified and r2_ok and prior_census
         and (orgs_set & r2_orgs_set)
     )
     departed_ids: set[str] = set()
