@@ -41,67 +41,64 @@ annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.14.2
 attrs==26.1.0
-authlib==1.7.2
 backoff==2.2.1
-beartype==0.22.9
+beartype==0.22.9 ; python_full_version < '3.15'
+beartype==0.23.1 ; python_full_version >= '3.15'
 boto3==1.43.67
 botocore==1.43.67
 cachetools==7.1.7
 caio==0.12.2
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
 charset-normalizer==3.4.9
 click==8.4.2
 colorama==0.4.6 ; sys_platform == 'win32'
-cryptography==50.0.0
+cryptography==50.0.2
 cuda-bindings==13.3.1 ; python_full_version < '3.15' and sys_platform == 'linux'
 cuda-pathfinder==1.6.0 ; python_full_version < '3.15' and sys_platform == 'linux'
 cuda-toolkit==13.0.3.0 ; sys_platform == 'linux'
 cyclopts==4.22.5
 distro==1.9.0
-dnspython==2.8.0
+dnspython==2.9.2
 docstring-parser==0.18.0
 email-validator==2.3.0
-exceptiongroup==1.3.1
+exceptiongroup==1.3.2
 execnet==2.1.2
 falkordb==1.6.2
 falkordblite==0.10.0
 fastapi==0.141.1
-fastmcp==3.4.6
-fastmcp-slim==3.4.6
-filelock==3.32.2
+fastmcp==4.2.6
+fastmcp-slim==4.2.6
+filelock==4.2.1
 fsspec==2026.7.0
 greenlet==3.5.4
 griffelib==2.1.0
 h11==0.16.0
 hf-xet==1.6.0 ; platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
 httpcore==1.0.9
+httpcore2==2.18.0 ; sys_platform != 'emscripten'
 httpx==0.28.1
-httpx-sse==0.4.3
+httpx2==2.18.0
+httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
 huggingface-hub==1.27.0
 idna==3.18
 iniconfig==2.3.0
-jaraco-classes==3.4.0
-jaraco-context==6.1.2
-jaraco-functools==4.6.0
 jax==0.11.0
 jaxlib==0.11.0
-jeepney==0.9.0 ; sys_platform == 'linux'
 jinja2==3.1.6
 jmespath==1.1.0
 joblib==1.5.3
-joserfc==1.7.4
+joserfc==1.7.6
 jsonref==1.1.0
 jsonschema==4.26.0
 jsonschema-path==0.5.0
 jsonschema-specifications==2025.9.1
-keyring==25.7.0
 markdown-it-py==4.2.0
 markupsafe==3.0.3
-mcp==1.29.0
+mcp==2.3.0
+mcp-types==2.3.0
 mdurl==0.1.2
 ml-dtypes==0.5.4
-more-itertools==11.1.0
 mpmath==1.3.0
 narwhals==2.24.0
 networkx==3.6.1
@@ -121,8 +118,8 @@ nvidia-nccl-cu13==2.29.7 ; sys_platform == 'linux'
 nvidia-nvjitlink==13.3.33 ; (platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')
 nvidia-nvshmem-cu13==3.4.5 ; sys_platform == 'linux'
 nvidia-nvtx==13.0.85 ; (platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')
-openapi-pydantic==0.5.1
-opentelemetry-api==1.44.0
+openapi-pydantic==0.6.0
+opentelemetry-api==1.45.2
 opt-einsum==3.4.0
 packaging==26.3
 pathable==0.6.0
@@ -133,7 +130,7 @@ posthog==7.38.3
 prometheus-client==0.26.0
 psutil==7.2.2
 psycopg2-binary==2.9.12
-py-key-value-aio==0.4.5
+py-key-value-aio==0.5.0
 pyarrow==25.0.1
 pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
 pydantic==2.13.4
@@ -141,7 +138,7 @@ pydantic-core==2.46.4
 pydantic-settings==2.15.0
 pyee==13.0.1
 pygments==2.20.0
-pyjwt==2.13.0
+pyjwt==2.15.0
 pyperclip==1.11.0
 pytest==9.1.1
 pytest-asyncio==1.4.0
@@ -154,7 +151,6 @@ python-dotenv==1.2.2
 python-multipart==0.0.32
 python-slugify==8.0.4
 pywin32==312 ; sys_platform == 'win32'
-pywin32-ctypes==0.2.3 ; sys_platform == 'win32'
 pyyaml==6.0.3
 redis==7.4.1
 referencing==0.37.0
@@ -168,10 +164,9 @@ s3transfer==0.19.2
 safetensors==0.8.0
 scikit-learn==1.9.0
 scipy==1.18.0
-secretstorage==3.5.0 ; sys_platform == 'linux'
 sentence-transformers==5.7.0
 sentry-sdk==2.68.1
-setuptools==84.0.0
+setuptools==84.1.0
 shellingham==1.5.4
 six==1.17.0
 sse-starlette==3.4.8
@@ -185,11 +180,12 @@ torch==2.13.0
 tqdm==4.70.0
 transformers==5.14.1
 triton==3.7.1 ; python_full_version < '3.15' and sys_platform == 'linux'
+truststore==0.10.5 ; sys_platform != 'emscripten'
 typer==0.27.1
 typing-extensions==4.16.0
 typing-inspection==0.4.2
-uncalled-for==0.3.2
-urllib3==2.7.0
+uncalled-for==0.6.4
+urllib3==2.8.0
 uvicorn==0.52.1
 watchfiles==1.2.0
 websockets==17.0.1
