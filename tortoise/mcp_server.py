@@ -468,7 +468,7 @@ async def _flush_mcp_telemetry() -> None:
 # population — the 7,795 ``mcp_tool_call`` events, p99 22.5 s, max 157 s — is
 # exactly this dispatch, so the bound is enforced HERE, at ``mcp.call_tool``:
 # the single seam every transport funnels through. It is applied across the
-# registry rather than per tool (no tool name is referenced), so the 98→25
+# registry rather than per tool (no tool name is referenced), so the 98→27
 # surface rebuild (#4282) cannot throw it away.
 
 #: Tool dispatches abandoned past the bound, held only so their late
