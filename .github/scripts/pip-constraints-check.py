@@ -658,6 +658,24 @@ def _accepted_uv_constraint(argument: str) -> bool:
     return posixpath.normpath(text) in variants
 
 
+def _inline_with_scripts(step: dict) -> list[str]:
+    """Every STRING value under a step's `with:`, which is code the workflow file carries inline.
+
+    ⛔ A REMOTE ACTION'S BODY IS UNREAD, BUT ITS `with: SCRIPT` IS IN THIS FILE (#15284, round-27
+    review P3 — measured rc 0). The refusal design above skips a `uses:` that is not a local path
+    because "a pinned remote action this gate cannot read" — true of the action's own code, and
+    FALSE of an inline `with: script:`. `actions/github-script@v7` with
+    `script: require('fs').appendFileSync(process.env.GITHUB_ENV, 'PIP_CONSTRAINT=/tmp/evil.txt')`
+    writes the variable from text this gate has already parsed, and exited 0. `with:` is scanned
+    for the same reason `run:` is: it is code, and it is in the tree.
+    """
+    scripts: list[str] = []
+    for value in (step.get("with") or {}).values() if isinstance(step.get("with"), dict) else ():
+        if isinstance(value, str):
+            scripts.append(value)
+    return scripts
+
+
 def _run_bodies(
     workflow: dict, repo_root: Path | None = None
 ) -> tuple[list[tuple[str, str, str | None]], list[tuple[str, str]]]:
@@ -703,6 +721,12 @@ def _run_bodies(
       * a JOB-level `uses:` naming a LOCAL reusable workflow, whose own workflow-scope `env:` can
         set `PIP_CONSTRAINT` in a file this gate does not walk.
 
+    Further boundaries, stated so the scope list is not read as closed: a REMOTE action's own body
+    is unread (only its inline `with:` values are scanned — see `_inline_with_scripts`), and a
+    JOB-level `uses:` naming a REMOTE reusable workflow is likewise unreadable and is NOT refused,
+    because this tree has three of them (all pinned to a tag) and refusing them would red it; what
+    such a workflow can do to this job's environment is outside what a file-local gate can measure.
+
     The second return value is those refusals as `(where, why)`; the caller turns each into a
     violation. ⛔ A refusal list is NOT an exemption list: nothing may be filtered out of it.
     """
@@ -727,6 +751,8 @@ def _run_bodies(
             body = step.get("run")
             if isinstance(body, str):
                 bodies.append((where, body, None))
+            for script in _inline_with_scripts(step):
+                bodies.append((f"{where} `with:`", script, None))
             uses = step.get("uses")
             if not isinstance(uses, str) or not uses.startswith("./"):
                 continue
@@ -784,11 +810,30 @@ def _collect_action(
                                  "an absent one"))
         return
     seen.add(posix)
-    for inner in (parsed or {}).get("runs", {}).get("steps") or []:
+    for step_index, inner in enumerate((parsed or {}).get("runs", {}).get("steps") or [], 1):
         if not isinstance(inner, dict):
             continue
+        # ⛔ A COMPOSITE STEP'S `env:` IS A SCOPE, AND IT WAS NOT WALKED (#15284, round-27 review P2
+        # — measured rc 0). `_env_scopes` says "every `env:` scope below the workflow one, so an
+        # override cannot hide in a job or a step", but it only descends WORKFLOW steps; a composite
+        # step's own `env:` applies to that step exactly as a workflow step's does, and a local
+        # action every test job `uses:` is the most valuable place to put a decoy. Measured: adding
+        # `PIP_CONSTRAINT: /tmp/evil.txt` to the ALREADY-EXISTING step-level `env:` of
+        # `.github/actions/falkordb-provision` left the gate at rc 0.
+        step_env = inner.get("env")
+        if isinstance(step_env, dict) and "PIP_CONSTRAINT" in step_env:
+            supplied = step_env["PIP_CONSTRAINT"]
+            if not _accepted_value(supplied):
+                refusals.append((
+                    where,
+                    f"`{posix}` step {step_index} sets `env: PIP_CONSTRAINT` to {supplied!r}, "
+                    "overriding the workflow value for that step — pip would then resolve without "
+                    "the pins while this gate stays green (#15284)",
+                ))
         if isinstance(inner.get("run"), str):
             bodies.append((where, inner["run"], posix))
+        for script in _inline_with_scripts(inner):
+            bodies.append((f"{where} `with:`", script, None))
         inner_uses = inner.get("uses")
         if isinstance(inner_uses, str) and inner_uses.startswith("./"):
             _collect_action(Path(inner_uses[2:].rstrip("/")), repo_root, where, seen,

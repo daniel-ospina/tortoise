@@ -98,9 +98,13 @@ version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
 """
 
-# The shape both real workflows use: WORKFLOW-scope `env:` naming the committed
-# file. `${{ github.workspace }}` is what python-ci.yml/ci.yml/post-merge-validation.yml
-# all spell, so the gate's substring check on the path is exercised on the real form.
+# The shape all three exporting workflows use: WORKFLOW-scope `env:` naming the
+# committed file. `${{ github.workspace }}` is what python-ci.yml/ci.yml/
+# post-merge-validation.yml all spell, so the gate's EXACT-value comparison
+# (`_accepted_value`: `text == prefix + CONSTRAINTS.as_posix()`) is exercised on the
+# real form. ⛔ Not a substring check — an earlier cut of this comment said it was, and
+# that is the opposite of the behaviour: a path that merely CONTAINS the name is
+# refused, which is why the accepted spelling is compared rather than searched (#15284).
 EXPORTING_WORKFLOW = """\
 name: fixture
 on: [push]
@@ -410,16 +414,62 @@ def test_a_declared_workflow_that_is_missing_reds(tmp_path, capsys) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _workflows_exporting_the_file() -> set[str]:
-    """Every committed workflow carrying a WORKFLOW-scope `env: PIP_CONSTRAINT`."""
+def _workflows_exporting_the_file(root: Path = REPO_ROOT) -> set[str]:
+    """Every workflow under `root` carrying a WORKFLOW-scope `env: PIP_CONSTRAINT`.
+
+    ⛔ BOTH EXTENSIONS (#15284, round-27 review P2 — measured). This globbed `*.yml`, so the
+    population guard — whose whole job is "anything that DOES export this file must be declared
+    here, so no exporter can silently stop" — was itself one character away from blind: the same
+    bytes named `zzz-extra.yaml` passed both this arm AND the gate (rc 0), and renamed to
+    `zzz-extra.yml` the arm failed with `Extra items in the left set`. GitHub accepts either
+    extension, and this PR's own action-metadata arm makes exactly that argument for
+    `action.yml`/`action.yaml` — a population guard has no business drawing a different line.
+    `root` is a parameter so the `.yaml` polarity can be DRIVEN below; a fix nothing exercises is
+    how the `.yml`-only glob survived this long.
+    """
     import yaml
 
     found = set()
-    for path in sorted((REPO_ROOT / ".github/workflows").glob("*.yml")):
+    candidates = sorted(
+        path
+        for path in (root / ".github/workflows").iterdir()
+        if path.is_file() and path.suffix in {".yml", ".yaml"}
+    )
+    for path in candidates:
         parsed = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         if "PIP_CONSTRAINT" in (parsed.get("env") or {}):
-            found.add(str(path.relative_to(REPO_ROOT)))
+            found.add(str(path.relative_to(root)))
     return found
+
+
+def test_the_population_guard_sees_BOTH_workflow_extensions(tmp_path) -> None:
+    """⛔ THE GUARD WAS ONE CHARACTER FROM BLIND (#15284, round-27 review P2 — measured).
+
+    `_workflows_exporting_the_file` globbed `*.yml`, so a workflow named `zzz-extra.yaml` that
+    exported a decoy path was invisible to the population arm AND to the gate (rc 0), while the
+    same bytes as `.yml` failed the arm. Driven here on a fixture because the committed tree has
+    no `.yaml` workflow — which is exactly why a `.yml`-only glob survived this long: the arm was
+    only ever fed the extension it already handled.
+    """
+    root = _tree(tmp_path)
+    exporting = """\
+name: extra
+on: [push]
+env:
+  PIP_CONSTRAINT: ./.github/pip-constraints.bak
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+"""
+    for name in ("zzz-extra.yml", "zzz-extra.yaml"):
+        (root / ".github/workflows" / name).write_text(exporting, encoding="utf-8")
+        found = _workflows_exporting_the_file(root)
+        assert f".github/workflows/{name}" in found, (
+            f"an exporter named `{name}` must be FOUND by the population guard — a guard that "
+            f"cannot see it cannot require it to be declared, and `{name}` can then carry a decoy "
+            f"export (or silently stop exporting) with every check green. Found: {sorted(found)}")
 
 
 def test_the_declared_population_is_the_real_population() -> None:
@@ -1283,6 +1333,12 @@ def test_a_local_action_the_gate_cannot_READ_is_refused_not_passed(tmp_path, cap
     * a JOB-level `uses:` naming a LOCAL reusable workflow, whose own workflow-scope `env:` sets
       the variable in a file the gate does not walk.
 
+    Round 27 added two more of the same class, both measured green before their arm existed: a
+    COMPOSITE step's own `env:` (a scope `_env_scopes` does not descend — this tree's local actions
+    already carry step-level `env:`, so it is the most valuable place to put a decoy), and an
+    INLINE `with: script:` under a REMOTE `uses:` (the action's body is unreadable by design, but
+    the script is text in the workflow file, which the gate has already parsed).
+
     BOTH polarities, because the cheap "fix" — refuse any local action, or any job-level `uses:` —
     would red the COMMITTED tree, which is the false-block twin: it carries seven composite actions
     and three job-level `uses:` that are all REMOTE pinned workflows. The controls below are those
@@ -1354,6 +1410,48 @@ jobs:
     )
     _assert_red(local_caller, capsys, "calls the LOCAL reusable workflow", "the `probe` job")
 
+    # ---- refused: a COMPOSITE step's own `env:` (a scope `_env_scopes` does not descend) ----
+    composite_env = _tree(
+        tmp_path / "composite_env",
+        workflow=base % steps("uses: ./.github/actions/decoy"),
+        extra_files={
+            ".github/actions/decoy/action.yml": (
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n"
+                "      env:\n"
+                "        PIP_CONSTRAINT: /tmp/evil-constraints.txt\n"
+                "      run: echo hi\n"
+            )
+        },
+    )
+    _assert_red(composite_env, capsys, "sets `env: PIP_CONSTRAINT` to",
+                "/tmp/evil-constraints.txt", "overriding the workflow value")
+
+    # ---- refused: an INLINE `with: script:` under a REMOTE `uses:` --------------------------
+    # The remote action's own body is unreadable and skipped by design; the SCRIPT is text in
+    # THIS file, which the gate has already parsed.
+    # ⛔ A MULTI-LINE STEP CANNOT GO THROUGH `steps()`, which prefixes every line with `- `: the
+    # first attempt did exactly that, produced YAML with no `with:` in it, and the arm silently
+    # measured its own control (rc 0). This workflow is spelled out for that reason.
+    inline_script = _tree(
+        tmp_path / "inline_script",
+        workflow=(
+            "name: fixture\n"
+            "on: [push]\n"
+            "env:\n"
+            "  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt\n"
+            "jobs:\n"
+            "  test:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/github-script@v7\n"
+            "        with:\n"
+            "          script: |\n"
+            '            require(\'fs\').appendFileSync(process.env.GITHUB_ENV, \'PIP_CONSTRAINT=/tmp/evil.txt\\n\')\n'
+        ),
+    )
+    _assert_red(inline_script, capsys, "`with:` writes `PIP_CONSTRAINT` to `$GITHUB_ENV`")
+
     # ---- CONTROLS: the same three shapes, in the legitimate form --------------------------
     reading_inner = _tree(
         tmp_path / "reading_inner",
@@ -1377,8 +1475,39 @@ jobs:
             "jobs:\n  probe:\n    uses: daniel-ospina/agent-infra/.github/workflows/x.yml@v0.1.3\n",
         ),
     )
+    benign_with = _tree(
+        tmp_path / "benign_with",
+        workflow=(
+            "name: fixture\n"
+            "on: [push]\n"
+            "env:\n"
+            "  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt\n"
+            "jobs:\n"
+            "  test:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/github-script@v7\n"
+            "        with:\n"
+            "          script: console.log('constraint in force')\n"
+        ),
+    )
+    other_env = _tree(
+        tmp_path / "other_env",
+        workflow=base % steps("uses: ./.github/actions/decoy"),
+        extra_files={
+            ".github/actions/decoy/action.yml": (
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n"
+                "      env:\n"
+                "        SOMETHING_ELSE: 1\n"
+                "      run: echo hi\n"
+            )
+        },
+    )
     for label, root in (("a read-only nested composite", reading_inner),
-                        ("a REMOTE job-level reusable workflow", remote_caller)):
+                        ("a REMOTE job-level reusable workflow", remote_caller),
+                        ("an inline `with:` script that writes nothing", benign_with),
+                        ("a composite step `env:` naming another key", other_env)):
         rc, err = _verdict(root, capsys)
         assert rc == 0, (
             f"{label} is legitimate and must pass — refusing it is the false-block twin of the "

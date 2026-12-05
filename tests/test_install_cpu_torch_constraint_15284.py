@@ -5,7 +5,7 @@ WHY THIS FILE EXISTS
     `.github/pip-constraints.txt` as workflow-level `PIP_CONSTRAINT`, and then has to survive the one
     thing in the tree that WRITES that variable: `.github/actions/install-cpu-torch/action.yml` sets
     it to its own torch-only file. `PIP_CONSTRAINT` is a SINGLE value, so a plain overwrite would drop
-    the workflow's pins in exactly the four jobs that use the action (`test`, `test-slow`,
+    the workflow's pins in the jobs that use the action — NINE on this tree (`test`, `test-slow`,
     `test-concurrency-falkor`, `test-carve-out`) — with every check green, which is the failure mode
     the whole PR exists to close.
 
@@ -70,7 +70,7 @@ def _merge_block() -> str:
     raise AssertionError(
         f"{ACTION} no longer contains the constraint-merge block that starts with {_MERGE_START!r}. "
         "If the action was rewritten, re-derive #15284's guarantee — the workflow's pins must not "
-        "be dropped in the four jobs that use it — and update this file rather than deleting it."
+        "be dropped in the NINE jobs that use it (five in python-ci.yml) — and update this file rather than deleting it."
     )
 
 
@@ -119,7 +119,7 @@ def test_the_merge_keeps_the_inherited_pins_and_adds_the_torch_one(tmp_path: Pat
     merged = _constraint(merged_dir).read_text(encoding="utf-8")
     assert merged.splitlines() == ["fastapi==0.141.1", "opentelemetry-api==1.44.0", "torch==2.5.1+cpu"], (
         f"the inherited pins must survive the action's write — got {merged!r}. Dropping them reds "
-        "the four jobs that use this action with every other check green (#15284)"
+        "the NINE jobs that use this action (five in python-ci.yml) with every other check green (#15284)"
     )
     assert f"PIP_CONSTRAINT={_constraint(merged_dir)}" in _github_env(merged_dir)
 
