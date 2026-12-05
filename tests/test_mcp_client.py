@@ -1964,3 +1964,29 @@ class TestFastmcpHttpxPairingGuard:
         assert "_BearerProvider subclasses" in message, message
         assert "Invalid \"auth\" argument" in message, message
         assert f"against {bound.__name__}.Auth" in message, message
+
+    def test_a_transport_that_binds_neither_fork_is_refused_too(self, monkeypatch):
+        """The SIBLING branch: we chose the fork and cannot see which one fastmcp uses.
+
+        Both probes in `_client()` are `getattr(..., None)`, so a fastmcp whose
+        `transports/http.py` binds NEITHER module name leaves the check skipped
+        entirely — fail-open on exactly the box the guard exists for. Measured before
+        this test: deleting that branch left `tests/test_mcp_client.py` at 62 passed,
+        i.e. the promise that the guard cannot be silenced was true of one branch
+        only.
+        """
+        from fastmcp.client.transports import http as transport_http
+
+        from tortoise import mcp_client
+
+        if mcp_client._client_httpx.__name__ != "httpx2":
+            pytest.skip(
+                "this branch is only reachable when the module-level probe chose the "
+                f"fork; `_BearerProvider` subclasses {mcp_client._client_httpx.__name__}")
+        monkeypatch.delattr(transport_http, "httpx2", raising=False)
+        monkeypatch.delattr(transport_http, "httpx", raising=False)
+
+        with pytest.raises(RuntimeError) as caught:
+            mcp_client._client(mcp_client._BearerProvider("http://127.0.0.1:9/mcp"))
+
+        assert "cannot determine which httpx fork" in str(caught.value), caught.value

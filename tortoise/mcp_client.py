@@ -986,13 +986,19 @@ def _client(provider: _BearerProvider):
     # provider.sent)`). The rebased copy would carry that state and the caller's
     # would not, so the named `MCP-KEY-EMPTY` / `MCP-CREDENTIAL-HOST-MISMATCH`
     # answers would silently degrade to the raw transport error — the #10605/#3656
-    # class this module exists to remove. Nor can the two be bridged by wrapping:
-    # an `httpx2` `auth_flow` yields an `httpx2.Request`, which the other fork's
-    # transport cannot accept. So the mismatch is NAMED and the remedy is the
-    # caller's (install the pairing their fastmcp pins) — a configuration our own
-    # contract already rules out, since `tortoise-client` and `tortoise-graph` are
-    # not co-installable (`docs/client-server-split.md`) and nothing in either
-    # dist's dependency set pulls `httpx2` into a fastmcp-3 environment.
+    # class this module exists to remove (`MCP-CREDENTIAL-HOST-MISMATCH` is
+    # classified from `provider.withheld`, `MCP-KEY-EMPTY` from `provider.sent`, so
+    # both halves of the provenance pair are load-bearing). Nor can the two be
+    # bridged by FORWARDING the request across forks: an `httpx2` `auth_flow` yields
+    # an `httpx2.Request`, which the other fork's transport cannot accept. A
+    # re-applying adapter (run this flow's header write against the target fork's
+    # request and copy `sent`/`withheld` back to the caller's provider) is
+    # conceivable; it is not built, because the mismatch it would paper over is
+    # already ruled out by our own dist contract — `tortoise-client` and
+    # `tortoise-graph` are not co-installable (`docs/client-server-split.md:158`)
+    # and nothing in either dependency set pulls `httpx2` into a fastmcp-3
+    # environment. So the mismatch is NAMED and the remedy is the caller's: install
+    # the pairing their fastmcp pins.
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
     if _transport_httpx is None and _client_httpx.__name__ == "httpx2":

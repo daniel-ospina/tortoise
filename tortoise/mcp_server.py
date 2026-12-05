@@ -10639,13 +10639,14 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2, AND ITS WIRE FORM
 # CHANGED -- so #15318 must be re-derived by measuring the NEW one, not by
 # looking for this signature. MEASURED on 2.3.0:
-# ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` returns the
-# ``-32602`` / ``data: ""`` form ONLY for a ``pydantic.ValidationError`` (a
-# non-validation exception returns ``None`` there), and the two request-agnostic
-# sites answer differently from each other -- the legacy dispatcher emits
-# ``code=0, message=str(e)`` and ``mcp/server/runner.py``'s modern path emits
-# ``-32603`` ``INTERNAL_ERROR`` -- so the v1 cause no longer produces this
-# signature on either site. The v1 session it was reproduced against is gone as
+# ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` maps a
+# ``pydantic.ValidationError`` to the ``-32602`` / ``data: ""`` form AND passes an
+# ``MCPError`` through with its OWN ``ErrorData`` -- which can carry that same
+# ``-32602`` / ``data: ""`` signature, so "no validator involved" does not make
+# the signature validator-owned. Every OTHER exception returns ``None`` there and
+# the two request-agnostic sites answer differently from each other: the legacy
+# dispatcher emits ``code=0, message=str(e)`` and ``mcp/server/runner.py``'s
+# modern path emits ``-32603`` ``INTERNAL_ERROR``. The v1 session it was reproduced against is gone as
 # well (v2 deleted `BaseSession` / `_receive_loop` /
 # `ServerSession._handle_incoming`; `mcp/shared/session.py` does not exist), so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::

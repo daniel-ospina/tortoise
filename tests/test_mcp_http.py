@@ -2561,10 +2561,12 @@ class TestToolCallAdmissionBoundary:
     REPORTED rather than fixed (there is no member to name in it, and the fix
     for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED **and its wire form
     CHANGED**, so ``tortoise#15318`` must re-derive the NEW one: measured on mcp
-    2.3, ``handler_exception_to_error_data`` returns ``-32602`` / ``data: ""``
-    only for a ``pydantic.ValidationError``, and every other escaping exception
-    maps differently at each v2 site (``code=0`` from the legacy dispatcher,
-    ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``). Its v1
+    2.3, ``handler_exception_to_error_data`` maps a ``pydantic.ValidationError``
+    to ``-32602`` / ``data: ""`` and passes an ``MCPError`` through with its own
+    ``ErrorData`` (which can carry that same signature), while every other
+    escaping exception maps differently at each v2 site (``code=0`` from the
+    legacy dispatcher, ``-32603`` ``INTERNAL_ERROR`` from
+    ``mcp/server/runner.py``). Its v1
     instrument was a ``ServerSession`` stream API v2 removed, so
     ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
     it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
