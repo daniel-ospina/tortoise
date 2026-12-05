@@ -19,8 +19,11 @@ mechanisms cover the fields above, and they do not cover the same ones: `stale.c
 `audit.summary.clean` and the two `dream_health` reasons are invisible **by type** (strings and a bool,
 `:110-113`), while `namespaces` (a list) and `stale.limit` (a number) have content types and are
 excluded only because the tuple **names** them — for those the list is load-bearing, not the type.
-`status.connected` and `audit.exit_code` are named too, though the type arm alone would already skip
-them. What the guard
+`status.connected` is named too, though the bool arm (`:110`) would already skip it. `audit.exit_code`
+is the one that shows why the tuple has to name a NUMBER: it is an `int` (`tortoise/audit.py:162` —
+`0` = clean, `1` = issues) and the numeric arm (`:112-113`) collects any truthy one, so its `0` in this
+snapshot is skipped by VALUE, not by type — the name is what keeps a NONZERO audit exit code out of
+`occupancy()`. What the guard
 reads is zero: `taxonomy` all zero,
 `structure.total` 0, `operators` 0, `audit.node_count`/`edge_count` 0, `stale.count` 0.
 **Corpus:** the bundle's committed fixture `corpus/noise-corpus.json`, unchanged — 6 documents,
