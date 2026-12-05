@@ -160,8 +160,8 @@ tests assert COUNTS and IDS rather than "no error":
   counts, so an empty bundle proved nothing. ``write_question`` and
   ``record_decision`` now assert counts and ids AND read the write back through the
   get lane; ``create_edge`` asserts the relation and both endpoints out of the
-  tool's own reply plus the ``created`` flag, which is NOT a readback (see its
-  docstring — the reply's ``edge`` is built from the caller's arguments). ⛔ NOT
+  tool's own reply plus the ``created`` flag, which is NOT a readback and whose
+  flag reports RESOLUTION, not a new row (see its docstring). ⛔ NOT
   four any more: `ingest`'s case left with its door when `#14919` archived
   `tortoise_ingest` — it is not live, so it is outside this file's population — and
   its receipt-plus-readback assertion moved to the route that replaced the door
@@ -1336,14 +1336,16 @@ class TestWritesAreReadableBack:
         one). So a NO-OP passes here — this arm does not catch it, and a
         docstring saying it did was measured false in #15367's review cycle 3.
 
-        ⛔ It cannot catch a WRONGLY-DIRECTED edge, and this docstring said it
-        could until #15367's review cycle 2 measured it: the reply's `edge` is
-        built from the caller's own arguments (`sdk.py`,
+        ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is built
+        from the caller's own arguments (`sdk.py`,
         `{"relation": relation, "from": from_id, "to": to_id}`), so the two
         direction assertions below echo the input — a write that landed reversed
-        passes all of them. `tortoise_link_entities` has no get lane of its own,
-        so a readback would have to walk the edge from a point; that gap is
-        recorded here rather than claimed as coverage."""
+        passes both. (`relation` is the narrow exception: that field carries the
+        CANONICAL spelling the door resolved via `_canonical_relation_spelling`,
+        so the relation assertion is not a pure echo — the endpoints are.)
+        `tortoise_link_entities` has no get lane of its own, so a readback would
+        have to walk the edge from a point; that gap is recorded here rather than
+        claimed as coverage."""
         door, s, _ = seeded
         status, out = door.call("tortoise_link_entities",
                                 {"relation": "produces", "from_id": s["claim"],
