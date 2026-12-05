@@ -65905,8 +65905,9 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 #: review F4). The guard was first wired for `create_entity` alone while the
 #: comment above enumerates THREE declaring doors; the second cut enumerated
 #: three units and still MISSED `_create_point` — the callee of the
-#: `tortoise_create_point` #3883 shim (`mcp_server.py:4545`, still answering,
-#: still declaring). `_create_point` validates before its fold too
+#: `tortoise_create_point` #3883 shim (`mcp_server.py::tortoise_create_point`, its
+#: `_quota_gated(..., truth_carried=True)` call still answering, still declaring).
+#: `_create_point` validates before its fold too
 #: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
 #: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the
 #: verdict exactly like `_assess_source` did. The enumeration is therefore checked

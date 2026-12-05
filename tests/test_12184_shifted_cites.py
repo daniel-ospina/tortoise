@@ -238,9 +238,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # graded. The `:Document` line itself is the one the merge LEFT BEHIND while shifting the
     # four numbers around it (`:38317` where the tree reads `:38321`), and rewriting it back
     # redded nothing: its anchors above are token-pinned on `:38320`/`opening :38301`, never on
-    # the `:Document` word. The `mcp_server.py` retirement prose cannot move at all
-    # (`mcp_server.py` is byte-identical base→head) and was still one low. One row each.
-    (_SUBSTRATE, '`:Document` retirement prose is at `:4668`', _MCP, 4668, "D10 retires :Document"),
+    # the `:Document` word. The `mcp_server.py` retirement prose DID move on this branch: it is
+    # re-pointed here by CONTENT (see the `#15348` note below), not by offset. One row each.
+    (_SUBSTRATE, '`:Document` retirement prose is at `:4676`', _MCP, 4676, "D10 retires :Document"),
     # ⛔ RESTORED BY THE `origin/main` `8b19a388` MERGE, re-derived by content at the merged tree.
     # The conflict resolution re-pointed the DOCUMENT's figures and left these rows pointing at the
     # numbers it had just replaced, so the resolution pass dropped them as "gone" — which is exactly
@@ -446,9 +446,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND AGAIN at #15326: the merges between that cut and this head moved both anchors by one
     # line, so the pair is `:4560`/`:4668`. Same re-derivation, same rule — document and row
     # re-pointed together, by CONTENT.
-    (_SUBSTRATE, 'mcp_server.py:4560', "tortoise/mcp_server.py", 4560,
+    # ⛔ AND ONCE MORE at `#15348`: THIS PR's own `tortoise/mcp_server.py` change (#15311 review
+    # residuals) added eight lines above both anchors, so the pair is `:4568`/`:4676`. Re-derived
+    # by CONTENT (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
+    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — and the
+    # doc rows in `docs/architecture/SUBSTRATE-REBUILD-MAP.md` are re-pointed in the SAME change,
+    # because the token is what the uniqueness arm matches.
+    (_SUBSTRATE, 'mcp_server.py:4568', "tortoise/mcp_server.py", 4568,
      '# prop named "error" must not suppress the onboarding observation.'),
-    (_SUBSTRATE, '`:4668`', "tortoise/mcp_server.py", 4668,
+    (_SUBSTRATE, '`:4676`', "tortoise/mcp_server.py", 4676,
      'D10 retires :Document —'),
 )
 

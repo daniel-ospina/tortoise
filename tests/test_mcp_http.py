@@ -2323,7 +2323,8 @@ class TestSC5IndexFilesSurface:
     """Epic #900 T7 (#1043) — SC5 structural gate for the new tool surface.
 
     Plan §8.4 S8 row + §6.3: tortoise_index_files joins _QUOTA_GATED
-    (mcp_server.py:329 convention — node/edge-creating tools are quota-gated),
+    (the #329 rule stated on ``_QUOTA_GATED``: node/edge-creating MCP write tools MUST
+    be quota-gated),
     http_policy=False enforced (#329 posture), DEPRECATED markers on the two
     legacy tools (MCP tool-description surface), tool count net +1.
     """
@@ -2552,18 +2553,35 @@ class TestToolCallAdmissionBoundary:
     hosted surface the SDK session starts ``Initialized`` (``stateless_http`` is
     on), so the "before initialization was complete" raise in the v2 request path
     (`mcp/server/runner.py`) cannot fire -- ``Connection.from_envelope`` sets
-    ``initialized`` there. The reported signature has TWO producers, both on that
-    path: (a) params validation raising, mapped to the opaque
-    ``-32602`` / ``data: ""`` by
-    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b)
-    anything else escaping a request handler, for a WELL-FORMED request, through
-    the same mapping. Arm (a) is what these tests bound, end to end; arm (b) is
-    REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED: its instrument was
-    a v1-only ``ServerSession`` stream API that MCP SDK v2 removed, so
-    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
-    it is re-derived against the v2 dispatcher (tortoise#15318). The claim stands
-    in ``mcp_server``; only the detector is dark.
+    ``initialized`` there. The reported signature has THREE arms on that path, and
+    only the first TWO can produce it on mcp 2.3: (a) a
+    ``pydantic.ValidationError`` -- raised by the params validation OR from
+    INSIDE a handler -- which ``handler_exception_to_error_data`` maps to the
+    opaque ``-32602`` / ``data: ""``; (b) an ``MCPError`` a handler raises CARRYING
+    that signature, which ``handler_exception_to_error_data`` -- the v2 site --
+    passes through with its OWN ``ErrorData``, so it produces the form with no
+    params validator involved. v1 passed it through too, at a different site
+    (``mcp/server/lowlevel/server.py``'s ``except McpError as err: response =
+    err.error``): the SITE moved, not the pass-through. And (c) any OTHER
+    exception escaping the SESSION'S HANDOFF -- ``_handle_incoming``'s write of the
+    responder, ``anyio.BrokenResourceError`` once the incoming stream was already
+    closed, NOT a handler -- which on v1 the ``except Exception`` in
+    ``mcp/shared/session.py`` (no SDK-class test there) answered with this SAME ``-32602`` / ``data: ""`` (an
+    internal failure reported as INVALID_PARAMS) and on 2.3 is NOT: the mapping
+    returns ``None`` for it, and the two request-agnostic sites then answer
+    differently from each other -- ``code=0`` from the legacy dispatcher,
+    ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``. A plain exception
+    escaping a HANDLER is NOT this arm on either major: v1 answered it ``code=0``
+    too (``lowlevel/server.py``'s ``except Exception``).
+    Arms (b) and (c) are REPORTED rather than fixed (there is no member to name
+    in either, and the fix is the SDK's). Arm (a)'s params leg is what these
+    tests bound, end to end. ⛔ Arm (c)'s REACHABILITY is UNMEASURED on mcp 2.3;
+    its wire form is READ FROM THE MAPPING'S SOURCE there, not executed, so
+    ``tortoise#15318`` must MEASURE the arm rather than look for this signature. Its v1 instrument was a ``ServerSession`` stream API
+    v2 removed, so ``test_second_arm_of_the_signature_is_a_broken_incoming_stream``
+    -- a name that predates this census; it measures arm (c) -- skips until
+    it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
+    the detector is dark.
 
     So the invariant is exact: ``/mcp`` answers ``-32602`` for a ``tools/call``
     **iff the transport would dispatch it AND** the SDK's own message decode
@@ -2743,7 +2761,7 @@ class TestToolCallAdmissionBoundary:
 
         from tortoise.mcp_server import _tools_call_rejection
 
-        caplog.set_level(logging.ERROR)  # the SDK logs a 30-error dump per reject
+        caplog.set_level(logging.ERROR)  # 2.3.0 logs nothing on this path; kept as insurance
         cheap = self.CHEAP_TOOL
         shapes = [
             self.ISSUE_REQUEST,  # #3656's request: admitted (no tool dispatch)
@@ -2785,22 +2803,23 @@ class TestToolCallAdmissionBoundary:
                 f"guard={guard_rejected} sdk={sdk_rejected} ({live})")
 
     def test_second_arm_of_the_signature_is_a_broken_incoming_stream(self, caplog):
-        """Measures #3656's OTHER producer -- the one this change does NOT fix.
+        """Measures arm (c) -- the arm 2.3 no longer maps to this signature.
 
-        The same ``except Exception`` in ``BaseSession._receive_loop`` answers a
-        WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
-        anything escapes ``_handle_incoming``. Here the session's incoming
-        consumer is gone (the stream is closed) while the session and its write
-        stream are alive, so the request is admitted and the failure is written
-        back to the client as "Invalid request parameters".
+        On v1, the same ``except Exception`` in ``BaseSession._receive_loop`` answered
+        a WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
+        anything escaped ``_handle_incoming``. In that instrument the session's
+        incoming consumer was gone (the stream closed) while the session and its
+        write stream were alive, so the request was admitted and the failure was
+        written back to the client as "Invalid request parameters".
 
         This is why the fix is a MESSAGE fix and not a fix for the reported
         transient: there is no member to name in this arm, and no request-side
         guard can reach it (the envelope IS valid -- the envelope is not what
         failed). Whether the hosted surface can enter this state is not
-        established here; what is established is that the signature has a second,
-        request-agnostic producer, so the module comment says so instead of
-        claiming the parameter case is the only one.
+        established here; what is established is that the signature HAD a second
+        request-agnostic producer on v1 (arm (c)), which mcp 2.3 no longer maps to
+        it — arm (b) is the surviving request-agnostic one — so the module comment
+        says so instead of claiming the parameter case is the only one.
 
         The wire form was the SDK's, not ours, and an upstream release that
         reported this arm correctly was never allowed to redden this repo — which
@@ -2823,8 +2842,11 @@ class TestToolCallAdmissionBoundary:
 
         from tortoise.mcp_server import _tools_call_rejection
 
-        # The SDK logs a 30-error dump here; keep the test output readable
-        # without a process-wide logging switch (caplog restores the level).
+        # ⛔ NOT a "30-error dump": on 2.3.0 this path logs NOTHING — both mapping
+        # call sites skip their ``logger.exception`` (see the module comment's
+        # consequence #1) — so the level is set only as insurance against a future
+        # SDK logger flooding the output, without a process-wide logging switch
+        # (caplog restores the level).
         caplog.set_level(logging.CRITICAL)
         raw = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                "params": {"name": self.CHEAP_TOOL, "arguments": {}}}
@@ -3305,12 +3327,19 @@ class TestToolCallAdmissionBoundary:
         # earlier gate that an exact-part check alone would sail past.
         ({"Content-Type": "text/plain, application/json"}, 400),
         # SSE mode requires BOTH media types in Accept
-        # (`_validate_accept_header` -> `_check_accept_headers`).
+        # (`_validate_accept_header` -> module-level `check_accept_headers`).
         ({"Accept": "application/json"}, 406),
-        # An unsupported protocol version is `_validate_protocol_version`'s 400.
+        # An unsupported protocol version is a 400 -- but NOT from a legacy
+        # version gate (v2 deleted `_validate_protocol_version`): the manager
+        # routes any value outside `HANDSHAKE_PROTOCOL_VERSIONS` to
+        # `handle_modern_request` (`mcp/server/streamable_http_manager.py`), whose
+        # own ladder answers it.
         ({"MCP-Protocol-Version": "1999-01-01"}, 400),
-        # ... and so is a PRESENT but EMPTY one: the SDK substitutes the default
-        # only when the header is absent (`is None`), not when it is "".
+        # ... and so is a PRESENT but EMPTY one, by the SAME route -- `""` is a
+        # non-handshake version, so the manager sends it to `handle_modern_request`
+        # too (it substitutes the default only when the header is ABSENT, `is None`)
+        # and the modern ladder's `_meta` envelope gate answers the 400
+        # (`mcp/shared/inbound.py`), not the legacy transport.
         ({"MCP-Protocol-Version": ""}, 400),
         # A declared body over the app's cap: the OUTER
         # `mcp_auth.RequestBodySizeMiddleware` (1 MB) owns this 413, and the

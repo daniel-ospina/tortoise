@@ -13353,9 +13353,22 @@ _DIFFERING_MAP_NAME_RE = re.compile(
 #: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
 #: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
 #: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
-#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES (see the
-#: residual in `_zero_delta_claim`: a paraphrase of the claim verb or the map noun is outside the
-#: class, and no such spelling appears in this block). ⚠️ A collection that STOPS being identical must be
+#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES. ⛔ THE
+#: RESIDUAL IS REAL AND NOW MEASURED, not "no such spelling appears in this block": a paraphrase of
+#: the claim verb or the map noun is OUTSIDE the class, and `#15287` shipped EIGHT of them green;
+#: the six quoted here are —
+#: "THIS head's manifest contribution is NONE", "The delta THIS head carries is NONE", "the SET
+#: DIFFERENCE against `origin/main` is EMPTY in both directions", "BOTH directions are `[]`", "the
+#: pool difference IS empty", "the delta against `main` is EMPTY" — every one of them FALSE at its
+#: head (the forward difference there was that lane's own added `core` registration) and read by
+#: NOTHING here, because this family matches only the three spellings in `_ZERO_DELTA_CLAIM_RE`.
+#: They were found by a fresh-context REVIEW, not by this arm. Widening is not a one-line change:
+#: `_ZERO_DELTA_CLAIM_RE` is matched against the WHOLE block with no sentence scoping (unlike the
+#: mapped pair above), so a broad pattern reads this block's many HISTORICAL zero-delta sentences —
+#: true of the trees that measured them — as live claims and false-blocks them. That redesign is
+#: tracked at `#15232` (siblings: `#14903`, `#15169`, `#15225`); until it lands, a survivor must be
+#: corrected at the source.
+#: ⚠️ A collection that STOPS being identical must be
 #: removed from here, or a true-prose red follows.
 _IDENTICAL_MAP_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
@@ -15315,7 +15328,7 @@ def test_the_changes_job_carries_no_job_scope_env():
     `env: {CI_SHARD_ROUTING: ...}` and NEITHER emitter step carried it, so both
     assertions below fail on that tree.
 
-    ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:907`
+    ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:1040`
     and the capstone pin's re-cut history (in `tests/test_capstone_preregistration_9075.py`,
     the comment ending "… and job scope is now forbidden by
     `test_the_changes_job_carries_no_job_scope_env`.") both send an operator here by name, and
@@ -23624,7 +23637,7 @@ def test_integrity_prints_a_promoted_stamp_once_with_red_wording(
 # the second diff's flag, so a flagless `--name-status` read clean (#4378).
 _SHELL_SEPARATORS = re.compile(r"\|\||&&|;|\||&")
 
-# The spellings that make a `git diff` a changed-set computation. `--name-only` is
+# The spellings that make a `git diff`/`git log` a changed-set computation. `--name-only` is
 # the one `changed_set_git_diff_commands` parses; the other two are listed so the
 # raw-line cross-check (`unparsed_changed_set_diff_lines`) reports a future site
 # that uses them as UNPARSED — a loud failure — instead of letting it pass.
@@ -23830,18 +23843,30 @@ def _shell_tokens(command: str) -> list[str]:
 
 
 def changed_set_git_diff_commands(text: str) -> list[tuple[int, str]]:
-    """The changed-set diff invocations in `text`.
+    """The changed-set path-listing invocations in `text`.
 
-    A command qualifies when its tokens contain `git` AND `diff` AND
+    A command qualifies when its tokens contain `git` AND (`diff` or `log`) AND
     `--name-only`. Token-based, not `"git diff" in command`, so
     `git -c <cfg> diff ...` is recognised, as is a diff living in a command
     substitution — both the unquoted `CHANGED=$(git diff ...)` form and the
     quoted `CHANGED="$(git diff ...)"` house style.
+
+    ⛔ `git log --name-only` IS A CHANGED-SET SELECTION TOO, and it needs the same
+    flag for the same reason: on a RANGE it enumerates every path any commit in
+    that range touched, so without `--no-renames` a rename reports only its
+    DESTINATION and the moved file's guard silently never runs — #4378 in the
+    `log` spelling. It was unparsed until `security.yml` began enumerating its
+    gitleaks policy-probe paths this way, where the fail-closed net below
+    reported a CORRECT change as "unparsed" rather than grading its flag.
     """
     found: list[tuple[int, str]] = []
     for lineno, command in iter_shell_commands(text):
         tokens = _shell_tokens(command)
-        if "git" in tokens and "diff" in tokens and "--name-only" in tokens:
+        if (
+            "git" in tokens
+            and ("diff" in tokens or "log" in tokens)
+            and "--name-only" in tokens
+        ):
             found.append((lineno, command))
     return found
 
@@ -23871,7 +23896,8 @@ def changed_set_git_diff_offenders(text: str) -> list[tuple[int, str]]:
     """Changed-set diff commands that do NOT actually disable rename detection.
 
     An offender is a parsed command where `--no-renames` is ABSENT, or present
-    only after the first `--` (where git ignores it).
+    only after the first `--` (where git ignores it). Applies to the `git log` spelling as
+    well — see `changed_set_git_diff_commands`.
     """
     return [
         (lineno, command)
@@ -23906,8 +23932,8 @@ def unparsed_changed_set_diff_lines(text: str) -> list[tuple[int, str]]:
     """Comment-stripped raw lines that carry a changed-set spelling the parser MISSED.
 
     This is the pin's fail-closed net. `changed_set_git_diff_commands` recognises
-    exactly one spelling (`git diff … --name-only`); any other way of writing a
-    changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
+    two spellings (`git diff … --name-only` and `git log … --name-only`); any other
+    way of writing a changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
     quoted argument names the command, a spelling added after this file was
     written) yields no parsed command, so before this check it passed silently —
     the failure mode every review cycle of #4378 kept re-closing one spelling at a
@@ -24132,6 +24158,31 @@ def test_changed_set_parser_reads_commands_not_lines():
         '|| git diff --no-renames --name-only "$BASE" HEAD)\n'
     )
     assert changed_set_git_diff_offenders(both_flagged) == []
+
+
+def test_changed_set_parser_reads_git_log_enumerations():
+    """#4378 in the `git log` spelling: a range enumeration needs `--no-renames` too.
+
+    `git log --name-only A..B` lists every path any commit in the range touched,
+    so a rename without `--no-renames` reports only its DESTINATION and the moved
+    file's guard never runs — the same defect as the `git diff` spelling, reached
+    through a command the parser did not recognise until `security.yml` enumerated
+    its gitleaks policy-probe paths this way. Unrecognised, a CORRECT line reached
+    the fail-closed net as "unparsed" (a red on a good change) instead of having
+    its flag graded. Both directions are pinned here.
+    """
+    flagged = (
+        "changed=$(git log --name-only --no-renames --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagged)) == 1, flagged
+    assert changed_set_git_diff_offenders(flagged) == []
+    flagless = (
+        "changed=$(git log --name-only --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagless)) == 1, flagless
+    assert len(changed_set_git_diff_offenders(flagless)) == 1, flagless
 
 
 def test_changed_set_parser_splits_on_every_documented_separator():
