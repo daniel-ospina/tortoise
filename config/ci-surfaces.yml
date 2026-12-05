@@ -204,15 +204,16 @@ version: 1
 # ⛔ THE SET DIFFERENCE IS THAT ONE ROW AT THIS DELTA (stated in full directly above, not restated
 # here), so this tree's emission is re-derived from ITS OWN pool rather than carried: there is
 # exactly one added row — this lane's — for the packer to place, and
-# `--emit-push-matrix` on THIS tree prints `two at 795.3 / ten at 795.4` — measured here, not read
+# `--emit-push-matrix` on THIS tree prints the partition re-derived in the graded clause above —
+# measured here, not read
 # off another tree — while `six at 793.7 / six at 793.8` is the split at `82abff1638` (and unchanged
 # at `f4e40147fcbb6`, `#15198`'s own parent), which is where `#15198` cut its base. The
 # 6/6 -> 10/2 re-pack is THAT landing's, the step up to `794.1 / 794.0` is `#15214`'s, the one
 # after it to `794.8 / 794.7` is `#15164`'s, and `795.2 / 795.3` is where `#15144` left it —
-# none of the four is this head's. ⛔ THE STEP ONTO `795.3 / 795.4` IS, and it is THIS LANE'S: the one
-# row above is the only difference from `origin/main`, and taking it back out of `surfaces` returns
-# the verb to `origin/main`'s `ten at 795.2 / two at 795.3` — measured, which is what makes the
-# re-pack this PR's rather than the base's.
+# none of the four is this head's. ⛔ THE STEP ONTO THIS HEAD'S PARTITION IS, and it is THIS LANE'S:
+# the one row above is the only difference from `origin/main`, and taking it back out of `surfaces`
+# returns the verb to `origin/main`'s `ten at 795.2 / two at 795.3` — measured, which is what makes
+# the re-pack this PR's rather than the base's (the figures are in the graded clause, once).
 # The worst shard sits on the same 27 m
 # watchdog either way.
 # ⛔ THE CLAUSE THAT STOOD HERE SAID THE OPPOSITE ON BOTH POINTS (its "delta is EMPTY", its "the
@@ -339,13 +340,15 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `two at 795.3 / ten at 795.4` here — ONE STEP BEYOND the partition `origin/main` emits
-# at this head (`ten at 795.2 / two at 795.3`), both measured with the verb rather than one of them
+# they sit ONE STEP BEYOND the partition `origin/main` emits at this head (`ten at 795.2 / two at
+# 795.3`, measured there) — this head's own figures are the graded clause's, restated nowhere —
+# both measured with the verb rather than one of them
 # restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's, while the
-# last step onto `795.3 / 795.4` is this lane's own (the one added row above). ⛔ THE DATA REGION BELOW
+# last step onto this head's own partition is this lane's (the one added row above; its figures are
+# in the graded clause, once). ⛔ THE DATA REGION BELOW
 # `fast_shards:` IS `main`'S: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
@@ -701,9 +704,8 @@ version: 1
 # `82abff1638` (and at `f4e40147fcbb6`, `#15198`'s parent — both measured, same partition),
 # `793.9 / 794.0` from `ea5ba926f28a` through `b6b1ad2a59dcf`, `794.1 / 794.0` at `adab217981017`,
 # `794.8 / 794.7` at `6524b41a38c0a`, `795.2 / 795.3` from `4926b9f369f51` on (`origin/main`'s,
-# measured there), and `795.3 / 795.4` at THIS head — this lane's own row being the last step (the
-# last two stated
-# once, above). ⛔ NONE OF THOSE IS
+# measured there), and this head's own step past it — this lane's row being the last move (stated
+# once, in the graded clause above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
 # cut of this clause spelled `#13989`'s step as `792.5 / 792.6` -> `792.8 / 792.7`, which is not
@@ -718,9 +720,9 @@ version: 1
 # row in `durations` (`api`); and `#15144`'s landing (`4926b9f369f51`, `#15163`) took it on to
 # `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. ⛔ THE MOVE AT THIS
 # DELTA IS THIS LANE'S, not one of those: this lane's ONE added `core` registration
-# (`tests/test_15251_security_baseline.py`, no `durations` row) takes the emission on to
-# `795.3 / 795.4` (two at `795.3`, ten at `795.4`) — the re-derived sentence above states it once,
-# and `origin/main` still emits `795.2 / 795.3` (measured on both trees).
+# (`tests/test_15251_security_baseline.py`, no `durations` row) takes the emission one step past
+# `origin/main`'s — the graded clause above states the figures, once — and `origin/main` still
+# emits `795.2 / 795.3` (measured on both trees).
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED ROWS either: `_row_claims` does read them (the
 # files are named in the graded clause), but `_carry_row_claims` reads a weight only in its OWN
 # spelling — the `carry`-run form the `tests/test_14371_offline_embed_json.py` sentence below uses —

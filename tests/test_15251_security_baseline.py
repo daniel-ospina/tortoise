@@ -562,33 +562,41 @@ def test_the_scheduled_audit_is_not_dropped_by_a_push_run() -> None:
 #: as behaviour rather than trusted from the file's shape.
 _GATING_JOBS = ("secrets", "dependencies")
 
+#: ONE `github.event_name` comparison and nothing else — see `_resolve_event_if` for why a looser
+#: shape is a false-PASS waiting to happen.
+_SIMPLE_EVENT_IF = re.compile(r"'([^']*)'\s*(==|!=)\s*'([^']*)'")
+
 
 def _resolve_event_if(expr: str, event_name: str) -> bool:
-    """Resolve a job-level `if:` that compares `github.event_name`, for ONE event.
+    """Resolve a job- or step-level `if:` that compares `github.event_name`, for ONE event.
 
-    Only the shapes this workflow uses are understood (`A == B`, `A != B`, and bare
-    `true`/`false`); anything else RAISES with the list of shapes, so a future expression cannot
-    be silently graded as reachable — or as unreachable — by a resolver that never parsed it.
+    ⛔ IT ACCEPTS ONLY A SINGLE COMPARISON, and that is the point (#15287 review cycle 2, P1).
+    The first cut split on the operator and tested each side for surrounding quotes, which
+    HALF-PARSES a compound expression: measured on
+    `github.event_name != 'pull_request' || github.event_name == 'push'` the right operand became
+    `'pull_request' || 'push'`, it passed the quote test, and the comparison
+    `pull_request` vs `pull_request' || 'push` returned NOT-equal — i.e. `True`, on an expression
+    that is `False` for a `pull_request`. A gate that never runs on a PR was graded REACHABLE by
+    the very arm written to catch that. So the match is a `fullmatch` and anything else with
+    `&&`, `||`, `${{ }}` or extra tokens RAISES rather than being believed.
     """
     text = str(expr).strip()
     if text == "" or text.lower() == "true":
         return True
     if text.lower() == "false":
         return False
-    text = text.replace("github.event_name", repr(event_name))
-    for op in ("!=", "=="):
-        if op in text:
-            left, right = (part.strip() for part in text.split(op, 1))
-            if not (left.startswith("'") and left.endswith("'")
-                    and right.startswith("'") and right.endswith("'")):
-                break
-            equal = left[1:-1] == right[1:-1]
-            return equal if op == "==" else not equal
-    raise AssertionError(
-        f"`if: {expr}` is not a shape this resolver understands (it handles `github.event_name` "
-        "compared with == / !=, and bare true/false). Extend the resolver deliberately rather "
-        "than letting the reachability claim go ungraded."
-    )
+    substituted = text.replace("github.event_name", repr(event_name))
+    match = _SIMPLE_EVENT_IF.fullmatch(substituted)
+    if match is None:
+        raise AssertionError(
+            f"`if: {expr}` is not a shape this resolver understands. It accepts ONLY one "
+            "`github.event_name == '<x>'` / `!= '<x>'` comparison (or a bare true/false); a "
+            "compound expression needs a real evaluator, and guessing here is how a dead gate "
+            "gets graded reachable. Extend this deliberately if the workflow gains one."
+        )
+    left, op, right = match.groups()
+    equal = left == right
+    return equal if op == "==" else not equal
 
 
 def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -> None:
@@ -610,6 +618,29 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
     """
     doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
     jobs = doc.get("jobs") or {}
+
+    # ⛔ THE TRIGGER IS PART OF THE WIRING (#15287 review cycle 2, P2). Resolving every `if:`
+    # against `pull_request` proves nothing if the workflow never fires on that event, or fires
+    # only for a subset of paths: measured, deleting `pull_request:` from `on:` and adding
+    # `paths: ['tortoise/**']` each left this file GREEN while the baseline ran on no PR. PyYAML
+    # parses a bare `on:` key as boolean `True` (YAML 1.1), so both spellings are read.
+    triggers = doc.get(True) if True in doc else doc.get("on")
+    assert triggers is not None, "security.yml declares no `on:` trigger block at all"
+    if isinstance(triggers, str):
+        triggers = {triggers: None}
+    assert isinstance(triggers, dict) and "pull_request" in triggers, (
+        f"security.yml's `on:` is {triggers!r} — it does not trigger on `pull_request`, so no "
+        "gating job can run on a PR however its `if:` reads"
+    )
+    pr_trigger = triggers["pull_request"]
+    if isinstance(pr_trigger, dict):
+        for key in ("paths", "paths-ignore", "branches", "branches-ignore"):
+            assert key not in pr_trigger, (
+                f"security.yml's `on.pull_request` filters on `{key}` ({pr_trigger[key]!r}) — the "
+                "baseline would silently skip every PR outside that subset, which is a gate that "
+                "reports nothing rather than a gate that passed"
+            )
+
     for job_id in _GATING_JOBS:
         assert job_id in jobs, (
             f"security.yml no longer defines the `{job_id}` job — re-anchor this pin rather than "
@@ -628,6 +659,14 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
         )
         for step in job.get("steps") or []:
             name = step.get("name") or step.get("uses") or "<unnamed step>"
+            # ⛔ A STEP-LEVEL `if:` DISARMS THE GATE JUST AS EFFECTIVELY as a job-level one
+            # (#15287 review cycle 2, P2): measured, `if: false` and
+            # `if: github.event_name == 'schedule'` on the scan step each left this file green.
+            if step.get("if") is not None:
+                assert _resolve_event_if(step["if"], "pull_request"), (
+                    f"`jobs.{job_id}` step {name!r} has `if: {step['if']}` — FALSE on a "
+                    "`pull_request`, so the step never runs on the PR path"
+                )
             assert not step.get("continue-on-error"), (
                 f"`jobs.{job_id}` step {name!r} sets `continue-on-error` — a failing gate step "
                 "would report success"

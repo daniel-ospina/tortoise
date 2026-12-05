@@ -284,13 +284,15 @@ jobs:
       # never cut for v5.
       - uses: actions/dependency-review-action@v5.0.1
         with:
-          # HIGH and above blocks. Everything lower is reported in the job summary only —
-          # ⛔ NOT "annotates the PR" (#15287 review F5): in v5.0.1 `issueFound` is computed
-          # from the already-severity-filtered `vulnerableChanges` and `comment-pr.ts`
-          # comments only when `comment_summary_in_pr === 'always'` or
-          # (`on-failure` && issueFound), so a moderate/low finding produces no PR comment
-          # at all under the setting below. A low-severity finding that stops a merge is how
-          # a gate gets bypassed; leaving it un-commented is the honest cost of that choice.
+          # HIGH and above blocks. Everything lower is reported in the job summary —
+          # ⛔ NOT "annotates the PR" (#15287 review F5, corrected again in cycle 2): in v5.0.1
+          # `issueFound` is computed from the already-severity-filtered `vulnerableChanges`, and
+          # `src/comment-pr.ts` comments on THREE disjuncts — `comment_summary_in_pr === 'always'`
+          # ‖ (`on-failure` && issueFound) ‖ (`on-failure` && !issueFound && an existing comment
+          # on this PR). So with the setting below a moderate/low-only run creates no NEW comment,
+          # though it still UPDATES one an earlier push on the same PR left behind. A low-severity
+          # finding that stops a merge is how a gate gets bypassed; leaving it un-commented is the
+          # honest cost of that choice.
           fail-on-severity: high
           comment-summary-in-pr: on-failure
           # ⛔ BOTH SCOPES (#15287 review F4). The vendor default is `runtime` alone
