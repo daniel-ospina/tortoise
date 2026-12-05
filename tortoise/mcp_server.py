@@ -280,7 +280,7 @@ _pending_telemetry: set = set()
 #: Keys under which a tool result carries its item collection, in priority
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
 #: function annotated ``-> list[...]`` — measured against the pinned FastMCP
-#: 3.4.6: every non-dict return is wrapped as ``{"result": value}``, and a
+#: 3.4.10: every non-dict return is wrapped as ``{"result": value}``, and a
 #: function with no output schema gets no structured payload at all.
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
@@ -451,7 +451,7 @@ async def _flush_mcp_telemetry() -> None:
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
 # The HTTP transport's WaitBoundMiddleware bounds the REST routes, but it is
-# INERT for MCP tool calls: FastMCP 3.4.6 runs Streamable-HTTP in SSE mode and
+# INERT for MCP tool calls: FastMCP 3.4.10 runs Streamable-HTTP in SSE mode and
 # starts the EventSourceResponse BEFORE dispatching the tool
 # (``mcp/server/streamable_http.py`` — "Start the SSE response (this will send
 # headers immediately)"), so ``http.response.start`` is on the wire within

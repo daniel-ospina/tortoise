@@ -5,7 +5,7 @@
 # PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
 # all 3.4.6 -> 3.4.10. Three independent PRs meant a partially-merged batch could leave
 # `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
-# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.6 —
+# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.10 —
 # protocol/API lockstep between client and server").
 #
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
