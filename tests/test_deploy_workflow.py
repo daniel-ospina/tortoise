@@ -12592,11 +12592,17 @@ def _deploy_lines(run: object) -> list[str]:
     # as "printing". The executor is per BODY (a later line can consume a file an
     # earlier one wrote) and the pipe is per LINE (its consumer may be a variable
     # this scan cannot resolve), so one flag each is what keeps the trade loud.
+    # ⛔ A NAME LIST CANNOT CLOSE THIS, SO THE RULE IS INVERTED (#15376 review round
+    # 16). `_EXECUTORS` was a BLACKLIST of interpreter names, and every round found
+    # another spelling it did not contain: `/bin/sh` (round 15), then `python3.12`,
+    # `nodejs`, `fish`, `$(which sh)` — all literal, all in the body, all releasing
+    # the image while `origin/main` caught them (measured end-to-end GREEN). The
+    # question is not "is an executor present" but "is EVERY command here one that
+    # only prints or inspects text": only then can printing a deploy be harmless.
+    # An allowlist over the whole body is the same shape the parity-body grade uses,
+    # and it fails toward over-reporting, which is the loud direction.
     body_has_executor = any(
-        any(
-            _executes_its_arguments(w)
-            for w in re.split(r"\s+", segment_normalised(segment))
-        )
+        not _is_text_inspection(segment, _resolved_word(segment))
         for _, segment in segments
     )
     for raw, segment in segments:
@@ -12738,30 +12744,6 @@ _TEXT_INSPECTION = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head",
 # question a name-based text scan cannot answer in general (#15390); what it CAN do
 # is refuse to exempt anything when the body holds an interpreter or a pipe, which
 # over-reports (loud) instead of under-reporting (silent).
-_EXECUTORS = {
-    "sh", "bash", "dash", "zsh", "ksh", "ash", "busybox", "source", ".", "eval",
-    "xargs", "env", "python", "python3", "perl", "node", "ruby",
-    # ⛔ A SHELL NAMED BY VARIABLE IS STILL A SHELL (#15376 review round 14). The
-    # pipe rule only catches `| "$SHELL"`; `"$SHELL" f` runs a file with no pipe at
-    # all, and `command sh f` / `exec sh f` put a WRAPPER in word position so
-    # `_resolved_word` never returned an executor — measured, a body that way left
-    # both guards GREEN while `origin/main` caught it.
-    "$shell", "${shell}",
-}
-def _executes_its_arguments(word: str) -> bool:
-    """Is this word (anywhere in the command) a shell/interpreter/executor?
-
-    Case-insensitive because the shell-named-by-variable spellings are canonically
-    `$SHELL` / `${SHELL}`, and EVERY word is tested rather than only the first: a
-    wrapper (`command sh f`, `exec sh f`) puts the shell in a later position, so a
-    list of wrapper names is unnecessary — and was measurably inert when it existed.
-    """
-    # ⛔ A PATH-QUALIFIED INTERPRETER IS STILL AN INTERPRETER (#15376 review round
-    # 15). Comparing the whole word missed `/bin/sh /tmp/cmd`, which is normal in
-    # this repo's CI (`#!/bin/sh`, `shell: /usr/bin/bash`): the echo line that wrote
-    # the command was exempted, the deploy was invisible, and `origin/main` caught
-    # it — a regression, not a gap.
-    return word.rsplit("/", 1)[-1].lower() in _EXECUTORS
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 
 
@@ -13246,6 +13228,14 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         'echo "flyctl deploy --remote-only" > /tmp/cmd\n/bin/sh /tmp/cmd',
         'echo "flyctl deploy --remote-only" > /tmp/cmd\n/bin/bash /tmp/cmd',
         'echo "flyctl deploy --remote-only" > /tmp/cmd\n/usr/bin/python3 /tmp/cmd',
+        # ⛔ AND A BLACKLIST OF INTERPRETER NAMES CANNOT CLOSE THE FAMILY (#15376
+        # review round 16): `python3.12`, `fish` and `$(which sh)` are all literal and
+        # all released the image while a name-set missed every one. The rule is now an
+        # ALLOWLIST over the body — exempt only when every command only prints.
+        'echo "flyctl deploy --remote-only" > /tmp/c.py\npython3.12 /tmp/c.py',
+        'echo "flyctl deploy --remote-only" > /tmp/c\nfish /tmp/c',
+        'echo "flyctl deploy --remote-only" > /tmp/c\n$(which sh) /tmp/c',
+        'echo "flyctl deploy --remote-only" > /tmp/c\nnodejs /tmp/c',
         # ⛔ `$((…))`, `((…))` AND `x=(…)` ARE PARTS OF A WORD (#15376 review round
         # 14), so a glued `#` after their `)` is literal and the line RUNS. The
         # scanner cut at the `#` and released the image.
@@ -13494,6 +13484,16 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             # 12 spaces: the block scalar's OWN indent, which single-pass
             # whitespace collapsing cannot reduce to one space.
             shipped.replace("uv lock --check", "uv \\\n            lock --check", 1),
+            False,
+        ),
+        (
+            # The SECOND separator of the `diff` premise was ungraded as well:
+            # reverting it to `\s+` left the suite green while this body
+            # false-blocked with "the gate was RETIRED".
+            "continuation between `-u` and its first operand",
+            shipped.replace(
+                "-u /tmp/committed-reqs.txt", "-u \\\n  /tmp/committed-reqs.txt", 1
+            ),
             False,
         ),
         (
