@@ -151,7 +151,15 @@ pattern).** Both dists carry the same version number at release
   protocol-level, measured against `HANDSHAKE_PROTOCOL_VERSIONS`.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server); coupling is documented + enforced by CI drift checks.
+  server). **No CI leg COMPARES the two pins** (measured for #15307:
+  `git grep -ln 'client/pyproject' -- tests tools scripts .github` names exactly
+  one file, `.github/dependabot.yml` — which UPDATES that `pyproject.toml` per
+  ecosystem and, by its own header, cannot span package managers — and no leg
+  reads either pin to check equality: the `/client` legs build, whitelist and
+  drive the wheel, and none compares a pin), so the coupling is documented +
+  reviewed — and a bump that changes what the transport can accept is caught
+  only by `client/verify_client.sh` Gate 1b, which drives the real transport
+  (#15310).
 - **Co-installation hazard (PR #1313 conf 78):** both dists install a
   top-level `tortoise` package. Installing `tortoise-client` AND
   `tortoise-graph` in the SAME environment overwrites files and breaks the

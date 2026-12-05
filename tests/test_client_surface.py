@@ -295,3 +295,71 @@ def test_client_gate_and_allowlists_derive_their_module_set():
         assert module not in verify, (
             f"verify_client.sh Gate 0 hard-codes {module} — derive the allowlist instead"
         )
+
+
+# ⛔ THE PROTOCOL PIN'S LITERAL LIVES ONCE PER DIST — in the requirement line, where a
+# dependency tool updates it (#15310). These files DESCRIBE the pin to a human or to
+# another automation, so a literal restated here is a copy NO tool updates: the
+# 3.4.6 -> 4.2.6 bump left four stale copies, each stating a version its dist no longer
+# pinned. Historical records (`CHANGELOG.md`, `docs/plans/*`) are deliberately NOT
+# scanned — they record what a PAST release pinned, which stays true of that release.
+_PIN_PROSE_HOMES = (
+    ".github/dependabot.yml",
+    "client/README.md",
+    "docs/client-server-split.md",
+)
+_PIN_REQUIREMENT = "client/pyproject.toml"
+# `fastmcp==X.Y.Z`, `fastmcp-slim==X.Y.Z`, `fastmcp-slim[client]==X.Y.Z`. The `==` is
+# what makes a match a RESTATEMENT OF THE PIN rather than prose naming a version
+# ("fastmcp 3.4.6", which these same docs legitimately use for a measurement).
+_PIN_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[client\])?==\d+\.\d+\.\d+")
+
+
+def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose():
+    """A prose copy of the pin is a copy no dependency tool updates (#15310).
+
+    RED before this change, at FOUR locations — the requirement is the only place
+    the literal may appear, and each of these was a copy of `fastmcp*==3.4.6` the
+    4.2.6 bump left behind:
+
+    * `client/pyproject.toml:41-52` — "The pin matches tortoise-graph's fastmcp==3.4.6",
+      one line above the requirement that says 4.2.6, and the text
+      `.github/dependabot.yml` cited as its authority;
+    * `client/README.md` §Version coupling — "Both dists pin the same
+      `fastmcp==3.4.6` protocol version";
+    * `docs/client-server-split.md` §4 — the dependency inventory;
+    * `.github/dependabot.yml` — which quoted that comment, so deleting the comment
+      it quoted made it a stale citation as well as a stale literal.
+
+    The rule those files must state instead is version-free ("the client's
+    `fastmcp-slim[client]` pin equals `tortoise-graph`'s `fastmcp` pin"), which is
+    what keeps the sentence true across the next bump.
+    """
+    declared = [
+        (n, line) for n, line in enumerate(
+            (REPO_ROOT / _PIN_REQUIREMENT).read_text(encoding="utf-8").splitlines(), 1)
+        if _PIN_LITERAL.search(line)
+    ]
+    assert declared, (
+        f"{_PIN_REQUIREMENT} declares no `fastmcp…==X.Y.Z` requirement — this guard "
+        "would be vacuous, and the client dist would ship with no protocol pin at all"
+    )
+    for n, line in declared:
+        assert line.lstrip().startswith('"'), (
+            f"{_PIN_REQUIREMENT}:{n} restates the pin outside its requirement line "
+            f"({line.strip()!r}). A comment copy is never updated by a dependency "
+            "tool, so the next bump leaves a false statement in the tree (#15310)"
+        )
+
+    restated = [
+        f"{rel}:{n}: {line.strip()}"
+        for rel in _PIN_PROSE_HOMES
+        for n, line in enumerate(
+            (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines(), 1)
+        if _PIN_LITERAL.search(line)
+    ]
+    assert not restated, (
+        "the protocol pin is restated in prose, where no dependency tool updates it — "
+        "state the RULE (the two pins must be equal) and point at the requirement line "
+        "instead (#15310):\n  " + "\n  ".join(restated)
+    )
