@@ -37,8 +37,10 @@ provider rejected.
 
 - **All 12 captures landed.** `passes[*].documents[*].ok` is `true` and `result.status` is `"ok"` on
   every row — no `"partial"`, and **zero** `WriteNotLandedError` entries. (The previous after side's
-  defect was one capture with `ok:false` + `status:"partial"` carrying five of that document's six
-  points; `remeasure-0187bd5791/after/ingest-receipt.json`, `passes[1].documents[3]`.) It did not
+  defect was one capture, `passes[1].documents[3]` = doc-04: its **harness** row read `ok: true`
+  while its **payload** read `result.ok: false` / `status: "partial"`; `stats.points` reported **6**
+  and exactly **1** point row landed — **five of that capture's six points were never recorded**, plus
+  5 `WriteNotLandedError` entries. `remeasure-0187bd5791/after/ingest-receipt.json`.) It did not
   recur.
 - **Both passes are complete**, so every count below has its own denominator. No count here is a lower
   bound.
@@ -68,7 +70,7 @@ the WRITE RECEIPT reports" as the restatement population. Neither figure changes
 restatements ≫ 0) and the share is 27/57 = 0.474 by the population actually measured. The discrepancy
 is D8 (§0), and it is named here rather than divided away.
 
-## 2. Against the two earlier measurements
+## 2. Against the earlier measurements
 
 | # | before `0187bd5791` | after `#15324`, **partial** | **clean `c70009dbbb` (this run)** |
 |---|---|---|---|
@@ -78,19 +80,37 @@ is D8 (§0), and it is named here rather than divided away.
 | T4 | **PASS** — 12 kinds, `core:decision` | FAIL — 11 kinds, no decision minted | **PASS** — 11 kinds, decision minted |
 | T5 | FAIL — 2 of 33 unsupported | FAIL — 1 of 31 unsupported | **PASS** — 0 of 30 unsupported |
 
-⛔ **What this table must not be read as.** It is **not** a regression or improvement series: the three
-runs differ in head, in the correctness of their after side, and in nothing else controlled. The
-`before` column is a different head; the middle column was not a clean run and its own report says
-its counts are lower bounds. Only the third column is a clean measurement.
+⛔ **There is a FOURTH committed measurement, and this table omits it.** The bundle **root**
+`out/` is the run at head `31a320e392` (`../REPORT.md:3`), on graph `xv14691_noise` and container
+`127.0.0.1:16420` — a different container from every other run here. Its rules object is
+**byte-identical** to this run's (both `sha256` = `7cb0360e4fe3`), so it is verdict-bearing under the
+same rules, and its verdicts were: **T1 FAIL** `134 → 243` (+109), 40 of 61 restate (65.6 %);
+**T2 FAIL**; **T3 FAIL**; **T4 PASS** with **13 kinds**; **T5 FAIL, 3 unsupported of 47** — the
+widest T5 sample in the bundle.
+
+| # | root `31a320e392` | before `0187bd5791` | partial after | **clean (this run)** |
+|---|---|---|---|---|
+| first-ingestion `Point` | **134** | 125 | 140 | **150** |
+| T4 | **PASS** (13 kinds) | PASS (12) | FAIL (11) | **PASS** (11) |
+| T5 | **FAIL** 3/47 | FAIL 2/33 | FAIL 1/31 | **PASS** 0/30 |
+
+⛔ **What neither table may be read as.** They are **not** a regression or improvement series: the
+four runs differ in head, in container, in corpus-artifact vintage and in the correctness of their
+after side, with nothing controlled. The `before` column is a different head; the middle column was
+not a clean run and its own report says its counts are lower bounds. Only the last column is a clean
+measurement, and it is one run.
 
 ⛔ **T4 did not "recover".** The previous bundle documented T4 flipping on a **single mint**: the
-`core:decision` node appears in one run and not the next, on the same corpus and the same model. This
-run minted it. Three runs, three verdict-bearing samples, two PASSes and one FAIL — that is a
-**stability** finding about T4, not a trend, and it stands.
+`core:decision` node appears in one run and not the next, on the same corpus and the same model.
+Across the **four** committed samples T4 reads **PASS, PASS, FAIL, PASS** (three passes, one fail) —
+that is a **stability** finding about T4, not a trend, and it stands whichever way the latest run
+went.
 
-⛔ **T5's PASS is the one that most needs the caveat.** The sample is 30 rows drawn from a different
-graph with a different population than the 33 the before side graded; 0-of-30 versus 2-of-33 is a real
-difference in this sample and **not** proof that the product stopped inventing connections. One run.
+⛔ **T5's PASS is the one that most needs the caveat.** The four samples read **3 of 47 unsupported,
+2 of 33, 1 of 31, 0 of 30** — and 0-of-30 is both the smallest population and the single run in which
+no sampled row was unsupported. That is consistent with the product getting better and equally
+consistent with sampling. **It is one run, and it is not proof that the product stopped inventing
+connections.**
 
 ## 3. T1 — the test the issue exists for — did not move
 
@@ -136,7 +156,7 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 - **T3** fails on exactly **two** names, and the failure is **band-dependent, which the verdict does
   not say**. `RULE_T3`'s traceability conjunct is *name presence*: exact in the corpus text, or
   **≥ 0.8** content-token overlap — the band is borrowed from T1's restatement test, and
-  `score_t1_t5.py:604-611` states both that choice and its consequence:
+  `score_t1_t5.py:610-614` states both that choice and its consequence:
 
   | name | best overlap | in band (≥ 0.8)? | at T5's 0.6 naming band? |
   |---|---|---|---|
@@ -157,11 +177,12 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 ## 5. What this does NOT establish
 
 1. **Anything about run-to-run variance.** One run per side. Extraction variance is already measured
-   and large — the same six documents produce `Point 125` (before), `140` (partial after) and now
-   `150` on a *first* ingestion, and T4/T5 flips on a single mint or a single sampled row. **No
-   difference in this report is attributable to `#15324` or to any other commit**, and none is claimed
-   to be.
-2. **That T5's PASS generalises.** 30 rows, one graph, one run. See §2.
+   and large — across the four committed runs the same six documents produce `Point 134`, `125`,
+   `140` and `150` on a *first* ingestion, and T4/T5 flips on a single mint or a single sampled row.
+   **No difference in this report is attributable to `#15324` or to any other commit**, and none is
+   claimed to be.
+2. **That T5's PASS generalises.** 30 rows, one graph, one run — the smallest of the four samples.
+   See §2.
 3. **Behaviour or cost on a production-sized graph.** This graph holds 283 Points at the end.
 4. **The D8 non-reconciliation** (three Point totals per window — 133 / 53 / 57 for pass 2): recorded
    in `t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile`, not resolved here. §1 names how
@@ -182,19 +203,29 @@ is the owner's call, and §6 of the previous report puts it with numbers.
    operator-chosen graph name. `run_ingest.py` now records `git_head` for future runs — **this run
    predates that field**, and the field is absent rather than back-filled, because a value written
    after the fact would be exactly the kind of fabricated provenance this section exists to avoid.
-2. **The committed artifacts were copied into place, not written there.** All three scripts write to
-   `out/` beside themselves; this run wrote the bundle root's `out/`, and its output was then copied
-   into `clean-c70009db/out/` so the first run's artifacts could be restored. Consequences, stated
-   rather than hidden: all three files share one mtime (`06:58:24.972`) and `readback.json`'s
-   `_provenance()` records `probe_path` as the **bundle-root** script path. The first run's `out/` was
-   restored and verifies byte-identically (`sha256sum -c` over the three restored files: all `OK`), so
-   the tree's `../out/` is what it was before this run. **The nested `out/` is a faithful copy of what
-   the run produced; it is not proof that the run wrote into that directory.**
-   `TORTOISE_OUT` now exists so a future re-measurement can write directly into its own directory and
-   this disclosure becomes unnecessary.
-3. **The header's commit instant vs the run's wall clock.** The run happened at `2026-12-05T06:4xZ`;
-   `c70009dbbb` was committed `2026-12-05T03:08:39Z`. The two are different numbers and only the second
-   is the commit's age.
+2. **The committed artifacts were copied into place, not written there — for the INGEST.** Two of the
+   three artifact files were produced by a first pass and then a re-run:
+   - `ingest-receipt.json` was written to the bundle root's `out/` (the scripts default to `out/`
+     beside themselves) and then copied into `clean-c70009db/out/` so the first run's artifacts could
+     be restored. The first run's `out/` was restored and verifies byte-identically (`sha256sum -c`
+     over the three restored files: all `OK`), so the tree's `../out/` is what it was before.
+   - `readback.json` and `t1-t5-score.json` were **re-generated in place** with the final committed
+     scripts at `TORTOISE_OUT=<this>/out`, because the first pass used a working-tree copy of
+     `run_readback.py` whose `probe_sha256` would have matched no committed revision — the one
+     checkable value in this bundle. They now carry
+     `probe_sha256 = ee15451d8a62543d81baa1972c70b804dda9617703d96f227feada8850da8429`, which equals the
+     `sha256` of the committed `run_readback.py`. **The re-run reproduced the same readback data and
+     the same five verdicts**; the only change in `t1-t5-score.json` is `tests.T3.orphan_legs.note`,
+     whose absolute wording this PR corrected.
+   Consequences of the copy that remain: `ingest-receipt.json` keeps the mtime of the copy, and its
+   record is of the original ingest (which is correct — the receipt describes that ingest, and the
+   re-run made no model call). `readback.json`'s `probe_path` is the bundle-root script path, because
+   that is where the script lived when it ran.
+3. **The commit instant vs the run's wall clock.** The ingest ran `2026-12-05T06:49:49Z` (first
+   capture) to `06:52:49Z` (last capture of pass 2) — those are `result.provenance.ingested_at` on the
+   receipt's own captures, not an estimate. The readback+score re-run recorded
+   `generated_at = 2026-12-05T07:11:52Z`. `c70009dbbb` was committed `2026-12-05T03:08:39Z`. Three
+   different numbers; only the last is the commit's age, and the first is the measurement's.
 
 ## 7. Reproducing
 
@@ -214,10 +245,15 @@ export DEEPSEEK_API_KEY='…'                                    # extraction cr
 Both overrides default to the previous behaviour, so every earlier recipe resolves to the same graph
 and the same `out/`. The freshness guard reads `TORTOISE_GRAPH` too, so the override moves the write
 target and its guard together — it cannot point a "fresh" run at a populated graph without the guard
-refusing it. Two new refusals close the inverse hazard the overrides create: `run_readback.py` refuses
-when the receipt it reads names a different graph than the one it is about to query, and
-`score_t1_t5.py` refuses when `readback.json` and `ingest-receipt.json` disagree about the graph — both
-verified as refusals on a deliberately mismatched invocation.
+refusing it. Two new refusals close the inverse hazard the overrides create, and **each checks the
+container as well as the name** (two containers can hold a graph of the same name, and the recipe
+varies both together, so a name-only check would fail open on exactly the axis an operator changes):
+`run_readback.py` refuses when the receipt it reads names a different graph **or db** than the one it
+is about to query, and `score_t1_t5.py` refuses when `readback.json` and `ingest-receipt.json`
+disagree about the graph or the db. Both verified as refusals on a deliberately mismatched invocation.
+
+The event logs a run writes (`out/events*.jsonl`) are ignored at any `out/` depth by this directory's
+`.gitignore`, so following the recipe above does not leave untracked logs in the evidence tree.
 
 `out/` in **this** directory is the clean run's artifact set (`ingest-receipt.json`, `readback.json`,
 `t1-t5-score.json`); the first run's artifacts remain at the bundle root (`../out/`), byte-identical to
@@ -225,3 +261,10 @@ how they were committed (§6.2). Re-running `score_t1_t5.py` over these artifact
 verdicts** — verified, `cmp` clean against the committed file. It is not "byte-identical for any run":
 the extraction model is the only source of variation in a re-*ingest*, and this scorer is deterministic
 given its inputs.
+
+⛔ **Test coverage, stated precisely.** `tests/test_14691_noise_evidence.py` (28 tests, passing)
+pins the **bundle root's** artifacts and report — the `31a320e392` run. It does **not** read this
+directory: no test references `clean-c70009db`, `TORTOISE_GRAPH`, `TORTOISE_OUT`, or either refusal.
+So the suite going green is evidence that the earlier bundle's pins still hold after this change, and
+**is not evidence for any number above.** Every figure in this report is checked against the artifacts
+in §1/§2 and nowhere else; nothing here is machine-pinned.

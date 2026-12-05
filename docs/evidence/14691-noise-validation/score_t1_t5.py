@@ -659,8 +659,12 @@ def t3(receipt: dict, corpus: dict) -> dict:
             "every_orphan_explained_in_corpus": every_orphan_explained,
             "unexplained": [{"name": r["name"], "kind": r["kind"]}
                             for r in unexplained],
-            "note": ("both conjuncts of RULE_T3 are graded; a row here has no exact "
-                     "or near document hit, so the corpus never says it"),
+            "note": ("both conjuncts of RULE_T3 are graded. A row here has no exact or "
+                     ">= 0.8 content-token hit in the corpus, which is what this conjunct "
+                     "requires - it does NOT mean the corpus never mentions the words. The "
+                     "band is T1's restatement band, not T5's 0.6 naming band, so a row here "
+                     "may still be traceable at the naming band; `best_overlap` carries the "
+                     "figure and is the number to quote"),
         },
         "verdict": verdict,
     }
@@ -881,6 +885,15 @@ def build_result() -> dict:
             f"REFUSING: readback.json describes graph {readback_graph!r} but "
             f"ingest-receipt.json describes {receipt.get('graph_name')!r} — the door-derived "
             "rows would be graded against a different graph than the receipt")
+    # Same reasoning for the SERVER: the name and the container are chosen together, and two
+    # containers can hold the same graph name. A name-only check would grade door rows read
+    # from one database against a receipt describing another and return "ok".
+    readback_db = load("readback.json").get("db_uri")
+    if readback_db != receipt.get("db_uri"):
+        raise SystemExit(
+            f"REFUSING: readback.json describes db {readback_db!r} but ingest-receipt.json "
+            f"describes {receipt.get('db_uri')!r} — the door-derived rows would be graded "
+            "against a different container than the receipt")
     corpus = json.loads((HERE / "corpus" / "noise-corpus.json").read_text())
 
     result = {

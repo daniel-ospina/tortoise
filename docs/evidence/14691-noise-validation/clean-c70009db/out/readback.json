@@ -3,9 +3,9 @@
   "db_uri": "redis://127.0.0.1:16400/tortoise_test_matrix",
   "provenance": {
     "probe_path": "docs/evidence/14691-noise-validation/run_readback.py",
-    "probe_sha256": "699b5fde5707dee9980f3da176ffa3486804ae257bf7c32d151abfef92c9996e",
+    "probe_sha256": "ee15451d8a62543d81baa1972c70b804dda9617703d96f227feada8850da8429",
     "graph": "xv14691_clean_c70009db",
-    "generated_at": "2026-12-05T06:58:06+00:00"
+    "generated_at": "2026-12-05T07:11:52+00:00"
   },
   "overview": {
     "taxonomy": {

@@ -199,6 +199,18 @@ def main() -> int:
             f"REFUSING: the receipt at {OUT / 'ingest-receipt.json'} was written to graph "
             f"{receipt.get('graph_name')!r} but this invocation targets {GRAPH!r} — set "
             "TORTOISE_GRAPH to the receipt's graph, or ingest into the graph you mean")
+    # The SERVER matters as much as the name, and the recipe varies both per run
+    # (`TORTOISE_DB_URI` and `TORTOISE_GRAPH` are set together). Two containers can hold a
+    # graph of the same name, so a name-only check passes while the door rows are read from
+    # a different database than the receipt describes — fail-open on exactly the axis the
+    # recipe tells an operator to change. Both sides are normalised the same way the
+    # receipt records it (credentials stripped), so a password cannot cause a false refusal.
+    here_uri = os.environ.get("TORTOISE_DB_URI", "").split("@")[-1]
+    if receipt.get("db_uri") != here_uri:
+        raise SystemExit(
+            f"REFUSING: the receipt was written against db {receipt.get('db_uri')!r} but this "
+            f"invocation targets {here_uri!r} — the container and the graph name are read "
+            "together; set TORTOISE_DB_URI to the receipt's container")
     sdk = TortoiseSDK(graph_name=GRAPH,
                       event_log_path=str(OUT / "events-readback.jsonl"))
     report: dict = {
