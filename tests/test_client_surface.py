@@ -308,9 +308,11 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 #
 # `docs/client-server-split.md` §4/§5 hold the two distributions' protocol pins
 # at the SAME version — the client's `fastmcp-slim[client]` at exactly the
-# server's `fastmcp` — which is also the vendor's own coupling: every `fastmcp`
-# release declares `fastmcp-slim[client,server]==<its own version>` (checked
-# against PyPI's JSON metadata for 3.4.6 and 3.4.10).
+# server's `fastmcp` — which is also the vendor's own coupling: since 3.3.0,
+# when `fastmcp` became a meta-package over `fastmcp-slim`, every `fastmcp`
+# release declares `fastmcp-slim[client,server]==<its own version>` (before
+# 3.3.0 it declared no `fastmcp-slim` dependency — checked against PyPI's JSON
+# metadata for 3.2.0, 3.3.0, 3.4.6 and 3.4.10, 2026-12-05).
 #
 # #15294 bumped the client pin one patch ahead of the server and, in the same
 # change, replaced the duplicated `==3.4.6` literals that had made the drift

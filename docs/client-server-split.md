@@ -116,9 +116,13 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin TARGETS `==` the server's `fastmcp` pin —
-  protocol/API lockstep (§5), which is the vendor's own coupling: every
-  `fastmcp` release requires `fastmcp-slim[client,server]==<its own version>`
-  (read off PyPI's own JSON metadata for 3.4.6 and 3.4.10, 2026-12-04).
+  protocol/API lockstep (§5), which is the vendor's own coupling: since 3.3.0,
+  when `fastmcp` became a meta-package over `fastmcp-slim`, each `fastmcp`
+  release requires `fastmcp-slim[client,server]==<its own version>`. Read off
+  PyPI's own JSON metadata (2026-12-05): 3.2.0 declares no `fastmcp-slim` at
+  all, while 3.3.0, 3.4.6 and 3.4.10 each declare it at their own version.
+  The scope matters — earlier `fastmcp` releases did not couple the dists, so
+  the invariant is a property of the current packaging, not a timeless rule.
 - **The parity is checked, not asserted.** `tests/test_client_surface.py`
   (`test_client_and_server_protocol_pins_are_in_lockstep_or_declared`) reads
   both declarations and reds on any pair that is neither equal nor recorded

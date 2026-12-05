@@ -44,8 +44,10 @@ classifiers = [
 # and WITHOUT fastapi/numpy/scipy/falkordb. The pin TARGETS the SAME version
 # as tortoise-graph's own `fastmcp` pin (root pyproject.toml) — protocol/API
 # lockstep between client and server (docs/client-server-split.md §4/§5), which
-# is also the vendor's coupling: every `fastmcp` release requires
-# `fastmcp-slim[client,server]==<its own version>`. The two dists are bumped by
+# is also the vendor's coupling: since 3.3.0 `fastmcp` ships as a meta-package
+# over `fastmcp-slim`, so each `fastmcp` release requires
+# `fastmcp-slim[client,server]==<its own version>` (before 3.3.0 `fastmcp`
+# declared no `fastmcp-slim` dependency at all). The two dists are bumped by
 # SEPARATE PRs, so one can land a patch or a minor ahead of the other; that
 # window is recorded with the bumps that close it, never left implicit.
 # The parity is CHECKED rather than asserted: `tests/test_client_surface.py`
