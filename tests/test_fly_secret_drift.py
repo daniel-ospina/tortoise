@@ -3086,7 +3086,11 @@ def _definition_time_names(tree: ast.AST) -> set[int]:
         for group in groups:
             for entry in group:
                 if entry is not None:
-                    marked.update(id(child) for child in ast.walk(entry))
+                    # `|=`, not `set.update(...)`: the surface-guard ratchets UNTYPED
+                    # `.update(`/`.query(`/`.delete(` receivers repo-wide (a graph-driver
+                    # rule that reads every matching call), and a plain `set` here would
+                    # raise that count by one for no reason.
+                    marked |= {id(child) for child in ast.walk(entry)}
     return marked
 
 
