@@ -190,6 +190,7 @@ Rules that hold regardless of granularity or policy:
     ],
     "refs": {"pA": "01J8…", "pB": "01J8…", "src1": "…"}
   },
+  "connections": [],
   "nudges": [],
   "warnings": [],
   "relation_declarations": []
@@ -304,6 +305,7 @@ policy):
 | `created` | `{points, entities, sources, connections}` | Count of newly created items per section. |
 | `deduped` | `{points, entities, sources, connections}` | Count of items that matched an existing node and were adopted instead. |
 | `ids` | `{points[], entities[], sources[], connections[], refs{}}` | The ids/urls the bundle produced or matched, plus the ref table. |
+| `connections` | `[{…}, …]` | The connection rollup this bundle resolved, **as served** (#15163, the "resolve, connect, prove" slice): each entry is the resolved connection with its outcome, so a caller can audit `ids["connections"]` against what the door actually wired without a second read. **Always present** (empty when the bundle carries no connection), so the key set is stable. |
 | `nudges` | `[]` | Advisory only, never enforced. |
 | `warnings` | `["<key>:<ids>:<detail>", …]` | Divergences the engine noticed (never fatal). Each entry is a key-prefixed string — the key is the §3.2 closed-set token, then the affected ids, then any context (colon-delimited). A warning key outside the §3.2 table is a divergence. |
 | `relation_declarations` | `[{outcome, predicate, from, to, target, connection, fromId, toId, …}, …]` | **Always present** (empty when nothing was reported, so the key set is stable). The relation-PAIR leg's verdicts for this bundle's connections, rolled up from the connect doors — see [§3.3](#33-relation_declarations--the-relation-pair-legs-report-14263). It is deliberately NOT a §3.2 warning key: that key set is a CLOSED enumeration whose new members must land in the upstream-authored served skill mirror first, while this field is a report the caller branches on. |
