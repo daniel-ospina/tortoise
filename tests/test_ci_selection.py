@@ -13355,7 +13355,8 @@ _DIFFERING_MAP_NAME_RE = re.compile(
 #: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
 #: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES. ⛔ THE
 #: RESIDUAL IS REAL AND NOW MEASURED, not "no such spelling appears in this block": a paraphrase of
-#: the claim verb or the map noun is OUTSIDE the class, and `#15287` shipped EIGHT of them green —
+#: the claim verb or the map noun is OUTSIDE the class, and `#15287` shipped EIGHT of them green;
+#: the six quoted here are —
 #: "THIS head's manifest contribution is NONE", "The delta THIS head carries is NONE", "the SET
 #: DIFFERENCE against `origin/main` is EMPTY in both directions", "BOTH directions are `[]`", "the
 #: pool difference IS empty", "the delta against `main` is EMPTY" — every one of them FALSE at its

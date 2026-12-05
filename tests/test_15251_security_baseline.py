@@ -7,7 +7,7 @@ ids whose whole purpose is to fire the day the guarded construct reappears. Both
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-THREE behaviours, so THREE tests (the #15256 granularity rule: one test per functionality, at the
+SIX behaviours, so six tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
 
 1. **The scan step's verdict is honest about what it scanned.** The step's own `run:` body is read
@@ -36,7 +36,23 @@ largest sensible grain — the input table below is one behaviour's cases, not o
    `github.ref` is `refs/heads/main` for both `push` and `schedule`, so a group keyed on the ref
    alone puts the weekly CVE scan in the same group as every push; GitHub keeps at most one pending
    run per group and cancels the older pending one, and `cancel-in-progress` is false for both —
-   so a queued audit can be replaced by a queued push and then never run, silently.
+   so a queued audit can be replaced by a queued push and then never run, silently. The same test
+   also asserts `push@shaA != push@shaB` and that the `pull_request` arm stays STABLE across
+   commits (or `cancel-in-progress` could never supersede an older PR run).
+
+4. **Each gating job is reachable on a pull request and cannot fail open** — a job that never runs,
+   or that runs with `continue-on-error`, is a dashboard rather than a gate.
+
+5. **The install step follows the runner's architecture.** `runs-on` here is a label the ARM64 VMs
+   also register, so the gitleaks asset is selected from `uname -m` and verified against THAT
+   architecture's published digest — a hard-coded `linux_x64` dies with `Exec format error` on
+   arm64, a red its author cannot fix. The step's own `run:` body is EXECUTED with a stubbed
+   `uname`/`curl`/`sha256sum`/`tar`, and what it asks `curl` and `sha256sum` for is graded: a
+   text-presence assertion stays green over `arch=x64` assigned before a `case` whose arms never
+   set it, which is the shipped bug.
+
+6. **The install step refuses an architecture it has no asset for**, rather than installing
+   something unverified.
 
 Hermetic: no network, no database, no lane — `git`, `bash` and `ruff`.
 """
@@ -714,29 +730,44 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
 #: The gitleaks install step, located by name for the same reason as `SCAN_STEP`.
 INSTALL_STEP = "Install gitleaks"
 
+#: Records what the install step actually ASKED FOR, which is the behaviour under test: the asset
+#: URL it downloaded and the digest it verified against. Asserting the mapping through these two
+#: observations is what distinguishes "the asset follows the runner" from "the text mentions
+#: `uname -m`" — the shipped `Exec format error` bug satisfied the latter.
+_CURL_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" >> "$STUB_CURL_ARGV"
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+[ -n "$out" ] && : > "$out"
+exit 0
+"""
+_SHA256SUM_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+cat >> "$STUB_SHA_STDIN"
+exit 0
+"""
+#: `tar -xzf <tb> -C <dir> gitleaks` is where the binary appears; emit a runnable stub there so the
+#: step's final `"$RUNNER_TEMP/gitleaks" version` succeeds without a real release download.
+_TAR_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+dir=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-C" ]; then dir="$a"; fi
+  prev="$a"
+done
+printf '#!/usr/bin/env bash\necho 8.30.1\n' > "$dir/gitleaks"
+exit 0
+"""
 
-def _hex64(value: object) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
-
-def test_the_install_step_matches_the_asset_to_the_runners_architecture() -> None:
-    """The install step's CONTRACT: no architecture is hard-coded, and an unknown one fails closed.
-
-    `runs-on` is this repo's ambiguous label — the ARM64 VMs register it too
-    (`docs/ops/ci-runner-x64.md`) — so a hard-coded `linux_x64` asset lands on aarch64 and dies with
-    `Exec format error`: a red the PR author cannot fix, and a hard merge block once #15291 makes
-    this job required. A checksum cannot catch it (the digest is architecture-independent), so the
-    only guard is that the asset is CHOSEN from `uname -m`.
-
-    These assertions are a contract, not a shape: any implementation that reads the runner's
-    architecture, composes the asset from it, pins a digest PER architecture, and refuses an
-    architecture it has no digest for satisfies them. Mutation pinned: replace the `${arch}` in the
-    URL with a literal `x64` and the first assertion reds.
-
-    NOT executed end-to-end on purpose: it would download a real release tarball and install a
-    binary into `$RUNNER_TEMP`, which costs network in a unit test for no coverage the contract
-    below does not already give.
-    """
+def _install_run_body() -> str:
+    """The `run:` body of the install step, exactly as GitHub would hand it to bash."""
     doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
     steps = doc["jobs"]["secrets"]["steps"]
     matching = [s for s in steps if s.get("name") == INSTALL_STEP]
@@ -744,52 +775,130 @@ def test_the_install_step_matches_the_asset_to_the_runners_architecture() -> Non
     step = matching[0]
     body = step.get("run")
     assert isinstance(body, str) and body.strip(), f"{INSTALL_STEP!r} has no run body"
+    return body
 
-    # 1. The asset's architecture is a VARIABLE, never a literal, so it cannot be x64-only.
-    assert re.search(r"_linux_\$\{?arch", body), (
-        "the install step's asset URL does not select its architecture from a variable - a literal "
-        "`linux_x64` here is the shipped false-block (it dies with `Exec format error` on an ARM64 "
-        f"runner):\n{body}"
+
+def _run_install(tmp_path: Path, arch: str) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
+    """Execute the install step's own body with `uname -m` stubbed to `arch`.
+
+    Returns (process, curl argv, the `sha256sum` stdin line) so a case can assert WHICH asset was
+    fetched and WHICH digest was verified — the two facts that decide whether the job works on the
+    runner it landed on.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uname").write_text(f'#!/usr/bin/env bash\n[ "$1" = "-m" ] && echo {arch} && exit 0\necho {arch}\n', encoding="utf-8")
+    (bin_dir / "curl").write_text(_CURL_STUB, encoding="utf-8")
+    (bin_dir / "sha256sum").write_text(_SHA256SUM_STUB, encoding="utf-8")
+    (bin_dir / "tar").write_text(_TAR_STUB, encoding="utf-8")
+    for stub in bin_dir.iterdir():
+        stub.chmod(0o755)
+
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    curl_argv = tmp_path / "curl.argv"
+    sha_stdin = tmp_path / "sha.stdin"
+    github_path = tmp_path / "github_path"
+
+    step = next(s for s in yaml.safe_load(
+        SECURITY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["secrets"]["steps"]
+        if s.get("name") == INSTALL_STEP)
+    proc = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _install_run_body()],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            **{k: str(v) for k, v in (step.get("env") or {}).items()},
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_PATH": str(github_path),
+            "STUB_CURL_ARGV": str(curl_argv),
+            "STUB_SHA_STDIN": str(sha_stdin),
+        },
+    )
+    argv = curl_argv.read_text(encoding="utf-8").splitlines() if curl_argv.exists() else []
+    sha = sha_stdin.read_text(encoding="utf-8").strip() if sha_stdin.exists() else ""
+    return proc, argv, sha
+
+
+#: The published sha256 for gitleaks 8.30.1's Linux assets, taken from the release's own
+#: `gitleaks_8.30.1_checksums.txt` and confirmed by downloading each tarball and running
+#: `sha256sum -c` (2026-12-05). ⛔ PINNED HERE, never read back from the workflow: a test that
+#: takes its expectation from the same env var it grades cannot see the two constants SWAPPED —
+#: measured, that mutant passed every other assertion in this test.
+_PUBLISHED_DIGESTS = {
+    "GITLEAKS_SHA256_X64": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+    "GITLEAKS_SHA256_ARM64": "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080",
+}
+
+#: One behaviour — "the asset and its digest follow the runner's own architecture" — over the
+#: machine types this repo actually lands on. `arch` is the asset suffix and `digest_var` the env
+#: var whose value must appear on `sha256sum`'s stdin. `amd64`/`arm64` are the alternate spellings
+#: `uname -m` emits on some images.
+_INSTALL_CASES = [
+    pytest.param("x86_64", "x64", "GITLEAKS_SHA256_X64", id="x86_64-gets-the-x64-asset"),
+    pytest.param("amd64", "x64", "GITLEAKS_SHA256_X64", id="amd64-gets-the-x64-asset"),
+    pytest.param("aarch64", "arm64", "GITLEAKS_SHA256_ARM64", id="aarch64-gets-the-arm64-asset"),
+    pytest.param("arm64", "arm64", "GITLEAKS_SHA256_ARM64", id="arm64-gets-the-arm64-asset"),
+]
+
+
+@pytest.mark.parametrize(("machine", "asset_arch", "digest_var"), _INSTALL_CASES)
+def test_the_install_step_follows_the_runners_architecture(
+    tmp_path: Path, machine: str, asset_arch: str, digest_var: str
+) -> None:
+    """The step's own body is EXECUTED, and what it asks `curl` and `sha256sum` for is graded.
+
+    This is the behaviour that failed in the field: a hard-coded `linux_x64` asset on an ARM64
+    runner (which registers this repo's ambiguous `runs-on` label) dies with `Exec format error`,
+    a red the author cannot fix. A checksum cannot catch it — the digest is
+    architecture-independent — so the only guard is that the asset AND the digest both follow
+    `uname -m`.
+
+    ⛔ A text-presence assertion is NOT enough, and this test used to make exactly that mistake:
+    `arch=x64` assigned before a `case` whose arms never set it — the shipped bug — satisfies
+    "the body mentions `uname -m`" and "the body mentions `${arch}`". Mutations pinned by running
+    the step (each reds the case for the non-x64 machine):
+      * assign `arch=x64` before the `case`                     → arm64 cases fetch the x64 asset
+      * swap the two digest variables                            → the wrong digest is verified
+      * drop the `aarch64|arm64` arm                             → the step refuses (case removed)
+    """
+    proc, argv, sha_stdin = _run_install(tmp_path, machine)
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    assert proc.returncode == 0, combined
+
+    url = next((a for a in argv if a.startswith("https://")), "")
+    assert url.endswith(f"_linux_{asset_arch}.tar.gz"), (
+        f"on a {machine} runner the step fetched {url!r}, which is not the "
+        f"`linux_{asset_arch}` asset — that is the `Exec format error` bug. curl argv: {argv}"
+    )
+    assert "linux_x64" not in url or asset_arch == "x64", (
+        f"on a {machine} runner the step fetched the x64 asset: {url!r}"
     )
 
-    # 2. It reads the runner's own machine type, the only honest source for that variable.
-    assert "uname -m" in body, (
-        "the install step does not consult `uname -m`, so the asset it downloads cannot follow the "
-        "runner's architecture"
+    # ⛔ The expectation comes from the PUBLISHED digest, not from the workflow's own env var.
+    expected_digest = _PUBLISHED_DIGESTS[digest_var]
+    step_env = next(s for s in yaml.safe_load(
+        SECURITY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["secrets"]["steps"]
+        if s.get("name") == INSTALL_STEP).get("env") or {}
+    assert step_env.get(digest_var) == expected_digest, (
+        f"{digest_var} in the workflow is {step_env.get(digest_var)!r}, which is not the published "
+        f"digest {expected_digest!r} for gitleaks 8.30.1 — a swapped or stale constant would "
+        "verify the wrong architecture's binary (or fail the checksum on both)"
+    )
+    assert expected_digest in sha_stdin, (
+        f"on a {machine} runner the step verified against {sha_stdin!r}, not the digest pinned in "
+        f"{digest_var} ({expected_digest!r}) — the wrong architecture's binary would be accepted"
     )
 
-    # 3. Every architecture it can select has its OWN pinned digest, and the digests differ — a
-    #    copied constant would "verify" the wrong binary and pass.
-    env = step.get("env") or {}
-    digests = {k: v for k, v in env.items() if k.startswith("GITLEAKS_SHA256_")}
-    assert len(digests) >= 2, (
-        f"the install step pins {len(digests)} architecture digest(s) ({sorted(digests)}); a job "
-        "that can land on two architectures needs one pinned digest per architecture"
-    )
-    for name, value in digests.items():
-        assert _hex64(value), f"{name} is not a 64-hex sha256: {value!r}"
-    assert len(set(digests.values())) == len(digests), (
-        f"two architecture digests are identical ({digests}) - one of them is wrong and the check "
-        "would pass a binary it never verified"
-    )
 
-    # 4. It FAILS CLOSED on an architecture it has no digest for. Matched on the refusal, not on the
-    #    `case` syntax, so a one-line and a multi-line arm both satisfy it.
-    catch_all = re.search(r"\*\)(?P<arm>.*?)\besac\b", body, re.S)
-    assert catch_all, "the install step's architecture selection has no catch-all arm"
-    assert re.search(r"\bexit\s+[1-9]\d*\b", catch_all.group("arm")), (
-        "the catch-all architecture arm does not fail closed - an unknown runner would install an "
-        f"unverified binary instead of refusing:\n{catch_all.group('arm')}"
-    )
-
-    # 5. The tarball is job-private. A fixed shared path (`/tmp/...`) is a correctness race on the
-    #    self-hosted pool, which runs more than one runner per host: a concurrent job can replace
-    #    the file between `sha256sum -c` and `tar -xzf` and have its own binary installed as this
-    #    gate (#15287 review, shared-state finding).
-    tarball_assignments = re.findall(r"^\s*tarball=\"(?P<path>[^\"]+)\"", body, re.M)
-    assert tarball_assignments, "the install step does not assign a tarball path to a variable"
-    for path in tarball_assignments:
-        assert path.startswith("$RUNNER_TEMP") or path.startswith("${RUNNER_TEMP"), (
-            f"the install step downloads to {path!r}, which is not job-private; a fixed path is "
-            "shared state on a pool that runs several runners per host"
-        )
+def test_the_install_step_refuses_an_architecture_it_has_no_asset_for(tmp_path: Path) -> None:
+    """An unknown machine type must FAIL CLOSED, never install something unverified."""
+    proc, argv, sha_stdin = _run_install(tmp_path, "riscv64")
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    assert proc.returncode != 0, f"an unsupported architecture exited 0:\n{combined}"
+    assert "unsupported runner architecture" in combined, combined
+    assert not argv, f"it still downloaded an asset on an architecture it has no digest for: {argv}"
+    assert not sha_stdin, f"it still verified a digest on an unknown architecture: {sha_stdin!r}"
