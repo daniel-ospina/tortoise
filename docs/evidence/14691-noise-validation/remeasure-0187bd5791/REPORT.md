@@ -3,8 +3,13 @@
 **Head measured:** `0187bd579141e6c63c705c065a602774e2261c37` (`origin/main`, 2026-12-04) — i.e. **after**
 `#14812` (T1–T5), `#14912` (`#14910` stages 1+2: `tortoise/batch_normalise.py`, the SDK stage-2
 source attach) and `#14790`/`#14854`.
-**Graphs:** two private lane containers, never the shared instance, never `live-v5` —
-`xv14691_noise` (before) and `xv14691_noise_fix` (after the change in this PR).
+**Graphs:** two private graphs on one lane container, never the shared instance, never `live-v5` —
+`xv14691_noise` (before) and `xv14691_noise_fix` (after the change in this PR), both recorded under
+`db_uri` `127.0.0.1:16400/tortoise_test_matrix` with different graph names. ⛔ What the committed
+artifacts evidence is **two graphs**, not two containers: they record one `db_uri` and differ only in
+`graph`, which a container recreated on the same port between runs is consistent with but does not
+show. (An earlier draft of this header claimed "two private lane containers"; the artifact never said
+that.)
 **Corpus:** the bundle's own committed fixture, `corpus/noise-corpus.json`, unchanged (6 documents,
 5,280 chars). **Model:** the extraction default, one run per side.
 **Method note.** The bundle's rule is that writes go through `mine_knowledge_from_session` and reads
@@ -20,7 +25,8 @@ ingest receipt, the score, and `claim-priors.json` — the decomposition produce
 ## 0. ⛔ READ THIS FIRST — what these two runs can and cannot support
 
 1. **The after run is PARTIAL, and the report does not treat it as clean.** `after/ingest-receipt.json`,
-   `passes[1].documents[4]` (doc-04) has `result.ok:false`, `status:"partial"`, with **five**
+   `passes[1].documents[3]` (doc-04 — index **3**, not 4: `documents[4]` is doc-05, `ok:true`,
+   `status:"ok"`, 10 points) has `result.ok:false`, `status:"partial"`, with **five**
    `WriteNotLandedError` entries (*"the Point … was not committed on graph 'xv14691_noise_fix'"* — a
    journal append failure at the write chokepoint) and **1 receipt row against `stats.points` = 6**.
    Five of that capture's six points were never recorded. The harness row for the same capture is
@@ -119,8 +125,13 @@ the graph.
   above 40 are provably never rendered there.
 - Comments beside the pin (§2) record *why* the boundary is not touched, so the next lane does not
   re-derive it. Nothing marks a prior attempt as reverted in this branch: the code change is one commit
-  (plus the review-fix commit), and the reverted attempts exist only in this lane's history, not in the
-  tree.
+  (plus the review-fix commits), and the reverted attempts exist only in this lane's history, not in
+  the tree.
+- The points section of the S4 prompt is rendered **round-robin across the point queries**
+  (`_round_robin_points`), so one query's wide window cannot starve the other queries' priors out of
+  the 40-row render (§5.2). `search_graph` still returns the query-major union to the classifier. The
+  render is not part of the #14691 measurement: it changes what S4 is *shown*, and the fold decision
+  never read it.
 
 ### ⛔ What this change does NOT establish (corrected after review)
 
@@ -145,16 +156,36 @@ the graph.
    unchanged, but selection is max-overlap over the whole union** (`best_noop` / `best_update`,
    `extractor_v2.py:9500`/`:9512`), so the change does more than admit *new* pairs: it can **re-target**
    a fold — and, in the UPDATE arm, the point that gets **superseded/retired** — for a claim that
-   already had a qualifying candidate at 3 rows (the band prior sat outside the 3-row window for 16 of
-   the 30 on the before side, so re-targeting is the ordinary case, not the corner). Both guards are
+   already had a qualifying candidate at 3 rows (the band prior sat outside the 3-row window for **27**
+   of the 30 on the before side — `before/claim-priors.json` `window_recall["3"] = 3` of
+   `window_recall_of = 30`, the same figure §3's table carries; `16` is the *other* §2 population,
+   *created, no pass-1 claim above the band*), so re-targeting is the ordinary case, not the corner). Both guards are
    re-evaluated for the new winner, and **neither the re-targeting frequency nor its correctness is
    measured**. §3's band population says 2 of the 22 carry verdict `none`; how many of those two the
    40-row window actually returns is **not recorded** (the probe counts recall per window, not per
    claim), so the exposure is small but unquantified — and not zero.
-2. **Prompt composition.** Rows accumulate query-major and are rendered as `search["points"][:40]`
-   (`extractor_v2.py:3482`, `:3781`), so one query's 40 rows can fill the rendered section and starve
-   later queries' priors out of the text the S4 gap reviewer sees. The fold decision reads the full
-   union, so it is unaffected — but the reviewer's *hint* degrades. Not fixed here.
+2. **Prompt composition — FIXED in this PR (#14691 round 3).** Rows accumulate query-major and were
+   rendered as `search["points"][:40]`, so one query's 40 rows filled the rendered section and starved
+   every later query's priors out of the text the S4 gap reviewer sees. That was not a corner: with
+   `max_queries=15` and the object/event legs consuming the budget first, **ten of the twelve captures
+   on each side leave ≥2 point queries to run** (receipt `stats.step_witness.map.items` per capture),
+   and three of S4's output rules read those rows (*"a point that already exists → lifecycle
+   unchanged"*, *"when the search results contain the superseded item, emit `supersedes`"*, *"never
+   invent an id … copy from the search results only"*). The render is now a **round-robin slice across
+   the point queries** (`extractor_v2.py::_round_robin_points`, fed by `search_graph`'s
+   `point_query_groups`), so a 40-row section is a share of every query (≈20/20 for two, ≈13 each for
+   three) instead of the first query's fill. The **union the classifier reads is untouched** (still
+   query-major, so no fold decision moves), and a search dict without the group metadata keeps its
+   plain prefix.
+   **Direction-only corroboration, stated as direction and NOT as attribution** (the §0.3 rule
+   stands): `stats.supersessions` sums **10 → 4** across the twelve captures while `stats.noops` sums
+   **2 → 9**, which is the direction the render mechanism predicts — a claim whose prior stopped being
+   rendered cannot be marked `supersedes=<id>`. Neither figure is used as evidence for or against the
+   window change; the mechanism is §3's deterministic measurement, and this pair is context.
+   **Still disclosed, not fixed:** the 40-row cap itself — with more than ~13 point queries in a run,
+   even a round-robin share is thinner than the per-claim neighbourhood, and the cap is unchanged by
+   this PR. And as stated above, the fold path never read the render, so nothing here changes a
+   memory decision — the fix restores a prompt input, not a guard.
 3. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
    `classify_consolidation` scans the whole prior list per candidate claim with no
    `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document ack

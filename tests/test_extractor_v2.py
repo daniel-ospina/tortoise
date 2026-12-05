@@ -1513,19 +1513,81 @@ class TestS3:
                         for i in range(v2._POINT_PRIOR_WINDOW * 2)]
 
         res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        # 96 offered by the callee, the declared window is the cut: exactly that
-        # many rows, and nothing the extractor added of its own.
+        # ``2 * _POINT_PRIOR_WINDOW`` offered by the callee, the declared window
+        # is the cut: exactly that many rows, and nothing the extractor added of
+        # its own. ⛔ No second, hardcoded ceiling here: a `< 96` line would be
+        # dead weight under every mutant of this diff (the callee offers 80) AND
+        # would fail a legitimate move of the constant to ≥ 48 for a fixture
+        # reason — the two things the fixture's own comment says it avoids.
         assert len(res["points"]) == v2._POINT_PRIOR_WINDOW
-        assert len(res["points"]) < 96
 
-    def test_single_slot_window_still_surfaces_the_prior(self, monkeypatch):
-        """``limit=1``: with the exclusion applied BEFORE the cut, the single
-        slot goes to the real prior, not to the echo ranked above it.
+    def test_point_render_is_round_robin_across_the_queries(self, monkeypatch):
+        """#14691 round 3 — the S4 prompt's points section is a SHARE of every
+        point query, not the first query's fill.
 
-        FALSIFIER — value: whether the lone slot is ``s1_t0`` or ``pt_real``.
-        Because the mock records the argument and filters before ``[:limit]``,
-        dropping the kwarg leaves the echo in the slot and the assertion fails.
-        Reachable: the fixture's echo ranks first."""
+        FALSIFIER — value: which row ids appear in ``_render_search_results``'s
+        EXISTING POINTS block. The union is query-major and each query now offers
+        a 40-row window, so a prefix slice (``points[:40]``) renders only the
+        first query's rows; the round-robin renders rows from both.
+
+        Non-vacuity for the SEARCH side too: ``point_query_groups`` is the
+        metadata the render walks, and it did not exist before this fix, so a
+        revert makes the key absent rather than silently wrong. The union itself
+        is asserted to stay query-major — the classifier reads that list, and
+        reordering it to serve the render would move fold decisions.
+        """
+        monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
+
+        class MockSDK:
+            def _tortoise_fts_query(self, query, *, entity_type, limit=3,
+                                   include_terminal=False,
+                                   exclude_turn_echo_session=None, **_ignored):
+                if entity_type != "point":
+                    return []
+                tag = "a" if "alpha" in query else "b"
+                return [{"id": f"{tag}_{i}", "content": f"{tag} claim {i}",
+                         "point_kind": "statement"} for i in range(limit)]
+
+        embed = {"entities": [], "events": [], "points": [
+            {"content": "alpha claim", "pointKind": "statement"},
+            {"content": "beta claim", "pointKind": "statement"},
+        ]}
+        res = v2.search_graph(MockSDK(), embed, ".", session_id="s1")
+        assert [len(g) for g in res["point_query_groups"]] == [
+            v2._POINT_PRIOR_WINDOW, v2._POINT_PRIOR_WINDOW], res["point_query_groups"]
+        # the union is UNCHANGED: still query-major, so no fold decision moves.
+        assert [p["id"] for p in res["points"][:2]] == ["a_0", "a_1"]
+        rendered = v2._render_search_results(res)
+        assert "- a_0 |" in rendered and "- b_0 |" in rendered, rendered
+        assert rendered.count("- a_") == 20, rendered.count("- a_")
+        assert rendered.count("- b_") == 20, rendered.count("- b_")
+
+    def test_render_without_group_metadata_keeps_its_prefix(self):
+        """A caller-built search dict (a tool call, a test, an older shape) has
+        no ``point_query_groups``; the render must still show its rows rather
+        than refusing everything it was given."""
+        search = {"mode": "graph", "degraded": False, "reason": None,
+                  "entities": [], "events": [],
+                  "points": [{"id": f"p{i}", "content": f"claim {i}"}
+                             for i in range(45)]}
+        rendered = v2._render_search_results(search)
+        assert "- p0 |" in rendered and "- p39 |" in rendered
+        assert "- p40 |" not in rendered
+
+    def test_echo_ranked_above_the_prior_is_dropped_before_the_window(
+            self, monkeypatch):
+        """The echo exclusion applies BEFORE the cut, so the real prior survives
+        the point leg's window.
+
+        FALSIFIER — value: whether ``s1_t0`` (the echo, ranked first) is still in
+        the returned priors. Dropping the ``exclude_turn_echo_session`` kwarg
+        leaves it in and the assertion fails.
+
+        ⛔ #14691: ``limit=1`` no longer reaches the point leg — it reads
+        ``_POINT_PRIOR_WINDOW`` (40), so this pins the exclusion ORDER, not a
+        single-slot window (there is no single slot any more; the older title
+        outlived the mechanism it described).
+        """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         from tortoise.retrieval import is_turn_echo_row

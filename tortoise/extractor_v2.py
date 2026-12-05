@@ -3390,6 +3390,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     ``retrieval.is_turn_echo_row``). Callers that cannot name their session
     pass nothing and get the unfiltered priors.
 
+    ⛔ ``limit`` is the ENTITY and EVENT legs' window only. The point leg does
+    not read it: it asks for ``_POINT_PRIOR_WINDOW`` (40) whatever the caller
+    passes, because its question is "is this CLAIM already here" over whole
+    sentences, where a 3-row window returned the true prior in 3 of 30 measured
+    cases (#14691). A caller passing ``limit=1`` therefore gets 40 point rows;
+    the returned point list is cut by the renderer (``_render_search_results``),
+    not here.
+
     Returns:
         {"mode": str, "degraded": bool, "reason": str|None,
          "entities": [{id, name, kind}],
@@ -3403,6 +3411,10 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # measured absence, which §4.4 I1 makes
                                        # license a CREATE.
          "points": [{id, content, kind}],
+         "point_query_groups": [[id, …], …]  # #14691: point ids per query, in
+                                       # run order — the RENDER's round-robin
+                                       # input (the `points` list stays the
+                                       # query-major union the classifier reads)
          "events": [{id, content, kind}], "queries_run": int,
          "query_coverage": {"derived"|"ran"|"failed": {leg: int}},
          "query_results": {"ran": [key], "failed": [key]}}
@@ -3454,6 +3466,15 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     }
     ran_keys: list[str] = []
     failed_keys: list[str] = []
+    #: #14691 round 3 — the POINT rows, GROUPED BY THE QUERY THAT RETURNED THEM,
+    #: in run order. This exists only for the RENDER: the union above is
+    #: query-major (one query's wide window is inserted before the next query's),
+    #: so slicing it at `[:40]` shows the first claim's neighbourhood and nothing
+    #: about claims 2..N. `_render_search_results` walks these groups round-robin
+    #: so a 40-row slice is a SHARE of every query rather than the first query's
+    #: fill. The classifier keeps reading the union (unchanged order, so no fold
+    #: decision can move because of this).
+    point_groups: list[list[str]] = []
     #: Which label each entity prior id came from. The guard after the loop needs
     #: it (a prior row carries no label) and the bucket below merges both legs into
     #: one ``entities`` list, so it cannot be re-derived from the row shape.
@@ -3473,6 +3494,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                 # cases (40 rows: 19 of 30).  See ``_POINT_PRIOR_WINDOW``.
                 leg_limit = (_POINT_PRIOR_WINDOW if entity_type == "point"
                              else limit)
+                leg_point_ids: list[str] = []
+                if entity_type == "point":
+                    # Registered BEFORE the query runs, so the group survives a
+                    # mid-query failure carrying the rows that DID resolve —
+                    # those rows are in the union, so the render must be able to
+                    # see them (a group appended only on success would make them
+                    # unrenderable while leaving them visible to the classifier).
+                    point_groups.append(leg_point_ids)
                 try:
                     for row in _fts_rows(sdk, entity_type, q, limit=leg_limit,
                                          session_id=session_id):
@@ -3480,6 +3509,8 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                         if not rid or rid in results[bucket[entity_type]]:
                             continue
                         results[bucket[entity_type]][rid] = row
+                        if entity_type == "point":
+                            leg_point_ids.append(str(rid))
                         if entity_type in _ENTITY_LABEL:
                             entity_labels[str(rid)] = _ENTITY_LABEL[entity_type]
                 except Exception:
@@ -3568,6 +3599,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
             "mode": mode, "degraded": True, "reason": degraded,
             "entities": entities,
             "points": list(results["points"].values()),
+            "point_query_groups": point_groups,
             "events": list(results["events"].values()),
             "queries_run": q_run,
             # A degraded lookup ran no query to completion (the handler is
@@ -3581,6 +3613,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         "mode": mode, "degraded": False, "reason": reason,
         "entities": entities,
         "points": list(results["points"].values()),
+        "point_query_groups": point_groups,
         "events": list(results["events"].values()),
         "queries_run": q_run,
         "query_coverage": coverage,
@@ -3739,6 +3772,58 @@ def _identity_report(search: dict, candidates: dict) -> dict:
 
 
 
+def _round_robin_points(search: dict, cap: int = 40) -> list[dict]:
+    """The rows the S4 prompt shows for the points section — a SHARE of every
+    point query, not the first query's fill (#14691 round 3).
+
+    The union in ``search["points"]`` is query-major: each query's rows are
+    inserted as that query runs, so slicing it at ``[:40]`` shows the FIRST
+    query's neighbourhood and nothing about the claims the later queries were
+    asking about. That was invisible while every leg asked for 3 rows (the union
+    of ~3·N queries was shorter than 40, so the slice never bound); with the
+    point leg reading ``_POINT_PRIOR_WINDOW`` (40) the first query alone fills
+    the slice, and ten of the twelve measured captures leave ≥2 point queries to
+    run — so the starvation is the ordinary case, not a corner.
+
+    ``search_graph`` records ``point_query_groups`` (ids per query, run order).
+    Walking those groups one row at a time keeps every query's BEST rows in the
+    slice: with two queries and a cap of 40 each contributes ~20 instead of 40/0.
+    The CLASSIFIER is untouched — it reads ``search["points"]``, the full union.
+
+    Falls back to the plain prefix for a search dict with no group metadata (a
+    caller-built dict, a tool call, a degraded/older shape): the render must
+    never refuse to show rows it has.
+    """
+    points = search.get("points") or []
+    groups = search.get("point_query_groups") or []
+    if not groups:
+        return list(points)[:cap]
+    by_id = {str(p.get("id")): p for p in points}
+    out: list[dict] = []
+    seen: set[str] = set()
+    depth = 0
+    while len(out) < cap:
+        advanced = False
+        for group in groups:
+            if depth >= len(group):
+                continue
+            advanced = True
+            rid = group[depth]
+            if rid in seen:
+                continue
+            row = by_id.get(rid)
+            if row is None:
+                continue
+            seen.add(rid)
+            out.append(row)
+            if len(out) >= cap:
+                break
+        if not advanced:
+            break
+        depth += 1
+    return out
+
+
 def _render_search_results(search: dict) -> str:
     """The S4 prompt's view of the S3 lookup — and the TRUTH about what it checked.
 
@@ -3778,7 +3863,7 @@ def _render_search_results(search: dict) -> str:
     if search.get("points"):
         parts.append("EXISTING POINTS (id | content | kind):\n" + "\n".join(
             f"- {p['id']} | {p.get('content', '')[:120]} | {p.get('kind', '')}"
-            for p in search["points"][:40]))
+            for p in _round_robin_points(search)))
     if search.get("events"):
         parts.append("EXISTING EVENTS (id | content | kind):\n" + "\n".join(
             f"- {e['id']} | {e.get('content', '')[:120]} | {e.get('kind', '')}"
@@ -7241,10 +7326,16 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: document 17.80 s -> 20.05 s); a production-sized graph is UNTESTED.
 #:
 #: The PROMPT does not grow past ``_render_search_results``'s existing 40-row cap
-#: for points — but rows accumulate query-major, so one query's wide window can
-#: fill that slice and starve later queries' priors out of the RENDERED text. That
-#: affects only the S4 gap reviewer's view (a hint); the fold decision reads the
-#: full union above, so it is unaffected.
+#: for points — and the render is a ROUND-ROBIN slice across the point queries
+#: (``_round_robin_points``, #14691 round 3), so each query keeps its best rows
+#: instead of the first query filling the section. That matters because the
+#: union is query-major and one wide window is enough to fill a 40-row prefix:
+#: ten of the twelve measured captures leave ≥2 point queries to run, so a
+#: prefix slice would have shown S4 ONE claim's neighbourhood and nothing about
+#: the others — losing the very rows three of S4's output rules read ("a point
+#: that already exists → lifecycle unchanged", "copy the superseded id from the
+#: search results", "never invent an id"). The render narrowing touches the
+#: PROMPT only; the fold decision still reads the full union above.
 _POINT_PRIOR_WINDOW = 40
 
 
