@@ -69,8 +69,10 @@ provider rejected.
   **all 6** pass-2 captures. Counted over the captures that report it: **37 of 100** candidates in pass 1
   and **43 of 107** in pass 2. ⛔ So the share is **under 37 %** of pass 1's candidate set — 37 is the
   numerator over five captures' 100 candidates, and the true denominator is larger than that (doc-06
-  contributes candidates with zero unchecked) and is **not recoverable**, because the receipt strips
-  `result.identity` — and **40.2 %** of pass 2's, where all six captures report. The two passes are NOT
+  contributes candidates with zero unchecked) and is **not recoverable**, because the capture envelope
+  never carries `result.identity` — the SDK builds it by hand (`tortoise/sdk.py:20615-20645`) and does not
+  copy the field the extractor sets (`extractor_v2.py:16984`), while the bundle stores `result` verbatim
+  (`run_ingest.py:217`), so nothing here strips it — and **40.2 %** of pass 2's, where all six report. The two passes are NOT
   the same figure, which is why "around 40 % of the proposed set" was wrong. The same warning family is in
   every committed receipt: 86/246 (root), 67/214 (`before`), 59/172 (partial after, whose 172 covers 9
   of its 12 captures).
@@ -99,7 +101,7 @@ provider rejected.
 
 | # | test | verdict | the numbers |
 |---|---|---|---|
-| **T1** | duplicate multiplication | **FAIL** | `Point 150 → 283` (**+133**); `Object 13 → 14` (+1); `Subject 10 → 10` (+0); `Event 12 → 26` (+14); `Source 6 → 12`; **27 of 57** pass-2 receipt rows restate a pass-1 point (47.4 %). The second pass's own accounting: 53 points reported by the product, dedup `new` 40 / `content_hash_hit` 17. |
+| **T1** | duplicate multiplication | **FAIL** | `Point 150 → 283` (**+133**); `Object 13 → 14` (+1); `Subject 10 → 10` (+0); `Event 12 → 26` (+14); `Source 6 → 12`; **27 of 57** pass-2 receipt rows restate a pass-1 point (47.4 %). The second pass's own accounting: its **57** `points[]` rows decompose as dedup `new` **40** + `content_hash_hit` **17** — while the sum of `stats.points` is **53**, a different population (§5.4). |
 | **T2** | same fact, two wordings | **FAIL** | doc-03 emits **1** goal point, doc-06 emits **2**, and the shared-id set is **empty** — the same fact is not one thing carrying two sources. `doc_06_ids_unresolved_in_doc_03` has 2 ids. The entity-delta leg also fails, on `Object +2` across doc-06's ingest — its axes are **Object and Subject only**, because `RULE_T2` excludes Event (`legs.entity_axes`, and the rule's own note that counting Event "would fail T2 on an axis this bundle declares clean"). Event did move (`+2`) and is not part of that leg. |
 | **T3** | orphan share | **FAIL** | orphan share **8 of 24 = 33.3 %** by the write receipt (the majority conjunct **passes**), and the traceability conjunct **fails**, on exactly **2 names**: *"the ownership map"* (`core:standard`) and *"the chilled-goods operation"* (`core:workflow`). `orphans_by_door` reads **0**, but that door counts a Point *mention* as a connection — see §4. ⛔ Read §4 before quoting this as "invented": the verdict is band-dependent and the band is the scorer's. |
 | **T4** | type collapse | **PASS** | **11 kinds** across 24 entities, `core:decision` **minted** (`decision_leg.graded = true`, *"the delivery partner decision"*), role leg 3 subjects, document leg 12 sources over 6 ingested documents. |
