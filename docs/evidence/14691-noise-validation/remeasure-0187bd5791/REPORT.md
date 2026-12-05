@@ -17,11 +17,12 @@ ingest receipt, the score, and `claim-priors.json` — the decomposition produce
 ## 0. ⛔ READ THIS FIRST — what these two runs can and cannot support
 
 1. **The after run is PARTIAL, and the report does not treat it as clean.** `after/ingest-receipt.json`,
-   `passes[1].documents[4]` (doc-04) is `ok:false`, `status:"partial"`, with three
+   `passes[1].documents[4]` (doc-04) has `result.ok:false`, `status:"partial"`, with **five**
    `WriteNotLandedError` entries (*"the Point … was not committed on graph 'xv14691_noise_fix'"* — a
    journal append failure at the write chokepoint) and **1 receipt row against `stats.points` = 6**.
-   Five of that capture's six points were never recorded. **So every "after" count below is a LOWER
-   BOUND, and no after/before count difference is used as evidence for the change.**
+   Five of that capture's six points were never recorded. The harness row for the same capture is
+   `ok:true` (the SDK call did not raise), which is the discrepancy in §5.4. **So every "after" count
+   below is a LOWER BOUND, and no after/before count difference is used as evidence for the change.**
 2. **The after side was not re-run clean.** The re-run was attempted on a third fresh graph
    (`xv14691_noise_fix2`) and **all twelve captures failed identically at the model call**
    (`llm.calls:1`, `prompt_tokens:0`, `failed_chunks:1`). The cause was diagnosed, not worked around:
@@ -60,7 +61,7 @@ Of the **58** rows the second pass reported (`before/claim-priors.json`, all twe
 | class | count | what it means |
 |---|---|---|
 | folded (`content_hash_hit`, id reused, no node) | 12 | byte-identical content resolved by the write seam |
-| created, **and a pass-1 claim exists at the committed `NOOP_MIN_OVERLAP` (0.45) band** | **30** | the classifier had a candidate to adjudicate |
+| created, **and a pass-1 claim exists at the band in the graph** | **30** | a pass-1 claim is at the committed `NOOP_MIN_OVERLAP` (0.45) band — measured by the probe over **every** pass-1 point, *not* over the classifier's candidate set (§3) |
 | created, no pass-1 claim above the band | 16 | a genuinely different sentence, or a reword below the band (8 of the 16 sit at 0.30–0.45) |
 
 `12 + 30 + 16 = 58` = `pass2_receipt_rows`. ✔
@@ -69,8 +70,10 @@ For those 30, the committed boundary's own verdict (`extractor_v2.distinguishing
 `substituted_content` **15** · `scope` **6** · `negation` **4** · `condition` **3** · `number` 1 ·
 **none 1**.
 
-So **one** of the 30 would have folded under today's rules, and **29 are refused by a recorded,
-pinned decision** — `tests/test_never_across_fold_5080.py:242` pins that a one-sided name is
+So **one** of the 30 has no *identity difference* — and that is necessary, not sufficient, for a
+fold: the prior must also be RETRIEVED (§3: 3 of 30 at the window in use), `_attachments_preserved`
+(#5006) must hold, and the gates must pass. The probe evaluates none of those. **29 are refused by a
+recorded, pinned decision** — `tests/test_never_across_fold_5080.py:242` pins that a one-sided name is
 `substituted_content` (`"The deploy failed for Alice"` vs `"The deploy failed"`), and the
 `only_a and only_b` arm (`extractor_v2.py`, `_identity_differences`) refuses every two-way reword.
 That is D12/O4 (`#5080`, `#5006`), whose stated asymmetry is *"a wrong keep is noise, a wrong drop is
@@ -86,7 +89,7 @@ shows the prior was **not in the candidate set the classifier saw**:
 |---|---|---|
 | **3 — what `_fts_rows` used for every leg** | **3 of 30** | **1 of 22** |
 | 10 | 6 of 30 | 8 of 22 |
-| **40 — what this PR uses for the POINT leg** | **19 of 30** | **14 of 22** |
+| **40 — what this PR uses for the POINT leg** | **19 of 30** | **14 of 22** (partial run, §0.1) |
 | 120 | 27 of 30 | 19 of 22 |
 
 This is a *deterministic* property: the same receipt text, the same graph, the same query builder, one
@@ -106,8 +109,9 @@ the graph.
 - 40 is not a new number: `_render_search_results` already truncates the points section at `[:40]`
   (`extractor_v2.py:3781`), so the S4 prompt cannot grow past a window it already declares, and rows
   above 40 are provably never rendered there.
-- Comments beside the two reverted attempts record *why* the boundary is not touched (the pin in §2),
-  so the next lane does not re-derive it.
+- Comments beside the pin (§2) record *why* the boundary is not touched, so the next lane does not
+  re-derive it. Nothing marks a prior attempt as reverted in this branch — the branch is one commit,
+  and the reverted attempts exist only in this lane's history, not in the tree.
 
 ### ⛔ What this change does NOT establish (corrected after review)
 
@@ -143,17 +147,23 @@ the graph.
    ack time did not move materially (slowest document: 17.8 s before, 20.1 s after; ranges
    10.5–17.8 s and 10.3–20.1 s). **A production-sized graph is untested.**
 4. **A failed capture is itself a product defect.** The doc-04 `WriteNotLandedError` (§0.1) is a
-   journal-append failure that discarded five points of a capture that reported `ok` at the document
-   level in the run's own log line. Recorded here; not diagnosed or fixed in this PR.
+   journal-append failure that discarded five points, on a capture whose **harness** row reads
+   `ok:true` while its **payload** reads `result.ok:false`/`partial` (both committed in
+   `after/ingest-receipt.json`; the run's stdout log line prints the harness flag, which is not
+   committed). A caller that reads the harness flag alone sees a success. Recorded here; not
+   diagnosed or fixed in this PR.
 
 ## 6. What this does NOT fix, and the decision it needs
 
-1. **T1's remaining growth is a decision, not a defect.** Of the 22 created claims whose prior is now
-   reachable, the boundary refuses 20 — `scope` 7, `substituted_content` 8, `negation` 4, `number` 1.
+1. **T1's remaining growth is a decision, not a defect.** Of the 22 created claims the after run put
+   above the band (the band population — 14 of the 22 are actually reachable at 40 rows, §3), the
+   boundary refuses 20 — `scope` 7, `substituted_content` 8, `negation` 4, `number` 1 — and the 2 with
+   verdict `none` are still *necessary-not-sufficient*: retrieval, `_attachments_preserved` (#5006) and
+   the gates all also apply, and the probe evaluates none of them.
    Repealing the `substituted_content` arm for same-attribute restatements would fold the largest
-   single class on this corpus — and T1 would **still** fail, because 16 created claims have no prior
-   at the band at all. So a `#5080` reopen is **necessary but not sufficient**; it is put in front of
-   the owner with these numbers rather than taken here.
+   single class on this corpus — and T1 would **still** fail, because **9** created claims on the after
+   side (16 on the before side) have no prior at the band at all. So a `#5080` reopen is **necessary but
+   not sufficient**; it is put in front of the owner with these numbers rather than taken here.
 2. **Extraction variance is the other half.** The same six documents, same model, produce
    `Point 125` vs `140` on a *first* ingestion, and `core:decision` in one run and not the other. No
    dedup pass can remove a claim the extractor did not emit the first time, or restore one it did not

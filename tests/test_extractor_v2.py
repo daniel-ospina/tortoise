@@ -1400,7 +1400,7 @@ class TestS3:
         assert all(v is None for k, v in sdk.seen.items() if k != "point"), \
             sdk.seen
 
-    def test_point_leg_asks_for_exactly_limit_no_over_fetch(self, monkeypatch):
+    def test_point_leg_asks_for_exactly_its_declared_window(self, monkeypatch):
         """#4509: the fix REMOVED the caller-side over-fetch — no leg asks for
         more than the window it DECLARES.
 
@@ -1415,7 +1415,8 @@ class TestS3:
         prior in 3 of 30 measured cases (40 rows: 19 of 30). That is a declared
         leg window, not the deleted over-fetch: the entity/event legs still ask
         for the caller's ``limit``, and the point leg asks for exactly the
-        constant.
+        constant. The NAME says "declared window" for that reason — asking for
+        40 is no longer "exactly limit".
 
         SCOPE — what this pins and what it does NOT: the RELATION is pinned (the
         point leg's window IS ``_POINT_PRIOR_WINDOW``, the other legs' is the
@@ -1487,11 +1488,12 @@ class TestS3:
         still adds nothing of its own — so the assertion is written against the
         window the leg actually asks for, not a hardcoded 3.
 
-        FALSIFIER — value: the mock offers MORE rows than the window, so the
-        callee's cut is the binding constraint again (it was only binding before
-        because ``3 < 8``). An implementation that kept every returned row would
-        now return 96 and fail; one that ignored the callee's truncation would
-        too.
+        FALSIFIER — value: the mock deliberately IGNORES ``limit`` and offers
+        MORE rows than the window, so the extractor's OWN cut inside
+        ``_fts_rows`` (``if limit > 0 and len(out) >= limit: break``) is the
+        binding constraint — not a cut the fixture already applied on the
+        extractor's behalf. A caller-side over-fetch, or an implementation that
+        kept every row the SDK returned, now yields 96 and fails.
         """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
@@ -1501,13 +1503,14 @@ class TestS3:
                                    exclude_turn_echo_session=None, **_ignored):
                 if entity_type != "point":
                     return []
-                rows = [{"id": f"pt_{i}", "content": f"claim {i}",
+                # ⛔ NO ``rows[:limit]`` here: the callee's own truncation must
+                # not mask the extractor's. 96 rows always.
+                return [{"id": f"pt_{i}", "content": f"claim {i}",
                          "point_kind": "statement"} for i in range(96)]
-                return rows[:limit]  # the real callee truncates to the request
 
         res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        # 96 offered, the window is the cut: the extractor takes exactly what the
-        # callee returned for that window and adds nothing of its own.
+        # 96 offered by the callee, the declared window is the cut: exactly that
+        # many rows, and nothing the extractor added of its own.
         assert len(res["points"]) == v2._POINT_PRIOR_WINDOW
         assert len(res["points"]) < 96
 
