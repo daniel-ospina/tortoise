@@ -2718,7 +2718,8 @@ def test_every_printer_prefixed_shape_that_still_runs_a_command_is_a_hazard():
     sits QUOTED inside one was read as prose on `edcac493a5` (both spellings), while the
     unquoted spelling was caught — so the hole was exactly the quote-blanking of an
     executable body. Zero live instances exist in any workflow (measured:
-    `python-ci.yml:1597` is the only `<(`/`>(` they contain, and it names no helper), and
+    `python-ci.yml:1597` is the only `<(`/`>(` outside a comment — the other sits on a `#`
+    line in `fly-secret-declaration-drift.yml` — and it names no helper), and
     `.github/scripts/*.sh` carry a handful more, none naming a gh-executing helper either — which
     is why it needs a pin rather than a red to keep it closed.
 

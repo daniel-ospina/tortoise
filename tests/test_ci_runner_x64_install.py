@@ -4386,7 +4386,7 @@ _REFUSAL_ANCHOR = "Cost when GitHub-hosted is healthy"
 #:
 #: `.github/workflows/ci.yml` cited the `#11057 review P2` note inside python-ci.yml's own
 #: `actions/checkout` step — the insertion that put that file's gate at `fetch-depth: 0` — as
-#: `python-ci.yml:4243-4253`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
+#: `python-ci.yml:4234-4244`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
 #: `- uses: actions/checkout@v4`), and `_refusal_citation_problems` could not catch it as a second
 #: target: its single anchor is the `test-slow` refusal paragraph's OPENER, so EVERY
 #: `python-ci.yml:<n>` in these two files must be that line — a legitimate second citation target has
@@ -4982,7 +4982,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
     ), "the checker no longer sees the pre-#6744 citation it exists for — it would pass the drift"
 
     # ── The DE-NUMBERED pointer: prose instead of a number, and it must still RESOLVE ─────────────
-    # `ci.yml` used to carry `python-ci.yml:4243-4253` for the `#11057 review P2` note — the head of
+    # `ci.yml` used to carry `python-ci.yml:4234-4244` for the `#11057 review P2` note — the head of
     # the sentence above it. The number was wrong when written (it landed on
     # `- uses: actions/checkout@v4`) and the arm above CANNOT express a second citation target: its
     # only anchor is the refusal paragraph's opener, so every `python-ci.yml:<n>` in these files must
