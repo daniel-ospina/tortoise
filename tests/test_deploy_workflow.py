@@ -12377,6 +12377,23 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
 
     while i < n:
         ch = text[i]
+        # ⛔ ANSI-C `$'…'` IS NOT `'…'` (#15376 review round 9). bash honours
+        # escapes inside it, so `$'it\'s'` is ONE closed string; reading it as a
+        # plain single-quoted string made `\'` look like an escaped-then-REOPENED
+        # quote, which swallowed the real `;` after it into "string" content —
+        # measured, `echo $'it\'s'; flyctl deploy` ran the deploy while this
+        # scanner reported no separator at all.
+        if quote == "$'":
+            if ch == "\\" and i + 1 < n:
+                buf.append(ch)
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "'":
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
         if quote == "'":
             if ch == "'":
                 quote = None
@@ -12413,6 +12430,12 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
             # continues nothing, so the next line still executes.
             while i < n and text[i] != "\n":
                 i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
+            quote = "$'"
+            buf.append("$'")
+            word_start = False
+            i += 2
             continue
         if ch in "'\"":
             quote = ch
@@ -12491,7 +12514,20 @@ def _deploy_lines(run: object) -> list[str]:
     is flyctl's own alias on Fly's installer, so `fly deploy` releases too; `\b`
     keeps `butterfly deploy` out.
     """
-    lines, _open_quote = _bash_body_lines(str(run))
+    lines, open_quote = _bash_body_lines(str(run))
+    # ⛔ A BODY THE SCANNER CANNOT PARSE IS NEVER "DEPLOY-FREE" (#15376 review round
+    # 9). This scan used to discard the terminal quote state that its sibling
+    # `_parity_body_stray_lines` REFUSES on, so one level of the same scanner called
+    # a body unparseable while the other graded it and reported no deploy. When the
+    # quotes do not balance, the segmented view is not trustworthy, so fall back to
+    # the whole-body match: over-reporting costs a loud one-line fix, under-reporting
+    # ships an image before the gate.
+    if open_quote is not None:
+        return [
+            line
+            for line in re.split(r"[;&|\n]", str(run))
+            if re.search(r"\bfly(?:ctl)?\s+deploy", line)
+        ]
     # Strip quotes AND resolve backslash escapes: bash's argv word is what remains
     # after both. Quotes alone still missed `flyctl depl\oy`, which bash runs as
     # `deploy` (measured with a stub `flyctl`) while this scan matched nothing.
@@ -12547,6 +12583,17 @@ def _command_segments(raw: str) -> list[str]:
             buf.append(ch)
             escaped = False
             continue
+        # ANSI-C `$'…'` honours escapes (#15376 review round 9); see the same
+        # branch in `_bash_body_lines`. Without it `echo $'it\'s'; fly deploy`
+        # stayed ONE segment whose command word is `echo`, so the exemption hid a
+        # deploy bash runs.
+        if quote == "$'":
+            buf.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == "'":
+                quote = None
+            continue
         if quote == "'":
             buf.append(ch)
             if ch == "'":
@@ -12564,7 +12611,10 @@ def _command_segments(raw: str) -> list[str]:
             escaped = True
             continue
         if ch in "'\"":
-            quote = ch
+            # `$'…'` is ANSI-C quoting, not the plain single-quoted string below:
+            # the `$` was appended on the previous pass, so the opener is recorded
+            # as `$'` and escapes inside it are honoured.
+            quote = "$'" if ch == "'" and buf and buf[-1] == "$" else ch
             buf.append(ch)
             continue
         if ch in ";&|\n":
@@ -12577,8 +12627,16 @@ def _command_segments(raw: str) -> list[str]:
 
 
 # Commands whose ARGUMENTS are text they print or inspect, not commands they run.
-_TEXT_INSPECTION = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "awk", "cat",
-                    "head", "tail", "test", "["}
+# ⛔ `sed` AND `awk` ARE NOT HERE, and their absence is the point (#15376 review
+# round 9): both EXECUTE code taken from their arguments — sed's `e` command and
+# `s///e` flag, awk's `system()` / `print … | "sh"`. Exempting them hid a deploy
+# bash runs (`sed -n '1e flyctl deploy' f`, `awk 'BEGIN{system("flyctl deploy")}'`),
+# and the pre-diff matcher had caught both, so this was a regression introduced by
+# the exemption itself. A false block from a docs step written with `sed`/`awk` is
+# loud and one line to fix; an undetected deploy is silent — the same trade this
+# guard already makes elsewhere.
+_TEXT_INSPECTION = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head",
+                    "tail", "test", "["}
 
 
 def _is_text_inspection(segment: str, word: str) -> bool:
@@ -12993,6 +13051,17 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         "echo it\\'s done; fly deploy --remote-only",
         'echo \\"x; fly deploy --remote-only',
         "echo don\\'t; fly deploy --remote-only",
+        # ANSI-C `$'…'` honours `\'`, so this string CLOSES and the separator is
+        # real (#15376 review round 9).
+        "echo $'it\\'s'; flyctl deploy --remote-only",
+        "echo $'don\\'t'; fly deploy --remote-only",
+        # ⛔ `sed` AND `awk` EXECUTE THEIR ARGUMENTS (#15376 review round 9), so
+        # exempting them hid a deploy bash runs: sed's `e` command and `s///e`
+        # flag, awk's `system()` / `print … | "sh"`. The pre-diff matcher caught
+        # both, so this was a regression the exemption introduced. They are not in
+        # `_TEXT_INSPECTION`, and these rows pin it.
+        "sed -n '1e flyctl deploy' /etc/hostname",
+        'awk \'BEGIN{system("flyctl deploy")}\'',
         # ⛔ A COMMAND SUBSTITUTION RUNS, whatever the wrapper (#15376 review round
         # 8). A blanket `echo`/`printf` exemption made these INVISIBLE, and the
         # pre-diff matcher caught both — so the exemption turned a detected deploy
@@ -13028,7 +13097,6 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # exist. The property is "this command RUNS the release", not "these bytes
         # appear".
         'grep -q "flyctl deploy" docs/DEPLOY.md',
-        'sed -n "/fly deploy/p" docs/DEPLOY.md',
         'grep -c "fly deploy" docs/DEPLOY.md > /dev/null',
         # The prose exemption is SYMMETRIC: an `echo`/`printf` that prints the
         # release command is not a deploy, for `flyctl` as much as for the alias.
@@ -13153,6 +13221,35 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
         (
             "inline annotation on a gate line",
             shipped.replace("uv lock --check", "uv lock --check  # verifies the lock", 1),
+            False,
+        ),
+        # ⛔ BOTH DIRECTIONS OF THE `;` BOUNDARY ARE GRADED (#15376 review round 9).
+        # `_END_OF_COMMAND` gained `; <comment>` and a bare `;`, so a `; <payload>`
+        # was one alternative away from admitting `uv lock --check ; flyctl deploy`
+        # — T1 in its exact stated form — with the whole suite GREEN, because no row
+        # appended a `; payload` to a gate line. The bare-`;` row grades the other
+        # direction: that branch admits a plausible reformat, so deleting it must
+        # red rather than silently narrow what the guard tolerates.
+        (
+            "payload after a bare `;` on the gate line",
+            shipped.replace(
+                "uv lock --check", "uv lock --check ; fly""ctl deploy --remote-only", 1
+            ),
+            True,
+        ),
+        (
+            "payload after a bare `;` on the `diff -u` line",
+            shipped.replace(
+                "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
+                "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt"
+                " ; fly deploy --remote-only",
+                1,
+            ),
+            True,
+        ),
+        (
+            "trailing `;` with no payload (bash runs the gate and nothing else)",
+            shipped.replace("uv lock --check", "uv lock --check ;", 1),
             False,
         ),
         (
