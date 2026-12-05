@@ -486,3 +486,85 @@ def test_the_scheduled_audit_is_not_dropped_by_a_push_run() -> None:
         "queued audit and it does not run for another week. Key the group on the event too "
         "(e.g. `${{ github.event_name }}`)."
     )
+
+
+#: The jobs whose whole point is to BLOCK. Their wiring is what makes them gates, so it is graded
+#: as behaviour rather than trusted from the file's shape.
+_GATING_JOBS = ("secrets", "dependencies")
+
+
+def _resolve_event_if(expr: str, event_name: str) -> bool:
+    """Resolve a job-level `if:` that compares `github.event_name`, for ONE event.
+
+    Only the shapes this workflow uses are understood (`A == B`, `A != B`, and bare
+    `true`/`false`); anything else RAISES with the list of shapes, so a future expression cannot
+    be silently graded as reachable — or as unreachable — by a resolver that never parsed it.
+    """
+    text = str(expr).strip()
+    if text == "" or text.lower() == "true":
+        return True
+    if text.lower() == "false":
+        return False
+    text = text.replace("github.event_name", repr(event_name))
+    for op in ("!=", "=="):
+        if op in text:
+            left, right = (part.strip() for part in text.split(op, 1))
+            if not (left.startswith("'") and left.endswith("'")
+                    and right.startswith("'") and right.endswith("'")):
+                break
+            equal = left[1:-1] == right[1:-1]
+            return equal if op == "==" else not equal
+    raise AssertionError(
+        f"`if: {expr}` is not a shape this resolver understands (it handles `github.event_name` "
+        "compared with == / !=, and bare true/false). Extend the resolver deliberately rather "
+        "than letting the reachability claim go ungraded."
+    )
+
+
+def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -> None:
+    r"""#15287 review F3: the SUITE pinned the step bodies and nothing pinned the WIRING.
+
+    Measured on the reviewed head: flipping `jobs.secrets.if` to
+    `github.event_name == 'schedule'` — a gate that then runs on NO pull request at all — left
+    `11 passed`. So did adding `continue-on-error: true` to the `Scan the change range` step, and
+    so would passing the vendored action's `warn-only` input. Each of those permanently disarms
+    the baseline while every test stays green, which is the fail-open shape this file exists to
+    prevent: a gate that cannot fail is worse than no gate, because it reports success.
+
+    Three claims, each about the wiring rather than the body:
+      1. each gating job is REACHABLE on `pull_request` (its `if:` resolves true there), because
+         the baseline's whole value is on the PR path;
+      2. no gating job or step carries `continue-on-error`, which turns any red into a green;
+      3. the dependency-review step passes no `warn-only` input, the vendored action's own
+         disarm switch.
+    """
+    doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = doc.get("jobs") or {}
+    for job_id in _GATING_JOBS:
+        assert job_id in jobs, (
+            f"security.yml no longer defines the `{job_id}` job — re-anchor this pin rather than "
+            "deleting it, or the baseline's blocking half is gone with nothing red"
+        )
+        job = jobs[job_id] or {}
+        condition = job.get("if")
+        assert condition is None or _resolve_event_if(condition, "pull_request"), (
+            f"`jobs.{job_id}.if` is {condition!r}, which is FALSE for a `pull_request` event — "
+            "the gate then runs on no pull request at all. The baseline is enforced on the PR "
+            "path; a job that cannot be reached there is decoration."
+        )
+        assert not job.get("continue-on-error"), (
+            f"`jobs.{job_id}` sets `continue-on-error` — that converts every red this gate "
+            "produces into a green run, which is the fail-open shape it exists to prevent"
+        )
+        for step in job.get("steps") or []:
+            name = step.get("name") or step.get("uses") or "<unnamed step>"
+            assert not step.get("continue-on-error"), (
+                f"`jobs.{job_id}` step {name!r} sets `continue-on-error` — a failing gate step "
+                "would report success"
+            )
+            if "warn-only" in (step.get("with") or {}):
+                raise AssertionError(
+                    f"`jobs.{job_id}` step {name!r} passes the dependency-review action's "
+                    "`warn-only` input, which disarms it: findings are reported and the step "
+                    "still succeeds"
+                )
