@@ -84,9 +84,20 @@ uv run python tools/audit_doc_pins.py --json        # machine-readable
 uv run python tools/audit_doc_pins.py tests/foo.py  # one file
 ```
 
-**Measured population at `ad4cedfb74`:** `2444` rows across `321` files; of those, **`616` rows across
-`110` files** assert a **document** (`.md`/`.rst`/`.txt`) and `1828` assert **source text**
-(`.py`/`.sh`/`.yml`).
+**Measured population at `ad4cedfb74`:** `763` rows across `154` files; of those, **`360` rows across
+`78` files** assert a **document** (`.md`/`.rst`/`.txt`) — the tier this audit classifies — and `403`
+assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`).
+
+Two precision passes shrank the population, and both are part of the method rather than a
+correction to it:
+
+1. **A temp artifact the test wrote is not a document** (48 rows in `deploy-api-alert.test.sh`
+   asserted the alert body the script had just generated — product output).
+2. **A path handed to the product as INPUT is not a document read.** `test_ci_selection.py` passed
+   a doc path to the CI selector and graded the selector's answer; the document was the *input*, so
+   those 87 rows are behaviour. The scanner now distinguishes a name holding a document's **text**
+   from a name holding its **address**, and a path binding produces a row only when the assertion
+   grades the address itself (`exists` / `is_file`).
 
 > `unverified`: the row count is a census of *this scanner's* rule. A pin the scanner cannot see — a
 > test that reads a doc through a helper defined in another module, or through a shell function — is not
@@ -106,4 +117,63 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 ## Classification
 
-See the table in the PR body (and `ROWS.md` next to this file) — one row per hit, with `why`.
+**`360` doc rows classified** (one row per hit, each with a `why`):
+
+| verdict | rows | what it means for the deletion lane |
+|---|---:|---|
+| **PIN** | **285** | delete — no owner permission is required to change this artifact |
+| **CANONICAL** | **32** | **keep** — the test is not the gate; gate the PERMISSION |
+| **UNCERTAIN** | **11** | do not touch — the specific question that would settle each row is named |
+| **BEHAVIOUR** | **23** | scanner false positive — grades the product (installer output, selector answer), not a doc |
+| **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
+
+- `ROWS.md` — every row: `file:line · asserts · artifact · verdict · why`.
+- `BY-FILE.md` — the same split per test file, for batching deletions.
+
+The deletion work batches well: **`tests/test_paired_expansion_ab_2518.py` alone carries 63 PIN rows**
+(pinning the prose of one research brief, 66 rows total), and `test_s3_prior_ablation.py` 29
+(`README.md` + an architecture doc). Ten files carry 199 of the 285 pins.
+
+### `BEHAVIOUR` exists because the scanner cannot read intent
+
+The brief asks for `PIN|CANONICAL|UNCERTAIN`. A fourth label is reported rather than forced into those
+three, because folding these rows into `PIN` would authorise deleting real coverage — the exact
+category-A failure (`AGENTS.md`: deleting a test that guards a product behaviour is as bad as keeping a
+false-PASS one). `tests/test_installer_agents_block_3429.py` is the clearest case: it runs the
+installer and grades what the installer **wrote** into `AGENTS.md` (single block, idempotent second
+run, foreign text preserved). The document is the product's output, not its subject.
+
+## The canonical set as found — and how each member is protected
+
+| canonical member | present? | protected by a test? | protected by a token gate? |
+|---|---|---|---|
+| `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 3 rows** (`test_2350_validity_precision.py` ×3) | **NO** |
+| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | only 1 behaviour-shaped row (`test_ci_selection.py`, a path input) | **NO** |
+| MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 30 rows across 4 files** | **NO** (the manifest is a *drift* control) |
+| public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
+| public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
+| a doc declaring `canonical: true` | **none exist** | n/a | n/a |
+
+**The `docs/ONTOLOGY.md` finding, stated plainly.** That file carries its own rule, in the file:
+
+> CRITICAL RULE: no modification to this file is allowed without explicit approval of the exact
+> changes by Daniel Ospina.
+
+Nothing enforces it. The only machinery in the tree that touches that rule is
+`tests/test_doc_affiliation_frontmatter.py:519`, which asserts **the sentence is still present** — a
+prose pin guarding the existence of an approval *statement*, which cannot block any change and would
+red if the sentence were reworded. So the owner's premise holds in the weakest possible form: **the
+canonical set is protected by scattered content pins, and by no permission gate.** That is the
+deletion lane's constraint (never delete CANONICAL rows) and simultaneously the reason this audit
+does not finish Part A — the token gate remains unbuilt.
+
+## Not classified — `unverified`
+
+- **`403` source-text rows** (`.py`/`.sh`/`.yml`): docstring, comment and source-spelling pins. Real
+  pins exist there (e.g. `assert "offline" in cli_src.lower()`), but the tier mixes them with genuine
+  behaviour assertions over parsed configs and would need per-row inspection that this lane's budget
+  did not cover. `uv run python tools/audit_doc_pins.py --json` enumerates them; they are **not**
+  authorised for deletion by this document.
+- **A pin the scanner cannot see**: a test that reads a document through a helper defined in another
+  module, or through a shell function that `cat`s a tracked file. Spot-checks of the ten largest
+  files found none, but the scanner was not validated against an independent enumeration.
