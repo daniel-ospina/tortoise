@@ -1,0 +1,186 @@
+# #14691 re-measurement — the second ingestion still creates what it already holds
+
+**Head measured:** `0187bd579141e6c63c705c065a602774e2261c37` (`origin/main`, 2026-12-04) — i.e. **after**
+`#14812` (T1–T5), `#14912` (`#14910` stages 1+2: `tortoise/batch_normalise.py`, the SDK stage-2
+source attach) and `#14790`/`#14854`.
+**Graphs:** two private lane containers, never the shared instance, never `live-v5` —
+`xv14691_noise` (before) and `xv14691_noise_fix` (after the change in this PR).
+**Corpus:** the bundle's own committed fixture, `corpus/noise-corpus.json`, unchanged (6 documents,
+5,280 chars). **Model:** the extraction default, one run per side.
+**Method rule unchanged:** every write through `mine_knowledge_from_session`, every read through
+`graph_overview` / `search_knowledge` / `get_entity` / `explore_connections` / `list_knowledge`.
+
+This directory holds the artifacts: `before/` (main, no diff) and `after/` (this PR), each with the
+ingest receipt, the score, and `claim-priors.json` — the decomposition produced by
+`probe_claim_priors.py`, which re-derives the numbers below from the receipt and the graph.
+
+## 0. ⛔ READ THIS FIRST — what these two runs can and cannot support
+
+1. **The after run is PARTIAL, and the report does not treat it as clean.** `after/ingest-receipt.json`,
+   `passes[1].documents[4]` (doc-04) is `ok:false`, `status:"partial"`, with three
+   `WriteNotLandedError` entries (*"the Point … was not committed on graph 'xv14691_noise_fix'"* — a
+   journal append failure at the write chokepoint) and **1 receipt row against `stats.points` = 6**.
+   Five of that capture's six points were never recorded. **So every "after" count below is a LOWER
+   BOUND, and no after/before count difference is used as evidence for the change.**
+2. **The after side was not re-run clean.** The re-run was attempted on a third fresh graph
+   (`xv14691_noise_fix2`) and **all twelve captures failed identically at the model call**
+   (`llm.calls:1`, `prompt_tokens:0`, `failed_chunks:1`). The cause was diagnosed, not worked around:
+   the only `DEEPSEEK_API_KEY` on this host is the **literal placeholder** in
+   `~/.pi/agent/models.json` (`curl` → `HTTP 401 authentication_error`, *"Your api key: ****_KEY is
+   invalid"*), and the credential the first after run used was in that lane's shell environment, not
+   on disk. **A clean after run therefore needs the extraction credential**; nothing in this PR
+   depends on obtaining it.
+3. **Consequence:** the change in this PR is justified by **§3 only** — a *deterministic* measurement
+   of the capture path's own query, re-derived from the committed receipt + graph. **No run-to-run
+   count in §1 or §2 is attributable to this diff**, and none is claimed to be.
+
+## 1. The five, re-measured
+
+| # | test | before (`0187bd5791`) | after (this PR, **partial** — §0.1) |
+|---|---|---|---|
+| **T1** | duplicate multiplication | **FAIL** — `Point 125 → 270` (**+145**); `Object 14 → 19`; `Subject +0`; 32 of 58 pass-2 rows restate a pass-1 point (55 %) | **FAIL** — `Point 140 → 249` (**+109**); `Object 17 → 18`; `Subject +0`; 29 of 46 rows restate (63 %) |
+| **T2** | same fact, two wordings | **FAIL** — 0 shared ids between doc-03's and doc-06's goal facts | **FAIL** — same |
+| **T3** | orphan share | **FAIL** — share leg passes (5 of 27 = 18.5 %), the untraceable-name conjunct fails | **FAIL** — same conjunct |
+| **T4** | type collapse | **PASS** — 12 kinds; `core:decision` minted (`decision_leg.graded=true`) | **FAIL** — **11 kinds; no `core:decision` entity minted this run** (`decision_leg.graded=false`) |
+| **T5** | invented connections | **FAIL** — 2 unsupported of 33 sampled | **FAIL** — 1 unsupported of 31 sampled |
+
+⛔ **T4 is not a regression of this diff** (the diff touches the POINT prior leg only): the decision
+leg rests on **one** entity, so its verdict flips with a single mint. Two runs of the same corpus and
+model, and the `core:decision` node appears in one and not the other (12 kinds vs 11). That
+instability is itself a finding, and it is not addressed here.
+
+⛔ **The higher restatement SHARE on the after side is not read as a regression either** — for the
+same reason as the after counts in §0.1 (that run is missing five of doc-04's points, so the
+denominator is wrong), and because pass 1 itself differs between runs (`Point 125` vs `140`).
+
+## 2. Why a second ingestion still creates claims
+
+Of the **58** rows the second pass reported (`before/claim-priors.json`, all twelve captures landed):
+
+| class | count | what it means |
+|---|---|---|
+| folded (`content_hash_hit`, id reused, no node) | 12 | byte-identical content resolved by the write seam |
+| created, **and a pass-1 claim exists at the committed `NOOP_MIN_OVERLAP` (0.45) band** | **30** | the classifier had a candidate to adjudicate |
+| created, no pass-1 claim above the band | 16 | a genuinely different sentence, or a reword below the band (8 of the 16 sit at 0.30–0.45) |
+
+`12 + 30 + 16 = 58` = `pass2_receipt_rows`. ✔
+
+For those 30, the committed boundary's own verdict (`extractor_v2.distinguishing_difference`) is:
+`substituted_content` **15** · `scope` **6** · `negation` **4** · `condition` **3** · `number` 1 ·
+**none 1**.
+
+So **one** of the 30 would have folded under today's rules, and **29 are refused by a recorded,
+pinned decision** — `tests/test_never_across_fold_5080.py:242` pins that a one-sided name is
+`substituted_content` (`"The deploy failed for Alice"` vs `"The deploy failed"`), and the
+`only_a and only_b` arm (`extractor_v2.py`, `_identity_differences`) refuses every two-way reword.
+That is D12/O4 (`#5080`, `#5006`), whose stated asymmetry is *"a wrong keep is noise, a wrong drop is
+memory loss"*. **T1 asks for the opposite trade.** Nothing in this PR changes it.
+
+## 3. The defect this PR fixes: the prior never ARRIVED
+
+For the same 30 claims, re-running the capture path's own derived query
+(`_candidate_query_text` → `_tortoise_fts_query`) against the same graph at several window widths
+shows the prior was **not in the candidate set the classifier saw**:
+
+| window (rows per derived query) | prior returned | after this PR |
+|---|---|---|
+| **3 — what `_fts_rows` used for every leg** | **3 of 30** | **1 of 22** |
+| 10 | 6 of 30 | 8 of 22 |
+| **40 — what this PR uses for the POINT leg** | **19 of 30** | **14 of 22** |
+| 120 | 27 of 30 | 19 of 22 |
+
+This is a *deterministic* property: the same receipt text, the same graph, the same query builder, one
+parameter varied. It is the whole of the change's justification, and it does not depend on the
+partially-failed after run.
+
+The NOOP/ATTACH_SOURCE ladder (`#14912`) was therefore adjudicating a claim against a candidate set
+that, at the window it used, contained the claim it duplicates 10 % of the time. The entity/event legs
+ask *"does this NAME exist"* (3 rows answers it); the point leg asks *"is this CLAIM already here"*,
+where the candidate is a near-duplicate **sentence** competing against every other long sentence in
+the graph.
+
+## 4. The change
+
+- `tortoise/extractor_v2.py`: **`_POINT_PRIOR_WINDOW = 40`**, applied to the point leg in
+  `search_graph` only (`leg_limit`); the entity and event legs keep the caller's `limit`.
+- 40 is not a new number: `_render_search_results` already truncates the points section at `[:40]`
+  (`extractor_v2.py:3781`), so the S4 prompt cannot grow past a window it already declares, and rows
+  above 40 are provably never rendered there.
+- Comments beside the two reverted attempts record *why* the boundary is not touched (the pin in §2),
+  so the next lane does not re-derive it.
+
+### ⛔ What this change does NOT establish (corrected after review)
+
+- **It does not establish that any test moves.** §0.1 and §1 explain why the after run cannot carry
+  that claim, and no such claim is made.
+- **A fold it newly enables is NOT "correct by construction".** The classifier is handed
+  `search["points"]` — the **full union** of every row the legs returned, not the 40-row render slice
+  — so widening the leg also widens the candidate set for the NOOP band (`>= NOOP_MIN_OVERLAP`), for
+  the `value_signature_equal` arm (which folds at *any* overlap), for UPDATE supersession and for
+  MERGE. A newly reachable pair folds only if `_boundary` (D12/O4) finds **no identity difference**
+  and `_attachments_preserved` (#5006) finds **no attachment loss**. Those two functions are the
+  guard; byte-identity is the write seam's `content_hash_hit`, which is content-addressed and
+  **independent of this window** — which is also why the 12 → 15 fold count in the after run is not
+  attributable to this diff.
+- **The fold population's response is UNMEASURED.** That was the purpose of the after run, and it
+  ended partial (§0.1).
+
+## 5. Risks disclosed, not resolved
+
+1. **Wider candidate net → memory-loss direction.** Per D12/O4 a wrong fold is worse than a wrong
+   keep, and this change admits more pairs to the fold guards. The criterion is unchanged (same
+   band, same boundary, same #5006 check); only whether it is *consulted* changed. Untested: whether
+   any newly enabled fold is a wrong one. §3's 0.45-band population says only 2 of 22 reachable priors
+   carry verdict `none` on the after side, so the exposure at the band is small — but it is not zero
+   and it is not measured.
+2. **Prompt composition.** Rows accumulate query-major and are rendered as `search["points"][:40]`
+   (`extractor_v2.py:3482`, `:3781`), so one query's 40 rows can fill the rendered section and starve
+   later queries' priors out of the text the S4 gap reviewer sees. The fold decision reads the full
+   union, so it is unaffected — but the reviewer's *hint* degrades. Not fixed here.
+3. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
+   `classify_consolidation` scans the whole prior list per candidate claim with no
+   `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document
+   ack time did not move materially (slowest document: 17.8 s before, 20.1 s after; ranges
+   10.5–17.8 s and 10.3–20.1 s). **A production-sized graph is untested.**
+4. **A failed capture is itself a product defect.** The doc-04 `WriteNotLandedError` (§0.1) is a
+   journal-append failure that discarded five points of a capture that reported `ok` at the document
+   level in the run's own log line. Recorded here; not diagnosed or fixed in this PR.
+
+## 6. What this does NOT fix, and the decision it needs
+
+1. **T1's remaining growth is a decision, not a defect.** Of the 22 created claims whose prior is now
+   reachable, the boundary refuses 20 — `scope` 7, `substituted_content` 8, `negation` 4, `number` 1.
+   Repealing the `substituted_content` arm for same-attribute restatements would fold the largest
+   single class on this corpus — and T1 would **still** fail, because 16 created claims have no prior
+   at the band at all. So a `#5080` reopen is **necessary but not sufficient**; it is put in front of
+   the owner with these numbers rather than taken here.
+2. **Extraction variance is the other half.** The same six documents, same model, produce
+   `Point 125` vs `140` on a *first* ingestion, and `core:decision` in one run and not the other. No
+   dedup pass can remove a claim the extractor did not emit the first time, or restore one it did not
+   mint.
+3. **The decision pending:** whether to reopen D12/O4's one-sided-name rule (#5080) for
+   same-attribute restatements — trading the "wrong drop is memory loss" asymmetry for a materially
+   smaller T1 — is the owner's. This lane does not take it.
+
+## 7. Reproducing
+
+```bash
+# both sides are the SAME bundle harness, only the graph name and the checked-out head differ
+export TORTOISE_DB_URI='…'      # a PRIVATE lane container — never the shared instance, never live-v5
+./run.sh run_ingest.py          # needs DEEPSEEK_API_KEY — see §0.2 for how this run lost it
+./run.sh run_readback.py
+./run.sh score_t1_t5.py
+# the decomposition in §2/§3, from the receipt + the graph:
+./run.sh probe_claim_priors.py out/ingest-receipt.json --graph <graph>
+```
+
+`before/claim-priors.json` and `after/claim-priors.json` are its committed output. Its overlap measure
+is the committed `NOOP_MIN_OVERLAP`; its boundary column is the committed
+`distinguishing_difference`; its window column re-runs the capture's own derived query at each width.
+
+## 8. Not verified
+
+- Whether the change moves any of T1–T5 (**the after run is partial — §0.1**).
+- Whether a newly enabled fold is a correct one (§5.1).
+- Behaviour and cost on a production-sized graph (this graph holds ~250 Points).
+- The `#14910` stages 3–5, which are the next consumer of a candidate set that is now populated.

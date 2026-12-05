@@ -2971,8 +2971,9 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
                                   # ``_review_pool`` / ``_resolve_subgraph_seed``.
                                   # The only thing that selection could still do
                                   # here is move which ids survive the ``limit``
-                                  # cut (3 on this leg, the tightest window in the
-                                  # product), and this is the CAPTURE path — the
+                                  # cut (per-leg: ``_POINT_PRIOR_WINDOW`` on the
+                                  # point leg, the caller's ``limit`` elsewhere),
+                                  # and this is the CAPTURE path — the
                                   # one place a wrong prior is persisted, not
                                   # merely displayed. No-op for the non-Point legs
                                   # (the selection is gated on
@@ -3466,8 +3467,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                 if q_run >= budget:
                     break
                 q_run += 1
+                # #14691: the POINT leg reads its own window — "is this claim
+                # already here" is a near-duplicate SEARCH over sentences, and a
+                # 3-row window returned the true prior in 3 of 30 measured
+                # cases (40 rows: 19 of 30).  See ``_POINT_PRIOR_WINDOW``.
+                leg_limit = (_POINT_PRIOR_WINDOW if entity_type == "point"
+                             else limit)
                 try:
-                    for row in _fts_rows(sdk, entity_type, q, limit=limit,
+                    for row in _fts_rows(sdk, entity_type, q, limit=leg_limit,
                                          session_id=session_id):
                         rid = row.get("id")
                         if not rid or rid in results[bucket[entity_type]]:
@@ -7194,6 +7201,48 @@ def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
 REVISES_MIN_OVERLAP = 0.6      # E5 #1537: supersede-by-correction band
 NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 
+#: The WINDOW the POINT prior leg reads, in rows per derived query (#14691).
+#: The entity/event legs keep the caller's ``limit`` (3): their question is "does
+#: this NAME exist", which a 3-row window answers. The point leg's question is
+#: different — "is this CLAIM already here" — and the candidate it must see is a
+#: near-duplicate SENTENCE, not a name, so it competes in the FTS ranking against
+#: every other long sentence in the graph.
+#:
+#: ⛔ MEASURED (#14691, `docs/evidence/14691-noise-validation/` corpus, 6 docs,
+#: a second ingestion of the same six documents): of the claims that DO have a
+#: prior at the committed ``NOOP_MIN_OVERLAP`` band, the derived query returned
+#: that prior at **3 rows in 3 of 30 cases**, at 10 rows in 6, at **40 rows in
+#: 19**, at 120 in 27. The classifier that decides NOOP/ATTACH_SOURCE therefore
+#: almost never SAW the claim it was supposed to compare against. The window, not
+#: the band, was the RETRIEVAL half of the blocker.
+#:
+#: ⛔ WHAT THIS DOES NOT BOUND — read before assuming the fold is safe. The
+#: classifier is handed ``search["points"]``, the FULL union of every row the
+#: legs returned, NOT the 40-row render slice (``classify_consolidation``'s
+#: ``priors`` is ``list(results["points"].values())``). So widening the leg also
+#: widens the candidate set that ``_boundary`` (D12/O4) and
+#: ``_attachments_preserved`` (#5006) must REFUSE — including the NOOP band at
+#: ``>= NOOP_MIN_OVERLAP`` and the ``value_signature_equal`` arm, which folds at
+#: ANY overlap. A fold this window newly enables is therefore NOT
+#: "correct by construction": it is admitted because no identity difference and
+#: no attachment loss were found in the pair. The guards are those two functions,
+#: not byte-identity (that is the seam's ``content_hash_hit``, which is
+#: content-addressed and independent of this window).
+#:
+#: The COST is bounded per query, not globally: 40 rows/query instead of 3, and
+#: ``classify_consolidation`` scans the whole prior list per candidate claim
+#: (there is no ``_MAX_PARAPHRASE_CANDIDATES``-style bound on this path). Measured
+#: on a ~250-Point graph the per-document ack time did not move materially (the
+#: two runs' slowest documents were 17.8 s and 20.1 s); a production-sized graph
+#: is UNTESTED.
+#:
+#: The PROMPT does not grow past ``_render_search_results``'s existing 40-row cap
+#: for points — but rows accumulate query-major, so one query's wide window can
+#: fill that slice and starve later queries' priors out of the RENDERED text. That
+#: affects only the S4 gap reviewer's view (a hint); the fold decision reads the
+#: full union above, so it is unaffected.
+_POINT_PRIOR_WINDOW = 40
+
 
 class DecisionRecord:
     """One consolidation decision (D1, plus D12/O4's MERGE).
@@ -9057,6 +9106,21 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
         # set comparison below.  Every other one-sided token is the documented
         # broadening case ("the team meets weekly in main office" ← "the team
         # meets weekly"), which must stay foldable.
+        #
+        # ⛔ This is a RECORDED DECISION, not an oversight (#14691 measured the
+        # cost of it): reading the CANDIDATE's side only would fold the
+        # appositive-title class ("Marta Reyes, Operations Lead, owns X" ←
+        # "Marta Reyes owns X"), which is the class a second ingestion of the
+        # #14691 noise corpus keeps re-creating.  It is NOT fixed here because
+        # `test_never_across_fold_5080` PINS that a name dropped on either side
+        # is substituted_content ("The deploy failed for Alice" vs "The deploy
+        # failed"), and on that same corpus `substituted_content` is the single
+        # largest refusal class among the re-created claims (8 of 22 on the
+        # measured run; see docs/evidence/14691-noise-validation/).  A lane that
+        # wants the other reading reopens #5080; it does not edit this arm.
+        # (How many of those 8 are appositive-title is NOT claimed: the probe
+        # records the verdict CLASS, not the pair, so no such count is derivable
+        # from the committed artifacts.)
         out.add("substituted_content")
     poss_a, poss_b = _possessives(a), _possessives(b)
     if (poss_a or poss_b) and poss_a != poss_b:

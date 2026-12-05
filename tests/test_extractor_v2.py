@@ -1401,14 +1401,31 @@ class TestS3:
             sdk.seen
 
     def test_point_leg_asks_for_exactly_limit_no_over_fetch(self, monkeypatch):
-        """#4509: the fix REMOVED the caller-side over-fetch — every leg asks
-        for exactly ``limit`` now that the callee filters before its own cut.
-        This is the fingerprint guard for the deleted ``_PRIOR_OVERFETCH``.
+        """#4509: the fix REMOVED the caller-side over-fetch — no leg asks for
+        more than the window it DECLARES.
 
-        FALSIFIER — value: the ``limit`` the point leg passes. A revert that
-        reintroduced a wider window (``limit + _PRIOR_OVERFETCH``) makes the
-        ``== 3`` assertion fail; reachable because the mock records the exact
-        window on every leg."""
+        FALSIFIER — value: the ``limit`` each leg passes. A revert that
+        reintroduced a hidden wider window (``limit + _PRIOR_OVERFETCH``) makes
+        the per-leg assertion fail; reachable because the mock records the exact
+        window on every leg.
+
+        ⛔ #14691 made the point leg's DECLARED window its own constant
+        (``_POINT_PRIOR_WINDOW``), because "is this CLAIM already here" is a
+        near-duplicate SENTENCE search and a 3-row window returned the true
+        prior in 3 of 30 measured cases (40 rows: 19 of 30). That is a declared
+        leg window, not the deleted over-fetch: the entity/event legs still ask
+        for the caller's ``limit``, and the point leg asks for exactly the
+        constant.
+
+        SCOPE — what this pins and what it does NOT: the RELATION is pinned (the
+        point leg's window IS ``_POINT_PRIOR_WINDOW``, the other legs' is the
+        caller's ``limit``); the VALUE is pinned separately by the tripwire
+        below, so a silent change of the shipped number is a deliberate act that
+        must edit both.
+        """
+        # Tripwire: the shipped number is a product decision, so moving it must
+        # be a visible edit to this line, not a side effect of a refactor.
+        assert v2._POINT_PRIOR_WINDOW == 40
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1424,7 +1441,12 @@ class TestS3:
         sdk = MockSDK()
         v2.search_graph(sdk, S2_FIXTURE, "STORY", session_id="s1")
         assert sdk.asked, "no queries ran"
-        assert {win for _t, win, _s in sdk.asked} == {3}, sdk.asked
+        by_leg: dict[str, set[int]] = {}
+        for leg, win, _s in sdk.asked:
+            by_leg.setdefault(leg, set()).add(win)
+        assert by_leg.get("point") == {v2._POINT_PRIOR_WINDOW}, sdk.asked
+        for leg in ("object", "event"):
+            assert by_leg.get(leg) in (None, {3}), sdk.asked
         assert sdk.asked and all(
             (s == "s1") if t == "point" else (s is None)
             for t, _win, s in sdk.asked), sdk.asked
@@ -1457,8 +1479,20 @@ class TestS3:
         assert v2._fts_rows(sdk, "object", "q", limit=3) == []
 
     def test_turn_echo_drop_never_exceeds_the_limit(self, monkeypatch):
-        """The prior set is never wider than ``limit`` — the callee truncates
-        to the requested window and the extractor does not add rows."""
+        """The prior set is never wider than the leg's DECLARED window — the
+        callee truncates to the requested window and the extractor adds no rows.
+
+        ⛔ #14691: the point leg declares ``_POINT_PRIOR_WINDOW`` (#4509's own
+        deferred lever). The bound this pins is unchanged in kind — the extractor
+        still adds nothing of its own — so the assertion is written against the
+        window the leg actually asks for, not a hardcoded 3.
+
+        FALSIFIER — value: the mock offers MORE rows than the window, so the
+        callee's cut is the binding constraint again (it was only binding before
+        because ``3 < 8``). An implementation that kept every returned row would
+        now return 96 and fail; one that ignored the callee's truncation would
+        too.
+        """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
@@ -1468,11 +1502,14 @@ class TestS3:
                 if entity_type != "point":
                     return []
                 rows = [{"id": f"pt_{i}", "content": f"claim {i}",
-                         "point_kind": "statement"} for i in range(8)]
+                         "point_kind": "statement"} for i in range(96)]
                 return rows[:limit]  # the real callee truncates to the request
 
         res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        assert len(res["points"]) == 3
+        # 96 offered, the window is the cut: the extractor takes exactly what the
+        # callee returned for that window and adds nothing of its own.
+        assert len(res["points"]) == v2._POINT_PRIOR_WINDOW
+        assert len(res["points"]) < 96
 
     def test_single_slot_window_still_surfaces_the_prior(self, monkeypatch):
         """``limit=1``: with the exclusion applied BEFORE the cut, the single
