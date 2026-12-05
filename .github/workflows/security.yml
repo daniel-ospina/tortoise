@@ -18,14 +18,20 @@
 #   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04 as a
 #                        DEPENDABOT ALERT CENSUS of the shipped requirements.txt (not this
 #                        job's own output): 42 open alerts across 11 packages (pyjwt 15,
-#                        authlib 9, mcp 5, urllib3 3, …) — 11 and not 10 because `fastmcp`
-#                        and `fastmcp-slim` are two packages to this instrument, carrying the
-#                        same advisory. Every one of those alerts had reached `main` because
-#                        nothing looked. 40 were then closed by the Dependabot security-update
-#                        PRs, and the last 2 (`fastmcp`/`fastmcp-slim`, one advisory) when
-#                        `main` took `fastmcp==4.2.6` (#15311) — the scope that was left is
-#                        recorded on #15288. (Attribution note: the security-update path is a
-#                        repository setting, not something this workflow file turns on.)
+#                        authlib 9, mcp 5, urllib3 3, …) — 11 because `fastmcp` and
+#                        `fastmcp-slim` are two packages to this instrument, carrying the SAME
+#                        advisory. (The job's OWN command reported the same 42 rows on that file
+#                        as `42 known vulnerabilities in 10 packages`: same rows, one fewer
+#                        package, because pip-audit folds the pair. Two instruments, two package
+#                        counts, so name which one a number came from.) Every one of those
+#                        alerts had reached `main` because nothing looked. 40 were then closed
+#                        by the Dependabot security-update PRs, and the last 2
+#                        (`fastmcp`/`fastmcp-slim`, one advisory) by the `3.4.6` -> `3.4.10` bump
+#                        — `3.4.10` is a fix version of GHSA-7xgj-8392-5q4r, measured clean by
+#                        the job's own command on `7dfb54b0f83e`. `fastmcp==4.2.6` (#15311) is the
+#                        LATER major bump (#15288 for the pin decision). (Attribution note: the
+#                        security-update path is a repository setting, not something this
+#                        workflow file turns on.)
 #   dependency-audit   — the same class, on a schedule: dependency-review only sees what
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the deployed requirements.txt
@@ -362,11 +368,11 @@ jobs:
         # deployed requirements.txt vulnerable TODAY", and that answer CHANGES WITHOUT THIS
         # FILE CHANGING — which is the whole reason the job exists. At this head it is GREEN:
         # the deployed file pins `fastmcp==4.2.6`, and `pip-audit -r requirements.txt --no-deps`
-        # reports `No known vulnerabilities found`. Until `main` took that bump (#15311) the
-        # same command reported one advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in
-        # 3.4.10 / 4.1.2, a MAJOR bump of an exact pin — so the red this job was written
-        # against is real and was here, not hypothetical. The remedy is always to bump the
-        # package its own output names, not to bypass.
+        # reports `No known vulnerabilities found`. Before that the same command reported one
+        # advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in 3.4.10 / 4.1.2 — which the
+        # `3.4.6` -> `3.4.10` bump cleared (`3.4.10` is a fix version; measured clean on
+        # `7dfb54b0f83e`), so the red this job was written against is real and was here, not
+        # hypothetical. The remedy is always to bump the package its own output names.
         # ⛔ DO NOT PIN A VERDICT INTO THIS COMMENT. "Still red" or "still green" is a
         # measurement with an expiry date; state what was measured and when, or say nothing.
         # Deliberately NOT `continue-on-error`: a permanently green audit of a vulnerable
@@ -374,8 +380,8 @@ jobs:
         # from the header here: that is a different instrument over a different question
         # (alerts GitHub holds on the manifest, 11 packages because it counts `fastmcp` and
         # `fastmcp-slim` separately), and mixing the two makes this comment describe an
-        # answer this command never produces — it reported 19 rows / 3 packages on the
-        # 2026-12-04 file.
+        # answer this command never produces — on the 2026-12-04 file it reported the same 42
+        # rows, as `42 known vulnerabilities in 10 packages`.
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
