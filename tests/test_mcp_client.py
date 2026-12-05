@@ -1951,12 +1951,14 @@ class TestFastmcpHttpxPairingGuard:
             still satisfies every assertion below. `url` matters only if the guard is
             ever DELETED: then `StreamableHttpTransport(url=provider.url)` builds and the
             test fails as a clean DID-NOT-RAISE instead of an `AttributeError`. `sent` and
-            `withheld` are read only on the CALL path — credential classification
-            (`_classify_failure`'s `_raise_if_credential_was_missing(exc, provider.sent)`
-            and `_mismatch(provider.withheld, …)`), plus `_url()` (`provider.sent.url`) and
-            `describe_failure` (`provider.sent.key`) on BOTH the success and the FAILURE
-            path (`status()`), plus `_announce_withheld` (`provider.withheld`) after a call
-            that succeeded — none of which this test reaches, because the guard raises
+            `withheld` are read only on the CALL path — inside `_classify_failure`
+            (`_raise_if_credential_was_missing(exc, provider.sent)`,
+            `_mismatch(provider.withheld, …)`, and the hop-refused
+            `_not_carried(exc, provider.sent or resolve_connection(), …)`), plus
+            `status()`'s `_url()` (`provider.sent.url`) on BOTH its arms — success and
+            failure — and `describe_failure` (`provider.sent.key`) on its FAILURE arm
+            only, plus `_announce_withheld` (`provider.withheld`) after a call that
+            succeeded. None of those is reachable from here, because the guard raises
             before a client exists.
             """
 

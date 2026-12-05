@@ -2323,8 +2323,8 @@ class TestSC5IndexFilesSurface:
     """Epic #900 T7 (#1043) — SC5 structural gate for the new tool surface.
 
     Plan §8.4 S8 row + §6.3: tortoise_index_files joins _QUOTA_GATED
-    (the status-vocabulary convention in ``tortoise.mcp_server`` — node/edge-creating
-    tools are quota-gated; cited by SYMBOL, per this repo's recorded anchor convention),
+    (the #329 rule stated on ``_QUOTA_GATED``: node/edge-creating MCP write tools MUST
+    be quota-gated),
     http_policy=False enforced (#329 posture), DEPRECATED markers on the two
     legacy tools (MCP tool-description surface), tool count net +1.
     """
@@ -2558,9 +2558,10 @@ class TestToolCallAdmissionBoundary:
     ``pydantic.ValidationError`` -- raised by the params validation OR from
     INSIDE a handler -- which ``handler_exception_to_error_data`` maps to the
     opaque ``-32602`` / ``data: ""``; (b) an ``MCPError`` a handler raises,
-    which that same function passes through with its OWN ``ErrorData`` and which
-    can carry that signature, unchanged between v1 and v2 -- this is how a
-    handler emits the form with no params validator involved; and (c) any OTHER
+    which on v2 passes through with its OWN ``ErrorData``, so it produces that
+    signature with no params validator involved (on v1 the blanket ``except``
+    produced the same form by REPLACING the ``ErrorData``, not by passing it
+    through); and (c) any OTHER
     exception escaping a request handler for a WELL-FORMED request, which on v1
     WAS answered with this SAME ``-32602`` / ``data: ""`` (an
     ``anyio.BrokenResourceError`` once the session's incoming stream was already
@@ -2800,9 +2801,9 @@ class TestToolCallAdmissionBoundary:
     def test_second_arm_of_the_signature_is_a_broken_incoming_stream(self, caplog):
         """Measures arm (c) -- the arm 2.3 no longer maps to this signature.
 
-        The same ``except Exception`` in ``BaseSession._receive_loop`` answers a
-        WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
-        anything escapes ``_handle_incoming``. Here the session's incoming
+        On v1, the same ``except Exception`` in ``BaseSession._receive_loop`` answered
+        a WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
+        anything escaped ``_handle_incoming``. Here the session's incoming
         consumer is gone (the stream is closed) while the session and its write
         stream are alive, so the request is admitted and the failure is written
         back to the client as "Invalid request parameters".
