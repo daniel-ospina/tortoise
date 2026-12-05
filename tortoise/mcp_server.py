@@ -10727,12 +10727,16 @@ def _tools_call_rejection(raw: Any, *,
     the transport stateless (``stateless_http=True``), and mcp 2.3.0's
     ``StreamableHTTPSessionManager._handle_stateless_request`` builds
     ``Connection.from_envelope(pv if pv is not None else
-    DEFAULT_NEGOTIATED_VERSION, …)`` from this very header. So guard and server
-    path see the identical string — spied during an admitted HTTP ``tools/call``
-    with ``mcp-protocol-version: 2025-11-25``: the guard's
-    ``parse_client_request`` and ``runner.py``'s own call both report
-    ``'2025-11-25'`` — and with no header both fall to the same default. There is
-    no over-strict case here to design around. (What makes the verdict
+    DEFAULT_NEGOTIATED_VERSION, …)`` from this very header, and
+    ``mcp/server/runner.py`` then reads ``connection.protocol_version``. So guard
+    and server path see the identical string — measured on the guard's side by
+    spying ``parse_client_request`` across real HTTP posts, which reports
+    ``'2025-11-25'`` for a ``tools/call`` carrying that header and
+    ``'2025-03-26'`` for one carrying none (the same default the transport
+    substitutes); on the server's side the value is read from the code path
+    above, not from a spy (``runner.py`` calls ``validate_client_request``, which
+    ``parse_client_request`` calls INTO — the direction does not run both ways).
+    There is no over-strict case here to design around. (What makes the verdict
     insensitive to the VALUE is that every version in
     ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves ``tools/call`` to one surface class;
     modern versions never reach this guard at all — era routing sends them to
