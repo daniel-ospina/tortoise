@@ -11963,7 +11963,9 @@ _GATE_UV_PIN = re.compile(
 # a literal match redded all three as "the gate was retired", which is the false
 # block this file promises never to create — and the repo's own `ci.yml` splits
 # exactly this shape over a `\` and uses double quotes.
-_STRIP_GREP_RE = r"grep\s+-[vE]{2}\s+['\"]\^#\|\^\\\.\$['\"]"
+_STRIP_GREP_RE = (
+    r"grep\s+(?:-[vE]{2}|-v\s+-E|-E\s+-v)\s+['\"]\^#\|\^\\\.\$['\"]"
+)
 # Every premise the deploy gate's parity STEP must still satisfy. These are
 # PRESENCE premises (`re.search`), never cardinality: a PR that adds a legitimate
 # SECOND `uv lock --check` step is not the gate being retired (measured: an exact
@@ -12259,8 +12261,8 @@ def _run_parity_cmd(
     return proc
 
 
-def _parity_step() -> tuple[str, dict, dict]:
-    """The `id: parity` step of `deploy-hosted.yml`, with its job.
+def _parity_step() -> tuple[dict, str, dict, dict]:
+    """The parsed workflow, and the `id: parity` step with its job name and job.
 
     Raises a REFUSAL rather than passing when it cannot be located: "the gate is
     gone" and "the gate is fine" must not be the same answer.
@@ -12277,7 +12279,8 @@ def _parity_step() -> tuple[str, dict, dict]:
         "parity gate can no longer be located, so whether it can fail is "
         "unmeasured (this is a refusal, not a pass)"
     )
-    return found[0]
+    job_name, job, step = found[0]
+    return workflow, job_name, job, step
 
 
 def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
@@ -12299,7 +12302,7 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     `if:` would false-block a correct workflow. Only `continue-on-error` is
     refused at job level, because it silences the step wherever it sits.
     """
-    job_name, job, step = _parity_step()
+    workflow, job_name, job, step = _parity_step()
     assert "continue-on-error" not in step, (
         "the `parity` step carries `continue-on-error` — every command premise "
         "above stays TRUE while the step can no longer fail the deploy, so the "
@@ -12341,6 +12344,46 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "that silences every step in it, including the parity gate, while all "
         "of the text premises above stay TRUE"
     )
+    # ⛔ `defaults.run` HOISTS the same silencers above the step (#15312 review
+    # round 7). `defaults: {run: {shell: 'echo {0}'}}` on the job (or the
+    # workflow) sets the shell for every `run` step in it, so the allowlist above
+    # never sees it — measured: all three tests stayed green with it inserted.
+    assert "defaults" not in job, (
+        f"the `parity` step's job ({job_name!r}) carries `defaults:` — "
+        "`defaults.run.shell`/`working-directory` apply to EVERY `run` step in "
+        "the job, so they neutralise the parity gate without touching it, and "
+        "the step-key allowlist above cannot see them"
+    )
+    assert "defaults" not in workflow, (
+        "the workflow carries top-level `defaults:` — `defaults.run.shell`/"
+        "`working-directory` then apply to every `run` step in EVERY job, "
+        "including the parity gate, while all of the step-level checks pass"
+    )
+    # ⛔ ORDER, TOO (#15312 review round 7, P1). The gate protects the DEPLOY, so
+    # it must run BEFORE the deploy step. Moving it after `flyctl deploy` leaves
+    # every assertion above green while the drifted image is already released and
+    # the red lands afterwards — #15312's harm exactly. A merge conflict in this
+    # 1,600-line workflow is a realistic way to get there.
+    steps = job.get("steps") or []
+    deploy_at = [
+        index
+        for index, candidate in enumerate(steps)
+        if "flyctl deploy" in str(candidate.get("run", ""))
+    ]
+    assert len(deploy_at) == 1, (
+        f"expected exactly one `flyctl deploy` step in the parity gate's job "
+        f"({job_name!r}) to order against, found {len(deploy_at)} — the gate's "
+        "placement relative to the deploy is then unmeasured (a refusal, not a "
+        "pass)"
+    )
+    parity_at = steps.index(step)
+    assert parity_at < deploy_at[0], (
+        f"the parity gate is step {parity_at} but `flyctl deploy` is step "
+        f"{deploy_at[0]} of {job_name!r} — the gate runs AFTER the image it is "
+        "supposed to protect, so a drifted requirements.txt SHIPS and the red "
+        "lands after the fact (#15312's shape). Move the `id: parity` step "
+        "above the deploy step"
+    )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
@@ -12357,7 +12400,7 @@ def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
     its fixed `/tmp/…` paths are re-pointed into that tree, so parallel xdist
     workers cannot collide on the same scratch files.
     """
-    _, _, step = _parity_step()
+    _, _, _, step = _parity_step()
     body = step.get("run")
     assert isinstance(body, str) and "diff -u" in body, (
         "the `parity` step has no `run:` body carrying the gate's `diff -u` — the "
@@ -12450,6 +12493,22 @@ def test_gate_uv_pin_reads_the_uv_version_not_the_python_version() -> None:
             "backslash continuation",
             "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
             "grep -vE '^#|^\\.$' \\\n            requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            # ← THE SPLIT-FLAG SPELLING (#15312 review round 7). `grep -v -E`
+            # is the same gate as `grep -vE`, and `[vE]{2}` only matched the
+            # COMBINED form — so this reformat redded the parity test with
+            # "deploy-hosted.yml no longer RUNS …" while THIS test claims
+            # exactly this tolerance. The false block the file promises never
+            # to create, caught by its own sibling.
+            "separate flags (-v -E)",
+            "uv export --frozen --no-dev --no-editable | grep -v -E '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -v -E '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            "separate flags reversed (-E -v)",
+            "uv export --frozen --no-dev --no-editable | grep -E -v '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -E -v '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
         ),
     ],
 )
