@@ -363,7 +363,6 @@ version: 1
 # `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
 # it (or any `main` row) as this PR's delta credits a move this PR did not make. The four suite
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
-# (`#14916`) — this change's own retirements are the eleven stated in the head-delta clause above.
 # (`#14916`), so none of them is this change's — this change's ELEVEN RETIREMENTS are the
 # document-shape pins, stated once in the head-delta clause above.
 #
