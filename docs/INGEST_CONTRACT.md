@@ -190,6 +190,17 @@ Rules that hold regardless of granularity or policy:
     ],
     "refs": {"pA": "01J8…", "pB": "01J8…", "src1": "…"}
   },
+  "connections": {
+    "stored": {
+      "supports": [],
+      "contradicts": [],
+      "supersedes": {"available": false, "reason": "…"},
+      "checked": {"rows_scanned": 0, "scan_cap": 400, "truncated": false,
+                  "method": "token-overlap over :Point name/content/label",
+                  "inputs": ["…"]}
+    },
+    "batch": {"checked": true, "wired": ["pA"], "unwired": [], "reason": "…"}
+  },
   "nudges": [],
   "warnings": [],
   "relation_declarations": []
@@ -225,6 +236,18 @@ Key points:
   ([§3.2](#32-warnings--the-thirteen-keys)).
 - `nudges` is advisory, never enforced; `warnings` names divergences the
   engine noticed (see [§3.2](#32-warnings--the-thirteen-keys)).
+- **`connections`** is S5's report (`#15144`, landed `#15163`), and it is a
+  SIBLING of `created`/`deduped` rather than a fourth section: those two carry
+  the connection COUNTS, this key carries what the connect step actually did.
+  It has exactly two keys because S5 does two jobs that fail differently —
+  `stored` (compare the batch against the stored graph: `supports` /
+  `contradicts` / `supersedes`, each with `checked` coverage so a bounded read
+  cannot read as a complete one) and `batch` (wire this batch's own story:
+  `wired` / `unwired` refs). `supersedes` is an OBJECT while no detector
+  exists, never an empty list — an empty list would claim "nothing supersedes"
+  about a question nobody asked. ⛔ ADVISORY, NEVER A GATE: nothing in this
+  key refused, blocked or changed what was stored. `nudges` is derived FROM
+  it, so the two can never disagree.
 
 ### 2.3 Both granularities
 
@@ -239,6 +262,16 @@ with its primitive result and a `deduped` flag:
   "created": {"points": 1, "entities": 0, "sources": 0, "connections": 0},
   "deduped": {"points": 0, "entities": 0, "sources": 0, "connections": 0},
   "ids": {"points": ["01J8…"], "entities": [], "sources": [], "connections": [], "refs": {}},
+  "connections": {
+    "stored": {
+      "supports": [], "contradicts": [],
+      "supersedes": {"available": false, "reason": "…"},
+      "checked": {"rows_scanned": 0, "scan_cap": 400, "truncated": false,
+                  "method": "token-overlap over :Point name/content/label",
+                  "inputs": ["…"]}
+    },
+    "batch": {"checked": true, "wired": [], "unwired": [], "reason": "…"}
+  },
   "nudges": [],
   "warnings": [],
   "relation_declarations": [],
