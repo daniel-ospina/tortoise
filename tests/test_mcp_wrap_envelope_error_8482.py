@@ -695,21 +695,30 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # `tortoise_list_graphs` from the ADVERTISED registry) and 9 -> 0 when P11 retired the
     # remaining nine array-wrapped doors. At that point the advertised half of the sweep
     # measured nothing — which is why the population, not the number, was the defect. On
-    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` the same sweep measured 16 typed + 2 unions
-    # at that head, and those were the floors.
+    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` the floors were written `16 + 2` at that
+    # head — one too high on the typed leg. See the `floor_typed` note below: 16 was
+    # never a measurement on any tree, so the assertion was red from the day it landed.
     # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
     # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
     # message below names, so the floor moves in the same change and the reason is here
     # rather than inferred from a smaller number. The typed floor was UNMOVED then: that
     # archive removed a union carrier, not a typed one, and a floor that drifts down with
     # the population it guards stops being a floor.
-    # ⛔ `floor_typed` 16 -> 15 (#15384): the OTHER half of the same case, arriving late.
-    # `#14919`/`#15164` archived `tortoise_ingest`, which WAS a typed carrier
-    # (`archive/mcp-tools/b13-last-door/tortoise_ingest.py:67` -> `result: {type: object}`)
-    # and left BOTH registries — so the sweep measures 15 and the floor was one stale. The
-    # landing moved `floor_unions` and not this one; the guard is doing its job, not
-    # drifting, so the floor follows the deliberate removal exactly as the sentence below
-    # requires. Measured at `6249cd7f06a1`: 15 typed + 1 union.
+    # ⛔ `floor_typed` 16 -> 15 (#15384): NOT a retired carrier — a floor written one above
+    # its own measurement. Measured at `a0be10ac456bf` (the P11 landing that introduced the
+    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` population) and at that landing's PR head
+    # `995fed7fb69c2`: `sweep found 15 typed + 2 union envelopes; the floors are 16 + 2`,
+    # i.e. `assert (15 >= 16)` was red on the very commit that wrote it, and it is red on
+    # `main` today for the same reason. Its parent `ff10fb3288913` passes (floors `9 + 1`),
+    # so the mis-count arrived with this population, not with any later retirement.
+    # ⛔ The `#14919`/`#15164` archive of `tortoise_ingest` is NOT the cause, although
+    # #15384 states it is: that door is annotated `-> dict`
+    # (`archive/mcp-tools/b13-last-door/tortoise_ingest.py:66-67`), the shape this file's
+    # own docstring names (`:730-731`) as having NO wrap envelope — and re-running the
+    # sweep either side of `6524b41a38c0a` measures 15 typed in both, so archiving it moved
+    # neither counter. The correction is the same either way (the floor belongs ON its
+    # measurement); this note is here so the next lane re-derives the NUMBER rather than
+    # inheriting a story about a carrier that never carried an envelope.
     floor_typed, floor_unions = 15, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "
