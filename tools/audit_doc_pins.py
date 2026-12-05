@@ -224,11 +224,45 @@ def _constraint(test: ast.expr) -> str | None:
 def _excerpt(source: str, lineno: int, width: int = 120) -> str:
     lines = source.splitlines()
     text = lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
-    return text[:width].replace("|", "\\|")
+    # Pipe escaping belongs to `code_span`, which knows the cell it is building.
+    # Doing it here meant TWO owners of the same escape and double-escaped any
+    # source line that already carried one.
+    return text[:width]
+
+
+def _escape_cell_pipes(text: str) -> str:
+    r"""Escape `|` for a GFM table cell, keeping the backslash run before it ODD.
+
+    A pipe splits a cell unless it is preceded by an ODD number of backslashes.
+    Measured against the pinned linter (markdownlint 0.41.1 inside
+    markdownlint-cli2@0.23.3, the version `.github/scripts/docs-markdownlint.sh`
+    installs): `a|b` and `a\\|b` split a 5-column row into 6 cells
+    (`MD056/table-column-count`), while `a\|b` and `a\\\|b` do not.
+
+    So a blanket `.replace("|", "\\|")` is wrong: assertion source often holds an
+    ALREADY-escaped pipe (a regex alternation `re.search(r"a\|b", text)`, or a
+    shell `grep -E "a\|b"`), where adding one backslash turns an odd run even and
+    the cell splits. Insert a backslash only when the run is even; when it is
+    already odd the source's own escape holds the cell together.
+    """
+    out: list[str] = []
+    for ch in text:
+        if ch != "|":
+            out.append(ch)
+            continue
+        run = 0
+        for prev in reversed(out):
+            if prev != "\\":
+                break
+            run += 1
+        if run % 2 == 0:
+            out.append("\\")
+        out.append("|")
+    return "".join(out)
 
 
 def code_span(text: str) -> str:
-    """Wrap `text` in a markdown code span that survives BACKTICKS in the text.
+    r"""Wrap `text` in a markdown code span that survives BACKTICKS in the text.
 
     A single-backtick fence is wrong for the very thing this tool reports: an
     assertion excerpt routinely quotes a literal with backticks in it
@@ -238,9 +272,19 @@ def code_span(text: str) -> str:
 
     CommonMark closes a span on a run of backticks of exactly the opening
     length, so a fence one longer than the longest run inside is unambiguous and
-    needs no padding. GFM also unescapes ``\\|`` inside a span, so the table's
-    own pipe escaping stays intact.
+    needs no padding. GFM also unescapes ``\|`` inside a span, so the table's
+    own pipe escaping stays intact — but the escape must leave an ODD backslash
+    run before the pipe or the row splits (MD056), which is why `_escape_cell_pipes`
+    owns it rather than a blanket replace.
+
+    Known, inherent loss: GFM consumes ONE backslash from every `\|` escape, so a
+    source backslash that immediately precedes a pipe is not recoverable from the
+    rendered cell. `tests/test_audit_doc_pins.py` pins that boundary rather than
+    claiming a byte-exact round-trip the format cannot deliver.
     """
+    text = _escape_cell_pipes(" ".join(str(text).split()))
+    if not text:
+        return ""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * (longest + 1)
     # A fence placed directly against a backtick in the text MERGES with it:
