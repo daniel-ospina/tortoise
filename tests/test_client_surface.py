@@ -25,6 +25,7 @@ import tempfile
 import textwrap
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -317,47 +318,68 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 # the desync the previous lane measured left 609 tests plus
 # `client/verify_client.sh` green, because nothing compared the two pins.
 #
-# Fail-closed on every arm — each fails rather than passes when it cannot answer:
+# ONE predicate, every arm fail-closed — each returns a defect rather than
+# passing when it cannot answer:
 #   * a declaration that is not an exact `==` pin (a range, an unparseable
 #     requirement, an absent dependency) is RED, because a range cannot be
 #     compared for parity and an equality check that silently finds no pin would
 #     certify nothing;
 #   * pins that differ and are not in ``_DECLARED_DESYNCS`` are RED — that is
 #     the one-sided bump class this PR is;
-#   * a declared pair whose entry names no tracking PR is RED, so the escape
-#     hatch cannot decay into a silent allowlist;
-#   * a declared entry that no longer describes the live pair is RED — either the
-#     live pins diverge and the pair is undeclared (the drift), or they have
-#     reconciled and the entry is a dead permission whose staged-rollout wording
-#     is now false in the doc, the README and this dist's comment.
+#   * a declared pair that names no CLOSING bump (or names only the PR that
+#     OPENED the window) is RED, so the escape hatch cannot decay into a silent
+#     allowlist;
+#   * a declared entry that no longer describes the live pair is RED — the pins
+#     have reconciled and the entry is now a dead permission;
+#   * the WINDOW WORDING must track the window in BOTH directions (present iff
+#     the pins differ). That arm is what makes the prose observable instead of
+#     merely described: a table-only guard goes green the moment the entry is
+#     deleted, leaving the sentence stating a window that has closed.
 #
 # The predicate's discriminating power is pinned too
-# (``test_the_pin_parity_guard_rejects_an_undeclared_desync``), so an edit that
-# neuters it reds here instead of certifying a drift it no longer sees.
+# (``test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens``),
+# so an edit that neuters it reds here instead of certifying a drift it can no
+# longer see.
 CLIENT_PYPROJECT = CLIENT_DIR / "pyproject.toml"
 SERVER_PYPROJECT = REPO_ROOT / "pyproject.toml"
+DOCS_SPLIT = REPO_ROOT / "docs" / "client-server-split.md"
 CLIENT_PROTOCOL_DIST = "fastmcp-slim"
 SERVER_PROTOCOL_DIST = "fastmcp"
 
+# The artifacts carrying a sentence about the ROLLOUT WINDOW itself, and the
+# exact rendering each uses for it. Deliberately NOT the generic phrase: the
+# README and the §4 table row say "in a staged rollout it may lead by a patch",
+# which states the RULE, stays true after the window closes, and must never red.
+# Only these two renderings describe the live window, so only they are keyed.
+_WINDOW_WORDING: dict[Path, str] = {
+    CLIENT_PYPROJECT: "STAGED ROLLOUT",
+    DOCS_SPLIT: "Staged rollout",
+}
+
 # A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
 # are bumped by SEPARATE dependabot PRs, so either can land a patch ahead of the
-# other and the set closes when the partner lands. Each entry therefore names the
-# pair AND the bumps that close it; any other unequal pair is the drift this
-# section exists to catch.
+# other and the set closes when the partner lands.
+#
+#   ("3.4.10", "3.4.6") — #15294 moves the CLIENT to
+#   `fastmcp-slim[client]==3.4.10` while the server's root pin stays
+#   `fastmcp==3.4.6`. The server-side members of the 3.4.10 set are #15281 (root
+#   `fastmcp`) and #15283 (root `fastmcp-slim`); the pair reconciles when they
+#   land.
 #
 # An entry describes the live pair — it is NOT a standing permission. Once the
 # partner bump lands the pins are equal and the entry is dead, so deleting it is
-# required (`test_every_declared_desync_is_the_live_pair`), and that deletion is
-# where the "staged rollout / one patch ahead" wording the entry describes gets
-# edited in the same commit. Without that, the prose the window is stated in is
-# the one statement in this section nothing could red on — the defect class
-# #15294 was reviewed for, one commit later.
-_DECLARED_DESYNCS: dict[tuple[str, str], str] = {
-    ("3.4.10", "3.4.6"): (
-        "#15294 moves the CLIENT to fastmcp-slim[client]==3.4.10 while the "
-        "server's root pin stays fastmcp==3.4.6. The server-side members of the "
-        "3.4.10 set are #15281 (root `fastmcp`) and #15283 (root "
-        "`fastmcp-slim`); the pair reconciles when they land."
+# required, and `_WINDOW_WORDING` reds until the sentence goes with it.
+class _DeclaredDesync(NamedTuple):
+    """The PR that OPENED a one-sided window, and the bumps that CLOSE it."""
+
+    opened_by: str
+    closes: tuple[str, ...]
+
+
+_DECLARED_DESYNCS: dict[tuple[str, str], _DeclaredDesync] = {
+    ("3.4.10", "3.4.6"): _DeclaredDesync(
+        opened_by="#15294",
+        closes=("#15281", "#15283"),
     ),
 }
 
@@ -404,137 +426,147 @@ def _exact_pin(path: Path, distribution: str) -> str:
     return version
 
 
-def _pin_parity_defect(client_version: str, server_version: str) -> str | None:
-    """`None` when the pair is in lockstep or declared; the defect text otherwise."""
-    if client_version == server_version:
-        return None
-    if (client_version, server_version) in _DECLARED_DESYNCS:
-        return None
-    return (
-        f"PROTOCOL PIN DRIFT: client `{CLIENT_PROTOCOL_DIST}[client]=={client_version}` "
-        f"vs server `{SERVER_PROTOCOL_DIST}=={server_version}`. "
-        "docs/client-server-split.md §4/§5 holds them at the SAME version (the "
-        "vendor's own coupling), so a divergence must be either closed here or "
-        "declared in this module's _DECLARED_DESYNCS with the bump that closes "
-        "it. Prose asserting the invariant is what #15294 removed — it could "
-        "not red."
+_ISSUE_REF = re.compile(r"^#\d+$")
+
+
+def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[str]:
+    """The window sentence must be present iff the pins actually differ."""
+    defects = []
+    for path, marker in _WINDOW_WORDING.items():
+        if open_window and marker not in texts[path]:
+            defects.append(
+                f"MISSING STAGED-ROLLOUT WORDING: the live pins differ, but {path} "
+                f"carries no `{marker}` sentence — the window is declared in "
+                "_DECLARED_DESYNCS, so it must also be stated where a reader looks."
+            )
+        elif not open_window and marker in texts[path]:
+            defects.append(
+                f"STALE STAGED-ROLLOUT WORDING: the live pins are EQUAL, so the "
+                f"window is closed, but {path} still carries `{marker}`. Delete the "
+                "sentence (and the version literals inside it) together with the "
+                "dead _DECLARED_DESYNCS entry it describes."
+            )
+    return defects
+
+
+def _pin_defects(
+    client_version: str,
+    server_version: str,
+    *,
+    declared: dict[tuple[str, str], _DeclaredDesync] | None = None,
+    texts: dict[Path, str] | None = None,
+) -> list[str]:
+    """Every defect this pin pair carries; an empty list is the clean state.
+
+    `declared` and `texts` are injectable so the arms below are exercised on a
+    table and wording the test controls: a dead entry, an undeclared divergence
+    and stale prose must red no matter what the live window happens to be, and
+    pinning the non-vacuity checks on the real window would make them expire
+    when it closes.
+    """
+    table = _DECLARED_DESYNCS if declared is None else declared
+    rendered = (
+        {path: path.read_text(encoding="utf-8") for path in _WINDOW_WORDING}
+        if texts is None
+        else texts
     )
-
-
-def test_client_and_server_pins_are_readable_exact_pins():
-    """Both declarations exist and are exact pins (a failure here is a FINDING)."""
-    assert _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST)
-    assert _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST)
+    pair = (client_version, server_version)
+    defects: list[str] = []
+    if client_version == server_version:
+        if table:
+            defects.append(
+                f"DEAD _DECLARED_DESYNCS ENTRY: client "
+                f"`{CLIENT_PROTOCOL_DIST}[client]` and server "
+                f"`{SERVER_PROTOCOL_DIST}` are BOTH {client_version}, so this staged "
+                f"rollout is closed and {sorted(table)} describes a window that no "
+                "longer exists. Delete the entry AND the 'staged rollout / one patch "
+                "ahead' wording it describes (this file, "
+                "docs/client-server-split.md §4/§5, client/README.md) in the same "
+                "commit — otherwise the doc keeps asserting a window that has closed."
+            )
+    else:
+        entry = table.get(pair)
+        if entry is None:
+            defects.append(
+                f"UNDECLARED STAGED ROLLOUT: the live pins diverge — client "
+                f"`{CLIENT_PROTOCOL_DIST}[client]=={client_version}` vs server "
+                f"`{SERVER_PROTOCOL_DIST}=={server_version}` — but that pair is not "
+                f"in _DECLARED_DESYNCS ({sorted(table)}). Close the divergence here, "
+                "or record the pair with the bumps that close it."
+            )
+        else:
+            if not _ISSUE_REF.match(entry.opened_by):
+                defects.append(
+                    f"DECLARATION NAMES NO OPENING PR: {pair} records "
+                    f"{entry.opened_by!r}, which is not an `#<number>` reference."
+                )
+            unusable = [ref for ref in entry.closes if not _ISSUE_REF.match(ref)]
+            if unusable:
+                defects.append(
+                    f"DECLARATION NAMES NO CLOSING BUMP: {pair} records {unusable} "
+                    "as closers, which are not `#<number>` references."
+                )
+            elif not entry.closes or set(entry.closes) == {entry.opened_by}:
+                defects.append(
+                    f"DECLARATION NAMES NO CLOSING BUMP: {pair} records "
+                    f"{entry.opened_by} as the PR that OPENED the window but names "
+                    f"{entry.closes or 'nothing'} as what closes it — an entry with "
+                    "no separate closer is a standing permission (an allowlist), "
+                    "not a window."
+                )
+    defects.extend(_window_wording_defects(client_version != server_version, rendered))
+    return defects
 
 
 def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
     """The invariant the docs state, checked against the tree rather than prose."""
-    defect = _pin_parity_defect(
+    defects = _pin_defects(
         _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST),
         _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST),
     )
-    assert defect is None, defect
+    assert not defects, "\n".join(defects)
 
 
-def test_the_pin_parity_guard_rejects_an_undeclared_desync():
-    """Non-vacuity: the predicate reds a pair it has not been told about.
+def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens():
+    """Non-vacuity on an injected table AND injected wording.
 
-    Without this, a predicate that grew a `return None` early would let every
-    other assertion here pass over any drift at all.
+    Without this, a `_pin_defects` that grew an early `return []` would let the
+    live assertion above pass over any drift at all.
     """
-    defect = _pin_parity_defect("9.9.9", "9.9.8")
-    assert defect is not None, (
-        "the pin-parity predicate accepted an undeclared divergence — it can no "
-        "longer fail, so every green in this section certifies nothing"
-    )
-    assert "9.9.9" in defect and "9.9.8" in defect, (
-        "the defect text must name BOTH versions for the failure to be "
-        f"actionable; got: {defect}"
-    )
+    closed = {path: "the rule, stated without any window sentence" for path in _WINDOW_WORDING}
+    opened = {
+        CLIENT_PYPROJECT: "# ⚠️ STAGED ROLLOUT, not drift: the two dists ...",
+        DOCS_SPLIT: "**Staged rollout — the state this doc is written against.**",
+    }
+    live_entry = {("3.4.10", "3.4.6"): _DeclaredDesync("#15294", ("#15281", "#15283"))}
 
+    # The two legitimate greens, so the guard is not merely always-red.
+    assert _pin_defects("3.4.9", "3.4.9", declared={}, texts=closed) == []
+    assert _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=opened) == []
 
-def test_the_pin_parity_guard_accepts_equality_and_every_declared_pair():
-    """The two legitimate greens, so the guard is not merely always-red."""
-    assert _pin_parity_defect("3.4.10", "3.4.10") is None
-    for client_version, server_version in _DECLARED_DESYNCS:
-        assert _pin_parity_defect(client_version, server_version) is None
-
-
-def _desync_declaration_defect(
-    client_version: str,
-    server_version: str,
-    declared: dict[tuple[str, str], str] | None = None,
-) -> str | None:
-    """`None` when the declaration table describes this pair; the defect otherwise.
-
-    `declared` is injectable so the arms below are exercised on a table the test
-    controls: a dead entry and an undeclared divergence must red no matter what
-    the live window happens to be, and pinning that on the real table would make
-    the non-vacuity check expire with the window.
-    """
-    table = _DECLARED_DESYNCS if declared is None else declared
-    if client_version == server_version:
-        if not table:
-            return None
-        return (
-            f"DEAD _DECLARED_DESYNCS ENTRY: client `{CLIENT_PROTOCOL_DIST}[client]` "
-            f"and server `{SERVER_PROTOCOL_DIST}` are BOTH {client_version}, so the "
-            f"staged rollout is closed and {sorted(table)} describes a window that "
-            "no longer exists. Delete the entry AND the 'staged rollout / one patch "
-            "ahead' wording it describes (this file's comments, "
-            "docs/client-server-split.md §4/§5, client/README.md) in the same commit "
-            "— otherwise the doc keeps asserting a window that has closed, which is "
-            "the unobservable prose this guard exists to replace."
-        )
-    if (client_version, server_version) in table:
-        return None
-    return (
-        f"UNDECLARED STAGED ROLLOUT: the live pins diverge — client "
-        f"`{CLIENT_PROTOCOL_DIST}[client]=={client_version}` vs server "
-        f"`{SERVER_PROTOCOL_DIST}=={server_version}` — but that pair is not in "
-        f"_DECLARED_DESYNCS ({sorted(table)}). Close the divergence here, or record "
-        "the pair with the bumps that close it."
+    # An undeclared drift is the defect this whole section exists for.
+    undeclared = _pin_defects("3.4.9", "3.4.8", declared={}, texts=opened)
+    assert any("UNDECLARED" in d for d in undeclared), undeclared
+    assert "3.4.9" in " ".join(undeclared) and "3.4.8" in " ".join(undeclared), (
+        f"the defect must name BOTH versions to be actionable; got: {undeclared}"
     )
 
+    # A declaration naming only the OPENING PR is an allowlist, not a window.
+    opener_only = {("3.4.10", "3.4.6"): _DeclaredDesync("#15294", ())}
+    assert any(
+        "CLOSING BUMP" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=opener_only, texts=opened)
+    ), "an entry with no closer was accepted — it permits the drift forever"
+    self_closing = {("3.4.10", "3.4.6"): _DeclaredDesync("#15294", ("#15294",))}
+    assert any(
+        "CLOSING BUMP" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=self_closing, texts=opened)
+    ), "an entry whose only 'closer' is the PR that opened the window was accepted"
 
-def test_every_declared_desync_is_the_live_pair():
-    """The table is a description of the live window — dead entries red."""
-    defect = _desync_declaration_defect(
-        _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST),
-        _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST),
-    )
-    assert defect is None, defect
-
-
-def test_the_desync_declaration_guard_rejects_dead_and_undeclared_entries():
-    """Non-vacuity for both arms, on a table the test controls."""
-    live = ("3.4.10", "3.4.6")
-    stale = {"9.9.9": "#1"}
-    dead = _desync_declaration_defect("9.9.9", "9.9.9", stale)
-    assert dead is not None, (
-        "a declaration whose pair is now in lockstep was accepted — a dead entry "
-        "would re-permit a pair forever and its staged-rollout wording never reds"
-    )
-    undeclared = _desync_declaration_defect("9.9.9", "9.9.8", stale)
-    assert undeclared is not None, (
-        "an undeclared divergence was accepted — the table can no longer fail"
-    )
-    assert _desync_declaration_defect(*live, {live: "#15281, #15283"}) is None
-    assert _desync_declaration_defect("9.9.9", "9.9.9", {}) is None
-
-
-def test_every_declared_desync_names_the_bump_that_closes_it():
-    """A declared window carries its tracking PR; a bare pair is an allowlist."""
-    for (client_version, server_version), reason in _DECLARED_DESYNCS.items():
-        assert client_version != server_version, (
-            f"{client_version}/{server_version} is declared as a desync but is a "
-            "lockstep pair — the entry is dead and hides that it is"
-        )
-        assert _VERSION.match(client_version) and _VERSION.match(server_version), (
-            f"{client_version}/{server_version} is not a version pair"
-        )
-        assert re.search(r"#\d+", reason), (
-            f"declared desync {client_version}/{server_version} names no tracking "
-            f"bump ({reason!r}) — an undeclared-by-issue escape hatch silently "
-            "permits the drift forever"
-        )
+    # A reconciled pair leaves its entry dead, and the stale sentence goes with it.
+    dead = _pin_defects("3.4.10", "3.4.10", declared=live_entry, texts=closed)
+    assert any("DEAD" in d for d in dead), dead
+    stale_prose = _pin_defects("3.4.10", "3.4.10", declared={}, texts=opened)
+    assert any("STALE STAGED-ROLLOUT WORDING" in d for d in stale_prose), stale_prose
+    missing_prose = _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=closed)
+    assert any("MISSING STAGED-ROLLOUT WORDING" in d for d in missing_prose), missing_prose
