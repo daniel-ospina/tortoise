@@ -56,6 +56,22 @@ provider rejected.
   and 133. `t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile` records it, `graded: false`
   (D8: a reconciled total is a product question, not a bundle one). ⛔ **This matters for T1's
   headline ratio — see §1.**
+- ⛔ **"Clean" means every capture LANDED. It does NOT mean the pipeline ran in full, and this bundle
+  is the first to count why.** Every capture's own `result.warnings` carries
+  *"S3 identity partial: the existing-item lookup did not run for N of M candidate(s)"* — in this run
+  **37 of 100** candidates in pass 1 and **43 of 107** in pass 2, i.e. around 40 % of the proposed
+  candidate set never got its existing-item lookup. It is not a defect of this run: the same warning
+  is in all four committed receipts, at 86/246 (root), 67/214 (`before`), 59/172 (partial after). The
+  sentence is emitted at `tortoise/extractor_v2.py:17008-17012`, which also records the one thing this
+  bundle knows about the consequence: a candidate whose lookup was cut may still be folded by S5
+  (`found: true`), which is why it says "did not run", not "was not folded". ⛔ **The CAUSE is not
+  established here.** The code documents a budget that can cut the *trailing* lookup queries — but that
+  comment sits on the sibling `partial` arm (`:17013-17021`), where every candidate's own query ran; for
+  the arm counted above, no cause is stated in the code and none is measured here (§5.7). **So T1's
+  +133 is not attributable to the fold boundary alone: for ~40 % of candidates the lookup that would
+  find the prior did not run.**
+  Neither this bundle nor any of its three predecessors stated that before; §5.7 keeps it in the list
+  of things this run does not explain.
 
 ## 1. The five, measured
 
@@ -223,6 +239,12 @@ is the owner's call, and §6 of the previous report puts it with numbers.
    capture of every run recorded so far, and the legs are iterated `object → event → point`, so the
    point leg only ever gets the remainder. This run does not measure the alternative — that is a
    separate experiment with its own branch and its own fresh graph.
+7. **Why the identity lookup did not run for ~40 % of candidates (§0).** The receipt states the counts
+   and the code states the consequence (a cut candidate may still fold); **no cause is established** —
+   the budget comment in the code belongs to the sibling `partial` arm where every candidate's own query
+   ran. Nobody has measured which budget, how many of those candidates would have folded, or what
+   restoring the lookups would do to T1. **This is the cheapest untested lever in the bundle, and it is
+   upstream of the fold boundary, not downstream of it.**
 
 ## 6. Provenance — what these artifacts do and do not record
 
