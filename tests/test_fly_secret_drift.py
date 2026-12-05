@@ -3919,27 +3919,47 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     with pytest.raises(AssertionError, match="do not read it"):
         _assert_every_citation_reads_the_flag(shell_cites, "docs/infra-runbook.md")
 
-    # (4) THE NAME<->NUMBER RULE. Published in three places (the runbook paragraph this
-    # PR edits, this helper's own comment, and the runbook test's docstring), and
-    # deleteable with the whole file green until this probe (#15344 review round 7) --
-    # the same "a gate whose rules can be unhooked without a red is not a gate" shape
-    # this test exists for, one rule short. The rotted cite is re-labelled with ANOTHER
-    # reader's name on the SAME span, so the needle and the CALL rule both still pass
-    # and only this rule can red it.
-    py_rows = [
-        (fn, lo, hi, sym) for fn, lo, hi, sym in cites
-        if fn == "embeddings.py" and sym != _READER_NEEDLE["embeddings.py"]
-    ]
-    assert len(py_rows) >= 2, "the runbook no longer carries two named embeddings.py readers"
-    target = py_rows[0]
-    other_symbol = next(sym for _fn, _lo, _hi, sym in py_rows if sym != target[3])
-    wrong_reader = [
-        (fn, lo, hi, other_symbol) if (fn, lo) == (target[0], target[1]) else (fn, lo, hi, sym)
-        for fn, lo, hi, sym in cites
-    ]
-    assert wrong_reader != cites, "the probe is stale and proves nothing about NAME<->NUMBER"
-    with pytest.raises(AssertionError, match="enclosing that line is"):
-        _assert_every_citation_reads_the_flag(wrong_reader, "docs/infra-runbook.md")
+    # (4) THE NAME<->NUMBER RULE, HOOKED ONCE PER CITED FILE. It is published in three
+    # places (the runbook paragraph this PR edits, the rule's own comment, and the
+    # runbook test's docstring) and "each cite above" spans THREE files -- embeddings.py,
+    # hosted_api.py and entrypoint.sh. A probe built from embeddings.py rows alone left
+    # the rule narrowable to that one file with the suite green, which is the same
+    # "rules can be unhooked without a red" shape one level up (#15344 review round 8).
+    #
+    # Each rotted cite is re-labelled with ANOTHER REAL function from the SAME file on
+    # the SAME span, so the needle (and, for Python, the CALL rule) still pass and only
+    # this rule can red it. The names are parsed out of the files, never pinned.
+    def _defined_names(path: Path) -> list[str]:
+        text = path.read_text()
+        return re.findall(
+            r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w+)", text, re.M
+        ) + re.findall(r"^([A-Za-z_]\w*)\(\)[ \t]*\{", text, re.M)
+
+    probed_files: set[str] = set()
+    for fn, lo, _hi, sym in cites:
+        if fn in probed_files or sym is None or sym == _READER_NEEDLE[fn]:
+            continue
+        probed_files.add(fn)
+        path = (REPO_ROOT / fn) if fn == "entrypoint.sh" else (REPO_ROOT / "tortoise" / fn)
+        other = next(
+            (n for n in _defined_names(path)
+             if n != sym and n != _READER_NEEDLE[fn]),
+            None,
+        )
+        assert other is not None, (
+            f"{fn} defines no function other than {sym} -- the NAME<->NUMBER probe for "
+            f"this file cannot be built, so the rule is unproven there"
+        )
+        relabelled = [
+            (f2, l2, h2, other) if (f2, l2) == (fn, lo) else (f2, l2, h2, s2)
+            for f2, l2, h2, s2 in cites
+        ]
+        with pytest.raises(AssertionError, match="enclosing that line is"):
+            _assert_every_citation_reads_the_flag(relabelled, "docs/infra-runbook.md")
+    assert probed_files == {"embeddings.py", "hosted_api.py", "entrypoint.sh"}, (
+        f"the NAME<->NUMBER probe covered {sorted(probed_files)} -- the runbook now cites "
+        f"a file whose binding rule is unhooked"
+    )
 
     # (5)-(7) THE THREE VACUITY GUARDS, same reason: each is silent when removed, and
     # each is the guard that stops the arm certifying a list it never read.
@@ -3949,8 +3969,13 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
         _assert_every_citation_reads_the_flag(
             [*cites[:-1], ("nope.py", 10, 12, None)], "docs/infra-runbook.md"
         )
+    # ...on a cite that DOES resolve, so the bounds guard is the only thing that can fire.
+    ranged = next(
+        (fn, lo) for fn, lo, hi, sym in cites
+        if fn == "embeddings.py" and sym != _READER_NEEDLE["embeddings.py"]
+    )
     out_of_range = [
-        (fn, lo, 10**6, sym) if (fn, lo) == (target[0], target[1]) else (fn, lo, hi, sym)
+        (fn, lo, 10**6, sym) if (fn, lo) == ranged else (fn, lo, hi, sym)
         for fn, lo, hi, sym in cites
     ]
     with pytest.raises(AssertionError, match="is outside the file"):
