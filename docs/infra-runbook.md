@@ -4817,7 +4817,8 @@ operator who read the line above as "CI defends this" would never run it.
 > (only whole-line comments are dropped); and on the Python arm a call inside a
 > LAMBDA BODY counts, a call in a DECIDING position whose value is only reported (`if _logger.debug(…)`)
 > counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
-> same direction as an aliased/`getattr` dispatch), and a flag name passed by KEYWORD is not read.
+> same direction as an aliased/`getattr` dispatch), a flag name passed by KEYWORD is not read, and a name
+> supplied INDIRECTLY (a constant or variable holding it) over-blocks too — the literal must be inline.
 > The manifest used to carry a sibling copy and
 > its own pin; **this change** deletes the
 > `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that

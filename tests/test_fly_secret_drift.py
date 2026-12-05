@@ -3251,7 +3251,9 @@ def _passes_the_flag_name(call: ast.Call) -> bool:
 
     The name must also be the FIRST POSITIONAL argument, which is where every
     accessor above takes it. Residual, stated: a resolver spelling OUTSIDE the closed
-    set over-blocks (fail-CLOSED), and a keyword-passed name is not read.
+    set over-blocks (fail-CLOSED), a keyword-passed name is not read, and a name
+    supplied INDIRECTLY — `env_flag(_WARMUP_ENV, True)` where a constant holds it —
+    over-blocks too, because the literal must be inline (#15344 review round 6).
     """
     if not call.args:
         return False
@@ -3678,6 +3680,12 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         _flag_read_call_lines("def g(x=env_flag('TORTOISE_EMBEDDER_WARMUP', True)):\n    pass\n")
         == set()
     )
+    # …the two over-blocks the runbook names but nothing pinned: the name supplied
+    # INDIRECTLY (`env_flag(_N, True)` where `_N` holds it) and by KEYWORD. Both are a
+    # legitimate refactor of the same READ, so they must stay RED by design and be
+    # published as residuals rather than discovered as surprises (#15344 review round 6).
+    assert _flag_read_call_lines("return env_flag(_WARMUP_ENV, True)\n") == set()
+    assert _flag_read_call_lines("return env_flag(name='TORTOISE_EMBEDDER_WARMUP', default=True)\n") == set()
     # …and a call that merely CARRIES the name is not a RESOLUTION of it (#15344
     # review). Before the callee check, all four of these counted as the resolver's
     # read, so a resolver body with no environment access in it stayed green.
@@ -3752,22 +3760,52 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     )
 
 
-def _cite_tree(tmp_path: Path, embeddings_text: str | None = None) -> Path:
+def _cite_tree(
+    tmp_path: Path,
+    embeddings_text: str | None = None,
+    hosted_text: str | None = None,
+    entrypoint_text: str | None = None,
+) -> Path:
     """A temp `REPO_ROOT` carrying the REAL cited files, optionally mutated.
 
-    The cited files are copied verbatim — or with a SAME-LENGTH mutant of the
-    resolver — so every other cite in the runbook list still resolves and an
-    arm-level probe reds on the ONE rule it mutates rather than on a shifted line
-    number that a shorter file would cause.
+    The cited files are copied verbatim — or with a SAME-LENGTH mutant — so every
+    other cite in the runbook list still resolves and an arm-level probe reds on the
+    ONE rule it mutates rather than on a shifted line number that a shorter file
+    would cause.
+
+    ⛔ THE PROBES SYNTHESISE THEIR ROTTED LINE; THEY DO NOT HUNT THE PRODUCT FOR ONE
+    (#15344 review round 6). A probe that looks the product tree for a suitable line
+    (`next(i for i, line in ... if "import _embedder_warmup_enabled" in line)`) reds on
+    the day that line is legitimately reworded — shortening the diagnostic `echo`,
+    switching a from-import to a dotted call — while the gate it probes still works.
+    That is a false red for a design improvement, which is exactly what the repo's
+    test rule refuses. `_with_line` below is how a probe states its own rotted span.
     """
     root = tmp_path / "repo"
     (root / "tortoise").mkdir(parents=True, exist_ok=True)
-    for rel in ("tortoise/embeddings.py", "tortoise/hosted_api.py", "entrypoint.sh"):
-        text = (REPO_ROOT / rel).read_text()
-        if rel == "tortoise/embeddings.py" and embeddings_text is not None:
-            text = embeddings_text
-        (root / rel).write_text(text)
+    overrides = {
+        "tortoise/embeddings.py": embeddings_text,
+        "tortoise/hosted_api.py": hosted_text,
+        "entrypoint.sh": entrypoint_text,
+    }
+    for rel, override in overrides.items():
+        (root / rel).write_text(
+            override if override is not None else (REPO_ROOT / rel).read_text()
+        )
     return root
+
+
+def _with_lines(text: str, lo: int, hi: int, replacement: str) -> str:
+    """`text` with 1-based lines `lo..hi` replaced, SAME line count.
+
+    A same-length mutant is the whole point: the cite numbers in the runbook list
+    stay valid for every OTHER cite, so a probe reds on the rule it mutates and not
+    on a shifted file.
+    """
+    lines = text.splitlines()
+    assert 1 <= lo <= hi <= len(lines), (lo, hi, len(lines))
+    lines[lo - 1:hi] = [replacement] * (hi - lo + 1)
+    return "\n".join(lines) + "\n"
 
 
 def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
@@ -3793,33 +3831,27 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     # cannot be satisfied by an arm that refuses everything.
     _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
 
-    # (1) THE READER RULE: entry 4's cite re-pointed at the IMPORT that sits above
-    # the real `elif` (the shape #15335 was filed for), through the real resolver
-    # tree so the red can only come from the CALL rule. The span is found by
-    # CONTENT, never by a fixture line number: a legitimate insertion above the
-    # import would otherwise move the probe onto unrelated code, and it would then
-    # red for that edit rather than for a behaviour change (#15344 review).
-    hosted_lines = (REPO_ROOT / "tortoise" / "hosted_api.py").read_text().splitlines()
-    import_ln = next(
-        (i for i, line in enumerate(hosted_lines, 1)
-         if "import _embedder_warmup_enabled" in line),
-        None,
-    )
-    assert import_ln is not None, (
-        "tortoise/hosted_api.py no longer carries an "
-        "`import _embedder_warmup_enabled` line -- the probe is stale and proves "
-        "nothing about the CALL rule"
-    )
-    reader_cites = [
-        (fn, import_ln, import_ln, sym) if fn == "hosted_api.py" else (fn, lo, hi, sym)
-        for fn, lo, hi, sym in cites
-    ]
-    assert reader_cites != cites, (
+    # (1) THE READER RULE: the cited span turned into a COMMENT that spells the
+    # reader — the #15335 shape, one spelling on. ⛔ SYNTHESISED, never hunted for
+    # in the product: an earlier version of this probe looked for an
+    # `import _embedder_warmup_enabled` line in the real file, so switching that
+    # import to a dotted call redded the suite while the gate still worked — a false
+    # red for a design improvement (#15344 review round 6).
+    hosted_cites = [c for c in cites if c[0] == "hosted_api.py"]
+    assert hosted_cites, (
         "the runbook no longer cites a hosted_api.py reader - the probe is stale and "
         "proves nothing about the CALL rule"
     )
+    r_fn, r_lo, r_hi, _r_sym = hosted_cites[0]
+    hosted_source = (REPO_ROOT / "tortoise" / r_fn).read_text()
+    rotted_hosted = _with_lines(
+        hosted_source, r_lo, r_hi,
+        f"        # was: elif {_READER_NEEDLE[r_fn]}():  (a comment spells it, it calls nothing)",
+    )
+    monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, hosted_text=rotted_hosted))
     with pytest.raises(AssertionError, match="makes a DECIDING call"):
-        _assert_every_citation_reads_the_flag(reader_cites, "docs/infra-runbook.md")
+        _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
+    monkeypatch.undo()
 
     # (1b) THE SAME RULE FOR A CITE THAT SPELLS THE READER'S NAME. The exemption here
     # used to be keyed on `symbol != _READER_NEEDLE[fname]`, so tagging a span with
@@ -3898,24 +3930,30 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     # passes, so the probe above reds on the mutated read rather than on `symbol=None`.
     _assert_every_citation_reads_the_flag(unbound_cites, "docs/infra-runbook.md")
 
-    # (3) THE SHELL RULE: the shell cite re-pointed at the diagnostic `echo` beneath
-    # the real `case` dispatch — a line that MENTIONS the variable and reads nothing.
-    # ...and found by CONTENT for the same reason as (1): a hard-coded line number is
-    # a design assertion that reds on a legitimate insertion (#15344 review).
-    sh_lines = (REPO_ROOT / "entrypoint.sh").read_text().splitlines()
-    echo_ln = next(
-        (i for i, line in enumerate(sh_lines, 1)
-         if _print_verb_of(line) is not None and "TORTOISE_EMBEDDER_WARMUP" in line),
-        None,
+    # (3) THE SHELL RULE: the cited span turned into a line-start PRINT that mentions
+    # the variable and decides nothing. SYNTHESISED for the same reason as (1): an
+    # earlier version hunted `entrypoint.sh` for its diagnostic `echo`, so shortening
+    # that message — a message this very arm classifies as "reports the flag, it does
+    # not resolve it" — redded the suite while the gate still worked (#15344 review
+    # round 6).
+    shell_cites = [c for c in cites if c[0] == "entrypoint.sh"]
+    assert shell_cites, (
+        "the runbook no longer cites entrypoint.sh - the probe is stale and proves "
+        "nothing about the shell rule"
     )
-    assert echo_ln is not None, (
-        "entrypoint.sh no longer carries a line-start print naming the variable -- "
-        "the probe is stale and proves nothing about the shell rule"
-    )
+    s_fn, s_lo, s_hi, _s_sym = shell_cites[0]
+    # The FULL list goes to the checker (its non-vacuity floor is a property of the
+    # runbook's list, not of the probe), with every shell cite pointed at the print.
     shell_cites = [
-        (fn, echo_ln, echo_ln, sym) if fn == "entrypoint.sh" else (fn, lo, hi, sym)
+        (fn, s_lo, s_hi, sym) if fn == "entrypoint.sh" else (fn, lo, hi, sym)
         for fn, lo, hi, sym in cites
     ]
+    entrypoint_source = (REPO_ROOT / s_fn).read_text()
+    rotted_entrypoint = _with_lines(
+        entrypoint_source, s_lo, s_hi,
+        '    echo "TORTOISE_EMBEDDER_WARMUP=$TORTOISE_EMBEDDER_WARMUP (a print, not a read)"',
+    )
+    monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, entrypoint_text=rotted_entrypoint))
     with pytest.raises(AssertionError, match="do not read it"):
         _assert_every_citation_reads_the_flag(shell_cites, "docs/infra-runbook.md")
 
