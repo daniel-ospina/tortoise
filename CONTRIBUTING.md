@@ -394,7 +394,8 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > **OVERRIDES:** the `invariant-protecting` carve-out above, on TWO of its three examples.
 > (1) *"a cited symbol still exists"* — the owner's rule for `#14924` is that a citation is
 > not behaviour, so the symbol-resolution arms **in the files this change deletes** went with the
-> address arms. ⛔ This does NOT retire the class: `tests/_cite_resolution.py` is UNTOUCHED and
+> address arms. ⛔ This does NOT retire the class: `tests/_cite_resolution.py` is KEPT — this PR
+> changes only its own explanatory prose, never its resolver — and
 > still pins `file:line` addresses for `tests/test_7949_capstone_measure.py` and
 > `tests/test_7949_capstone_verdict_check.py`, so an address pin that a customer-facing artefact
 > needs is still legal and still gated. (2) *"a design's own

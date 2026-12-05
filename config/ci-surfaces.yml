@@ -454,7 +454,9 @@ version: 1
 # (those DID carry one), and TRUE HERE AGAIN for a third reason: `#15198` (`ea5ba926f28a`) took the ONE `core` registration this
 # lane then carried (`test_15170_record_tenant_count.py`), so that head's both set differences
 # were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds no `core` member and no `durations`
-# key — it REMOVES eleven of each — and it states that once, in THIS HEAD'S DELTA clause above.
+# key — it REMOVES eleven POOL members and eleven `durations` keys (nine of those registrations sit
+# on `core` and eight on `tier1`, which is why the count is NOT "eleven of each" of those two
+# surfaces) — and it states that once, in THIS HEAD'S DELTA clause above.
 # That is the same rot in the
 # other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
