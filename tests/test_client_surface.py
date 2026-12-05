@@ -300,9 +300,10 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 # ⛔ THE PROTOCOL PIN'S LITERAL LIVES ONCE PER DIST — in the requirement line, where a
 # dependency tool updates it (#15310). These files DESCRIBE the pin to a human or to
 # another automation, so a literal restated here is a copy NO tool updates: the
-# 3.4.6 -> 4.2.6 bump left four stale copies, each stating a version its dist no longer
-# pinned. Historical records (`CHANGELOG.md`, `docs/plans/*`) are deliberately NOT
-# scanned — they record what a PAST release pinned, which stays true of that release.
+# bump that moved the pin left four stale copies, each stating a version its dist
+# no longer pinned. Historical records (`CHANGELOG.md`, `docs/plans/*`) are
+# deliberately NOT scanned — they record what a PAST release pinned, which stays
+# true of that release.
 _PIN_PROSE_HOMES = (
     ".github/dependabot.yml",
     "client/README.md",
@@ -311,7 +312,7 @@ _PIN_PROSE_HOMES = (
 _PIN_REQUIREMENT = "client/pyproject.toml"
 # `fastmcp==X.Y.Z`, `fastmcp-slim==X.Y.Z`, `fastmcp-slim[client]==X.Y.Z`. The `==` is
 # what makes a match a RESTATEMENT OF THE PIN rather than prose naming a version
-# ("fastmcp 3.4.6", which these same docs legitimately use for a measurement).
+# ("fastmcp 3.x", which these same docs legitimately use for a measurement).
 _PIN_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[client\])?==\d+\.\d+\.\d+")
 
 
@@ -319,14 +320,14 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     """A prose copy of the pin is a copy no dependency tool updates (#15310).
 
     RED before this change, at FOUR locations — the requirement is the only place
-    the literal may appear, and each of these was a copy of `fastmcp*==3.4.6` the
-    4.2.6 bump left behind:
+    the literal may appear, and each of these was a copy of the client's previous
+    `fastmcp*` pin that the bump left behind:
 
-    * `client/pyproject.toml:41-52` — "The pin matches tortoise-graph's fastmcp==3.4.6",
-      one line above the requirement that says 4.2.6, and the text
+    * `client/pyproject.toml:41-52` — "The pin matches tortoise-graph's fastmcp==<the
+      previous pin>", one line above the requirement that says 4.2.6, and the text
       `.github/dependabot.yml` cited as its authority;
     * `client/README.md` §Version coupling — "Both dists pin the same
-      `fastmcp==3.4.6` protocol version";
+      `fastmcp==<the previous pin>` protocol version";
     * `docs/client-server-split.md` §4 — the dependency inventory;
     * `.github/dependabot.yml` — which quoted that comment, so deleting the comment
       it quoted made it a stale citation as well as a stale literal.
