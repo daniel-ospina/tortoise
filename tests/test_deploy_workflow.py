@@ -12756,7 +12756,12 @@ def _executes_its_arguments(word: str) -> bool:
     wrapper (`command sh f`, `exec sh f`) puts the shell in a later position, so a
     list of wrapper names is unnecessary — and was measurably inert when it existed.
     """
-    return word.lower() in _EXECUTORS
+    # ⛔ A PATH-QUALIFIED INTERPRETER IS STILL AN INTERPRETER (#15376 review round
+    # 15). Comparing the whole word missed `/bin/sh /tmp/cmd`, which is normal in
+    # this repo's CI (`#!/bin/sh`, `shell: /usr/bin/bash`): the echo line that wrote
+    # the command was exempted, the deploy was invisible, and `origin/main` caught
+    # it — a regression, not a gap.
+    return word.rsplit("/", 1)[-1].lower() in _EXECUTORS
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 
 
@@ -13234,6 +13239,13 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         'echo "flyctl deploy --remote-only" > f\nexec sh f',
         'echo "flyctl deploy" > f\n"$SHELL" f',
         'echo "flyctl deploy" > f\n${SHELL} f',
+        # ⛔ AND A PATH-QUALIFIED SHELL IS STILL A SHELL (#15376 review round 15):
+        # `/bin/sh`, `/bin/bash` and `/usr/bin/python3` are ordinary in this repo's
+        # CI (`#!/bin/sh`, `shell: /usr/bin/bash`) and all three laundered the
+        # executor, releasing the image while `origin/main` caught it.
+        'echo "flyctl deploy --remote-only" > /tmp/cmd\n/bin/sh /tmp/cmd',
+        'echo "flyctl deploy --remote-only" > /tmp/cmd\n/bin/bash /tmp/cmd',
+        'echo "flyctl deploy --remote-only" > /tmp/cmd\n/usr/bin/python3 /tmp/cmd',
         # ⛔ `$((…))`, `((…))` AND `x=(…)` ARE PARTS OF A WORD (#15376 review round
         # 14), so a glued `#` after their `)` is literal and the line RUNS. The
         # scanner cut at the `#` and released the image.
@@ -13352,7 +13364,15 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
     # substring: a `\`-continued gate line is still the gate, and a literal
     # `"uv lock --check" in shipped` refused the corpus over it.
     _spliced = "\n".join(_bash_body_lines(shipped)[0])
-    assert "diff -u" in _spliced and "uv lock --check" in _spliced.replace("  ", " "), (
+    # ⛔ NORMALISE EVERY RUN OF WHITESPACE (#15376 review round 15). `replace("  ",
+    # " ")` is SINGLE-PASS and the splice keeps the continuation's own indent, so a
+    # YAML-realistic `uv \` + newline + 12 spaces + ``lock --check`` became
+    # `uv   lock --check` and this precondition REFUSED a workflow the premises and
+    # the body allowlist both accept — three levels of one guard disagreeing about
+    # `\`-continuations, the class the round-8 note claims to have closed.
+    assert "diff -u" in _spliced and re.search(
+        r"uv\s+lock\s+--check", _spliced
+    ), (
         "the parity body no longer carries the gate, so this corpus is grading "
         "nothing (this is a refusal, not a pass)"
     )
@@ -13463,6 +13483,22 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
         (
             "trailing `;` with no payload (bash runs the gate and nothing else)",
             shipped.replace("uv lock --check", "uv lock --check ;", 1),
+            False,
+        ),
+        # ⛔ THE **FIRST** SEPARATOR OF EACH PREMISE WAS UNGRADED (#15376 review
+        # round 15): reverting `uv[\\s]+lock` or `diff[\\s]+-u` to `\s+` left the
+        # suite green, while a `\`-continued FIRST token false-blocked with "the gate
+        # was RETIRED". One row each closes the class, not just the instance.
+        (
+            "continuation between `uv` and `lock`",
+            # 12 spaces: the block scalar's OWN indent, which single-pass
+            # whitespace collapsing cannot reduce to one space.
+            shipped.replace("uv lock --check", "uv \\\n            lock --check", 1),
+            False,
+        ),
+        (
+            "continuation between `diff` and `-u`",
+            shipped.replace("diff -u /tmp", "diff \\\n  -u /tmp", 1),
             False,
         ),
         (
