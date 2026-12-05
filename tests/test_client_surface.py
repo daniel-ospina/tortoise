@@ -361,10 +361,18 @@ SERVER_PROTOCOL_DIST = "fastmcp"
 # `update-types`, so a 3.5.0 window is a MINOR one, and a marker hard-coded to
 # "patch" would refuse the only correct sentence.
 _WINDOW_WORDING: dict[Path, re.Pattern[str]] = {
+    # A near-synonym is the residue a close actually leaves ("the client is one
+    # patch AHEAD of the server" is the sentence this branch itself shipped for
+    # nine commits), so the marker reads the several spellings of ONE statement
+    # rather than one exact phrasing.
     CLIENT_PYPROJECT: re.compile(
-        r"they are one (?:patch|minor|major) apart", re.IGNORECASE
+        r"\b(?:they|the two|the client|the server) (?:is|are) one "
+        r"(?:patch|minor|major) (?:apart|ahead|behind)\b",
+        re.IGNORECASE,
     ),
-    DOCS_SPLIT: re.compile(r"the state this doc is written against", re.IGNORECASE),
+    DOCS_SPLIT: re.compile(
+        r"the state this doc (?:is|was) written against", re.IGNORECASE
+    ),
 }
 
 # A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
@@ -569,7 +577,7 @@ def _pypi_literal_defects(text: str) -> list[str]:
     it. It is a predicate rather than an inline assert so the non-vacuity test can
     grade it: an arm a lane can delete to clear its own red certifies nothing.
     """
-    found = sorted({match.group(0) for match in _VERSION_LITERAL.finditer(text)})
+    found = sorted({match.group(0) for match in _PYPI_PIN_MENTION.finditer(text)})
     if not found:
         return []
     return [
@@ -691,7 +699,9 @@ def _pin_defects(
 # One version grammar for every scanner: the literal form and the prose form
 # (`this file <version>`) must agree about where a version ENDS, or a pattern that
 # stopped at the digits reads `3.4.10rc1` as `3.4.10` and certifies a suffix clean.
-_VERSION_BODY = r"\d+(?:\.\d+)+(?:[A-Za-z]+\d*|\.(?:post|dev)\d*)*"
+_VERSION_BODY = (
+    r"\d+(?:\.\d+)+(?:[A-Za-z]+\d*|[-._]?(?:post|dev)\d*|\+[A-Za-z0-9.]+)*"
+)
 
 _VERSION_LITERAL = re.compile(
     r"(?P<dist>fastmcp(?:-slim)?(?:\[[^\]]*\])?)\s*==\s*"
@@ -704,7 +714,20 @@ _VERSION_LITERAL = re.compile(
 
 # The pair's PROSE half: `client/pyproject.toml`'s comment says which side leads
 # (`this file 3.4.10`), a number that no `dist==version` literal carries.
-_PROSE_PIN = re.compile(rf"this file (?P<version>{_VERSION_BODY})")
+_PROSE_PIN = re.compile(
+    rf"this\s+file\s+(?P<version>{_VERSION_BODY})", re.IGNORECASE
+)
+
+# The PyPI long description must carry NO version at all, so this scan is WIDER
+# than the `==`-only parity pattern above: `>=3.4.6` / `~=3.4.6` / "pins
+# `fastmcp-slim` at 3.4.6" are the same stale number in another spelling, and a
+# `==`-only scan certified every one of them clean.
+_PYPI_PIN_MENTION = re.compile(
+    rf"fastmcp(?:-slim)?(?:\[[^\]]*\])?[\s`]*"
+    rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\bat\s+)"
+    rf"(?P<version>{_VERSION_BODY})",
+    re.IGNORECASE,
+)
 
 
 def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
@@ -819,6 +842,13 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "`fastmcp-slim[client]==3.4.6`",
         "`fastmcp-slim[client,server]==3.4.6`",
         "`fastmcp == 3.4.6`",
+        # A stale number in ANOTHER spelling is the same defect: this scan must not
+        # be narrower than the `==`-only parity pattern, or a conflict resolution
+        # that restores `>=3.4.6` reads as prose that states no version at all.
+        "`fastmcp-slim[client]>=3.4.6`",
+        "`fastmcp-slim~=3.4.6`",
+        "`fastmcp-slim[client] === 3.4.6`",
+        "pins `fastmcp-slim` at 3.4.6",
     ):
         assert _pypi_literal_defects(sample), (
             f"the PyPI-page scanner no longer matches {sample}, so narrowing it to "
@@ -861,6 +891,28 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "STALE PROSE PIN" in d
         for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_closed)
     ), "a stale prose pin survived the close — nothing grades it once the pins are equal"
+    # The phrase itself must not be matched case- and whitespace-exact: `This file
+    # 3.4.6`, a double space or a tab is the same statement, and a case-sensitive
+    # pattern certified every one of them clean in the state this arm grades.
+    for spelling in ("This file 3.4.6", "this  file 3.4.6", "this file\t3.4.6"):
+        near_prose = {**closed, CLIENT_PYPROJECT: f"# the rule ({spelling})"}
+        assert any(
+            "STALE PROSE PIN" in d
+            for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=near_prose)
+        ), f"{spelling!r} was not read as a `this file <version>` statement"
+    # ...and a window marker left behind in a NEAR SYNONYM must red just as the
+    # exact phrasing does, because a close naturally rewrites the tense/verb.
+    for synonym in (
+        {
+            CLIENT_PYPROJECT: "# this commit the client is one patch AHEAD of the server",
+        },
+        {DOCS_SPLIT: "- **Staged rollout — the state this doc WAS written against.**"},
+    ):
+        texts = {**closed, **synonym}
+        assert any(
+            "STALE STAGED-ROLLOUT WORDING" in d
+            for d in _pin_defects("3.4.9", "3.4.9", declared={}, texts=texts)
+        ), f"a window marker in a near-synonym spelling was not graded: {synonym}"
     # ...and a pair literal left in the docs after the window closes is prose that
     # outlived its window (the docs declare no pin of their own).
     stale_docs = {**closed, DOCS_SPLIT: "it still pins `fastmcp==3.4.6` here"}
@@ -868,6 +920,15 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "STALE PAIR IN" in d
         for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_docs)
     ), "a version literal left in the closed-window docs was accepted"
+    # ...including the PEP 440 spellings that a dots-only suffix grammar truncated
+    # to the live version: `3.4.10_post1` / `3.4.10-dev1` / `3.4.10+local` are NOT
+    # `3.4.10`, and reading them as equal certified exactly the stale pin.
+    for alt_spelling in ("3.4.10_post1", "3.4.10-dev1", "3.4.10+local"):
+        near_pin = {**closed, DOCS_SPLIT: f"it still pins `fastmcp=={alt_spelling}` here"}
+        assert any(
+            "STALE PAIR IN" in d
+            for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=near_pin)
+        ), f"`fastmcp=={alt_spelling}` was read as the reconciled `fastmcp==3.4.10`"
     # ...and in the client file, whose marker and numbers share one sentence:
     # clearing the STALE-WORDING red by rewording the phrase must not launder them.
     stale_client = {
