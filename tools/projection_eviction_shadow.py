@@ -88,12 +88,24 @@ Exit codes: 0 measured · 2 usage or refusal · 3 could not measure (not a verdi
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    print(
+        f"tools/projection_eviction_shadow.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/projection_eviction_shadow.py`",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)  # the tool's own "usage or refusal" code, never 1
+
 import argparse
 import json
 import math
 import os
 import re
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any

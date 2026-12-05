@@ -157,8 +157,13 @@ tests assert COUNTS and IDS rather than "no error":
   payload MISSING the field pass. It now has no default.
 * ``create_edge``, ``write_question``, ``record_decision`` and ``ingest`` asserted
   only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
-  all-zero counts, so an empty bundle proved nothing. All four now assert counts
-  and ids, and read the write back.
+  all-zero counts, so an empty bundle proved nothing. Three of the four now assert
+  counts and ids, and read the write back; the ``ingest`` case LEFT THIS FILE WITH
+  ITS DOOR — `#14919` / `#15164` ARCHIVED `tortoise_ingest` (removed, not retired
+  forward) once the REST route it needed existed, and what replaced it is measured
+  in ``tests/test_11609_door_retirement.py``
+  (``TestTheDroppedDoorsDestinationIsMeasured``) plus the receipt assertions in
+  ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``.
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
@@ -877,7 +882,12 @@ _DRIVEN_BY_TEST = (
     "tortoise_suggest_entry_points", "tortoise_write_question",
     "tortoise_record_decision", "tortoise_link_entities",
     "tortoise_adjust_relationship",
-    "tortoise_approve_merge", "tortoise_ingest", "tortoise_update_knowledge",
+    # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164): the name was
+    # ARCHIVED, not retired forward, so no #3883 shim answers it and it is neither live
+    # nor in `RETIRED_DRIVEN` — driving it here reddened the accounting gate below on a
+    # name that has no door to drive. Its replacement (the REST ingest route) is measured
+    # in `tests/test_11609_door_retirement.py`.
+    "tortoise_approve_merge", "tortoise_update_knowledge",
     "tortoise_supersede_knowledge", "tortoise_delete_knowledge",
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
@@ -1561,23 +1571,6 @@ class TestWritesAreReadableBack:
                                 {"id": out["decision_point_id"],
                                  "type": "point"})
         assert got.get("id") == out["decision_point_id"], got
-
-    def test_ingest_returns_a_batch_receipt_for_a_REAL_bundle(self, seeded):
-        """`tortoise_ingest({})` returns a CONSTANT batch id and all-zero counts,
-        so an empty-bundle case proves nothing. This ingests a real point and
-        asserts the receipt counted it AND that it is readable back."""
-        door, _s, _ = seeded
-        bundle = {"points": [{"content": "An ingested capstone point.",
-                               "kind": "statement"}]}
-        status, out = door.call("tortoise_ingest", {"bundle": bundle})
-        assert status == 200
-        assert out.get("batch_id"), out
-        assert out["created"]["points"] == 1, out
-        new_id = (out.get("ids") or {}).get("points") or []
-        assert new_id, out
-        status, got = door.call("tortoise_get_entity",
-                                {"id": new_id[0], "type": "point"})
-        assert got.get("id") == new_id[0], got
 
     def test_mine_from_session_files_a_real_item(self, seeded):
         """The raw-TRANSCRIPT arm is stdio-only BY DESIGN; the `items=` arm is
