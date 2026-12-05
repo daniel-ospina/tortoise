@@ -437,7 +437,14 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
     """The window sentence must be present iff the pins actually differ."""
     defects = []
     for path, marker in _WINDOW_WORDING.items():
-        if open_window and marker not in texts[path]:
+        text = texts.get(path)
+        if text is None:
+            defects.append(
+                f"UNGRADED ARTIFACT: no text was read or injected for {path}, so its "
+                "window wording was not graded at all."
+            )
+            continue
+        if open_window and marker not in text:
             defects.append(
                 f"MISSING STAGED-ROLLOUT WORDING: the live pins differ, but {path} "
                 f"carries no `{marker}` clause — and a declared window must also "
@@ -447,8 +454,8 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
             defects.append(
                 f"STALE STAGED-ROLLOUT WORDING: the live pins are EQUAL, so the "
                 f"window is closed, but {path} still carries `{marker}`. Delete the "
-                "sentence (and the version literals inside it) together with any "
-                "_DECLARED_DESYNCS entry it describes."
+                "whole staged-rollout paragraph, including any version literals in "
+                "it, together with any _DECLARED_DESYNCS entry it describes."
             )
     return defects
 
@@ -526,6 +533,21 @@ def _pin_defects(
                 "docs/client-server-split.md §4 — `client/README.md` carries the RULE "
                 "only, so keep it — otherwise the doc keeps asserting a window that "
                 "has closed."
+            )
+        # The docs carry no dependency declaration of their own, so a pair literal
+        # there is PURE prose and can outlive the window: the marker sits in the
+        # bullet's heading while the numbers sit in the paragraph after it, so
+        # deleting the heading exactly as the red instructs leaves the numbers
+        # asserting a window that has closed. `_stated_pair_defects` cannot see it
+        # (that arm is scoped to the OPEN window), so it is graded here.
+        stale_pair = _VERSION_LITERAL.findall(rendered.get(DOCS_SPLIT, ""))
+        if stale_pair:
+            defects.append(
+                f"STALE PAIR IN §4: the pins are BOTH {client_version}, so the window "
+                f"is closed, but {DOCS_SPLIT} still restates "
+                f"{sorted(set(stale_pair))}. That section declares no pin of its "
+                "own, so its numbers can only outlive the window as prose — delete "
+                "them with the staged-rollout paragraph."
             )
     else:
         entry = table.get(pair)
@@ -701,11 +723,29 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
 
     # While the window is open the pair lives in prose, so a stale pair is a
     # finding — and this arm is injected like the others, or deleting it is free.
-    stale_pair = {**opened, CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT].replace("3.4.10", "3.4.9")}
+    stale_pair = {
+        **opened,
+        CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT].replace(
+            "this file 3.4.10", "this file 3.4.9"
+        ),
+    }
     assert any(
         "WINDOW PAIR NOT STATED" in d
         for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=stale_pair)
     ), "a prose pair that is not the live pair was accepted"
+    # ...and a pair literal left in the docs after the window closes is prose that
+    # outlived its window (the docs declare no pin of their own).
+    stale_docs = {**closed, DOCS_SPLIT: "it still pins `fastmcp==3.4.6` here"}
+    assert any(
+        "STALE PAIR IN §4" in d
+        for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_docs)
+    ), "a version literal left in the closed-window docs was accepted"
+    # An injected `texts` covering one artifact must red as UNGRADED, not raise.
+    partial = {CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT]}
+    assert any(
+        "UNGRADED ARTIFACT" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=partial)
+    ), "a partially injected texts mapping graded clean instead of reding"
 
     # A duplicated declaration must red rather than grade its first line.
     duplicated = tmp_path / "pyproject.toml"
