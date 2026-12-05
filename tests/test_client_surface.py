@@ -466,16 +466,20 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
     return defects
 
 
-def _pin_literal_re(literal: str) -> re.Pattern[str]:
-    """`literal`, tolerating PEP 508 whitespace around the operator.
+def _stated_pins(text: str) -> dict[str, set[str]]:
+    """Every `dist -> {versions}` pin literal `text` states, via `_VERSION_LITERAL`.
 
-    `_VERSION_LITERAL` accepts `fastmcp == 3.4.6`, so this arm must too — a guard
-    that refuses a correctly-respaced paragraph forces its own typography.
+    One scanner for every arm: the open-window pair check, the closed-window
+    stale-literal check and the PyPI-page check all read the same pattern, so they
+    cannot disagree about what a literal is (the drift that produced successive
+    `==3.4.100` / `==3.4.10rc1` / spacing defects while two patterns coexisted).
     """
-    # `(?!\w|\.)`: `search` matches a PREFIX, so without a boundary `==3.4.10`
-    # would accept `==3.4.100` and `==3.4.10rc1` — a wrong live pair certified clean
-    # in the one state where the prose IS the record of the pair.
-    return re.compile(re.escape(literal).replace("==", r"\s*==\s*") + r"(?![\w.])")
+    found: dict[str, set[str]] = {}
+    for match in _VERSION_LITERAL.finditer(text):
+        found.setdefault(match.group("dist").split("[")[0], set()).add(
+            match.group("version")
+        )
+    return found
 
 
 def _stated_pair_defects(
@@ -488,31 +492,39 @@ def _stated_pair_defects(
     previous version, two lines from the pin, certified by the test added to
     catch a stale pin. Direction is carried by the literals themselves, never by
     a sentence, so a reverse window costs nothing but this check.
+
+    Versions are compared through `_stated_pins`, i.e. the whole captured version
+    against the live one — never a prefix, a suffix or a substring.
     """
     if client_version == server_version:
         return []
-    client_literal = f"{CLIENT_PROTOCOL_DIST}[client]=={client_version}"
-    server_literal = f"{SERVER_PROTOCOL_DIST}=={server_version}"
-    # The client file's own pin literal IS its dependency line, so requiring that
-    # literal here grades the dependency (which `_exact_pin` already covers) and
-    # leaves the sentence's number free to rot — the comment could say "this file
-    # 3.4.9" two lines above a `==3.4.10` pin and certify clean. Its PROSE form is
-    # what this arm grades. The docs carry no declaration line, so the literals
-    # there are the prose.
-    required = {
-        CLIENT_PYPROJECT: (f"this file {client_version}", server_literal),
-        DOCS_SPLIT: (client_literal, server_literal),
-    }
+    live = {CLIENT_PROTOCOL_DIST: client_version, SERVER_PROTOCOL_DIST: server_version}
+    # The client file's own client-pin literal IS its dependency line, so grading
+    # it would certify the declaration (`_exact_pin` already does) and leave the
+    # sentence's number free to rot — the comment could say "this file 3.4.9" two
+    # lines above a `==3.4.10` pin. So it is anchored on its PROSE form plus the
+    # server pin its comment states. The docs declare no pin of their own, so both
+    # literals there are prose.
+    required = {CLIENT_PYPROJECT: {SERVER_PROTOCOL_DIST: server_version}}
+    prose = {CLIENT_PYPROJECT: f"this file {client_version}"}
     defects = []
     for path, text in texts.items():
-        for literal in required.get(path, (client_literal, server_literal)):
-            if not _pin_literal_re(literal).search(text):
-                defects.append(
-                    f"WINDOW PAIR NOT STATED: the live pins are {client_version}/"
-                    f"{server_version}, but {path} carries no `{literal}`. The pair "
-                    "lives in prose while the window is open, so update the "
-                    "sentence with the bump."
-                )
+        stated = _stated_pins(text)
+        missing = [
+            f"`{dist}=={version}`"
+            for dist, version in required.get(path, live).items()
+            if version not in stated.get(dist, set())
+        ]
+        if f"this file {client_version}" not in text and path in prose:
+            missing.append(f"`{prose[path]}`")
+        for literal in missing:
+            defects.append(
+                f"WINDOW PAIR NOT STATED: the live pins are {client_version}/"
+                f"{server_version}, but {path} states no {literal} (it states "
+                f"{ {d: sorted(v) for d, v in sorted(stated.items())} or 'nothing'} ). "
+                "The pair lives in prose while the window is open, so update the "
+                "sentence with the bump."
+            )
     return defects
 
 
@@ -643,7 +655,12 @@ def _pin_defects(
 # match: a scanner that only saw the unspaced form would certify
 # `fastmcp == 3.4.6` clean.
 _VERSION_LITERAL = re.compile(
-    r"(?P<dist>fastmcp(?:-slim)?(?:\[[^\]]*\])?)\s*==\s*(?P<version>\d+(?:\.\d+)+)"
+    r"(?P<dist>fastmcp(?:-slim)?(?:\[[^\]]*\])?)\s*==\s*"
+    # The suffix belongs to the version: `3.4.10rc1` / `3.4.10.post1` are NOT
+    # `3.4.10`, and a pattern that stopped at the digits certified them equal. A
+    # trailing sentence period is still left unmatched (`.` alone is not a suffix),
+    # so `pins `fastmcp==3.4.6`.` reads as the literal and its full stop.
+    r"(?P<version>\d+(?:\.\d+)+(?:[A-Za-z]+\d*|\.(?:post|dev)\d*)*)"
 )
 
 
@@ -815,6 +832,36 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     }
     assert _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=spaced_ok) == [], (
         "a correctly-respaced pair was refused while the matcher accepts that spacing"
+    )
+    # The version is compared WHOLE: a suffix or a longer patch is a different
+    # version, and a pattern that stopped at the digits certified it equal.
+    for wrong in ("`fastmcp-slim[client]==3.4.100`", "`fastmcp-slim[client]==3.4.10rc1`"):
+        prefix = {
+            **opened,
+            DOCS_SPLIT: opened[DOCS_SPLIT].replace(
+                "`fastmcp-slim[client]==3.4.10`", wrong
+            ),
+        }
+        assert any(
+            "WINDOW PAIR NOT STATED" in d
+            for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=prefix)
+        ), f"{wrong} satisfied the live literal — versions are compared by prefix"
+        closed_prefix = {**closed, DOCS_SPLIT: f"the client pins {wrong}"}
+        assert any(
+            "STALE PAIR IN" in d
+            for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=closed_prefix)
+        ), f"{wrong} was read as the reconciled 3.4.10 after the window closed"
+    # ...while a sentence-final stop after the literal is prose, not a suffix.
+    full_stop = {
+        **opened,
+        DOCS_SPLIT: (
+            "- **Staged rollout — the state this doc is written against.** "
+            "The client pins `fastmcp-slim[client]==3.4.10`. "
+            "The root pins `fastmcp==3.4.6`."
+        ),
+    }
+    assert _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=full_stop) == [], (
+        "a literal followed by a sentence full stop was refused"
     )
     # A whitespace-spaced pin is the same literal to PEP 508 and must be seen.
     spaced = {**closed, DOCS_SPLIT: "the server pins `fastmcp == 3.4.6`"}
