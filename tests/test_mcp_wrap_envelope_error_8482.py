@@ -700,10 +700,17 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
     # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
     # message below names, so the floor moves in the same change and the reason is here
-    # rather than inferred from a smaller number. The typed floor is UNMOVED at 16: the
+    # rather than inferred from a smaller number. The typed floor was UNMOVED then: that
     # archive removed a union carrier, not a typed one, and a floor that drifts down with
     # the population it guards stops being a floor.
-    floor_typed, floor_unions = 16, 1
+    # ⛔ `floor_typed` 16 -> 15 (#15384): the OTHER half of the same case, arriving late.
+    # `#14919`/`#15164` archived `tortoise_ingest`, which WAS a typed carrier
+    # (`archive/mcp-tools/b13-last-door/tortoise_ingest.py:67` -> `result: {type: object}`)
+    # and left BOTH registries — so the sweep measures 15 and the floor was one stale. The
+    # landing moved `floor_unions` and not this one; the guard is doing its job, not
+    # drifting, so the floor follows the deliberate removal exactly as the sentence below
+    # requires. Measured at `6249cd7f06a1`: 15 typed + 1 union.
+    floor_typed, floor_unions = 15, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "
         f"{floor_typed} + {floor_unions}, each sitting ON its measured value over "
