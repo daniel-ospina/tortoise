@@ -1464,7 +1464,10 @@ mechanisms:
       rides the S2/S4 `{anti_routine}` slot via `_s2s4_rules()` — never S1,
       never a master render. Pinned, in five places because each catches a
       different insertion: never-S1 by
-      `tests/test_extractor_v4_citation_rot.py`; the core-only render
+      `tests/test_v4_declared_mechanisms.py::test_the_value_fidelity_rule_rides_the_s2s4_slot_and_no_master_render`
+      (its S1 `_granularity_text` arm, which asserts the rule is absent from that render; the
+      `tests/test_extractor_v4_citation_rot.py` arm that used to carry this half was a
+      document-shape pin deleted by `#14924`); the core-only render
       byte-for-byte by `tests/test_extractor_v2.py`; the `VALUE_FIDELITY_RULE`
       text absent from all three renders by
       `tests/test_v4_declared_mechanisms.py::test_the_value_fidelity_rule_rides_the_s2s4_slot_and_no_master_render`

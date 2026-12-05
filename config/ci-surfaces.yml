@@ -680,8 +680,9 @@ version: 1
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
 # with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
-# head-delta paragraph above — ⛔ measured on this tree: BOTH directions are `[]`, because `#15198`
-# (`ea5ba926f28a`) landed that row itself. It is neither
+# head-delta paragraph above — ⛔ measured on this tree: the FORWARD direction is `[]` and the
+# reverse is the ELEVEN `#14924` retirements, because `#15198`
+# (`ea5ba926f28a`) landed that row on `main`. It is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor the ONE `core` registration the
 # pre-`#15198` heads of this branch carried — TRUE there, FALSE here, the same rot in the other
@@ -8974,11 +8975,16 @@ surfaces:
   # network, no model call. The DB-backed legs are their own job
   # (`.github/workflows/cypher-diff.yml`).
   #
-  # ⛔ #2148/B1: the DOC-vs-TREE arms in this file are `@requires_doc_pin` — they
-  # skip in the pre-merge matrix and run at full strength in that same path-filtered
-  # `cypher-diff` job, because a committed count that any product commit can move
-  # must not red somebody else's merge. The `core` registration here stays: the
-  # classifier/harness arms are behaviour pins and still gate.
+  # ⛔ #2148/B1'S DOC-vs-TREE ARMS ARE GONE (`#14924`, this change): the file used to
+  # carry `@requires_doc_pin` arms that compared committed counts and prose tables in
+  # `docs/architecture/CYPHER-INVENTORY.src.md` against the live tree, gated by the
+  # `TORTOISE_CYPHER_DOC_PIN` producer that `cypher-diff` set. They were document-shape
+  # pins — a number or a line break in a markdown file, which any product commit can
+  # move — so both the arms and the env producer were deleted rather than re-homed.
+  # The `core` registration here STAYS: the classifier, harness and renderer arms are
+  # behaviour pins and still gate, and the document is graded by
+  # `tools/cypher_inventory.py --check` in that same path-filtered job (the tool's own
+  # verb, not a test).
   - test_13098_cypher_inventory.py
   # #13436 P7 (PR #13445): the write-path-cost instrument's own pins. `core` because
   # its subject is a `tools/` path (`measure_13436_write_costs.py`) that matches no
