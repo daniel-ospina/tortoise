@@ -284,8 +284,13 @@ _pending_telemetry: set = set()
 #: schema, ``structured_content == {"result": [...]}`` from the call): every
 #: NON-OBJECT return is wrapped as ``{"result": value}`` — a scalar and a list
 #: both are — while an object-shaped return (``dict``, a dataclass, a pydantic
-#: model) IS the structured payload and is not wrapped, and a function with no
-#: output schema gets no structured payload at all.
+#: model) IS the structured payload and is not wrapped. A function with NO output
+#: schema gets no ``x-fastmcp-wrap-result`` envelope either way, but that is not
+#: the same as getting no structured payload: measured at the pin, a ``-> Any``
+#: tool returning ``{"a": 1, "nodes": []}`` reports ``output_schema is None``
+#: and still carries ``structured_content == {"a": 1, "nodes": []}`` verbatim
+#: (``fastmcp/tools/base.py``, the ``output_schema is None`` branch returns a
+#: ``ToolResult`` with the dict as ``structured_content``).
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
 #: that stopped being countable would blind the measurement rather than be
