@@ -186,9 +186,9 @@ Rules that hold regardless of granularity or policy:
     "sources": ["…"],
     "connections": [
       "01J8…",
-      {"relation": "extractedFrom", "from": "01J8…", "to": "…"}
+      {"relation": "extractedFrom", "from": "01J8…", "to": "…", "deduped": false}
     ],
-    "refs": {"pA": "01J8…", "pB": "01J8…", "eA": "01J8…", "eB": "01J8…", "src1": "…"}
+    "refs": {"pA": "01J8…", "pB": "01J8…", "src1": "…"}
   },
   "connections": {
     "stored": {
@@ -201,7 +201,7 @@ Rules that hold regardless of granularity or policy:
     },
     "batch": {"checked": true,
               "wired": ["pA", "pB", "src1"],
-              "unwired": ["eA", "eB"], "reason": "…"}
+              "unwired": ["…", "…"], "reason": "…"}
   },
   "nudges": [],
   "warnings": [],
@@ -245,11 +245,14 @@ Key points:
   `stored` (compare the batch against the stored graph: `supports` /
   `contradicts` / `supersedes`, each with `checked` coverage so a bounded read
   cannot read as a complete one) and `batch` (wire this batch's own story:
-  `wired` / `unwired` refs). ⚠️ `checked.rows_scanned` counts the `:Point` rows
-  the scan READ, and the exclusion set covers the batch's own points and
-  entities but not a reified operator it just wrote — so a batch carrying an
-  `IMPL`/`NAND` connection scans its own operator node as one row. The count is
-  a coverage fact, not a claim that a foreign row was compared. `supersedes` is an OBJECT while no detector
+  `wired` / `unwired` refs). ⚠️ `wired` / `unwired` name an item by its `ref`
+  when it has one and by its CREATED ID when it does not — §2.1's two entities
+  carry no `ref`, so they appear here as their ids. ⚠️ `checked.rows_scanned`
+  counts the `:Point` rows the scan READ, and the exclusion set covers the
+  batch's own points and entities but not a reified operator it just wrote — so
+  a batch carrying an `IMPL`/`NAND` connection scans its own operator node as
+  one row. The count is a coverage fact, not a claim that a foreign row was
+  compared. `supersedes` is an OBJECT while no detector
   exists, never an empty list — an empty list would claim "nothing supersedes"
   about a question nobody asked. ⛔ ADVISORY, NEVER A GATE: nothing in this
   key refused, blocked or changed what was stored. `nudges` is derived FROM
