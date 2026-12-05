@@ -11862,15 +11862,21 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # red a pure block reorder, which is the false block this list exists to avoid;
 # (2) blank lines;
 # (3) WHITESPACE, on every axis but the one that binds a hash: re-indentation,
-# trailing whitespace, ANY run of spaces/tabs INSIDE a line (the join strips each
-# part and rejoins with a single space, and `_gate_facts` splits on arbitrary
-# whitespace, so `aaa==1.0.0  --hash=…` and `aaa==1.0.0\t--hash=…` both compare
-# equal — measured `[]`), and extra spaces BEFORE a continuation's `\`. The TOKEN
-# TEXT and the continuation BINDING are compared; the spacing is not. ⛔ A space
+# trailing whitespace, ANY run of spaces/tabs INSIDE a REQUIREMENT OR OPTION line
+# (the join strips each part and rejoins with a single space, and `_gate_facts`
+# splits on arbitrary whitespace, so `aaa==1.0.0  --hash=…` and
+# `aaa==1.0.0\t--hash=…` both compare equal — measured `[]`), and extra spaces
+# BEFORE a continuation's `\`. The TOKEN TEXT and the continuation BINDING are
+# compared; the spacing of a requirement is not. ⚠️ A `#`/`# via` COMMENT line is
+# an exception: it is compared as TEXT, so spacing INSIDE it IS graded here —
+# exactly as the gate's own `diff` grades it (`# via  dep-a` vs `# via dep-a`
+# -> drift), so the guard stays a subset of the gate and never a false block.
+# ⛔ A space
 # AFTER the `\` is NOT cosmetic — it breaks pip's join altogether, so it is
 # graded — and this list previously said trailing whitespace was tolerated only
 # "on a line that does not carry the continuation", which asserted the opposite
-# of the measurement for the before-the-`\` case (#15312 review round 2).
+# of the measurement for the before-the-`\` case (#15312 review round 2; the
+# comment-line exception is round 5).
 # The continuation itself is NOT tolerated: it binds a `--hash=`
 # line to its requirement, pip IGNORES a detached one (and aborts in
 # `--require-hashes` mode), so the binding IS compared — including the three
@@ -12034,13 +12040,19 @@ def _logical_lines(text: str) -> list[str]:
 
     Modelling the join is what makes this guard's answer pip's answer: the `\`
     is how a `--hash=` (or `--config-settings`) line BINDS to its requirement,
-    and pip detaches — then IGNORES it — when the chain breaks
+    and pip detaches it when the chain breaks: it warns
     (`req_file.py: "%s line %s has --hash but no requirement, and will be
-    ignored."`). ⛔ It does NOT then abort: `--require-hashes` is not passed on
-    any install path in this repo (`Dockerfile.hosted:17` is a plain
-    `pip install -r requirements.txt`), so the DETACHED hash is simply dropped
-    and the artifact installs UNVERIFIED, silently — a stronger reason to grade
-    the binding than the abort this comment used to claim (#15312 round 4).
+    ignored."`) and DROPS the hash. It then ABORTS, because pip's hash-checking
+    mode turns on AUTOMATICALLY when any requirement carries a `--hash`
+    (`get_requirements`: `if not options.no_require_hashes and any(req.has_hash_options)
+    … options.require_hashes = True`), and every OTHER pin in this file is
+    hashed — so the now-hashless requirement raises `HashMissing` and the image
+    build FAILS. ⛔ Do not read "no `--require-hashes` on the command line" as
+    "mode off": `Dockerfile.hosted:17` passes none, and the mode is still armed.
+    Measured (pip 26.2.1, one bound pin + one detached): the warning, then
+    `ERROR: Hashes are required in --require-hashes mode…`, exit 1. (#15312
+    round 4 rewrote this as "installs unverified" — that is true only when NO
+    other pin is hashed, which is not this file's shape; round 5 caught it.)
     """
     logical: list[str] = []
     parts: list[str] = []
@@ -12302,6 +12314,21 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "that silences every step in it, including the parity gate, while all "
         "of the text premises above stay TRUE"
     )
+    # ⛔ A STEP-LEVEL `shell:` IS A ONE-LINE SILENCER (#15312 review round 5,
+    # P1). It does not delete or wrap the body — it changes how GitHub launches
+    # it, so `shell: 'echo {0}'` exits 0 having run nothing while every text
+    # premise, the YAML keys and the body test all stay green (the body test
+    # runs the script itself under bash, so by construction it cannot see this).
+    # A custom BASH template (`bash -eo pipefail {0}`) is legitimate and stays
+    # allowed; the check is on the program, not on the template's spelling.
+    custom_shell = step.get("shell")
+    if custom_shell is not None:
+        assert str(custom_shell).split()[0] == "bash", (
+            f"the `parity` step overrides `shell:` to {custom_shell!r} — a "
+            "template whose program is not `bash` (e.g. `echo {0}`) never runs "
+            "the gate and exits 0, while the text premises and the body test "
+            "both stay green. Use a `bash … {0}` template, or drop `shell:`"
+        )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
@@ -12577,19 +12604,18 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             id="via-attribution-swaps-between-packages",
         ),
         pytest.param(
-            # The trailing `\\` is what BINDS the hash to the pin. Pip IGNORES a
-            # detached `--hash=` line ("has --hash but no requirement, and will be
-            # ignored"), and no install path here passes `--require-hashes`
-            # (`Dockerfile.hosted:17` is a plain `-r requirements.txt`), so the
-            # hash is DROPPED and the image installs unverified — a SEMANTIC
-            # change, not cosmetic style (#15312 round 4: the abort this used to
-            # claim does not happen).
+            # The trailing `\\` is what BINDS the hash to the pin. Pip warns
+            # ("has --hash but no requirement, and will be ignored") and DROPS a
+            # detached `--hash=` line, then ABORTS with `HashMissing` — hash
+            # mode auto-enables when any requirement carries a hash, and every
+            # other pin here is hashed, so the build FAILS rather than shipping
+            # unverified. A SEMANTIC change, not cosmetic style.
             "aaa==1.0.0\n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "requirements.txt=(1.0.0 hashes=[])",
             "the continuation backslash dropped: the hash line DETACHES from its "
-            "requirement, pip drops the hash and the artifact installs "
-            "UNVERIFIED — the gate reds on it",
+            "requirement, pip drops it and the install ABORTS in hash mode "
+            "(auto-enabled by the other pins' hashes) — the gate reds on it",
             id="continuation-backslash-dropped-is-drift",
         ),
         pytest.param(
