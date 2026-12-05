@@ -976,9 +976,9 @@ def _client(provider: _BearerProvider):
     # it at CONNECT with `Invalid "auth" argument` — the opaque error this provider
     # exists to have removed. Asserting here turns that into a named, immediate
     # failure at construction. `getattr` on the transport module reads whichever
-    # fork that fastmcp itself imported. (The two dists in this repo are only ever
-    # on different lines for the window in which one bumped family lands as two
-    # Dependabot PRs — #15311 then #15310; the guard is what makes that window
+    # fork that fastmcp itself imported. (A pin difference between the two dists is
+    # PERMITTED at any time, not only while one bumped family lands as two Dependabot
+    # PRs — #15311 then #15310 was one such window; the guard makes any difference
     # loud instead of silent, and it stays true after they agree again.)
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))

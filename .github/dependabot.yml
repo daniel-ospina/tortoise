@@ -11,10 +11,10 @@
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
 # combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to
 # 2 — root `uv` (fastmcp + fastmcp-slim together, atomically) and /client `pip`
-# (fastmcp-slim[client]). It does NOT make the two ecosystems share a PR, and since
-# #15311 the root-vs-client pins are deliberately NOT identical (the engine moved to
-# fastmcp 4 / mcp 2; the client dist stays on the 3.x line — see client/pyproject.toml),
-# so a reviewer, not this config, decides whether a `/client` PR belongs with a root one.
+# (fastmcp-slim[client]). It does NOT make the two ecosystems share a PR: the two pins
+# are NOT required to be identical, and the engine and the client move independently
+# (the engine in #15311, the client in #15310 — both now on fastmcp 4 / mcp 2), so a
+# reviewer, not this config, decides whether a `/client` PR belongs with a root one.
 # A single cross-ecosystem PR needs `multi-ecosystem-groups`; that is deliberately NOT
 # used here. #15307 settled the open question from dependabot-core rather than from the
 # docs, and the answer is why this stays unadopted: in a multi-ecosystem job every
