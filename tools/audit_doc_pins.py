@@ -32,9 +32,9 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -227,6 +227,25 @@ def _excerpt(source: str, lineno: int, width: int = 120) -> str:
     return text[:width].replace("|", "\\|")
 
 
+def code_span(text: str) -> str:
+    """Wrap `text` in a markdown code span that survives BACKTICKS in the text.
+
+    A single-backtick fence is wrong for the very thing this tool reports: an
+    assertion excerpt routinely quotes a literal with backticks in it
+    (``assert "`edge_missing` ..."``), which closes the span early and leaves a
+    space at the edge of the remnant — markdownlint MD038 — so the emitted table
+    fails the required `docs` check on the excerpt's own punctuation.
+
+    CommonMark closes a span on a run of backticks of exactly the opening
+    length, so a fence one longer than the longest run inside is unambiguous and
+    needs no padding. GFM also unescapes ``\\|`` inside a span, so the table's
+    own pipe escaping stays intact.
+    """
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    return f"{fence}{text}{fence}"
+
+
 def scan_shell(path: Path) -> list[dict]:
     rel = str(path.relative_to(REPO))
     rows: list[dict] = []
@@ -302,8 +321,9 @@ def main(argv: list[str]) -> int:
     print("| file:line | test | asserts | document | kind |")
     print("|---|---|---|---|---|")
     for row in rows:
-        print(f"| `{row['file']}:{row['line']}` | `{row['test']}` | `{row['asserts']}` "
-              f"| `{row['document']}` | {row['kind']} |")
+        where = code_span(f"{row['file']}:{row['line']}")
+        print(f"| {where} | {code_span(row['test'])} "
+              f"| {code_span(row['asserts'])} | {code_span(row['document'])} | {row['kind']} |")
     print(f"\n{len(rows)} rows across {len({r['file'] for r in rows})} files")
     return 0
 
