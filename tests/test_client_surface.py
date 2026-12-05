@@ -300,9 +300,11 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 # ⛔ THE PROTOCOL PIN'S LITERAL LIVES ONCE PER DIST — in the requirement line, where a
 # dependency tool updates it (#15310). These files DESCRIBE the pin to a human or to
 # another automation, so a literal restated here is a copy NO tool updates: the
-# bump that moved the pin left five stale copies, each stating a version a dist no
-# longer pinned — the four below plus `docs/architecture/11609-STRUCTURAL-BLOCKERS.md`,
-# which cites the root pin when it quotes the FastMCP source. Historical records
+# bump that moved the pin left THREE stale prose copies, each stating a version a dist
+# no longer pinned — `client/README.md`, `docs/client-server-split.md` §4 and
+# `docs/architecture/11609-STRUCTURAL-BLOCKERS.md` — plus a stale CITATION in
+# `.github/dependabot.yml`, which pointed at a comment that no longer said what it
+# quoted (that one this guard cannot see; it scans literals). Historical records
 # (`CHANGELOG.md`, `docs/plans/*`) are deliberately NOT scanned — they record what a
 # PAST release pinned, which stays true of that release.
 _PIN_PROSE_HOMES = (

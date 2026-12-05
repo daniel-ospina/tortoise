@@ -169,9 +169,9 @@ pattern).** Both dists carry the same version number at release
   snapshot — `git grep -ln 'client/pyproject'` returns exactly
   `client/tortoise/__init__.py`, `docs/client-server-split.md`,
   `docs/license-notes.md`, `tests/test_client_surface.py` and
-  `validation/check-license-surface.py`, and of those only two are executable:
-  the test, which pins *where* the literal may appear, and the license checker,
-  which reads it for its SPDX string. Separately, `.github/dependabot.yml`
+  `validation/check-license-surface.py`, and of those only two READ it: the test,
+  which pins *where* the literal may appear, and the license checker, which reads it
+  for its SPDX string. Separately, `.github/dependabot.yml`
   UPDATES that `pyproject.toml` without naming the path (its `directory` is
   `/client`) and, by its own header, cannot span package managers. None of these
   reads either pin to check it against the other, and the `/client` legs build,

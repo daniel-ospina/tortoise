@@ -151,11 +151,17 @@ def main() -> int:
 
     # 2. …and it does the JOB, not just the type. `auth_flow` is a GENERATOR: it
     #    applies the credential as it is driven, so consuming it is the test.
+    #    ⛔ FAIL CLOSED if this fork binds no `Request`: arm 3 dials a CLOSED port and
+    #    passes on any connection-level failure, so it grades the transport PATH and
+    #    not the credential — skipping arm 2 would leave a driver that sends no
+    #    `Authorization` at all exiting 0 (measured: gate green on exactly that
+    #    mutant). An arm this gate cannot run is a refusal, not a pass.
     try:
         request = fork.Request("POST", url)
-    except Exception:
-        # `fork` may bind the module without a public Request (older shapes);
-        # the real-client arm below still grades the credential end to end.
+    except Exception as exc:
+        fail(
+            f"{fork.__name__} binds no usable `Request`, so the credential arm cannot "
+            f"be graded ({type(exc).__name__}: {exc}) — refusing to pass an ungraded arm")
         request = None
     if request is not None:
         try:

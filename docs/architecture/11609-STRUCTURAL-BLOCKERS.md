@@ -108,8 +108,10 @@ Two independent reads agree — the pinned FastMCP source and a live probe.
 
 `fastmcp` is a **pinned dependency**, not vendored — the requirement is declared once,
 in the root `pyproject.toml` (`uv.lock` and the generated `requirements.txt` are
-derived from it) — so this citation is version-scoped and will drift on a bump;
-`.venv/lib/python3.12/site-packages/fastmcp/tools/base.py:357-369`:
+derived from it) — so a line-numbered citation drifts on every bump. Cite the METHOD,
+not the line: `fastmcp.tools.base.Tool.convert_result` (measured identical in the
+3.x and 4.x sources; only the line address moved — `:357` under fastmcp 3, `:537`
+under 4.2.6 — which is the drift this note exists to stop repeating):
 
 ```python
 if self.output_schema is None:            # <- `-> Any` lands here
@@ -415,7 +417,7 @@ Two findings, both load-bearing:
    annotation, so the failure-channel protection the array envelope was retained for is now
    provided independently of the annotation. What remains is the **success** shape: a `-> Any`
    container returning a list ships a bare text block with NO `structuredContent`
-   (fastmcp `base.py:357-369`, the `Any` row), where the door it replaces ships
+   (fastmcp `Tool.convert_result`, the `Any` row), where the door it replaces ships
    `{"result": [...]}` — the #10085 defect, verbatim.
 
 ⛔ **Why the doors still do not retire in THIS batch.** §2.1's decision — the union
@@ -450,8 +452,8 @@ Why the alternatives lose:
 - **`-> dict`** — no wrap marker at all (so no `result` to declare), and FastMCP's own result
   validation then *refuses* the list arms (measured `ToolError: structured_content must be a
   dict or None`, raised in `ToolResult.__init__` at `fastmcp/tools/base.py:148`, reached from
-  `convert_result`'s wrap selection at `:365-368`; it is FastMCP's refusal, not the Tortoise
-  SDK's). Invalid.
+  `convert_result`'s wrap selection (the same method cited above, not a line); it is
+  FastMCP's refusal, not the Tortoise SDK's). Invalid.
 - **Keep the doors live** — settles nothing; the status quo this lane exists to end.
 - **A second tool per shape** — forbidden by the brief and by #4282's one-container direction.
 
