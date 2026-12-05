@@ -115,8 +115,12 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
   string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
-  fastapi/numpy/scipy/falkordb. The pin `==3.4.10` matches the server's
-  `fastmcp==3.4.10` — protocol/API lockstep.
+  fastapi/numpy/scipy/falkordb. The pin is **NOT** the server's any more: the
+  engine moved to fastmcp 4 / mcp 2 (#15311) and this dist stays on the 3.4 line,
+  so the two are not in pin-lockstep. Their interoperability is a PROTOCOL
+  question, and mcp-types 2.3.0's `HANDSHAKE_PROTOCOL_VERSIONS` still lists
+  `2025-11-25` — the `LATEST_PROTOCOL_VERSION` of the mcp 1.30 the client
+  resolves — so the two majors negotiate.
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
@@ -136,8 +140,11 @@ pattern).** Both dists carry the same version number at release
 - The MCP tool surface is additive within a minor — the server never removes
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
-- Both dists pin the same protocol dependency (`fastmcp==3.4.10` /
-  `fastmcp-slim[client]==3.4.10`), the strongest mechanical coupling.
+- The two dists do NOT pin the same protocol dependency any more
+  (`fastmcp==4.2.6` on the engine, `fastmcp-slim[client]==3.4.10` on the client);
+  what the coupling rests on is the wire protocol — mcp 2.3 still handshakes
+  `2025-11-25`, the version the client's mcp 1.30 speaks. The strongest
+  mechanical coupling left is the release version number itself.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
   server); coupling is documented + enforced by CI drift checks.

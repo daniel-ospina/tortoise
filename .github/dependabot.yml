@@ -4,15 +4,18 @@
 # PR per (ecosystem x directory x advisory), so a single bump family arrived as three
 # PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
 # all 3.4.6 -> 3.4.10. Three independent PRs meant a partially-merged batch could leave
-# `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
-# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.10 —
-# protocol/API lockstep between client and server").
+# `fastmcp` and `fastmcp-slim` on DIFFERENT versions inside ONE ecosystem (the root uv
+# lock), which is the pairing `#15311` then made deliberately unequal: the engine moved
+# to fastmcp 4 / mcp 2 while the /client `pip` entry stayed on the 3.4 line, so the two
+# ecosystems are NO LONGER pin-lockstep and the quote below is superseded — see
+# `client/pyproject.toml`, whose comment now states the split and the protocol
+# (not pin) basis of the interop.
 #
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
 # combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to
 # 2 — root `uv` (fastmcp + fastmcp-slim together, atomically) and /client `pip`
 # (fastmcp-slim[client]). It does NOT make the two ecosystems share a PR, so the
-# root-vs-client lockstep is still a reviewer's job, not the config's. A single
+# root-vs-client pairing is still a reviewer's job, not the config's. A single
 # cross-ecosystem PR needs `multi-ecosystem-groups`; that is deliberately NOT used here,
 # because the docs do not state whether dependencies that fall OUTSIDE an entry's
 # `patterns` still receive their own updates — and if they do not, every non-MCP

@@ -980,11 +980,13 @@ def test_session_pinned_org_is_a_pure_predicate():
 # SYNC MCP TOOLS ARE DELIBERATELY OUT OF THIS SCAN — and that is a verified
 # fact, not an omission (the #4625 work order §4(b) claimed the opposite).
 # ``mcp_server`` registers every tool through ``FunctionTool.from_function``
-# with NO ``run_in_thread`` argument; the installed fastmcp 3.4.10 defaults it to
-# **True** and ``FunctionTool._execute`` dispatches a sync tool body via
-# ``anyio.to_thread.run_sync`` (``fastmcp/tools/function_tool.py`` — the work
+# with NO ``run_in_thread`` argument; the installed fastmcp 4.2.6 defaults it to
+# **True** (``fastmcp/tools/function_tool.py:227``) and ``FunctionTool._execute``
+# dispatches a sync tool body through ``call_sync_fn_in_threadpool``
+# (``fastmcp/tools/function_tool.py``), whose last hop is
+# ``anyio.to_thread.run_sync`` (``fastmcp/utilities/async_utils.py``) — the work
 # order instead read the *bundled* ``mcp/server/fastmcp`` copy, which is not the
-# package this repo imports). So the sync onboarding tools already run OFF the
+# package this repo imports. So the sync onboarding tools already run OFF the
 # loop by dispatch; only ASYNC ``mcp_server`` bodies are scanned here, and
 # ``test_sync_mcp_tools_stay_off_loop`` pins the dispatch assumption so an
 # upstream default change fails loudly instead of silently re-opening the hole.
@@ -1329,7 +1331,8 @@ def test_sync_mcp_tools_stay_off_loop():
 
     fastmcp's ``FunctionTool.from_function`` defaults ``run_in_thread=True`` and
     ``FunctionTool._execute`` sends a sync tool body through
-    ``anyio.to_thread.run_sync``, so the sync onboarding tools are already off
+    ``call_sync_fn_in_threadpool`` → ``anyio.to_thread.run_sync``, so the sync
+    onboarding tools are already off
     the loop. If that default flips, they become on-loop work and this scan's
     scope is wrong — fail HERE rather than silently.
     """

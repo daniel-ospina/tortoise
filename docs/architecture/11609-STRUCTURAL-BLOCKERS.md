@@ -106,7 +106,7 @@ derives the wrap from the return annotation (a container may also build the same
 by hand — see the note under the probe table, `_row_section_envelope`).
 Two independent reads agree — the pinned FastMCP source and a live probe.
 
-`fastmcp` is a **pinned dependency**, not vendored (`pyproject.toml:70`, `fastmcp==3.4.10`), so
+`fastmcp` is a **pinned dependency**, not vendored (`pyproject.toml:81`, `fastmcp==4.2.6`), so
 this citation is version-scoped and will drift on a bump;
 `.venv/lib/python3.12/site-packages/fastmcp/tools/base.py:357-369`:
 

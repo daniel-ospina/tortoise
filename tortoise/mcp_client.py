@@ -970,7 +970,7 @@ def _client(provider: _BearerProvider):
     # ⛔ THE AUTH BASE IS CHOSEN BY AN IMPORTABLE-MODULE TEST, SO CHECK THE PAIRING
     # HERE, WHERE fastmcp IS IMPORTED. The module-level `try: import httpx2` picks
     # the base from what is INSTALLED, not from the fastmcp that will VALIDATE it —
-    # and those can disagree: the `tortoise-client` dist pins `fastmcp-slim==3.4.6`
+    # and those can disagree: the `tortoise-client` dist pins `fastmcp-slim==3.4.10`
     # (which uses `httpx`), so a box carrying that dist plus an `httpx2` from
     # anything else gets `_BearerProvider(httpx2.Auth)` handed to a fastmcp 3
     # transport, which refuses it at CONNECT with `Invalid "auth" argument` — the

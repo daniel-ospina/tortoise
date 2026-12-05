@@ -181,8 +181,10 @@ A clean install of this package cannot import any engine module.
 `tortoise-client` and `tortoise-graph` release in **lockstep with the same
 version number**, and a client of minor version `X.Y` targets a server of
 the same minor `X.Y` (the MCP tool surface is additive within a minor — the
-server never removes or renames tools mid-minor). Both dists pin the same
-`fastmcp==3.4.10` protocol version. Policy details:
+server never removes or renames tools mid-minor). The two dists do NOT pin
+the same `fastmcp` any more: the engine is on `fastmcp==4.2.6` / mcp 2 and
+this client on `fastmcp-slim[client]==3.4.10` / mcp 1.30, and they
+interoperate over the wire (mcp 2.3 still handshakes `2025-11-25`). Policy details:
 [docs/client-server-split.md §Version coupling](https://github.com/daniel-ospina/tortoise/blob/main/docs/client-server-split.md).
 
 ## License
