@@ -415,8 +415,10 @@ version: 1
 # head, in BOTH directions: this lane adds no test file" — TRUE on the head that wrote it (the tree
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and TRUE HERE AGAIN for a third reason: `#15198` (`ea5ba926f28a`) took the ONE `core` registration this
-# lane then carried (`test_15170_record_tenant_count.py`), so both set differences are `[]`
-# (measured). That is the same rot in the other direction, and it is why the reading is re-done per
+# lane then carried (`test_15170_record_tenant_count.py`), so that head's both set differences
+# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds one `core` member and one `durations`
+# key, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
+# other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
 # `tests/test_5058_provider_silent_cost.py` as "the registration THIS PR adds": TRUE on #14855's own
@@ -751,8 +753,11 @@ version: 1
 # (`tests/test_15144_filing_discipline.py`; the flat `2.0` keys this and
 # `tests/test_15170_record_tenant_count.py` carry, and the local `5.2` on
 # `tests/test_10893_last_used_not_in_the_path.py`) is `main`'s OWN landing and sits on BOTH sides, so
-# none of them is a delta at all. `durations` and `surfaces` compare EQUAL too (every per-surface set
-# is identical in both directions, and no shared `durations` key differs in VALUE),
+# none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
+# passage was measured at (every per-surface set identical in both directions, and no shared
+# `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
+# tree's delta is the one `core` member and the one `durations` key its own THIS HEAD'S DELTA
+# clause names above, so neither map is equal to `main`'s here;
 # while `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
@@ -16880,8 +16885,15 @@ durations:
   # reds the required `manifest-integrity` leg besides running in no leg at all
   # (#15163 review P1-1). A LOCAL whole-file reading is quoted as CONTEXT FOR A HUMAN,
   # deliberately NOT as the weight (a shard-layout input taken from a contended fixer
-  # box is what #2818/#3419 forbid): `pytest tests/test_15316_migration_targets_declared.py
-  # -q` → 5 passed in 3.13 s. What the file covers: pure registry reads — the shipped
+  # box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 pytest
+  # tests/test_15316_migration_targets_declared.py -q` → 6 passed in 5.62 s (the
+  # carve-out is required — the file takes no graph, but it is not in the carve-out
+  # list, so a bare `pytest` refuses for want of `TORTOISE_DB_URI`). ⛔ The count is
+  # the SIX `def test_` cases at this head, re-measured rather than carried: the row
+  # previously quoted the five of the head before the arm-2 non-vacuity case landed,
+  # which is the same "a PR ADDS a case to a file it also weighs" rot that
+  # `test_no_durations_row_states_a_stale_case_count` exists to grade. What the file
+  # covers: pure registry reads — the shipped
   # pack vocabulary, `read_filter_kinds`, the packs' own axis declarations and
   # `MIGRATIONS`; no graph, no network, no model. `tools/ci_timing.py --refresh-durations`
   # replaces this from junit once a push-to-main sweep includes the file.

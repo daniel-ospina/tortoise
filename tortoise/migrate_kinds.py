@@ -155,11 +155,16 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # `{kindProp: $old}` on ANY `$old`, so a NAMESPACED source spelling is
     # expressible, and the target is a declared, read-filter-carried spelling —
     # i.e. the repair passes the gate in
-    # `tests/test_15316_migration_targets_declared.py` like every other row (only
-    # a row whose `$new` is undeclared would be refused, and that is the defect
-    # this file just removed). It matches NOTHING on a clean graph, so it is inert
+    # `tests/test_15316_migration_targets_declared.py` like every other row. ⛔ That
+    # gate refuses on THREE separate arms, and "the `$new` is undeclared" is only the
+    # first of them: the target must be read-filter-carried (arm 1), declared on the
+    # axis the row WRITES exactly as spelled (arm 2 — a namespace that declares
+    # nothing there reds even when the bare kind is declared on that axis elsewhere,
+    # e.g. `dev:requirement`), and namespaced at all (arm 3). `core:indicator`
+    # satisfies all three. It matches NOTHING on a clean graph, so it is inert
     # where there is no damage; #15319 keeps only the residual a row CANNOT reach
-    # (`workflow`, below, where every readable target is barred by the axis arm).
+    # (`workflow`, below, where the target-SHAPE rules bar every spelling those
+    # nodes could take).
     ("indicator",    "core:indicator",                "object"),
     # ── Repair rows: phantom spellings an EARLIER release of this tool wrote ──
     # #15316: `dev:indicator` was `indicator`'s migration target before #7860
@@ -227,15 +232,20 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # is #2786's cross-layer work, exactly as for `bug`/`deployment` above.
     # ⚠️ RESIDUAL THAT A ROW CANNOT REACH: a graph that already ran a release with
     # this row holds `pointKind:'product-strategy:workflow'` points — and unlike
-    # the `indicator` residual above, no `MIGRATIONS` row can re-type them. A
-    # repair row would need a readable POINT target, and there is none: the bare
-    # `workflow` is what those nodes should keep (they are already on it once the
-    # spelling is restored), and `core:workflow` is a CORE OBJECT spelling — a row
-    # writing it on the point arm is exactly what this file refuses, and it would
+    # the `indicator` residual above, no `MIGRATIONS` row can re-type them. ⛔ It is
+    # NOT that no readable target exists: the bare `workflow` IS readable
+    # (measured, `read_filter_kinds('workflow')` is `{'workflow','core:workflow'}`)
+    # and is what those nodes should keep once the spelling is restored, while
+    # `core:workflow` is a CORE OBJECT spelling whose use on the point arm would
     # store a core object kind on a `:Point` (the mislabelling `curation.py`
-    # refuses). So the repair is a ONE-OFF statement over historical data (or the
+    # refuses). What bars the row is this tree's target-SHAPE rules: arm 2 of
+    # `tests/test_15316_migration_targets_declared.py` refuses a namespace-less
+    # spelling (`_declared_exactly_on` returns False on a spelling with no `:`),
+    # and arm 3 refuses it again (every `$new` must be namespaced). The bare
+    # spelling is therefore READABLE but UNREACHABLE from a row under those rules.
+    # So the repair is a ONE-OFF statement over historical data (or the
     # extraction-side re-type), tracked on #15319; measured, a row shaped
-    # `('product-strategy:workflow', 'workflow', 'point')` reds the axis arm.
+    # `('product-strategy:workflow', 'workflow', 'point')` reds arms 2 AND 3.
     # Retiring the row stops NEW damage; it does not undo that.
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
     # landing) — a legacy bug POINT can no longer be re-typed dev:bug point
