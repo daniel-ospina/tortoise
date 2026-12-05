@@ -15,14 +15,17 @@
 #                        protection, but it runs AFTER the push and only knows provider
 #                        patterns; this catches the PR before it merges, and catches
 #                        high-entropy shapes with no provider signature.
-#   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04:
-#                        42 advisories across 10 packages in the shipped requirements.txt
-#                        (pyjwt 15, authlib 9, mcp 5), all of which reached `main`
-#                        because nothing looked. The lockfile cleanup is #15288.
+#   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04 as a
+#                        DEPENDABOT ALERT CENSUS of the shipped requirements.txt (not this
+#                        job's own output): 42 open alerts across 10 packages (pyjwt 15,
+#                        authlib 9, mcp 5, urllib3 3, …), every one of which had reached
+#                        `main` because nothing looked. 40 of those were closed by the
+#                        Dependabot security updates enabled by this PR; the remaining
+#                        class is tracked in #15288.
 #   dependency-audit   — the same class, on a schedule: dependency-review only sees what
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
-#                        invisible to it. This one asks "is the lockfile vulnerable
-#                        today" and is deliberately NOT on the PR path.
+#                        invisible to it. This one asks "is the deployed requirements.txt
+#                        vulnerable today" and is deliberately NOT on the PR path.
 #
 # ⛔ REQUIREDNESS — READ THIS BEFORE BELIEVING THE SENTENCES ABOVE.
 #   `secrets (gitleaks)` and `dependencies (dependency-review)` are NOT in this repo's
@@ -343,10 +346,16 @@ jobs:
       - name: Audit the deployed requirements
         # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
         # a required check, so it never blocks a merge; it exists to answer "is the
-        # lockfile vulnerable TODAY", and at the time of writing the answer is yes
-        # (42 advisories / 10 packages — tracked in #15288). The remedy when it reds is a
-        # lock bump, not a bypass. Deliberately NOT `continue-on-error`: a permanently
-        # green audit of a vulnerable tree is worse than a red one.
+        # deployed requirements.txt vulnerable TODAY", and the answer at this head is yes:
+        # pip-audit reports ONE advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in
+        # 3.4.10 / 4.1.2. The remedy when it reds is to bump the package its own output
+        # names, not to bypass. Deliberately NOT `continue-on-error`: a permanently green
+        # audit of a vulnerable tree is worse than a red one. ⛔ Do not restate the 42-alert
+        # Dependabot census from the header here: that is a different instrument over a
+        # different question (alerts GitHub holds on the manifest), and mixing the two makes
+        # this comment describe an answer this command never produces (the 2026-12-04 review
+        # measured 19 rows / 3 packages from this command on the then-current file, and 1
+        # today).
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
