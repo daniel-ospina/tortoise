@@ -15,7 +15,7 @@ WHAT IT ASSERTS, and why each arm can actually fail:
 
   1. The auth object is a CALLABLE — the one documented auth shape both httpx
      generations accept (each wraps it in its own `FunctionAuth`) — and the
-     `httpx2` client this dist's transport builds accepts it.
+     transport client this dist's pin builds accepts it.
   2. The callable APPLIES the resolved credential (shape without behaviour is
      the same dead client, arrived at from the other side).
   3. A full connection attempt through fastmcp's OWN client gets as far as the
@@ -90,9 +90,21 @@ def main() -> int:
         failures.append(message)
         print(f"FAIL {message}", file=sys.stderr, flush=True)
 
-    import httpx2
-
     import tortoise.mcp_client as mcp_client
+
+    # ⛔ THE TRANSPORT LIBRARY IS CHOSEN BY THE PIN, so this gate must not hard-code
+    # one generation (#15310). fastmcp 4.x builds an `httpx2` client and 3.x an
+    # `httpx` v0 one, and this script runs inside the CLIENT venv built from
+    # `client/pyproject.toml` — so `httpx2` is present exactly when the pin is 4.x.
+    # A bare `import httpx2` here (the first cut) died with an unhandled
+    # `ModuleNotFoundError` and no verdict the moment the pin sat on the 3.x line,
+    # which `set -euo pipefail` in verify_client.sh turns into a red leg that names
+    # nothing. Arms 1 and 2 below are written against `transport`, so both run on
+    # either pin; only arm 1's library half is pin-dependent.
+    try:
+        import httpx2 as transport
+    except ImportError:  # a pin on the fastmcp 3.x line builds an httpx v0 client
+        import httpx as transport
 
     if venv and not mcp_client.__file__.startswith(venv):
         print(f"FAIL the driver imported from outside the venv wheel: {mcp_client.__file__}",
@@ -114,19 +126,20 @@ def main() -> int:
     if not callable(provider):
         fail(
             "the driver's auth provider is not callable, so the transport this dist "
-            "declares (httpx2, via fastmcp-slim[client] 4.x) rejects it with "
+            "declares (chosen by the fastmcp-slim[client] pin) rejects it with "
             "`TypeError: Invalid \"auth\" argument` on every call")
     else:
         try:
-            client = httpx2.AsyncClient(auth=provider)
+            client = transport.AsyncClient(auth=provider)
         except TypeError as exc:
-            fail(f"httpx2 refused the driver's auth object: {exc}")
+            fail(f"{transport.__name__} refused the driver's auth object: {exc}")
         else:
-            print(f"OK  auth object accepted by httpx2 ({httpx2.__version__}), "
+            print(f"OK  auth object accepted by {transport.__name__} "
+                  f"({transport.__version__}), "
                   f"wrapped as {type(client._auth).__name__}", flush=True)
 
     # 2. …and it does the JOB, not just the type.
-    request = httpx2.Request("POST", url)
+    request = transport.Request("POST", url)
     try:
         returned = provider(request)
     except Exception as exc:
@@ -143,7 +156,7 @@ def main() -> int:
 
     # 3. A REAL connection attempt through fastmcp's own client. The endpoint is
     #    a closed port on purpose: reaching it proves the transport built its
-    #    httpx2 client and the session, i.e. the whole chain the bump broke.
+    #    client and the session, i.e. the whole chain the bump broke.
     try:
         mcp_client.list_tools()
     except BaseException as exc:

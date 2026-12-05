@@ -252,9 +252,10 @@ the same class reached by a variable-name mismatch).
 
 **The fix, in two layers.**
 
-1. `tortoise/mcp_client.py` resolves the Bearer value **per request** (an httpx
-   `auth_flow` provider — the `token()`-callback shape the MCP SDKs converge on,
-   rather than a captured string), reading `TORTOISE_API_KEY`, then the fleet
+1. `tortoise/mcp_client.py` resolves the Bearer value **per request** (a plain
+   auth **callable** — the `token()`-callback shape the MCP SDKs converge on,
+   accepted by BOTH httpx generations, rather than a captured string), reading
+   `TORTOISE_API_KEY`, then the fleet
    alias `TORTOISE_MCP_API_KEY`, then the stored credentials in the recorded
    #1708 D5 order: the PROJECT-LOCAL `./.tortoise` that `tortoise init --api-key`
    writes, then `~/.tortoise/credentials.json`. A store that ARRIVES WITH a
