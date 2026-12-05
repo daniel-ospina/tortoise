@@ -7756,8 +7756,9 @@ def test_docker_is_never_granted_implicitly_and_says_so_when_it_is(tmp_path: Pat
     # skipped entirely under `--dry-run`, so neither assertion above can see an unconditional
     # `usermod` INSIDE it — the very edit that would grant root-equivalence to every fleet box.
     # Measured, which is why these two arms exist: making that `usermod` unconditional left the
-    # WHOLE installer suite green (109 passed). The warning and the grant are different lines in
-    # different functions, so a test that reads only stderr tests only the warning.
+    # WHOLE installer suite green (109 passed). The warning is top-level script code and the grant
+    # sits inside `ensure_service_user`, so a test that reads only a dry run's stderr can only ever
+    # test the warning — the grant is on a path that dry run never takes.
     real = _run("--count", "1", "--fallback", "off", env=env)
     assert real.returncode == 0, real.stderr
     real_log = (tmp_path / "sudo.log").read_text()
