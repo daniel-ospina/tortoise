@@ -355,9 +355,12 @@ SERVER_PROTOCOL_DIST = "fastmcp"
 # window (a root-side bump landing first, which is the likely next event: root
 # `uv` is grouped, `/client` `pip` is a separate ecosystem), so the clauses below
 # name the window WITHOUT naming a direction — the version literals state that.
-_WINDOW_WORDING: dict[Path, str] = {
-    CLIENT_PYPROJECT: "they are one patch APART",
-    DOCS_SPLIT: "the state this doc is written against",
+# The LEVEL is part of the pattern for the same reason: dependabot sets no
+# `update-types`, so a 3.5.0 window is a MINOR one, and a marker hard-coded to
+# "patch" would refuse the only correct sentence.
+_WINDOW_WORDING: dict[Path, re.Pattern[str]] = {
+    CLIENT_PYPROJECT: re.compile(r"they are one (?:patch|minor|major) APART"),
+    DOCS_SPLIT: re.compile(r"the state this doc is written against"),
 }
 
 # A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
@@ -444,18 +447,19 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
                 "window wording was not graded at all."
             )
             continue
-        if open_window and marker not in text:
+        if open_window and not marker.search(text):
             defects.append(
                 f"MISSING STAGED-ROLLOUT WORDING: the live pins differ, but {path} "
-                f"carries no `{marker}` clause — and a declared window must also "
-                "be stated where a reader looks."
+                f"carries no `{marker.pattern}` clause — and a declared window must "
+                "also be stated where a reader looks."
             )
-        elif not open_window and marker in texts[path]:
+        elif not open_window and marker.search(text):
             defects.append(
                 f"STALE STAGED-ROLLOUT WORDING: the live pins are EQUAL, so the "
-                f"window is closed, but {path} still carries `{marker}`. Delete the "
-                "whole staged-rollout paragraph, including any version literals in "
-                "it, together with any _DECLARED_DESYNCS entry it describes."
+                f"window is closed, but {path} still carries `{marker.pattern}`. "
+                "Delete the whole staged-rollout paragraph, including any version "
+                "literals in it, together with any _DECLARED_DESYNCS entry it "
+                "describes."
             )
     return defects
 
@@ -496,6 +500,26 @@ def _stated_pair_defects(
                     "sentence with the bump."
                 )
     return defects
+
+
+def _pypi_literal_defects(text: str) -> list[str]:
+    """`client/README.md` ships as the PyPI long description: it carries no pin.
+
+    A literal there is a stale number that cannot be corrected without a release,
+    which is the whole reason #15294 removed it. Both partner bumps (#15281 /
+    #15283) rewrite this section back to the literal form, so a conflict
+    resolution can reintroduce one with CI green — this is the check that refuses
+    it. It is a predicate rather than an inline assert so the non-vacuity test can
+    grade it: an arm a lane can delete to clear its own red certifies nothing.
+    """
+    found = sorted(set(_VERSION_LITERAL.findall(text)))
+    if not found:
+        return []
+    return [
+        f"PYPI PAGE RESTATES THE PIN: client/README.md carries {found}; it ships as "
+        "the PyPI long description, so state the RULE there and let "
+        "docs/client-server-split.md §4 record the live pair."
+    ]
 
 
 def _pin_defects(
@@ -540,14 +564,20 @@ def _pin_defects(
         # deleting the heading exactly as the red instructs leaves the numbers
         # asserting a window that has closed. `_stated_pair_defects` cannot see it
         # (that arm is scoped to the OPEN window), so it is graded here.
-        stale_pair = _VERSION_LITERAL.findall(rendered.get(DOCS_SPLIT, ""))
+        stale_pair = [
+            literal
+            for literal in _VERSION_LITERAL.findall(rendered.get(DOCS_SPLIT, ""))
+            if not literal.endswith(f"=={client_version}")
+        ]
         if stale_pair:
             defects.append(
                 f"STALE PAIR IN §4: the pins are BOTH {client_version}, so the window "
                 f"is closed, but {DOCS_SPLIT} still restates "
-                f"{sorted(set(stale_pair))}. That section declares no pin of its "
-                "own, so its numbers can only outlive the window as prose — delete "
-                "them with the staged-rollout paragraph."
+                f"{sorted(set(stale_pair))}, which is not the reconciled "
+                f"{client_version}. That section declares no pin of its own, so a "
+                "number there can only outlive the window as prose — delete it with "
+                "the staged-rollout paragraph. (A literal AT the reconciled version "
+                "is correct and passes.)"
             )
     else:
         entry = table.get(pair)
@@ -604,19 +634,9 @@ def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
         "_WINDOW_WORDING no longer keys both artifacts that state the rollout "
         "window; an un-keyed artifact's window wording can never red."
     )
-    # The PyPI long description states the RULE and carries no version: a literal
-    # there is a stale number that cannot be corrected without a release, which is
-    # the whole reason #15294 removed it. Both partner bumps (#15281 / #15283)
-    # rewrite this section back to the literal form, so a conflict resolution can
-    # reintroduce one with CI green — this is the check that refuses it.
-    restated = _VERSION_LITERAL.findall(
-        (CLIENT_DIR / "README.md").read_text(encoding="utf-8")
-    )
-    assert not restated, (
-        f"client/README.md restates the protocol pin ({restated}); it ships as the "
-        "PyPI long description, so state the rule and let "
-        "docs/client-server-split.md §4 record the live pair."
-    )
+    # The PyPI long description states the RULE and carries no version.
+    restated = _pypi_literal_defects((CLIENT_DIR / "README.md").read_text(encoding="utf-8"))
+    assert not restated, "\n".join(restated)
     client_pin = _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST)
     server_pin = _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST)
     defects = _pin_defects(client_pin, server_pin)
@@ -717,9 +737,13 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "`fastmcp-slim[client]==3.4.6`",
         "`fastmcp-slim[client,server]==3.4.6`",
     ):
-        assert _VERSION_LITERAL.search(sample), (
-            f"the client/README.md scanner no longer matches {sample}"
+        assert _pypi_literal_defects(sample), (
+            f"the PyPI-page scanner no longer matches {sample}, so narrowing it to "
+            "one form certifies the others clean"
         )
+    assert _pypi_literal_defects("both dists pin the same protocol dependency") == [], (
+        "the PyPI-page scanner reds on prose that states the rule and no version"
+    )
 
     # While the window is open the pair lives in prose, so a stale pair is a
     # finding — and this arm is injected like the others, or deleting it is free.
@@ -746,6 +770,26 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "UNGRADED ARTIFACT" in d
         for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=partial)
     ), "a partially injected texts mapping graded clean instead of reding"
+
+    # A literal AT the reconciled version is the CORRECT post-close §4 (the
+    # partner bumps write exactly this), so it must pass; a number that is not the
+    # reconciled one must not.
+    reconciled = {
+        **closed,
+        DOCS_SPLIT: "the client's `fastmcp-slim[client]==3.4.10` and the server's `fastmcp==3.4.10`",
+    }
+    assert _pin_defects("3.4.10", "3.4.10", declared={}, texts=reconciled) == [], (
+        "a correct reconciled §4 was refused — the closed-state arm is over-strict"
+    )
+    # A MINOR one-sided window is the same window at a different level; a marker
+    # hard-coded to "patch" would refuse the only correct sentence.
+    minor = {
+        CLIENT_PYPROJECT: "they are one minor APART (this file 3.5.0, the root `fastmcp==3.4.6`)",
+        DOCS_SPLIT: "the state this doc is written against `fastmcp-slim[client]==3.5.0` / `fastmcp==3.4.6`",
+    }
+    assert _pin_defects(
+        "3.5.0", "3.4.6", declared={("3.5.0", "3.4.6"): _DeclaredDesync("#1", ("#2",))}, texts=minor
+    ) == [], "a one-sided MINOR window was refused — the marker hard-codes 'patch'"
 
     # A duplicated declaration must red rather than grade its first line.
     duplicated = tmp_path / "pyproject.toml"
