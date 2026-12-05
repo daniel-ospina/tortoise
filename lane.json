@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-one-instance-1796449075-p3154848-7bbb0ea0",
+  "_sha": "d72d991910d06c81bf7981a62f4998235ef0019e",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/one-instance.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15138-one-instance"
+    },
+    {
+      "kind": "sha",
+      "value": "11fb6e0c225c5822962fbec106a3a8766a84a012"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/one-instance"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3099,
+  "ended_at": 1796452174,
+  "exit_code": 0,
+  "heartbeat_at": 1796452174,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-one-instance-1796449075-p3154848-7bbb0ea0",
+  "lease_until": 1796488774,
+  "pid": 3154848,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796449075,
+  "state": "DONE",
+  "tag": "one-instance",
+  "worktree": "/home/cmux/tortoise/.worktrees/one-instance"
+}
