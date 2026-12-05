@@ -161,6 +161,26 @@ VALUE_ALLOW_CONFIG = (
     "[allowlist]\n"
     "regexes = [\'\'\'AKIAZ7QX4LMN2PQR3STU\'\'\']\n"
 )
+#: The same narrowing spelled as a STRING. viper decodes weakly-typed input with
+#: `StringToSliceHookFunc(",")`, so gitleaks receives a slice and skips those rules — a type test
+#: (`isinstance(dr, list)`) misses it entirely. Measured: probe fires both canaries, a Stripe key
+#: scans `no leaks found`, rc=0.
+DISABLED_STRING_CONFIG = (
+    "[extend]\n"
+    "useDefault = true\n"
+    'disabledRules = "stripe-access-token,generic-api-key"\n'
+)
+#: A RULE-SCOPED allowlist — the same value-targeted suppression one table deeper. Measured: probe
+#: fires both canary kinds at the changed path while the real key scans `no leaks found`, rc=0.
+RULE_ALLOW_CONFIG = (
+    "[extend]\n"
+    "useDefault = true\n"
+    "[[rules]]\n"
+    'id = "aws-access-token"\n'
+    "[[rules.allowlists]]\n"
+    'regexTarget = "match"\n'
+    "regexes = [\'\'\'AKIAIOSFODNN7EXAMPL2\'\'\']\n"
+)
 #: A legitimate, pre-existing entry the repo landed earlier — never the same line.
 BASE_IGNORE = "fixtures/known-key.txt:aws-access-token:1\n"
 #: The repository's own policy, in the base commit. It is `[extend] useDefault = true` — the shape
@@ -2290,7 +2310,9 @@ def test_a_policy_narrowed_by_mechanism_is_refused(tmp_path: Path) -> None:
     """
     for name, policy, needle in (
         ("narrowed", NARROWED_CONFIG, "disables rules by id"),
+        ("narrowed-string", DISABLED_STRING_CONFIG, "disables rules by id"),
         ("valueallow", VALUE_ALLOW_CONFIG, "value-targeted allowlist"),
+        ("ruleallow", RULE_ALLOW_CONFIG, "value-targeted allowlist"),
     ):
         repo, base, head = _repo_with_added_files(
             tmp_path, name, ["leak.txt"], base_policy=policy
@@ -2304,6 +2326,25 @@ def test_a_policy_narrowed_by_mechanism_is_refused(tmp_path: Path) -> None:
         assert not (case / "gitleaks.argv").exists(), (
             f"the scan ran with a policy that {needle}"
         )
+
+
+def test_the_canary_secrets_are_generated_per_run() -> None:
+    """A policy must not be writable AGAINST the canary values.
+
+    With fixed canaries, `[[rules]] id = "aws-access-token"` carrying a regex that matches only the
+    published canary MERGES over the default rule of the same id (`config/config.go`,
+    `baseRule.Regex = currentRule.Regex`) — the rule keeps its id, the probe fires, and a real key
+    at the same path scans `no leaks found`, rc=0 (measured on the pinned binary). No policy can be
+    written against a value it cannot know, so the canaries are generated per run.
+    """
+    body = SECURITY_WORKFLOW.read_text(encoding="utf-8")
+    for literal in ("Z7QX4LMN2PQR3STU", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"):
+        assert literal not in body, (
+            f"the canary secret {literal!r} is still a LITERAL — a base policy can be written that "
+            "matches only it, fires on the probe, and misses every real key"
+        )
+    assert 'canary_aws="AKIA$(canary_rand' in body, "the AWS canary is not generated per run"
+    assert 'canary_github="ghp_$(canary_rand' in body, "the GitHub canary is not generated per run"
 
 
 def test_a_padded_ignore_entry_is_still_dropped(tmp_path: Path) -> None:

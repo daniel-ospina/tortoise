@@ -199,6 +199,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           SHA: ${{ github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -424,6 +425,16 @@ jobs:
           # also keeps it out of the way of a checkout that does not carry `origin/<default>` (a
           # shallow or single-ref clone), where it would otherwise silently downgrade every PR to
           # gitleaks' defaults.
+          # ⛔ A PR WHOSE BASE IS NOT THE DEFAULT BRANCH IS AUTHOR-SUPPLIED TOO. The justification
+          # for trusting `PR_BASE` is that the EVENT supplies the base BRANCH's tip — true only when
+          # that branch is the protected one. A PR opened from `evil` into `holder` (the author's
+          # own branch, carrying a crafted `.gitleaks.toml`) makes `PR_BASE` a commit the author
+          # wrote, and every check below would grade with it. Refused rather than downgraded: the
+          # base ref is knowable from the event, so there is no reason to guess.
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "${PR_BASE_REF:-}" ] && [ "$PR_BASE_REF" != "${DEFAULT_BRANCH:-main}" ]; then
+            echo "::error::this pull request targets '${PR_BASE_REF}', not the default branch '${DEFAULT_BRANCH:-main}' — so its policy base is a commit the AUTHOR supplies, not protected history. Refusing to grade a policy against an author-supplied base; open the pull request against '${DEFAULT_BRANCH:-main}'."
+            exit 1
+          fi
           default_ref="origin/${DEFAULT_BRANCH:-main}"
           if [ "$EVENT_NAME" = "push" ] && [ -n "$config_base" ] && ! git merge-base --is-ancestor "$config_base" "$default_ref" 2>/dev/null; then
             echo "::warning::the policy base ${config_base} is not history on ${default_ref} — it is a commit this change supplies, so the policy is read from ${default_ref} instead"
@@ -524,7 +535,7 @@ jobs:
             # already relies on that for `UseDefault` / `Rules`), so `[extend]\nPath = "…"` and
             # `[Extend]` load the same rule file while a plain `cfg.get("extend")` sees nothing —
             # measured: `path` refused, `Path` and `[Extend]` PASSED.
-            policy_verdict=$(python3 -c 'import sys,tomllib; c={str(k).lower():v for k,v in tomllib.load(open(sys.argv[1],"rb")).items()}; e={str(k).lower():v for k,v in c["extend"].items()} if isinstance(c.get("extend"),dict) else {}; dr=e.get("disabledrules"); al=([c["allowlist"]] if isinstance(c.get("allowlist"),dict) else [])+(c["allowlists"] if isinstance(c.get("allowlists"),list) else []); al=[t for t in al if isinstance(t,dict)]; vk=[k2 for t in al for k2 in ("regexes","stopwords","entropy") if {str(k).lower():vv for k,vv in t.items()}.get(k2)]; print("path" if e.get("path") else ("disabledrules:"+",".join(map(str,dr)) if isinstance(dr,list) and dr else ("allowlist:"+",".join(vk) if vk else "")))' "$RUNNER_TEMP/gitleaks.toml") || {
+            policy_verdict=$(python3 -c 'import sys,tomllib; c={str(k).lower():v for k,v in tomllib.load(open(sys.argv[1],"rb")).items()}; e={str(k).lower():v for k,v in c["extend"].items()} if isinstance(c.get("extend"),dict) else {}; dr=e.get("disabledrules"); al=([c["allowlist"]] if isinstance(c.get("allowlist"),dict) else [])+(c["allowlists"] if isinstance(c.get("allowlists"),list) else []); rl=[r for r in (c.get("rules") if isinstance(c.get("rules"),list) else []) if isinstance(r,dict)]; al+=([r["allowlist"]] if any(isinstance(r.get("allowlist"),dict) for r in rl) else []); al+=[t for r in rl for t in (r.get("allowlists") if isinstance(r.get("allowlists"),list) else []) if isinstance(t,dict)]; al=[t for t in al if isinstance(t,dict)]; vk=[k2 for t in al for k2 in ("regexes","stopwords","entropy") if {str(k).lower():vv for k,vv in t.items()}.get(k2)]; print("path" if e.get("path") else ("disabledrules:"+(str(dr) if not isinstance(dr,list) else ",".join(map(str,dr))) if dr else ("allowlist:"+",".join(vk) if vk else "")))' "$RUNNER_TEMP/gitleaks.toml") || {
               echo "::error::the base .gitleaks.toml at ${config_base} could not be inspected — refusing"
               exit 1
             }
@@ -584,6 +595,24 @@ jobs:
             # The random suffix stops a base policy scoping a rule to the probe's own name
             # (measured: `path = 'policy-canary'` did exactly that to an earlier version).
             probe_name="policy-probe-${RANDOM}"
+            # ⛔ THE CANARY SECRETS ARE GENERATED PER RUN, NEVER LITERALS. With fixed canaries a
+            # base policy can be written AGAINST them: `[[rules]] id = "aws-access-token"` with a
+            # regex matching only the published canary MERGES over the default rule of the same id
+            # (`config/config.go`, `baseRule.Regex = currentRule.Regex`), so the rule keeps its id
+            # and fires on the probe while a real key at that same path scans `no leaks found`,
+            # rc=0 — measured on the pinned binary. No policy can be written against a value it
+            # cannot know.
+            # Pure bash: `${var:RANDOM%len:1}` uses no pipe, so there is no SIGPIPE to trip
+            # `pipefail` (a `tr -dc </dev/urandom | head -c N` form does, and kills the step).
+            canary_rand() {
+              local alphabet="$1" length="$2" out="" i
+              for ((i = 0; i < length; i++)); do
+                out+="${alphabet:RANDOM%${#alphabet}:1}"
+              done
+              printf '%s' "$out"
+            }
+            canary_aws="AKIA$(canary_rand 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' 16)"
+            canary_github="ghp_$(canary_rand 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789' 36)"
             # ⛔ TWO SHAPE KINDS, BECAUSE A POLICY CAN KEY ON EITHER.
             #   `dir`  — one probe per (DIRECTORY, EXTENSION) the change touches: catches an
             #            extension allowlist and a directory allowlist.
@@ -631,8 +660,8 @@ jobs:
               if [ "$shape_kind" = "file" ]; then
                 mkdir -p -- "$canary_dir/$(dirname -- "$shape_a")"
                 {
-                  printf 'AWS_ACCESS_KEY_ID=AKIA%s\n' "Z7QX4LMN2PQR3STU"
-                  printf 'GITHUB_TOKEN=ghp_%s\n' "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+                  printf 'AWS_ACCESS_KEY_ID=%s\n' "$canary_aws"
+                  printf 'GITHUB_TOKEN=%s\n' "$canary_github"
                 } > "$canary_dir/$shape_a"
                 printf '%s\n' "$shape_a" >> "$RUNNER_TEMP/canary.probes"
                 # ⛔ AN EXACT-PATH PROBE MUST SHOW BOTH KINDS FIRING. One file can hold both secrets,
@@ -651,8 +680,8 @@ jobs:
               mkdir -p -- "$canary_dir/${dir}"
               for kind in aws pat; do
                 case "$kind" in
-                  aws) printf 'AWS_ACCESS_KEY_ID=AKIA%s\n' "Z7QX4LMN2PQR3STU" ;;
-                  pat) printf 'GITHUB_TOKEN=ghp_%s\n' "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8" ;;
+                  aws) printf 'AWS_ACCESS_KEY_ID=%s\n' "$canary_aws" ;;
+                  pat) printf 'GITHUB_TOKEN=%s\n' "$canary_github" ;;
                 esac > "$canary_dir/${dir:+$dir/}${probe_name}-${kind}${ext}"
                 printf '%s\n' "${dir:+$dir/}${probe_name}-${kind}${ext}" >> "$RUNNER_TEMP/canary.probes"
               done
@@ -757,7 +786,15 @@ jobs:
             # also carries `File:        <the changed path>`, so a harmless change adding
             # `src/FTL_notes.py` matched an unanchored /FTL/ and was refused as "the baseline could
             # not load a config" (measured) — a false block with a wrong diagnosis.
-            if grep -qE '^FTL |unable to load gitleaks config' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null; then
+            # ⛔ AND THE ANCHOR CAN NEVER MATCH: zerolog's ConsoleWriter COLOURISES even when stderr
+            # is a file, so the line begins with an escape sequence, not `FTL` (measured:
+            # `\x1b[90m2:18PM\x1b[0m \x1b[31mFTL\x1b[0m …`). The refusal therefore fires only
+            # when the SECOND alternative happens to match, so any other fatal (a failed source
+            # `Stat`, `AddGitleaksIgnore`, …) fell through to "every probe unprobeable". Strip the
+            # colour first, then require FTL as a bare TOKEN — a bare /FTL/ would false-match the
+            # `File: src/FTL_notes.py` line the paragraph above is about.
+            if sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null \
+               | grep -qE '(^|[[:space:]])FTL([[:space:]]|$)|unable to load gitleaks config'; then
               cat "$RUNNER_TEMP/canary.defaults.log" || true
               echo "::error::the policy probe's DEFAULTS baseline could not load a config, so it measured nothing — refusing to excuse the base policy against a baseline that did not run"
               exit 1
