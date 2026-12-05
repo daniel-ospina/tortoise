@@ -3555,6 +3555,15 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines("from m import _embedder_warmup_enabled\n") == set()
     assert _reader_call_lines('_w = _embedder_warmup_enabled\n_w()\n') == set()
     assert _reader_call_lines("getattr(m, '_embedder_warmup_enabled')()\n") == set()
+    # ⛔ AND THE PREDICATE ITSELF, in its fail-OPEN direction. Every negative above is
+    # dropped by POSITION (a bare call statement), so broadening the predicate to "any
+    # call at all" kept the whole suite green while the arm accepted a span whose
+    # deciding call is to a DIFFERENT function (#15344 review round 9, measured):
+    # `lambda node: True` in `_reader_call_lines` was silent, and the arm then
+    # false-PASSed `if _skip_warmup(): pass  # _embedder_warmup_enabled() gates this`.
+    # These two are the discriminator — a call in a deciding position, not the reader.
+    assert _reader_call_lines("x = other()\n") == set()
+    assert _reader_call_lines("if other():\n    pass\n") == set()
     # …definition-time calls do not branch on it either (#15344 rounds 4-5): the
     # category is the DEFINITION's own evaluation — a decorator argument, a parameter
     # default, an annotation, a return type, a class base, a class keyword.
