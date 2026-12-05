@@ -221,8 +221,9 @@ class as `per_team: departed`, and the direct leg:
   ASYMMETRY and an earlier version of this paragraph stated it wrongly. A
   departure is only ever **CREATED** by a CERTIFIED census (#14984) that has shown
   the absence on **two consecutive polls**, that is non-empty, that overlaps the
-  pool, and whose R2 read succeeded (`r2_ok` — on a degraded R2 poll `orgs` is
-  substituted for the pool, so an R2-only id cannot even be seen). An
+  pool, and whose R2 read succeeded (`r2_ok` — a degraded R2 poll cannot certify a
+  POPULATION: it is not reading the pool at all. It can still CARRY an
+  already-certified cohort, see below). An
   unconfirmed, degraded, empty or foreign read — or a truncation the certification
   DETECTS, which raises — therefore creates nothing, so every prefix this poll can
   SEE keeps its asserted label. (The UNDETECTABLE short read is the `truncated`

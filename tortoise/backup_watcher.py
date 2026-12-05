@@ -400,6 +400,13 @@ def compute_status(
     by a read that could not support a claim — and SUBTRACTS any org a certified
     census names, which is what makes the revocation durable rather than a
     one-poll suppression of the label.
+
+    ⚠️ That durability is CALLER-SUPPLIED, not self-enforcing: this function
+    enforces only the in-poll yield, and it trusts the ``carried_departed`` it is
+    handed. A direct caller that passes a memory containing an org the same poll's
+    certified census names would publish that org ``departed``. There is exactly
+    one caller (``_poll_inner``, which prunes); a second one would have to prune
+    too, and must not read this docstring as a guarantee it gets for free.
     """
     result: dict[str, Any] = {
         "per_team": {},
@@ -455,10 +462,10 @@ def compute_status(
     r2_orgs_set = set(r2_orgs)
     # `r2_ok` is part of the certificate for a different reason than the census
     # one: on a DEGRADED poll this function substitutes the census for `r2_orgs`
-    # (`if not r2_ok: r2_orgs = list(orgs)`), so the pool is not the listing being
-    # read and an absence here is not evidence that anything departed. Without this
-    # clause a degraded poll would certify an EMPTY departed set and wipe the
-    # memory `_poll_inner` carries. (That substitution now also re-adds
+    # (see the substitution above), so the pool is not the listing being read and
+    # an absence here is not evidence that anything departed. Without this clause
+    # a degraded poll would certify an EMPTY departed set and wipe the memory
+    # `_poll_inner` carries. (That substitution now also re-adds
     # `carried_departed`, so an R2-only id IS walked on that poll — which is why
     # the justification is "cannot certify a POPULATION", not "cannot be seen".)
     # NOTE: the overlap test SUBSUMES the empty-census case (an empty census
@@ -738,10 +745,13 @@ class BackupWatcher:
         # PUBLICATION, not a memory: every poll rebuilds it, and a fresh-boot
         # degraded read short-circuits it to `{"unknown": True}` BEFORE any class
         # is computed — so a class keyed only there would be lost exactly when the
-        # carry is needed. Advanced only by a poll that certified the population
-        # (`departed_credible`); revoked by the `prior_census` hysteresis in
-        # `compute_status` (see the note below on why there is no cleaning pass
-        # here).
+        # carry is needed. Advanced ONLY by a poll that certified the population
+        # (`departed_credible`), and REVOKED by the pruning pass below on any
+        # certified census that names an org — the memory is the single owner of
+        # the durable revocation. (An earlier cut bound it to `prior_census`
+        # instead and had no pruning pass; that was measured ONE POLL too weak,
+        # because the register is overwritten by any answered census that merely
+        # omits the org. The sequence is in the pruning pass's comment.)
         self._last_departed: set[str] = set()
         # #3658 review (cycle 8): the eligibility CREDIBILITY reference — the
         # last CONFIRMED PURE CENSUS. Not `per_team` (which is `census ∪

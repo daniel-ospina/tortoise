@@ -3609,12 +3609,14 @@ def test_watcher_a_returning_org_is_not_redeparted_by_the_next_census_blip():
     # `prior_census` register, which is why binding the revocation to that register
     # left the memory armed and re-departed the org one poll later.
     w._orgs = lambda: ["team_live"]
-    assert w.poll()["per_team"].get("team_a") != "departed", (
+    assert "team_a" not in w.poll()["per_team"], (
         "ONE absence after a revocation is still one absence — not a departure. "
         "(No key at all is the pre-existing degraded-R2 shape: `compute_status` "
         "walks the census plus the carried cohort, so a census org that is merely "
         "absent here is unpublished, and the driver asserts every unnamed prefix "
-        "— fail-open — which is the correct direction.)")
+        "— fail-open — which is the correct direction. Pinned POSITIVELY (absent, "
+        "not merely 'not departed') so a future change to the walk cannot hollow "
+        "this assertion without reddening.)")
 
     # …and now the census blips (R2 restored). The revocation must HOLD across it.
     w._storage = storage
