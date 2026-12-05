@@ -294,7 +294,9 @@ version: 1
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the only
-# pool difference this delta creates is the member pair stated above, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# pool difference this delta creates is the member pair stated above, and THAT fold retired
+# nothing (this head's TWO removals are stated in the head-delta clause ABOVE — the convention
+# there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
