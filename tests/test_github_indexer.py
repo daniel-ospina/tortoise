@@ -1099,8 +1099,10 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     mirror — GitHub says `open` for a row the projection refuses to move — is
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
-    can clear" (a coherent un-supersede DOES clear `superseded`,
-    `_np_dead == [_SUPERSEDED_STATUS]` arm) — so each poll minted another `-reopened`
+    can clear" (a coherent un-supersede DOES clear `superseded`, `sdk.py`'s
+    `_update_entity`, the `_np_dead == [_SUPERSEDED_STATUS]` admission arm — the one
+    closed by `continue`; the same predicate also appears in its
+    `_np_unsupersede_hint` expression) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1453,7 +1455,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
     JSONL replay of either (`sdk.py`'s `_update_entity` non-scalar refusal); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
-    intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
+    intake (`lifecycle_vocabulary.py`'s `read_caller_status`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
     persists anyway, and the FOLD tolerates it because its own `excluded` is a LIST
     (an `==` scan, no hash).

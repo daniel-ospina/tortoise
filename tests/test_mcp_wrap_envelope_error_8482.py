@@ -721,15 +721,18 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # `-> dict`, so it never had a wrap envelope), and "16 was never a measurement on any
     # tree" is falsified by the 3.4.6 row.
     # ⛔ `floor_typed` 15 -> 16 (#15394): the door is RE-ANCHORED rather than the floor left
-    # where the bump put it. `tortoise_get_governance` is annotated `-> list[dict]` again
-    # (a parametrized annotation, which 4.2.6 DOES derive a schema from), so it is the 16th
-    # typed carrier once more and the floor returns to its pre-#15311 value IN THIS CHANGE —
-    # which is exactly the rule the paragraph above states, since a floor that stays below
-    # the population it guards stops being a floor. Re-measured at this head, unedited sweep
-    # over `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY`: `typed` 16 (`tortoise_get_governance`
-    # among them, `array`) + `unions` 1. The 15 was the BARE-`-> list` tree's population, not
-    # this one; had it stayed, `16 >= 15` would have passed and the guard would have
-    # permanently tolerated the loss of one envelope carrier.
+    # where the bump put it. `tortoise_get_governance` is now annotated `-> list[dict]` — a
+    # PARAMETRIZED annotation, which 4.2.6 DOES derive a schema from. ⛔ It was NOT
+    # `list[dict]` before this change: it has carried a bare `-> list` since its introduction
+    # (#7310), which 3.4.6 wrapped and 4.2.6 does not, so this IMPROVES the annotation rather
+    # than restoring an earlier one — do not "restore" the bare `list` from this note. With a
+    # parametrized annotation it is the 16th typed carrier, and the floor returns to its
+    # pre-#15311 VALUE in this change — which is exactly the rule the paragraph above states,
+    # since a floor that stays below the population it guards stops being a floor.
+    # Re-measured at this head, unedited sweep over `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY`:
+    # `typed` 16 (`tortoise_get_governance` among them, `array`) + `unions` 1. The 15 was the
+    # BARE-`-> list` tree's population, not this one; had it stayed, `16 >= 15` would have
+    # passed and the guard would have permanently tolerated the loss of one envelope carrier.
     floor_typed, floor_unions = 16, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "

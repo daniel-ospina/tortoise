@@ -362,16 +362,17 @@ def _row_is_frozen(status, outdated) -> bool:
     # is simply not a vocabulary word.
     #
     # ⚠️ A non-string `status` is a LEGACY shape, not a current one: the lifecycle doors
-    # refuse it at intake (`lifecycle_vocabulary.py:279-286`, reached from S0's
+    # refuse it at intake (`lifecycle_vocabulary.py`'s `read_caller_status`, reached from S0's
     # `_read_caller_status` on both the update and create paths). It is kept readable
-    # because rows persist — `lifecycle_vocabulary.py:263-264` records the history
+    # because rows persist — the module docstring's "A NON-STRING IS REFUSED" section in
+    # `lifecycle_vocabulary.py` records the history
     # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py`'s
     # ``_update_entity`` non-scalar refusal (*"A row that ALREADY holds a non-scalar"*)
     # enumerates the routes from the other side (a pre-fix SDK, a raw Cypher producer, a
     # JSONL replay of either) — and this repo deliberately keeps readers wider than its
     # doors (`live.py:100-108`). ⛔ Deliberately NOT citing the individual `sdk.py` call
     # sites here: two earlier cuts named the wrong hop, and a prose justification does
-    # not need them. `lifecycle_vocabulary.py:279-286` is the refusal.
+    # not need them. `lifecycle_vocabulary.py`'s `read_caller_status` is the refusal.
     return bool(outdated) or _is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)
 
 
