@@ -410,10 +410,12 @@ _RULE_PROBES: dict[str, str] = {
         "from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes\n\n"
         "Cipher(algorithms.ARC4(b'key'), modes.ECB(b'iv'))\n"
     ),
-    # Web rendering (the hosted dashboard and the docs surfaces). All four are AST-pattern
-    # ids: they fire on the CONSTRUCT, so the probe needs no installed library — which is the
-    # fact a reader wrongly infers from `uv.lock` when the band excludes an id "because the
-    # library is not locked".
+    # Web rendering (the hosted dashboard and the docs surfaces). These ids resolve the
+    # BINDING the file writes, not an installed package: the probe must CARRY the
+    # `from flask import Flask` / `from mako.template import Template` import line, because the
+    # bare call alone does not fire (measured — `app.run(debug=True)` with no import passes).
+    # The package itself need not be installed, which is the fact a reader wrongly infers from
+    # `uv.lock` when the band excludes an id "because the library is not locked".
     "S201": "from flask import Flask\n\napp = Flask(__name__)\napp.run(debug=True)\n",
     "S702": 'from mako.template import Template\n\nTemplate("<div>${x}</div>").render(x="a")\n',
     "S308": (
@@ -444,6 +446,12 @@ def test_every_selected_security_id_is_a_live_guard(tmp_path: Path) -> None:
     The probe map and the config are compared BOTH ways: an id added to `select` without a probe
     is red (unguarded), and a probe left behind by a removed id is red too (rot). All three
     failure modes are aggregated into one assertion so the message names every offending id.
+
+    ⛔ The two-way set comparison runs EVERYWHERE; the exists/preview/fires half needs a resolvable
+    ruff and SKIPS without one, so `ruff` is declared in the `test` extra as well as the `dev`
+    group — otherwise this half is green in exactly the legs that execute the suite, and an id
+    that silently became a no-op (the `#10423` shape) would pass CI. `_ruff_binary()` prefers the
+    tree's own `.venv`, so a dev box and a CI install grade the same rule set.
     """
     selected = _selected_security_ids()
     assert selected, "no `S` ids selected — the security band was removed wholesale"

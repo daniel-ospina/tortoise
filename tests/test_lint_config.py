@@ -98,8 +98,8 @@ def test_ruff_rule_surface_is_explicit(pyproject: dict) -> None:
         "S303",
         "S304",
         "S305",
-        # web rendering — AST-pattern ids, so they fire on the construct with the library
-        # absent (S201/S702/S308 all measured at zero findings in this tree today)
+        # web rendering — binding-resolved ids: they fire when the file writes the qualifying
+        # import line even with the package uninstalled (all five at zero findings today)
         "S308",
         "S201",
         "S702",
