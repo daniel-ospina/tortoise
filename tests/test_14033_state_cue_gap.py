@@ -224,7 +224,7 @@ def test_the_mcp_door_refuses_an_undeclared_ended_scope_keyword():
     tool — the reading it replaced cited `fastmcp.utilities.func_metadata.arg_model`
     and pydantic's `extra="ignore"`, and that module does not exist in fastmcp 3.x,
     so the "silently drops it, serves the default population" claim was never
-    reproducible here. Measured on this tree instead (`fastmcp` 3.4.10, the version
+    reproducible here. Measured on this tree instead (`fastmcp` 4.2.6, the version
     `uv.lock` pins): the tool schema carries `additionalProperties: False` and the
     call raises — so the three paths over the two doors fail DIFFERENTLY, two
     silently (`search_knowledge`'s `hybrid` arm serving the default population, its

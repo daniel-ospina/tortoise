@@ -896,7 +896,7 @@ _ENDING_BASE = (
 #:   `EXTRACTOR-V4-ARCHITECTURE.md` §13.8 Q2 records). ⛔ The MCP door is the ONE
 #:   that fails LOUDLY, which is the reverse of the earlier reading here:
 #:   `mcp_server.py::tortoise_search` declares no such parameter AND FastMCP
-#:   builds its tool schema with `additionalProperties: False` (fastmcp 3.4.10, the
+#:   builds its tool schema with `additionalProperties: False` (fastmcp 4.2.6, the
 #:   version `uv.lock` pins), so an undeclared keyword is REJECTED before the
 #:   handler runs — measured on this tree,
 #:   `FunctionTool.from_function(tortoise_search).run({"query":…, "ended_scope": True})`

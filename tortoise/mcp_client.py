@@ -994,12 +994,12 @@ def _client(provider: _BearerProvider):
     # an `httpx2.Request`, which the other fork's transport cannot accept. A
     # re-applying adapter (run this flow's header write against the target fork's
     # request and copy `sent`/`withheld` back to the caller's provider) is
-    # conceivable; it is not built, because the mismatch it would paper over is
-    # already ruled out by our own dist contract — `tortoise-client` and
-    # `tortoise-graph` are not co-installable (`docs/client-server-split.md:158`)
-    # and nothing in either dependency set pulls `httpx2` into a fastmcp-3
-    # environment. So the mismatch is NAMED and the remedy is the caller's: install
-    # the pairing their fastmcp pins.
+    # conceivable; it is not built, because our own dependency sets never CREATE
+    # the mismatch — nothing pulls `httpx2` into a fastmcp-3 environment, and the
+    # two dists are not co-installable (`docs/client-server-split.md:155-160`, a
+    # `tortoise` PACKAGE collision, not an httpx one). An `httpx2` a third party
+    # installs beside the client dist is OUT of contract — and is exactly the box
+    # the refusal names, so the remedy stays the caller's: install their pairing.
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
     if _transport_httpx is None and _client_httpx.__name__ == "httpx2":
