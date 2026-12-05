@@ -1616,3 +1616,78 @@ jobs:
         },
     )
     _assert_red(shadowed, capsys, "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`")
+
+
+def test_the_merge_block_sentinels_are_the_SAME_in_the_gate_and_the_suite() -> None:
+    """⛔ THE CLAIM "SHARED VERBATIM" WAS AN UNCHECKED COMMENT, AND THE ROUND-28 FAIL-OPEN WAS ITS BREAK.
+
+    The gate exempts the merge block by cutting `body[start:end]`; the suite executes its own cut of
+    the same block. When the two cuts diverged — the gate removed through the newline AFTER the end
+    sentinel, the suite stopped at its START — a shadow appended to that line was exempted by one and
+    never executed by the other, so BOTH instruments read green while CI ran it. A prose claim that
+    two constants agree is what allowed that; this is the assertion instead. It reds on a one-line
+    edit to either sentinel in either file, which is the point.
+    """
+    import importlib.util
+
+    suite_path = REPO_ROOT / "tests/test_install_cpu_torch_constraint_15284.py"
+    spec = importlib.util.spec_from_file_location("_merge_block_suite", suite_path)
+    assert spec is not None and spec.loader is not None
+    suite = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(suite)
+
+    assert GATE._MERGE_BLOCK_START == suite._MERGE_START, (
+        "the gate and the block suite must cut the merge block at the SAME start sentinel — "
+        "divergent cuts leave a gap neither instrument sees (#15284 round 28)")
+    assert GATE._MERGE_BLOCK_END == suite._MERGE_END, (
+        "the gate and the block suite must cut the merge block at the SAME end sentinel — "
+        "divergent cuts leave a gap neither instrument sees (#15284 round 28)")
+
+
+def test_an_ESCAPED_hash_is_data_not_a_comment(tmp_path, capsys) -> None:
+    """⛔ A `#` BASH KEEPS AS DATA USED TO DELETE THE REST OF THE LINE FROM EVERY ARM (#15284, r29).
+
+    `_strip_trailing_comment` ran over every body before any arm saw the text, and it treated any
+    `#` after whitespace as a comment — with no notion of `\\`. Bash only opens a comment at a word
+    START, so after an ESCAPED space the `#` is data and the tail really runs: verified,
+    `bash -c 'echo done\\ # ; echo RAN'` prints `done #` then `RAN`. All four shapes below measured
+    rc 0 (a green gate over a step that blanked the pins, ran `pip --isolated`, or ran an unfrozen
+    `uv pip install`), because one wrong `#` blinded the assign, `$GITHUB_ENV`, `--isolated`, `uv pip`
+    and catch-all arms at once. The same happened inside a quote (`echo "a \\" # " ; …`).
+
+    The control is a REAL trailing comment: it must stay a comment, or this fix trades a fail-open
+    for a fail-closed arm that reds every workflow carrying a legitimate note.
+    """
+    # ⛔ A BLOCK SCALAR, not `run: <text>`: YAML itself starts a comment at ` #`, so a plain scalar
+    # TRUNCATES the shape at its first escaped space and the fixture would measure a body that no
+    # longer contains the shadow (measured — every `.yml` in this tree wrote back just `echo done\\`).
+    # The realistic form is `run: |`, which is also what a maintainer would write.
+    for shape, fragment in (
+        ('echo done\\ # ; echo "PIP_CONSTRAINT=/tmp/e" >> "$GITHUB_ENV"',
+         "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`"),
+        ("echo done\\ # ; pip install --isolated -e .",
+         "runs pip with `--isolated`"),
+        ("echo done\\ # ; uv pip install -e .",
+         "runs `uv pip` without `--frozen`"),
+        ('echo "a \\" # " ; PIP_CONSTRAINT=/tmp/e pip install -e .',
+         "assigns `PIP_CONSTRAINT`"),
+    ):
+        root = _tree(
+            tmp_path / f"esc{abs(hash(shape)) % 100000}",
+            workflow=EXPORTING_WORKFLOW.replace(
+                "      - run: pip install -e .\n",
+                "      - run: |\n" + "".join(f"          {line}\n" for line in shape.split("\n")),
+            ),
+        )
+        _assert_red(root, capsys, fragment)
+
+    control = _tree(
+        tmp_path / "control",
+        workflow=EXPORTING_WORKFLOW.replace(
+            "      - run: pip install -e .\n",
+            "      - run: pip install -e .  # PIP_CONSTRAINT is exported by the workflow\n",
+        ),
+    )
+    rc, err = _verdict(control, capsys)
+    assert rc == 0, (
+        f"a REAL trailing comment that merely names the variable must stay a comment:\n{err}")
