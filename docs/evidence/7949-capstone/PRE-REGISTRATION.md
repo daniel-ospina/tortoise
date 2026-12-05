@@ -3657,8 +3657,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 ### 10.48 — `#15118`'s core-kind insert in `extractor_v2.py` (`+6`, one hunk at `:703`–`:708`) moves every cite at or above it, and this bundle's `+69` derivation is re-cut `+6` against the tree it merges onto (2026-12-03, `#15118`)
 
 > ⛔ **Superseded for the merged tree by §10.49.** The numbers below are the head §10.48 names.
-> `#14691` (`#15324`) then inserted net `+188` into the SAME file, all of it above old `:9063`, so
-> the whole derivation this entry made moved once more. §10.49 carries the merged tree's numbers;
+> `#14691` (`#15324`) then inserted net `+188` into the SAME file across twelve hunks whose first
+> sits at old `:2971` and whose last ends at old `:9062`, so the whole derivation this entry made
+> moved once more (cumulative: `+1` above old `:2971` through `+188` above old `:9057`). §10.49
+> carries the merged tree's numbers;
 > do not read this entry's as live, and do not treat its `+6` band as a delta you can re-apply.
 
 - **Why it exists.** §10.47 re-derived every live cite against this BRANCH's tree, cut from
@@ -3760,6 +3762,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   `:15417`→`:15605` (the vet flag), `:15874`→`:16062` and `:15875`→`:16063` (the classify call and
   the gate it feeds), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
   `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites),
+  `:15995`→`:16189` and `:15996`→`:16190` (the union VET gate and the `_run_vet_pass` call it wraps),
   and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes), plus the two
   probe-docstring cites the same sweep missed and review caught: `:15420`→`:15608`
   (`_edus_from_conversation`) and `:15386`→`:15574` (`classify_later`) in
