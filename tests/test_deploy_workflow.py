@@ -11388,7 +11388,7 @@ def test_any_workflow_line_citation_here_resolves_to_a_real_line_and_the_test_jo
     The census guard's premise — *the `test` job's only checkout is a bare `actions/checkout@v4`,
     so the job runs at the default `fetch-depth: 1`* — was cited as `.github/workflows/python-ci.yml`
     line 898. ⚠️ Quoted WITHOUT the `:<n>` suffix on purpose: this pin reads this file's own source,
-    so a live-looking `python-ci.yml:898` in a docstring would be treated as a claim (the sibling
+    so a live-looking `python-ci.yml:907` in a docstring would be treated as a claim (the sibling
     `ci-surfaces` pin documents the same convention). That number was CORRECT at the head the
     sentence was
     written on and rotted **during this PR's own merge of `origin/main`**: at `fc92a8e3c` the line
