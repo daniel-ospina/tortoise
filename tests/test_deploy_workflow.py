@@ -11878,14 +11878,21 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # of the measurement for the before-the-`\` case (#15312 review round 2; the
 # comment-line exception is round 5).
 # The continuation itself is NOT tolerated: it binds a `--hash=`
-# line to its requirement, pip IGNORES a detached one (and aborts in
-# `--require-hashes` mode), so the binding IS compared — including the three
-# shapes that break it without changing a visible character of the pin: a
+# line to its requirement, pip IGNORES a detached one (and the build then aborts
+# in hash mode, which every other hashed pin auto-enables), so the continuation
+# TOKEN is compared — including these shapes that break it without changing a
+# visible character of the pin: a
 # trailing space AFTER the `\` (pip then cannot parse the requirement at all),
 # a blank line inside the chain (the gate keeps the blank line, so it reds on
 # that line but not on the detachment), and a column-0 comment inside it (the
 # gate drops the comment from both sides and stays GREEN — only this guard
-# catches that broken chain); (4) HASH-LINE MULTIPLICITY — a duplicated
+# catches that broken chain). ⛔ That list is NOT exhaustive, and one further
+# shape is deliberately left to the gate: whitespace to the LEFT of the `\` is
+# rewritten to a single space by the join, so
+# `aaa==1.0.0\` + `--hash=sha256:11` (no space, DE-INDENTED hash line) fuses
+# into `aaa==1.0.0--hash=sha256:11` for pip — a corrupt pin that this guard
+# compares EQUAL to the correct spelling (measured `[]`), because the join
+# normalised both sides to the same logical line. (4) HASH-LINE MULTIPLICITY — a duplicated
 # `--hash=` line is collapsed by the `frozenset`; (5) the PHYSICAL LAYOUT of a
 # continuation chain — WHICH TOKENS SHARE A LINE. The JOIN is graded, so
 # `aaa==1.0.0 \` + `    --hash=sha256:11` and `aaa==1.0.0 --hash=sha256:11` bind
@@ -12401,6 +12408,16 @@ def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
     workers cannot collide on the same scratch files.
     """
     _, _, _, step = _parity_step()
+    # ⛔ The SAME tool gate the sibling test uses (#15312 review round 8). Without
+    # it this test answers "the gate FAILS on the committed files" when the real
+    # cause is `bash: uv: command not found` (exit 127) — a false diagnosis that
+    # steers the reader at the gate instead of the missing tool, and contradicts
+    # the skip policy the module states two hundred lines above.
+    if shutil.which("uv") is None:
+        (pytest.fail if os.environ.get("CI") else pytest.skip)(
+            "`uv` is not on PATH, so the parity step's body cannot be executed "
+            "and whether it can fail is unmeasured (this SKIP is not a pass)"
+        )
     body = step.get("run")
     assert isinstance(body, str) and "diff -u" in body, (
         "the `parity` step has no `run:` body carrying the gate's `diff -u` — the "
