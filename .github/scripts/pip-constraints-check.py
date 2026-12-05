@@ -280,7 +280,19 @@ _PROGRAM_IN_QUOTES_RE = re.compile(
     # same argv as the unquoted spelling (the shell strips the quotes before bash sees it), but
     # `[^\s'\"]+` could not span `"pipefail"`, so the wrapper regex did not match and — the uv arm
     # blanks quoted text — NOTHING read the program: OK over an install that really ran.
-    r"(?P<opts>(?:--?[a-zA-Z][a-zA-Z-]*(?:\s+(?:[^\s'\"]+|'[^']*'|\"[^\"]*\"))?\s+)*"
+    # ⛔ ONE TOKEN PER ITERATION, OR THE PATTERN IS EXPONENTIAL (#15284, round-32 review P1 —
+    # measured). The previous form allowed `(?:ARG)?` per option, so every token could be read EITHER
+    # as an option OR as the argument of the one before it — 2^n parses. A `run:` line of
+    # `bash -a -a … -a` (101 chars, no `-c` to match) took **1.43 s**, and at 137 chars it exceeded a
+    # 90 s timeout: `manifest-integrity` declares `timeout-minutes: 5`, so a hostile body killed the
+    # REQUIRED leg with no divergence named — the exact failure this arm's own comment says it fixed
+    # for the uv pattern. Each iteration here consumes exactly ONE token (an option, a bare word, or
+    # a quoted string), so the run is linear in the line's length and the `-c` decision is left to
+    # the single required token after it.
+    # NB the iteration carries its TRAILING whitespace, not a leading one: the `\s+` after the shell
+    # name has already consumed the first space, so a leading `\s+` in the iteration made the group
+    # require a second one and the wrapper stopped matching at all (measured: `bash -c '…'` → None).
+    r"(?P<opts>(?:(?:--?[a-zA-Z][a-zA-Z-]*|[^\s'\"]+|'[^']*'|\"[^\"]*\")\s+)*"
     r"--?[a-zA-Z]*c[a-zA-Z]*)\s+"
     r"(?P<q>['\"])(?P<program>.*?)(?P=q)"
     r"|\beval\s+(?P<q2>['\"])(?P<program2>.*?)(?P=q2)"
@@ -485,13 +497,20 @@ _INSTALLER_ALTS = (
     # measured on uv 0.12.5: `uv --no-cache pip install` and `uv pip -q install` both install, and
     # both were GREEN because this arm required `uv pip <subcommand>` CONTIGUOUSLY; the catch-all
     # could not rescue them because the line names no `PIP_CONSTRAINT`).
-    # ⛔ BOUNDED, because CodeQL flagged the unbounded form as `py/redos` (three high alerts on this
-    # very line, agent-infra-ci / CodeQL): `(?:...|\s+\S+=\S+)*` over two overlapping unlimited
-    # repetitions is the textbook catastrophic-backtracking shape, and this gate runs on every PR —
-    # a hostile `run:` body could make the required job hang instead of red. The option list is
-    # bounded to the handful uv actually accepts before its subcommand, which removes the ambiguity
-    # without narrowing a shape this arm was measured on (all three measured forms use ONE option).
-    r"uv\b(?:\s+(?:--?[\w-]+(?:=\S+)?|[A-Za-z_][\w.-]*=\S+)){0,6}\s+pip\s+(?:-\S+\s+)*(?:install|sync|compile)\b",
+    # ⛔ ONE TOKEN PER ITERATION, AND NO `=`-ONLY ASSUMPTION (#15284, round-32 review P2 — measured
+    # twice). Two shapes were wrong here in turn:
+    #   * `(?:--opt(?:=\S+)?|[A-Za-z_]\w*=\S+)*` — CodeQL reported three HIGH `py/redos` alerts:
+    #     overlapping unlimited repetitions is the textbook catastrophic-backtracking form, and this
+    #     gate runs on every PR.
+    #   * the `{0,6}` repair — bounded the ambiguity instead of removing it, so it ALSO refused
+    #     installs uv really runs: `uv --no-cache --verbose --no-progress --native-tls
+    #     --color=never --cache-dir=/tmp/x pip install --target /tmp/t six` installs (uv 0.12.5) and
+    #     was GREEN at seven options while RED at six. And it still missed the common
+    #     space-separated globals: `uv --color never pip install …`, `uv --cache-dir /tmp/c pip …`.
+    # So: every token between `uv` and `pip` is consumed ONE AT A TIME (option, option value, or
+    # flag — the regex does not need to know which), with a generous bound for linearity, and `run`
+    # is excluded because `uv run pip install` runs PIP itself, which DOES read `PIP_CONSTRAINT`.
+    r"uv\b(?!\s+run\b)(?:\s+[^\s;|&]+){0,40}\s+pip\s+(?:-\S+\s+)*(?:install|sync|compile)\b",
 )
 _INSTALLER = "(?:" + "|".join(_INSTALLER_ALTS) + ")"
 
