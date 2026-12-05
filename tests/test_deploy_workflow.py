@@ -12474,11 +12474,11 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
         # ⛔ `$$'…'` IS NOT ANSI-C (#15376 review round 10). `$$` is the PID
         # expansion and the `'…'` after it is a PLAIN single-quoted string, but
         # reading the second `$` as an ANSI-C opener left a phantom terminal quote
-        # the shell never had — which used to make `_deploy_lines` fall back to a
-        # weaker match. Every special parameter is consumed as a pair first.
-        if ch == "$" and i + 1 < n and (
-            text[i + 1].isdigit() or text[i + 1] in "?#@*-!$"
-        ):
+        # the shell never had. ONLY a second `$` needs consuming: the other special
+        # parameters (`$?`, `$#`, `$1` …) always put a character BETWEEN the `$` and
+        # the `'`, so the opener test below cannot fire on them — measured, widening
+        # the class to them is inert.
+        if ch == "$" and i + 1 < n and text[i + 1] == "$":
             buf.append(ch)
             buf.append(text[i + 1])
             word_start = False
@@ -12540,23 +12540,6 @@ def _parity_body_stray_lines(run: str) -> list[str]:
         for line in lines
         if not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED)
     ]
-
-
-def _normalise_words(text: str) -> str:
-    """Resolve backslash escapes, then strip quotes: bash's argv word remains."""
-    return _strip_quotes(re.sub(r"\\(.)", r"\1", text))
-
-
-def _strip_quotes(text: str) -> str:
-    """Remove `$"…"`/`$'…'` introducers and every quote character.
-
-    ⛔ EVERY QUOTE CHARACTER IS REMOVED, not just the EMPTY pair (#15376 review
-    round 5). `"fly"ctl deploy`, `flyctl "deploy"` and `f"ly"ctl deploy` are the
-    SAME command bash executes; stripping only `(""|'')` left all three invisible.
-    The `$` introducer must go BEFORE the quote characters, or the residue reads
-    `flyctl $deploy`.
-    """
-    return re.sub(r"[\"']", "", re.sub(r"\$(?=[\"'])", "", text))
 
 
 def _deploy_lines(run: object) -> list[str]:
@@ -12691,13 +12674,12 @@ def _command_segments(raw: str) -> list[str]:
             escaped = True
             i += 1
             continue
-        # `$$`, `$?`, `$#`, `$@`, `$*`, `$-`, `$!`, `$0-9` are PARAMETER EXPANSIONS,
-        # not quoting: the `'` after `$$` opens a PLAIN string. Consumed as a pair
-        # first, or the second `$` of `$$` is read as an ANSI-C opener and the
-        # separator that follows is swallowed (#15376 review round 10).
-        if ch == "$" and i + 1 < n and (
-            raw[i + 1].isdigit() or raw[i + 1] in "?#@*-!$"
-        ):
+        # `$$` is a PARAMETER EXPANSION (the PID), not quoting: the `'` after it
+        # opens a PLAIN string. Consumed as a pair first, or the second `$` of `$$`
+        # is read as an ANSI-C opener and the separator that follows is swallowed
+        # (#15376 review round 10). Only `$`+`$` needs this — every other special
+        # parameter puts a character between the `$` and the `'`.
+        if ch == "$" and i + 1 < n and raw[i + 1] == "$":
             buf.append(ch)
             buf.append(raw[i + 1])
             i += 2
@@ -13243,6 +13225,14 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
     # unparseable". `$$'…'` is the PID expansion followed by a PLAIN string, so the
     # terminal quote is BALANCED; reading the second `$` as an ANSI-C opener leaves
     # a phantom `$'` and the parity body is then refused.
+    # The `$'` READER is pinned here too: it changes only the returned terminal
+    # state, which no consumer's boolean verdict distinguishes (measured over 160
+    # `$'` bodies), so without this assertion deleting it leaves the suite green.
+    assert _bash_body_lines("echo $'it\\'s'")[1] is None, (
+        "`$'…'` honours `\\'`, so this body CLOSES its string; a reader that treats "
+        "it as a plain single-quoted string leaves a phantom terminal quote and the "
+        "parity body is refused as unparseable"
+    )
     assert _bash_body_lines("echo $$'a\\'; fly deploy")[1] is None, (
         "`$$'…'` is the PID expansion followed by a plain quoted string, so the "
         "body parses; a phantom terminal quote here refuses a valid parity body "
@@ -13266,6 +13256,11 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # `\b` in the matcher keeps an ordinary word that merely CONTAINS the
         # binary name out — an unanchored `fly deploy` would match it.
         "butterfly deploy --remote-only",
+        # A `;` INSIDE a quoted string is not a boundary, so this is one `echo`
+        # segment printing prose — not a deploy. Deleting the quote tracking in
+        # `_command_segments` split it and reported a deploy, a false block no row
+        # covered (measured).
+        'echo "x; fly deploy --remote-only"',
         # ⛔ AN INSPECTION OF THE TEXT IS NOT THE DEPLOY (#15376 review round 8).
         # Matching `\bfly(?:ctl)?\s+deploy` anywhere in the segment counted a docs
         # step as the deploy: `deploys` became length 2 and the guard REFUSED a
