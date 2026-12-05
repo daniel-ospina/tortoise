@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-audit-4336-1796511003-p3993758-8aff0be8",
+  "_sha": "5e7147c97235e727e4b5e1498031d41f0584634e",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/audit-4336.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4336-pin-audit"
+    },
+    {
+      "kind": "sha",
+      "value": "1fe2079dc8d5b07e1f922e0ddef8af4d43353fbe"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/audit-4336"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3100,
+  "duration_s": 473,
+  "ended_at": 1796511476,
+  "exit_code": 0,
+  "heartbeat_at": 1796511476,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-audit-4336-1796511003-p3993758-8aff0be8",
+  "lease_until": 1796514576,
+  "pid": 3993758,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796511003,
+  "state": "DONE",
+  "tag": "audit-4336",
+  "worktree": "/home/cmux/tortoise/.worktrees/audit-4336"
+}
