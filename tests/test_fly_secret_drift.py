@@ -3482,18 +3482,26 @@ def _assert_every_citation_reads_the_flag(
                     f"that decides what the flag is (#15344 review). "
                     f"Cited lines: {span[:300]!r}"
                 )
-            elif symbol is not None and symbol != _READER_NEEDLE[fname]:
+            else:
+                # ⛔ NO NAME-BASED EXEMPTION (#15344 review round 3, P0). This branch
+                # used to read `elif symbol is not None and symbol != _READER_NEEDLE[fname]`,
+                # so a cite whose inline symbol happened to spell the needle SKIPPED the
+                # CALL rule — a second, contradictory identification of the resolver by
+                # NAME, sitting next to the span-based one above. Measured: a cite on the
+                # COMMENT `# see _embedder_warmup_enabled() for the switch` below the
+                # resolver, tagged `::_embedder_warmup_enabled`, was GREEN. The span
+                # decides which rule applies; nothing else does.
                 key = fname
                 if key not in call_lines_by_file:
                     call_lines_by_file[key] = _reader_call_lines(path.read_text())
                 assert any(lo <= n <= hi for n in call_lines_by_file[key]), (
-                    f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol}, and it MENTIONS "
-                    f"{_READER_NEEDLE[fname]} — but no line in that span makes a "
-                    f"DECIDING call to it (by bare or dotted name; a bare log/print "
-                    f"line reports the flag, it does not branch on it). An import, a "
-                    f"docstring that spells the identifier is not a flag read "
-                    f"(#15335), so the cite points a reader of {artifact} at code that "
-                    f"does not do what the sentence says. "
+                    f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol or 'a reader'}, "
+                    f"and it MENTIONS {_READER_NEEDLE[fname]} — but no line in that "
+                    f"span makes a DECIDING call to it (by bare or dotted name; a bare "
+                    f"log/print line reports the flag, it does not branch on it). An "
+                    f"import, a comment or a docstring that spells the identifier is "
+                    f"not a flag read (#15335), so the cite points a reader of "
+                    f"{artifact} at code that does not do what the sentence says. "
                     f"Cited lines: {span[:300]!r}"
                 )
         # NAME↔NUMBER: the cited line must sit inside the function named for it.
@@ -3545,8 +3553,13 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines("x: _embedder_warmup_enabled() = 1\n") == set()
     assert _reader_call_lines("h = lambda: _embedder_warmup_enabled()\n") == {1}
     # (2) The shell rule: comments and print verbs decide nothing, the assignment
-    # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature.
-    shell_span = [
+    # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature. The two
+    # halves are SEPARATE lists, so the assertion below selects the retained rows by
+    # MEMBERSHIP: adding another dropped shape is a legitimate extension of the
+    # surface this test covers, and neither a positional slice nor a substring test
+    # (`"_flag" in ln` also matches a dropped `echo "$_flag"` row) may red for that
+    # edit (#15344 review rounds 1-3).
+    dropped_shapes = [
         '    # with TORTOISE_EMBEDDER_WARMUP=0 while the embedder could not load',
         '    echo "skipped (TORTOISE_EMBEDDER_WARMUP=${TORTOISE_EMBEDDER_WARMUP})"',
         '    command printf "%s" "$TORTOISE_EMBEDDER_WARMUP"',
@@ -3571,24 +3584,19 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         # (`sudo -n -u root`, `env -i -u FOO`) — #15344 review round 6.
         '    sudo -n -u root echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    env -i -u FOO echo "$TORTOISE_EMBEDDER_WARMUP"',
+    ]
+    retained_shapes = [
         '    local _flag="${TORTOISE_EMBEDDER_WARMUP:-}"',
         '    case "${_flag,,}" in',
     ]
+    shell_span = dropped_shapes + retained_shapes
     deciding = _deciding_shell_lines(shell_span)
-    # …the retained pair is selected by its own CONTENT, not by an index into the
-    # fixture and not by a substring heuristic: adding one more dropped shape above
-    # them is a legitimate extension of the surface this test covers, and a
-    # positional slice — or `"_flag" in ln`, which a dropped `echo "$_flag"` row
-    # also matches — would red for that edit rather than for a behaviour change
-    # (#15344 review rounds 1-2).
-    assert set(deciding.splitlines()) == {
-        ln for ln in shell_span if "local _flag" in ln or "case " in ln
-    }
+    assert deciding.splitlines() == retained_shapes
     assert "TORTOISE_EMBEDDER_WARMUP" in deciding
     # A span of comments and prints alone carries NO read: that is the hole the review
     # rounds measured, and it must stay shut.
-    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:20])
-    assert _deciding_shell_lines(shell_span[:1]) == ""
+    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(dropped_shapes)
+    assert _deciding_shell_lines(dropped_shapes[:1]) == ""
     # The RESIDUAL boundary, pinned so the published claim cannot drift from the code:
     # a print that is not at line start, or a different command, still counts, and so
     # do the needle-mentions the runbook paragraph names.
@@ -3699,6 +3707,7 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     """
     module = sys.modules[__name__]
     cites = _embedder_warmup_runbook_citations()
+    real_source = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
 
     # (0) CONTROL: the shipped cites pass on the shipped tree, so the probes below
     # cannot be satisfied by an arm that refuses everything.
@@ -3732,12 +3741,46 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     with pytest.raises(AssertionError, match="makes a DECIDING call"):
         _assert_every_citation_reads_the_flag(reader_cites, "docs/infra-runbook.md")
 
+    # (1b) THE SAME RULE FOR A CITE THAT SPELLS THE READER'S NAME. The exemption here
+    # used to be keyed on `symbol != _READER_NEEDLE[fname]`, so tagging a span with
+    # `::_embedder_warmup_enabled` skipped the CALL rule and a cite on a COMMENT
+    # satisfied the arm (#15344 review round 3, P0).
+    #
+    # ⛔ THE DECOY IS SYNTHESISED, NOT SEARCHED FOR. A probe that hunts the tree for a
+    # suitable comment SKIPS ITSELF on the day there is none — which is today, and a
+    # skipped probe is the vacuous guard this whole file exists to refuse. So the tree
+    # is mutated instead: the line just below the resolver (still enclosed by it, so
+    # NAME↔NUMBER is satisfied) becomes a comment that spells the identifier, with the
+    # line count unchanged so every other cite still resolves.
+    resolver_end = _resolver_definition_span()[1]
+    decoy_line = resolver_end + 1
+    body_lines = real_source.splitlines()
+    body_lines[decoy_line - 1] = "    # see _embedder_warmup_enabled() for the switch"
+    decoy_source = "\n".join(body_lines) + "\n"
+    assert len(decoy_source.splitlines()) == len(real_source.splitlines()), (
+        "the decoy must not shift lines, or it would red the OTHER cites and prove "
+        "nothing about the name-keyed exemption"
+    )
+    decoy_cites = [
+        (fn, decoy_line, decoy_line, _READER_NEEDLE["embeddings.py"])
+        if fn == "embeddings.py"
+        else (fn, lo, hi, sym)
+        for fn, lo, hi, sym in cites
+    ]
+    monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, decoy_source))
+    with pytest.raises(AssertionError, match="makes a DECIDING call"):
+        _assert_every_citation_reads_the_flag(decoy_cites, "docs/infra-runbook.md")
+    # The `match=` above is what makes this discriminating: the comment also fails
+    # the NEEDLE, so an unmutated tree would red with a different message. The red
+    # asserted here is the CALL rule's, on a span the needle is happy with.
+    monkeypatch.undo()
+
     # (2) THE RESOLVER RULE: the resolver's body stops reading the flag. The mutant is
     # SAME-LENGTH on purpose, so every other cite still resolves and the arm must red
     # on the resolver cite alone — before this rule it stayed green on the `def`
     # line's needle and the runbook went on promising the cite lands on the code that
     # decides what the flag is.
-    real = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
+    real = real_source
     mutant = real.replace(
         'return env_flag("TORTOISE_EMBEDDER_WARMUP", True)',
         "return True  # no longer reads the flag",
@@ -3779,21 +3822,18 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     # a design assertion that reds on a legitimate insertion (#15344 review).
     sh_lines = (REPO_ROOT / "entrypoint.sh").read_text().splitlines()
     echo_ln = next(
-        (i for i, line in enumerate(sh_lines, 1) if "boot pre-warm SKIPPED" in line),
+        (i for i, line in enumerate(sh_lines, 1)
+         if _print_verb_of(line) is not None and "TORTOISE_EMBEDDER_WARMUP" in line),
         None,
     )
     assert echo_ln is not None, (
-        "entrypoint.sh no longer carries the `boot pre-warm SKIPPED` diagnostic -- "
+        "entrypoint.sh no longer carries a line-start print naming the variable -- "
         "the probe is stale and proves nothing about the shell rule"
     )
     shell_cites = [
         (fn, echo_ln, echo_ln, sym) if fn == "entrypoint.sh" else (fn, lo, hi, sym)
         for fn, lo, hi, sym in cites
     ]
-    assert shell_cites != cites, (
-        "the runbook no longer cites entrypoint.sh — the probe is stale and proves "
-        "nothing about the shell rule"
-    )
     with pytest.raises(AssertionError, match="do not read it"):
         _assert_every_citation_reads_the_flag(shell_cites, "docs/infra-runbook.md")
 

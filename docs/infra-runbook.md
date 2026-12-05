@@ -4811,7 +4811,8 @@ operator who read the line above as "CI defends this" would never run it.
 > mentions the variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes
 > the needle; so does a shell print that is not at line start (`… && echo …`, `if …; then echo …; fi`,
 > `{ echo …; }`) or that is another command (`cat <<<`, `logger`), one behind a wrapper **outside the closed
-> set above** (`timeout`, `setsid`, `bash -c`, a leading `!`), and a TRAILING comment on a line of code
+> set above** (`timeout`, `setsid`, `bash -c`, a leading `!`) or behind an option that CARRIES the command
+> (`env -S "echo …"`, `env --split-string=…`), and a TRAILING comment on a line of code
 > (only whole-line comments are dropped); and on the Python arm a call inside a
 > LAMBDA BODY counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
 > same direction as an aliased/`getattr` dispatch), and a flag name passed by KEYWORD is not read.
