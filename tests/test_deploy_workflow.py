@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11869,7 +11870,14 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # that line but not on the detachment), and a column-0 comment inside it (the
 # gate drops the comment from both sides and stays GREEN — only this guard
 # catches that broken chain); (4) HASH-LINE MULTIPLICITY — a duplicated
-# `--hash=` line is collapsed by the `frozenset`. All of those are cosmetic for pip — none changes what
+# `--hash=` line is collapsed by the `frozenset`; (5) the PHYSICAL LAYOUT of a
+# continuation chain — WHICH TOKENS SHARE A LINE. The JOIN is graded, so
+# `aaa==1.0.0 \` + `    --hash=sha256:11` and `aaa==1.0.0 --hash=sha256:11` bind
+# the same hash for pip (measured: `_requirement_drift` returns `[]` between them)
+# while the pinned `diff -u` sees two different texts and FAILS — so a
+# hand-collapsed hash line lands GREEN on the PR and RED on `main`, which is the
+# shape this guard exists to close. It is cosmetic for pip, so it is listed here
+# rather than compared. All of those are cosmetic for pip — none changes what
 # is installed or from where — and the pinned gate still compares them. (A
 # duplicated PIN line IS compared: each pin line is its own entry, so a
 # duplicate name — uv's universal resolution — cannot be collapsed either.) The
@@ -12259,10 +12267,15 @@ def test_the_per_side_premises_tolerate_an_equivalent_reformat(
     double-quoted form. A false block on an unrelated PR is the class this file
     refuses by design.
     """
-    export_pattern, committed_pattern = (
-        _PREMISE_PATTERNS[3][0],
-        _PREMISE_PATTERNS[4][0],
-    )
+    # Look the two premises up by their LABEL, never by their index into the
+    # tuple (#15312 review P2). The tuple's ORDER is an implementation shape, not
+    # a behaviour (owner ruling 2026-12-03): inserting a fifth premise ABOVE these
+    # two silently graded a different pair and reddened this test with "the
+    # export-side premise rejects a spelling the gate honours" on a change that is
+    # fine. The labels below are the same strings the failing assertion names.
+    _premise_by_label = {label: pattern for pattern, label in _PREMISE_PATTERNS}
+    export_pattern = _premise_by_label["the `uv export` side normalised by the gate's grep"]
+    committed_pattern = _premise_by_label["the committed side normalised by the gate's grep"]
     assert re.search(export_pattern, export_line, re.M), (
         f"{label}: the export-side premise rejects a spelling the gate honours: "
         f"{export_line!r}"
@@ -12323,7 +12336,15 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
 
     uv = shutil.which("uv")
     if uv is None:
-        pytest.skip(
+        # ⛔ A SKIP IN CI IS A GREEN SHARD (#15312 review P2). This module's own
+        # note says "A SKIP HERE IS NOT A PASS", but `pytest.skip` IS a pass to
+        # the shard's exit code — so an install change that stopped providing
+        # `uv` (`pip install -e '.[test,embeddings]' uv` dropped, or a
+        # `--no-dev`/`--frozen` edit) would SILENTLY retire the only pre-merge
+        # detector of this shape: the no-op-gate class. Fail closed where the
+        # gate lives; keep the skip for a developer's bare box, which is the
+        # same split `tests/test_pack_shipping_wheel.py` uses.
+        (pytest.fail if os.environ.get("CI") else pytest.skip)(
             "`uv` is not on PATH, so `uv.lock`'s export cannot be derived and "
             "requirements.txt cannot be checked against its source of truth. This "
             "SKIP is not a pass — the CI `test` job installs uv (python-ci.yml: "

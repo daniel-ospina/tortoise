@@ -1242,7 +1242,7 @@ The block's `grep -rn 'app.current_org_id' --include=*.py tortoise/ tools/ → 0
 pre-R6 reading. R6's tenancy boundary now ships the GUC, so the same grep returns
 **2 lines at `ff6379eb2`** — `tortoise/record_projection.py:227` (`TENANT_GUC =
 "app.current_org_id"`) and its docstring at `:3269`, the offsets `c5cbcbb4f` (R6's tenancy boundary)
-introduced — and **20 lines at this head** (#11642's `tortoise/record_vector.py` added the thirteenth:
+introduced — and **20 lines at `ab8a9e1`** (#11642's `tortoise/record_vector.py` added the thirteenth:
 its module docstring names the GUC when it explains why the searcher can never invent a tenant — the
 tripwire doing its job; and #12894 stage C's new `tortoise/record_allocator.py` added the last three,
 13 → 16 — its `seed()` and `read_cursor()` docstrings and a comment inside `execute_allocation` each
