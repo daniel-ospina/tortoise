@@ -533,7 +533,7 @@ def _stated_pins(text: str) -> dict[str, set[str]]:
     """
     found: dict[str, set[str]] = {}
     for match in _VERSION_LITERAL.finditer(text):
-        found.setdefault(match.group("dist").split("[")[0], set()).add(
+        found.setdefault(match.group("dist").split("[")[0].lower(), set()).add(
             match.group("version")
         )
     return found
@@ -595,6 +595,14 @@ def _stated_pair_defects(
     required = {CLIENT_PYPROJECT: {SERVER_PROTOCOL_DIST: server_version}}
     defects = _stale_prose_defects(client_version, texts)
     for path, text in texts.items():
+        stale = _stale_pin_literals(text, {client_version, server_version})
+        if stale:
+            defects.append(
+                f"STALE PAIR IN {path}: the live pins are {client_version}/"
+                f"{server_version}, but it restates {stale}, which is neither. A "
+                "number that matches no side of the window is the stale pin this "
+                "arm exists to catch."
+            )
         stated = _stated_pins(text)
         missing = [
             f"`{dist}=={version}`"
@@ -684,13 +692,7 @@ def _pin_defects(
         # arm is scoped to the OPEN window). A literal AT the reconciled version is
         # correct and passes.
         for path in _WINDOW_WORDING:
-            stale_pair = sorted(
-                {
-                    match.group(0)
-                    for match in _PIN_MENTION.finditer(rendered.get(path, ""))
-                    if not _same_version(match.group("version"), client_version)
-                }
-            )
+            stale_pair = _stale_pin_literals(rendered.get(path, ""), {client_version})
             if stale_pair:
                 defects.append(
                     f"STALE PAIR IN {path}: the pins are BOTH {client_version}, so the "
@@ -756,7 +758,11 @@ _VERSION_LITERAL = re.compile(
     # `3.4.10`, and a pattern that stopped at the digits certified them equal. A
     # trailing sentence period is still left unmatched (`.` alone is not a suffix),
     # so `pins `fastmcp==3.4.6`.` reads as the literal and its full stop.
-    rf"(?P<version>{_VERSION_TOKEN})"
+    rf"(?P<version>{_VERSION_TOKEN})",
+    # Same casing tolerance as `_PIN_MENTION`: a correct pair spelled
+    # `FastMCP==3.4.6` is a TRUE sentence, and a case-sensitive sibling red it
+    # (WINDOW PAIR NOT STATED) while the wider scanner accepted the same text.
+    re.IGNORECASE,
 )
 
 # The pair's PROSE half: `client/pyproject.toml`'s comment says which side leads
@@ -764,6 +770,23 @@ _VERSION_LITERAL = re.compile(
 _PROSE_PIN = re.compile(
     rf"this\s+file\s+(?P<version>{_VERSION_TOKEN})", re.IGNORECASE
 )
+
+def _stale_pin_literals(text: str, accepted: set[str]) -> list[str]:
+    """Restated pins in `text` that are none of `accepted`, whole-version compared.
+
+    ONE detection used by BOTH states: the closed state accepts only the
+    reconciled version, the open state accepts either live pin. Grading the open
+    state on PRESENCE alone shipped a stale number clean for the whole window —
+    the days-long state in which the docs are hand-edited.
+    """
+    return sorted(
+        {
+            match.group(0)
+            for match in _PIN_MENTION.finditer(text)
+            if not any(_same_version(match.group("version"), ok) for ok in accepted)
+        }
+    )
+
 
 def _pin_mentions(text: str) -> list[str]:
     """Every restated pin in `text`, in ANY requirement spelling.
@@ -783,8 +806,12 @@ def _pin_mentions(text: str) -> list[str]:
 # `==`-only scan certified every one of them clean.
 _PIN_MENTION = re.compile(
     rf"fastmcp(?:-slim)?(?:\[[^\]]*\])?[\s`]*"
-    rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\bat\s+)"
-    rf"(?P<version>{_VERSION_TOKEN})",
+    # A PROXIMITY, not an enumerated connector list: enumerating is what kept
+    # losing (`to 3.4.6`, `version 3.4.6`, `at v3.4.6` each graded green while
+    # `at 3.4.6` red). A dist name followed by an operator, or by a word that can
+    # only introduce a version, plus an optional `v`, is a restated pin.
+    rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\b(?:at|to|version)\s+)?"
+    rf"v?(?P<version>{_VERSION_TOKEN})",
     re.IGNORECASE,
 )
 
@@ -906,6 +933,29 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     assert _pin_defects("3.4.10", "3.4.10", declared={}, texts=rule_sentence) == [], (
         "the widened marker reds on the RULE sentence, which stays true in both states"
     )
+    # The OPEN window grades presence AND staleness: a literal that matches
+    # NEITHER live pin is the number the hand-edits of a days-long window leave
+    # behind, and a presence-only arm certified it clean for the whole window.
+    extra_literal = {
+        **opened,
+        DOCS_SPLIT: opened[DOCS_SPLIT] + " (previously `fastmcp-slim[client]==3.4.9`)",
+    }
+    assert any(
+        "STALE PAIR IN" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=extra_literal)
+    ), "an open window accepted a literal that is neither side's live pin"
+    # ...and the parity arms are CASE-insensitive like the wider scanner: a correct
+    # pair spelled `FastMCP==3.4.6` is a TRUE sentence and must not red.
+    for spelled_dist in ("FastMCP==3.4.6", "FASTMCP==3.4.6"):
+        upper = {
+            **opened,
+            CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT].replace("fastmcp==3.4.6", spelled_dist),
+            DOCS_SPLIT: opened[DOCS_SPLIT].replace("fastmcp==3.4.6", spelled_dist),
+        }
+        assert _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=upper) == [], (
+            f"a correct pair spelled `{spelled_dist}` was red — the parity scanner is "
+            "case-sensitive while its wider sibling is not"
+        )
     # The `==`-only refusal is what makes the comparison meaningful: with a range
     # accepted, `>=3.4.10` vs `>=3.4.10` would certify a parity that does not exist.
     ranged = tmp_path / "pyproject.toml"
@@ -1035,6 +1085,9 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     # pin restated in another spelling (`>=`, `at`) grades green after the close.
     for other_form in (
         "it still pins `fastmcp-slim` at 3.4.6",
+        "it still pins `fastmcp-slim` to 3.4.6",
+        "`fastmcp-slim` version 3.4.6",
+        "pins `fastmcp-slim` at v3.4.6",
         "`fastmcp>=3.4.6`",
         "`fastmcp-slim~=3.4.6`",
     ):
