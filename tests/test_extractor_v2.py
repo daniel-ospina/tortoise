@@ -1480,47 +1480,54 @@ class TestS3:
         assert v2._fts_rows(sdk, "object", "q", limit=3) == []
 
     def test_turn_echo_drop_never_exceeds_the_limit(self, monkeypatch):
-        """The prior set is never wider than the leg's DECLARED window — the
+        """NO SINGLE QUERY's contribution exceeds the leg's DECLARED window — the
         callee truncates to the requested window and the extractor adds no rows.
+
+        ⛔ The bound is PER QUERY, not on the union, and the difference is the
+        whole safety case of #14691: ``search_graph`` returns
+        ``list(results["points"].values())`` — the UNION of every query — and
+        ``classify_consolidation`` reads exactly that. Saying "the prior set is
+        never wider than the window" would be false for the union and would let a
+        later lane believe the classifier is capped at 40 rows when it is not.
 
         ⛔ #14691: the point leg declares ``_POINT_PRIOR_WINDOW`` (#4509's own
         deferred lever). The bound this pins is unchanged in kind — the extractor
-        still adds nothing of its own — so the assertion is written against the
-        window the leg actually asks for, not a hardcoded 3.
+        still adds nothing of its own.
 
         FALSIFIER — value: the mock deliberately IGNORES ``limit`` and offers
         MORE rows than the window (``2 × _POINT_PRIOR_WINDOW``, so the fixture is
-        never a CEILING on the constant), so the extractor's OWN cut inside
-        ``_fts_rows`` (``if limit > 0 and len(out) >= limit: break``) is the
-        binding constraint — not a cut the fixture already applied on the
-        extractor's behalf. A caller-side over-fetch, or an implementation that
-        kept every row the SDK returned, yields ``2 ×`` the window and fails.
+        never a CEILING on the constant), and gives each query DISTINCT ids, so
+        the union cannot collapse onto one window. Each query must contribute
+        exactly the window and no more; a caller-side over-fetch, or an
+        implementation that kept every row the SDK returned, yields ``2 ×`` the
+        window per query and fails.
         """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
         class MockSDK:
+            def __init__(self) -> None:
+                self.point_queries = 0
+
             def _tortoise_fts_query(self, query, *, entity_type, limit=3,
                                    include_terminal=False,
                                    exclude_turn_echo_session=None, **_ignored):
                 if entity_type != "point":
                     return []
+                self.point_queries += 1
                 # ⛔ NO ``rows[:limit]`` here: the callee's own truncation must
                 # not mask the extractor's — and the offer scales with the
-                # window, so the fixture is never a CEILING on the constant
-                # (a fixed 96 would fail a legitimate move to 120 for a fixture
-                # reason).
-                return [{"id": f"pt_{i}", "content": f"claim {i}",
-                         "point_kind": "statement"}
+                # window, so the fixture is never a CEILING on the constant.
+                # Ids are DISTINCT per query so the union is a real union.
+                return [{"id": f"pt_{self.point_queries}_{i}",
+                         "content": f"claim {i}", "point_kind": "statement"}
                         for i in range(v2._POINT_PRIOR_WINDOW * 2)]
 
-        res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        # ``2 * _POINT_PRIOR_WINDOW`` offered by the callee, the declared window
-        # is the cut: exactly that many rows, and nothing the extractor added of
-        # its own. ⛔ No second, hardcoded ceiling here: a `< 96` line would be
-        # dead weight under every mutant of this diff (the callee offers 80) AND
-        # would fail a legitimate move of the constant to ≥ 48 for a fixture
-        # reason — the two things the fixture's own comment says it avoids.
-        assert len(res["points"]) == v2._POINT_PRIOR_WINDOW
+        sdk = MockSDK()
+        res = v2.search_graph(sdk, S2_FIXTURE, "STORY", session_id="s1")
+        assert sdk.point_queries >= 1, "no point query ran"
+        # Per query the cut is the declared window; the UNION is that × the
+        # queries that ran — unbounded, which is what the classifier reads.
+        assert len(res["points"]) == v2._POINT_PRIOR_WINDOW * sdk.point_queries
 
     def test_point_render_is_round_robin_across_the_queries(self, monkeypatch):
         """#14691 round 3 — the S4 prompt's points section is a SHARE of every

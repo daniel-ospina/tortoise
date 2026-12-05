@@ -40,7 +40,12 @@ ingest receipt, the score, and `claim-priors.json` — the decomposition produce
    invalid"*), and the credential the first after run used was in that lane's shell environment, not
    on disk. **A clean after run therefore needs the extraction credential**; nothing in this PR
    depends on obtaining it.
-3. **Consequence:** the change in this PR is justified by **§3 only** — a *deterministic* measurement
+3. **Both sides are re-derivable from this directory.** `before/` and `after/` each carry the ingest
+   receipt, the readback, the score and the probe's decomposition (the `before/readback.json` was missing
+   from an earlier revision of this bundle, which made §1's before column — whose T3/T4 legs are
+   door-derived — unreproducible). Re-running `score_t1_t5.py` over the committed `before/` artifacts
+   reproduces **identical verdicts**; only the `provenance` block differs, by run path.
+4. **Consequence:** the change in this PR is justified by **§3 only** — a *deterministic* measurement
    of the capture path's own query, re-derived from the committed receipt + graph. **No run-to-run
    count in §1 or §2 is attributable to this diff**, and none is claimed to be.
 
@@ -141,7 +146,7 @@ the graph.
   above 40 are provably never rendered there.
 - Comments beside the pin (§2) record *why* the boundary is not touched, so the next lane does not
   re-derive it. Nothing marks a prior attempt as reverted in this branch: the code change is one commit
-  (plus the review-fix commits), and the reverted attempts exist only in this lane's history, not in
+  (plus three review-fix commits), and the reverted attempts exist only in this lane's history, not in
   the tree.
 - The points section of the S4 prompt is rendered **round-robin across the point queries**
   (`_round_robin_points`), so one query's wide window cannot starve the other queries' priors out of
@@ -169,13 +174,15 @@ the graph.
 
 1. **Wider candidate net → memory-loss direction.** Per D12/O4 a wrong fold is worse than a wrong
    keep, and this change admits more pairs to the fold guards. **The criterion and both guards are
-   unchanged, but selection is max-overlap over the whole union** (`best_update`
-   `extractor_v2.py:9487`, `best_noop` `:9511`/`:9517`), so the change does more than admit *new* pairs: it can **re-target**
+   unchanged, but selection is max-overlap over the whole union** (`best_update` /
+   `best_noop` in `extractor_v2.classify_consolidation` — cited by symbol, not line, because these
+   numbers have drifted twice under review edits), so the change does more than admit *new* pairs: it can **re-target**
    a fold — and, in the UPDATE arm, the point that gets **superseded/retired** — for a claim that
    already had a qualifying candidate at 3 rows (the band prior sat outside the 3-row window for **27**
    of the 30 on the before side — `before/claim-priors.json` `window_recall["3"] = 3` of
    `window_recall_of = 30`, the same figure §3's table carries; `16` is the *other* §2 population,
-   *created, no pass-1 claim above the band*), so re-targeting is the ordinary case, not the corner). Both guards are
+   *created, no pass-1 claim above the band* — and 16 of those 27 become reachable at 40 rows
+   (19 − 3), so re-targeting is the ordinary case, not the corner). Both guards are
    re-evaluated for the new winner, and **neither the re-targeting frequency nor its correctness is
    measured**. §3's band population says 2 of the 22 carry verdict `none`; how many of those two the
    40-row window actually returns is **not recorded** (the probe counts recall per window, not per
@@ -187,8 +194,12 @@ the graph.
 3. **Prompt composition — FIXED in this PR (#14691 round 3).** Rows accumulate query-major and were
    rendered as `search["points"][:40]`, so one query's 40 rows filled the rendered section and starved
    every later query's priors out of the text the S4 gap reviewer sees. That was not a corner: with
-   `max_queries=15` and the object/event legs consuming the budget first, **ten of the twelve captures
-   on each side leave ≥2 point queries to run** (receipt `stats.step_witness.map.items` per capture),
+   `max_queries=15` and the object/event legs consuming the budget first, the point leg only ever gets
+   the remainder. ⛔ That remainder is **inferred, not persisted**: the receipt records only the TOTAL
+   (`stats.step_witness.search.queries_run` = 15 in all twelve captures); the per-leg split is computed
+   (`query_coverage`) but never written. Inferring it from `stats.step_witness.map.items` (entities +
+   events are queried before points), **ten of the twelve before captures and nine of the twelve after
+   leave ≥2 point queries to run**,
    and three of S4's output rules read those rows (*"a point that already exists → lifecycle
    unchanged"*, *"when the search results contain the superseded item, emit `supersedes`"*, *"never
    invent an id … copy from the search results only"*). The render is now a **round-robin slice across
@@ -212,7 +223,8 @@ the graph.
    did not move materially. Two different clocks are in the receipts and both are quoted so neither can
    be read as the other: **wall `ack_seconds`** 10.53–17.80 s before → 10.29–20.05 s after (slowest
    document 17.80 s → 20.05 s); **extractor `stats.elapsed_s`** 9.4–15.9 s before → 9.5–17.8 s after.
-   **A production-sized graph is untested.**
+   ⛔ The after sample did **LESS work** (one capture landed 1 of its 6 points), so these figures are
+   **optimistic**. **A production-sized graph is untested.**
 5. **A failed capture is itself a product defect.** The doc-04 `WriteNotLandedError` (§0.1) is a
    journal-append failure that discarded five points, on a capture whose **harness** row reads
    `ok:true` while its **payload** reads `result.ok:false`/`partial` (both committed in

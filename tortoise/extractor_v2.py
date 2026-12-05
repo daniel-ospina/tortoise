@@ -3782,8 +3782,10 @@ def _round_robin_points(search: dict, cap: int = 40) -> list[dict]:
     asking about. That was invisible while every leg asked for 3 rows (the union
     of ~3·N queries was shorter than 40, so the slice never bound); with the
     point leg reading ``_POINT_PRIOR_WINDOW`` (40) the first query alone fills
-    the slice, and ten of the twelve measured captures leave ≥2 point queries to
-    run — so the starvation is the ordinary case, not a corner.
+    the slice, and in most measured captures the point leg still gets ≥2 queries
+    (inferred from `stats.step_witness.map.items`: entities + events are queried
+    before points — ten of twelve on the before side) — so the starvation is the
+    ordinary case, not a corner.
 
     ``search_graph`` records ``point_query_groups`` (ids per query, run order).
     Walking those groups one row at a time keeps every query's BEST rows in the
@@ -7299,10 +7301,15 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: ``_valid_time_rerank=False``, the capture's own session excluded) at several
 #: widths: of the claims that DO have a prior at the committed
 #: ``NOOP_MIN_OVERLAP`` band, the query returned that prior at **3 rows in 3 of
-#: 30 cases**, at 10 rows in 6, at **40 rows in 19**, at 120 in 27. The classifier
-#: that decides NOOP/ATTACH_SOURCE therefore almost never SAW the claim it was
-#: supposed to compare against. The window, not the band, was the RETRIEVAL half
-#: of the blocker.
+#: 30 cases**, at 10 rows in 6, at **40 rows in 19**, at 120 in 27.
+#: ⛔ That is the leg's SINGLE per-claim query. The classifier is handed the UNION
+#: of every point query the capture ran — ``>=`` this column on that axis, and NOT
+#: measured (REPORT §3). The point leg also runs LAST: ``_derive_queries``' dict
+#: order is object/event/point and the shared ``max_queries`` budget ``break``s on
+#: exhaustion, with ``queries_run`` = 15/15 in all twelve measured captures — so
+#: for a claim whose own prior query never ran, NO window width helps. The window,
+#: not the band, was the RETRIEVAL half of the blocker; this does not remove the
+#: budget half.
 #:
 #: ⛔ WHAT THIS DOES NOT BOUND — read before assuming the fold is safe. The
 #: classifier is handed ``search["points"]``, the FULL union of every row the
@@ -7328,21 +7335,15 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: LESS work (one capture landed 1 of 6 points), so those numbers are optimistic.
 #: A production-sized graph is UNTESTED.
 #:
-#: ⛔ NOT BOUNDED BY THIS CONSTANT — the point leg runs LAST. The derived queries
-#: are iterated object -> event -> point (``_derive_queries``' dict order, above)
-#: and the shared ``max_queries`` budget ``break``s the loop on exhaustion, so a
-#: capture that spends the budget on object/event queries issues FEWER point
-#: queries — and `queries_run` was 15/15 in all twelve measured captures. For a
-#: claim whose own prior query never ran, no window width helps.
-#:
 #: The PROMPT does not grow past ``_render_search_results``'s existing 40-row cap
 #: for points — and the render is a ROUND-ROBIN slice across the point queries
 #: (``_round_robin_points``, #14691 round 3), so each query keeps its best rows
 #: instead of the first query filling the section. That matters because the
 #: union is query-major and one wide window is enough to fill a 40-row prefix:
-#: ten of the twelve measured captures leave ≥2 point queries to run, so a
-#: prefix slice would have shown S4 ONE claim's neighbourhood and nothing about
-#: the others — losing the very rows three of S4's output rules read ("a point
+#: most measured captures still leave ≥2 point queries to run (inferred from
+#: `stats.step_witness.map.items` — entities + events are queried before points;
+#: ten of twelve on the before side), so a prefix slice would have shown S4 ONE
+#: claim's neighbourhood and nothing about the others — losing the very rows three of S4's output rules read ("a point
 #: that already exists → lifecycle unchanged", "copy the superseded id from the
 #: search results", "never invent an id"). The render narrowing touches the
 #: PROMPT only; the fold decision still reads the full union above.
