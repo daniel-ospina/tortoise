@@ -160,10 +160,13 @@ tests assert COUNTS and IDS rather than "no error":
   all-zero counts, so an empty bundle proved nothing. Three of the four now assert
   counts and ids, and read the write back; the ``ingest`` case LEFT THIS FILE WITH
   ITS DOOR — `#14919` / `#15164` ARCHIVED `tortoise_ingest` (removed, not retired
-  forward) once the REST route it needed existed, and what replaced it is measured
-  in ``tests/test_11609_door_retirement.py``
-  (``TestTheDroppedDoorsDestinationIsMeasured``) plus the receipt assertions in
+  forward) once the REST route it needed existed, so it is not live and is outside
+  this file's population. What replaced it is measured in
+  ``tests/test_11609_door_retirement.py``
+  (``TestTheDroppedDoorsDestinationIsMeasured``) plus the receipt and
+  write→readback assertions in
   ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``.
+
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
