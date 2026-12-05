@@ -107,8 +107,10 @@ runs:
         #
         # ⛔ #15284: `PIP_CONSTRAINT` is a SINGLE value and the line below OVERWRITES it,
         # so a constraint the WORKFLOW exported (`.github/pip-constraints.txt`) would be
-        # silently dropped — in exactly the jobs that use this action (`test`,
-        # `test-slow`, `test-concurrency-falkor`, `test-carve-out`), i.e. the legs whose
+        # silently dropped — in the jobs that use this action (NINE on this tree, five of
+        # them in the exporting workflows: python-ci.yml's `test`, `test-slow`,
+        # `test-concurrency-falkor`, `test-carve-out`, `test-d14-hosted-api`, plus
+        # post-merge-validation's `validate` and three eval/perf jobs), i.e. the legs whose
         # pip prefix must not float `fastapi`/`opentelemetry-api`. MERGE the inherited
         # file in instead of replacing it, and refuse rather than drop it when the
         # inherited path cannot be read: a constraint that vanishes without a red is
@@ -129,8 +131,12 @@ runs:
             exit 1
           fi
           # `awk` rather than `cat` so a RE-INVOCATION's own torch pin is replaced instead of
-          # duplicated. Both a read and a write of the INHERITED path are refused together when
-          # that path IS the output (the truncation above would have emptied it).
+          # duplicated. A re-entry whose `PIP_CONSTRAINT` IS this action's own output is the
+          # normal second-call shape (`tests/test_install_cpu_torch_constraint_15284.py` drives
+          # it), and it works because the inherited content is copied into `${constraint}.inherited`
+          # BEFORE anything is truncated — the only truncation is `: > "$inherited"`, on the
+          # sibling, never on the file being read. The refusal below covers an inherited path that
+          # does NOT exist or cannot be read; it is not a refusal of reading the output.
           awk '/^torch==/ { next } { print }' "${PIP_CONSTRAINT}" >> "$inherited"
         fi
         printf 'torch==%s+cpu\n' "$pin" >> "$inherited"
