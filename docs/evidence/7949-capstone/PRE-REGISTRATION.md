@@ -412,7 +412,7 @@ environments are recorded in the evidence log:
   to `tortoise/value_gate.py`'s `resolve_enabled`, whose **absent ⇒ ON** default `#10996` requires
   (`is_truthy("1" if raw is None else raw)`), and `:15605` ORs the result into `vet_enabled` — so
   leaving `TORTOISE_VALUE_GATE` unset would ARM the S2.2 VET pass and make the CONTROL the
-  treatment (the ⚠️ note in §3 above says the same at this head). Absent
+  treatment (the ⚠️ note in §1.6 above says the same at this head). Absent
   `TORTOISE_S2_DECISION_SEAM` is #5087's typed-decision seam; setting it arms S2.2 unconditionally
   because it IS the arbiter.
 - **TREATMENT (after):** the selection arm as the capstone run configures it. Whatever seam the epic
@@ -3665,7 +3665,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 > ⛔ **Superseded for the merged tree by §10.49.** The numbers below are the head §10.48 names.
 > `#14691` (`#15324`) then inserted net `+188` into the SAME file across twelve hunks whose first
 > sits at old `:2971` and whose last ends at old `:9062`, so the whole derivation this entry made
-> moved once more (cumulative: `+1` above old `:2971` through `+188` above old `:9057`). §10.49
+> moved once more (cumulative: `+1` from old `:2979` through `+188` from old `:9063`). §10.49
 > carries the merged tree's numbers;
 > do not read this entry's as live, and do not treat its `+6` band as a delta you can re-apply.
 
@@ -3794,7 +3794,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   treatment, not the control. Corrected in place (a description of the arm, not a §3.1 machine-parsed
   criterion cell, so striking through would only break the reader) to: `TORTOISE_VET` and
   `TORTOISE_CLASSIFY_LATER` absent, **`TORTOISE_VALUE_GATE=0`**, `TORTOISE_S2_DECISION_SEAM` absent —
-  which is what §3's own "What the acceptance run arms" already said. Reason: the registered control
+  which is what §1.6's "What the acceptance run arms" already said. Reason: the registered control
   condition must actually be the control.
 - **What moved: cites, plus that one §3 arm-description correction — and no criterion value.** No
   metric, denominator, threshold, class set, corpus pin, split or salience pin is touched; §1–§9's
