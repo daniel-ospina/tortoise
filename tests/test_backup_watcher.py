@@ -3630,3 +3630,77 @@ def test_watcher_a_returning_org_is_not_redeparted_by_the_next_census_blip():
         "one blind poll after a certified census named the org must not re-depart "
         "it — the revocation is a memory fact, not a single-poll yield")
     assert status["per_team"]["team_a"] == "stale"
+
+
+def test_watcher_a_census_blip_does_not_revoke_the_departed_memory():
+    """#15104 review round 3 — the revocation's own guard, which nothing pinned.
+
+    Revocation is `elif census_confirmed:` in `_poll_inner`: only a census that
+    was READ may subtract a named org from the departed memory. Drop that guard
+    and an UNCONFIRMED poll subtracts `orgs` — which on a blip is the last-known
+    `per_team`, and on an R2-HEALTHY blip that surface still carries the departed
+    keys. The cohort's memory is wiped, the next poll re-derives an AGE claim for
+    a population that can never be refreshed, and the watcher re-files a
+    per-tenant STALE for each — the ~63-file-per-blip churn the memory exists to
+    prevent, reintroduced by the fix for it.
+
+    Caught by mutation: replacing the guard with `elif True:` leaves the whole
+    suite green and reddens only this test."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)   # a DEPARTED org's permanently-old pool
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()
+    w._orgs = lambda: ["team_live"]
+    w.poll()                                    # absence #1
+    assert w.poll()["per_team"]["team_a"] == "departed"   # absence #2 -> certified
+
+    def _boom():
+        raise RuntimeError("control plane unreadable")
+
+    # TWO consecutive census blips, R2 HEALTHY — so the departing key is still on
+    # the `per_team` surface an unguarded prune would subtract from.
+    w._orgs = _boom
+    assert w.poll()["per_team"]["team_a"] == "departed"
+    status = w.poll()
+    assert status["per_team"]["team_a"] == "departed", (
+        "a blip is not evidence that revokes a certified departure — if the memory "
+        "were cleared here, the cohort re-derives ages and re-files per tenant")
+    assert status["departed_carried"] is True
+    assert not any("team_a" in t for t in ch.issues.values()), (
+        "no per-tenant STALE may be filed for a carried departure")
+
+
+def test_watcher_a_foreign_census_never_seeds_the_two_reading_reference():
+    """#15104 review round 3 — the OTHER half of the reference guard, unpinned.
+
+    `_prev_poll_census` may advance only from a census that shares an id with the
+    pool. The empty-census test above cannot pin that clause (an empty list is
+    falsy, so it declines to advance with or without the overlap test — it is a
+    no-op against that mutant). The FOREIGN shape is where it bites: let a census
+    that describes some other population become the reference, and the NEXT poll
+    reads a normal census as "absent twice" because the live org is absent from
+    the foreign reference. The org is then DEPARTED on its FIRST real absence —
+    one reading silencing a live DR alarm, the exact outcome #15104 forbids.
+
+    Caught by mutation: dropping the overlap test (`if orgs and (set(orgs) &
+    set(r2_orgs)):` -> `if orgs:`) leaves every other test green."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)   # stale, live org
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()                                  # reference established from a real census
+
+    w._orgs = lambda: ["some_other_population"]   # certified, but FOREIGN
+    w.poll()
+
+    w._orgs = lambda: ["team_live"]               # team_a absent for the FIRST time
+    assert w.poll()["per_team"]["team_a"] == "stale", (
+        "a foreign census must not become the reference: it would make this FIRST "
+        "absence read as a second one and depart a live org off a single reading")
