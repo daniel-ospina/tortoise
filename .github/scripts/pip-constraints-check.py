@@ -669,6 +669,18 @@ def _run_bodies(
     actions are resolved against `repo_root` (a `uses:` that is not a local path is a pinned remote
     action this gate cannot read, and is left alone). The returned third element names the action a
     body came from, so `_MERGING_ACTIONS` can allow the one legitimate writer.
+
+    ⛔ BOTH METADATA FILENAMES, because GitHub accepts EITHER (`action.yml` or `action.yaml`) and
+    this gate resolved only the first — which made a whole class of shadow INVISIBLE rather than
+    refused. Measured (#15284, round 25 review, P2): one composite action whose `run:` writes
+    `PIP_CONSTRAINT` to `$GITHUB_ENV`, identical bytes, exits 0 as `action.yaml` and names the
+    divergence as `action.yml`. That is a FALSE PASS over the property
+    `_MERGING_ACTIONS`' comment states as a guarantee ("Any OTHER local action that writes the
+    variable is a shadow, and is refused"), so the filename is not a spelling detail here: a
+    fail-open that a one-character rename selects is the class this gate exists to close.
+    GitHub's own order is honoured — `action.yml` is read first, and `action.yaml` is tried only
+    when it is absent — because the platform refuses a directory carrying both, and preferring the
+    first keeps this gate's answer identical to the platform's on every tree it can be given.
     """
     bodies: list[tuple[str, str, str | None]] = []
     for job_name, job in (workflow.get("jobs") or {}).items():
@@ -686,8 +698,8 @@ def _run_bodies(
                 continue
             action_dir = Path(uses[2:].rstrip("/"))
             if repo_root is not None:
-                manifest = repo_root / action_dir / "action.yml"
-                if manifest.is_file():
+                manifest = _action_manifest(repo_root / action_dir)
+                if manifest is not None:
                     try:
                         parsed = yaml.safe_load(manifest.read_text(encoding="utf-8"))
                     except (yaml.YAMLError, OSError):
@@ -696,6 +708,23 @@ def _run_bodies(
                         if isinstance(inner, dict) and isinstance(inner.get("run"), str):
                             bodies.append((where, inner["run"], action_dir.as_posix()))
     return bodies
+
+
+def _action_manifest(action_dir: Path) -> Path | None:
+    """The local action's metadata file, in GitHub's order, or None when it carries neither.
+
+    GitHub reads `action.yml` and accepts `action.yaml`; a directory carrying both is refused by
+    the platform, so "first that exists" is unambiguous on every tree this gate can be handed.
+    Returning None (rather than raising) is deliberate and is NOT a fail-open on its own: a `uses:`
+    naming a directory with no metadata cannot run in CI at all, so there is no shadow to miss —
+    the check that would matter is `tests/test_pip_constraints_gate.py`'s, which pins both spellings
+    through this function.
+    """
+    for name in ("action.yml", "action.yaml"):
+        candidate = action_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _env_scopes(workflow: dict) -> list[tuple[str, dict]]:
