@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -347,21 +348,27 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     batch that re-matched them). Naming a version — or asserting the pins are
     equal — is what keeps going stale across the next bump.
     """
-    declared = [
-        (n, line) for n, line in enumerate(
-            (REPO_ROOT / _PIN_REQUIREMENT).read_text(encoding="utf-8").splitlines(), 1)
-        if _PIN_LITERAL.search(line)
-    ]
-    assert declared, (
+    text = (REPO_ROOT / _PIN_REQUIREMENT).read_text(encoding="utf-8")
+    declared = tomllib.loads(text).get("project", {}).get("dependencies") or []
+    required = [hit for dep in declared for hit in _PIN_LITERAL.findall(dep)]
+    assert required, (
         f"{_PIN_REQUIREMENT} declares no `fastmcp…==X.Y.Z` requirement — this guard "
         "would be vacuous, and the client dist would ship with no protocol pin at all"
     )
-    for n, line in declared:
-        assert line.lstrip().startswith('"'), (
-            f"{_PIN_REQUIREMENT}:{n} restates the pin outside its requirement line "
-            f"({line.strip()!r}). A comment copy is never updated by a dependency "
-            "tool, so the next bump leaves a false statement in the tree (#15310)"
-        )
+    # ⛔ Compare the PARSED requirement against the RAW file, never the SHAPE of a line.
+    # The invariant is "the literal appears only in `[project].dependencies`"; asserting
+    # that its line starts with a quote instead would RED a legitimate reformatting of
+    # the array (one line rather than one-per-line) and report it as a prose copy that
+    # does not exist — a false red with a false diagnosis, which is worse than no guard.
+    seen = [hit for line in text.splitlines() for hit in _PIN_LITERAL.findall(line)]
+    stray = list(seen)
+    for hit in required:
+        stray.remove(hit)
+    assert not stray, (
+        f"{_PIN_REQUIREMENT} restates the pin outside `[project].dependencies`: "
+        f"{stray}. A copy in a comment is never updated by a dependency tool, so the "
+        "next bump leaves a false statement in the tree (#15310)"
+    )
 
     restated = [
         f"{rel}:{n}: {line.strip()}"

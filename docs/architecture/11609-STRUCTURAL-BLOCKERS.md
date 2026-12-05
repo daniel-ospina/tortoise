@@ -109,9 +109,12 @@ Two independent reads agree — the pinned FastMCP source and a live probe.
 `fastmcp` is a **pinned dependency**, not vendored — the requirement is declared once,
 in the root `pyproject.toml` (`uv.lock` and the generated `requirements.txt` are
 derived from it) — so a line-numbered citation drifts on every bump. Cite the METHOD,
-not the line: `fastmcp.tools.base.Tool.convert_result` (measured identical in the
-3.x and 4.x sources; only the line address moved — `:357` under fastmcp 3, `:537`
-under 4.2.6 — which is the drift this note exists to stop repeating):
+not the line: `fastmcp.tools.base.Tool.convert_result`. The wrap-selection BLOCK
+quoted below is byte-identical in the 3.x and 4.x sources and only its address moved
+(`:357-369` under fastmcp 3, `:537-549` under 4.2.6), which is the drift this note
+exists to stop repeating — ⛔ the METHOD around it is NOT identical (4.x adds the
+`is_content_result` computation and the prefab passthrough), so cite the method and
+quote the block, never claim the method is unchanged:
 
 ```python
 if self.output_schema is None:            # <- `-> Any` lands here
@@ -151,7 +154,8 @@ NOTHING for the `object`-annotated form, whose `result` is `{}` (the `type: obje
 schema — which the table's compressed rendering omits — is the schema's own top level, not
 `result`'s), and (iv) a wrapped result stamps the `_meta` marker
 `{"fastmcp":{"wrap_result":true}}`, where the arms S1 would change stamp **no `_meta`**
-(`fastmcp/tools/base.py:368`; both arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
+(`Tool.convert_result`'s `meta=` argument — the same method cited above, not a line; both
+arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
 ⛔ Not a universal "the containers stamp none": `tortoise_graph_overview`'s row-section
 arms already stamp it by hand (`_row_section_envelope`, `mcp_server.py:7806`/`:7842`, #10085),
 so THIS fact's delta is its dict arms plus the other five containers — not the
