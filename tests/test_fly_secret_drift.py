@@ -3780,7 +3780,7 @@ def _cite_tree(
     the day that line is legitimately reworded — shortening the diagnostic `echo`,
     switching a from-import to a dotted call — while the gate it probes still works.
     That is a false red for a design improvement, which is exactly what the repo's
-    test rule refuses. `_with_line` below is how a probe states its own rotted span.
+    test rule refuses. `_with_lines` below is how a probe states its own rotted span.
     """
     root = tmp_path / "repo"
     (root / "tortoise").mkdir(parents=True, exist_ok=True)
@@ -3794,6 +3794,35 @@ def _cite_tree(
             override if override is not None else (REPO_ROOT / rel).read_text()
         )
     return root
+
+
+def _rot_statement(text: str, line_no: int, statement: str) -> str:
+    """`text` with the whole STATEMENT on `line_no` replaced, SAME line count.
+
+    WHY NOT `_with_lines`: replacing ONE line assumes the read is one line. A
+    legitimate re-wrap of the same call, or a `try:`/`except` around it, makes a
+    single-line replacement leave the remainder of the original statement behind --
+    an `IndentationError`, i.e. the probe false-REDS on a design improvement while the
+    gate is correct (#15344 review round 11, measured). Rotting the enclosing statement
+    follows the shape.
+
+    The replacement carries the ORIGINAL indentation and the span is padded with blank
+    lines, so every other cite in the runbook list keeps its line number.
+    """
+    lines = text.splitlines()
+    tree = ast.parse(text)
+    inside = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.stmt)
+        and node.lineno <= line_no <= (node.end_lineno or node.lineno)
+    ]
+    assert inside, f"no statement encloses line {line_no}"
+    stmt = min(inside, key=lambda n: (n.end_lineno or n.lineno) - n.lineno)
+    lo, hi = stmt.lineno, stmt.end_lineno or stmt.lineno
+    first = lines[lo - 1]
+    indent = first[: len(first) - len(first.lstrip())]
+    lines[lo - 1:hi] = [indent + statement] + [""] * (hi - lo)
+    return "\n".join(lines) + "\n"
 
 
 def _with_lines(text: str, lo: int, hi: int, replacement: str) -> str:
@@ -3908,11 +3937,27 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
         "probe would be vacuous, and the runbook sentence must be re-derived"
     )
     read_ln = min(read_lines)
-    mutant = _with_lines(real, read_ln, read_ln, "    return True  # no longer reads the flag")
+    mutant = _rot_statement(real, read_ln, "return True  # no longer reads the flag")
     assert len(mutant.splitlines()) == len(real.splitlines()), (
         "the mutant must not shift lines, or it would red the OTHER cites and prove "
         "nothing about the resolver rule"
     )
+    assert _flag_read_call_lines(mutant) & set(range(resolver_lo, resolver_hi + 1)) == set(), (
+        "the rotted resolver still shows a deciding read -- the probe would be vacuous"
+    )
+    # (2c) THE OVERLAP FORM ITSELF IS PINNED HERE. A cite that STARTS inside the
+    # resolver and ends PAST it still contains the read, so it passes -- and strict
+    # containment would red it. Without this, the guard can be narrowed back to
+    # containment with the whole file green (measured: 158 passed) while the comment
+    # above still publishes the overlap rule (#15344 review round 11).
+    overshooting = [
+        (fn, lo, resolver_hi + 1, sym) if (fn, lo) == ("embeddings.py", resolver_lo)
+        else (fn, lo, hi, sym)
+        for fn, lo, hi, sym in cites
+    ]
+    assert overshooting != cites, "the runbook no longer cites the resolver at its own start line"
+    _assert_every_citation_reads_the_flag(overshooting, "docs/infra-runbook.md")
+
     monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, mutant))
     with pytest.raises(AssertionError, match="DECIDES by passing the flag's name on"):
         _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
