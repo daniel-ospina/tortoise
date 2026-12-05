@@ -60,15 +60,22 @@
 #   (`.github/scripts/pip-constraints-check.py`, run from `manifest-integrity`)
 #   rather than silently diverging. A RANGE would re-introduce exactly the drift
 #   this file exists to stop.
-#   ⛔ CORRECTED (review round 30): an earlier cut of this paragraph gave the reason
-#   as "a future `fastapi` can raise its `opentelemetry-api` floor above ours and pip
-#   would then fail to resolve at all". That is not reproducible and is not why the
-#   second pin is here. Measured on the wheels: `fastapi==0.141.1` ships NO
-#   `fastapi/telemetry` module at all and declares no `opentelemetry` requirement
-#   (`pip download --no-deps fastapi==0.141.1` -> zero `telemetry` files, zero
-#   `Requires-Dist` naming opentelemetry), so the module that made the three-positional
-#   call cannot run from it — the `fastapi` pin alone removes the measured `TypeError`,
-#   and `opentelemetry-api` cannot re-break that pair from the other side.
+#   ⛔ CORRECTED AGAIN (review round 31) — the round-30 correction here was itself wrong, and it
+#   was wrong in the way this repo treats as the worst kind: it marked a TRUE statement as refuted.
+#   Round 30 claimed "a future `fastapi` can raise its `opentelemetry-api` floor above ours" was
+#   "not reproducible", on the evidence that `fastapi==0.141.1` declares no opentelemetry
+#   requirement. That evidence answers what the PINNED fastapi declares and says nothing about a
+#   FUTURE one. Measured on the wheels: `fastapi==0.165.1` (the floated version from #15284)
+#   declares `Requires-Dist: opentelemetry-api>=1.44.0` as a HARD requirement and ships
+#   `fastapi/telemetry/_asgi.py`; `fastapi==0.141.1` declares none and ships no `telemetry` module.
+#   So both statements hold, and they are about different configurations:
+#     * WITH `fastapi` pinned at 0.141.1 the measured `TypeError` cannot recur — the module that
+#       made the three-positional call does not exist in that wheel. The `fastapi` pin alone does
+#       that, and that is the pin this file's first paragraph is about.
+#     * WITH ONLY `opentelemetry-api` pinned, `fastapi` floats and every release brings its own
+#       `opentelemetry-api>=<floor>`; when that floor passes ours the install stops resolving
+#       entirely. That is the case the ORIGINAL sentence was describing, and it is real.
+#   Pinning BOTH is what makes the two independent: neither side can move the other.
 #   ⛔ AND THE SECOND PIN HAS A COST THIS FILE ACCEPTS RATHER THAN HIDES: it holds a
 #   package that is a FLOOR of others. `fastmcp-slim 4.2.7` (an extra of this tree's
 #   `mcp` dependency) requires `opentelemetry-api>=1.45.2`, so the next `fastmcp-slim`
