@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from packaging.version import InvalidVersion, Version
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLIENT_DIR = REPO_ROOT / "client"
@@ -360,18 +361,33 @@ SERVER_PROTOCOL_DIST = "fastmcp"
 # The LEVEL is part of the pattern for the same reason: dependabot sets no
 # `update-types`, so a 3.5.0 window is a MINOR one, and a marker hard-coded to
 # "patch" would refuse the only correct sentence.
-_WINDOW_WORDING: dict[Path, re.Pattern[str]] = {
-    # A near-synonym is the residue a close actually leaves ("the client is one
-    # patch AHEAD of the server" is the sentence this branch itself shipped for
-    # nine commits), so the marker reads the several spellings of ONE statement
-    # rather than one exact phrasing.
-    CLIENT_PYPROJECT: re.compile(
-        r"\b(?:they|the two|the client|the server) (?:is|are) one "
-        r"(?:patch|minor|major) (?:apart|ahead|behind)\b",
-        re.IGNORECASE,
+_WINDOW_WORDING: dict[Path, tuple[re.Pattern[str], ...]] = {
+    # The several spellings of ONE statement, and BOTH artifacts are graded against
+    # ALL of them: the patterns were once keyed one-per-artifact, so a close that
+    # rewrote the paragraph in the other file's phrasing ("one patch ahead" in the
+    # docs, "the state this doc was written against" in client/pyproject.toml) left
+    # a live window assertion ungraded. Near-synonyms are the residue a close
+    # actually leaves — "the client is one patch AHEAD of the server" is the
+    # sentence this branch itself shipped for nine commits.
+    CLIENT_PYPROJECT: (
+        re.compile(
+            r"\b(?:they|the two|the client|the server)\s+(?:is|are)\s+one\s+"
+            r"(?:patch|minor|major)\s+(?:apart|ahead|behind)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"the state this doc\s+(?:is|was)\s+written against", re.IGNORECASE
+        ),
     ),
-    DOCS_SPLIT: re.compile(
-        r"the state this doc (?:is|was) written against", re.IGNORECASE
+    DOCS_SPLIT: (
+        re.compile(
+            r"\b(?:they|the two|the client|the server)\s+(?:is|are)\s+one\s+"
+            r"(?:patch|minor|major)\s+(?:apart|ahead|behind)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"the state this doc\s+(?:is|was)\s+written against", re.IGNORECASE
+        ),
     ),
 }
 
@@ -403,7 +419,37 @@ _REQUIREMENT = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*"
     r"(?P<op>===|==|~=|!=|<=|>=|<|>)?\s*(?P<version>[^\s;,]*)$"
 )
-_VERSION = re.compile(r"^\d+(?:\.\d+)+$")
+# The CHARACTER SPAN of a version, not a decision about which spellings are equal:
+# `packaging.version.Version` decides equality. A trailing sentence period is left
+# unmatched (a separator must be followed by an alphanumeric), so `pins `X==3.4.6`.`
+# still reads as the literal plus its full stop.
+_VERSION_TOKEN = r"\d+(?:\.\d+)+(?:[-._+]?[A-Za-z0-9]+)*"
+
+_VERSION = re.compile(rf"{_VERSION_TOKEN}$")
+
+
+def _version_key(text: str) -> Version | None:
+    """`text` as a PEP 440 version, or None when it is not one."""
+    try:
+        return Version(text)
+    except InvalidVersion:
+        return None
+
+
+def _same_version(left: str, right: str) -> bool:
+    """True only when both parse and are the SAME PEP 440 version.
+
+    PEP 440 gives one version many spellings — `3.4.10-1` is `3.4.10.post1`,
+    `3.4.10_rc1` is `3.4.10rc1`, `3.4.10-ALPHA1` is `3.4.10a1` — so a hand-rolled
+    grammar that enumerates the forms keeps not enumerating one, and every missed
+    form certifies a stale pin CLEAN. Two cycles of review found four such forms
+    between them (`-1`, `-rc1`, `-alpha1`, `_post1`), which is the tell that the
+    grammar was the defect: compare through the canonical parser instead.
+
+    An unparseable value is never equal: "I cannot tell" is not "clean".
+    """
+    left_key, right_key = _version_key(left), _version_key(right)
+    return left_key is not None and right_key is not None and left_key == right_key
 
 
 def _requirement_for(path: Path, distribution: str) -> str:
@@ -433,7 +479,7 @@ def _exact_pin(path: Path, distribution: str) -> str:
     match = _REQUIREMENT.match(dependency.strip())
     assert match is not None  # _requirement_for only returns matching lines
     operator, version = match.group("op"), match.group("version")
-    assert operator == "==" and _VERSION.match(version or ""), (
+    assert operator == "==" and _version_key(version or "") is not None, (
         f"{path} declares `{distribution}` as {dependency!r}; the parity is "
         "compared on an EXACT `==` pin — a range makes the comparison "
         "meaningless and an unparseable pin would certify nothing"
@@ -447,7 +493,7 @@ _ISSUE_REF = re.compile(r"^#\d+$")
 def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[str]:
     """The window sentence must be present iff the pins actually differ."""
     defects = []
-    for path, marker in _WINDOW_WORDING.items():
+    for path, markers in _WINDOW_WORDING.items():
         text = texts.get(path)
         if text is None:
             defects.append(
@@ -455,16 +501,17 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
                 "window wording was not graded at all."
             )
             continue
-        if open_window and not marker.search(text):
+        found = next((marker for marker in markers if marker.search(text)), None)
+        if open_window and found is None:
             defects.append(
                 f"MISSING STAGED-ROLLOUT WORDING: the live pins differ, but {path} "
-                f"carries no `{marker.pattern}` clause — and a declared window must "
+                f"carries no `{markers[0].pattern}` clause — and a declared window must "
                 "also be stated where a reader looks."
             )
-        elif not open_window and marker.search(text):
+        elif not open_window and found is not None:
             defects.append(
                 f"STALE STAGED-ROLLOUT WORDING: the live pins are EQUAL, so the "
-                f"window is closed, but {path} still carries `{marker.pattern}`. "
+                f"window is closed, but {path} still carries `{found.pattern}`. "
                 "Delete the whole staged-rollout paragraph, including any version "
                 "literals in it, together with any _DECLARED_DESYNCS entry it "
                 "describes."
@@ -506,7 +553,7 @@ def _stale_prose_defects(client_version: str, texts: dict[Path, str]) -> list[st
     for path, text in texts.items():
         for match in _PROSE_PIN.finditer(text):
             stated_version = match.group("version")
-            if stated_version != client_version:
+            if not _same_version(stated_version, client_version):
                 defects.append(
                     f"STALE PROSE PIN IN {path}: it says `this file "
                     f"{stated_version}`, but the client pin is {client_version}. That "
@@ -548,7 +595,7 @@ def _stated_pair_defects(
         missing = [
             f"`{dist}=={version}`"
             for dist, version in required.get(path, live).items()
-            if version not in stated.get(dist, set())
+            if not any(_same_version(version, s) for s in stated.get(dist, set()))
         ]
         if path == CLIENT_PYPROJECT and not _PROSE_PIN.search(text):
             missing.append(f"`this file {client_version}`")
@@ -633,7 +680,7 @@ def _pin_defects(
                 {
                     match.group(0)
                     for match in _VERSION_LITERAL.finditer(rendered.get(path, ""))
-                    if match.group("version") != client_version
+                    if not _same_version(match.group("version"), client_version)
                 }
             )
             if stale_pair:
@@ -695,23 +742,19 @@ def _pin_defects(
 # One version grammar for every scanner: the literal form and the prose form
 # (`this file <version>`) must agree about where a version ENDS, or a pattern that
 # stopped at the digits reads `3.4.10rc1` as `3.4.10` and certifies a suffix clean.
-_VERSION_BODY = (
-    r"\d+(?:\.\d+)+(?:[A-Za-z]+\d*|[-._]?(?:post|dev)\d*|\+[A-Za-z0-9.]+)*"
-)
-
 _VERSION_LITERAL = re.compile(
     r"(?P<dist>fastmcp(?:-slim)?(?:\[[^\]]*\])?)\s*==\s*"
     # The suffix belongs to the version: `3.4.10rc1` / `3.4.10.post1` are NOT
     # `3.4.10`, and a pattern that stopped at the digits certified them equal. A
     # trailing sentence period is still left unmatched (`.` alone is not a suffix),
     # so `pins `fastmcp==3.4.6`.` reads as the literal and its full stop.
-    rf"(?P<version>{_VERSION_BODY})"
+    rf"(?P<version>{_VERSION_TOKEN})"
 )
 
 # The pair's PROSE half: `client/pyproject.toml`'s comment says which side leads
 # (`this file 3.4.10`), a number that no `dist==version` literal carries.
 _PROSE_PIN = re.compile(
-    rf"this\s+file\s+(?P<version>{_VERSION_BODY})", re.IGNORECASE
+    rf"this\s+file\s+(?P<version>{_VERSION_TOKEN})", re.IGNORECASE
 )
 
 # The PyPI long description must carry NO version at all, so this scan is WIDER
@@ -721,7 +764,7 @@ _PROSE_PIN = re.compile(
 _PYPI_PIN_MENTION = re.compile(
     rf"fastmcp(?:-slim)?(?:\[[^\]]*\])?[\s`]*"
     rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\bat\s+)"
-    rf"(?P<version>{_VERSION_BODY})",
+    rf"(?P<version>{_VERSION_TOKEN})",
     re.IGNORECASE,
 )
 
@@ -824,10 +867,38 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
             for d in _pin_defects("3.4.9", "3.4.9", declared={}, texts=half_closed)
         ), f"{stale} is not graded — the wording loop skipped it"
 
+    # Both artifacts are graded against EVERY marker: the patterns were once keyed
+    # one-per-artifact, so a close that rewrote the paragraph in the other file's
+    # phrasing left a live window assertion ungraded.
+    for wrong_file in (CLIENT_PYPROJECT, DOCS_SPLIT):
+        for phrasing in (
+            "at this commit the client is one patch AHEAD of the server",
+            "- **Staged rollout — the state this doc WAS written against.**",
+            "they are  one patch apart",
+        ):
+            spelled = {**closed, wrong_file: phrasing}
+            assert any(
+                "STALE STAGED-ROLLOUT WORDING" in d
+                for d in _pin_defects("3.4.9", "3.4.9", declared={}, texts=spelled)
+            ), f"{wrong_file} carrying {phrasing!r} was not graded"
+    # ...and a correct RULE sentence is not a window statement: this must stay green.
+    rule_sentence = {**closed, CLIENT_PYPROJECT: "# one can land a patch or a minor ahead of the other"}
+    assert _pin_defects("3.4.10", "3.4.10", declared={}, texts=rule_sentence) == [], (
+        "the widened marker reds on the RULE sentence, which stays true in both states"
+    )
     # The `==`-only refusal is what makes the comparison meaningful: with a range
     # accepted, `>=3.4.10` vs `>=3.4.10` would certify a parity that does not exist.
     ranged = tmp_path / "pyproject.toml"
     ranged.write_text('[project]\ndependencies = ["fastmcp>=3.4.10"]\n', encoding="utf-8")
+    # ...but an EXACT suffixed pin is not a range: `==3.4.10.post1` / `==3.4.10+local`
+    # are exact, and a grammar that refused them misdiagnosed a security-release pin
+    # as a range (the acceptance grammar must agree with the scan grammar).
+    for exact_suffixed in ("fastmcp==3.4.10.post1", "fastmcp==3.4.10+local"):
+        exact = tmp_path / "exact.toml"
+        exact.write_text(
+            f'[project]\ndependencies = ["{exact_suffixed}"]\n', encoding="utf-8"
+        )
+        assert _exact_pin(exact, "fastmcp") == exact_suffixed.split("==")[1]
     with pytest.raises(AssertionError, match="EXACT"):
         _exact_pin(ranged, "fastmcp")
 
@@ -919,12 +990,34 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     # ...including the PEP 440 spellings that a dots-only suffix grammar truncated
     # to the live version: `3.4.10_post1` / `3.4.10-dev1` / `3.4.10+local` are NOT
     # `3.4.10`, and reading them as equal certified exactly the stale pin.
-    for alt_spelling in ("3.4.10_post1", "3.4.10-dev1", "3.4.10+local"):
+    # Every PEP 440 spelling of a version that is NOT the bare live one must red:
+    # `3.4.10-1` IS `3.4.10.post1`, `3.4.10_rc1` IS `3.4.10rc1`, `3.4.10-ALPHA1` IS
+    # `3.4.10a1`. Two review cycles found four of these forms missing from a
+    # hand-rolled grammar before it was replaced by `packaging.version`, so the
+    # arm is asserted over the forms rather than over one of them.
+    for alt_spelling in (
+        "3.4.10_post1",
+        "3.4.10-dev1",
+        "3.4.10-1",
+        "3.4.10-rc1",
+        "3.4.10-alpha1",
+        "3.4.10+local",
+        "3.4.100",
+        "3.4.10rc1",
+        "3.4.10.post1+local",
+    ):
         near_pin = {**closed, DOCS_SPLIT: f"it still pins `fastmcp=={alt_spelling}` here"}
         assert any(
             "STALE PAIR IN" in d
             for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=near_pin)
         ), f"`fastmcp=={alt_spelling}` was read as the reconciled `fastmcp==3.4.10`"
+    # ...and the same spelling must red in the PROSE half (`this file 3.4.10-rc1`).
+    assert any(
+        "STALE PROSE PIN" in d
+        for d in _pin_defects(
+            "3.4.10", "3.4.10", declared={}, texts={**closed, CLIENT_PYPROJECT: "(this file 3.4.10-rc1)"}
+        )
+    ), "the prose arm read `this file 3.4.10-rc1` as the live `3.4.10`"
     # ...and in the client file, whose marker and numbers share one sentence:
     # clearing the STALE-WORDING red by rewording the phrase must not launder them.
     stale_client = {
