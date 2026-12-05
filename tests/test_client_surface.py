@@ -480,6 +480,33 @@ def _stated_pins(text: str) -> dict[str, set[str]]:
     return found
 
 
+def _stale_prose_defects(client_version: str, texts: dict[Path, str]) -> list[str]:
+    """Any `this file <version>` statement that is not the live client pin.
+
+    This is the pair's PROSE half: `client/pyproject.toml`'s comment says which
+    side leads (`this file 3.4.10`), and no `dist==version` literal carries that
+    number. It is graded in EVERY state, not only while the window is open,
+    because the close deletes the window wording with the entry but not
+    necessarily this number.
+
+    Compared as a WHOLE version: a substring test (`f"this file {live}" in text`)
+    read `this file 3.4.100` and `this file 3.4.10rc1` as the live `3.4.10` and
+    certified both clean — in exactly the forms the literal scanner exists to
+    catch.
+    """
+    defects = []
+    for path, text in texts.items():
+        for match in _PROSE_PIN.finditer(text):
+            stated_version = match.group("version")
+            if stated_version != client_version:
+                defects.append(
+                    f"STALE PROSE PIN IN {path}: it says `this file "
+                    f"{stated_version}`, but the client pin is {client_version}. That "
+                    "number is prose, so nothing else reds on it."
+                )
+    return defects
+
+
 def _stated_pair_defects(
     client_version: str, server_version: str, texts: dict[Path, str]
 ) -> list[str]:
@@ -491,11 +518,14 @@ def _stated_pair_defects(
     catch a stale pin. Direction is carried by the literals themselves, never by
     a sentence, so a reverse window costs nothing but this check.
 
-    Versions are compared through `_stated_pins`, i.e. the whole captured version
-    against the live one — never a prefix, a suffix or a substring.
+    Versions are compared through `_stated_pins` and `_PROSE_PIN`, i.e. the whole
+    captured version against the live one — never a prefix, a suffix or a
+    substring.
     """
     if client_version == server_version:
-        return []
+        # Still grade the prose half: the close deletes the window wording with the
+        # entry, but not necessarily this number.
+        return _stale_prose_defects(client_version, texts)
     live = {CLIENT_PROTOCOL_DIST: client_version, SERVER_PROTOCOL_DIST: server_version}
     # The client file's own client-pin literal IS its dependency line, so grading
     # it would certify the declaration (`_exact_pin` already does) and leave the
@@ -504,8 +534,7 @@ def _stated_pair_defects(
     # server pin its comment states. The docs declare no pin of their own, so both
     # literals there are prose.
     required = {CLIENT_PYPROJECT: {SERVER_PROTOCOL_DIST: server_version}}
-    prose = {CLIENT_PYPROJECT: f"this file {client_version}"}
-    defects = []
+    defects = _stale_prose_defects(client_version, texts)
     for path, text in texts.items():
         stated = _stated_pins(text)
         missing = [
@@ -513,8 +542,8 @@ def _stated_pair_defects(
             for dist, version in required.get(path, live).items()
             if version not in stated.get(dist, set())
         ]
-        if f"this file {client_version}" not in text and path in prose:
-            missing.append(f"`{prose[path]}`")
+        if path == CLIENT_PYPROJECT and not _PROSE_PIN.search(text):
+            missing.append(f"`this file {client_version}`")
         for literal in missing:
             defects.append(
                 f"WINDOW PAIR NOT STATED: the live pins are {client_version}/"
@@ -542,7 +571,7 @@ def _pypi_literal_defects(text: str) -> list[str]:
     return [
         f"PYPI PAGE RESTATES THE PIN: client/README.md carries {found}; it ships as "
         "the PyPI long description, so state the RULE there and let "
-        "docs/client-server-split.md §4 record the live pair."
+        "_DECLARED_DESYNCS in this file record the pair."
     ]
 
 
@@ -652,14 +681,23 @@ def _pin_defects(
 # PEP 508 permits whitespace around the operator, so spacing is part of the
 # match: a scanner that only saw the unspaced form would certify
 # `fastmcp == 3.4.6` clean.
+# One version grammar for every scanner: the literal form and the prose form
+# (`this file <version>`) must agree about where a version ENDS, or a pattern that
+# stopped at the digits reads `3.4.10rc1` as `3.4.10` and certifies a suffix clean.
+_VERSION_BODY = r"\d+(?:\.\d+)+(?:[A-Za-z]+\d*|\.(?:post|dev)\d*)*"
+
 _VERSION_LITERAL = re.compile(
     r"(?P<dist>fastmcp(?:-slim)?(?:\[[^\]]*\])?)\s*==\s*"
     # The suffix belongs to the version: `3.4.10rc1` / `3.4.10.post1` are NOT
     # `3.4.10`, and a pattern that stopped at the digits certified them equal. A
     # trailing sentence period is still left unmatched (`.` alone is not a suffix),
     # so `pins `fastmcp==3.4.6`.` reads as the literal and its full stop.
-    r"(?P<version>\d+(?:\.\d+)+(?:[A-Za-z]+\d*|\.(?:post|dev)\d*)*)"
+    rf"(?P<version>{_VERSION_BODY})"
 )
+
+# The pair's PROSE half: `client/pyproject.toml`'s comment says which side leads
+# (`this file 3.4.10`), a number that no `dist==version` literal carries.
+_PROSE_PIN = re.compile(rf"this file (?P<version>{_VERSION_BODY})")
 
 
 def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
@@ -792,9 +830,30 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         ),
     }
     assert any(
-        "WINDOW PAIR NOT STATED" in d
+        "STALE PROSE PIN" in d
         for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=stale_pair)
     ), "a prose pair that is not the live pair was accepted"
+    # The prose number must be compared as a WHOLE version. A substring test read
+    # `this file 3.4.100` and `this file 3.4.10rc1` as the live `3.4.10` and passed
+    # them, in exactly the forms the literal scanner was built to catch.
+    for near_miss in ("3.4.100", "3.4.10rc1", "3.4.10.post1"):
+        near = {
+            **opened,
+            CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT].replace(
+                "this file 3.4.10", f"this file {near_miss}"
+            ),
+        }
+        assert any(
+            "STALE PROSE PIN" in d
+            for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=near)
+        ), f"`this file {near_miss}` was accepted as the live `this file 3.4.10`"
+    # ...and the stale prose must red in the CLOSED state too: deleting the window
+    # wording with the entry does not delete this number, so the close can leave it.
+    stale_closed = {**closed, CLIENT_PYPROJECT: "the rule, but (this file 3.4.6)"}
+    assert any(
+        "STALE PROSE PIN" in d
+        for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_closed)
+    ), "a stale prose pin survived the close — nothing grades it once the pins are equal"
     # ...and a pair literal left in the docs after the window closes is prose that
     # outlived its window (the docs declare no pin of their own).
     stale_docs = {**closed, DOCS_SPLIT: "it still pins `fastmcp==3.4.6` here"}

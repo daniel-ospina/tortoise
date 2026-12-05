@@ -187,9 +187,9 @@ server's `fastmcp` version. The two dists are bumped separately, so during
 a staged rollout one of them can land a patch ahead of the other until its
 partner lands; the versions themselves are deliberately NOT restated in this
 file (it ships as the PyPI long description, where a stale number cannot be
-corrected without a release) — the live pair, and the bumps that close it, are
-recorded in §4 of the linked policy doc, and the parity is checked by
-`tests/test_client_surface.py`
+corrected without a release) — while a one-sided window is open it is recorded,
+with the bumps that close it, in the pin-parity table of
+`tests/test_client_surface.py`, which also checks the parity itself
 (`test_client_and_server_protocol_pins_are_in_lockstep_or_declared`).
 Policy details:
 [docs/client-server-split.md §Version coupling](https://github.com/daniel-ospina/tortoise/blob/main/docs/client-server-split.md).
