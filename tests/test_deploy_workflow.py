@@ -11898,21 +11898,67 @@ _GATE_UV_PIN = re.compile(
     r"astral-sh/setup-uv[\s\S]{0,2000}?\n[ \t]+version:[ \t]*'([^']+)'"
 )
 # ⛔ THE WINDOW IS A SPAN, SO IT NEEDS A PINNED MARGIN (#15312 review cycle 3).
-# The figures below are what the REGEX measures, not what a reader eyeballs: the
-# `{0,N}` has to cover **203** chars on the head this landed on (measured by
-# `len(re.search(_GATE_UV_PIN, workflow).group(1))`). So the original 400 carried
-# only **197** chars of slack — and because the step's prose lines run ~78 chars,
-# **three** added comment lines take the span past 400 and `_gate_uv_pin` starts
-# returning None, which reds an unrelated PR with a message blaming a RE-SPELLED
-# pin. (Two lines is NOT enough: span 361 still reads `0.12.3` — do not repeat a
-# hand-measured "~2 lines" here.) 2000 is ~9.9x the span, so ordinary comment
-# growth cannot trip it. ⛔ Re-measure with the regex, never by eye: the
-# start-of-action → start-of-value distance is 232, and quoting THAT is how this
-# comment shipped four wrong numbers in the cycle that added it.
+# The figures below are what the REGEX measures, not what a reader eyeballs. The
+# span is **203** chars at this head, and the recipe must be one that captures
+# the SPAN — `_GATE_UV_PIN`'s own `group(1)` is the VERSION, so measuring THAT
+# returns `0.12.3`, not a length (cycle 4 shipped exactly that mistake):
+#     len(re.search(r"astral-sh/setup-uv([\s\S]{0,3000}?)\n[ \t]+version:", w).group(1))  # 203
+# So the original 400 carried only **197** chars of slack — and because the
+# step's prose lines run ~78 chars, **three** added comment lines take the span
+# past 400 and `_gate_uv_pin` starts returning None, which reds an unrelated PR
+# with a message blaming a RE-SPELLED pin. (Two lines is NOT enough: span 361
+# still reads `0.12.3` — do not repeat a hand-measured "~2 lines" here.) 2000 is
+# ~9.9x the span, so ordinary comment growth cannot trip it.
+# ⛔ Re-measure with THAT recipe, never by eye, and never quote a
+# start-of-action → start-of-value distance: it is a different quantity (242 on
+# this file), and quoting one is how this comment shipped four wrong numbers in
+# the cycle that added it.
 # The gate's own normalisation, restated so the premise assertion can GRADE it:
 # if this stops appearing in the workflow, the comparison below is no longer the
 # gate's comparison and must be re-pointed rather than left green.
 _GATE_STRIP = "grep -vE '^#|^\\.$'"
+# The gate's grep, matched TOKEN-WISE rather than as one literal spelling (#15312
+# review cycle 5). `grep -vE '…'`, `grep -Ev "…"` and a `\`-continued pipeline
+# are the SAME gate; a literal match redded all three as "the gate was retired",
+# which is the false block this file promises never to create — and the repo's
+# own `ci.yml` splits exactly this shape over a `\` and uses double quotes.
+_STRIP_GREP_RE = r"grep\s+-[vE]{2}\s+['\"]\^#\|\^\\\.\$['\"]"
+# Every premise the deploy gate's parity STEP must still satisfy. These are
+# PRESENCE premises (`re.search`), never cardinality: a PR that adds a legitimate
+# SECOND `uv lock --check` step is not the gate being retired (measured: an exact
+# count redded it with a message asserting the opposite).
+_PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"^\s*uv lock --check\s*$", "uv lock --check"),
+    (
+        r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
+        "uv export --frozen --no-dev --no-editable",
+    ),
+    # ⛔ THE STEP THAT MAKES THE GATE **FAIL**. The two commands above only
+    # PRODUCE the two files; this `diff -u` is the only line in the step that can
+    # exit non-zero. Delete it and the step still runs both greps, compares
+    # nothing and fails on nothing — a NO-OP GATE — while every parity row stays
+    # green (measured: `21 passed`).
+    (
+        r"^\s*diff -u /tmp/committed-reqs\.txt /tmp/expected-reqs\.txt\s*$",
+        "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
+    ),
+    # Each SIDE of the normalisation, anchored to its OWN producer and redirect,
+    # so a decoy grep elsewhere cannot satisfy it. Counting occurrences of the
+    # grep without asking WHICH line they sat on was a false green: retiring the
+    # committed side plus one decoy step gave 2 sites and `1 passed`.
+    (
+        r"^\s*uv export --frozen --no-dev --no-editable[\\\s]*\|\s*"
+        + _STRIP_GREP_RE
+        + r"\s*>\s*/tmp/expected-reqs\.txt",
+        "the `uv export` side normalised by the gate's grep",
+    ),
+    (
+        r"^\s*"
+        + _STRIP_GREP_RE
+        + r"[\\\s]+requirements\.txt\s*>\s*/tmp/committed-reqs\.txt",
+        "the committed side normalised by the gate's grep",
+    ),
+)
 # Comfortably under pyproject.toml's repo-wide `timeout = 300` (measured cost of
 # each command: ~1 s), so a hung `uv` reports ITSELF instead of being killed by
 # pytest-timeout first, which would hide the diagnostic this exists to emit.
@@ -12172,6 +12218,58 @@ def test_gate_uv_pin_reads_the_uv_version_not_the_python_version() -> None:
     assert _gate_uv_pin("      - uses: actions/checkout@v4\n") is None
 
 
+@pytest.mark.parametrize(
+    ("label", "export_line", "committed_line"),
+    [
+        (
+            "single-quoted, -vE (today's spelling)",
+            "uv export --frozen --no-dev --no-editable | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -vE '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            "double-quoted",
+            'uv export --frozen --no-dev --no-editable | grep -vE "^#|^\\.$" > /tmp/expected-reqs.txt',
+            'grep -vE "^#|^\\.$" requirements.txt > /tmp/committed-reqs.txt',
+        ),
+        (
+            "flags reordered (-Ev)",
+            "uv export --frozen --no-dev --no-editable | grep -Ev '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -Ev '^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
+        ),
+        (
+            "backslash continuation",
+            "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+            "grep -vE '^#|^\\.$' \\\n            requirements.txt > /tmp/committed-reqs.txt",
+        ),
+    ],
+)
+def test_the_per_side_premises_tolerate_an_equivalent_reformat(
+    label: str, export_line: str, committed_line: str
+) -> None:
+    """A reformat the gate still HONOURS must not read as the gate retiring.
+
+    The per-side premises pin WHICH side a normalisation belongs to — that is what
+    closes the decoy hole — and must NOT pin the shell SPELLING of it. Measured
+    before this test existed: double quoting, `-Ev`, and a `\\`-continued
+    pipeline (all the same gate) each reddened the parity test with "the gate was
+    retired", and the repo's own `ci.yml` writes exactly the continued,
+    double-quoted form. A false block on an unrelated PR is the class this file
+    refuses by design.
+    """
+    export_pattern, committed_pattern = (
+        _PREMISE_PATTERNS[3][0],
+        _PREMISE_PATTERNS[4][0],
+    )
+    assert re.search(export_pattern, export_line, re.M), (
+        f"{label}: the export-side premise rejects a spelling the gate honours: "
+        f"{export_line!r}"
+    )
+    assert re.search(committed_pattern, committed_line, re.M), (
+        f"{label}: the committed-side premise rejects a spelling the gate "
+        f"honours: {committed_line!r}"
+    )
+
+
 def test_requirements_txt_is_the_export_of_uv_lock() -> None:
     """Both halves of the deploy parity gate, exercised before the merge."""
     # Premise: the workflow still runs the commands this test replicates, with the
@@ -12203,33 +12301,7 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
     # an exact count reddened it with a message asserting the opposite (measured:
     # `(2 occurrence(s), 1 expected)`). Exact counts are used only where the count
     # IS the property.
-    _strip = re.escape(_GATE_STRIP)
-    for pattern, required in (
-        (r"^\s*uv lock --check\s*$", "uv lock --check"),
-        (
-            r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
-            "uv export --frozen --no-dev --no-editable",
-        ),
-        # The only line in the step that can exit non-zero: delete it and the step
-        # runs both greps, compares nothing and fails on nothing — a NO-OP GATE —
-        # while every parity row stays green (measured: `21 passed`).
-        (
-            r"^\s*diff -u /tmp/committed-reqs\.txt /tmp/expected-reqs\.txt\s*$",
-            "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
-        ),
-        # The EXPORT side of the normalisation, pinned through its pipe+redirect.
-        (
-            r"^\s*uv export --frozen --no-dev --no-editable\s*\|\s*"
-            + _strip
-            + r"\s*>\s*/tmp/expected-reqs\.txt",
-            "the `uv export` side normalised with " + _GATE_STRIP,
-        ),
-        # The COMMITTED side, pinned through its own redirect.
-        (
-            r"^\s*" + _strip + r"\s+requirements\.txt\s*>\s*/tmp/committed-reqs\.txt",
-            "the committed side normalised with " + _GATE_STRIP,
-        ),
-    ):
+    for pattern, required in _PREMISE_PATTERNS:
         assert re.search(pattern, workflow, re.M), (
             f"deploy-hosted.yml no longer RUNS {required!r} — its dependency "
             "parity gate (#494) moved or was retired, so this test is grading a "
