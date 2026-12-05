@@ -95,8 +95,10 @@ provider rejected.
   present on only two of each pass's six captures — **2 and 13** in pass 1, **2 and 11** in pass 2 — and
   the BLOCK is **present and EMPTY in the other four** (`added_by_s4` is not there). The label matters
   and is the same one everywhere below:
-  the block is **present** (`s4_merge` is `{}` — `extractor_v2.py:17117` assigns it unconditionally, so
-  the key is never missing), it is **empty** because the merge arm did not run, and what is **absent**
+  the block is **present** (`s4_merge` is `{}` — `extractor_v2.py:17117` assigns it on the extraction
+  path, so a capture that reached extraction carries the key; the ONE path that omits it is the no-EDU
+  early return, `:15609-15610`, whose `stats` is built at `:15630-15632` without it — and no capture
+  here took that path: all 12 carry the key), it is **empty** because the merge arm did not run, and what is **absent**
   is `added_by_s4` inside it. An empty block is therefore a measured ZERO of additions, not a missing
   value. The sum is EXACT and not a
   lower bound: `s4_merge_stats` is computed only inside the `if isinstance(s4, dict) and any(
