@@ -2577,13 +2577,30 @@ class TestToolCallAdmissionBoundary:
     the earlier wording overclaimed). ``_sdk_session_verdict`` calls the SAME SDK
     functions the guard calls, so an SDK-side change moves BOTH sides identically
     and the test stays green -- by construction. What it really pins is the
-    guard's USE of the SDK: the right function, the right version argument, and
-    every gate present. Those are the ways this guard can break on its own, and
-    each one makes it disagree with the oracle. The HTTP-level decision matrix
-    separately asserts the middleware fires where those same expressions reject.
-    A gate-3 shape that separates surface-only from the composition IS in the
-    case list (``inputResponses``, a numeric ``requestState``), so reverting to
-    either half reds. See ``mcp_server._tools_call_rejection``.
+    guard's USE of the SDK: the right FUNCTION, and every gate present. Those are
+    the ways this guard can break on its own, and each one makes it disagree with
+    the oracle. The HTTP-level decision matrix separately asserts the middleware
+    fires where those same expressions reject.
+
+    Two shapes it CANNOT separate, measured so no future reader assumes otherwise:
+
+    * gate 3's MONOLITH HALF. ``_v2025_11_25.CallToolRequestParams`` and
+      ``_types.CallToolRequestParams`` return the same verdict for every shape in
+      the case list and for every member mutation tried (``meta``/``_meta``,
+      ``inputResponses``, ``requestState``, ``task``, ``arguments``, ``name``,
+      unknown extras, a ``progressToken`` that is an int/float/dict/``True``), so
+      reverting gate 3 to the monolith request model alone
+      (``mcp_types.client_request_adapter`` -- what the pre-mcp-2 guard used) keeps
+      this pin green. That regression is caught by the decision matrix, not here.
+    * the VERSION argument. This test hard-codes ``DEFAULT_NEGOTIATED_VERSION`` and
+      calls ``_tools_call_rejection(raw)`` with none, and all four
+      ``HANDSHAKE_PROTOCOL_VERSIONS`` map ``tools/call`` to one surface class
+      (``mcp_types._v2025_11_25.CallToolRequest``), so any wrong-but-handshake
+      version also passes.
+
+    A SURFACE-only gate 3 IS separable and in the case list (``inputResponses``, a
+    numeric ``requestState``) -- reverting to stage 1 alone reds.
+    See ``mcp_server._tools_call_rejection``.
 
     Dispatched calls use ``tortoise_list_namespaces`` deliberately: these tests
     bound ADMISSION, and a tool that computes embeddings would drag the
