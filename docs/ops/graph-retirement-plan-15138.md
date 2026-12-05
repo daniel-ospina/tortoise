@@ -485,7 +485,7 @@ changes the default entry's *name*, not whether its bytes are covered. Confirm i
 names `org_{ORG}_g_2b7e4c9d1a6f8035`; a green four-leg agreement over a dump of the old name is
 still a backup of nothing.
 
-⛔ **THE ONE RESIDUAL THIS STEP CREATES, named rather than left to be discovered: after the promote, the canonical graph is UNBINDABLE.** `hosted_api._ensure_graph_exists` refuses any row whose `kind == 'default'` (`hosted_api.py:21469-21470`, answered `404 Unknown graph` at `:21480`), and it guards **both** key-binding paths — a graph-bound mint (`create_api_key` → `:21990-21991`) and `POST /v1/team/keys/{id}/rotate`, which re-validates the `graph_id` it inherits from the displaced key and never lets the body replace (`:22263`, `:22321-22322`). So the `live-v4` trio keeps **working** (its binding is stored, not re-validated per request) but becomes **un-rotatable**: a lost or leaked fleet credential is replaceable only by an **org-wide key** — the same fallback Step 3 already names for `tk_eb30094`. `GET /v1/graphs` also reports that row's `key_count` as **`0`** (`:36171-36172` short-circuits `kind='default'` before the count), so the Graphs tab shows no keys on the row that holds three; their management path is the API-Keys tab (`GET /v1/team/keys`, unfiltered — the code says exactly this at `:36166-36171`), not the graph row. This does not argue for a different canonical: it is the same invariant (`supabase_control.py:5609-5612`, *"keys are REFUSED a binding to the default graph at admission"*) that makes the trio unable to be **re-homed** either, and Step 3's disposal list already rests on it.
+⛔ **THE ONE RESIDUAL THIS STEP CREATES, named rather than left to be discovered: after the promote, the canonical graph is UNBINDABLE.** `hosted_api._ensure_graph_exists` refuses any row whose `kind == 'default'` (`hosted_api.py:21469-21470`, answered `404 Unknown graph` at `:21480`), and it guards **both** key-binding paths — a graph-bound mint (`create_api_key` → `:21990-21991`) and `POST /v1/team/keys/{id}/rotate`, which re-validates the `graph_id` it inherits from the displaced key and never lets the body replace (`:22263`, `:22321-22322`). So the `live-v4` trio keeps **working** (its binding is stored, not re-validated per request) but becomes **un-rotatable**: a lost or leaked fleet credential is replaceable only by an **org-wide key** — the same fallback Step 3 already names for `tk_eb30094`. `GET /v1/graphs` also reports that row's `key_count` as **`0`** (`:36173-36174` short-circuits `kind='default'` before the count), so the Graphs tab shows no keys on the row that holds three; their management path is the API-Keys tab (`GET /v1/team/keys`, unfiltered — the code says exactly this at `:36166-36171`), not the graph row. This does not argue for a different canonical: it is the same invariant (`supabase_control.py:5609-5612`, *"keys are REFUSED a binding to the default graph at admission"*) that makes the trio unable to be **re-homed** either, and Step 3's disposal list already rests on it.
 
 ⛔ **THIS STEP IS ONE-WAY FOR THE DEMOTED ROW, and it is stated rather than discovered later.**
 The demoted row carries the bare `team_{ORG}`, which the promote's guard refuses as a *target*
@@ -938,8 +938,9 @@ the unbounded arm is the default), and the journal-side `record_projection.repla
 (`projection_eviction.py` — *"It does not run unless a door asks for it"*, `:46-47`;
 `allowance_gate.enforce_allowances(make_room=…)` defaults to `None`,
 `allowance_gate.py:2082`; §9.5 item 3), and this same document records the projection
-**growing** past the only counter it measured (§9.5 item 1: "from 11.5k to 28.8k non-operator
-Points while already 2.2× the hard stop"). A candidate explanation requiring no cap at all is §3/§8's hand-delete
+**growing** past the only counter it measured (§1 row 3: `+47 Points in 3 minutes` and `+64` in
+≈7 minutes, `structure.total` **11,574 → 28,842** between 12-04T04:07Z and this bundle's 12-05
+reading — §9.5 item 1 names the *ungated* door, never a measured author). A candidate explanation requiring no cap at all is §3/§8's hand-delete
 and recreation of this namespace — a projection younger than the record — but **that is a
 candidate, not a reconciliation**, and it matters for the reversibility claim in §9.1: a
 rebuild writes whatever the record holds, and how much of the projection the record covers is
@@ -1065,10 +1066,16 @@ measurement and which is code):
    (`allowance_gate.AllowanceDimension.resources`), while `capture_extraction` declares
    `{"sessions"}`. The module's own prose says *"the storage dimensions are gated on the
    write doors (`points`/`documents`)"* — but a session capture is the door that writes
-   the most nodes per call, and it is the door that grew this tenant's projection from
-   11.5k to 28.8k **non-operator Points** while already 2.2× the hard stop (`structure.total` is
+   the most nodes per call, and it is **a door this tenant's projection can grow through**:
+   row 3 measured it growing **+47 Points in 3 minutes** (`04:01Z → 04:04Z`) and **+64 in
+   ≈7 minutes**, and `structure.total` reads **11,574** at `2026-12-04T04:07Z` → **28,842** in
+   this bundle's 12-05 reading, while the tenant is already 2.2× the 153 MB hard stop
+   (`structure.total` is
    non-operator Points, not nodes — §9.2's table row reports `operators 6530` separately, and the
-   same document measures 38,168 *nodes* on 12-03). **This is a bypass of the cap
+   same document measures 38,168 *nodes* on 12-03). ⛔ **Named here as the UNGATED CANDIDATE, not
+   as a measured author:** this bundle's own five-minute reading (`total` 28840 → 28842) states
+   *"**Which writer produced those 2 is NOT observed here**"* (`README.md` §3), so nothing here
+   attributes that growth to the capture door. **This is a bypass of the cap
    on the door the cap exists to bound.** ⛔ It must not be closed by adding `"sessions"`
    to the set before retirement/curation exists: that would refuse the fleet's own
    ingestion with no way back under the cap, i.e. an outage in place of a hole. Sequence
