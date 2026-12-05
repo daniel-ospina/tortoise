@@ -983,7 +983,7 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
         "the hint must name the operand on the record's axis (identity rows), not "
         "a node count", hint)
     # …the qualifier: a six-label node count understates, an ALL-labels one can
-    # overstate (`tools/record_tenant_count.py:360-361`,
+    # overstate (`tools/record_tenant_count.py:370-371`,
     # `docs/evidence/15170-record-not-empty/README.md:354`), so "not a node count"
     # without the label set names a direction that is only right half the time
     # (#15208 review round 10).
@@ -2516,8 +2516,8 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "identity ROWS, and a node count understates it", rendered)
     # ⛔ THE "re-run with the graph's node count" DENY IS NOT HERE, on purpose: that
     # hint is emitted only by the `VERDICT_EMPTY_UNJUDGED` / no-residency branch
-    # (`tools/record_tenant_count.py:721-725` — the UNJUDGED/no-residency branch;
-    # `695-710` is the NO SCAN BOUND block, and 715 starts this very branch),
+    # (`tools/record_tenant_count.py:731-735` — the UNJUDGED/no-residency branch;
+    # `705-720` is the NO SCAN BOUND block, and 725 starts this very branch),
     # while `rendered` above is a PRESENT
     # render — so a deny here named a string this render cannot contain and graded
     # nothing. Measured (#15208 review round 17): reverting the hint to "the graph's
@@ -2801,7 +2801,7 @@ def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
     # …and the second arm this docstring promises: EVERY mention of a node count is
     # scoped to the six labels. Unqualified, "a node count is smaller" is right
     # half the time — an ALL-labels count can exceed the record
-    # (`tools/record_tenant_count.py:360-361`, README §6). Measured green before
+    # (`tools/record_tenant_count.py:370-371`, README §6). Measured green before
     # this arm: "(a NODE count is an equivalent operand and works too)".
     for mention in re.finditer(r"node count", comment):
         near = comment[max(0, mention.start() - 70):mention.end() + 70]

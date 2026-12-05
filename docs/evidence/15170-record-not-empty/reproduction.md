@@ -52,7 +52,7 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    in a migration is a credential in git (#15170 post-merge review, P2).
 5. **§5's per-table census rows are omitted.** `_render` appends one
    `<table> scoped=… raw=…` line (the render pads the columns) for EVERY counted table on every
-   verdict except `RECORD-NOT-ARMED` (`tools/record_tenant_count.py:700-703`), so §5's real output
+   verdict except `RECORD-NOT-ARMED` (`tools/record_tenant_count.py:710-713`), so §5's real output
    carries twelve of them between the `scoped rows:` summary and `exit 3` — all `0`, since the two
    `DELETE`s above empty the only two tables that held a row. They are quoted in full in §4 and
    dropped here because §5 is about the verdict, not the census. ⛔ Nothing else is dropped from
