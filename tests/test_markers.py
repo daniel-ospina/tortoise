@@ -94,7 +94,7 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # hazard is closed by the redirect's per-path derivation, not by a rename.
     # MEASURED: without this row the literal reds
     # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (a)` shard
-    # (`test_14919_rest_ingest.py:531: namespace='registry'`).
+    # (`test_14919_rest_ingest.py:558: namespace='registry'`).
     "test_14919_rest_ingest.py": {"registry": "prod-coupled"},
     # #10015 row 28: the account-read fixtures build a REAL embedded registry
     # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour
