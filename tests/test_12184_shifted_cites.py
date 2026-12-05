@@ -326,13 +326,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # would have re-staled the cite with nothing red — the exact class this table exists to close,
     # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
     # on the refusal statement the row quotes, re-derived by CONTENT at this head.
-    # ⛔ RE-DERIVED AGAIN at #15326: the merges landing between the base that row was cut on and its
-    # head grew `extractor_v2.py` past it, so the refusal sits at `:6161-6162` and
-    # `test_every_pinned_cite_lands_on_the_content_the_document_quotes` redded on EVERY head until
-    # the document above and this row were re-pointed TOGETHER (re-pointing either alone reds the
-    # other arm — the token is what the uniqueness arm matches). Re-derived BY CONTENT
-    # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py` -> 6161), never by
-    # adding an offset.
+    # ⛔ AND IT MOVED AGAIN at `#14691`'s CUMULATIVE net insertions (`74cd504f68`), `+112` carrying it
+    # `:6049-6050` -> `:6161-6162` — the move this PR exists to record. The five commits,
+    # `fb509ff8dd` (+7), `0b3c359719` (+85), `fc0f7132c8` (+2), `79a5ba8207` (+15), `447389efef` (+3),
+    # each measured against its FIRST PARENT — `9715181c7d` and the merge `03ece9f3bf` each measure
+    # `+0`, because the anchor was already at that height when they landed; naming them would have
+    # been a false provenance record. Re-derived BY CONTENT, never by adding 112:
+    # `grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`. The document's row
+    # and this token move TOGETHER, so a re-point of one alone reds. Main's own `#15326` note says
+    # the same end state (re-derived, never offset): the refusal sits at `:6161-6162`.
     (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
@@ -436,7 +438,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND IT MOVED AGAIN at `#14919` (`c4578a88f9`): the archive's RESTORE DEPENDENCIES
     # (`INGEST_GRANULARITIES`, `INGEST_PROMOTION_POLICIES`, `_first_non_draft_status`, imported at
     # the top of `mcp_server.py` so the frozen b13-last-door handler still resolves) added eleven
-    # lines above both anchors, so the pair is `:4559`/`:4667`. Re-derived BY CONTENT
+    # lines above both anchors, so the pair became `:4559`/`:4667`. Re-derived BY CONTENT
     # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
