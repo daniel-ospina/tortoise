@@ -136,8 +136,7 @@ backups = ["boto3>=1.34", "cryptography>=42"]
 # nothing extra. Optional on purpose: without it the parity cell reports
 # not-measured instead of failing (fail-closed, never a default number).
 parity = ["pyarrow>=17"]
-test = ["pytest>=8", "pytest-timeout>=2.4.0", "pytest-asyncio>=0.23", "pytest-xdist>=3.6", "playwright>=1.40", "pytest-playwright>=0.9", "cryptography>=42", "markdown-it-py>=4", "pyyaml==6.0.3", "tiktoken>=0.14.0", "regex>=2022.1.18"]  # regex: tests/test_11609_door_retirement.py asks Unicode PROPERTIES — `Default_Ignorable_Code_Point` ∪ `Cf` ∪ `Cc` less `Prepended_Concatenation_Mark` and `White_Space`, i.e. the set that renders as nothing — and `unicodedata` exposes `category` only, so asking through `regex`'s own Unicode tables is the mechanism that avoids a hand list which disagrees with Unicode (#4170). The single-property wording that used to sit here was r21's bound, and it was WIDER than the behaviour in two measured directions (#14237 r22: the layout-excluded Cf families and every Cc control stayed ACCEPTED). Declared in BOTH this extra and the `dev` group (the both-paths rule pytest-xdist follows) because the canonical dev sync does not include this extra. pyyaml is EXACT on purpose (measured 2026-11-21): 6.0.4 rewrote `SafeConstructor.flatten_mapping` — it drops a merged mapping's OWN override (dedup by `id(pair[0].value)`, which collides on an interned one-char key, so `top: {<<: *m}` lost `mid`'s `x: 2` and kept the anchor's `x: 1`) and removes `submerge.reverse()`, which flips `<<: [*a, *b]` to the LAST mapping winning. `tests/test_ci_selection.py` pins the yaml.org/type/merge.html answer, so those four tests red on 6.0.4 and PASS on 6.0.3 — and every required python-ci leg that RUNS THE SUITE installs through this extra (the required legs that only install `pyyaml` or `-e .` — `changes`, `manifest-integrity`, `packs-compile`, `surface-guard` — run no part of it) (post-merge validation hand-enumerates its own install, `post-merge-validation.yml`), where the dependency was previously unpinned (`pyyaml>=6.0`), so a PyPI release alone reddened the required `python-ci-gate` aggregate for a diff that touched nothing. `requirements.txt` and `uv.lock` already pin 6.0.3; this makes the extra agree with them. Bumping it means re-deciding the merge semantics the loader is specified against — the four merge-key tests are the tripwire that says so. cryptography: hosted E2E JWKS/ES256 session mint (#303, #1460). markdown-it-py: tests import it directly (a real CommonMark parser — e.g. `tests/test_closes_landing.py`, `tests/test_issue_process_lint.py`, `tests/test_m3_fts_leg_recall_12298.py`, `tests/test_11609_door_retirement.py`, `tests/test_session_schema_3554.py`); it was only transitive via fastmcp -> rich, so a rich bump could drop those imports (#8379 finding 3; the guard that originally motivated it, `tests/test_blog_authoring_doc.py`, was deleted by `#14924`). pytest-timeout floor (#5035): matches the dev group and uv.lock — every required python-ci leg that runs the suite installs through this extra, and tests/test_ci_stall_identify.py asserts pytest-timeout's own failure string, so an unpinned resolution could drift it.
-
+test = ["pytest>=8", "pytest-timeout>=2.4.0", "pytest-asyncio>=0.23", "pytest-xdist>=3.6", "playwright>=1.40", "pytest-playwright>=0.9", "ruff==0.16.4", "cryptography>=42", "markdown-it-py>=4", "pyyaml==6.0.3", "tiktoken>=0.14.0", "regex>=2022.1.18"]  # regex: tests/test_11609_door_retirement.py asks Unicode PROPERTIES — `Default_Ignorable_Code_Point` ∪ `Cf` ∪ `Cc` less `Prepended_Concatenation_Mark` and `White_Space`, i.e. the set that renders as nothing — and `unicodedata` exposes `category` only, so asking through `regex`'s own Unicode tables is the mechanism that avoids a hand list which disagrees with Unicode (#4170). The single-property wording that used to sit here was r21's bound, and it was WIDER than the behaviour in two measured directions (#14237 r22: the layout-excluded Cf families and every Cc control stayed ACCEPTED). Declared in BOTH this extra and the `dev` group (the both-paths rule pytest-xdist follows) because the canonical dev sync does not include this extra. pyyaml is EXACT on purpose (measured 2026-11-21): 6.0.4 rewrote `SafeConstructor.flatten_mapping` — it drops a merged mapping's OWN override (dedup by `id(pair[0].value)`, which collides on an interned one-char key, so `top: {<<: *m}` lost `mid`'s `x: 2` and kept the anchor's `x: 1`) and removes `submerge.reverse()`, which flips `<<: [*a, *b]` to the LAST mapping winning. `tests/test_ci_selection.py` pins the yaml.org/type/merge.html answer, so those four tests red on 6.0.4 and PASS on 6.0.3 — and every required python-ci leg that RUNS THE SUITE installs through this extra (the required legs that only install `pyyaml` or `-e .` — `changes`, `manifest-integrity`, `packs-compile`, `surface-guard` — run no part of it) (post-merge validation hand-enumerates its own install, `post-merge-validation.yml`), where the dependency was previously unpinned (`pyyaml>=6.0`), so a PyPI release alone reddened the required `python-ci-gate` aggregate for a diff that touched nothing. `requirements.txt` and `uv.lock` already pin 6.0.3; this makes the extra agree with them. Bumping it means re-deciding the merge semantics the loader is specified against — the four merge-key tests are the tripwire that says so. cryptography: hosted E2E JWKS/ES256 session mint (#303, #1460). markdown-it-py: tests import it directly (a real CommonMark parser — e.g. `tests/test_closes_landing.py`, `tests/test_issue_process_lint.py`, `tests/test_m3_fts_leg_recall_12298.py`, `tests/test_11609_door_retirement.py`, `tests/test_session_schema_3554.py`); it was only transitive via fastmcp -> rich, so a rich bump could drop those imports (#8379 finding 3; the guard that originally motivated it, `tests/test_blog_authoring_doc.py`, was deleted by `#14924`). pytest-timeout floor (#5035): matches the dev group and uv.lock — every required python-ci leg that runs the suite installs through this extra, and tests/test_ci_stall_identify.py asserts pytest-timeout's own failure string, so an unpinned resolution could drift it. ruff: `tests/test_15251_security_baseline.py` probes every selected `S` id (exists / not preview-gated / fires on a planted violation) and SKIPS when no ruff resolves — measured in the #15287 review, the probe half stayed GREEN over a deliberately neutered probe in the CI shape, because nothing this extra installs carried ruff and the only leg with the `dev` group (`uv-lock-check`) runs `pytest --collect-only`. That made the band's central claim ungraded in exactly the legs that execute the suite, so an id that silently stopped firing (the `#10423` dead-selection shape) would have passed. Declared in BOTH this extra and the `dev` group, at the version the `dev` group pins (#1685).
 # Canonical dev/test tooling (#492, #493) — installed via `uv sync --group dev`.
 # The `test` extra above is the CI/live E2E path (pip install -e '.[test]').
 [dependency-groups]
@@ -366,7 +365,100 @@ extend-exclude = ["archive"]
 # 413 rules (up from the classic E4/E7/E9/F 59) — relying on the default would
 # drift the baseline with every ruff bump. These 7 categories are the
 # long-standing stable core (E, F, B, UP, I, SIM, RUF).
-select = ["E", "F", "B", "UP", "I", "SIM", "RUF"]
+#
+# ── security rules (#15251) — IDS, NOT THE `S` CATEGORY ────────────────────────────
+# `select = [..., "S"]` was measured and REJECTED. ⛔ THE TREE-WIDE FIGURE IS DELIBERATELY NOT
+# QUOTED HERE, and the reason is measured rather than stylistic: it moves by roughly one for
+# EVERY `assert` added anywhere in the tree — it has been re-measured wrong FIVE times on this
+# branch alone (183,145 -> 183,185 -> 183,209 -> 183,211 -> 183,216), and the last three rounds
+# were each "corrected" to a value that was stale before the review closed. A number that is
+# wrong on the next commit is a carried figure, not a measurement, so no exact pair sits here.
+# What IS quoted is the PRODUCT scope (`tortoise/`), which is what the argument rests on and
+# which has not moved: **511** findings — S110 157, S101 129, S310 59, S608 52, S105 27,
+# S112 26, S603 21, S607 17, S324 8, S311 6, S104 5, S108 3, S103 1. Enabling `S` would mean
+# ~500 `# noqa` directives in
+# product code or a blanket `S` ignore for `tests/**` — and the second one is refused by
+# design, because `test_the_declaration_module_exemption_is_declared_and_scoped` pins
+# `per-file-ignores` to exactly one entry so a rule cannot be switched off for a whole tree.
+#
+# So the band is the subset that (a) is measured at ZERO findings in this tree today, and
+# (b) names a failure that would be severe if it appeared. Zero today is the point: each id
+# below is a REGRESSION GUARD, not a backlog. A rule with existing findings is deliberately
+# absent — S101, S103, S104, S105, S108, S110, S112, S307, S310, S311, S324, S603, S607,
+# S608 (product-scoped counts above), plus S306 (mktemp — 2 tree-wide, 0 in `tortoise/`), S314 (XML — 13
+# tree-wide, 0 in `tortoise/`), S506 (yaml.load — 11 tree-wide, 0 in `tortoise/`),
+# S102 (exec — 26 tree-wide, 0 in `tortoise/`), S106 (124 tree-wide, 0 in `tortoise/`) and
+# S107 (9 tree-wide, 0 in `tortoise/`), which
+# only fire on dev tooling that parses our own CI artifacts. ⛔ THAT LIST IS NOT A CENSUS of the
+# ids that fire — it is the ones this argument names — because a census here would rot exactly as
+# the tree-wide figure above did. The census is `ruff check --select S --statistics`, run at the
+# head you care about; `S106` at 124 hits under a heading that promises the band is "measured at
+# ZERO" is the reason this disclaimer is spelled out. Those are triaged by CodeQL
+# default setup instead, which does dataflow rather than pattern matching.
+#
+# ONE id in the band does have findings and is selected anyway: `S602` (subprocess with
+# shell=True) has 3 sites, ALL in dev tooling and ZERO in `tortoise/` — a menu-bar launcher
+# that runs a command the operator wrote in their own launcher config, and
+# `tools/worktree_report.py` running the exact `--cmd` string a lane passed it. In both the
+# shell IS the feature and the input is the operator's own command, so each carries a
+# per-line `# noqa: S602` with that reason. Per-line rather than a file ignore because
+# `per-file-ignores` is pinned to one entry (above); the rule stays ACTIVE for the product.
+# Spelled as ids rather than the category on purpose: the same reason this file names
+# `E`,`F`,`B` explicitly — a ruff bump that grows the category must not silently grow the
+# gate.
+select = [
+    "E",
+    "F",
+    "B",
+    "UP",
+    "I",
+    "SIM",
+    "RUF",
+    # Remote code execution / unsafe deserialisation.
+    "S301",  # pickle.load(s) — arbitrary code execution on untrusted bytes
+    "S302",  # marshal.loads — same class
+    # ⛔ `S403` (`import pickle`) is deliberately NOT here: ruff gates it behind
+    # `preview`, so selecting it changes nothing and ruff warns "no effect because
+    # preview is not enabled" on every run — the dead-rule shape `#10423` pins (a
+    # directive/selection that cannot fire). `S301` covers the usage, which is the part
+    # that actually executes code.
+    # Archive extraction and shell execution.
+    "S202",  # tarfile extract without member filtering — path traversal
+    "S602",  # subprocess with shell=True — THE shell-injection check
+    "S604",  # `shell=True` passed to a NON-subprocess call (e.g. an object's .run)
+    "S605",  # os.startfile / start-a-shell
+    "S606",  # start process with NO shell (argument-injection shape)
+    "S609",  # unix command wildcard injection
+    "S601",  # paramiko call — remote command execution
+    # TLS and transport: the checks that say "we turned verification off".
+    "S113",  # httpx/requests call with no timeout
+    "S323",  # ssl context with verification disabled
+    "S501",  # request with no cert validation
+    "S502",  # ssl insecure protocol version (SSLv2/SSLv3)
+    "S504",  # ssl.wrap_socket with no version
+    "S505",  # weak cryptographic key length
+    "S507",  # ssh client with no host-key verification
+    # Cryptography: algorithm choices that are wrong by construction.
+    "S303",  # insecure hash (MD5/SHA1 via a crypto library)
+    "S304",  # insecure cipher (DES, ARC2, ARC4, Blowfish)
+    "S305",  # insecure cipher mode (ECB)
+    # Web rendering: the hosted dashboard and the docs surfaces. All five are recognised by
+    # the BINDING the file writes, not by an installed package — ruff matches the qualifying
+    # `from flask import Flask` / `from mako.template import Template` /
+    # `from django.utils.safestring import mark_safe` import line, then the call. Measured:
+    # with flask, mako and django all absent from the environment, a probe that CARRIES the
+    # import fires, and the bare construct without it does not (`app.run(debug=True)` alone
+    # passes). So the operative question is not "is the library locked" — it is "could a
+    # change here write the construct", and every one of these is at zero findings today,
+    # which is what makes them guards rather than backlog. They are selected on that basis
+    # alone; the membership does not wait for the dependency, because a guard added in the
+    # same change that introduces the risk is not a guard (`#10423`).
+    "S308",  # mark_safe / SafeString on untrusted input
+    "S201",  # flask app run with debug=True — debug console / RCE exposure
+    "S702",  # mako template renders HTML/JS by default — XSS
+    "S701",  # jinja2 template with autoescape disabled — XSS
+    "S704",  # jinja2 unsafe markup use
+]
 # Deferred style rules (not part of the baseline — never enforced):
 #   E501     line-too-long — redundant with `ruff format`'s line-length
 #            handling; the codebase has 812 lines > 100 that are untouched.

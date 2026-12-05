@@ -1414,9 +1414,15 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
      "`:3193-3202`"),
     ("tortoise/search_engine.py", 2823, "def recency_tie_clause(",
      "`search_engine.py:2823`"),
-    ("tortoise/search_engine.py", 5110,
+    # ⛔ AND +144 AT #15326 (`#13911`): the dense leg's INDEX branch gained the
+    # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
+    # `_window_size` and the widening loop) ABOVE `rrf_fusion`, and its review round 1
+    # added the guard that keeps the window when a widened attempt fails — so this row
+    # — and §1 of the brief — moved to 5254 together, at the FINAL head. Re-derived
+    # with `sed -n "5254p"` on the live file, never nudged by a constant.
+    ("tortoise/search_engine.py", 5254,
      "for rank, (pid, _score) in enumerate(ranked):",
-     "`tortoise/search_engine.py:5110`"),
+     "`tortoise/search_engine.py:5254`"),
     # The three `projection/__init__.py` rows were stale on `main` too (both the
     # brief and this pin still named the pre-#13290 lines), and this branch's own
     # seam work moves them a further +23. Re-derived against the live file, so

@@ -1,0 +1,1218 @@
+# Security baseline — the machine-enforced half of the security posture (#15251).
+#
+# WHY THIS IS A SEPARATE WORKFLOW, NOT A LEG IN ci.yml / python-ci.yml:
+#   `python-ci-gate` is already this repo's critical path. Every job here is
+#   INDEPENDENT of the test suite — it needs a checkout and nothing else — so as a
+#   separate workflow it runs in parallel with `python-ci` and adds no serial time
+#   to a PR. It also keeps the security surface reviewable in one file instead of
+#   adding another leg to the 5,831-line `python-ci.yml`.
+#
+# WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
+# REQUIREDNESS BELOW: detecting is not blocking, and NONE of these three jobs can block a
+# merge today — the two PR-path ones are unenforced (#15291) and the third is scheduled.
+#   secrets            — a credential committed in a PR. GitHub's own secret scanning
+#                        (provider patterns) covers pushes and is already on with push
+#                        protection, but it runs AFTER the push and only knows provider
+#                        patterns; this catches the PR before it merges, and catches
+#                        high-entropy shapes with no provider signature.
+#   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04 as a
+#                        DEPENDABOT ALERT CENSUS of the shipped requirements.txt (not this
+#                        job's own output): 42 open alerts across 11 packages (pyjwt 15,
+#                        authlib 9, mcp 5, urllib3 3, …) — 11 because `fastmcp` and
+#                        `fastmcp-slim` are two packages to this instrument, carrying the SAME
+#                        advisory. (The job's OWN command, run on that same file, reports
+#                        `41 known vulnerabilities in 9 packages` — ONE FEWER ROW as well as
+#                        fewer packages, because pip-audit folds the `fastmcp`/`fastmcp-slim`
+#                        pair into a single row: 40 non-`fastmcp` rows + 1 folded row. ⛔ The
+#                        package counts differ by TWO (11 vs 9) and this comment does not
+#                        derive that from the fold — the fold explains the row, not the whole
+#                        gap. Two instruments, three numbers, so name which one a number came
+#                        from rather than reconciling them in prose.) Every one of those
+#                        alerts had reached `main` because nothing looked. 40 were then closed
+#                        by the Dependabot security-update PRs, and the last 2
+#                        (`fastmcp`/`fastmcp-slim`, one advisory) by the `3.4.6` -> `3.4.10` bump
+#                        — `3.4.10` is a fix version of GHSA-7xgj-8392-5q4r, measured clean by
+#                        the job's own command on `7dfb54b0f83e`. `fastmcp==4.2.6` (#15311) is the
+#                        LATER major bump (#15288 for the pin decision). (Attribution note: the
+#                        security-update path is a repository setting, not something this
+#                        workflow file turns on.)
+#   dependency-audit   — the same class, on a schedule: dependency-review only sees what
+#                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
+#                        invisible to it. This one asks "is the deployed requirements.txt
+#                        vulnerable today" and is deliberately NOT on the PR path.
+#
+# ⛔ REQUIREDNESS — READ THIS BEFORE BELIEVING THE SENTENCES ABOVE.
+#   `secrets (gitleaks)` and `dependencies (dependency-review)` are NOT in this repo's
+#   required-context set (branch protection, measured 2026-12-04) and `.mergify.yml` sets
+#   `branch_protection_injection_mode: merge`, so THAT SET IS THE MERGE GATE. A red here is
+#   therefore VISIBLE BUT NON-BLOCKING: the queue and the GitHub UI merge the PR exactly as
+#   they did before this workflow existed. `dependency-audit` is scheduled and is never a
+#   required check by design — and must never be made one: its job-level `if:` makes it a
+#   permanent `skipped` on PRs, so a `check-success=` entry on it could only deadlock a queue.
+#   Wiring the two PR-path jobs in is a repo-settings change (branch protection) PLUS one
+#   line in exactly one of `.mergify.yml`'s two check lists — `tools/mergify_config_guard.py`
+#   clause 1 requires the live required contexts to equal
+#   `queue_conditions ∪ merge_conditions`. It changes the merge gate for EVERY PR in the repo,
+#   so it is #15291, deliberately not this file: enforcement is tracked, detection lands here.
+#
+# DELIBERATELY NOT HERE:
+#   Semgrep / Snyk / Trivy / ZAP. CodeQL (default setup, enabled at the repo level) does
+#   SAST with real dataflow for $0 on a public repo and needs no file; Dependabot alerts
+#   and security updates are enabled at the repo level and open fix PRs on their own —
+#   `.github/dependabot.yml` (added on `main`, #15306 — not #15305, which closed) groups
+#   scheduled VERSION updates per
+#   ecosystem, and #15328 added grouped SECURITY updates over the same ecosystem families,
+#   so Dependabot's own fix PRs arrive batched rather than one per advisory; none of it
+#   gates anything. (Do not restate this as "only version updates": that was true at
+#   #15305 and stopped being true at #15328.)
+#   Container scanning and DAST are post-merge concerns with a stable staging target we
+#   do not have yet. Adding any of them buys a dashboard, not detection, and buys it
+#   with a second account and a rules file to maintain.
+#
+# ⛔ THE GATE'S OWN DEPENDENCIES ARE PINNED:
+#   the gitleaks release is pinned to an exact version AND its tarball checked against the
+#   published sha256 (a security gate that runs `latest` is a supply-chain hole in the
+#   gate itself), and dependency-review is pinned to an exact version (`v5.0.1`) for a
+#   second reason: this action publishes NO major tag, so the repo's usual `@vN` style
+#   cannot be followed for it — see the comment on its `uses:` line below.
+
+# ⛔ THE FALSE-PASS GUARD IS PINNED BY A TEST, NOT BY THIS COMMENT: the empty-range refusal
+#   (asked of `git rev-list --count`, never of gitleaks' fragment count) and the endpoint
+#   resolution in `Scan the change range` are EXECUTED by
+#   `tests/test_15251_security_baseline.py` (the step's own `run:` body, under bash, with a
+#   stub gitleaks), and every `S` id in `pyproject.toml` is probed there for "exists / not
+#   preview-gated / fires on a planted violation". The run-level `concurrency.group`'s
+#   event cardinality is pinned there too. Delete any of them and that suite reds.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly: catches a CVE disclosed AFTER the dependency landed.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+# Least privilege by default; each job widens only what it needs.
+permissions:
+  contents: read
+
+# A superseded PR run is dead weight — cancel it. A `main` push run must never be REPLACED:
+# a push scans only its OWN range (`before..sha`), so nothing re-scans those commits later, and a
+# run cancelled before it starts is not a red — the commits would be missed silently.
+# `cancel-in-progress: false` does NOT protect a run from that; it only protects one that has
+# already started. What protects it is giving each non-PR run its own group (below).
+#
+# ⛔ THE GROUP IS KEYED ON THE EVENT, NOT JUST THE REF (#15287 review F2).
+#   `github.ref` is `refs/heads/main` for BOTH `push` to main and `schedule` (and for a
+#   main-based `workflow_dispatch`), so keying on ref alone put the weekly CVE audit in the
+#   same group as every push run. GitHub keeps at most ONE pending run per group and
+#   cancels the previously pending one when a new run queues (docs: "any existing pending
+#   job or workflow in the same concurrency group … will be canceled and the new queued
+#   job or workflow will take its place"), and `cancel-in-progress` is false here for
+#   non-PR events by design — so a push arriving while a run was in progress silently
+#   replaced the queued audit, which then did not run for another week. Nothing reports
+#   that: a run cancelled before it starts is not a red.
+# ⛔ AND KEYED ON THE COMMIT FOR EVERY NON-PR RUN (#15287 review follow-up).
+#   Keying on `event_name` fixed the `schedule`-vs-`push` collision, but two PUSHES to main still
+#   resolved to ONE group (`event_name=push`, `ref=refs/heads/main`), and GitHub cancels the
+#   previously PENDING run when a new one queues in the same group — so a push arriving while an
+#   earlier push run was still queued REPLACED it. That loses coverage PERMANENTLY: a push run's
+#   range is `before..sha`, so the next push covers `new_before..new_sha` and never the commits in
+#   between, and a cancelled-before-start run is not a red, so nothing reports the gap.
+#   `github.sha` discriminates those runs; the `pull_request` arm keeps a group that is STABLE
+#   across pushes to the same PR, which is what still lets `cancel-in-progress` supersede an older
+#   PR run.
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The scan is a COMMIT-RANGE scan, so both ends of the range must exist in
+          # the clone. A shallow clone does not contain the base commit.
+          fetch-depth: 0
+
+      # Pinned, verified-by-checksum release binary rather than a mutable action tag:
+      # this job's whole purpose is supply-chain hygiene, so its own dependency cannot
+      # be a `@v2` that can be re-pointed.
+      #
+      # ⛔ BOTH ARCHES, SELECTED AT RUN TIME (#15287 review F2). `ubuntu-latest` is served by
+      # GitHub-hosted x64 runners AND — while the mitigation engages — by this repo's
+      # self-hosted pool, whose ARM64 VMs register exactly that label
+      # (`docs/ops/ci-runner-x64.md`: `self-hosted, Linux, ARM64, self-hosted-arm64,
+      # ubuntu-latest`). A hard-coded `linux_x64` asset on an ARM64 runner dies with
+      # `Exec format error`, i.e. the job reds for a reason that is not a secret — the
+      # day-one red below that teaches everyone to bypass the gate. The fix is to pick the
+      # asset by `uname -m`, NOT to narrow `runs-on` (which would move the 81/10 and 92/13
+      # figures the runbook pins).
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          # Both from the release's own `gitleaks_8.30.1_checksums.txt`, re-verified
+          # 2026-12-05 against
+          # https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
+          GITLEAKS_SHA256_X64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          GITLEAKS_SHA256_ARM64: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) arch=x64;   sha="$GITLEAKS_SHA256_X64" ;;
+            aarch64|arm64) arch=arm64; sha="$GITLEAKS_SHA256_ARM64" ;;
+            *) echo "::error::unsupported runner architecture $(uname -m) — no pinned gitleaks asset for it"; exit 1 ;;
+          esac
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
+          # ⛔ $RUNNER_TEMP, never /tmp: the self-hosted pool runs more
+          # than one runner per host, so a fixed `/tmp/gitleaks.tar.gz` is shared state —
+          # a concurrent job can replace it between `sha256sum -c` and `tar -xzf` and have
+          # its binary installed as this gate. `$RUNNER_TEMP` is private to the job.
+          tarball="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -sSfL -o "$tarball" "$url"
+          echo "${sha}  ${tarball}" | sha256sum -c -
+          tar -xzf "$tarball" -C "$RUNNER_TEMP" gitleaks
+          chmod 0755 "$RUNNER_TEMP/gitleaks"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gitleaks" version
+
+      # RANGE-SCOPED ON PURPOSE. A full-history scan of this repo is tens of minutes over
+      # several thousand commits, and the result is dominated by entropy heuristics on SQL/Python
+      # test fixtures — a day-one red that would teach everyone to bypass the job. ⛔ No exact
+      # figures here on purpose: a commit count moves with every merge, so any number written
+      # here is stale before it is read. The instrument is
+      # `gh api "repos/<o>/<r>/commits?sha=main&per_page=1"` → the `rel="last"` page number (a
+      # SHALLOW clone reports fewer still); the question this job answers is the one that
+      # matters and is cheap: "does THIS change introduce a secret?"
+      #
+      # FORK PRs: `pull_request.base.sha`/`head.sha` are present for forks, so the same
+      # range works; only the token is read-limited, and gitleaks needs no token.
+      - name: Scan the change range
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+            ends="${PR_BASE} ${PR_HEAD}"
+            base_rev="${PR_BASE}"
+            # `A..B`: emptiness is a question git can answer about THIS range.
+            revision_range=1
+          elif [ -n "${PUSH_BEFORE:-}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            range="${PUSH_BEFORE}..${SHA}"
+            ends="${PUSH_BEFORE} ${SHA}"
+            base_rev="${PUSH_BEFORE}"
+            revision_range=1
+          else
+            # First push to a branch, or a manual dispatch: scan the tip commit only.
+            # `-1 <sha>` rather than `<sha>~1..<sha>` so a root/orphan commit cannot
+            # make the range unparseable.
+            range="-1 ${SHA}"
+            ends="${SHA}"
+            base_rev=""
+            revision_range=0
+          fi
+          # ⛔ A FORCE-PUSH MAKES `before` UNREACHABLE, and that is not an error (#15287 review).
+          # `actions/checkout` with `fetch-depth: 0` fetches `+refs/heads/*` and tags — NOT
+          # orphaned objects — so after a force-push `github.event.before` is absent from the
+          # clone. Refusing there would RED `main` for a legitimate force-push, with a message
+          # that reads like the gate working. Ask for the object explicitly, and if it still will
+          # not resolve, DEGRADE to the tip form: the pushed commit itself is always present.
+          # ⛔ WHAT THAT COSTS, stated here rather than left to be discovered: this scans the pushed
+          # commit ONLY. Commits the push REWINDS PAST, and the intermediate commits of a rewritten
+          # branch, are NOT read on this path — measured: a two-commit force-push whose first commit
+          # introduces a key and whose tip removes it scans `0 commits`, `no leaks found`, rc=0,
+          # while the same range scanned whole reports the leak. The trade is taken because the
+          # alternative is a permanent RED on `main` for a legitimate force-push, with a message
+          # that reads like the gate working — and because push protection still covers provider
+          # patterns (GitHub secret scanning) before the push is accepted at all. Only a
+          # pull_request base that is missing stays a refusal — there the base is fixed by the
+          # event and a silent downgrade would change what was asked for.
+          if [ "$revision_range" = 1 ] && [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ]; then
+            if ! git rev-parse --verify --quiet "${PUSH_BEFORE}^{commit}" >/dev/null; then
+              git fetch --quiet --no-tags origin "${PUSH_BEFORE}" 2>/dev/null || true
+            fi
+            if ! git rev-parse --verify --quiet "${PUSH_BEFORE}^{commit}" >/dev/null; then
+              echo "::warning::before=${PUSH_BEFORE} is unreachable from this clone (force-push?) — scanning the pushed commit only"
+              range="-1 ${SHA}"
+              ends="${SHA}"
+              base_rev=""
+              revision_range=0
+            fi
+          fi
+
+          for rev in $ends; do
+            if ! git rev-parse --verify --quiet "${rev}^{commit}" >/dev/null; then
+              echo "::error::gitleaks range endpoint ${rev} is not in this clone — refusing to report a scan that saw nothing"
+              exit 1
+            fi
+          done
+
+          # ⛔ A GREEN EXIT FROM AN EMPTY SCAN IS THE FAILURE THIS BLOCK EXISTS FOR.
+          # Measured on gitleaks 8.30.1: an unresolvable endpoint (`0000…0..HEAD`) and an
+          # empty range (`HEAD..HEAD`) BOTH exit 0, print "0 commits scanned" and
+          # "no leaks found". A force-pushed-away `before`/`base.sha`, or a base that
+          # moved, would therefore produce a GREEN GATE THAT LOOKED AT NOTHING — the one
+          # outcome worse than a red. The endpoint resolution above refuses the first;
+          # `git rev-list --count` refuses the second.
+          #
+          # ⛔ AND THE EMPTINESS TEST CANNOT BE GITLEAKS' OWN COUNT (#15287 review F1).
+          #   `scanned` is `len(commitMap)`, which counts only commits that yielded a
+          #   FRAGMENT (`detect/detect.go:262`, added at `:218`/`:221`) — and
+          #   `sources/git.go:323` skips every deleted file while `:329` skips
+          #   non-archive binaries, so a delete-only, rename-only or image-only PR
+          #   reports `0 commits scanned` and exits 0. gitleaks RECORDS that caveat itself
+          #   one line below the count (`detect.go:263`: "this number might be smaller than
+          #   expected due to commits with no additions"), but as a `Debug()` line — the step
+          #   runs at the default log level, so it does NOT appear in this job's output
+          #   (measured: the captured log holds `INFO 0 commits scanned` and no caveat). A `>= 1` gate on it therefore
+          #   REFUSED legitimate PRs — a screenshot refresh, a dead-file deletion, a docs
+          #   move — and would have hard-blocked them the moment #15291 made this job a
+          #   required check. The count is REPORTED, never used as the emptiness test.
+          if [ "$revision_range" = 1 ]; then
+            commits=$(git rev-list --count "${range}")
+            if [ "$commits" -lt 1 ]; then
+              # ⛔ A REWIND FORCE-PUSH IS THE SECOND ARM OF THE FORCE-PUSH PROBLEM, and the
+              #   unreachable-`before` degradation above does NOT cover it. A force-push that
+              #   RESETS `main` back to an ancestor leaves `before` perfectly reachable (the
+              #   discarded commit is usually still held by a tag or another branch), so
+              #   `${before}..${SHA}` is legitimately 0 commits — and the unconditional refusal
+              #   below then REDDED `main` for a force-push nobody can clear. Verified by
+              #   executing this body: `EVENT_NAME=push PUSH_BEFORE=<descendant> SHA=<ancestor>`
+              #   gave rc=1 with `rev-list --count` = 0, gitleaks never ran.
+              #   So the refusal is EVENT-AWARE. On `push` the pushed commit is always present in
+              #   the clone, so degrade to the tip form exactly as the unreachable arm does. On
+              #   `pull_request` it stays a refusal: there the base is fixed by the event, so a
+              #   silent downgrade would change what was asked for.
+              if [ "$EVENT_NAME" = "push" ]; then
+                echo "::warning::range ${range} is empty (a rewind force-push?) — scanning the pushed commit only"
+                range="-1 ${SHA}"
+                ends="${SHA}"
+                # ⛔ AND THE BASE GOES WITH IT. On a rewind `before` is a DESCENDANT of the
+                # pushed commit, so its `.gitleaks.toml` POSTDATES the tree being scanned — a
+                # policy from the discarded future, not "the policy before this change".
+                # Clearing it falls back to `${SHA}^`, which is what the unreachable arm gets.
+                base_rev=""
+                revision_range=0
+                commits=1
+              else
+                echo "::error::range ${range} is empty (0 commits) — a green result here would be meaningless"
+                exit 1
+              fi
+            fi
+          fi
+
+          # ⛔ THE SCANNER MUST NEVER TAKE ITS POLICY FROM THE CHANGE IT IS SCANNING.
+          # With no `--config`/`GITLEAKS_CONFIG`, gitleaks 8.30.1 AUTO-LOADS
+          # `${source}/.gitleaks.toml` (cmd/git.go:43 -> initConfig(source); cmd/root.go:189),
+          # and `source` is this job's checkout — i.e. the PR's own tree. So a PR that adds or
+          # edits `.gitleaks.toml` could allowlist the very secret it introduces, and the run
+          # would look like an ordinary green: `scanned N commit(s)`, no `::warning::`, exit 0.
+          # Measured on the pinned binary: a commit adding `AWS_ACCESS_KEY_ID=AKIA…` is rc=1
+          # without a config, and rc=0 with a working-tree `.gitleaks.toml` carrying
+          # `paths = ['''leak\.txt''']` — same commit, same range, opposite verdict. The
+          # "using existing gitleaks config" line is `Debug()`, so nothing in the job log shows
+          # the policy change either.
+          # Fix, in two halves so BOTH the "no config yet" and "config exists" worlds are covered:
+          # (a) when the base carries a config, scan with THAT copy — the policy as it stood
+          #     before this change; (b) either way, move the checkout's copy out of the way, so
+          #     an auto-load cannot happen and gitleaks falls back to its BUILT-IN defaults.
+          # ⛔ PREFLIGHT THE GIT FLAG HERE, ABOVE ITS FIRST USE. It is needed by the PROBE's own
+          # path enumeration below (the probe must enumerate with the same flag the scan reads
+          # with), so it cannot be deferred to the scan block. gitleaks fails OPEN when its own
+          # `git log` subprocess fails: it logs `ERR error="stderr is not empty"`, reports
+          # `0 commits scanned` / `no leaks found` and exits 0 — and the liveness check only
+          # requires a count line to EXIST, so it cannot tell "scanned nothing" from "could not
+          # scan". `--diff-merges` needs git >= 2.31, and `runs-on` is a label served by images
+          # this repo does not pin. Measured with a git that rejects the flag: `unknown option
+          # 'diff-merges'` / `0 commits scanned` / `no leaks found` / rc=0, over a range
+          # containing a real AWS key.
+          if ! git log --diff-merges=first-parent --oneline -1 "${SHA}" >/dev/null 2>&1; then
+            echo "::error::git $(git --version) does not support --diff-merges=first-parent (needs >= 2.31) — refusing to report a scan that would read nothing"
+            exit 1
+          fi
+          # ⛔ THE CHANGE'S OWN FILE LIST, measured ONCE for two consumers: the policy probe's
+          # shape list and the `.gitleaksignore` arm below. UNTRUNCATED AND MERGE-AWARE.
+          # `--diff-merges=first-parent` IS NOT OPTIONAL AND MUST MATCH THE SCAN. `git log
+          # --name-only` emits NO path list at all for a merge commit (measured on this branch's
+          # own `95f5780f`: 0 paths without the flag, 67 with it), so a range whose paths arrive
+          # in a merge would probe the FALLBACK shape alone — and a policy allowing exactly the
+          # merged directory would pass a probe that never looked there.
+          # ⛔ AND THERE IS NO CAP AT ALL. `| head` under `set -o pipefail` killed the step with
+          # SIGPIPE (exit 141, no `::error::`, no message) beyond the pipe buffer; `awk` fixed that
+          # but kept the `n < 50` cap, and a cap is still a BYPASS: the probe saw the first 50
+          # paths and any policy allowlisting a directory that appears later was never asked about
+          # it. Measured: 60 changed files, a base policy allowlisting `zzz/`, and a real AWS key
+          # in `zzz/secret.py` (path 61) — the capped probe passed it and the real scan reported
+          # `no leaks found`, rc=0. The list goes to a FILE and is reduced to unique shapes
+          # afterwards, so its size cannot change the verdict and nothing needs capping.
+          # `--no-renames` keeps a rename from hiding the SOURCE path (enforced by
+          # tests/test_ci_selection.py, which caught this line when it used `git diff`).
+          # ⛔ `-c core.quotePath=false` IS LOAD-BEARING: without it `git log --name-only` C-QUOTES
+          # any non-ASCII path (`"caf\303\251/key.py"`), so the probe planted canaries under a
+          # directory that does not exist while the REAL scan reports the decoded `café/key.py` —
+          # and a policy scoped to the real path was never exercised (measured: green over a real
+          # key under an allowlisted `café/`). It also makes the ignore arm below compare the same
+          # spelling gitleaks prints.
+          changed_files="$RUNNER_TEMP/changed.files"
+          # ⛔ A FAILED ENUMERATION IS A REFUSAL, NOT AN EMPTY LIST. `|| true` here turns a
+          # broken `git log` into zero shapes, and zero shapes is the FALLBACK single-shape
+          # probe (`/` with no extension) — which a policy scoped to any real directory passes,
+          # so the run reports green over the paths it never listed. The git preflight above
+          # already proves the flag is supported, so a failure here is a real fault.
+          if [ "$revision_range" = 1 ]; then
+            git -c core.quotePath=false log --name-only --no-renames --diff-merges=first-parent \
+              --pretty=format: "${range}" > "$changed_files" || {
+                echo "::error::could not list the paths this change touches (git log ${range} failed) — refusing to probe a policy against a set the scan does not read"
+                exit 1
+              }
+          else
+            git -c core.quotePath=false log --name-only --no-renames --diff-merges=first-parent -1 \
+              --pretty=format: "${SHA}" > "$changed_files" || {
+                echo "::error::could not list the paths this change touches (git log -1 ${SHA} failed) — refusing to probe a policy against a set the scan does not read"
+                exit 1
+              }
+          fi
+          grep -v '^[[:space:]]*$' "$changed_files" | sort -u > "$RUNNER_TEMP/changed.uniq" || true
+          # ⛔ WHAT THE HEAD ACTUALLY CONTAINS, for the credential-bearing class below: `changed.uniq`
+          # lists DELETED paths too, and a deleted lockfile cannot introduce a secret.
+          # ⛔ A FAILED ENUMERATION IS A REFUSAL, NOT AN EMPTY LIST — the same rule the range
+          # enumeration six lines above already states. `|| true` here would make a failed
+          # `ls-tree` empty the file, and `grep -xF -f` against an empty file matches NOTHING, so
+          # BOTH credential-bearing arms below would silently stop refusing and the only trace would
+          # be `fatal: not a tree object` on a stderr this step never reads (measured: mutating the
+          # rev to a bogus object turned the credential case green over a real key). A repository
+          # always has at least one path at HEAD, so an empty list is itself a failure.
+          if ! git -c core.quotePath=false ls-tree -r --name-only HEAD > "$RUNNER_TEMP/present.files"; then
+            echo "::error::could not list what HEAD contains, so the credential-bearing path class cannot be intersected with it — refusing rather than reporting a scan that graded nothing"
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/present.files" ]; then
+            echo "::error::HEAD contains no paths, which cannot be true of a checkout — refusing rather than grading the credential class against an empty list"
+            exit 1
+          fi
+          # ⛔ `core.quotePath=false` stops OCTAL-ESCAPING of non-ASCII only; git STILL C-quotes a
+          # path containing a double quote, a backslash or a control character
+          # (`evil"key.py` -> `"evil\\"key.py"`, `evil<TAB>key.py` -> `"evil\\tkey.py"`), while
+          # gitleaks reports the DECODED spelling. The two then never compare, so an entry naming
+          # the decoded path survives the filter and silences the finding — measured rc=0
+          # `no leaks found` over a real AWS key. When any path had to be quoted, no 3-part ignore
+          # entry can be matched reliably, so the ignore arm below DROPS THEM ALL. That is
+          # fail-closed: a dropped entry can only resurface a finding. 4-part commit-scoped entries
+          # cannot be forged for a future commit, but they go with the rest rather than guess a
+          # spelling — stated here rather than left to be discovered.
+          # ⛔ A QUOTED PATH SET IS REFUSED, NOT JUST DEGRADED. Dropping every base ignore entry
+          # closes the .gitleaksignore half, but the PROBE is defeated by the same mismatch: the
+          # exact-path canary is planted at git's QUOTED spelling and credited there, while the real
+          # scan reports the DECODED path — so a file-scoped allowlist on the decoded path passes
+          # the probe and the scan stays green over a real key (measured end-to-end). A path set
+          # that cannot be matched byte-for-byte is not gradeable.
+          if grep -q '^"' "$RUNNER_TEMP/changed.uniq" 2>/dev/null; then
+            echo "::error::a path this change touches had to be C-quoted by git (it contains a quote, a backslash or a control character), so neither the base .gitleaksignore nor the policy probe can be compared with the spelling the scan reports. Refusing to grade a policy against a path set that cannot be matched byte-for-byte — rename the path."
+            exit 1
+          fi
+
+          config_base="${base_rev:-}"
+          if [ -z "$config_base" ] && git rev-parse --verify --quiet "${SHA}^" >/dev/null 2>&1; then
+            config_base="${SHA}^"
+          fi
+          # ⛔ THE POLICY MUST COME FROM HISTORY THE CHANGE DOES NOT AUTHOR. On a PUSH event
+          # `base_rev` is the PUSHER's own previous tip — and on a first push, or the degraded
+          # force-push arm, `config_base` falls back to `${SHA}^` — so "the policy BEFORE this
+          # change" is a commit the pusher wrote. Two commits on a branch they own (one shipping a
+          # narrowed policy, one shipping the secret) then produce a green run over a real key
+          # without merging anything. When the candidate is not an ancestor of the default branch,
+          # the protected branch's own tip is used instead — never the change, never its parent.
+          # ⛔ THE CHECK APPLIES TO THE PUSH PATH ONLY, AND THAT IS DELIBERATE. On `pull_request`
+          # the base is `github.event.pull_request.base.sha` — the base BRANCH's own tip, supplied
+          # by the event, not by the author — so there is nothing to verify. On `push` the candidate
+          # IS author-supplied, which is the hole this closes. Keeping the check off the PR path
+          # also keeps it out of the way of a checkout that does not carry `origin/<default>` (a
+          # shallow or single-ref clone), where it would otherwise silently downgrade every PR to
+          # gitleaks' defaults.
+          default_ref="origin/${DEFAULT_BRANCH:-main}"
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$config_base" ] && ! git merge-base --is-ancestor "$config_base" "$default_ref" 2>/dev/null; then
+            echo "::warning::the policy base ${config_base} is not history on ${default_ref} — it is a commit this change supplies, so the policy is read from ${default_ref} instead"
+            if git rev-parse --verify --quiet "$default_ref" >/dev/null 2>&1; then
+              config_base=$(git rev-parse "$default_ref")
+            else
+              config_base=""
+              echo "::warning::${default_ref} does not resolve in this checkout, so no policy base is available — scanning with gitleaks' built-in defaults"
+            fi
+          fi
+          if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaks.toml" 2>/dev/null; then
+            # ⛔ A POLICY THAT CANNOT FIRE IS A PERMANENTLY BLIND GATE, and the base copy is
+            # applied VERBATIM: a supplied config REPLACES the embedded rule set unless it extends
+            # the defaults or defines its own rules, and gitleaks says nothing at this log level.
+            # Measured with the pinned binary: a base config holding only `title = "repo"` scanned a
+            # commit adding a real AWS key as `no leaks found`, rc=0 — and the PR that ADDS such a
+            # config is itself scanned with defaults (its copy is moved aside), so it lands green
+            # and every later PR is blind.
+            # ⛔ THE CHECK MUST BE TOML-AWARE, NOT LINE-ORIENTED. A `grep` for `useDefault = true`
+            # accepts it under ANY table — `[allowlist]\nuseDefault = true` defines no rules and
+            # does not extend the defaults, so a line-oriented guard passes exactly the config it
+            # exists to refuse (measured: the scan then reports `no leaks found` over a real key).
+            # ⛔ AND `[extend] path` IS REFUSED OUTRIGHT — MECHANICALLY, below, by the parse check
+            # and the extend refusal. That pair was once deleted as "a shape check the behavioural
+            # probe supersedes", and it cannot be: the probe asks whether a policy FIRES, never
+            # where its rules came from, so an ABSOLUTE extend path resolves to the change's own
+            # file in BOTH the probe and the real scan (both fire, while the loaded rules
+            # allowlist the line the real secret sits on — measured, `no leaks found`, rc=0).
+            # ⛔ WHAT IS *NOT* SUPPORTED, contrary to the "or defines its own rules" reading
+            # above: a base policy carrying only a CUSTOM rule set. It is refused by the probe,
+            # which plants two independent secret kinds and requires every probed shape to fire —
+            # a config that knows only the AWS shape cannot see the GitHub token. Use
+            # `[extend] useDefault = true` with no blanket allowlist and no disabled rules.
+            # gitleaks resolves an extend path against the
+            # process CWD, which is the CHECKOUT, so a change that ships the extend target controls
+            # the rule set of a scan whose config is supposedly "the policy BEFORE this change" —
+            # the same takeover one file over (measured: an extend target carrying a rule plus an
+            # allowlist turned a range with a real key into `no leaks found`, rc=0). Fail closed:
+            # inline the rules or use `useDefault`.
+            # ⛔ A SYMLINKED CONFIG IS A TARGET STRING, NOT TOML: `git show <rev>:<path>` prints
+            # the blob, and for mode 120000 that is the link text — so resolve it inside the base
+            # tree first, or a perfectly good policy is reported unparseable and reds every PR.
+            config_path=".gitleaks.toml"
+            config_hops=0
+            while [ "$(git ls-tree "${config_base}" -- "$config_path" | awk '{print $1}')" = "120000" ]; do
+              # ⛔ RESOLVE THE WHOLE CHAIN: one hop turns a link-to-link into the second link's
+              # TEXT, which is then reported "not parseable" — the exact misdiagnosis this block
+              # exists to prevent. Bounded, and it must stay inside the tree.
+              config_hops=$((config_hops + 1))
+              if [ "$config_hops" -gt 8 ]; then
+                echo "::error::the base .gitleaks.toml at ${config_base} is a symlink chain longer than 8 hops — refusing"
+                exit 1
+              fi
+              config_target=$(git cat-file -p "${config_base}:${config_path}")
+              case "$config_target" in
+                /*|*..*) echo "::error::the base .gitleaks.toml at ${config_base} is a symlink to ${config_target}, outside the repository — refusing"; exit 1 ;;
+              esac
+              config_path="$config_target"
+            done
+            if ! git show "${config_base}:${config_path}" > "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null; then
+              echo "::error::the base .gitleaks.toml at ${config_base} could not be read (resolved to ${config_path}) — refusing"
+              exit 1
+            fi
+            # ⛔ THE PARSE CHECK AND THE `[extend] path` REFUSAL ARE MECHANICAL, AND THE PROBE
+            # BELOW CANNOT REPLACE EITHER — it asks whether the policy FIRES, never where its
+            # RULES came from. Both checks were removed once as "shape checks the probe
+            # supersedes"; restoring them is not a preference.
+            # * An unparseable policy makes gitleaks exit 1 with no finding. The probe reports
+            #   that as blindness at every path, which is the wrong diagnosis, and a check that
+            #   only reads an exit code cannot tell it from a clean run at all.
+            # * `[extend] path` is resolved against the PROCESS CWD, i.e. the CHECKOUT, so a
+            #   change that ships the extend target controls the rule set of the scan that grades
+            #   it. ⛔ THE PROBE CANNOT SEE THIS: with an ABSOLUTE extend path the probe and the
+            #   real scan load the SAME change-supplied file, so the probe legitimately fires on
+            #   the probe paths while the loaded rules allowlist the line the real secret sits on
+            #   — measured, `no leaks found`, rc=0 over a real key. (A relative path happens to
+            #   fail inside the probe because its CWD is not the checkout, so a relative-only
+            #   guard catches the bypass by accident and the absolute form not at all.)
+            if ! python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' \
+                 "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null; then
+              echo "::error::the base .gitleaks.toml at ${config_base} is not parseable TOML — a scan cannot apply a policy it cannot load, and gitleaks exits 1 with no finding for it (indistinguishable from 'the policy fired' to a check that reads only the exit code). Refusing."
+              exit 1
+            fi
+            # ⛔ THREE POLICY PROPERTIES ARE REFUSED MECHANICALLY, BECAUSE THE PROBE CANNOT SEE
+            # THEM. The probe proves that TWO canary secret kinds fire at the paths the change
+            # touches; it says nothing about the rest of gitleaks' rules, nor about an allowlist
+            # naming the value an attacker is about to commit. Measured on the pinned binary: a base
+            # policy of `[extend] useDefault = true` plus `disabledRules` for everything except
+            # those two ids — or a custom rule set declaring exactly those two — fires BOTH canaries
+            # at every probed path while a Stripe and a Slack key scan `no leaks found`, rc=0 (the
+            # same commit under defaults returns 2 findings). A `[allowlist] regexes`/`stopwords`/
+            # `entropy` naming the value does the same. So three shapes are refused:
+            #   * `[extend] path` — resolved against the process CWD, i.e. the CHECKOUT;
+            #   * a non-empty `extend.disabledRules` — the rule set is narrowed by id;
+            #   * an allowlist carrying `regexes`/`stopwords`/`entropy` — suppression aimed at the
+            #     SECRET rather than at a path or a rule.
+            # The TOML keys are CASE-FOLDED first: gitleaks' decoder is case-insensitive (this file
+            # already relies on that for `UseDefault` / `Rules`), so `[extend]\nPath = "…"` and
+            # `[Extend]` load the same rule file while a plain `cfg.get("extend")` sees nothing —
+            # measured: `path` refused, `Path` and `[Extend]` PASSED.
+            policy_verdict=$(python3 -c 'import sys,tomllib; c={str(k).lower():v for k,v in tomllib.load(open(sys.argv[1],"rb")).items()}; e={str(k).lower():v for k,v in c["extend"].items()} if isinstance(c.get("extend"),dict) else {}; dr=e.get("disabledrules"); al=([c["allowlist"]] if isinstance(c.get("allowlist"),dict) else [])+(c["allowlists"] if isinstance(c.get("allowlists"),list) else []); al=[t for t in al if isinstance(t,dict)]; vk=[k2 for t in al for k2 in ("regexes","stopwords","entropy") if {str(k).lower():vv for k,vv in t.items()}.get(k2)]; print("path" if e.get("path") else ("disabledrules:"+",".join(map(str,dr)) if isinstance(dr,list) and dr else ("allowlist:"+",".join(vk) if vk else "")))' "$RUNNER_TEMP/gitleaks.toml") || {
+              echo "::error::the base .gitleaks.toml at ${config_base} could not be inspected — refusing"
+              exit 1
+            }
+            case "$policy_verdict" in
+              path)
+                echo "::error::the base .gitleaks.toml at ${config_base} uses '[extend] path', which gitleaks resolves against the process CWD — the CHECKOUT — so a change that ships the extend target controls the rule set of the scan that grades it. The probe cannot see it: an absolute path resolves to the change's own file in BOTH the probe and the real scan, so both fire while the loaded rules allowlist the line the real secret sits on. Refusing — use '[extend] useDefault = true'."
+                exit 1
+                ;;
+              disabledrules:*)
+                echo "::error::the base .gitleaks.toml at ${config_base} disables rules by id (${policy_verdict#disabledrules:}), so the scan is blind to every secret kind it disables. The probe only proves TWO canary kinds fire, so nothing measures that blindness. Refusing — a base policy may not disable rules."
+                exit 1
+                ;;
+              allowlist:*)
+                echo "::error::the base .gitleaks.toml at ${config_base} carries a value-targeted allowlist (${policy_verdict#allowlist:}), which suppresses a SPECIFIC secret rather than a path or a rule. The probe canaries two secret kinds at the change's paths and never sees the value such an allowlist names. Refusing — allowlist paths only."
+                exit 1
+                ;;
+            esac
+            # ⛔ THE POLICY IS PROVEN BY ASKING IT TO FIRE, NOT BY READING ITS SHAPE. Static checks of
+            # the config text are defeated by shapes they do not know about and false-block shapes
+            # they spell differently — measured on the pinned binary, ALL of these print `ok` to a
+            # shape check yet leave the scan blind or hijacked: `[extend] useDefault = true` plus
+            # `disabledRules = [every secret rule]` (`no leaks found` over a real key), a blanket
+            # `[allowlist] paths = [".*"]`, and `[extend] path` (resolved against the process CWD,
+            # i.e. the CHECKOUT — the change under review supplies the rule set). The same static
+            # check also REFUSED working policies spelled `UseDefault = true` / `useDefault = 1` /
+            # `useDefault = "true"` / `Rules = [...]`, because gitleaks' decoder is case-insensitive
+            # and weakly typed. So the check is behavioural: plant a canary secret, apply the base
+            # policy to it, and require a finding. That is the property that matters — the applied
+            # policy can detect something — and it is spelling-, type- and shape-agnostic.
+            # Run from $RUNNER_TEMP, NOT the checkout, so an `[extend] path` cannot resolve to a
+            # file this change shipped.
+            # ⛔ THE PROBE MUST LIVE AT THE PATHS THE SCAN READS, not beside them. A policy
+            # allowlisting `paths = ['^tortoise/']` blinded a scan of `tortoise/…` while a canary
+            # in `$RUNNER_TEMP/policy-canary-…/canary.txt` still fired — so a path-scoped
+            # allowlist passed the probe and the real scan stayed green over a real key (measured).
+            # A rule scoped to `path = 'policy-canary'` had the same effect for the same reason:
+            # the probe's OWN NAME put it inside the rule. So build the probe tree from the
+            # CHANGE's paths, scan it with the probe dir as the CWD (so reported paths have no
+            # probe-dir component), and require a finding for every one of them.
+            canary_dir=$(mktemp -d "$RUNNER_TEMP/pc-XXXXXXXX")
+            # `git log --name-only` (one command for both range shapes) already produced
+            # `$RUNNER_TEMP/changed.uniq` above, uncaesored and merge-aware — see the comment
+            # there for the three defects a capped/PIPE'd enumeration carried.
+            # ⛔ ONE PROBE PER (DIRECTORY, EXTENSION) THE CHANGE TOUCHES — because a policy keys on
+            # BOTH, and a fixed-shape probe grades neither. Measured false passes with an earlier
+            # version that planted `<dir>/policy-probe-<rand>.txt` holding an AWS key:
+            #   * an allowlist on `.py` paths -> the real scan reported `no leaks found`, rc=0,
+            #     over a real key in `tortoise/config.py`
+            #   * `[extend] useDefault = true` + `disabledRules` keeping only `aws-access-token`
+            #     -> rc=0 over a real GitHub PAT
+            #   * a config with NO `useDefault` and one custom rule matching an AWS key id
+            #     -> rc=0 over a real GitHub PAT
+            # So the probe now carries the CHANGE's own extensions and TWO independent secret kinds
+            # (an AWS key id and a GitHub token). A policy blind to either, or to an extension the
+            # change actually touches, is refused — the property a green must rest on: the policy
+            # can see what this change introduces, where it introduces it.
+            # The random suffix stops a base policy scoping a rule to the probe's own name
+            # (measured: `path = 'policy-canary'` did exactly that to an earlier version).
+            probe_name="policy-probe-${RANDOM}"
+            # ⛔ TWO SHAPE KINDS, BECAUSE A POLICY CAN KEY ON EITHER.
+            #   `dir`  — one probe per (DIRECTORY, EXTENSION) the change touches: catches an
+            #            extension allowlist and a directory allowlist.
+            #   `file` — one probe AT EVERY CHANGED PATH: catches a FILE-scoped allowlist
+            #            (`paths = ['''^tortoise/config_fixture\.py$''']`), which a synthetic
+            #            sibling name in the same directory can never match. Measured: the
+            #            file-scoped allowlist passed the (dir, ext) probe while the real scan
+            #            stayed green over a key committed into that file.
+            # `--` on dirname/basename so a name starting with `-` cannot be read as an option
+            # (measured: `dirname -dash/x.py` aborted the step with no `::error::`).
+            # ⛔ THE FIELDS ARE KIND, PATH/DIR, EXTENSION — and the extension field is `-`, never
+            # empty, because IFS treats a run of tabs as ONE delimiter: with an empty middle field
+            # `leak.txt<TAB><TAB>file` reads back as (leak.txt, file, ""), which built a probe at
+            # `leak.txt/policy-probe-…-awsfile` (measured).
+            {
+              while IFS= read -r rel; do
+                [ -n "$rel" ] || continue
+                dir=$(dirname -- "$rel")
+                base=$(basename -- "$rel")
+                case "$base" in
+                  *.*) ext=".${base##*.}" ;;
+                  *) ext="-" ;;
+                esac
+                printf 'dir\t%s\t%s\n' "$dir" "$ext"
+                # ⛔ NEVER PLANT A CANARY AT A CONFIG CARRIER'S OWN PATH. `gitleaks git` AUTO-LOADS
+                # `<source>/.gitleaks.toml` when no `--config` is given (`cmd/root.go:162-195`), and
+                # reads `<source>/.gitleaksignore` (`:317`). The DEFAULTS baseline below runs with
+                # NO `--config` by definition, so a canary planted at `.gitleaks.toml` IS its
+                # config: gitleaks cannot parse the key line, `FTL`s, exits 1 with no `File:`
+                # line, every probe is then classified unprobeable and a blanket-blind base policy
+                # (`paths = ['''.*''']`) passes — measured rc=0 over a real AWS key. A canary at
+                # `.gitleaksignore` is the same hazard from the other side: it would suppress the
+                # canaries themselves. The scan never applies the policy to those two files either
+                # (it moves the checkout's copies aside), so they are not probed at all.
+                case "$base" in
+                  .gitleaks.toml|.gitleaksignore) continue ;;
+                esac
+                printf 'file\t%s\t-\n' "$rel"
+              done < "$RUNNER_TEMP/changed.uniq"
+            } | sort -u > "$RUNNER_TEMP/canary.shapes"
+            [ -s "$RUNNER_TEMP/canary.shapes" ] || printf 'dir\t.\t-\n' > "$RUNNER_TEMP/canary.shapes"
+            : > "$RUNNER_TEMP/canary.probes"
+            : > "$RUNNER_TEMP/canary.exact"
+            # ⛔ A PATH CAN BE A FILE AT THE BASE AND A DIRECTORY PREFIX AT THE HEAD. An ordinary
+            # "module -> package" refactor (`config` -> `config/settings.py`) produces a `dir`
+            # shape for `config` AND a `file` shape for `config`. The shapes are sorted, so the
+            # `dir` row is planted first and `mkdir -p` has already made that path a DIRECTORY —
+            # the file redirection below then dies with `Is a directory`, EMPTY stdout and no
+            # `::error::`, which is a shell failure wearing the costume of a policy verdict
+            # (measured: rc=1, empty stdout, `bash: line NNN: …/pc-XXXX/config: Is a directory`).
+            # So a colliding shape is recorded and skipped: the probe grades what it can, and the
+            # collision is reported rather than being either a crash or a silent omission.
+            : > "$RUNNER_TEMP/canary.collided"
+            while IFS="$(printf '\t')" read -r shape_kind shape_a shape_b; do
+              if [ "$shape_kind" = "file" ]; then
+                if [ -d "$canary_dir/$shape_a" ]; then
+                  printf '%s\n' "$shape_a" >> "$RUNNER_TEMP/canary.collided"
+                  continue
+                fi
+                mkdir -p -- "$canary_dir/$(dirname -- "$shape_a")"
+                {
+                  printf 'AWS_ACCESS_KEY_ID=AKIA%s\n' "Z7QX4LMN2PQR3STU"
+                  printf 'GITHUB_TOKEN=ghp_%s\n' "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+                } > "$canary_dir/$shape_a"
+                printf '%s\n' "$shape_a" >> "$RUNNER_TEMP/canary.probes"
+                # ⛔ AN EXACT-PATH PROBE MUST SHOW BOTH KINDS FIRING. One file can hold both secrets,
+                # and a check that asks only "was this path seen at all" credits it with whichever
+                # kind survived: a `[[allowlists]] targetRules = ["aws-access-token"]` scoped to
+                # the changed path left the AWS finding suppressed, the GITHUB_TOKEN in the same
+                # file credited the probe, and the real scan stayed green over a real AWS key
+                # (measured). So these paths are recorded separately and BOTH rules are required.
+                printf '%s\n' "$shape_a" >> "$RUNNER_TEMP/canary.exact"
+                continue
+              fi
+              dir="$shape_a"
+              ext="$shape_b"
+              if [ "$ext" = "-" ]; then ext=""; fi
+              case "$dir" in ".") dir="" ;; esac
+              if [ -n "$dir" ] && [ -e "$canary_dir/$dir" ] && [ ! -d "$canary_dir/$dir" ]; then
+                printf '%s\n' "$dir" >> "$RUNNER_TEMP/canary.collided"
+                continue
+              fi
+              mkdir -p -- "$canary_dir/${dir}"
+              for kind in aws pat; do
+                case "$kind" in
+                  aws) printf 'AWS_ACCESS_KEY_ID=AKIA%s\n' "Z7QX4LMN2PQR3STU" ;;
+                  pat) printf 'GITHUB_TOKEN=ghp_%s\n' "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8" ;;
+                esac > "$canary_dir/${dir:+$dir/}${probe_name}-${kind}${ext}"
+                printf '%s\n' "${dir:+$dir/}${probe_name}-${kind}${ext}" >> "$RUNNER_TEMP/canary.probes"
+              done
+            done < "$RUNNER_TEMP/canary.shapes"
+            # ⛔ THE PROBE MUST RESOLVE PATHS THE SAME WAY THE REAL SCAN DOES: `gitleaks dir` reports
+            # `./tortoise/…`, which a `^tortoise/` allowlist does NOT match, while `gitleaks git`
+            # reports `tortoise/…`, which it does — measured. So the probe is a throwaway git repo
+            # scanned in GIT mode, exactly like the step's own run.
+            # ⛔ THE PROBE REPOSITORY IS BUILT SEPARATELY FROM THE VERDICT. Folded into one `&&`
+            # chain, a failure to `git init`/`add`/`commit` (or a global `commit.gpgsign`, or a
+            # missing binary) lands in `canary_rc` indistinguishable from "the policy cannot
+            # fire", and the refusal below would blame the POLICY and prescribe a policy change
+            # for a runner problem — a false block whose text names the wrong artefact.
+            if ! ( cd "$canary_dir" \
+                   && git init -q . \
+                   && git add -A \
+                   && git -c user.email=ci@invalid -c user.name=ci commit -qm "policy probe" ); then
+              rm -rf "$canary_dir"
+              echo "::error::the policy probe repository could not be created in ${canary_dir} — this is a runner/tooling failure, NOT a verdict about the policy"
+              exit 1
+            fi
+            canary_rc=0
+            ( cd "$canary_dir" \
+              && gitleaks git --config "$RUNNER_TEMP/gitleaks.toml" --redact --no-banner --verbose \
+                   --log-opts="--text -1 HEAD" >"$RUNNER_TEMP/canary.log" 2>&1 ) || canary_rc=$?
+            # ⛔ GRADE GITLEAKS' OWN DEFAULTS FIRST. WHAT THEY CANNOT SEE IS NOT THE BASE POLICY'S
+            # FAULT, and requiring the base policy to fire there REFUSED every change touching a
+            # screenshot. `[extend] useDefault = true` — the spelling the refusal message below
+            # prescribes — merges the DEFAULT config's global path allowlist, which at the pinned
+            # v8.30.1 carries `(?i)\.(?:bmp|gif|jpe?g|png|svg|tiff?)$`,
+            # `…(?:eot|[ot]tf|woff2?)$` and `…(?:docx?|xlsx?|pdf|bin|…|exe|gltf)$`
+            # (config/gitleaks.toml at the pinned tag). A probe carrying the change's extension is
+            # then allowlisted by the DEFAULTS themselves, so the base policy is not what blinded
+            # it — and refusing there would re-introduce exactly the false block this step already
+            # removed once (:279: a screenshot refresh, a docs move). Measured pre-fix on the
+            # pinned binary: `useDefault = true` + a change touching `docs/screenshot.png` refused
+            # with "cannot detect a secret at docs/policy-probe-N-aws.png", rc=1.
+            # So a shape the DEFAULTS cannot see is recorded as UNPROBEABLE and REPORTED, and only
+            # shapes the defaults CAN see are required to survive the base policy. The baseline is
+            # itself a gate: its absence fails closed, because an empty baseline would mark every
+            # probe unprobeable and pass any policy at all.
+            defaults_rc=0
+            ( cd "$canary_dir" \
+              && gitleaks git --redact --no-banner --verbose \
+                   --log-opts="--text -1 HEAD" >"$RUNNER_TEMP/canary.defaults.log" 2>&1 ) || defaults_rc=$?
+            rm -rf "$canary_dir"
+            # ⛔ AN EXIT ABOVE 1 IS THE PROBE FAILING TO RUN, NOT A VERDICT. gitleaks uses 1 both
+            # for "findings" and for "could not load the config"; a larger code (an exec failure,
+            # a signal) produces no log at all, and the per-path test below would report an EMPTY
+            # log as "the policy is blind at every path this change touches".
+            if [ "$canary_rc" -gt 1 ]; then
+              cat "$RUNNER_TEMP/canary.log" || true
+              echo "::error::the policy probe did not run (gitleaks rc=${canary_rc}) — refusing to report a policy verdict from a probe that failed"
+              exit 1
+            fi
+            # ⛔ EVERY PROBED SHAPE MUST FIRE. A policy that sees the AWS canary but not the GitHub
+            # one, or the `.py` probe but not the `.yaml` one, is blind exactly where this change
+            # lives — and "at least one fired" is what let narrowing through.
+            # ⛔ THE MATCH IS THE WHOLE `File:` VALUE, NEVER A SUBSTRING OF THE LOG. A substring
+            # test lets one finding credit a DIFFERENT, SHORTER probe path: for a change touching
+            # both `LICENSE` (extensionless) and `README.md` at the root, the probe set holds
+            # `policy-probe-N-aws` AND `policy-probe-N-aws.md`, so `grep -F policy-probe-N-aws`
+            # matches the log line `File:        policy-probe-N-aws.md` — and a policy whose rules
+            # are scoped by extension is then never recognised as blind to extensionless files,
+            # while the real scan stays green over a key added to `LICENSE`. `-x` compares the
+            # whole line, so each probe is credited only by a finding for THAT path. The path is
+            # read out of the `File:` column rather than taken as `$2`, so a path containing a
+            # space is compared intact.
+            # ⛔ THE MATCH IS THE WHOLE `File:` VALUE, NEVER A SUBSTRING OF THE LOG — and it is
+            # keyed by (path, RuleID), not by path alone. A substring test lets one finding credit
+            # a DIFFERENT, SHORTER probe path (`policy-probe-N-aws` matching
+            # `policy-probe-N-aws.md`), which is why the column is compared whole. Pairing the rule
+            # is what makes "TWO INDEPENDENT SECRET KINDS" a measured property at EVERY probed
+            # path rather than only at the (dir, ext) ones: a rule-scoped path allowlist
+            # (`[[allowlists]] targetRules = ["aws-access-token"]` + the changed path) suppressed
+            # the AWS finding at an exact-path probe and was credited by the GITHUB_TOKEN sitting in
+            # the same file — measured, rc=0 over a real AWS key.
+            awk '/^RuleID:[[:space:]]*/{r=$0; sub(/^RuleID:[[:space:]]*/,"",r); sub(/[[:space:]]+$/,"",r)}
+                 /^File:[[:space:]]*/{f=$0; sub(/^File:[[:space:]]*/,"",f); sub(/[[:space:]]+$/,"",f); print f "\t" r}' \
+              "$RUNNER_TEMP/canary.log" | sort -u > "$RUNNER_TEMP/canary.pairs"
+            cut -f1 "$RUNNER_TEMP/canary.pairs" | sort -u > "$RUNNER_TEMP/canary.found"
+            awk '/^RuleID:[[:space:]]*/{r=$0; sub(/^RuleID:[[:space:]]*/,"",r); sub(/[[:space:]]+$/,"",r)}
+                 /^File:[[:space:]]*/{f=$0; sub(/^File:[[:space:]]*/,"",f); sub(/[[:space:]]+$/,"",f); print f "\t" r}' \
+              "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null | sort -u > "$RUNNER_TEMP/canary.defaults.pairs"
+            cut -f1 "$RUNNER_TEMP/canary.defaults.pairs" 2>/dev/null | sort -u \
+              > "$RUNNER_TEMP/canary.defaults.found"
+            case "$defaults_rc" in
+              0|1) ;;
+              *)
+                cat "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null || true
+                echo "::error::the policy probe's DEFAULTS baseline did not run (gitleaks rc=${defaults_rc}, expected 0 = saw nothing or 1 = found the canary) — without it a base policy cannot be told from a shape gitleaks itself cannot see. Refusing."
+                exit 1
+                ;;
+            esac
+            # ⛔ A BASELINE THAT COULD NOT LOAD ITS OWN CONFIG IS NOT A BASELINE. `gitleaks git` with
+            # no `--config` auto-loads `<source>/.gitleaks.toml`, so any file that stops it loading
+            # (an unparseable carrier, an `[extend] path` that does not resolve) produces rc=1 with
+            # NO `File:` lines — the SAME exit code as "found the canary", and identical to a
+            # baseline that legitimately saw nothing. Read the log for the load failure and refuse;
+            # otherwise every probe is excused as unprobeable and a blanket-blind policy passes.
+            # ⛔ ANCHOR THE MATCH ON THE LEVEL TOKEN, NOT ON THE WORD ANYWHERE IN THE LOG: the log
+            # also carries `File:        <the changed path>`, so a harmless change adding
+            # `src/FTL_notes.py` matched an unanchored /FTL/ and was refused as "the baseline could
+            # not load a config" (measured) — a false block with a wrong diagnosis.
+            if grep -qE '^FTL |unable to load gitleaks config' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/canary.defaults.log" || true
+              echo "::error::the policy probe's DEFAULTS baseline could not load a config, so it measured nothing — refusing to excuse the base policy against a baseline that did not run"
+              exit 1
+            fi
+            if [ ! -s "$RUNNER_TEMP/canary.defaults.log" ]; then
+              echo "::error::the policy probe's DEFAULTS baseline produced no log — refusing to grade the base policy against an unmeasured baseline"
+              exit 1
+            fi
+            : > "$RUNNER_TEMP/canary.missing"
+            : > "$RUNNER_TEMP/canary.unprobeable"
+            while IFS= read -r probe_path; do
+              [ -n "$probe_path" ] || continue
+              if grep -qxF -- "${probe_path}" "$RUNNER_TEMP/canary.found"; then
+                continue
+              fi
+              if ! grep -qxF -- "${probe_path}" "$RUNNER_TEMP/canary.defaults.found"; then
+                printf '%s\n' "$probe_path" >> "$RUNNER_TEMP/canary.unprobeable"
+                continue
+              fi
+              printf '%s\n' "$probe_path" >> "$RUNNER_TEMP/canary.missing"
+            done < "$RUNNER_TEMP/canary.probes"
+            # EVERY EXACT-PATH PROBE MUST SHOW BOTH RULES. One file carries both secrets, so
+            # "the path was seen" is satisfiable by either kind — and a rule-scoped allowlist
+            # removes exactly one. See the planting comment above.
+            while IFS= read -r exact_path; do
+              [ -n "$exact_path" ] || continue
+              # A shape the DEFAULTS cannot see is ungraded, not the policy's fault — do not
+              # re-add it to `missing` here.
+              if grep -qxF -- "$exact_path" "$RUNNER_TEMP/canary.unprobeable"; then
+                continue
+              fi
+              for rule in aws-access-token github-pat; do
+                # ⛔ PROBEABILITY IS PER (PATH, RULE), NOT PER PATH. The defaults carry RULE-LEVEL
+                # path allowlists too — `github-pat` alone carries a path allowlist for
+                # `@octokit/auth-token/README.md` at v8.30.1 (config/gitleaks.toml) — so at such a
+                # path the defaults see `aws-access-token` but never `github-pat`. Classifying
+                # probeability by PATH made that path "probeable" and then demanded a rule no
+                # `[extend] useDefault = true` policy can produce there: a FALSE BLOCK on a
+                # harmless change (measured), with no remedy available to its author.
+                if ! grep -qxF -- "${exact_path}$(printf '\t')${rule}" \
+                     "$RUNNER_TEMP/canary.defaults.pairs"; then
+                  continue
+                fi
+                grep -qxF -- "${exact_path}$(printf '\t')${rule}" "$RUNNER_TEMP/canary.pairs" \
+                  || printf '%s\n' "${exact_path} (${rule} not detected)" >> "$RUNNER_TEMP/canary.missing"
+              done
+            done < "$RUNNER_TEMP/canary.exact"
+            if [ -s "$RUNNER_TEMP/canary.unprobeable" ]; then
+              # ⛔ WHERE THE PINNED ENTRY IS `(?i)`, THE MATCH MUST BE TOO — AND THE `-i` HERE IS
+              # DELIBERATELY BROADER THAN THAT. Six of the pinned v8.30.1 allowlist's 25 path
+              # entries carry `(?i)` — the `v?env|virtualenv` line, the `lib/pythonX` line, the
+              # `*.dist-info` line, and three more extension lines (images, fonts,
+              # documents/binaries) — so the policy sees
+              # `venv/Lib/site-packages/...` (the WINDOWS `python -m venv` layout) and
+              # `PyYAML-6.0.dist-info/` (the name pip derives from the published wheel) exactly as
+              # it sees their lowercase spellings. A bare `grep -E` transcription refused one and
+              # reported the other clean (measured: `venv/Lib/site-packages/foo/creds.py` -> rc=0,
+              # `no leaks found`). POSIX ERE has no inline `(?i)`, so `-i` is the mechanism — and
+              # POSIX ERE ALSO HAS NO `(?:` GROUP: a transcription carrying it degrades silently
+              # (GNU grep drops the `?` and keeps `:` literal, printing `? at start of expression`
+              # as a warning and exiting 0). That is exactly how the `go\.` line shipped broken in
+              # round 16 — `go.sum` matched only by accident and `go.mod` / `go.work.sum` were
+              # reported clean. Every group in this alternation is a PLAIN `( … )`.
+              # The remaining 19 entries are case-SENSITIVE upstream, so `-i` also refuses their
+              # case variants that gitleaks itself can see — an OVER-BLOCK, accepted because it
+              # fails closed and because a case-variant lockfile is a shape a reviewer should look
+              # at anyway. The comment says so rather than claiming the policy covers them.
+              # ⛔ NOT EVERY SHAPE THE DEFAULTS CANNOT SEE IS A SCREENSHOT. The defaults' global path
+              # allowlist ALSO covers paths that ROUTINELY CARRY CREDENTIALS — the lockfiles
+              # (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`),
+              # `deno.lock` and `node_modules/`. Excusing those as unprobeable
+              # is a false PASS over exactly the class of file a supply-chain secret gets committed
+              # to. Measured on the pinned v8.30.1 with this step's own flags: a commit adding
+              # `AWS_ACCESS_KEY_ID=AKIA…` to `web/package-lock.json` prints `1 commits scanned` /
+              # `no leaks found`, rc=0 — and where the base carries no `.gitleaks.toml` the probe
+              # does not run at all, so nothing else looks either. So the unprobeable set is SPLIT:
+              # a credential-bearing shape is REFUSED (the author has a remedy: a lockfile needs no
+              # token, and a fixture can be reshaped), while an image / document / binary shape
+              # stays a warning so a screenshot refresh is not re-blocked.
+              grep -iE '(^|/)(go\.(mod|sum|work(\.sum)?))$|(^|/)(deno\.lock|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Pipfile\.lock|poetry\.lock|gradle\.lockfile)$|(^|/)(node_modules|bower_components)(/|$)|(^|/)vendor/(bundle|ruby)(/|$)|(^|/)vendor/(github\.com|golang\.org/x|google\.golang\.org|gopkg\.in|istio\.io|k8s\.io|sigs\.k8s\.io)(/|$)|(^|/)(v?env|virtualenv)/lib(64)?(/|$)|(^|/)(lib(64)?/python[0-9][0-9.]*|python/[0-9][0-9.]*/lib(64)?)(/|$)|(^|/)[a-z0-9_.]+-[0-9.]+\.dist-info(/|$)' \
+                "$RUNNER_TEMP/canary.unprobeable" | grep -xF -f "$RUNNER_TEMP/present.files" \
+                > "$RUNNER_TEMP/canary.blind" || true
+              if [ -s "$RUNNER_TEMP/canary.blind" ]; then
+                # ⛔ REFUSING EVERY TOUCH IS THE WRONG LINE, AND THIS PR PROVED IT: a routine
+                # lockfile bump touches an allowlisted path and introduces nothing, so a blanket
+                # refusal blocks ordinary dependency work (measured while landing this very
+                # change). What actually answers the question is whether the change ADDS a
+                # credential-SHAPED line at that path — which needs no gitleaks rules, cannot be
+                # allowlisted, and leaves a lockfile bump green.
+                : > "$RUNNER_TEMP/canary.blind.hits"
+                while IFS= read -r blind_path; do
+                  [ -n "$blind_path" ] || continue
+                  # ⛔ THE ADDED LINES GO THROUGH THE PINNED BINARY'S WHOLE RULE SET, NOT A HAND-WRITTEN SUBSET.
+                  # Three hand-written shapes (`AKIA`, `ghp_`, a PEM header) covered 3 of the 12 measured
+                  # shapes: `github_pat_`, `ASIA`, `gho_`, `glpat-`, `xoxb-`, `AIza`, a PGP key and a bare hex
+                  # secret all passed GREEN while the message said "no credential-shaped line was added"
+                  # (measured). `gitleaks stdin` applies the DEFAULT rule set to the piped text and takes no
+                  # path at all, so PATH allowlists cannot blind it — and a dependency bump matches no rule,
+                  # which is what keeps it green. ⛔ BUT `stdin` STILL AUTO-LOADS `./.gitleaks.toml` FROM ITS
+                  # CWD (precedence 4), and the carrier is only moved aside ~100 lines below, so running this
+                  # from the checkout let a change ship a value allowlist that blinded these very lines
+                  # (measured: an `[allowlist] regexes` config turned a live `AKIA` key at a lockfile GREEN).
+                  # Hence the `cd "$RUNNER_TEMP"` — a directory the change cannot write. rc 0 = nothing
+                  # matched, 1 = a rule fired, anything else = the check did not run and is refused.
+                  blind_rc=0
+                  git log -p --diff-merges=first-parent --text --format= "$range" -- "$blind_path" 2>/dev/null \
+                    | { grep '^+' || true; } \
+                    | ( cd "$RUNNER_TEMP" && gitleaks stdin --no-banner --redact --ignore-gitleaks-allow ) >/dev/null 2>&1 || blind_rc=$?
+                  case "$blind_rc" in
+                    0) : ;;
+                    1) printf '%s\n' "$blind_path" >> "$RUNNER_TEMP/canary.blind.hits" ;;
+                    *) echo "::error::the added-line credential check could not run at ${blind_path} (gitleaks rc=${blind_rc}) — refusing to report a scan that graded nothing"; exit 1 ;;
+                  esac
+                done < "$RUNNER_TEMP/canary.blind"
+                                if [ -s "$RUNNER_TEMP/canary.blind.hits" ]; then
+                  echo "::error::this change ADDS a credential-shaped line at $(tr '\n' ' ' < "$RUNNER_TEMP/canary.blind.hits") — a path gitleaks' own default allowlist covers, so the scan below cannot see it. That is a false PASS waiting to happen: refusing. Move the value out of the allowlisted file (a lockfile needs no token) or rotate it."
+                  exit 1
+                fi
+                echo "::warning::$(wc -l < "$RUNNER_TEMP/canary.blind" | tr -d ' ') credential-bearing path(s) fall under gitleaks' own default allowlist, so the main scan cannot read them: $(tr '\n' ' ' < "$RUNNER_TEMP/canary.blind"). Their ADDED lines were run through gitleaks' default rule set separately and matched no rule — which is what a dependency bump looks like — so this is reported rather than refused."
+              fi
+              grep -vxF -f "$RUNNER_TEMP/canary.blind" "$RUNNER_TEMP/canary.unprobeable" \
+                > "$RUNNER_TEMP/canary.unprobeable.rest" || true
+              if [ -s "$RUNNER_TEMP/canary.unprobeable.rest" ]; then
+                echo "::warning::$(wc -l < "$RUNNER_TEMP/canary.unprobeable.rest" | tr -d ' ') shape(s) this change touches are NOT graded: gitleaks' own defaults see nothing there, which is either its global path allowlist (images, documents, binaries, AND directory patterns such as vendor/) or a baseline that could not read the shape. Reported rather than refused, because a policy cannot be blamed for what no policy can read — but a change whose EVERY shape lands here was graded not at all: $(tr '\n' ' ' < "$RUNNER_TEMP/canary.unprobeable.rest")"
+              fi
+            fi
+            # ⛔ THE COLLISION IS FAIL-CLOSED, AND THAT IS NOT PEDANTRY. Skipping the exact-file probe
+            # for a colliding path and REPORTING it was still a false PASS: the exact-path probe is
+            # the only mechanism that catches a FILE-SCOPED allowlist, so a base policy carrying
+            # `paths = ['''^config$''']` and a head that turns `config` into a package exited 0 over
+            # `config/settings.py` — measured (the pre-fix behaviour refused only because the step
+            # CRASHED, which is not a remedy either). A tree where the name is a directory cannot
+            # carry the file that policy names, so the answer is refused, with a two-step remedy.
+            if [ -s "$RUNNER_TEMP/canary.collided" ]; then
+              echo "::error::this change turns $(tr '\n' ' ' < "$RUNNER_TEMP/canary.collided") into a directory where the base had a FILE. A base policy scoped to that exact path cannot be probed in a tree where the name is a directory, so this scan cannot show that it still sees it — and skipping the probe would report green over a shape it never graded. Refusing: land the refactor in two steps (rename or delete the file in one change, add the package in the next), or land the policy change that drops the file-scoped allowlist first."
+              exit 1
+            fi
+            if [ -s "$RUNNER_TEMP/canary.missing" ]; then
+              echo "::error::the base .gitleaks.toml at ${config_base} cannot detect a secret at $(tr '\n' ' ' < "$RUNNER_TEMP/canary.missing") — a place this change touches. A path or extension allowlist, a rule scope or a disabled rule set covering it makes the scan blind exactly where the change lives. Refusing: make the policy able to see what this change introduces, or land that policy change separately."
+              exit 1
+            fi
+            # ⛔ NO SEPARATE `rc=1` REQUIREMENT HERE, AND ITS ABSENCE IS DELIBERATE. The per-path
+            # match above is the WHOLE property: an FTL (unloadable config) exits 1 with no
+            # `File:` lines, so every probe already lands in `canary.missing` and the run is
+            # refused; an `rc=0` run likewise has no `File:` lines. A `rc -ne 1` arm was a second
+            # copy of that same fact and was UNREACHABLE — the per-path refusal always fired
+            # first, so no test could discriminate it (the arm "pinning" it reddened on the
+            # earlier refusal). rc above 1 is the probe not running, refused above.
+            export GITLEAKS_CONFIG="$RUNNER_TEMP/gitleaks.toml"
+            echo "scanning with the .gitleaks.toml at ${config_base} (the policy BEFORE this change, never the checked-out copy)"
+          else
+            echo "no .gitleaks.toml at the base — scanning with gitleaks' built-in defaults, so a config added by this change cannot allowlist anything"
+            # ⛔ THE CREDENTIAL-BEARING CLASS IS REFUSED EVEN WHEN THERE IS NO BASE POLICY TO PROBE.
+            # Without a base `.gitleaks.toml` the probe above does not run at all, so nothing else
+            # would look at a path the DEFAULTS' own allowlist covers — and the defaults are the
+            # policy here. Measured on the pinned binary: with no `.gitleaks.toml` at the base, a
+            # commit adding an AWS key to `web/package-lock.json` reports `no leaks found`, rc=0.
+            # Same remedy, same class, same refusal as the probe path above.
+            # ⛔ `gitleaks.toml` IS DELIBERATELY NOT IN THIS CLASS, though the defaults allowlist it
+            # too: a change that edits the policy is a normal, expected PR (this one is one), and the
+            # scan already moves the checkout's carriers aside before it runs. Refusing every policy
+            # edit would be a false block on the sanctioned way to change policy.
+            # ⛔ A DELETED PATH CANNOT INTRODUCE A SECRET. `changed.uniq` lists deletions too, so the
+            # class is intersected with what actually exists at the head — otherwise dropping a
+            # workspace (or any lockfile bump shaped as a delete+add) is refused for a path whose
+            # head state is "absent", which is a false block with no remedy the message can offer.
+            grep -iE '(^|/)(go\.(mod|sum|work(\.sum)?))$|(^|/)(deno\.lock|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Pipfile\.lock|poetry\.lock|gradle\.lockfile)$|(^|/)(node_modules|bower_components)(/|$)|(^|/)vendor/(bundle|ruby)(/|$)|(^|/)vendor/(github\.com|golang\.org/x|google\.golang\.org|gopkg\.in|istio\.io|k8s\.io|sigs\.k8s\.io)(/|$)|(^|/)(v?env|virtualenv)/lib(64)?(/|$)|(^|/)(lib(64)?/python[0-9][0-9.]*|python/[0-9][0-9.]*/lib(64)?)(/|$)|(^|/)[a-z0-9_.]+-[0-9.]+\.dist-info(/|$)' \
+              "$RUNNER_TEMP/changed.uniq" | grep -xF -f "$RUNNER_TEMP/present.files" \
+              > "$RUNNER_TEMP/canary.blind" || true
+            if [ -s "$RUNNER_TEMP/canary.blind" ]; then
+              # Same rule as the probe arm: the QUESTION is whether a credential-shaped line is
+              # ADDED at that path, not whether the path was touched.
+              : > "$RUNNER_TEMP/canary.blind.hits"
+              while IFS= read -r blind_path; do
+                [ -n "$blind_path" ] || continue
+                # ⛔ THE ADDED LINES GO THROUGH THE PINNED BINARY'S WHOLE RULE SET, NOT A HAND-WRITTEN SUBSET.
+                # Three hand-written shapes (`AKIA`, `ghp_`, a PEM header) covered 3 of the 12 measured
+                # shapes: `github_pat_`, `ASIA`, `gho_`, `glpat-`, `xoxb-`, `AIza`, a PGP key and a bare hex
+                # secret all passed GREEN while the message said "no credential-shaped line was added"
+                # (measured). `gitleaks stdin` applies the DEFAULT rule set to the piped text and takes no
+                # path at all, so no `[allowlist]` can blind it — and a dependency bump matches no rule, which
+                # is what keeps it green. rc 0 = nothing matched, 1 = a rule fired, anything else = the check
+                # did not run and is refused rather than reported.
+                blind_rc=0
+                git log -p --diff-merges=first-parent --text --format= "$range" -- "$blind_path" 2>/dev/null \
+                  | { grep '^+' || true; } \
+                  | ( cd "$RUNNER_TEMP" && gitleaks stdin --no-banner --redact --ignore-gitleaks-allow ) >/dev/null 2>&1 || blind_rc=$?
+                case "$blind_rc" in
+                  0) : ;;
+                  1) printf '%s\n' "$blind_path" >> "$RUNNER_TEMP/canary.blind.hits" ;;
+                  *) echo "::error::the added-line credential check could not run at ${blind_path} (gitleaks rc=${blind_rc}) — refusing to report a scan that graded nothing"; exit 1 ;;
+                esac
+              done < "$RUNNER_TEMP/canary.blind"
+                            if [ -s "$RUNNER_TEMP/canary.blind.hits" ]; then
+                echo "::error::this change ADDS a credential-shaped line at $(tr '\n' ' ' < "$RUNNER_TEMP/canary.blind.hits") — a path gitleaks' own default allowlist covers, so the scan below cannot see it, and reporting green would be a false PASS. Refusing: move the value out of the allowlisted file (a lockfile needs no token) or rotate it."
+                exit 1
+              fi
+              echo "::warning::$(wc -l < "$RUNNER_TEMP/canary.blind" | tr -d ' ') credential-bearing path(s) fall under gitleaks' own default allowlist; their added lines were run through gitleaks' default rule set separately and matched no rule: $(tr '\n' ' ' < "$RUNNER_TEMP/canary.blind")"
+            fi
+          fi
+          if [ -e .gitleaks.toml ]; then
+            mv .gitleaks.toml "$RUNNER_TEMP/checked-out.gitleaks.toml"
+          fi
+          # ⛔ THE POLICY IS NOT ONLY `.gitleaks.toml`. `gitleaks git` ALSO reads a
+          # `.gitleaksignore` (fingerprints to skip) and, by default, honours an inline
+          # `# gitleaks:allow` comment. Both are policy carriers a change can edit in its own
+          # checkout, so the `.toml` half above closes only one of three doors.
+          # Measured on the pinned binary (8.30.1): a two-commit branch whose second commit adds
+          # `.gitleaksignore` holding the FIRST commit's fingerprint scans rc=0 `no leaks found`
+          # with `--all`-style defaults, and rc=1 on the same range once the file is removed.
+          # The ignore path defaults to `.` = this checkout, so point it somewhere the change
+          # cannot write: $RUNNER_TEMP, holding the BASE's ignore file when it has one — and
+          # because `root.go:317` reads `<source>/.gitleaksignore` regardless of `-i`, the
+          # checkout's copy is moved aside as well.
+          if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaksignore" 2>/dev/null; then
+            # ⛔ A FINGERPRINT IS NOT COMMIT-SCOPED, so the base's ignore file can suppress a
+            # secret THIS change introduces. gitleaks skips a finding when its 3-part
+            # `file:rule:line` fingerprint is in the ignore set — checked for EVERY finding,
+            # whatever commit produced it (`detect/detect.go:712,721`; `AddGitleaksIgnore` accepts
+            # a 3-part entry as the "global fingerprint", `:180-186`) — and the file is read from
+            # `--gitleaks-ignore-path`, which this step points at the BASE's copy. Measured on the
+            # pinned binary: base `.gitleaksignore` = `evil/key.py:aws-access-token:1`, then a PR
+            # adding `evil/key.py` with a real AWS key scans rc=0 `no leaks found`; remove the
+            # entry and the same range is rc=1, one leak. The `.gitleaks.toml` carrier is canary-
+            # probed; this one had no check at all. So a 3-part entry is honoured ONLY for a path
+            # this range does not touch — the suppression covers the file as it stood at the base,
+            # which is the rule the policy halves already apply ("a base allowlist covering a path
+            # this change touches is refused"). 4-part entries (`commit:file:rule:line`) ARE
+            # commit-scoped and cannot be forged for a commit that does not exist yet, so they are
+            # kept unconditionally.
+            ignore_kept="$RUNNER_TEMP/.gitleaksignore.kept"
+            ignore_dropped="$RUNNER_TEMP/.gitleaksignore.dropped"
+            : > "$ignore_kept"
+            : > "$ignore_dropped"
+            while IFS= read -r entry || [ -n "$entry" ]; do
+              # ⛔ TRIM FIRST. gitleaks trims an ignore entry before matching it (` evil/key.py:r:1`
+              # and a TAB-led spelling are both HONOURED — measured rc=0 over a real AWS key),
+              # while a raw comparison here sees the leading whitespace, keeps the entry, and hands
+              # the change's own suppressor to the scan — the rule below was one keystroke wide.
+              # The ORIGINAL text is still what is written to ignore_kept.
+              entry_cmp="${entry#"${entry%%[![:space:]]*}"}"
+              case "$entry_cmp" in
+                ''|'#'*) printf '%s\n' "$entry" >> "$ignore_kept"; continue ;;
+              esac
+              # ⛔ MATCH THE FINGERPRINT STRING, NOT ITS FIRST COLON-DELIMITED FIELD. gitleaks
+              # stores ignore entries as WHOLE strings and compares `file:rule:line` against that
+              # set (`detect/detect.go:186-190,712-731`), so field arithmetic is the wrong model and
+              # three shapes defeated an earlier version of this filter (all measured green over a
+              # real AWS key):
+              #   * a path containing `:` — `${entry%%:*}` truncated at it, so the touched path was
+              #     never compared (`evil/ke:y.py:...` against a change adding `evil/ke:y.py`);
+              #   * a FILE NAMED 40 HEX CHARS — `${#entry_path} -eq 40` read a 3-part entry as a
+              #     commit fingerprint and kept it unconditionally;
+              #   * a C-QUOTED path — `changed.uniq` held `"caf\303\251/key.py"` while the entry
+              #     held the decoded path (fixed at the enumeration with `core.quotePath=false`).
+              # The test is therefore: does any path THIS change touches appear in the entry as the
+              # leading `path:` or as an interior `:path:`? Over-dropping is SAFE (a dropped entry
+              # can only resurface a finding, i.e. fail closed); under-dropping is the bypass.
+              drop=0
+              while IFS= read -r touched_path; do
+                [ -n "$touched_path" ] || continue
+                case "$entry_cmp" in
+                  "$touched_path":*) drop=1; break ;;
+                  *":$touched_path:"*) drop=1; break ;;
+                esac
+              done < "$RUNNER_TEMP/changed.uniq"
+              if [ "$drop" = "1" ]; then
+                printf '%s\n' "$entry" >> "$ignore_dropped"
+                continue
+              fi
+              printf '%s\n' "$entry" >> "$ignore_kept"
+            done < <(git show "${config_base}:.gitleaksignore")
+            mv "$ignore_kept" "$RUNNER_TEMP/.gitleaksignore"
+            if [ -s "$ignore_dropped" ]; then
+              echo "::warning::the base .gitleaksignore suppresses findings in path(s) THIS change touches, so those entries are NOT honoured for this run (a fingerprint is not commit-scoped — an entry pre-landed on the base would otherwise silence a secret introduced later at the same file:rule:line): $(tr '\n' ' ' < "$ignore_dropped")"
+            fi
+            echo "scanning with the .gitleaksignore at ${config_base} (the policy BEFORE this change), minus $(wc -l < "$ignore_dropped" | tr -d ' ') entr(ies) covering paths this range touches"
+          fi
+          if [ -e .gitleaksignore ]; then
+            mv .gitleaksignore "$RUNNER_TEMP/checked-out.gitleaksignore"
+          fi
+
+          # ⛔ THE INLINE FORM NEEDS NO SEPARATE REFUSAL — `--ignore-gitleaks-allow` below already
+          # makes it inert, which is the property that matters (the finding still fails the run).
+          # A TEXTUAL rule over the added diff lines ("does this commit add a suppression
+          # comment?") was tried and removed: it cannot tell a suppression from prose that NAMES
+          # one, so it reds every change that documents the mechanism — including SECURITY.md
+          # advice and the test that pins this behaviour. Guarding by meaning needs the model; a
+          # flag needs neither, and the flag is the one that closes the bypass.
+
+          # ⛔ THE `--diff-merges` PREFLIGHT HAS ALREADY RUN — see the top of this step. It could
+          # not be deferred to here: the PROBE enumerates the change's paths with that same flag,
+          # so a git that cannot honour it must be refused before the probe under-probes.
+
+          log=$(mktemp)
+          rc=0
+          # ⛔ BOTH FLAGS ARE LOAD-BEARING AND NEITHER IS REDUNDANT.
+          # `--ignore-gitleaks-allow` makes an inline `# gitleaks:allow` inert, so a change can no
+          # longer ship a secret beside its own suppression (measured: the marked line is rc=1).
+          # `--text` forces git to emit textual hunks: gitleaks shells `git log -p -U0 <opts>`
+          # (`sources/git.go:75`) with no `--text`, so GIT decides what has text, and a change that
+          # adds `.gitattributes` with `leak.txt binary` produces no hunk for its own secret file
+          # — measured rc=0, `scanned ~16 bytes`, over a real key. A real PNG in the range stays
+          # rc=0, so the screenshot case does not become a false positive.
+          # `--gitleaks-ignore-path` NAMES A DIRECTORY (gitleaks joins `.gitleaksignore` onto it);
+          # pointing it at $RUNNER_TEMP means the only ignore file consulted is the one written
+          # above from the BASE.
+          # ⛔ `--diff-merges=first-parent` IS LOAD-BEARING TOO. `git log -p` emits NO patch for a
+          # merge commit, so content introduced while resolving a conflict — the routine "merge
+          # main into the branch" — is never read, while `git rev-list --count` still counts the
+          # merge, so the emptiness test passes and the run is green. Measured on this very branch:
+          # `git log -p -U0 --text -1 95f5780f` emits the commit header only (6 lines, no `@@`),
+          # and the same commit with `--diff-merges=first-parent` emits 87,909 lines.
+          gitleaks git --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$RUNNER_TEMP" \
+            --log-opts="--text --diff-merges=first-parent ${range}" --verbose >"$log" 2>&1 || rc=$?
+          cat "$log"
+
+          # ⛔ A GIT FAILURE INSIDE GITLEAKS IS A SCAN THAT DID NOT HAPPEN, and gitleaks reports it
+          # as an ordinary `0 commits scanned`, exit 0 — the same fail-open as above, reachable by
+          # a git that refuses any option in `--log-opts`. Refuse it rather than report the count.
+          if grep -q 'stderr is not empty' "$log"; then
+            echo "::error::gitleaks reported a git failure ('stderr is not empty'), so nothing was scanned — refusing to report a green over an unread range"
+            exit 1
+          fi
+
+          # ⛔ NO COMMIT COUNT AT ALL = THE SCAN DID NOT RUN (missing binary, refused
+          #   invocation). Fail closed on that. A count of ZERO is a legitimate result for
+          #   a range whose commits add no line, and is only reported.
+          scanned=$(grep -oE '[0-9]+ commits? scanned' "$log" | grep -oE '^[0-9]+' | head -1 || true)
+          if [ -z "${scanned:-}" ]; then
+            echo "::error::gitleaks reported no commit count — the scan did not run"
+            exit 1
+          fi
+          echo "scanned ${scanned} commit(s)"
+          exit $rc
+
+  dependencies:
+    name: dependencies (dependency-review)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      # ⛔ PINNED TO AN EXACT VERSION, and `@v5` is NOT a valid ref for this action — a
+      # reference to it fails resolution and the `dependencies` job would error on every PR
+      # (`GET /repos/actions/dependency-review-action/git/ref/tags/v5` → 404; the repo
+      # publishes `v5.0.0`/`v5.0.1`). Verified 2026-12-04. This is the one place the
+      # repo's usual `@vN` major-tag style cannot be followed, because the major tag was
+      # never cut for v5.
+      - uses: actions/dependency-review-action@v5.0.1
+        with:
+          # HIGH and above blocks. ⛔ AND EVERYTHING BELOW HIGH IS FILTERED OUT BEFORE ANYTHING IS
+          # RENDERED: v5.0.1 sets `minSeverity = fail-on-severity` and then
+          # `filterChangesBySeverity` (`src/main.ts:151-161`) feeds BOTH the job summary
+          # (`src/main.ts:189` -> `summary.ts:148`, `addSummaryToSummary`) and the PR comment; the
+          # per-change section's empty-list early return is `src/main.ts:205` ->
+          # `summary.ts:304-306` (`addChangeVulnerabilitiesToSummary`). So a moderate/low-only
+          # change is GREEN and appears NOWHERE in this
+          # job — an earlier draft said "reported in the job summary", which is false. The
+          # instruments that DO surface it are Dependabot alerts and the scheduled
+          # `dependency-audit` below.
+          # ⛔ NOT "annotates the PR": in v5.0.1
+          # `issueFound` is computed from the already-severity-filtered `vulnerableChanges`, and
+          # `src/comment-pr.ts` comments on THREE disjuncts — `comment_summary_in_pr === 'always'`
+          # ‖ (`on-failure` && issueFound) ‖ (`on-failure` && !issueFound && an existing comment
+          # on this PR). So with the setting below a moderate/low-only run creates no NEW comment,
+          # though it still UPDATES one an earlier push on the same PR left behind. A low-severity
+          # finding that stops a merge is how a gate gets bypassed; leaving it un-commented is the
+          # honest cost of that choice.
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+          # ⛔ BOTH SCOPES. The vendor default is `runtime` alone
+          # (v5.0.1 `src/schemas.ts`: `fail_on_scopes` defaults to `['runtime']`), so a
+          # vulnerable DEVELOPMENT dependency could never fail this job while the header
+          # says it catches "a vulnerable dependency merged in a PR" unqualified. This repo
+          # ships dev tooling that runs against the graph in tests, so the unscoped claim
+          # would be false.
+          fail-on-scopes: runtime, development
+          # ⛔ A LAGGING SNAPSHOT IS NOT A CLEAN DIFF: without this the
+          # action logs `snapshot_warnings` and proceeds, so an incomplete comparison could
+          # exit 0 having reviewed nothing.
+          retry-on-snapshot-warnings: true
+          retry-on-snapshot-warnings-timeout: 120
+          # A licence gate is a legal question, not a security one, and is not enabled
+          # here; add `allow-licenses` deliberately if it becomes one.
+
+  dependency-audit:
+    name: dependency-audit (pip-audit, scheduled)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # requirements.txt is the DEPLOYED surface: Dockerfile.hosted and Dockerfile.selfhost
+      # both `pip install -r requirements.txt`. Auditing the lockfile's exported form is
+      # therefore auditing what actually ships, not a dev-only resolution.
+      - name: Audit the deployed requirements
+        # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
+        # a required check, so it never blocks a merge; it exists to answer "is the
+        # deployed requirements.txt vulnerable TODAY", and that answer CHANGES WITHOUT THIS
+        # FILE CHANGING — which is the whole reason the job exists. At this head it is GREEN:
+        # the deployed file pins `fastmcp==4.2.6`, and `pip-audit -r requirements.txt --no-deps`
+        # reports `No known vulnerabilities found`. Before that the same command reported one
+        # advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in 3.4.10 / 4.1.2 — which the
+        # `3.4.6` -> `3.4.10` bump cleared (`3.4.10` is a fix version; measured clean on
+        # `7dfb54b0f83e`), so the red this job was written against is real and was here, not
+        # hypothetical. The remedy is always to bump the package its own output names.
+        # ⛔ DO NOT PIN A VERDICT INTO THIS COMMENT. "Still red" or "still green" is a
+        # measurement with an expiry date; state what was measured and when, or say nothing.
+        # Deliberately NOT `continue-on-error`: a permanently green audit of a vulnerable
+        # tree is worse than a red one. ⛔ And do not restate the 42-alert Dependabot census
+        # from the header here: that is a different instrument over a different question
+        # (alerts GitHub holds on the manifest, 11 packages because it counts `fastmcp` and
+        # `fastmcp-slim` separately), and mixing the two makes this comment describe an
+        # answer this command never produces — on the 2026-12-04 file it reported
+        # `41 known vulnerabilities in 9 packages`, which is the 42-alert census MINUS the row
+        # pip-audit folds away, not the same 42 rows.
+        run: |
+          set -euo pipefail
+          pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off

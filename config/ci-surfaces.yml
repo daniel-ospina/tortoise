@@ -175,10 +175,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs four shards at 793.2 s (e, h, i, l) and eight at 793.3 s (a, b, c, d, f, g, j, k), so
-# `ceil(793.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eight shards at 793.4 s (a, d, e, h, i, j, k, l) and four at 793.5 s (b, c, f, g), so
+# `ceil(793.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 793.3 = 2.0421) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.5 = 2.0416) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -197,7 +197,10 @@ version: 1
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree with the verb and
 # with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main`, which IS this branch's
 # merge base after the rebase (⛔ NO sha is typed in this seat on purpose): the
-# forward difference is `[]` — this delta ADDS no pool member and no `durations` key — and the
+# forward difference is ONE pool member beside its ONE `durations` key —
+# `tests/test_15251_security_baseline.py` (#15251 // #15287), `core` at the flat
+# `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and NOT a
+# reading), landed by `main` while this branch sat — and the
 # reverse difference is ELEVEN pool members beside the same ELEVEN `durations` keys: the
 # document-shape pins `#14924` deletes (`test_extractor_v4_citation_rot.py`,
 # `test_capstone_1976_report_claims.py`, `test_12184_shifted_cites.py`,
@@ -205,12 +208,13 @@ version: 1
 # `test_10191_record_move_doc_pin.py`, `test_11923_goal_measurement_doc_consistency.py`,
 # `test_memory_md_hygiene.py`, `test_blog_authoring_doc.py`,
 # `test_10000_cache_projection_cite_pin.py`, `test_evidence_8503_claims.py`). `14.4 s` of
-# committed weight leaves the map, ELEVEN members leave the pool, and NO existing weight is
-# re-cut (measured: 11 keys removed, 0 added, and the value-diff set `[]`). THAT is the only bin
-# move at this delta: it takes `origin/main`'s `four at 794.4 / eight at 794.5` to this head's
-# `four at 793.2 / eight at 793.3` — the greedy packer re-cuts every bin from the smaller pool,
-# so EVERY shard moves and none of it is a measurement — with the worst shard staying on the same
-# 27 m watchdog and the headroom ratio still printing 2.04 (2.0390 -> 2.0421).
+# committed weight leaves the map against `main`'s `+2.0 s` row arriving, ELEVEN members leave the
+# pool, and NO existing weight is re-cut (measured: 11 keys removed, 1 added, and the value-diff
+# set over the surviving keys `[]`). THAT is the only bin move at this delta: it takes
+# `origin/main`'s `eight at 794.6 / four at 794.7` to this head's `eight at 793.4 / four at 793.5`
+# — the greedy packer re-cuts every bin from the smaller pool, so EVERY shard moves and none of it
+# is a measurement — with the worst shard staying on the same 27 m watchdog and the headroom
+# ratio still printing 2.04 (2.0385 -> 2.0416).
 # ⛔ THE SET DIFFERENCE IS STATED ONCE, HERE. Every earlier passage in this block that reads
 # "the set difference is EMPTY" describes the head it was measured at; the readings it names
 # (`test_15170_record_tenant_count.py` being `main`'s since `#15198`, the `#15125` trio,
@@ -352,9 +356,10 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `four at 793.2 / eight at 793.3` here against `origin/main`'s `four at 794.4 / eight
-# at 794.5` — each measured with the verb rather than one of them restated from the other, and the
-# -1.2 s on the worst shard between them is this delta's eleven retirements — and the
+# they read `eight at 793.4 / four at 793.5` here against `origin/main`'s `eight at 794.6 /
+# four at 794.7` — each measured with the verb rather than one of them restated from the other, and
+# the -1.2 s on the worst shard between them is this delta's eleven retirements net of the one row
+# `main` added — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -9085,6 +9090,14 @@ surfaces:
   # -only change, which is the only way that script selects a surface.
   - test_license_surface_consumer.py
   - test_linear_connector.py
+  # #15251 / #15287: the security baseline's two load-bearing claims, pinned as BEHAVIOUR.
+  # The `Scan the change range` step's own `run:` body is EXECUTED under bash with a stub
+  # gitleaks, so the false-PASS refusal (an empty or unresolvable range must report a
+  # FAILURE, not a green scan that looked at nothing) is graded rather than quoted; and each
+  # of the 24 `S` ids in `pyproject.toml` is probed for exists / not preview-gated / fires on
+  # a planted violation — the `#10423` dead-selection shape. Both were PR-body claims with no
+  # assertion until #15287's review (F2). Hermetic: git + bash + ruff, no DB, no network.
+  - test_15251_security_baseline.py
   - test_lint_config.py
   - test_lint_tripwire.py
   - test_list_contexts.py
@@ -10718,6 +10731,13 @@ surfaces:
   # binary and a locally built tarball, no network, no URI, nothing imported from the
   # package. `core` is what classifies the file at all (integrity rglobs `tests/test_*.py`).
   - test_runner_tool_contract.py
+  # #15267 A: THE FORK-PR POOL GUARD. Every job that names the self-hosted pool AND is reachable
+  # from `pull_request` must SKIP a fork's own code (the repo is public), and the guard's
+  # non-`pull_request` arm is what keeps those jobs alive on `push` / `schedule` / `workflow_call`.
+  # Pure YAML parsing with PyYAML — no subprocess, no graph, no URI, nothing imported from the
+  # package — so `core` is what classifies the file at all and `carve_out` (the row below) is its
+  # natural leg. No `durations` row for the same reason the two rows above need none.
+  - test_fork_pr_pool_guard.py
 
   # CLI-extraction lane (#9915): the lane's guard suite. `TestWriterContract`
   # executes the real static writer script against the real in-repo SDK on
@@ -14264,6 +14284,11 @@ carve_out:
 # natural home and `fast_pool()` drops it, which keeps this registration out of the durations
 # map's coverage ratio. The stem is mirrored in tests/_embedded.TEST_NO_REDIRECT_STEMS.
 - test_runner_tool_contract.py
+# #15267 A: the fork-PR pool guard — pure YAML parsing (PyYAML) over `.github/workflows`, with no
+# subprocess, no network and no graph, so the URI-unset leg is its natural home and `fast_pool()`
+# drops it. The stem is mirrored in tests/_embedded.TEST_NO_REDIRECT_STEMS (the pin is
+# tests/test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems).
+- test_fork_pr_pool_guard.py
 # CLI-extraction lane (#9915): `TestWriterContract` builds a per-test embedded
 # SDK from `TORTOISE_DB_PATH` in namespace `cliex-contract` — not guard-passing
 # (`test*`/`tortoise_test*`/`test-*`, tests/test_markers.py) — so under a URI
