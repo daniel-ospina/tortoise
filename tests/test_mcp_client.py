@@ -1913,3 +1913,54 @@ class TestCredentialResolution:
         assert "tortoise_create_entity" in mcp_client.list_tools()
         assert all(h is None for h in seen), seen
 
+
+
+class TestFastmcpHttpxPairingGuard:
+    """The provider's `Auth` base must be the fork the installed fastmcp validates.
+
+    fastmcp 4 validates `Client(auth=…)` against `httpx2.Auth` and fastmcp 3 against
+    `httpx.Auth`; the two classes are UNRELATED types, so handing one to the other
+    used to fail at CONNECT as `Invalid "auth" argument` — an opaque transport error
+    that reads like a credential fault (#15311). `_client()` checks the pairing at
+    construction and refuses by name. That refusal is the whole value of the guard,
+    and until this test NOTHING exercised it, so the branch could be deleted and the
+    suite would stay green — the fail-open shape this module keeps removing.
+    """
+
+    def test_a_provider_of_the_other_fork_is_refused_by_name(self):
+        from fastmcp.client.transports import http as transport_http
+
+        from tortoise import mcp_client
+
+        bound = (getattr(transport_http, "httpx2", None)
+                 or getattr(transport_http, "httpx", None))
+        assert bound is not None, (
+            "the installed fastmcp.transports.http binds neither `httpx2` nor "
+            "`httpx` — re-point the comment in mcp_client._client() at the module "
+            "it now binds, both via getattr, before trusting the guard")
+        wrong_fork = pytest.importorskip(
+            "httpx" if bound.__name__ == "httpx2" else "httpx2")
+
+        class _WrongForkProvider(wrong_fork.Auth):
+            """A provider of the fork the installed fastmcp does NOT validate.
+
+            It carries the attributes `_client()` reads (`url`, and the provenance
+            pair the credential refusals classify from), so the ONLY thing standing
+            between it and a built transport is the pairing guard — otherwise this
+            test would pass on an `AttributeError` and prove nothing about the guard.
+            """
+
+            url = "http://127.0.0.1:9/mcp"
+            sent = None
+            withheld = None
+
+            def auth_flow(self, request):
+                yield request
+
+        with pytest.raises(RuntimeError) as caught:
+            mcp_client._client(_WrongForkProvider())
+
+        message = str(caught.value)
+        assert "_BearerProvider subclasses" in message, message
+        assert "Invalid \"auth\" argument" in message, message
+        assert f"against {bound.__name__}.Auth" in message, message

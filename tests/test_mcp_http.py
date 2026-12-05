@@ -2559,11 +2559,16 @@ class TestToolCallAdmissionBoundary:
     anything else escaping a request handler, for a WELL-FORMED request, through
     the same mapping. Arm (a) is what these tests bound, end to end; arm (b) is
     REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED: its instrument was
-    a v1-only ``ServerSession`` stream API that MCP SDK v2 removed, so
+    for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED **and its wire form
+    CHANGED**, so ``tortoise#15318`` must re-derive the NEW one: measured on mcp
+    2.3, ``handler_exception_to_error_data`` returns ``-32602`` / ``data: ""``
+    only for a ``pydantic.ValidationError``, and every other escaping exception
+    maps differently at each v2 site (``code=0`` from the legacy dispatcher,
+    ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``). Its v1
+    instrument was a ``ServerSession`` stream API v2 removed, so
     ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
-    it is re-derived against the v2 dispatcher (tortoise#15318). The claim stands
-    in ``mcp_server``; only the detector is dark.
+    it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
+    the detector is dark.
 
     So the invariant is exact: ``/mcp`` answers ``-32602`` for a ``tools/call``
     **iff the transport would dispatch it AND** the SDK's own message decode
@@ -3305,9 +3310,13 @@ class TestToolCallAdmissionBoundary:
         # earlier gate that an exact-part check alone would sail past.
         ({"Content-Type": "text/plain, application/json"}, 400),
         # SSE mode requires BOTH media types in Accept
-        # (`_validate_accept_header` -> `_check_accept_headers`).
+        # (`_validate_accept_header` -> module-level `check_accept_headers`).
         ({"Accept": "application/json"}, 406),
-        # An unsupported protocol version is `_validate_protocol_version`'s 400.
+        # An unsupported protocol version is a 400 -- but NOT from a legacy
+        # version gate (v2 deleted `_validate_protocol_version`): the manager
+        # routes any value outside `HANDSHAKE_PROTOCOL_VERSIONS` to
+        # `handle_modern_request` (`mcp/server/streamable_http_manager.py`), whose
+        # own ladder answers it.
         ({"MCP-Protocol-Version": "1999-01-01"}, 400),
         # ... and so is a PRESENT but EMPTY one: the SDK substitutes the default
         # only when the header is absent (`is None`), not when it is "".

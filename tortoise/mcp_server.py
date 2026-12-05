@@ -280,7 +280,7 @@ _pending_telemetry: set = set()
 #: Keys under which a tool result carries its item collection, in priority
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
 #: function annotated ``-> list[...]`` — measured against the pinned FastMCP
-#: 3.4.10: every non-dict return is wrapped as ``{"result": value}``, and a
+#: 4.2.6: every non-dict return is wrapped as ``{"result": value}``, and a
 #: function with no output schema gets no structured payload at all.
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
@@ -451,7 +451,7 @@ async def _flush_mcp_telemetry() -> None:
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
 # The HTTP transport's WaitBoundMiddleware bounds the REST routes, but it is
-# INERT for MCP tool calls: FastMCP 3.4.10 runs Streamable-HTTP in SSE mode and
+# INERT for MCP tool calls: FastMCP 4.2.6 runs Streamable-HTTP in SSE mode and
 # starts the EventSourceResponse BEFORE dispatching the tool
 # (``mcp/server/streamable_http.py`` — "Start the SSE response (this will send
 # headers immediately)"), so ``http.response.start`` is on the wire within
@@ -10632,22 +10632,26 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): step 2 above -- any exception
-# escaping a request handler (demonstrated on v1: ``anyio.BrokenResourceError``
-# when the session's incoming-message stream was already broken) is ALSO answered
-# with this exact ``-32602`` / ``data: ""``, for a perfectly well-formed request,
-# with no validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2. The v1
-# session it was reproduced against no longer exists -- v2 deleted `BaseSession`
-# / `_receive_loop` / `ServerSession._handle_incoming` (`mcp/shared/session.py`
-# does not exist) -- so
+# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception escaping a
+# request handler (demonstrated: ``anyio.BrokenResourceError`` when the session's
+# incoming-message stream was already broken) was ALSO answered with this exact
+# ``-32602`` / ``data: ""``, for a perfectly well-formed request, with no
+# validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2, AND ITS WIRE FORM
+# CHANGED -- so #15318 must be re-derived by measuring the NEW one, not by
+# looking for this signature. MEASURED on 2.3.0:
+# ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` returns the
+# ``-32602`` / ``data: ""`` form ONLY for a ``pydantic.ValidationError`` (a
+# non-validation exception returns ``None`` there), and the two request-agnostic
+# sites answer differently from each other -- the legacy dispatcher emits
+# ``code=0, message=str(e)`` and ``mcp/server/runner.py``'s modern path emits
+# ``-32603`` ``INTERNAL_ERROR`` -- so the v1 cause no longer produces this
+# signature on either site. The v1 session it was reproduced against is gone as
+# well (v2 deleted `BaseSession` / `_receive_loop` /
+# `ServerSession._handle_incoming`; `mcp/shared/session.py` does not exist), so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
-# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS, and
-# fails loudly if the seam returns; re-deriving it is tortoise#15318. The
-# SUBSTANCE survives at v2's two request-agnostic producer sites --
-# `mcp/shared/direct_dispatcher.py` (the exception -> error-data mapping) and
-# `mcp/server/runner.py` (params re-validation) -- but nothing here shows the
-# transport can reach that state, so whether it is client-visible on ``/mcp`` is
-# unestablished. It is reported rather than papered over: there is no "member" to
+# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS and
+# fails loudly if the seam returns. Nothing here shows the transport can reach
+# that state, so whether it is client-visible on ``/mcp`` is unestablished. It is reported rather than papered over: there is no "member" to
 # name in that arm, and inventing one would be a lie. The underlying defect
 # there is the SDK's, not tortoise's -- an internal failure is reported as
 # INVALID_PARAMS.
@@ -10864,11 +10868,17 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
       ``application/json`` part in the ``;``/``,``-split (its 415), so
       ``application/jsonx`` keeps the 415 that the prefix gate above let
       through.
-    * ``_check_accept_headers`` -- both media types, because this app is built
-      with ``json_response=False`` (SSE responses); otherwise the transport
-      answers 406.
-    * ``_validate_protocol_version`` -- absent means the negotiated default, an
-      unsupported value is the transport's 400 ``-32600``.
+    * ``StreamableHTTPServerTransport._validate_accept_header`` (which delegates
+      to the module-level ``check_accept_headers``) -- both media types, because
+      this app is built with ``json_response=False`` (SSE responses); otherwise
+      the transport answers 406.
+    * the VERSION clause -- absent means the negotiated default
+      (``DEFAULT_NEGOTIATED_VERSION``, which IS in the handshake set); a value
+      outside ``HANDSHAKE_PROTOCOL_VERSIONS`` never reaches the legacy transport
+      at all, because the manager routes it to ``handle_modern_request``
+      (``mcp/server/streamable_http_manager.py``), whose gates are a different
+      ladder this predicate does not reproduce. The guard therefore stands down
+      (returns False) for those, rather than judging them against legacy framing.
     * ``RequestBodyLimitMiddleware`` -- a DECLARED length within
       ``DEFAULT_MAX_REQUEST_BODY_SIZE``; without the bound this middleware would
       buffer an unbounded body and then replace that limit's 413. In THIS app
@@ -10959,13 +10969,16 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     has_sse = has_wildcard or any(
         t in (CONTENT_TYPE_SSE, "text/*") for t in accepted)
     if not (has_json and has_sse):
-        return False  # _validate_accept_header: 406
+        return False  # _validate_accept_header (check_accept_headers): 406
     # The SDK substitutes the default only when the header is ABSENT (`is
     # None`), so a present-but-empty value is its 400 -- `.get(k, default)`, not
     # `or`, or an empty header would be silently upgraded to the default.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
     if version not in known_protocol_versions:
-        return False  # _validate_protocol_version: 400 -32600
+        # NOT a 400 of ours: v2 routes every non-handshake version to the modern
+        # entry (see the bullet above), so the legacy transport never sees it and
+        # this guard must not answer for a request it does not dispatch.
+        return False
     declared = headers.get("content-length")
     if declared is None:
         return False  # chunked: RequestBodyLimitMiddleware counts the bytes
