@@ -317,9 +317,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # would have re-staled the cite with nothing red — the exact class this table exists to close,
     # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
     # on the refusal statement the row quotes, re-derived by CONTENT at this head.
-    # ⛔ RE-POINTED AGAIN at `#14691`'s cycles: `9715181c7d` (+7), `03ece9f3bf` (+85),
+    # ⛔ RE-POINTED AGAIN at `#14691`'s cycles: `fb509ff8dd` (+7), `0b3c359719` (+85),
     # `fc0f7132c8` (+2), `79a5ba8207` (+15), `447389efef` (+3) carried the refusal from `:6049` to
-    # `:6161`, so the row names `:6161-6162`. Re-derived BY CONTENT
+    # `:6161`, so the row names `:6161-6162`. Each delta is measured against that commit's FIRST
+    # PARENT — `9715181c7d` and the merge `03ece9f3bf` each measure `+0`, because the anchor was
+    # already at that height when they landed; naming them would have been a false provenance
+    # record (a review round measured exactly that). Re-derived BY CONTENT
     # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`).
     (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),

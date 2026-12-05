@@ -369,10 +369,11 @@ as a re-target **refusal**, not a size — so each reading is an argument-less `
 to answer its own graph, with a credential bound to that graph (the shape `tk_f397e3f` demonstrates:
 `created_via=provisioned`, `scopes=["graphs:read"]`, `graph_id` = that graph), or an unbound
 credential that can target an active graph (§8). **Establish it before step 3 and keep it usable
-until the post-cut verification passes**: step 3 revokes every key bound to a graph being retired, so such a key
-no longer answers that graph, while a read-only key writes nothing and
-therefore re-opens none of the writes that cut closes; revoke it before step 4's
-tombstone. ⛔ **This check is what the freeze is graded on, and it moves no
+until the post-cut verification passes**: step 3 revokes every WRITE-capable key bound to a graph
+being retired, so such a key no longer answers that graph — while a read-only key writes nothing,
+therefore re-opens none of the writes that cut closes, and is the one exception that must SURVIVE
+step 3 (it is what reads the post-cut `structure.total`). Revoke it once that reading has passed,
+and before step 4's tombstone. ⛔ **This check is what the freeze is graded on, and it moves no
 step:** the verified dump is taken after step 3 cuts every remaining writer, with §5.4's carve-out
 (a graph no live key is bound to — the bare `team_{ORG}`, and `acl-verify-20261027` — whose copy is
 verified after the freeze), so a `total` that still moves is the evidence the cut was
@@ -489,8 +490,11 @@ so leaving the key in place blocks the tombstone it would be revoked by. A key l
 **not** a cut: it still opens and writes its graph.
 
 **Verify:** `GET /v1/team/keys` shows `tk_eb30094` **revoked** (or absent), and — for the graph
-being retired — **no live key is bound to it**. Then take `live-v5`'s verified dump (Step 0's
-gate, post-cut) and proceed. A fleet write can be confirmed to land in
+being retired — **no live WRITE-capable key is bound to it**. ⛔ The Step 1 read-only verification
+credential is the sole exception where it is bound to this graph: it must survive this step (Step
+1's post-cut reading depends on it) and is revoked once that reading has passed, before Step 4's
+tombstone — so this Verify and Step 1's cannot be read as requiring opposite states. Then take
+`live-v5`'s verified dump (Step 0's gate, post-cut) and proceed. A fleet write can be confirmed to land in
 `org_{ORG}_g_2b7e4c9d1a6f8035` with an ingest + read-back, but that round-trip proves the
 **canonical path** (already true before this step) — it is not evidence that the key moved,
 because no key moves here.
