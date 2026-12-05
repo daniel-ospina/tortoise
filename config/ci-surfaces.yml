@@ -708,12 +708,6 @@ version: 1
 # (`tests/test_15251_security_baseline.py`, no `durations` row) takes the emission on to
 # `795.3 / 795.4` (two at `795.3`, ten at `795.4`) — the re-derived sentence above states it once,
 # and `origin/main` still emits `795.2 / 795.3` (measured on both trees).
-# ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
-# ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
-# `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
-# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. Both this head and
-# `origin/main` emit the same `795.2 / 795.3` partition — the re-derived sentence above states that
-# once.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED ROWS either: `_row_claims` does read them (the
 # files are named in the graded clause), but `_carry_row_claims` reads a weight only in its OWN
 # spelling — the `carry`-run form the `tests/test_14371_offline_embed_json.py` sentence below uses —
