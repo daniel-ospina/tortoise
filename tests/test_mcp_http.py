@@ -41,9 +41,9 @@ def _scans_as(src: str, patterns) -> bool:
     return any(re.search(rf"\._?{re.escape(p[1:])}", src) for p in patterns)
 
 
-def _mcp_post(tc, payload):
+def _mcp_post(tc, payload, headers=None):
     """POST an MCP JSON-RPC request; return parsed JSON (handles SSE framing)."""
-    r = tc.post("/mcp", json=payload)
+    r = tc.post("/mcp", json=payload, headers=headers or {})
     return r, _parse_sse_json(r)
 
 
@@ -2346,8 +2346,8 @@ class TestSC5IndexFilesSurface:
             "tortoise_index_sources_from_directory missing from TOOL_REGISTRY")
         assert entry.http_policy is False, "must be http_policy=False (#329 filesystem walk)"
         assert entry.sdk_method == "index_sources_from_directory"
-        assert entry.annotations.readOnlyHint is False
-        assert entry.annotations.destructiveHint is True
+        assert entry.annotations.read_only_hint is False
+        assert entry.annotations.destructive_hint is True
         assert "tortoise_index_sources_from_directory" not in HTTP_ALLOWED
         # description carries the corpus_name guidance line (cycle-21)
         assert "corpus_name" in entry.description
@@ -2550,28 +2550,59 @@ class TestToolCallAdmissionBoundary:
 
     WHAT THIS PINS, and why it is a boundary test rather than a race test: on the
     hosted surface the SDK session starts ``Initialized`` (``stateless_http`` is
-    on), so ``ServerSession._received_request``'s "before initialization was
-    complete" arm cannot fire. The reported signature has exactly ONE producer --
-    the blanket ``except Exception`` in ``BaseSession._receive_loop`` -- but that
-    ``except`` has TWO arms: (a) ``ClientRequest.model_validate`` rejecting the
-    envelope, and (b) anything escaping ``ServerSession._handle_incoming``, which
-    for a WELL-FORMED request is answered with the identical ``-32602`` /
-    ``data: ""``. Arm (a) is what these tests bound, end to end; arm (b) is
-    pinned at the session level by
-    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` and is
+    on), so the "before initialization was complete" raise in the v2 request path
+    (`mcp/server/runner.py`) cannot fire -- ``Connection.from_envelope`` sets
+    ``initialized`` there. The reported signature has TWO producers, both on that
+    path: (a) params validation raising, mapped to the opaque
+    ``-32602`` / ``data: ""`` by
+    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b)
+    anything else escaping a request handler, for a WELL-FORMED request, through
+    the same mapping. Arm (a) is what these tests bound, end to end; arm (b) is
     REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's).
+    for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED: its instrument was
+    a v1-only ``ServerSession`` stream API that MCP SDK v2 removed, so
+    ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
+    it is re-derived against the v2 dispatcher (tortoise#15318). The claim stands
+    in ``mcp_server``; only the detector is dark.
 
     So the invariant is exact: ``/mcp`` answers ``-32602`` for a ``tools/call``
-    **iff the transport would dispatch it AND** the SDK's own ``JSONRPCMessage``
-    + ``JSONRPCRequest`` + ``ClientRequest`` checks reject it -- and when it does,
-    the reason names the rejected member. The equivalence is pinned against a
-    REAL ``ServerSession`` driven with the raw body
-    (``_sdk_session_verdict``) -- not a re-statement of the SDK's expressions --
-    so a change to either expression makes that test disagree with the SDK
-    instead of silently drifting. The HTTP-level decision matrix separately
-    asserts the middleware fires where those same expressions reject. See
-    ``mcp_server._tools_call_rejection``.
+    **iff the transport would dispatch it AND** the SDK's own message decode
+    (``jsonrpc_message_adapter``), request-envelope check (``JSONRPCRequest``)
+    and params validation (``mcp_types.methods.parse_client_request``, the
+    two-stage surface+monolith composition ``mcp/server/runner.py`` runs before
+    any handler) reject it -- and when it does, the reason names the rejected
+    member.
+
+    ⛔ WHAT THE EQUIVALENCE PIN CAN AND CANNOT SEE (measured, and stated because
+    the earlier wording overclaimed). ``_sdk_session_verdict`` calls the SAME SDK
+    functions the guard calls, so an SDK-side change moves BOTH sides identically
+    and the test stays green -- by construction. What it really pins is the
+    guard's USE of the SDK: the right FUNCTION, and every gate present. Those are
+    the ways this guard can break on its own, and each one makes it disagree with
+    the oracle. The HTTP-level decision matrix separately asserts the middleware
+    fires where those same expressions reject.
+
+    Two shapes it CANNOT separate, measured so no future reader assumes otherwise:
+
+    * gate 3's MONOLITH HALF. ``_v2025_11_25.CallToolRequestParams`` and
+      ``_types.CallToolRequestParams`` return the same verdict for every shape in
+      the case list and for every member mutation tried (``meta``/``_meta``,
+      ``inputResponses``, ``requestState``, ``task``, ``arguments``, ``name``,
+      unknown extras, a ``progressToken`` that is an int/float/dict/``True``), so
+      reverting gate 3 to the monolith request model alone
+      (``mcp_types.client_request_adapter`` -- what the pre-mcp-2 guard used) keeps
+      this pin green. That regression is caught by the decision matrix, not here.
+    * the VERSION argument. This test hard-codes ``DEFAULT_NEGOTIATED_VERSION`` and
+      calls ``_tools_call_rejection(raw)`` with none, and all four
+      ``HANDSHAKE_PROTOCOL_VERSIONS`` map ``tools/call`` to one surface class
+      (``mcp_types._v2025_11_25.CallToolRequest``), so any wrong-but-handshake
+      version also passes. (The version's journey ACROSS the middleware boundary
+      is pinned separately, by spying on ``parse_client_request`` during real HTTP
+      posts in ``test_the_named_error_follows_the_version_header``.)
+
+    A SURFACE-only gate 3 IS separable and in the case list (``inputResponses``, a
+    numeric ``requestState``) -- reverting to stage 1 alone reds.
+    See ``mcp_server._tools_call_rejection``.
 
     Dispatched calls use ``tortoise_list_namespaces`` deliberately: these tests
     bound ADMISSION, and a tool that computes embeddings would drag the
@@ -2653,49 +2684,53 @@ class TestToolCallAdmissionBoundary:
             assert body["error"]["code"] == -32602, body
             assert body["id"] == request_id, body
 
-    # ── the oracle: a REAL ServerSession, driven with the raw body ─────────
+    # ── the oracle: the SDK's own decode + params validation, raw body ──────
 
     @staticmethod
     def _sdk_session_verdict(raw, *, timeout=0.5):
-        """What a real ``ServerSession`` does with ``raw``.
+        """What the SDK ITSELF does with ``raw`` — its own admission path.
 
-        Returns the parsed JSON-RPC message the session writes back, or None
-        when it admits the message (nothing is written). The session's incoming
-        consumer is absent, so an ADMITTED request blocks on
-        ``_handle_incoming`` and times out -- which is itself the "admitted"
-        signal; a REJECTED one is written immediately by the receive loop.
+        Returns the ``error`` object the SDK would emit (``-32602``, the opaque
+        message, ``data=""``), or None when it admits the body.
 
-        This is the SDK's own code path, not a copy of it: it is what makes the
-        guard's equivalence claim falsifiable rather than self-referential.
+        ⛔ WHY THIS IS NOT A HAND-BUILT SESSION ANY MORE (MCP SDK v2). This
+        oracle used to drive a real ``ServerSession`` off two memory streams
+        (``ServerSession(read_recv, write_send, InitializationOptions(…),
+        stateless=True)``). v2 redesigned that class — it takes a
+        ``DispatchContext`` + ``Connection``, the stream pair is gone, and
+        raw-body admission moved into the method surface table. The equivalent
+        call is the SDK's OWN, the pair the server's request path makes before
+        any handler runs (`mcp/server/runner.py`: the per-version surface
+        validation and then the monolith params re-validation) — which is
+        exactly ``_methods.parse_client_request(method, version, params)`` —
+        with the SDK's own exception→wire mapping
+        (``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``).
+
+        ⛔ WHAT THIS CANNOT DETECT, said plainly: because it calls the same SDK
+        functions the guard calls, an SDK-side change moves both sides the same
+        way. It pins the guard's use of the SDK, not the SDK's own behaviour.
         """
-        import anyio
-        from mcp.server.models import InitializationOptions
-        from mcp.server.session import ServerSession
-        from mcp.shared.message import SessionMessage
-        from mcp.types import JSONRPCMessage, ServerCapabilities
+        from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION
+        from mcp_types import methods as _methods
+        from mcp_types.jsonrpc import JSONRPCRequest, jsonrpc_message_adapter
+        from pydantic import ValidationError
 
-        async def ask():
-            read_send, read_recv = anyio.create_memory_object_stream(8)
-            write_send, write_recv = anyio.create_memory_object_stream(8)
-            session = ServerSession(
-                read_recv, write_send,
-                InitializationOptions(
-                    server_name="admission-oracle", server_version="1",
-                    capabilities=ServerCapabilities(), instructions=None),
-                stateless=True)
-            async with session:
-                await read_send.send(SessionMessage(
-                    message=JSONRPCMessage.model_validate(raw)))
-                try:
-                    with anyio.fail_after(timeout):
-                        return await write_recv.receive()
-                except TimeoutError:
-                    return None
-
-        got = anyio.run(ask)
-        if got is None:
-            return None
-        return json.loads(got.message.model_dump_json(by_alias=True))
+        try:
+            message = jsonrpc_message_adapter.validate_python(raw)
+            # Only a REQUEST is dispatched; a notification/response body is
+            # answered 202, so the SDK has no error to emit for it.
+            if not isinstance(message, JSONRPCRequest):
+                return None
+            _methods.parse_client_request(
+                message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
+        except KeyError:
+            return None  # method absent from the surface table: not a shape error
+        except ValidationError as exc:
+            error = handler_exception_to_error_data(exc)
+            return None if error is None else error.model_dump(
+                by_alias=True, mode="json", exclude_none=True)
+        return None
 
     def test_guard_verdict_equals_a_real_sdk_session(self, caplog):
         """The guard must decide exactly what the SDK's OWN session decides.
@@ -2729,11 +2764,21 @@ class TestToolCallAdmissionBoundary:
              "params": {"name": 7, "arguments": {}}},
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": cheap, "arguments": ["x"]}},
+            # ⛔ These two are the ONLY class that separates the SDK's stage-2
+            # params model from its stage-1 surface model: the surface ignores
+            # both (extras are dropped, `requestState` is undeclared there) and
+            # the monolith params model refuses both, so a guard built on the
+            # surface alone leaves #3656's opaque signature in place for them.
+            # Measured against mcp 2.3.0: surface ADMIT / composition REJECT.
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "inputResponses": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "requestState": 5}},
         ]
         for raw in shapes:
             live = self._sdk_session_verdict(raw)
             sdk_rejected = (live is not None
-                            and live.get("error", {}).get("code") == -32602)
+                            and live.get("code") == -32602)
             guard_rejected = _tools_call_rejection(raw) is not None
             assert guard_rejected == sdk_rejected, (
                 f"guard and the SDK's own session disagree on {raw}: "
@@ -2757,20 +2802,24 @@ class TestToolCallAdmissionBoundary:
         request-agnostic producer, so the module comment says so instead of
         claiming the parameter case is the only one.
 
-        The wire form asserted below is the SDK's, not ours. An upstream release
-        that reports this arm correctly must not redden this repo, so the exact
-        code/message/data form is pinned only while it holds: the test xfails
-        (with the reason) at runtime rather than failing. A change of SHAPE --
-        the arm no longer answering with an error at all -- still fails, and
-        that is deliberate: it would invalidate the claim in mcp_server.
+        The wire form was the SDK's, not ours, and an upstream release that
+        reported this arm correctly was never allowed to redden this repo — which
+        is why the v1 form pinned ``xfail`` rather than ``fail``.
+
+        ⛔ IT IS NOW UNMEASURED, AND IT FAILS LOUDLY RATHER THAN PASSING QUIETLY.
+        v2 redesigned the class this was driven through: `ServerSession` takes
+        `(request_outbound: DispatchContext, connection: Connection)` and has no
+        `incoming_messages` stream to close, so the arm cannot be provoked the way
+        the v1 implementation exposed it. The claim stands in `mcp_server`; only
+        its instrument is gone (tortoise#15318 tracks re-deriving it against the v2
+        dispatcher). A guard that silently reports green when its precondition
+        changes is the same "inert enforcer" shape this whole PR is about, so the
+        non-skip branch FAILS: the day the seam reappears, this reds and says to
+        re-derive the arm instead of quietly measuring nothing.
         """
         import logging
 
-        import anyio
-        from mcp.server.models import InitializationOptions
         from mcp.server.session import ServerSession
-        from mcp.shared.message import SessionMessage
-        from mcp.types import JSONRPCMessage, ServerCapabilities
 
         from tortoise.mcp_server import _tools_call_rejection
 
@@ -2782,48 +2831,25 @@ class TestToolCallAdmissionBoundary:
         # The request-side guard sees nothing wrong: the envelope is valid.
         assert _tools_call_rejection(raw) is None, raw
 
-        async def ask():
-            read_send, read_recv = anyio.create_memory_object_stream(8)
-            write_send, write_recv = anyio.create_memory_object_stream(8)
-            session = ServerSession(
-                read_recv, write_send,
-                InitializationOptions(
-                    server_name="admission-oracle", server_version="1",
-                    capabilities=ServerCapabilities(), instructions=None),
-                stateless=True)
-            async with session:
-                await session.incoming_messages.aclose()
-                await read_send.send(SessionMessage(
-                    message=JSONRPCMessage.model_validate(raw)))
-                try:
-                    with anyio.fail_after(2.0):
-                        return await write_recv.receive()
-                except TimeoutError:
-                    return None
-
-        got = anyio.run(ask)
-        assert got is not None, "expected the SDK to answer"
-        body = json.loads(got.message.model_dump_json(by_alias=True))
-        # Stable across an upstream fix: this arm answers an ERROR for a
-        # well-formed request instead of dispatching it.
-        assert "error" in body, body
-        if (body["error"].get("code") != -32602
-                or body["error"].get("message") != "Invalid request parameters"
-                or body["error"].get("data") != ""):
-            pytest.xfail(
-                "upstream mcp no longer answers this arm with INVALID_PARAMS/"
-                f"data='' (got {body['error']!r}); the arm itself still exists, "
-                "which is what the claim in mcp_server rests on -- update the "
-                "module comment rather than this test")
+        if hasattr(ServerSession, "incoming_messages"):
+            pytest.fail(
+                "`ServerSession.incoming_messages` is back — re-derive this arm "
+                "(tortoise#15318) before deleting this fail. As written the test "
+                "measures NOTHING below, and passing here would report the second "
+                "producer of #3656's -32602 as verified.")
+        pytest.skip(
+            "unmeasured on MCP SDK v2: the stream-based ServerSession this arm was "
+            "driven through is gone (no `incoming_messages`) — re-derive against the "
+            "v2 dispatcher, tortoise#15318")
 
     def test_issue_request_envelope_is_accepted(self):
         """#3656's request is well-formed, so no request-side guard can be the
         source of the reported ``-32602``.
 
-        Asserted against BOTH the guard and a real SDK session, which is what
-        makes it evidence rather than a restatement. No HTTP call: the verbatim
-        payload names a point-creating tool, and dispatching it would drag the
-        embedder into a boundary test.
+        Asserted against BOTH the guard and the SDK's own admission function,
+        which is what makes it evidence rather than a restatement. No HTTP call:
+        the verbatim payload names a point-creating tool, and dispatching it
+        would drag the embedder into a boundary test.
         """
         from tortoise.mcp_server import _tools_call_rejection
         assert _tools_call_rejection(self.ISSUE_REQUEST) is None
@@ -3028,23 +3054,41 @@ class TestToolCallAdmissionBoundary:
         """The anti-widening matrix, at the HTTP boundary.
 
         For every shape below, the surface's accept/reject decision must match
-        the SDK's two admission expressions, evaluated here. This is an
-        INTEGRATION check against a re-statement of those expressions -- it pins
-        that the middleware fires where they reject, and cannot detect the guard
-        drifting from the SDK (both sides run the same models). That drift is
-        what the real-``ServerSession`` oracle above is for; this matrix exists
-        to cover the many shapes at the wire level, including the naive
+        the SDK's own admission functions, evaluated here (the `TypeAdapter`
+        decoding that the SDK's `mcp_types.jsonrpc` module exports, and the SDK's
+        method-surface validator that `mcp/server/runner.py` calls before any
+        handler). This is an INTEGRATION check against those functions -- it
+        pins that the middleware fires where they reject, and cannot detect the
+        guard drifting from the SDK (both sides run the same models). That drift
+        is what the SDK-oracle above is for; this matrix exists to cover the
+        many shapes at the wire level, including the naive
         "widen the validator" fix for #3656.
         """
-        from mcp.types import ClientRequest, JSONRPCMessage
+        from mcp.types import DEFAULT_NEGOTIATED_VERSION, jsonrpc_message_adapter
+        from mcp_types import methods as _methods
+        from pydantic import ValidationError
 
         def sdk_rejects(raw) -> bool:
             try:
-                message = JSONRPCMessage.model_validate(raw)
-                dumped = message.root.model_dump(by_alias=True, mode="json",
-                                                 exclude_none=True)
-                ClientRequest.model_validate(dumped)
+                # ⛔ MCP SDK v2: `JSONRPCMessage` / `ClientRequest` are UnionType
+                # aliases, so the v1 `….model_validate()` / `message.root` form
+                # raised AttributeError here -- which this `except` read as
+                # "the SDK rejects everything", making the matrix vacuous.
+                message = jsonrpc_message_adapter.validate_python(raw)
             except Exception:
+                return True  # the transport owns a body it cannot decode
+            try:
+                # The SDK's real admission path (`mcp/server/runner.py`):
+                # per-version surface, then the monolith params model. Judging
+                # the dumped envelope with `client_request_adapter` instead was
+                # neither stage and admitted/rejected the wrong shapes.
+                _methods.parse_client_request(
+                    message.method, DEFAULT_NEGOTIATED_VERSION, message.params)
+            except KeyError:
+                # Method absent from that surface: the SDK answers -32601, which
+                # is not a shape error (and not what this matrix posts).
+                return False
+            except ValidationError:
                 return True
             return False
 
@@ -3070,6 +3114,13 @@ class TestToolCallAdmissionBoundary:
              "params": {"name": cheap, "arguments": None}},
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": cheap, "arguments": {"bogus": 1}}},
+            # ⛔ Stage-2-only rejects: the surface ADMITS both, the monolith
+            # params model refuses them, so they are the shapes that separate a
+            # surface-only guard from the SDK's real composition.
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "inputResponses": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": cheap, "requestState": 5}},
         ]
         tc = self._client(tmp_path, monkeypatch)
         with tc:
@@ -3082,10 +3133,120 @@ class TestToolCallAdmissionBoundary:
                     assert expected, (
                         "the surface rejected a request the SDK accepts "
                         f"(over-strict): {raw} -> {body}")
+                    # ⛔ THE NAMED EVIDENCE, not just the code. The SDK's own
+                    # opaque rejection is ALSO a `-32602` with `data: ""`, so
+                    # asserting the code alone left this matrix green with the
+                    # middleware entirely inert (measured: a guard forced to
+                    # `return None` passed every case here). #3656's fix is that
+                    # the reason NAMES the member -- that is what is asserted.
+                    # The opaque SDK form is exactly "Invalid request
+                    # parameters" with `data: ""`; the guard's form names the
+                    # member and carries the structured errors.
+                    assert body["error"]["message"] != (
+                        "Invalid request parameters"), body
+                    assert body["error"]["message"].startswith(
+                        "Invalid params:"), body
+                    assert body["error"]["data"], body
                 else:
                     assert not expected, (
                         "the surface accepted a request the SDK rejects "
                         f"(widened): {raw} -> {body}")
+
+    def test_the_guard_uses_the_sdk_composition_and_the_header_version(self):
+        """Pins WHICH SDK function the guard uses, and the argument contract.
+
+        ⛔ Without this, a guard reverted to the SDK's stage-1 surface check alone
+        agrees with the oracle on every shape whose two stages agree, so the
+        function identity is otherwise unmeasured.
+
+        SCOPE, stated because the first version of this docstring overclaimed:
+        this calls the guard DIRECTLY, so it says nothing about what the
+        middleware passes. The version's journey across that boundary is pinned
+        by ``test_the_named_error_follows_the_version_header``.
+        """
+        from mcp_types import methods as _methods
+
+        from tortoise.mcp_server import _tools_call_rejection
+
+        seen = []
+        real = _methods.parse_client_request
+
+        def spy(method, version, params):
+            seen.append((method, version))
+            return real(method, version, params)
+
+        _methods.parse_client_request = spy
+        try:
+            raw = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": self.CHEAP_TOOL,
+                              "inputResponses": {"a": 1}}}
+            assert _tools_call_rejection(raw, version="2025-11-25") is not None
+            assert seen == [("tools/call", "2025-11-25")], seen
+            # …and the default when the header is absent, which is the value the
+            # transport itself substitutes.
+            seen.clear()
+            _tools_call_rejection(raw)
+            assert seen == [("tools/call", "2025-03-26")], seen
+        finally:
+            _methods.parse_client_request = real
+
+    def test_the_named_error_follows_the_version_header(
+            self, tmp_path, monkeypatch):
+        """The version the middleware threads decides the verdict, measured.
+
+        Two pinned behaviours the matrix above cannot see on its own:
+        (1) a body that only the SDK's SECOND params stage refuses is named when
+        the caller declares a legacy version, and (2) a MODERN version is left to
+        the SDK -- v2 routes it to `handle_modern_request`, a different ladder
+        with its own JSON framing, so the legacy-framed guard must pass it
+        through rather than answer for it.
+        """
+        from mcp_types import methods as _methods
+
+        # ⛔ SPY ACROSS THE MIDDLEWARE BOUNDARY, not beside it. Calling the guard
+        # directly and asserting the version the TEST passed measures nothing:
+        # all four handshake versions share one surface class (measured: 0
+        # differing rows across them in `CLIENT_REQUESTS`), so an HTTP assertion
+        # cannot distinguish the header value. Dropping `version=` at
+        # `mcp_server`'s call site is invisible unless the spy sits on the path
+        # the middleware drives -- measured: it reds here, and it did not before.
+        seen: list[tuple[str, str]] = []
+        real = _methods.parse_client_request
+
+        def spy(method, version, params):
+            seen.append((method, version))
+            return real(method, version, params)
+
+        monkeypatch.setattr(_methods, "parse_client_request", spy)
+        tc = self._client(tmp_path, monkeypatch)
+        composition_only = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": self.CHEAP_TOOL, "inputResponses": {"a": 1}}}
+        with tc:
+            r, body = _mcp_post(tc, dict(composition_only),
+                                headers={"mcp-protocol-version": "2025-11-25"})
+            assert r.status_code == 200, r.text
+            assert "error" in body, body
+            assert "params.inputResponses" in body["error"]["message"], body
+            assert ("tools/call", "2025-11-25") in seen, seen
+            # …and the transport's default when the caller sends no header, which
+            # is what the SDK substitutes for an ABSENT value.
+            seen.clear()
+            r_abs, _ = _mcp_post(tc, dict(composition_only))
+            assert r_abs.status_code == 200, r_abs.text
+            assert ("tools/call", "2025-03-26") in seen, seen
+            # The modern ladder owns this header version: v2 routes it to
+            # `handle_modern_request`, which answers a JSON body with its OWN
+            # framing (`400`, envelope-key message) -- so the legacy-framed
+            # guard must pass it through rather than answer for it. Measured:
+            # 400 + the `_meta` envelope reason, NOT this guard's SSE-shaped
+            # "Invalid params: …".
+            r2, body2 = _mcp_post(tc, dict(composition_only),
+                                  headers={"mcp-protocol-version": "2026-07-28"})
+            assert r2.status_code == 400, r2.text
+            assert "params.inputResponses" not in (
+                body2.get("error", {}).get("message") or ""), body2
+            assert "_meta" in (body2.get("error", {}).get("message") or ""), body2
 
     @pytest.mark.parametrize("raw", [
         # A non-REQUEST root: the transport answers 202, not "invalid params".
@@ -3179,6 +3340,54 @@ class TestToolCallAdmissionBoundary:
             r = tc.post("/mcp", content=payload, headers=headers)
             assert r.status_code == expected_status, r.text
             assert "params.name" not in r.text, r.text
+
+    @pytest.mark.parametrize("accept", [
+        "application/json, text/event-stream",
+        # RFC 7231 wildcards and case/parameter normalisation: the SDK's own
+        # `check_accept_headers` honours these (`.split(";")[0].strip().lower()
+        # per part`, `*/*`, `application/*`, `text/*`), so a POST carrying them IS
+        # dispatched and the guard MUST speak. `*/*` is what several real clients
+        # send; under the pre-fix transcription the guard returned False for every
+        # one of these, the middleware was skipped, and the SDK answered #3656's
+        # opaque `-32602` / `data: ""` — the feature off, silently, for those
+        # callers. Measured before the fix: these three shapes named nothing.
+        "*/*",
+        "application/*, text/*",
+        "APPLICATION/JSON, TEXT/EVENT-STREAM",
+        "application/json;q=0.9, text/event-stream;q=0.8",
+    ])
+    def test_a_wildcard_accept_is_still_dispatched_and_named(
+            self, tmp_path, monkeypatch, accept):
+        """The guard's Accept gate must equal the SDK's, wildcards included.
+
+        Two assertions, and the second is the one the regression needed: the
+        guard's own verdict for these headers must agree with the SDK's
+        `check_accept_headers`, and the wire must carry the NAMED reason rather
+        than the opaque signature.
+        """
+        from types import SimpleNamespace
+
+        from mcp.server.streamable_http import check_accept_headers
+
+        from tortoise.mcp_server import _transport_would_dispatch_jsonrpc_post
+
+        headers = {"content-type": "application/json",
+                   "content-length": "42", "accept": accept}
+        assert _transport_would_dispatch_jsonrpc_post("/mcp", "/mcp", headers) is True
+        # ... and the SDK itself agrees the header is acceptable, so the assert
+        # above is not merely this module agreeing with itself.
+        assert all(check_accept_headers(SimpleNamespace(headers=headers))), accept
+
+        tc = self._client(tmp_path, monkeypatch, name=f"accept-{abs(hash(accept)) % 9999}")
+        with tc:
+            r, body = _mcp_post(
+                tc,
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"arguments": {}}},
+                headers={"Accept": accept})
+            assert r.status_code == 200, r.text
+            assert body["error"]["code"] == -32602, body
+            assert "params.name" in body["error"]["message"], body
 
     def test_a_path_the_transport_does_not_route_stays_a_404(self, tmp_path,
                                                              monkeypatch):
