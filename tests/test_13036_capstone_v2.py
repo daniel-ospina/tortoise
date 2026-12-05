@@ -155,10 +155,21 @@ tests assert COUNTS and IDS rather than "no error":
   does, rather than as a claim about when it became true.
 * ``source_reliability`` used ``out.get("url", <seed>)``, whose default made a
   payload MISSING the field pass. It now has no default.
-* ``create_edge``, ``write_question``, ``record_decision`` and ``ingest`` asserted
-  only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
-  all-zero counts, so an empty bundle proved nothing. All four now assert counts
-  and ids, and read the write back.
+* ``create_edge``, ``write_question`` and ``record_decision`` asserted only "no
+  error". ``ingest`` was in the same state — ``ingest({})`` returns a CONSTANT
+  batch id with all-zero counts, so an empty bundle proved nothing. The three now
+  assert counts and ids and read the write back. ``ingest`` does NOT, and cannot:
+  ``#14919`` ARCHIVED the door (`archive/mcp-tools/b13-last-door/`, retired at
+  `#11609`'s 2026-11-12 ruling — removes, not forwards), so its case pins the
+  REFUSAL instead
+  (``test_the_archived_ingest_door_is_REFUSED_not_silently_answered``) — the door
+  is not silently answered and returns no receipt. Its receipt coverage lives on
+  the destination that replaced it, ``POST /v1/graphs/{graph_id}/ingest``
+  (``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``
+  for envelope keys, ``created["points"]`` and the re-send dedup;
+  ``tests/test_ingest_bundle.py::TestReingest::test_gated_draft_reingest_returns_duplicate_no_crash``
+  for ``ids["points"]`` and the read-back). ⛔ Reading "all four" here as current
+  would be the exact misreading this bullet now exists to prevent.
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
