@@ -12206,22 +12206,21 @@ _code_freshness.observe(deep=True)
 #
 # ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
 # the same reason `live_write.py` carries the #14163 arm-naming helpers. This
-# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
-# references under `docs/` (measured 2026-11-29 at this head AND at `origin/main`,
-# which agree: `git grep -oh -E 'mcp_server\.py:[0-9]+' <rev> -- docs` → 187
-# occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
-# is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
-# address is `:8137`, which after #15348 re-keyed a higher TEST row to a symbol
-# (`tests/test_capture_session.py`'s `:10879`) is now the highest LINE-NUMBER
-# address anywhere in the tree. The SAME PATTERN RUN OVER THE WHOLE TREE returns
-# two larger hits, both `served_from:` git shas at `config/surface-manifest.yml:2146,2388`,
+# module's line count is itself cited by the prose corpus. Re-measured at this head
+# (`git grep -oh -E 'mcp_server\.py:[0-9]+' HEAD -- docs`): 192 occurrences over 56
+# files, 118 distinct addresses — the count is occurrences, not lines, so summing
+# `git grep -c` gives 192 across those 56 files. The highest docs address is
+# `:8137`, and it IS the highest LINE-NUMBER address anywhere in the tree: #15348
+# re-keyed both higher ones to symbols (`tests/test_capture_session.py`'s `:10879`
+# and `tests/test_13036_capstone_v2.py`'s `:8220`). The SAME PATTERN RUN OVER THE
+# WHOLE TREE returns two larger hits, both `served_from:` git shas at `config/surface-manifest.yml:2146,2388`,
 # not line numbers; the cite suites grade `sdk.py` rows and symbol-anchored anchors,
 # and of THIS file's addresses they re-derive only the `:4568`/`:4676` rows that
 # `tests/test_12184_shifted_cites.py` pins by content. Every OTHER address here is
 # re-derived by no test, so a shift reddens those rows while every other address past it
 # silently points at different code (fresh-context review of #14846, measured: a
 # 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
-# cited as `:4543` and living at `:4561`).
+# cited as `:4543`, now at `:4676`).
 #
 # ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
 # `_scrub_error`'s own body IS rewritten (two lines for two, at `:4003-4004`),
