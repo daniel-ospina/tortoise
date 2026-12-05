@@ -218,11 +218,19 @@ if [ "$probe" = "1" ]; then
   # shape gitleaks' own global path allowlist covers (images/documents/binaries) cannot be charged
   # to the base policy. It fires everywhere EXCEPT STUB_DEFAULTS_EXTS.
   if [ "$defaults" = "1" ]; then
+    # FAITHFUL AUTO-LOAD MODEL (cmd/root.go:162-195): with no --config, gitleaks loads
+    # `<source>/.gitleaks.toml` if it exists and FATALs if it does not parse. A canary planted at
+    # that path IS the defaults run's own policy — the P0 this stub arm exists to keep pinned.
+    if [ -e .gitleaks.toml ]; then
+      printf 'FTL unable to load gitleaks config, err: While parsing config\n' >&2
+      exit 1
+    fi
     found=0
     for f in $(find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort); do
       skip=0
       for e in ${STUB_DEFAULTS_EXTS:-}; do case "$f" in *"$e") skip=1 ;; esac; done
       [ "$skip" = 1 ] && continue
+      printf 'RuleID:      canary\n'
       printf 'File:        %s\\n' "$f"
       found=$((found + 1))
     done
@@ -255,8 +263,21 @@ if [ "$probe" = "1" ]; then
     for p in ${STUB_CANARY_ALLOWED_FILES:-}; do [ "$f" = "$p" ] && skip=1; done
     for k in ${STUB_CANARY_BLIND_KINDS:-}; do case "$f" in *"-$k".*) skip=1 ;; esac; done
     [ "$skip" = 1 ] && continue
-    printf 'File:        %s\\n' "$f"
-    found=$((found + 1))
+    # ONE FINDING PER RULE THE FILE CAN CARRY: a (dir, ext) probe carries a single kind in its
+    # name, while an EXACT-PATH probe carries both secrets in one file. STUB_RULES_BLIND models a
+    # `[[allowlists]] targetRules = [...]` scope, which removes exactly one of them.
+    for rule in aws-access-token github-pat; do
+      case "$f" in
+        *-aws*) [ "$rule" = "aws-access-token" ] || continue ;;
+        *-pat*) [ "$rule" = "github-pat" ] || continue ;;
+      esac
+      blind=0
+      for r in ${STUB_RULES_BLIND:-}; do [ "$r" = "$rule" ] && blind=1; done
+      [ "$blind" = 1 ] && continue
+      printf 'RuleID:      %s\\n' "$rule"
+      printf 'File:        %s\\n' "$f"
+      found=$((found + 1))
+    done
   done
   printf 'leaks found: %s\\n' "$found" >&2
   [ "$found" -gt 0 ] && exit 1
@@ -2168,7 +2189,7 @@ def test_the_probe_grades_every_path_the_scan_reads(tmp_path: Path) -> None:
         "a change touching only an image was REFUSED because gitleaks' own default allowlist "
         f"covers `.png` — a false block, not a policy verdict:\n{proc.stdout}"
     )
-    assert "OWN defaults" in proc.stdout, (
+    assert "NOT graded" in proc.stdout, (
         f"the ungraded shapes were passed silently instead of reported:\n{proc.stdout}"
     )
 
@@ -2264,4 +2285,119 @@ def test_the_scheduled_audit_job_cannot_be_deleted() -> None:
     assert "|| true" not in bodies, (
         "a `|| true` in `dependency-audit` swallows pip-audit's non-zero exit (it exits 1 on a "
         "finding), turning the one post-landing detector into a green"
+    )
+
+
+def test_the_probe_cannot_be_turned_into_its_own_config(tmp_path: Path) -> None:
+    """#15287 review cycle 2, P0 — MEASURED: a change touching `.gitleaks.toml` armed the probe.
+
+    The exact-path probe plants a canary AT every changed path, and the DEFAULTS baseline runs
+    with no `--config` — so `gitleaks git` AUTO-LOADED the canary planted at `.gitleaks.toml`
+    (`cmd/root.go:162-195`), could not parse the key line, `FTL`ed, and exited 1 with no `File:`
+    line. Exit 1 is also "found the canary", so every probe was classified unprobeable and a
+    blanket-blind base policy (`paths = ['''.*''']`) passed: rc=0 over a real AWS key. The same
+    hazard existed at `.gitleaksignore` (`:317`), where the canary would have suppressed the
+    canaries themselves. Neither path is probed now — the scan moves both aside, so the policy is
+    never applied to them either.
+    """
+    # The BASE policy is blanket-blind — that is what the attack hides — and the change ALSO
+    # rewrites the carrier, which is what armed the probe against itself.
+    blanket = (
+        "[extend]\n"
+        "useDefault = true\n"
+        "[[allowlists]]\n"
+        'description = "blanket"\n'
+        "paths = ['''.**''']\n"
+    )
+    repo, base, head = _repo_with_added_files(
+        tmp_path, "carrier", ["src/key.py"], base_policy=blanket
+    )
+    (repo / ALLOWLIST_NAME).write_text(blanket + "# touched by this change\n", encoding="utf-8")
+    _git(repo, "add", ALLOWLIST_NAME)
+    _git(repo, "commit", "-qm", "three")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, case = _pr_scan(tmp_path / "carrier", repo, base, head, STUB_CANARY_BLIND="1")
+    probed = (case / "canary.tree").read_text(encoding="utf-8").split()
+    assert ALLOWLIST_NAME not in probed and IGNORE_NAME not in probed, (
+        "a canary was planted at a CONFIG CARRIER's path, so the defaults baseline auto-loads it "
+        f"as its own policy and every probe is excused as unprobeable. probed: {probed!r}"
+    )
+    assert proc.returncode != 0, (
+        "a change rewriting `.gitleaks.toml` while adding a real key was accepted; the canary at "
+        f"the carrier path disarmed the probe:\n{proc.stdout}"
+    )
+    assert "could not load a config" not in proc.stdout, (
+        "the DEFAULTS baseline auto-loaded a canary as its own policy and could not parse it — the "
+        "P0 itself. A carrier path must never be probed:\n" + proc.stdout
+    )
+
+
+def test_the_enumeration_and_the_ignore_filter_use_gitleaks_own_spelling(tmp_path: Path) -> None:
+    """#15287 review cycle 2, P1 — the three path shapes that still smuggled a suppression.
+
+    gitleaks stores ignore entries as WHOLE strings and compares `file:rule:line` for every finding
+    (`detect/detect.go:186-190,712-731`), so a filter that parses fields is wrong model, and
+    `git log --name-only` C-QUOTES non-ASCII paths by default, so the probe was planting canaries
+    under a directory that does not exist while the real scan reported the decoded path.
+    Measured green over a real AWS key, one case each:
+      * a C-QUOTED path (`"caf\\303\\251/key.py"` vs `café/key.py`);
+      * a FILE NAMED 40 HEX CHARS (read as a commit fingerprint, kept unconditionally);
+      * a path CONTAINING `:` (truncated at the colon, so never compared).
+    """
+    # 1. A NON-ASCII path is enumerated and probed in gitleaks' own (unquoted) spelling.
+    repo, base, head = _repo_with_added_files(
+        tmp_path, "quoted", ["café/key.py"], base_policy=BASE_CONFIG
+    )
+    proc, case = _pr_scan(tmp_path / "quoted", repo, base, head, STUB_CANARY_ALLOWLISTED="café")
+    probed = (case / "canary.tree").read_text(encoding="utf-8")
+    assert "café/" in probed and "\\303" not in probed, (
+        "the enumeration is still C-quoting the path, so the probe plants canaries in a directory "
+        f"that does not exist and the real path is never exercised: {probed!r}"
+    )
+    assert proc.returncode != 0, (
+        "a policy allowlisting the non-ASCII directory the change touches was accepted:\n"
+        + proc.stdout
+    )
+
+    # 2. A 40-hex FILENAME and 3. a `:` in the path both still honour a landed suppression.
+    hex_name = "a" * 40
+    for name, added in (
+        ("hex-name", hex_name),
+        ("colon-name", "evil/ke:y.py"),
+    ):
+        repo, base, head = _repo_with_added_files(
+            tmp_path,
+            name,
+            [added],
+            base_policy=BASE_CONFIG,
+            base_ignore=f"{added}:aws-access-token:1\n",
+        )
+        _proc, case = _pr_scan(tmp_path / name, repo, base, head)
+        kept = (case / "runner-temp" / ".gitleaksignore").read_text(encoding="utf-8")
+        assert added not in kept, (
+            f"the base `.gitleaksignore` entry for `{added}` — a path THIS change introduces — was "
+            "honoured, so the key that change adds would scan clean"
+        )
+
+
+def test_an_exact_path_probe_requires_both_secret_kinds(tmp_path: Path) -> None:
+    """#15287 review cycle 2, P1 — a rule-scoped path allowlist was credited by the other kind.
+
+    The exact-path probe carries BOTH secrets in one file, and the check asked only "was this path
+    seen at all". With `[[allowlists]] targetRules = ["aws-access-token"]` scoped to the changed
+    path, the AWS finding was suppressed and the GITHUB_TOKEN sitting in the same file credited the
+    probe — measured rc=0 over a real AWS key, while the `(dir, ext)` probes stayed honest.
+    """
+    repo, base, head = _repo_with_added_files(
+        tmp_path, "rule-scoped", ["src/key.py"], base_policy=BASE_CONFIG
+    )
+    proc, _case = _pr_scan(
+        tmp_path / "rule-scoped", repo, base, head, STUB_RULES_BLIND="aws-access-token"
+    )
+    assert proc.returncode != 0, (
+        "an allowlist scoped to one rule at the changed path was accepted because the OTHER rule "
+        f"in the same probe file credited it:\n{proc.stdout}"
+    )
+    assert "not detected" in proc.stdout, (
+        f"the refusal did not name the missing rule:\n{proc.stdout}"
     )

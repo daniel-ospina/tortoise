@@ -358,6 +358,12 @@ jobs:
           # afterwards, so its size cannot change the verdict and nothing needs capping.
           # `--no-renames` keeps a rename from hiding the SOURCE path (enforced by
           # tests/test_ci_selection.py, which caught this line when it used `git diff`).
+          # ⛔ `-c core.quotePath=false` IS LOAD-BEARING: without it `git log --name-only` C-QUOTES
+          # any non-ASCII path (`"caf\303\251/key.py"`), so the probe planted canaries under a
+          # directory that does not exist while the REAL scan reports the decoded `café/key.py` —
+          # and a policy scoped to the real path was never exercised (measured: green over a real
+          # key under an allowlisted `café/`). It also makes the ignore arm below compare the same
+          # spelling gitleaks prints.
           changed_files="$RUNNER_TEMP/changed.files"
           # ⛔ A FAILED ENUMERATION IS A REFUSAL, NOT AN EMPTY LIST. `|| true` here turns a
           # broken `git log` into zero shapes, and zero shapes is the FALLBACK single-shape
@@ -365,14 +371,14 @@ jobs:
           # so the run reports green over the paths it never listed. The git preflight above
           # already proves the flag is supported, so a failure here is a real fault.
           if [ "$revision_range" = 1 ]; then
-            git log --name-only --no-renames --diff-merges=first-parent --pretty=format: \
-              "${range}" > "$changed_files" || {
+            git -c core.quotePath=false log --name-only --no-renames --diff-merges=first-parent \
+              --pretty=format: "${range}" > "$changed_files" || {
                 echo "::error::could not list the paths this change touches (git log ${range} failed) — refusing to probe a policy against a set the scan does not read"
                 exit 1
               }
           else
-            git log --name-only --no-renames --diff-merges=first-parent -1 --pretty=format: \
-              "${SHA}" > "$changed_files" || {
+            git -c core.quotePath=false log --name-only --no-renames --diff-merges=first-parent -1 \
+              --pretty=format: "${SHA}" > "$changed_files" || {
                 echo "::error::could not list the paths this change touches (git log -1 ${SHA} failed) — refusing to probe a policy against a set the scan does not read"
                 exit 1
               }
@@ -532,11 +538,25 @@ jobs:
                   *) ext="-" ;;
                 esac
                 printf 'dir\t%s\t%s\n' "$dir" "$ext"
+                # ⛔ NEVER PLANT A CANARY AT A CONFIG CARRIER'S OWN PATH. `gitleaks git` AUTO-LOADS
+                # `<source>/.gitleaks.toml` when no `--config` is given (`cmd/root.go:162-195`), and
+                # reads `<source>/.gitleaksignore` (`:317`). The DEFAULTS baseline below runs with
+                # NO `--config` by definition, so a canary planted at `.gitleaks.toml` IS its
+                # config: gitleaks cannot parse the key line, `FTL`s, exits 1 with no `File:`
+                # line, every probe is then classified unprobeable and a blanket-blind base policy
+                # (`paths = ['''.*''']`) passes — measured rc=0 over a real AWS key. A canary at
+                # `.gitleaksignore` is the same hazard from the other side: it would suppress the
+                # canaries themselves. The scan never applies the policy to those two files either
+                # (it moves the checkout's copies aside), so they are not probed at all.
+                case "$base" in
+                  .gitleaks.toml|.gitleaksignore) continue ;;
+                esac
                 printf 'file\t%s\t-\n' "$rel"
               done < "$RUNNER_TEMP/changed.uniq"
             } | sort -u > "$RUNNER_TEMP/canary.shapes"
             [ -s "$RUNNER_TEMP/canary.shapes" ] || printf 'dir\t.\t-\n' > "$RUNNER_TEMP/canary.shapes"
             : > "$RUNNER_TEMP/canary.probes"
+            : > "$RUNNER_TEMP/canary.exact"
             while IFS="$(printf '\t')" read -r shape_kind shape_a shape_b; do
               if [ "$shape_kind" = "file" ]; then
                 mkdir -p -- "$canary_dir/$(dirname -- "$shape_a")"
@@ -545,6 +565,13 @@ jobs:
                   printf 'GITHUB_TOKEN=ghp_%s\n' "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
                 } > "$canary_dir/$shape_a"
                 printf '%s\n' "$shape_a" >> "$RUNNER_TEMP/canary.probes"
+                # ⛔ AN EXACT-PATH PROBE MUST SHOW BOTH KINDS FIRING. One file can hold both secrets,
+                # and a check that asks only "was this path seen at all" credits it with whichever
+                # kind survived: a `[[allowlists]] targetRules = ["aws-access-token"]` scoped to
+                # the changed path left the AWS finding suppressed, the GITHUB_TOKEN in the same
+                # file credited the probe, and the real scan stayed green over a real AWS key
+                # (measured). So these paths are recorded separately and BOTH rules are required.
+                printf '%s\n' "$shape_a" >> "$RUNNER_TEMP/canary.exact"
                 continue
               fi
               dir="$shape_a"
@@ -624,12 +651,24 @@ jobs:
             # whole line, so each probe is credited only by a finding for THAT path. The path is
             # read out of the `File:` column rather than taken as `$2`, so a path containing a
             # space is compared intact.
-            sed -n 's/^File:[[:space:]]*//p' "$RUNNER_TEMP/canary.log" | sed 's/[[:space:]]*$//' \
-              | sort -u > "$RUNNER_TEMP/canary.found"
-            # The DEFAULTS' own findings, compared the same way — a shape absent here is one no
-            # policy could see, so it cannot be charged to the base policy.
-            sed -n 's/^File:[[:space:]]*//p' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null \
-              | sed 's/[[:space:]]*$//' | sort -u > "$RUNNER_TEMP/canary.defaults.found"
+            # ⛔ THE MATCH IS THE WHOLE `File:` VALUE, NEVER A SUBSTRING OF THE LOG — and it is
+            # keyed by (path, RuleID), not by path alone. A substring test lets one finding credit
+            # a DIFFERENT, SHORTER probe path (`policy-probe-N-aws` matching
+            # `policy-probe-N-aws.md`), which is why the column is compared whole. Pairing the rule
+            # is what makes "TWO INDEPENDENT SECRET KINDS" a measured property at EVERY probed
+            # path rather than only at the (dir, ext) ones: a rule-scoped path allowlist
+            # (`[[allowlists]] targetRules = ["aws-access-token"]` + the changed path) suppressed
+            # the AWS finding at an exact-path probe and was credited by the GITHUB_TOKEN sitting in
+            # the same file — measured, rc=0 over a real AWS key.
+            awk '/^RuleID:[[:space:]]*/{r=$0; sub(/^RuleID:[[:space:]]*/,"",r); sub(/[[:space:]]+$/,"",r)}
+                 /^File:[[:space:]]*/{f=$0; sub(/^File:[[:space:]]*/,"",f); sub(/[[:space:]]+$/,"",f); print f "\t" r}' \
+              "$RUNNER_TEMP/canary.log" | sort -u > "$RUNNER_TEMP/canary.pairs"
+            cut -f1 "$RUNNER_TEMP/canary.pairs" | sort -u > "$RUNNER_TEMP/canary.found"
+            awk '/^RuleID:[[:space:]]*/{r=$0; sub(/^RuleID:[[:space:]]*/,"",r); sub(/[[:space:]]+$/,"",r)}
+                 /^File:[[:space:]]*/{f=$0; sub(/^File:[[:space:]]*/,"",f); sub(/[[:space:]]+$/,"",f); print f "\t" r}' \
+              "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null | sort -u > "$RUNNER_TEMP/canary.defaults.pairs"
+            cut -f1 "$RUNNER_TEMP/canary.defaults.pairs" 2>/dev/null | sort -u \
+              > "$RUNNER_TEMP/canary.defaults.found"
             case "$defaults_rc" in
               0|1) ;;
               *)
@@ -638,6 +677,17 @@ jobs:
                 exit 1
                 ;;
             esac
+            # ⛔ A BASELINE THAT COULD NOT LOAD ITS OWN CONFIG IS NOT A BASELINE. `gitleaks git` with
+            # no `--config` auto-loads `<source>/.gitleaks.toml`, so any file that stops it loading
+            # (an unparseable carrier, an `[extend] path` that does not resolve) produces rc=1 with
+            # NO `File:` lines — the SAME exit code as "found the canary", and identical to a
+            # baseline that legitimately saw nothing. Read the log for the load failure and refuse;
+            # otherwise every probe is excused as unprobeable and a blanket-blind policy passes.
+            if grep -qE 'FTL|unable to load|failed to load' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/canary.defaults.log" || true
+              echo "::error::the policy probe's DEFAULTS baseline could not load a config, so it measured nothing — refusing to excuse the base policy against a baseline that did not run"
+              exit 1
+            fi
             if [ ! -s "$RUNNER_TEMP/canary.defaults.log" ]; then
               echo "::error::the policy probe's DEFAULTS baseline produced no log — refusing to grade the base policy against an unmeasured baseline"
               exit 1
@@ -655,8 +705,23 @@ jobs:
               fi
               printf '%s\n' "$probe_path" >> "$RUNNER_TEMP/canary.missing"
             done < "$RUNNER_TEMP/canary.probes"
+            # EVERY EXACT-PATH PROBE MUST SHOW BOTH RULES. One file carries both secrets, so
+            # "the path was seen" is satisfiable by either kind — and a rule-scoped allowlist
+            # removes exactly one. See the planting comment above.
+            while IFS= read -r exact_path; do
+              [ -n "$exact_path" ] || continue
+              # A shape the DEFAULTS cannot see is ungraded, not the policy's fault — do not
+              # re-add it to `missing` here.
+              if grep -qxF -- "$exact_path" "$RUNNER_TEMP/canary.unprobeable"; then
+                continue
+              fi
+              for rule in aws-access-token github-pat; do
+                grep -qxF -- "${exact_path}$(printf '\t')${rule}" "$RUNNER_TEMP/canary.pairs" \
+                  || printf '%s\n' "${exact_path} (${rule} not detected)" >> "$RUNNER_TEMP/canary.missing"
+              done
+            done < "$RUNNER_TEMP/canary.exact"
             if [ -s "$RUNNER_TEMP/canary.unprobeable" ]; then
-              echo "::notice::$(wc -l < "$RUNNER_TEMP/canary.unprobeable" | tr -d ' ') shape(s) this change touches are allowlisted by gitleaks' OWN defaults (images, documents, binaries), so no policy can see a secret there — NOT graded, and stated rather than silently passed: $(tr '\n' ' ' < "$RUNNER_TEMP/canary.unprobeable")"
+              echo "::warning::$(wc -l < "$RUNNER_TEMP/canary.unprobeable" | tr -d ' ') shape(s) this change touches are NOT graded: gitleaks' own defaults see nothing there, which is either its global path allowlist (images, documents, binaries, AND directory patterns such as vendor/, node_modules/ and the lockfiles) or a baseline that could not read the shape. Reported rather than refused, because a policy cannot be blamed for what no policy can read — but a change whose EVERY shape lands here was graded not at all: $(tr '\n' ' ' < "$RUNNER_TEMP/canary.unprobeable")"
             fi
             if [ -s "$RUNNER_TEMP/canary.missing" ]; then
               echo "::error::the base .gitleaks.toml at ${config_base} cannot detect a secret at $(tr '\n' ' ' < "$RUNNER_TEMP/canary.missing") — a place this change touches. A path or extension allowlist, a rule scope or a disabled rule set covering it makes the scan blind exactly where the change lives. Refusing: make the policy able to see what this change introduces, or land that policy change separately."
@@ -712,15 +777,29 @@ jobs:
               case "$entry" in
                 ''|'#'*) printf '%s\n' "$entry" >> "$ignore_kept"; continue ;;
               esac
-              entry_path="${entry%%:*}"
-              entry_rest="${entry#*:}"
-              if [ "${#entry_path}" -eq 40 ] && [ "$entry_rest" != "$entry" ] \
-                 && case "$entry_path" in *[!0-9a-f]*) false ;; *) true ;; esac; then
-                printf '%s\n' "$entry" >> "$ignore_kept"
-                continue
-              fi
-              if [ -s "$RUNNER_TEMP/changed.uniq" ] \
-                 && grep -qxF -- "$entry_path" "$RUNNER_TEMP/changed.uniq"; then
+              # ⛔ MATCH THE FINGERPRINT STRING, NOT ITS FIRST COLON-DELIMITED FIELD. gitleaks
+              # stores ignore entries as WHOLE strings and compares `file:rule:line` against that
+              # set (`detect/detect.go:186-190,712-731`), so field arithmetic is the wrong model and
+              # three shapes defeated an earlier version of this filter (all measured green over a
+              # real AWS key):
+              #   * a path containing `:` — `${entry%%:*}` truncated at it, so the touched path was
+              #     never compared (`evil/ke:y.py:...` against a change adding `evil/ke:y.py`);
+              #   * a FILE NAMED 40 HEX CHARS — `${#entry_path} -eq 40` read a 3-part entry as a
+              #     commit fingerprint and kept it unconditionally;
+              #   * a C-QUOTED path — `changed.uniq` held `"caf\303\251/key.py"` while the entry
+              #     held the decoded path (fixed at the enumeration with `core.quotePath=false`).
+              # The test is therefore: does any path THIS change touches appear in the entry as the
+              # leading `path:` or as an interior `:path:`? Over-dropping is SAFE (a dropped entry
+              # can only resurface a finding, i.e. fail closed); under-dropping is the bypass.
+              drop=0
+              while IFS= read -r touched_path; do
+                [ -n "$touched_path" ] || continue
+                case "$entry" in
+                  "$touched_path":*) drop=1; break ;;
+                  *":$touched_path:"*) drop=1; break ;;
+                esac
+              done < "$RUNNER_TEMP/changed.uniq"
+              if [ "$drop" = "1" ]; then
                 printf '%s\n' "$entry" >> "$ignore_dropped"
                 continue
               fi
