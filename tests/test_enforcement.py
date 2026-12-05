@@ -326,11 +326,13 @@ class TestResolveEnforcement:
     def test_index_reachable_retry_kinds_are_the_declared_set(self):
         """#2030 boundary-note-5 drift pin — compile the REAL kind index
         spec and assert which index kinds resolve retry. FIX P excludes
-        point kinds from the index, so point-kind retry declarations
-        (product-strategy useCase/userJourney, dev risk) stay dormant; an
-        OBJECT kind with retry (dev:incident, added by the #2238 problem-
-        family landing) IS index-reachable and live. RED on pre-fix code
-        (every index kind resolves warn).
+        point kinds from the index, so a point-kind retry could never fire
+        and the shipped catalog declares none — `dev`'s `risk` is left at
+        warn for exactly that reason (`packs/dev/manifest.yaml` notes there
+        that a `risk: retry` would be dead config) — while an OBJECT kind
+        with retry (dev:incident, added by the #2238 problem-family landing)
+        IS index-reachable and live. RED on pre-fix code (every index kind
+        resolves warn).
 
         #2725 adds exactly two more: `venture:asset` (the same word names both
         a programme and an asset) and `venture:condition` (a gating requirement
@@ -341,13 +343,25 @@ class TestResolveEnforcement:
         #2714/#2728 make enforcement graph-scoped. The dual presence of the
         earlier `extraction.enforcement.kinds` retry entries for these two was
         removed — kindDefs is the winning rung anyway, so it was a second,
-        drift-prone declaration of the same choice."""
+        drift-prone declaration of the same choice.
+
+        #15150 (#15147 S11) promotes `product-strategy`'s `useCase` /
+        `userJourney` from pointKinds to objectKinds, so the retry their
+        kindDefs have declared since content v3 (#988) — the "confusable
+        group" pinned by `test_pack_content_v3`'s
+        `TestProductStrategyEnforcement` — becomes LIVE here. That is this
+        pin doing its job: a promotion is exactly when the index-reachable
+        retry set must be re-read, and the answer is carried rather than
+        absorbed. The same vestigial `extraction.enforcement.kinds` copy
+        #988 added for them is removed from the manifest, so — as for
+        venture's pair — the choice has ONE home, on the kindDefs."""
         from tortoise.enforcement import resolve_enforcement
         from tortoise.value_extractor import compile_kind_index_spec
         spec = compile_kind_index_spec()
         retry_kinds = {k for k in spec if resolve_enforcement(kind=k) == "retry"}
         assert retry_kinds == {
             "agent-ops:rule", "dev:incident",
+            "product-strategy:useCase", "product-strategy:userJourney",
             "venture:asset", "venture:condition",
         }
 
