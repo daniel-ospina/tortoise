@@ -124,11 +124,13 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("software",     "dev:software",                  "object"),
     ("infrastructure", "dev:infrastructure",          "object"),
     # `deployment` is a CORE event kind (ONTOLOGY §5); dev no longer declares it
-    # as an objectKind (#7848), so there is no pack form to migrate a legacy
-    # `objectKind: deployment` (bare) to — and `dev:deployment`, the pre-PR row's
-    # output. Such nodes are LEFT AS-IS: a row could only set `objectKind` to
-    # another Object kind, mislabelling a build/deploy event as an entity. Canonical
-    # form is `:Event {eventKind:'deployment'}` — an OBJECT→EVENT move; #15336 owns it.
+    # as an objectKind (#7848), so there is no pack form to migrate either
+    # `objectKind: deployment` (bare) or `objectKind: dev:deployment` to — the
+    # latter is what the row this replaces wrote, and it survives only as a
+    # `LEGACY_KIND_ALIASES` read alias (`pack_registry.py:357`). Such nodes are
+    # LEFT AS-IS: a row could only set `objectKind` to another Object kind,
+    # mislabelling a build/deploy event as an entity. Canonical is `:Event
+    # {eventKind:'deployment'}` — an OBJECT→EVENT move; #15336 owns it.
     # `indicator` is the #7860 promotion's other end: it is a CORE Object kind
     # (ONTOLOGY §5) and `dev` may no longer declare it — the pack keeps only the
     # subclass `doraMetric: indicator`. So `dev:indicator` is a spelling NO
@@ -177,9 +179,10 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # product-strategy (it used to be a dev pointKind). This row only matches
     # `:Object {objectKind:'requirement'}`, because `_do_migrate` derives the
     # label from ENTITY_LABELS — it SETs a kind property, it cannot relocate a
-    # node between labels. Legacy `:Point {pointKind:'requirement'}` nodes are
-    # therefore not migrated; the point→object move for THESE bare-spelling
-    # points is #15336's (it names this population, not only the four below).
+    # node between labels. Legacy `:Point {pointKind:'requirement'}` nodes — and
+    # the `:Point {pointKind:'dev:requirement'}` points the row this replaces
+    # wrote — are therefore not migrated; their point→object move is #15336's
+    # row 2, which names both spellings (and, below, the four siblings).
     ("requirement",  "product-strategy:requirement",  "object"),
     # #15147 S11 promoted the four `product-strategy` option/state kinds to
     # objectKinds (`_POINT_KINDS_REMOVED` in `tortoise/domain_loader.py`), so
