@@ -81,3 +81,70 @@ DOCS_DRIFT_STEP_COMMANDS = (
 
 # The step's `run:` block, as `_code()`-filtered text, must equal this exactly.
 EXPECTED_DOCS_DRIFT_STEP = "\n".join(DOCS_DRIFT_STEP_COMMANDS)
+
+
+#: `env:` keys permitted on `ci.yml` ABOVE the docs drift step, mapped to the ONE value each may
+#: carry. The KEY SET is an allow-list and the VALUE is pinned with it, because the two are one
+#: decision: `env:` above the step reaches the step's shell, so a `PATH` edit shadows `python3` and
+#: the `--check`s exit 0 without running — and pinning only the key leaves the value free, which is
+#: the same lever one step removed.
+#:
+#: Why ONE key is admitted at all (#15284). This job's drift step opens with
+#: `pip install -e . --quiet` (`DOCS_DRIFT_STEP_COMMANDS[0]`), and that install resolves FRESH from
+#: PyPI because `pyproject.toml` carries floors, not pins. On 2026-12-04 the float paired
+#: `fastapi 0.165.1` with `opentelemetry-api 1.46.0`, whose changed `get_logger` signature raised
+#: `TypeError` in every FastAPI-app test's SETUP and reded ~10 legs on trees that touch no Python
+#: (#15284/#15286, aggregate red seen as `python-ci-gate`, #12399). `PIP_CONSTRAINT` is how the
+#: prefix is pinned to the lock, and it has to sit at WORKFLOW scope: of `ci.yml`'s 22 jobs, 7 run
+#: `pip install -e ...` and 9 run some `pip install`, so a per-job export has to be right in nine
+#: places and silently absent in the tenth a later PR adds.
+#:
+#: Why the VALUE is pinned. `pip` honours INDEX OPTIONS inside a constraints file
+#: (`req_file._handle_option_line`), so a free value is a way to pull an arbitrary wheel into the
+#: interpreter that later runs these `--check`s. The permitted value is the repo's own committed
+#: pin set (`.github/pip-constraints.txt`), which `.github/scripts/pip-constraints-check.py` grades
+#: against `uv.lock`/`requirements.txt` — so the key and the file are pinned together, and neither
+#: drifts on its own.
+#:
+#: The same pair is pinned for `python-ci.yml`'s gate by
+#: `tests/test_capstone_preregistration_9075.py` (`_SAFE_WORKFLOW_ENV` + `_SAFE_ENV_VALUES`, #15284).
+#: That file's job is a different workflow, so the allow-list is stated per workflow rather than
+#: shared; the REASONING is the same one, and this is where the `ci.yml` half of it lives.
+GATE_ENV_ALLOWANCE: dict[str, str] = {
+    "PIP_CONSTRAINT": "${{ github.workspace }}/.github/pip-constraints.txt",
+}
+
+
+def gate_env_violations(
+    scope: dict, label: str, permitted: dict[str, str] | None = None,
+) -> list[str]:
+    """Every way `scope`'s `env:` could silence the docs drift step above it.
+
+    `permitted` is the allow-list for THIS scope — key to its one permitted value. The default is
+    the workflow-scope allowance; pass `{}` for a scope that may carry no `env:` at all (the docs
+    job does, because the workflow-scope allowance already reaches it and a second copy is a second
+    place for the pin to drift).
+
+    Returns violations rather than asserting, so a caller can report every one at once; an empty
+    list means the `env:` (present or absent) cannot shim the step.
+    """
+    allowed = GATE_ENV_ALLOWANCE if permitted is None else permitted
+    env_here = scope.get("env") or {}
+    violations: list[str] = []
+    for key in sorted(env_here):
+        if key not in allowed:
+            violations.append(
+                f"`env.{key}` on {label} — any key above the drift step can hook its interpreter "
+                "or shell (`BASH_ENV`, a `PYTHONPATH` `sitecustomize.py`, `LD_PRELOAD`, `PATH`) so "
+                "`python3` exits 0 with the real `--check` never running; only "
+                f"{sorted(allowed)} are permitted (#2656, #15284)"
+            )
+        elif env_here[key] != allowed[key]:
+            violations.append(
+                f"`env.{key}` on {label} is {env_here[key]!r}, not the one permitted value "
+                f"{allowed[key]!r} — pip honours INDEX OPTIONS inside a constraints file "
+                "(`--extra-index-url` via `req_file._handle_option_line`), so the key with a free "
+                "value can pull a wheel whose top-level `sitecustomize.py` runs before the `--check` "
+                "(#15284)"
+            )
+    return violations

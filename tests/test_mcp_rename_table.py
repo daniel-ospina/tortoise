@@ -37,7 +37,11 @@ import re
 import sys
 from pathlib import Path
 
-from tests._docs_drift_step import EXPECTED_DOCS_DRIFT_STEP
+from tests._docs_drift_step import (
+    EXPECTED_DOCS_DRIFT_STEP,
+    GATE_ENV_ALLOWANCE,
+    gate_env_violations,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "tools" / "mcp_rename_table.py"
@@ -1328,7 +1332,13 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
         f"the drift step may carry only {sorted(_allowed_step_keys)}; found "
         f"{_extra_keys}. Any other Actions step key is a silencing vector (#2656)"
     )
-    for scope, label in ((ci, "ci.yml"), (docs_job, "the docs job")):
+    for scope, label, _permitted_env in (
+        (ci, "ci.yml", GATE_ENV_ALLOWANCE),
+        # The workflow-scope allowance already reaches this job, so its own `env:` stays empty:
+        # admitting the pair here too would be a SECOND place for the pin to drift apart, and an
+        # `env:` at this scope has no job that needs it.
+        (docs_job, "the docs job", {}),
+    ):
         _run_defaults = (scope.get("defaults") or {}).get("run") or {}
         for key in ("shell", "working-directory"):
             assert not _run_defaults.get(key), (
@@ -1341,10 +1351,11 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
             f"an `if:` on {label} can skip the guard entirely — the `docs` job is a "
             "REQUIRED context and a skipped job never runs the `--check`s (#2656)"
         )
-        assert not scope.get("env"), (
-            f"an `env:` on {label} can shim PATH for every step beneath it — "
-            "including the drift check (#2656)"
-        )
+        # An `env:` here reaches the drift step's shell, so it is refused unless EVERY key and
+        # value is the pinned allowance (`GATE_ENV_ALLOWANCE` in `tests/_docs_drift_step.py`, where
+        # the #15284 reasoning lives). The list is empty for a scope that may carry none.
+        _env_violations = gate_env_violations(scope, label, _permitted_env)
+        assert not _env_violations, "\n".join(_env_violations)
         assert "container" not in scope, (
             f"a `container:` on {label} replaces the image the `--check`s run in; "
             "with a doctored image they pass vacuously and the drift step's own "

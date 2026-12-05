@@ -31,7 +31,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import merge_throughput as mt  # noqa: E402
 
-from tests._docs_drift_step import EXPECTED_DOCS_DRIFT_STEP  # noqa: E402
+from tests._docs_drift_step import (  # noqa: E402
+    EXPECTED_DOCS_DRIFT_STEP,
+    GATE_ENV_ALLOWANCE,
+    gate_env_violations,
+)
 
 
 def run_check(name, json=None, **opts):
@@ -4092,7 +4096,13 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
         f"{_extra_keys}. Any other Actions step key is a silencing vector (#2656)"
     )
     docs_job = workflow["jobs"]["docs"]
-    for scope, label in ((workflow, "ci.yml"), (docs_job, "the docs job")):
+    for scope, label, _permitted_env in (
+        (workflow, "ci.yml", GATE_ENV_ALLOWANCE),
+        # The workflow-scope allowance already reaches this job, so its own `env:` stays empty:
+        # admitting the pair here too would be a SECOND place for the pin to drift apart, and an
+        # `env:` at this scope has no job that needs it.
+        (docs_job, "the docs job", {}),
+    ):
         _run_defaults = (scope.get("defaults") or {}).get("run") or {}
         for key in ("shell", "working-directory"):
             assert not _run_defaults.get(key), (
@@ -4105,10 +4115,11 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
             f"an `if:` on {label} can skip the guard entirely — the `docs` job is a "
             "REQUIRED context and a skipped job never runs the `--check`s (#2656)"
         )
-        assert not scope.get("env"), (
-            f"an `env:` on {label} can shim PATH for every step beneath it — "
-            "including the drift check (#2656)"
-        )
+        # An `env:` here reaches the drift step's shell, so it is refused unless EVERY key and
+        # value is the pinned allowance (`GATE_ENV_ALLOWANCE` in `tests/_docs_drift_step.py`, where
+        # the #15284 reasoning lives). The list is empty for a scope that may carry none.
+        _env_violations = gate_env_violations(scope, label, _permitted_env)
+        assert not _env_violations, "\n".join(_env_violations)
         assert "container" not in scope, (
             f"a `container:` on {label} replaces the image the `--check`s run in; "
             "with a doctored image they pass vacuously and the drift step's own "
@@ -4183,6 +4194,44 @@ def test_docs_job_guards_tracked_generated_artifacts_on_every_pr():
     # absent, the command exits 1). Its tracked-input validation is reachable only
     # via `--out` to a rendered copy, which `tests/test_sdk_rename_table.py` does.
     assert "sdk_rename_table" not in code
+
+
+def test_the_workflow_env_allowance_admits_exactly_the_pinned_pair():
+    """#15284: the `ci.yml` `env:` allowance is a GATE, not a hole in one.
+
+    The guard above used to refuse any workflow-scope `env:` outright, which was right while nothing
+    needed one. `PIP_CONSTRAINT` now does (this job's drift step opens with `pip install -e .`), so
+    the refusal became an allow-list plus a pinned VALUE — and the teeth are what this test proves:
+    a second key, and the admitted key carrying any other value, must both stay violations.
+    """
+    pinned = "${{ github.workspace }}/.github/pip-constraints.txt"
+    assert GATE_ENV_ALLOWANCE == {"PIP_CONSTRAINT": pinned}, (
+        "the ci.yml allowance is one pinned pair; widening it is a deliberate edit here, not a "
+        "silent one (#2656, #15284)"
+    )
+    # The real workflow is admitted (no violation), so the guard above is not passing vacuously.
+    assert not gate_env_violations(
+        {"env": {"PIP_CONSTRAINT": pinned}}, "ci.yml", GATE_ENV_ALLOWANCE
+    ), "the pinned pair must be admitted, or the guard refuses the tree it is meant to allow"
+    # A key beside it — any key — is a shim vector: `PATH` to shadow `python3`, `BASH_ENV`/
+    # `PYTHONPATH`/`LD_PRELOAD` to hook it without touching `PATH`.
+    for smuggled in ({"PATH": "/tmp/stub"}, {"BASH_ENV": "/tmp/hook.sh"},
+                     {"PYTHONPATH": "/tmp"}, {"LD_PRELOAD": "/tmp/x.so"}):
+        env = {"PIP_CONSTRAINT": pinned, **smuggled}
+        assert gate_env_violations({"env": env}, "ci.yml", GATE_ENV_ALLOWANCE), (
+            f"`{next(iter(smuggled))}` beside the pinned key must be refused — every key above the "
+            "drift step can hook its interpreter without touching `PATH` (#2656)"
+        )
+    # The admitted key with a free value is the SAME lever one step removed: pip honours index
+    # options inside a constraints file, so a decoy file can pull a wheel that runs at startup.
+    assert gate_env_violations(
+        {"env": {"PIP_CONSTRAINT": "/tmp/decoy.txt"}}, "ci.yml", GATE_ENV_ALLOWANCE
+    ), "`PIP_CONSTRAINT` with any other value must be refused (#15284)"
+    # A scope that may carry none (the docs job) refuses even the pair, so the allowance cannot be
+    # moved one scope down without a deliberate edit.
+    assert gate_env_violations(
+        {"env": {"PIP_CONSTRAINT": pinned}}, "the docs job", {}
+    ), "a scope passed an empty allowance must refuse the pinned pair too"
 
 
 def test_docs_job_pr_path_never_interpolates_filenames():
