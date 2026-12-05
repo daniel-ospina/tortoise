@@ -63,7 +63,7 @@
 #   silently skipped. `_preserve_labels` drops both but reads NO flag.
 #   `ubuntu-latest` is in neither class (it carries no version) and is always kept.
 #   ⚠️ THE FLAG HAS TWO SIDES IN THIS TREE AND THEY READ THE SAME THREE VALUES. The WRITER is
-#   `resolve_os_label` (`:621`), reached from `resolve_labels` — i.e. from install, repair and
+#   `resolve_os_label` (`:624`), reached from `resolve_labels` — i.e. from install, repair and
 #   `--print-labels` — and called by `--status` to READ the intent (it registers nothing) — so
 #   a runner this script registers under `on|auto` carries `ubuntu-24.04`; the autoscaler's `runner_autoscale.py::_os_labels` mirrors the same rule for the ORPHANED
 #   re-registration path, and `tools/install-runner-autoscale-schedule.sh` renders the value into the
@@ -408,21 +408,24 @@ fi
 # ⛔ THE SANDBOX'S ONE KNOB-DERIVED VALUE IS `ReadWritePaths=<BASE> /tmp`. systemd DROPS a path it
 # cannot parse instead of failing the unit, so an unusable BASE would leave `ProtectSystem=strict`
 # with NOTHING writable and the runner dead at every start — the "bound that is silently ignored"
-# class this file's validator exists for, one key further out.
+# class this file's validator exists for, one key further out. ⛔ GATED ON `MODE = install`: their ONE
+# consumer is the drop-in's `ReadWritePaths`, which only an install writes. Unconditional they were a
+# FALSE BLOCK — a box already installed under a home dir could no longer be INSPECTED (`--status`),
+# RE-LABELLED (`--repair-labels`, `gh` only) or UNINSTALLED, the cleanup path for such a box.
 case "$BASE" in
   /*) : ;;
-  *) die "CI_RUNNER_BASE must be an ABSOLUTE path (got '$BASE') — systemd would ignore ReadWritePaths=" 1 ;;
+  *) if [ "$MODE" = install ]; then die "CI_RUNNER_BASE must be an ABSOLUTE path (got '$BASE') — systemd would ignore ReadWritePaths=" 1; fi ;;
 esac
 case "$BASE" in
   *[[:space:]]*|*%*|*'"'*)
-    die "CI_RUNNER_BASE must carry no whitespace, quote or %-specifier (got '$BASE') — systemd splits or expands ReadWritePaths=" 1 ;;
+    if [ "$MODE" = install ]; then die "CI_RUNNER_BASE must carry no whitespace, quote or %-specifier (got '$BASE') — systemd splits or expands ReadWritePaths=" 1; fi ;;
 esac
 # ⛔ AND IT MUST BE OUTSIDE A HOME DIRECTORY. `ProtectHome=yes` makes /home, /root and /run/user
 # unreadable to the unit, so a runner installed under one would start and immediately die — with
 # the cause one key away from the symptom. Refused as a GUARD (2: nothing was attempted).
 case "$BASE" in
   /home/*|/root|/root/*|/run/user/*)
-    die "CI_RUNNER_BASE=$BASE is under a home directory, which the unit's ProtectHome=yes makes unreadable — the runner would fail to start. Install outside /home, /root and /run/user." 2 ;;
+    if [ "$MODE" = install ]; then die "CI_RUNNER_BASE=$BASE is under a home directory, which the unit's ProtectHome=yes makes unreadable — the runner would fail to start. Install outside /home, /root and /run/user." 2; fi ;;
 esac
 
 runner_dir() { # $1 = instance number: instance 1 keeps the base dir, the rest get -<n>
@@ -1932,8 +1935,8 @@ for i in $(seq 1 "$COUNT"); do
   if [ ! -f "$unit_path" ]; then
     ( cd "$d" && sudo ./svc.sh install "$SERVICE_USER" ) || die "svc.sh install failed for $name" 3
   else
-    if [ -n "$cur_user" ] && [ "$cur_user" != "$SERVICE_USER" ]; then
-      say "WARNING: $unit_name already exists and its unit runs as '$cur_user', not '$SERVICE_USER'. Nothing was re-pointed AND the directory's ownership was left with '$cur_user': handing $d to '$SERVICE_USER' while the unit still runs as '$cur_user' would break the jobs it is serving and its next start. This installer is also run on a schedule (runner_autoscale.py), so a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo chown -R $SERVICE_USER:$SERVICE_USER $d && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
+    if [ -z "$cur_user" ] || [ "$cur_user" != "$SERVICE_USER" ]; then
+      say "WARNING: $unit_name already exists and its systemd User= is '${cur_user:-<none reported — unit not loaded>}', not '$SERVICE_USER'. Nothing was re-pointed AND the directory's ownership was left with '${cur_user:-whoever it is}': handing $d to '$SERVICE_USER' while the unit still runs as another account would break the jobs it is serving and its next start. This installer is also run on a schedule (runner_autoscale.py), so a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo chown -R $SERVICE_USER:$SERVICE_USER $d && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
     fi
   fi
   # ⛔ THE DROP-IN IS WRITTEN HERE — AFTER the install guard's `fi` and BEFORE `svc.sh start`, so it

@@ -3014,7 +3014,7 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
     )
     installer = INSTALLER.read_text().splitlines()
 
-    # `install-ci-runner-x64.sh:885` AND the bare `:895` the section writes after the first one. The
+    # `install-ci-runner-x64.sh:888` AND the bare `:895` the section writes after the first one. The
     # lookbehind keeps `config.sh:76-81` (a DIFFERENT file, cited in the `--uninstall` paragraph) out.
     # ⛔ THE END OF A RANGE IS CAPTURED AND CHECKED, not discarded. It used to be (`:448-\d+` matched,
     # end ignored), and that is exactly how a re-measurement that bumped STARTS left six ends stale —
@@ -3091,47 +3091,47 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
 
     # cited number -> a regex the line at that number must match, i.e. what the sentence names
     anchors: dict[int, str] = {
-1932: r'^  if \[ ! -f "\$unit_path" \]; then',  # systemd block header
-1870: r'^    say "downloading \$url"',  # "registration at" (the block's first line)
+1935: r'^  if \[ ! -f "\$unit_path" \]; then',  # systemd block header
+1873: r'^    say "downloading \$url"',  # "registration at" (the block's first line)
         123: r"^# EXIT — the one distinction",  # "Exit codes (`:107-134`)"
 281: r"VALIDATED ONCE, BEFORE THE MODE DISPATCH",  # the flag/--count validation
-585: r"^is_runner_install\(\) \{",  # "the proof is `is_runner_install` at"
-589: r"the fallback label: follow the gate's own state",  # "label resolution at"
-        593: r"^fallback_engaged\(\) \{",
-616: r'^case "\$\{CI_RUNNER_OS_LABEL:-off\}" in',  # the flag, validated once
-621: r"^resolve_os_label\(\) \{",  # "resolve_os_label"
-        653: r"^resolve_labels\(\) \{",
-692: r"label algebra: the UNION",  # "the union's label algebra at"
-716: r"^is_foreign_arch_label\(\) \{",  # "TWO NAMED CARVE-OUTS"
-744: r"── status ──",  # the `--status` block
-774: r"label-coverage — labels the workflows name",  # "the label-coverage block"
-1114: r"label-coverage read NOTHING",  # no workflows -> exit 4
-1122: r"could not read \$runs_on_unreadable",  # a partial read -> exit 4
-1131: r"found NO runs-on label to check",  # zero labels -> exit 4
+588: r"^is_runner_install\(\) \{",  # "the proof is `is_runner_install` at"
+592: r"the fallback label: follow the gate's own state",  # "label resolution at"
+        596: r"^fallback_engaged\(\) \{",
+619: r'^case "\$\{CI_RUNNER_OS_LABEL:-off\}" in',  # the flag, validated once
+624: r"^resolve_os_label\(\) \{",  # "resolve_os_label"
+        656: r"^resolve_labels\(\) \{",
+695: r"label algebra: the UNION",  # "the union's label algebra at"
+719: r"^is_foreign_arch_label\(\) \{",  # "TWO NAMED CARVE-OUTS"
+747: r"── status ──",  # the `--status` block
+777: r"label-coverage — labels the workflows name",  # "the label-coverage block"
+1117: r"label-coverage read NOTHING",  # no workflows -> exit 4
+1125: r"could not read \$runs_on_unreadable",  # a partial read -> exit 4
+1134: r"found NO runs-on label to check",  # zero labels -> exit 4
         # ⛔ A BARE `}` CANNOT ANCHOR A CLAIM ABOUT A SPECIFIC CONSTRUCT: it matches any of the file's
         # function ends, which is how `:386` (the DROP-IN writer's brace) stayed green for one review
         # round while the sentence promised `resolve_labels`. The number is kept here so the two-way
         # table stays complete, and the claim is re-checked against the CONSTRUCT below.
-690: r"^\}$",  # "whose body ends at its `}` on"
-1349: r"exit 5",  # the uncovered verdict
-1371: r'MODE" = repair',  # "--repair-labels UNIONS" / the repair block
-1378: r'^  if \[ "\$FALLBACK" = off \]; then',  # "--fallback off is REFUSED"
-1396: r"UNREADABLE LABEL SET IS A REFUSAL",  # "An unreadable current label set is a REFUSAL"
-1543: r"`relabelled` IS A CLAIM ABOUT THE SERVER",  # "relabelled … is a claim about the server"
-1575: r'MODE" = labels',  # "`--print-labels`"
-1602: r'MODE" = install',  # "the two mode blocks" / "only an install"
-1607: r'\|\| die "this installer is for x86_64',  # "the refusal itself dies at"
-1610: r"FORK HEADROOM FIRST",  # "forks"
-1630: r"DISK NEXT",  # "disk"
-1637: r"CPU LAST",  # "cpu/memory"
-1660: r"^# ── uninstall",  # the span's first line ("`--uninstall` deletes only what it can PROVE")
-1661: r'MODE" = uninstall',  # "`uninstall`"
-1862: r'^for i in \$\(seq 1 "\$COUNT"\); do',  # "the scale loop"
-1865: r"dry-run: would download",  # "the run at … is the dry-run echo"
-1873: r'\[ "\$got" = "\$SHA256_LINUX_X64" \]',  # "sha256 pin" / "verify"
-1876: r"registration-token",  # "token"
-1881: r"^    set -- --unattended",  # "one argv"
-1883: r'\./config\.sh "\$@"',  # "`config.sh`"
+693: r"^\}$",  # "whose body ends at its `}` on"
+1352: r"exit 5",  # the uncovered verdict
+1374: r'MODE" = repair',  # "--repair-labels UNIONS" / the repair block
+1381: r'^  if \[ "\$FALLBACK" = off \]; then',  # "--fallback off is REFUSED"
+1399: r"UNREADABLE LABEL SET IS A REFUSAL",  # "An unreadable current label set is a REFUSAL"
+1546: r"`relabelled` IS A CLAIM ABOUT THE SERVER",  # "relabelled … is a claim about the server"
+1578: r'MODE" = labels',  # "`--print-labels`"
+1605: r'MODE" = install',  # "the two mode blocks" / "only an install"
+1610: r'\|\| die "this installer is for x86_64',  # "the refusal itself dies at"
+1613: r"FORK HEADROOM FIRST",  # "forks"
+1633: r"DISK NEXT",  # "disk"
+1640: r"CPU LAST",  # "cpu/memory"
+1663: r"^# ── uninstall",  # the span's first line ("`--uninstall` deletes only what it can PROVE")
+1664: r'MODE" = uninstall',  # "`uninstall`"
+1865: r'^for i in \$\(seq 1 "\$COUNT"\); do',  # "the scale loop"
+1868: r"dry-run: would download",  # "the run at … is the dry-run echo"
+1876: r'\[ "\$got" = "\$SHA256_LINUX_X64" \]',  # "sha256 pin" / "verify"
+1879: r"registration-token",  # "token"
+1884: r"^    set -- --unattended",  # "one argv"
+1886: r'\./config\.sh "\$@"',  # "`config.sh`"
     }
 
     unknown = sorted(cited - anchors.keys())
@@ -3172,9 +3172,9 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
         # exit codes, through "0 does not mean covered"
         (123, 155): [r"erosion to zero"],
         # label resolution: `fallback_engaged` + `resolve_os_label` + `resolve_labels` to ITS close
-        (589, 690): [r'^  LABELS="\$LABELS\$OS_LABELS"$', r"^\}$"],
+        (592, 693): [r'^  LABELS="\$LABELS\$OS_LABELS"$', r"^\}$"],
         # the OS-label flag, validated once — the `case` through its `esac`
-        (616, 619): [r'die "CI_RUNNER_OS_LABEL must be off', r"^esac$"],
+        (619, 622): [r'die "CI_RUNNER_OS_LABEL must be off', r"^esac$"],
         # ⛔ THE UNION'S LABEL ALGEBRA IS ALL FOUR READERS, NOT THE FIRST ONE. This entry used to pin
         # `is_host_label`'s `return 1`/`}` — i.e. it was calibrated to the doc's WRONG end `:569`, so
         # the table CERTIFIED a span that stops two predicates short of what "the union's label
@@ -3182,25 +3182,25 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
         # `is_version_pinned_hosted_label` (:592-594) all follow, and the NEXT bullet cites `:578-594`
         # as living inside this union — a span cannot contain its own sibling. The end is the version
         # pin's `grep` and its brace.
-        (692, 732): [r"grep -qiE", r"^\}$"],
+        (695, 735): [r"grep -qiE", r"^\}$"],
         # the two carve-out predicates: foreign-arch, then the version pin's own `grep`
-        (716, 732): [r"grep -qiE", r"^\}$"],
+        (719, 735): [r"grep -qiE", r"^\}$"],
         # the `--status` block, through its `exit 0` and closing `fi`
-        (744, 1351): [r"^  exit 0$", r"^fi$"],
+        (747, 1354): [r"^  exit 0$", r"^fi$"],
         # the label-coverage block: its header `say` to the uncovered verdict
-        (774, 1349): [r"exit 5"],
+        (777, 1352): [r"exit 5"],
         # the repair block: its mode line through `exit "$rc"` and the closing `fi`
-        (1371, 1564): [r'exit "\$rc"', r"^fi$"],
+        (1374, 1567): [r'exit "\$rc"', r"^fi$"],
         # the `--fallback off` refusal itself: the `die`, then the `fi` that closes it
-        (1378, 1380): [r"only UNIONS", r"^  fi$"],
+        (1381, 1383): [r"only UNIONS", r"^  fi$"],
         # the install guards, through the memory-headroom `say`
-        (1602, 1658): [r"headroom: cpu ok", r"^fi$"],
+        (1605, 1661): [r"headroom: cpu ok", r"^fi$"],
         # `--uninstall` deletes only what it can PROVE
-        (1660, 1787): [r'^  exit "\$rc"$', r"^fi$"],
+        (1663, 1790): [r'^  exit "\$rc"$', r"^fi$"],
         # registration: the sha256 pin through `config.sh`
-        (1870, 1883): [r'\./config\.sh "\$@"'],
+        (1873, 1886): [r'\./config\.sh "\$@"'],
         # systemd install/start: `svc.sh install` through `svc.sh start`
-        (1932, 1946): [r"svc\.sh start"],
+        (1935, 1949): [r"svc\.sh start"],
     }
 
     spans = {
@@ -3406,8 +3406,8 @@ def test_every_installer_citation_outside_the_runbook_lands_on_the_symbol_it_nam
         # here already made", which is where the citing docstring's quotation continues into.
         (
             "tests/test_runner_tool_contract.py",
-            1081,
-            1086,
+            1084,
+            1089,
         ): r"the choice every other arm here already made",
     }
     spans: set[tuple[str, int, int]] = set()
@@ -7677,7 +7677,16 @@ def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
 
     clears = [ln for ln in text.splitlines() if ln.startswith("ExecStartPre=")]
     assert clears, f"no ExecStartPre in the drop-in, so a restart inherits the last checkout:\n{text}"
-    joined = " ".join(clears)
+    # ⛔ THE CLEAR IS ASSERTED ON ITS OWN LINE, NOT OVER `clears` AS A WHOLE. The `mkdir -p` that
+    # creates `_work` ALSO names it, so a substring test across every `ExecStartPre=` line was
+    # satisfied by the mkdir alone — measured: deleting the `find … -exec rm -rf` left this arm
+    # GREEN. Scoping to the clear restores the teeth; the mkdir is pinned separately above.
+    clear = [ln for ln in clears if "find" in ln and "rm -rf" in ln]
+    assert clear, (
+        "no ExecStartPre actually CLEARS `_work` — the mkdir that creates it does not clear it, and "
+        f"a restart would inherit the previous job's checkout:\n{text}"
+    )
+    joined = " ".join(clear)
     assert f"{env['CI_RUNNER_BASE']}/_work" in joined, (
         f"ExecStartPre must clear THIS instance's `_work` dir:\n{joined}"
     )
@@ -7799,3 +7808,38 @@ def test_an_existing_units_identity_is_reported_and_never_retro_fitted(tmp_path:
         "the reported migration must name the ownership transfer the operator has to perform — "
         f"the installer deliberately does not do it on a scheduled pass: {r.stderr}"
     )
+
+
+def test_the_base_guards_gate_the_install_and_not_the_read_only_modes(tmp_path: Path):
+    """⛔ THE `CI_RUNNER_BASE` GUARDS ARE FOR THE DROP-IN, SO ONLY AN INSTALL PAYS THEM.
+
+    `ReadWritePaths=<BASE>` is written by the install path alone; the guards exist because systemd
+    DROPS an unparseable path. Evaluated unconditionally they became a FALSE BLOCK: a box already
+    installed under a home dir (or with a relative base) could no longer be INSPECTED
+    (`--status`), RE-LABELLED (`--repair-labels`, which only talks to `gh`) or UNINSTALLED — and
+    uninstall is the cleanup path for exactly such a box. The runbook states the same rule for the
+    arch guard. Pinned both ways: the install still REFUSES (the guard is not weakened), and the
+    read-only modes proceed.
+    """
+    base_env = _dropin_env(tmp_path, unit_present=True)
+    _svc_stub(Path(base_env["CI_RUNNER_BASE"]), Path(base_env["CI_RUNNER_UNIT_DIR"]), _unit_for(), log=tmp_path / "sudo.log")
+    # the stub lives in the real temp base; only the RESOLVED base the guards read is a home path
+    env = dict(base_env, CI_RUNNER_BASE="/home/someone/gh-runner-x64")
+
+    # the guard is NOT weakened: an install under a home dir is still refused, exit 2, nothing attempted
+    install = _run("--count", "1", "--dry-run", env=env)
+    assert install.returncode == 2, (
+        f"an install under a home dir must still be REFUSED by the guard, got {install.returncode}: "
+        f"{install.stderr}"
+    )
+    assert "under a home directory" in install.stderr, install.stderr
+
+    # …and the modes that never write a unit are not blocked BY THIS GUARD. (`--repair-labels` can
+    # still refuse for its own reason — an unreadable pool state — so the assertion is on the
+    # guard's own message, not on the exit code.)
+    for mode in ("--status", "--repair-labels", "--uninstall"):
+        r = _run(mode, env=env)
+        assert "under a home directory" not in r.stderr, (
+            f"{mode} performs no install, so the BASE guard must not refuse it — a box installed "
+            f"under a home dir still has to be inspectable, relabellable and removable: {r.stderr}"
+        )

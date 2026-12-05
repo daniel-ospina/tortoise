@@ -1275,8 +1275,8 @@ hosted label precisely because the producer's artifacts feed the canary streak, 
 comparison of TESTS across runs. Moving the producer onto another class would turn it into a
 comparison of runner classes — the failure measured 2026-10-27..30, when run `40986603502` (head
 `5a2ae6aa1`) had `test (i)`, the canary, taken by `pi-runner-vm-5` (ARM64): the shard's own watchdog
-fired at 27 m and the job wall reached 32 m 12 s (`docs/ops/ci-runner-x64.md:1013`). The 20 m budgets
-on the surrounding rows (`:1012`, `:1055`) are OTHER legs' derived budgets for OTHER runs — this
+fired at 27 m and the job wall reached 32 m 12 s (`docs/ops/ci-runner-x64.md:1014`). The 20 m budgets
+on the surrounding rows (`:1013`, `:1055`) are OTHER legs' derived budgets for OTHER runs — this
 shard's was 27 m (`python-ci.yml:2172` records it), so do not borrow one from them. A fold gets
 priority on the legs that carry the wall; the producer stays where the streak expects it.
 
