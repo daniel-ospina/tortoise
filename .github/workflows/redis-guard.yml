@@ -74,12 +74,12 @@ jobs:
     # (`actions/setup-python@v5`, 3.12), which is why moving off `ubuntu-latest` cannot
     # change the interpreter.
     #
-    # Outsider code never touches the self-hosted pool (#15262 A). SKIPPED, not
+    # Outsider code never touches the self-hosted pool (#15267 A). SKIPPED, not
     # rejected: a fork PR must not show a red X, and the landing rail treats
     # skipped/neutral as non-red — so this cannot block a contribution from being
     # adopted, it only means it is not auto-checked until a member pushes it.
-    # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it,
-    # `push` / `schedule` / `workflow_dispatch` runs see an empty
+    # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it, the
+    # `push` runs to main (this workflow's only other trigger) see an empty
     # `head.repo.full_name` and would skip too, silently disabling this job on main.
     # Pinned by `tests/test_fork_pr_pool_guard.py`.
     if: >-

@@ -34,8 +34,15 @@ WHAT THIS DOES NOT POLICE
 label is governed by `scripts/ci_runner_gate.sh` and the label contract in
 `docs/ops/ci-runner-x64.md`, not by this file — and a lint that flagged every
 `ubuntu-latest` job would red every workflow in the tree for a property it does not own.
-The population here is exactly "a `runs-on` that names `self-hosted`", which is the only
-way a fork's code reaches a fleet box.
+The population here is exactly "a `runs-on` that names `self-hosted` LITERALLY". That is
+NOT the only way a fork's code can reach a fleet box, and this file must not be read as
+saying it is: `python-ci.yml`'s matrix form (`runs-on: ${{ fromJSON(matrix.runner) }}`)
+emits `[self-hosted, self-hosted-x64]` on the pooled rows under `CI_SHARD_ROUTING=pool-split`,
+and a job naming `ubuntu-latest` can be answered by a pool runner through the fallback label.
+Both are governed by `scripts/ci_runner_gate.sh` and the label contract, and `_runs_on_names_pool`
+is a text reader (`"self-hosted" in str(runs_on)`) that cannot see either. Widening this scan to
+matrix-derived labels is deliberately NOT in this change — it would remove automatic PR checks
+for fork PRs across the whole matrix — and the PR body records that as a follow-up.
 """
 
 from __future__ import annotations

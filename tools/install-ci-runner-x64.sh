@@ -63,7 +63,7 @@
 #   silently skipped. `_preserve_labels` drops both but reads NO flag.
 #   `ubuntu-latest` is in neither class (it carries no version) and is always kept.
 #   ⚠️ THE FLAG HAS TWO SIDES IN THIS TREE AND THEY READ THE SAME THREE VALUES. The WRITER is
-#   `resolve_os_label` (`:624`), reached from `resolve_labels` — i.e. from install, repair and
+#   `resolve_os_label` (`:630`), reached from `resolve_labels` — i.e. from install, repair and
 #   `--print-labels` — and called by `--status` to READ the intent (it registers nothing) — so
 #   a runner this script registers under `on|auto` carries `ubuntu-24.04`; the autoscaler's `runner_autoscale.py::_os_labels` mirrors the same rule for the ORPHANED
 #   re-registration path, and `tools/install-runner-autoscale-schedule.sh` renders the value into the
@@ -498,7 +498,13 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
     # state (a rebuilt box, or a cache-cleaned one), and `config.sh` does not create it. The
     # `mkdir -p` is a no-op when it already exists, so it does not weaken the clear: the `find`
     # still runs on a populated `_work`.
-    printf 'ExecStartPre=/bin/mkdir -p %s/home %s/_work\n' "$rdir" "$rdir"
+    # ⛔ `_work` IS CREATED AT 0700, not the unit's umask. The ownership half below (`chmod 700`) is
+    # gated on the dir EXISTING, and on a fresh box it does not — so without `-m 700` here the
+    # isolation this change promises would be absent on exactly the boxes it builds, while the
+    # runbook states `_work` is at 0700. `-m` applies when `-p` CREATES the dir; an existing dir
+    # keeps its mode, which the installer's `chmod` corrects on the next run.
+    printf 'ExecStartPre=/bin/mkdir -p %s/home\n' "$rdir"
+    printf 'ExecStartPre=/bin/mkdir -p -m 700 %s/_work\n' "$rdir"
     printf 'Environment=HOME=%s/home\n' "$rdir"
     printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +\n' "$rdir"
     # ── the sandbox (tortoise#15267 B2) ─────────────────────────────────────────────────────────

@@ -15,7 +15,7 @@ sentinel is 0 — see R9).
 **Team:** organisation-design-team
 
 **Architecture:** the installer keeps delegating unit creation to GitHub's `svc.sh` and adds **one** step,
-executed **immediately after the `fi` at `:1941` — outside the `[ ! -f "$unit_path" ]` guard**
+executed **immediately after the `fi` at `:1947` — outside the `[ ! -f "$unit_path" ]` guard**
 **[R2-fix: P1 — "between install and start" is positionally ambiguous; as an indented line it lands INSIDE the
 guard, which is the branch this fleet's already-installed boxes never take]**, writing
 `<UNIT_DIR>/<unit>.d/10-restart-and-memory.conf` idempotently (`cmp` before `install`, `daemon-reload` only on
@@ -38,11 +38,11 @@ aggregate. Stated here, in R4 and in the runbook step.
 
 | Surface | What it is | Test layer | Why this layer |
 |---|---|---|---|
-| install loop, after the `fi` at `:1941` | where the drop-in write is called (outside the guard) | installer unit test (hermetic `CI_RUNNER_UNIT_DIR` seam, `:175`) | the only observable place without touching `/etc` |
+| install loop, after the `fi` at `:1947` | where the drop-in write is called (outside the guard) | installer unit test (hermetic `CI_RUNNER_UNIT_DIR` seam, `:175`) | the only observable place without touching `/etc` |
 | the **guard-false** branch (`svc.sh install` skipped, unit already present) | the branch every already-installed box takes | own arm: unit pre-created, assert drop-in written + `svc.sh install` ABSENT from the argv log | step 4 of v2 was negative-only and the mutation "indent into the guard" survived all arms **[R2-fix]** |
 | `<UNIT_DIR>/<unit>.d/10-restart-and-memory.conf` | the artifact systemd reads | content + **section-position** assertion | a key in the wrong section is silently ignored |
 | `systemctl daemon-reload` | applies the drop-in (including to a live unit) | `sudo`-stub argv log **and** a `systemctl` stub on PATH (the sudo stub execs its argv, `tests/…:2409`) | must fire on change, not on every pass |
-| uninstall loop (`:1663-1790`) **and** the orphan-unit branch (`:1706-1709`) | remove the unit today, the drop-in never | new arms: our file removed, **foreign files survive**, the printed orphan remedy names it **[R2-fix: P1/P2]** | a surviving drop-in governs a future unit of the same name |
+| uninstall loop (`:1669-1796`) **and** the orphan-unit branch (`:1712-1715`) | remove the unit today, the drop-in never | new arms: our file removed, **foreign files survive**, the printed orphan remedy names it **[R2-fix: P1/P2]** | a surviving drop-in governs a future unit of the same name |
 | `docs/ops/ci-runner-x64.md` (map bullet at `:534`) | operator-facing refs | existing pin, new section placed **below** the map | the pin picks the FIRST bullet carrying a ref (`tests/…:2806`) |
 | converger (`runner_autoscale.py`) | NOT touched | — | it counts listeners, not units |
 
@@ -65,7 +65,7 @@ aggregate. Stated here, in R4 and in the runbook step.
 
 1. **Fixture** — a new install-mode helper: `CI_RUNNER_UNIT_DIR` pinned, `sudo` stub (logs argv, execs), a
    `systemctl` stub earlier on PATH, `.runner` pre-existing (so no download), `svc.sh` stubs,
-   **`--fallback off`** (a `gh` stub that echoes makes `fallback_engaged` die exit 2 at `:674`), and
+   **`--fallback off`** (a `gh` stub that echoes makes `fallback_engaged` die exit 2 at `:680`), and
    **`CI_RUNNER_MEM_PER_RUNNER_GB="2"` explicitly** — `_NEUTRAL_HEADROOM` pins it to `0` for every arm
    (`tests/…:168`), which under R9 OMITS `MemoryMax=` and would make step 2's six-key assertion unpassable by
    construction. Step 8's arm overrides it to `0` deliberately.
@@ -88,9 +88,9 @@ aggregate. Stated here, in R4 and in the runbook step.
 10. **Implement** — knobs next to the sizing knobs, each with its rationale comment; add the three INTEGER knobs to
     the existing validator list (`:293-298`, which fails on non-digits) and validate the interval separately with a
     timespan pattern (`^[0-9]+(s|min|h|d)+$`) because `1h` is not an integer **[R2-fix: P2]**.
-11. **Implement** — `write_unit_dropin()` near `unit_for()`, called **immediately after the `fi` at `:1941`**;
+11. **Implement** — `write_unit_dropin()` near `unit_for()`, called **immediately after the `fi` at `:1947`**;
     **not** in `--repair-labels`, which never installs and may run against a REMOTE install
-    (`:665`, `:1392`) **[R2-fix: P2 — v2 named a non-existent `--repair` path]**.
+    (`:671`, `:1398`) **[R2-fix: P2 — v2 named a non-existent `--repair` path]**.
 12. **Implement** — dry run prints the drop-in path and the keys it would write.
 13. **Implement** — uninstall loop, guarded and VERIFIED: `[ -d "$UNIT_DIR/$unit.d" ] && { sudo rm -f
     "$UNIT_DIR/$unit.d/10-restart-and-memory.conf"; sudo rmdir --ignore-fail-on-non-empty "$UNIT_DIR/$unit.d";
@@ -104,7 +104,7 @@ aggregate. Stated here, in R4 and in the runbook step.
     (measured — delete the guard and the uninstall still reports 0; delete the guard AND the
     `2>/dev/null || true` and it STILL reports 0), so the guard only saves a `sudo` on a target with
     nothing of ours, while `2>/dev/null || true` swallows `rmdir`'s ENOENT for a `.d/` that is already gone; and the verify step is
-    what stops the same flag from swallowing our own failed `rm`. The orphan-unit branch (`:1706-1709`) does the same
+    what stops the same flag from swallowing our own failed `rm`. The orphan-unit branch (`:1712-1715`) does the same
     and its printed remedy (`sudo rm -f $UNIT_DIR/$u`) is extended to name the drop-in
     **[cycle-3 fix: `ENOENT` is not ignored by that flag; and add the no-`.d/` case to step 7's arm]**.
 14. **Docs** — `docs/ops/ci-runner-x64.md`, section placed **below the map bullet**: the six keys, the `[Unit]`
