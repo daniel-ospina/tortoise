@@ -164,8 +164,12 @@ tests assert COUNTS and IDS rather than "no error":
   flag reports RESOLUTION, not a new row (see its docstring). ⛔ NOT
   four any more: `ingest`'s case left with its door when `#14919` archived
   `tortoise_ingest` — it is not live, so it is outside this file's population — and
-  its receipt-plus-readback assertion moved to the route that replaced the door
-  (`test_14919_rest_ingest.py`, `#15367`).
+  what it asserted lives on in TWO places, because the deleted case claimed two
+  different things: ``tests/test_11609_door_retirement.py``
+  (``TestTheDroppedDoorsDestinationIsMeasured`` — the REST route EXISTS, calls the
+  approved ``write_knowledge_batch``, and resolves the tenant from the target), and
+  ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``
+  (the receipt counted the bundle AND the created id is readable back) — #15367.
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
