@@ -11856,9 +11856,10 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # `--require-hashes` mode), so the binding IS compared — including the three
 # shapes that break it without changing a visible character of the pin: a
 # trailing space AFTER the `\` (pip then cannot parse the requirement at all),
-# a blank line inside the chain, and a column-0 comment inside it (for the last
-# one only this guard can see WHY the chain broke — the gate drops the comment,
-# and reds only on the line diff); (4) HASH-LINE MULTIPLICITY — a duplicated
+# a blank line inside the chain (the gate keeps the blank line, so it reds on
+# that line but not on the detachment), and a column-0 comment inside it (the
+# gate drops the comment from both sides and stays GREEN — only this guard
+# catches that broken chain); (4) HASH-LINE MULTIPLICITY — a duplicated
 # `--hash=` line is collapsed by the `frozenset`. All of those are cosmetic for pip — none changes what
 # is installed or from where — and the pinned gate still compares them. (A
 # duplicated PIN line IS compared: each pin line is its own entry, so a
@@ -12245,9 +12246,12 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             id="continuation-backslash-dropped-is-drift",
         ),
         pytest.param(
-            # A trailing space after the `\\` breaks pip's join (`req_file.py`
-            # tests `raw.endswith("\\")` on the UNtrimmed line), so the hash
-            # detaches exactly as if the backslash were gone.
+            # A trailing space after the `\` breaks pip's join (`req_file.py`
+            # tests `raw.endswith("\\")` on the UNtrimmed line), but it detaches
+            # NOTHING: the `\` stays inside the requirement token, so pip fails to
+            # PARSE the requirement (`Invalid requirement`) before any hash
+            # handling — a different, harder failure than the detached-hash abort
+            # the two shapes below produce.
             "aaa==1.0.0 \\ \n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "hashes=[]",
@@ -12257,9 +12261,10 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             id="trailing-space-after-continuation-is-drift",
         ),
         pytest.param(
-            # A blank line also terminates the join in pip, even though the GATE
-            # strips it — so the gate reds only on the blank line while pip
-            # detaches the hash. Both facts are graded here.
+            # A blank line also terminates the join in pip, and the GATE KEEPS it
+            # (its grep drops only `^#` and `^\.$`) — so the gate reds on the
+            # blank line's own diff while being unable to see that the hash
+            # detached. Only this guard grades the detachment.
             "aaa==1.0.0 \\\n\n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "hashes=[]",
@@ -12269,8 +12274,9 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             id="blank-line-inside-a-chain-is-drift",
         ),
         pytest.param(
-            # Same for a column-0 comment: the gate greps it away, pip terminates
-            # the join on it (`COMMENT_RE.match(line)`), and the hash detaches.
+            # A column-0 comment terminates the join too (`COMMENT_RE.match(line)`)
+            # — and here the gate greps the comment from BOTH sides, so its text is
+            # byte-identical and it stays GREEN: this guard is the only detector.
             "aaa==1.0.0 \\\n# injected\n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "hashes=[]",
