@@ -65893,7 +65893,8 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 # decorator line on `create_entity` inside the class body would insert ~30 lines
 # ABOVE the middle of a 63k-line module and re-stale 466 `tortoise/sdk.py:NNNNN`
 # citations across `docs/`/`tools/` (measured at this head), which this repo pins by
-# CONTENT (`tests/test_12184_shifted_cites.py`). Wiring after the class changes no
+# CONTENT (`tools/hosted_api_cite_census.py --check` and its graded census, not by a
+# line-count guard). Wiring after the class changes no
 # existing line at all. `functools.wraps` keeps the name, the signature and the
 # DOCSTRING, and `inspect.getsource`/`getdoc` unwrap, so every pin that reads the
 # door (`test_11609_door_retirement`'s dispatch-arm derivation,

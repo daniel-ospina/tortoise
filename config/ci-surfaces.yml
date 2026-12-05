@@ -319,6 +319,8 @@ version: 1
 # pool difference this delta creates is the member pair stated above, and THAT fold retired
 # nothing (this head's TWO removals are stated in the head-delta clause ABOVE — the convention
 # there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# pool difference this delta creates is the ELEVEN RETIREMENTS the head-delta clause states, and
+# NO pool member is added. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -332,8 +334,8 @@ version: 1
 # advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
-# at THIS head the SET DIFFERENCE against `origin/main` is the member pair the head-delta clause
-# states, and no OTHER `durations` row moved — the `core` registration of `tests/test_15170_record_tenant_count.py`
+# at THIS head the SET DIFFERENCE against `origin/main` is the eleven RETIREMENTS the head-delta
+# clause states, and no OTHER `durations` row moved — the `core` registration of `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.
@@ -8985,6 +8987,14 @@ surfaces:
   # behaviour pins and still gate, and the document is graded by
   # `tools/cypher_inventory.py --check` in that same path-filtered job (the tool's own
   # verb, not a test).
+  # ⛔ #2148/B1: the DOC-vs-TREE arms this file USED to carry were `@requires_doc_pin`
+  # — they skipped in the pre-merge matrix and ran at full strength in that same
+  # path-filtered `cypher-diff` job, because a committed count that any product commit
+  # can move must not red somebody else's merge. `#14924` DELETED those arms (and the
+  # decorator with them) as document-shape pins, so there is no longer a
+  # `TORTOISE_CYPHER_DOC_PIN` producer to gate: `cypher-diff.yml` runs
+  # `tools/cypher_inventory.py --check` as a TOOL step instead. The `core` registration
+  # here stays: the classifier/harness arms are behaviour pins and still gate.
   - test_13098_cypher_inventory.py
   # #13436 P7 (PR #13445): the write-path-cost instrument's own pins. `core` because
   # its subject is a `tools/` path (`measure_13436_write_costs.py`) that matches no

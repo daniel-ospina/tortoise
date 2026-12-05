@@ -151,115 +151,6 @@ def _is_v1_dispatch(test: ast.expr) -> bool:
     return kinds == {"extractor_v1", "summary_not_none"}
 
 
-#: The callee each arm of the v1 dispatch MUST route to. The `v1`/`summary=`
-#: arm is bypass (i)/(ii): it must land on the S4-less v1 path, and the
-#: fall-through on the S4-running v2 path. Pinned because the #8601 review
-#: swapped them and every test stayed green while the bypass claims went false.
-V1_BYPASS_CALLEE = "_commit_session_v1"
-V2_FALLTHROUGH_CALLEE = "_commit_session_v2"
-
-
-def _iter_stmt_lists(node: ast.AST) -> list[list[ast.stmt]]:
-    """Every statement list inside `node`, NOT descending into nested defs.
-
-    Needed because `ast.walk` gives no parent: to read the statement that
-    FOLLOWS the dispatch `If` (the v2 fall-through) it must be located inside
-    its own sibling list.
-    """
-    lists: list[list[ast.stmt]] = []
-    for field in ("body", "orelse", "finalbody"):
-        block = getattr(node, field, None)
-        if isinstance(block, list) and block and isinstance(block[0], ast.stmt):
-            lists.append(block)
-    for handler in getattr(node, "handlers", []) or []:
-        lists.extend(_iter_stmt_lists(handler))
-    for case in getattr(node, "cases", []) or []:
-        lists.extend(_iter_stmt_lists(case))
-    for block in list(lists):
-        for stmt in block:
-            if isinstance(
-                stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-            ):
-                continue
-            lists.extend(_iter_stmt_lists(stmt))
-    return lists
-
-
-def _enclosing_stmt_list(
-    tree: ast.Module, node: ast.If
-) -> tuple[list[ast.stmt], int] | None:
-    """The statement list holding `node`, and `node`'s index in it."""
-    for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef):
-            continue
-        if not (fn.lineno <= node.lineno <= (fn.end_lineno or fn.lineno)):
-            continue
-        for body in _iter_stmt_lists(fn):
-            if node in body:
-                return body, body.index(node)
-    return None
-
-
-def _return_callee(stmts: list[ast.stmt]) -> str:
-    """The callee of the first `return <call>(...)` in this statement list.
-
-    `""` when there is no such return, so the caller reports a missing route
-    rather than silently accepting it.
-    """
-    for stmt in stmts:
-        if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Call):
-            return _call_name(stmt.value.func)
-    return ""
-
-
-def _v1_dispatch_routing_violations(source: str) -> list[str]:
-    """Every reason the `v1`/`summary=` dispatch is not a BYPASS of S4.
-
-    The #8601 review proved that matching only the PREDICATE left the ROUTING
-    unconstrained: swapping the two callees at `sdk.py:6934` sent
-    ``TORTOISE_EXTRACTOR=v1`` and ``summary=`` into the S4-RUNNING pipeline
-    while every test in this file stayed green — falsifying the record's bypass
-    paths (i)/(ii). So the branch bodies are pinned, not just the condition.
-    """
-    tree = ast.parse(source)
-    matches = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.If) and _is_v1_dispatch(node.test)
-    ]
-    if not matches:
-        return [
-            "the `v1` / `summary=` dispatch (the record's bypass paths (i) and "
-            "(ii)) is gone or was rewritten — re-derive the record's bypass list."
-        ]
-    if len(matches) > 1:
-        return [
-            f"{len(matches)} `v1` / `summary=` dispatch sites exist — the record "
-            "names one route, so re-derive the bypass list rather than letting "
-            "an unrelated look-alike satisfy the pin"
-        ]
-    node = matches[0]
-    site = _enclosing_stmt_list(tree, node)
-    if site is None:
-        return ["the `v1` / `summary=` dispatch is no longer inside a function body"]
-    body, index = site
-    violations: list[str] = []
-    bypass = _return_callee(node.body)
-    if bypass != V1_BYPASS_CALLEE:
-        violations.append(
-            "the `v1` / `summary=` arm routes to "
-            f"`{bypass or '<no return>'}` instead of `{V1_BYPASS_CALLEE}` — "
-            "`TORTOISE_EXTRACTOR=v1` / `summary=` would reach the S4-RUNNING path"
-        )
-    fallthrough = _return_callee(body[index + 1:])
-    if fallthrough != V2_FALLTHROUGH_CALLEE:
-        violations.append(
-            "the fall-through after the `v1` / `summary=` arm routes to "
-            f"`{fallthrough or '<no return>'}` instead of "
-            f"`{V2_FALLTHROUGH_CALLEE}` — the S4-RUNNING v2 route moved"
-        )
-    return violations
-
-
 def _mentions_name(call: ast.Call, name: str) -> bool:
     """`name` appears as a bare Name anywhere in `call`'s arguments."""
     for arg in [*call.args, *(kw.value for kw in call.keywords)]:
@@ -634,9 +525,11 @@ def test_the_three_side_effect_bypass_paths_exist():
     record's enumeration is wrong; the NEGATIVE half — a fourth, undocumented
     bypass — is pinned by `test_no_undocumented_early_exit_skips_s4`.
 
-    The `sdk.py` arm is pinned as a ROUTING, not merely as a predicate: the
-    #8601 review swapped the two callees and every test stayed green while
-    bypass paths (i)/(ii) went false.
+    The `sdk.py` arm USED to be pinned as a ROUTING, not merely as a predicate:
+    the #8601 review swapped the two callees and every test stayed green while
+    bypass paths (i)/(ii) went false. That routing pin was
+    `_v1_dispatch_routing_violations`, and it went with the door it graded — see
+    the block below.
     """
     # #4282 (owner ruling 2026-10-27) DELETED `TortoiseSDK.commit_session`, and
     # paths (i) and (ii) of the record's bypass list WERE that door's `v1` /

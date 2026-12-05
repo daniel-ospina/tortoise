@@ -13,8 +13,8 @@ exists as its own module for two reasons:
     introduces a formula, a constant, or a weight of its own.
 
 ⛔ It does NOT live in ``search_engine.py`` on purpose: that module's line count
-is pinned by cite gates in this repo (``tests/test_12184_shifted_cites.py``,
-``tests/test_13098_cypher_inventory.py``) — every ``search_engine.py:<n>`` cited
+is pinned by cite gates in this repo (``test_13098_cypher_inventory.py`` and the
+``tools/hosted_api_cite_census.py`` census) — every ``search_engine.py:<n>`` cited
 from a doc is content-checked — so a helper that is not part of the fusion
 itself must not be inserted into it. Same rule the ``sdk.py`` cite pins impose
 on that file (see ``47e28b549e76``).
