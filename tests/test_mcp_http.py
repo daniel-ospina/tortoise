@@ -2555,19 +2555,25 @@ class TestToolCallAdmissionBoundary:
     ``initialized`` there. The reported signature has TWO producers, both on that
     path: (a) params validation raising, mapped to the opaque
     ``-32602`` / ``data: ""`` by
-    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) an
-    ``MCPError`` carrying that form out of a handler for a WELL-FORMED request --
-    which can arrive from any exception, and is why "no validator involved" does
-    not make the signature validator-owned. Arm (a) is what these tests bound, end to end; arm (b) is
+    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) a
+    NON-validation exception escaping a request handler for a WELL-FORMED
+    request, which is why "no validator involved" does not make the signature
+    validator-owned. Arm (a) is what these tests bound, end to end; arm (b) is
     REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED **and its wire form
-    CHANGED**, so ``tortoise#15318`` must re-derive the NEW one: measured on mcp
-    2.3, ``handler_exception_to_error_data`` maps a ``pydantic.ValidationError``
-    to ``-32602`` / ``data: ""`` and passes an ``MCPError`` through with its own
-    ``ErrorData`` (which can carry that same signature), while every other
-    escaping exception maps differently at each v2 site (``code=0`` from the
-    legacy dispatcher, ``-32603`` ``INTERNAL_ERROR`` from
-    ``mcp/server/runner.py``). Its v1
+    for it is the SDK's). On v1 arm (b) was measured to answer with this SAME
+    ``-32602`` / ``data: ""`` (an ``anyio.BrokenResourceError`` once the
+    session's incoming stream was already broken -- the SDK reporting an internal
+    failure as INVALID_PARAMS). ⛔ Arm (b) is UNMEASURED on mcp 2.3 **and its
+    wire form CHANGED**, so ``tortoise#15318`` must re-derive the NEW one rather
+    than look for this signature: measured on 2.3,
+    ``handler_exception_to_error_data`` returns ``None`` for anything that is
+    neither a ``pydantic.ValidationError`` nor an ``MCPError``, and the two
+    request-agnostic sites then answer differently from each other -- ``code=0``
+    from the legacy dispatcher, ``-32603`` ``INTERNAL_ERROR`` from
+    ``mcp/server/runner.py``. (An ``MCPError`` is a THIRD producer, and a plainly
+    measured one: it passes through with its own ``ErrorData``, unchanged between
+    v1 and v2, which is how a handler can still emit that signature with no
+    validator involved.) Its v1
     instrument was a ``ServerSession`` stream API v2 removed, so
     ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
     it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
