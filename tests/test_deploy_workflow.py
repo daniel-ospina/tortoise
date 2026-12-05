@@ -12744,7 +12744,12 @@ def _is_text_inspection(segment: str, word: str) -> bool:
     """
     if word not in _TEXT_INSPECTION:
         return False
-    return re.search(r"\$\(|`", segment) is None
+    # ⛔ PROCESS SUBSTITUTION EXECUTES TOO (#15376 review round 12). `<(…)` and
+    # `>(…)` run their contents whatever the wrapper, so `echo warm <(flyctl
+    # deploy)` RELEASES the image — measured end-to-end GREEN, and on `origin/main`
+    # the pre-diff matcher CAUGHT it, so exempting it turned a detected deploy into
+    # an undetected one. A no-op here would have been a one-character regression.
+    return re.search(r"\$\(|`|[<>]\(", segment) is None
 
 
 def _resolved_word(segment: str) -> str:
@@ -13166,6 +13171,14 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         "`#`; flyctl deploy --remote-only",
         "echo $()#; flyctl deploy --remote-only",
         "echo warm`#`; fly deploy --remote-only",
+        # ⛔ `<(…)` / `>(…)` EXECUTE TOO (#15376 review round 12): the exemption must
+        # not hide a deploy behind a wrapper that LOOKS like it prints or inspects.
+        "echo warm <(flyctl deploy --remote-only)",
+        "printf %s >(fly deploy --remote-only)",
+        "cat <(flyctl deploy)",
+        "head -1 <(fly deploy)",
+        "grep x <(flyctl deploy)",
+        "[ -n <(flyctl deploy) ]",
         # ⛔ `sed` AND `awk` EXECUTE THEIR ARGUMENTS (#15376 review round 9), so
         # exempting them hid a deploy bash runs: sed's `e` command and `s///e`
         # flag, awk's `system()` / `print … | "sh"`. The pre-diff matcher caught
