@@ -1413,7 +1413,7 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
      "`:3193-3202`"),
     ("tortoise/search_engine.py", 2823, "def recency_tie_clause(",
      "`search_engine.py:2823`"),
-    # ⛔ AND +127 AT #15311 (`#13911`): the dense leg's INDEX branch gained the
+    # ⛔ AND +128 AT #15311 (`#13911`): the dense leg's INDEX branch gained the
     # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
     # `_window_size` and the widening loop) ABOVE `rrf_fusion`, and its review round 1
     # added the guard that keeps the window when a widened attempt fails — so this row

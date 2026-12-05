@@ -657,6 +657,111 @@ class TestRunVectorQuery:
         assert "CALL db.idx.vector.queryNodes" in graph.query_calls[0][0]
         assert "vec.euclideanDistance" in graph.query_calls[1][0]
 
+    # ── #13911: the caller's `k` is not the engine's window ──────────
+
+    @staticmethod
+    def _windowed(rows: int, window: int, prefix: str = "w") -> list:
+        """`rows` survivors, each carrying the engine's PRE-predicate window as row[3].
+
+        The 4th column is what `_window_size` reads; a row shape WITHOUT it is the
+        pre-#13911 shape, and the leg must not widen on it (`None` is not `0`).
+        """
+        return [[f"{prefix}{i}", 0.01 * i, "2026-01-01T00:00:00", window]
+                for i in range(rows)]
+
+    def test_the_index_window_widens_only_when_the_engine_filled_it(self):
+        """#13911: a FULL window widens; a short one IS the cohort; a failed widen keeps the rows.
+
+        `$limit` in `_sig_cypher` is a CANDIDATE WINDOW, not the caller's `k`: the
+        status / `documentKind` predicate lands AFTER the engine picked its rows, so
+        a window sized `k` answers fewer than `k` and used to record
+        `mechanism=index, reason=ok` (measured on v4.20.6: `k=10` over a 54-row
+        cohort with two terminal neighbours answered 8, while the scan leg for the
+        SAME query answered 10).
+
+        Each arm is the discriminator for one revert: the loop deleted (arm 1
+        returns 8 and never makes a second call), the condition loosened to
+        `_window <= _fetch` or `>=` (arms 1 and 2 stop telling a full window from a
+        short one), and the widened attempt's failure left unguarded (arm 3
+        unwinds into the branch's `except`, discards the proved window and pays a
+        full label scan).
+        """
+        # ARM 1 — the window was FULL (10 of 10) and 8 survived the predicate: the
+        # engine PROVED there are rows behind it, so widen to 20; stop once the
+        # caller's `k` is filled.
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (self._windowed(10, 20), None),
+        ])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False)
+        assert [p for p, _s in out] == [f"w{i}" for i in range(10)], (
+            "the leg kept the short window instead of widening: a full window "
+            f"proves rows sit behind it (got {[p for p, _s in out]})")
+        assert [c[1]["limit"] for c in graph.query_calls] == [10, 20], (
+            "expected one wider window after the full one, got "
+            f"{[c[1]['limit'] for c in graph.query_calls]} — a wider window "
+            "REPLACES the narrower one and never appends to it")
+
+        # ARM 2 — the window was SHORT (3 of the 10 asked): the engine could not
+        # fill it, so those 3 ARE the cohort and another round trip buys nothing.
+        graph = MultiCallGraph([(self._windowed(3, 3), None)])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False)
+        assert len(out) == 3 and len(graph.query_calls) == 1, (
+            "a window the engine could not fill is the COHORT, not a shortfall — "
+            f"no widening was due (got {len(out)} rows over "
+            f"{len(graph.query_calls)} call(s))")
+
+        # ARM 3 — the widened attempt FAILS (`remaining_read_ms` floors at 1 ms, so
+        # this is reachable on a slow store): keep the window already proved, and
+        # do NOT fall through to the label scan.
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (None, RuntimeError("connection reset by peer")),
+        ])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False)
+        assert len(out) == 8 and len(graph.query_calls) == 2, (
+            "a failed widened attempt must keep the rows the engine already "
+            f"returned (got {len(out)} rows over {len(graph.query_calls)} call(s))")
+        assert all("queryNodes" in c[0] for c in graph.query_calls), (
+            "the failed widen fell through to the brute-force SCAN instead of "
+            "returning the window in hand")
+
+    def test_both_index_signatures_project_the_window_column(self):
+        """#13911: the window measurement rides BOTH `_sig_cypher` forms.
+
+        The widening decision reads `row[3]`. A signature that stops projecting
+        `_window` does not break: `_window_size` answers `None` and the leg keeps
+        its short answer, so the loss is SILENT — the shape the `#10121` recency
+        pin below exists for. Sig A (the default preference) and sig B (the
+        signature-failure retry) are both exercised.
+
+        ⛔ GRADE THE **RETURN PROJECTION**, not the whole statement (verification
+        found the first version vacuous): `_window` is also the name the head binds
+        (`size(_nodes) AS _window` and `WITH …, _window`), so a bare
+        `"_window" in cypher` stays true after the projection is deleted — measured:
+        stripping it from signature B's RETURN red NOTHING in this file. Both forms
+        project `_window` as the LAST column, immediately before `LIMIT`, which is
+        the only position that reaches the caller's row tuple.
+        """
+        graph = MultiCallGraph([
+            (None, Exception(
+                "Invalid arguments for procedure 'db.idx.vector.queryNodes'")),
+            (self._windowed(1, 1), None),
+        ])
+
+        run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False)
+
+        assert len(graph.query_calls) == 2, (
+            "expected the sig-A attempt and its sig-B retry, got "
+            f"{len(graph.query_calls)} call(s)")
+        for index, call in enumerate(graph.query_calls):
+            signature = "A" if index == 0 else "B"
+            assert call[0].rstrip().endswith("_window LIMIT $limit"), (
+                f"index signature {signature} stopped projecting `_window` as its "
+                "LAST column (#13911): `_window_size` reads `row[3]`, so the widen "
+                "decision silently reads None and every filtered label keeps its "
+                f"short answer. Statement tail: {call[0][-120:]!r}")
+
     # ── #10121: the recency column, and the tie it feeds ────────────
 
     def test_both_index_signatures_carry_the_recency_column(self):
