@@ -59,9 +59,11 @@ tool: PR `#15141`.
 > projection **of the record**, so a namespace with 86 MB and zero record rows is
 > **unbacked legacy** — declaring it canonical (as §1/§2 did) would make the product's one
 > memory instance a namespace the record cannot reproduce. **The correction reaches further than those two places**, and this is
-> where it is named so a reader does not have to find them: §1.1's "step 2 stops the divergence" (step 2 stops it
-> for `live-v4`/`team_{ORG}`; the bare `org_{ORG}` never becomes swept), Step 0's
-> default-entry namespace note and its "a dump that follows the sweep alone" line, **Step 2**
+> where it is named so a reader does not have to find them: §1.1's *former* “step 2 stops the
+> divergence”, which that section now corrects in place — step 2 stops it for `live-v4`/`team_{ORG}`,
+> while the bare `org_{ORG}` never becomes swept (and the corrected paragraph says exactly that, so the
+> phrase is quoted as superseded history, not as live text) — Step 0's
+> default-entry namespace note and its “a dump that follows the sweep alone” line, **Step 2**
 > (now `POST /v1/graphs/g_2b7e4c9d1a6f8035/promote` — no synthetic row, no allocator seed,
 > no ACL residual), **Step 3** (now one key, `tk_eb30094`), and §5.4's `import_org` hazard
 > (which now resolves `live-v4`'s namespace, i.e. the canonical graph, not the unbacked one).
@@ -72,11 +74,13 @@ tool: PR `#15141`.
 > (`402` / `-32006`); the MCP point-create door is **served with the derived-cache fold
 > declined** (`#13829` — verified as: the four probe writes added **0** to the projection, while
 > `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
-> session-capture door is **not gated by `graph_storage` at all**; and the lifecycle verbs §9.3
-> **measured** — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key **mint** and graph creation —
-> all answer `403 dashboard_login_disabled` for API-key auth on this org (the Step 3 revocation is the
-> same gate by code, not by probe; Step 0's copy is not a control-plane write at all). §9.4 names the
-> single switch that unblocks the execution.
+> session-capture door is **not gated by `graph_storage` at all**; and the four lifecycle verbs whose
+> handlers take `get_current_org_session` — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key
+> **mint** — answer `403 dashboard_login_disabled` for API-key auth on this org (the Step 3
+> revocation is the same gate by code, not by probe; Step 0's copy is not a control-plane write at
+> all). ⛔ **Graph creation, `POST /v1/organizations/{id}/graphs`, is NOT behind this flag** and an
+> earlier cut of this list wrongly included it — see §9.3. §9.4 names the single switch that unblocks
+> the rest.
 
 ---
 
@@ -614,11 +618,13 @@ ownership guard → `GRAPH.DELETE` → backup artifacts → stamp `purged_at`, *
 absent from the store; the trash list no longer offers a restore. ⛔ **The bare `team_{ORG}` row of
 §5.4 is the by-design exception to the first two clauses:** `_purge_tombstone` accepts only
 `org_{tid}_{gid}` / `team_{tid}_{gid}`, so a bare org-level namespace is **RETAINED** and the row is
-stamped `purged_residual=true` — that is its expected outcome, not the ownership guard tripping, and
-not a retry. Read this Verify as `purged_residual=false` for every row whose namespace derives from
-its graph id, and `true`-with-bytes-retained for the bare one. Any **other** `residual=true` row
-means the ownership guard tripped — the **namespace was retained** because it no longer
-derives from that graph id — and that is an operator question, not a retry.
+stamped `purged_residual=true` — that is the guard's **by-design residual arm**, which is what
+`_purge_tombstone` returns as `status: residual`, `reason: namespace_ownership_guard`
+(`backup_sweep.py:4026-4057`): the guard DID fire, on purpose, for a name that cannot derive from
+its graph id. It is not an anomaly and not a retry. Read this Verify as `purged_residual=false` for
+every row whose namespace derives from its graph id, and `true`-with-bytes-retained for the bare one.
+Any **other** `residual=true` row is the same arm firing on a namespace that no longer derives from
+that graph id — the **namespace was retained** — and that is an operator question, not a retry.
 
 ---
 
@@ -752,7 +758,8 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
 - **Row 3's measurement disagrees with the document that establishes which graph row 3 IS,
   by 5,413 Points like for like (4,294 non-operator + 1,119 operators), and no reading in this
   bundle establishes which of several explanations happened.**
-  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:224-226`) already records
+  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3's *“was hand-deleted … came back”*
+  paragraph — cited by its words, not by a line number, because every insertion above it re-stales a number
   that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
   retired without retiring the graph — and `#15138` comment `7398446108` measures the recreation at
   **38,168 nodes / 11,331 Points / 71 MB** (posted 2026-12-04T01:58:59Z; the text is dated 2026-12-03,
@@ -941,8 +948,8 @@ left standing rather than as work this plan performs.
 ### 9.3 The two blockers, both measured, neither of them the gate
 
 **Blocker 1 — the lifecycle verbs are closed to API-key auth on this tenant.**
-`PATCH /v1/graphs/{id}`, `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`,
-`POST /v1/team/keys` and `POST /v1/organizations/{id}/graphs` all answer:
+`PATCH /v1/graphs/{id}`, `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and
+`POST /v1/team/keys` all answer:
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
@@ -960,6 +967,20 @@ not gate it:** `backups_purge` calls `_check_internal(request)` and never resolv
 `get_current_org_session` (`hosted_api.py:52523-52533`), so the purge runs on the operator key with the
 switch still `false`.
 
+⛔ **CORRECTED 2026-12-05 — graph creation is the fifth door and it is NOT behind this flag.** An
+earlier cut of this list put `POST /v1/organizations/{id}/graphs` in the 403 set. That handler takes
+`get_current_org_gated`, not `get_current_org_session` (`hosted_api.py:33459-33460`), and
+`get_current_org_gated` never calls `_check_dashboard_key_login` (`:11684-11700`) — the docstring of
+`supabase_control.set_dashboard_key_login` states the split outright: *"key-auth management calls
+return 403 dashboard_login_disabled; **graph endpoints keep accepting the key**"* (`:2079-2083`), and
+the only call site of the gate is inside `get_current_org_session` (`:11893`). There is also a
+measured contradiction on record: `hosted_api.py:33315-33324` reports the 2026-11-13 provisioning
+probe that found this route to be *"the ONE working door"*. ⛔ So the evidence bundle's door-5 row
+recorded **one** payload and attributed it to five verbs; what is supported is four. This matters for
+the plan rather than being a footnote: graph creation is the door a `graphs:create` key could use, and
+whether the credential named in the bundle clears its deleg/scope arms was **not measured** — do not
+read this correction as "provisioning is available on this tenant".
+
 **Blocker 2 — the state the plan's own gates hold.**
 `live-v4` is HELD by the owner's 2026-11-07 ruling (`#11469`; §6's row-3 cell) until
 `#10175` step 5; and §2 clause 4 holds `#13989`'s eviction off until per-graph record
@@ -976,7 +997,8 @@ not lift a hold on retiring one.
 | MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: the 4 probe writes added **0** (`total` 28840 → 28842, on writers this lane did not observe) |
 | MCP `tortoise_mine_knowledge_from_session(items=…)` | **refused** `-32006`, the same payload |
 | MCP `tortoise_session_capture(conversation=[…])` | **not refused** — `graph_storage.resources` is `{"points","documents"}`, so this door is not gated by the storage dimension |
-| the five lifecycle verbs §9.3 probed — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys`, `POST /v1/organizations/{id}/graphs` | **403** `dashboard_login_disabled` |
+| the four lifecycle verbs §9.3 probes — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys` | **403** `dashboard_login_disabled` |
+| `POST /v1/organizations/{id}/graphs` (graph creation) | **not** behind this flag — `get_current_org_gated`, `hosted_api.py:33459-33460`; deleg/scope arms **not measured** |
 
 ### 9.4 The exact unblock (one switch, then §4 runs as written)
 

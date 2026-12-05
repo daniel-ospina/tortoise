@@ -98,7 +98,8 @@ declared storage key" is the rule once the key is correct).
 | 2 | MCP `tortoise_create_entity(type="point")` | `points`, `truth_carried` | **SERVED**, and the **derived-cache fold is DECLINED** (§3.1) |
 | 3 | MCP `tortoise_mine_knowledge_from_session(items=…)` | `points` | **refused** — `{"code":-32006, "error":"Team graph_storage allowance reached … used 334 …"}` (verbatim the §2 payload) |
 | 4 | MCP `tortoise_session_capture(conversation=[…])` | `sessions` | **NOT refused** — `graph_storage.resources = {"points","documents"}`, so this door is not gated by the storage dimension at all; the call ran into extraction and returned `-32009` (wait-budget, *"the write may still complete"*) |
-| 5 | every lifecycle door (`PATCH`/`DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `POST /v1/team/keys` / `POST /v1/organizations/{id}/graphs`) | management | **403** `dashboard_login_disabled` (§4) |
+| 5 | the four lifecycle doors behind `get_current_org_session` (`PATCH`/`DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `POST /v1/team/keys`) | management | **403** `dashboard_login_disabled` (§4) |
+| 5b | `POST /v1/organizations/{id}/graphs` (graph creation) | management | **NOT probed as a 403** — ⛔ CORRECTED 2026-12-05: it takes `get_current_org_gated`, which never calls the gate (§4.1), so this row was wrong when it listed it with the four |
 
 Doors 1–3 are three different answers to *"may this tenant write?"* from three
 doors that all name the `points` resource. Door 4 is gated by nothing. Door 5 is
@@ -131,7 +132,8 @@ measurement of "214,810" must be read against that.
 
 ## 4. The management set is closed to API keys on this tenant
 
-Every lifecycle verb, including the ones the retirement plan needs, answers:
+The four lifecycle verbs whose handlers take `get_current_org_session` — the ones the retirement plan
+needs — answer:
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
@@ -151,6 +153,26 @@ So `teams.dashboard_key_login = false` on this org (`hosted_api._dashboard_key_l
 It is a per-org flag, it gates **only the key credential** (`_check_dashboard_key_login`;
 a session JWT always passes), and it is the single switch between this lane and
 the retirement it was ordered to perform.
+
+### 4.1 ⛔ CORRECTED 2026-12-05 — graph creation was never behind this flag
+
+Door 5 originally listed `POST /v1/organizations/{id}/graphs` with the four management verbs. It does
+not belong there, and this bundle recorded **one** payload for five verbs, so the row claimed more than
+was measured. At this head:
+
+- `create_org_graph` takes `get_current_org_gated`, not `get_current_org_session`
+  (`tortoise/hosted_api.py:33459-33460`).
+- `get_current_org_gated` never calls `_check_dashboard_key_login` (`:11684-11700`); the gate has one
+  call site in the tree, inside `get_current_org_session` (`:11893`).
+- `supabase_control.set_dashboard_key_login`'s docstring states the split outright: *“key-auth
+  management calls return 403 dashboard_login_disabled; **graph endpoints keep accepting the key**”*
+  (`tortoise/supabase_control.py:2079-2083`).
+- A **measured** record already contradicted the row: `hosted_api.py:33315-33324` reports the
+  2026-11-13 provisioning probe, on a real credential, finding this route *“the ONE working door”*.
+
+What this does **not** establish is that provisioning works for the credential named in §2 — whether
+it clears that door's deleg/scope arms was not measured here. It establishes only that the 403 in §4
+cannot have come from this door.
 
 ## 5. `tortoise mcp-status` is not wrong — it grades a different key
 
