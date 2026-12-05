@@ -383,12 +383,18 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     (_EV, "`sdk.py:29487`", _SDK, 29487,
      'if not rejected or str(pair["survivor_id"]) in rejected:'),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
-    # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
+    # `hosted_backup.py:2763` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
     # `#14560` head (`2683` on `main` → `2732` here, +11 from that PR's `hosted_backup.py` hunk and
     # +38 from the `#14560` review-F5 hold's docblock and prose): an offset-only edit would have
     # carried the cite TWO shifts' worth of staleness while reading as a correction.
-    (_PLAN_4997, "tortoise/hosted_backup.py:2732", _HB, 2732, "def _index_has_is_operator() -> bool:"),
+    # ⛔ AND IT MOVED AGAIN as the `#15352` security series landed on `main` (`2732` → `2763`,
+    # `+31`): `0225d6ae2a2f` (+18), `e5a36f6fa36d` (+3), `6fe6f79945f3` (+10), each measured
+    # against its FIRST PARENT and summing to the observed `+31`. Re-derived BY CONTENT, never by
+    # adding 31: `grep -n 'def _index_has_is_operator() -> bool:' tortoise/hosted_backup.py` ->
+    # 2763 (the only `def`; `:2826`/`:2851` are call sites). The document's row and this token
+    # move TOGETHER, so a re-point of one alone reds the other arm.
+    (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
     # --- docs/evidence/13083-capability-census/README.md — the PROBE's two `file:line` cites.
     # ⛔ Added 2026-11-23: deleting the census document rewrote `probe_shape_bytes.py`'s docstring,
     # which was one line SHORTER than the rewrite, so both of the README's cites into that file
