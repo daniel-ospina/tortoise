@@ -3919,6 +3919,43 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     with pytest.raises(AssertionError, match="do not read it"):
         _assert_every_citation_reads_the_flag(shell_cites, "docs/infra-runbook.md")
 
+    # (4) THE NAME<->NUMBER RULE. Published in three places (the runbook paragraph this
+    # PR edits, this helper's own comment, and the runbook test's docstring), and
+    # deleteable with the whole file green until this probe (#15344 review round 7) --
+    # the same "a gate whose rules can be unhooked without a red is not a gate" shape
+    # this test exists for, one rule short. The rotted cite is re-labelled with ANOTHER
+    # reader's name on the SAME span, so the needle and the CALL rule both still pass
+    # and only this rule can red it.
+    py_rows = [
+        (fn, lo, hi, sym) for fn, lo, hi, sym in cites
+        if fn == "embeddings.py" and sym != _READER_NEEDLE["embeddings.py"]
+    ]
+    assert len(py_rows) >= 2, "the runbook no longer carries two named embeddings.py readers"
+    target = py_rows[0]
+    other_symbol = next(sym for _fn, _lo, _hi, sym in py_rows if sym != target[3])
+    wrong_reader = [
+        (fn, lo, hi, other_symbol) if (fn, lo) == (target[0], target[1]) else (fn, lo, hi, sym)
+        for fn, lo, hi, sym in cites
+    ]
+    assert wrong_reader != cites, "the probe is stale and proves nothing about NAME<->NUMBER"
+    with pytest.raises(AssertionError, match="enclosing that line is"):
+        _assert_every_citation_reads_the_flag(wrong_reader, "docs/infra-runbook.md")
+
+    # (5)-(7) THE THREE VACUITY GUARDS, same reason: each is silent when removed, and
+    # each is the guard that stops the arm certifying a list it never read.
+    with pytest.raises(AssertionError, match="could not be read"):
+        _assert_every_citation_reads_the_flag([], "docs/infra-runbook.md")
+    with pytest.raises(AssertionError, match="unattributed citation"):
+        _assert_every_citation_reads_the_flag(
+            [*cites[:-1], ("nope.py", 10, 12, None)], "docs/infra-runbook.md"
+        )
+    out_of_range = [
+        (fn, lo, 10**6, sym) if (fn, lo) == (target[0], target[1]) else (fn, lo, hi, sym)
+        for fn, lo, hi, sym in cites
+    ]
+    with pytest.raises(AssertionError, match="is outside the file"):
+        _assert_every_citation_reads_the_flag(out_of_range, "docs/infra-runbook.md")
+
 
 def test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers():
     """The runbook's operator section cites the flag's readers BY LINE — pin them.
