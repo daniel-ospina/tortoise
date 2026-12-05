@@ -133,11 +133,15 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # objectKinds (`_POINT_KINDS_REMOVED` in `tortoise/domain_loader.py`), so
     # their rows live on the OBJECT arm for exactly `requirement`'s reason above
     # (#7848). ⛔ THE THIRD ELEMENT IS A LABEL, not a note: `_do_migrate` derives
-    # it from `ENTITY_LABELS` and compiles the row to
-    # `MATCH (n:Point {pointKind: $old}) SET n.pointKind = $new RETURN count(n)`
-    # (`$old='useCase'`, `$new='product-strategy:useCase'`) — the sanctioned
-    # migration manufacturing a `:Point` whose kind the model
-    # now declares ONLY as an objectKind (`known_kinds('pointKind')` no longer
+    # it from `ENTITY_LABELS` and compiles each row to
+    # `MATCH (n:<label> {<prop>: $old}) SET n.<prop> = $new RETURN count(n)` —
+    # for these four that is
+    # `MATCH (n:Object {objectKind: $old}) SET n.objectKind = $new RETURN count(n)`
+    # (`$old='useCase'`, `$new='product-strategy:useCase'`).
+    # ⛔ BEFORE #15157 they said `point` and compiled to
+    # `MATCH (n:Point {pointKind: $old}) SET n.pointKind = $new RETURN count(n)` —
+    # the sanctioned migration manufacturing a `:Point` whose kind the model
+    # declares ONLY as an objectKind (`known_kinds('pointKind')` no longer
     # carries the bare spelling, and the hosted `CreatePointRequest.valid_kind`
     # refuses it; no door screens this writer at all — by design, #9068). They
     # also never reached the population that SHOULD converge: an
