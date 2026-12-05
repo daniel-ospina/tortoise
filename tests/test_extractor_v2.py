@@ -1489,11 +1489,12 @@ class TestS3:
         window the leg actually asks for, not a hardcoded 3.
 
         FALSIFIER — value: the mock deliberately IGNORES ``limit`` and offers
-        MORE rows than the window, so the extractor's OWN cut inside
+        MORE rows than the window (``2 × _POINT_PRIOR_WINDOW``, so the fixture is
+        never a CEILING on the constant), so the extractor's OWN cut inside
         ``_fts_rows`` (``if limit > 0 and len(out) >= limit: break``) is the
         binding constraint — not a cut the fixture already applied on the
         extractor's behalf. A caller-side over-fetch, or an implementation that
-        kept every row the SDK returned, now yields 96 and fails.
+        kept every row the SDK returned, yields ``2 ×`` the window and fails.
         """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 

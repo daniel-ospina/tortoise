@@ -101,6 +101,22 @@ shows the prior was **not in the candidate set the classifier saw**:
 | **40 — what this PR uses for the POINT leg** | **19 of 30** | **14 of 22** (partial run, §0.1) |
 | 120 | 27 of 30 | 19 of 22 |
 
+⛔ **Two limits of this column, both measured, neither previously stated.**
+
+1. It is a **per-derived-query** measurement — one query per claim (`_candidate_query_text`, sanitised
+   as the leg sanitises it). The leg issues one point query per claim and the classifier then sees the
+   **union** of the point queries that ran, so the classifier-facing recall is **≥** this column on that
+   axis. Nobody measured the union; this column is not it.
+2. **The point leg is starved, and that is a second cause the window cannot reach.** The derived queries
+   are iterated `object → event → point` (iterated at `extractor_v2.py:3465`, dict order declared at `:2872`), the
+   budget is `max_queries` (15) and the loop `break`s on exhaustion (`:3467`) — so the point leg only
+   ever gets the *remainder* of the budget. Measured in the artifact: **`queries_run` is 15 in all
+   twelve captures**, i.e. the ceiling was hit every time. For any claim whose own prior query never
+   ran, no window width helps: 3 rows and 40 rows both return nothing. How many point queries actually
+   ran is **not recorded** in this bundle (the leg's `query_coverage` is not in the receipt), so the
+   size of this second cause is unquantified here — but it is structural, from the ordering and the
+   measured exhaustion, not a guess.
+
 This is a *deterministic* property: the same receipt text, the same graph, the same query builder and **the same call shape the leg issues** — `include_terminal=False`, `_record_reads=False`, the read-path valid-time selection off (`_valid_time_rerank=False`), and this capture's own session excluded so the echo drop happens before the cut (`_fts_rows`, `extractor_v2.py:2958-3031`) — with one parameter varied. It is the whole of the change's justification, and it does not depend on the partially-failed after run.
 
 ⛔ The probe's call shape was CORRECTED after review cycle 3, which caught that it had been issuing a bare
@@ -129,9 +145,9 @@ the graph.
   the tree.
 - The points section of the S4 prompt is rendered **round-robin across the point queries**
   (`_round_robin_points`), so one query's wide window cannot starve the other queries' priors out of
-  the 40-row render (§5.2). `search_graph` still returns the query-major union to the classifier. The
-  render is not part of the #14691 measurement: it changes what S4 is *shown*, and the fold decision
-  never read it.
+  the 40-row render (§5, prompt-composition item). `search_graph` still returns the query-major union
+  to the classifier. The render is not part of the #14691 measurement: it changes what S4 is *shown*,
+  and the fold decision never read it.
 
 ### ⛔ What this change does NOT establish (corrected after review)
 
@@ -153,8 +169,8 @@ the graph.
 
 1. **Wider candidate net → memory-loss direction.** Per D12/O4 a wrong fold is worse than a wrong
    keep, and this change admits more pairs to the fold guards. **The criterion and both guards are
-   unchanged, but selection is max-overlap over the whole union** (`best_noop` / `best_update`,
-   `extractor_v2.py:9500`/`:9512`), so the change does more than admit *new* pairs: it can **re-target**
+   unchanged, but selection is max-overlap over the whole union** (`best_update`
+   `extractor_v2.py:9487`, `best_noop` `:9511`/`:9517`), so the change does more than admit *new* pairs: it can **re-target**
    a fold — and, in the UPDATE arm, the point that gets **superseded/retired** — for a claim that
    already had a qualifying candidate at 3 rows (the band prior sat outside the 3-row window for **27**
    of the 30 on the before side — `before/claim-priors.json` `window_recall["3"] = 3` of
@@ -164,7 +180,11 @@ the graph.
    measured**. §3's band population says 2 of the 22 carry verdict `none`; how many of those two the
    40-row window actually returns is **not recorded** (the probe counts recall per window, not per
    claim), so the exposure is small but unquantified — and not zero.
-2. **Prompt composition — FIXED in this PR (#14691 round 3).** Rows accumulate query-major and were
+2. **A budget the change does not touch.** §3's second limit: point queries run last under a shared 15-query budget
+   that was exhausted in all twelve captures. Any measurement of this PR's effect is therefore bounded
+   by how many point queries ran at all, and the next lane's cheapest lever may be budgeting the point
+   leg first (a real trade — it would starve object/event recall instead) rather than reopening a band.
+3. **Prompt composition — FIXED in this PR (#14691 round 3).** Rows accumulate query-major and were
    rendered as `search["points"][:40]`, so one query's 40 rows filled the rendered section and starved
    every later query's priors out of the text the S4 gap reviewer sees. That was not a corner: with
    `max_queries=15` and the object/event legs consuming the budget first, **ten of the twelve captures
@@ -186,14 +206,14 @@ the graph.
    even a round-robin share is thinner than the per-claim neighbourhood, and the cap is unchanged by
    this PR. And as stated above, the fold path never read the render, so nothing here changes a
    memory decision — the fix restores a prompt input, not a guard.
-3. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
+4. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
    `classify_consolidation` scans the whole prior list per candidate claim with no
    `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document ack
    did not move materially. Two different clocks are in the receipts and both are quoted so neither can
    be read as the other: **wall `ack_seconds`** 10.53–17.80 s before → 10.29–20.05 s after (slowest
    document 17.80 s → 20.05 s); **extractor `stats.elapsed_s`** 9.4–15.9 s before → 9.5–17.8 s after.
    **A production-sized graph is untested.**
-4. **A failed capture is itself a product defect.** The doc-04 `WriteNotLandedError` (§0.1) is a
+5. **A failed capture is itself a product defect.** The doc-04 `WriteNotLandedError` (§0.1) is a
    journal-append failure that discarded five points, on a capture whose **harness** row reads
    `ok:true` while its **payload** reads `result.ok:false`/`partial` (both committed in
    `after/ingest-receipt.json`; the run's stdout log line prints the harness flag, which is not

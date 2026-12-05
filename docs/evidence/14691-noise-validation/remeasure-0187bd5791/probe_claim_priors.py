@@ -41,6 +41,7 @@ def main() -> int:
     from tortoise.extractor_v2 import (
         NOOP_MIN_OVERLAP,
         _candidate_query_text,
+        _sanitise_query_text,
         _token_overlap,
         distinguishing_difference,
     )
@@ -95,7 +96,12 @@ def main() -> int:
         if ov >= NOOP_MIN_OVERLAP:
             with_prior += 1
             dims[entry["boundary"]] += 1
-            q = _candidate_query_text("point", r["text"])
+            # ⛔ The leg does NOT issue the raw derived text: `_derive_queries._add`
+            # stores `_sanitise_query_text(q)` (extractor_v2.py:2880), and THAT is
+            # what reaches `_fts_rows`. Skipping it was the same defect class
+            # cycle 3 caught one stage earlier (the kwargs); on this corpus it is
+            # inert (byte-identical output) but it must still be the same string.
+            q = _sanitise_query_text(_candidate_query_text("point", r["text"]))
             # The capture leg's EXACT call shape (``_fts_rows``,
             # extractor_v2.py:2958-3031): include_terminal=False for the point
             # leg, _record_reads=False, the read-path valid-time selection OFF
