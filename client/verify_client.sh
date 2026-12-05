@@ -7,6 +7,9 @@
 #      (rejects package-form leaks like tortoise/projection/__init__.py and
 #      ANY new engine module — not just a flat-module denylist)
 #   1. import tortoise.mcp_client works (driver present)
+#   1b. the DECLARED transport can DRIVE the driver — its `Auth` pairs with the fork
+#      the INSTALLED fastmcp validates against, the credential reaches the wire, and
+#      the transport reaches a socket (`client/verify_client_transport.py`, #15310)
 #   2. import tortoise.sdk / tortoise.projection RAISES ImportError (no engine)
 #   3. pip list carries NO engine deps (falkordb / falkordblite / numpy /
 #      scipy / fastapi) — direct OR installed

@@ -8,8 +8,9 @@
 this dist's driver silently incompatible and **every** leg green: the transport
 moved from `httpx` v0 to `httpx2` (a separate distribution whose `Auth` base is
 a DIFFERENT class), and the driver's provider inherited from the old one — so
-every MCP call raised `TypeError: Invalid "auth" argument` before a request left
-the process.
+every MCP call failed with `RuntimeError: Client failed to connect: Invalid
+"auth" argument` (fastmcp wraps the transport's `TypeError`) before a request
+left the process.
 
 WHAT IT ASSERTS, and why each arm can actually fail:
 
@@ -31,9 +32,17 @@ WHAT IT ASSERTS, and why each arm can actually fail:
      `AttributeError: 'dict' object has no attribute 'model_dump'` for a
      `client_info` dict (mcp 2.x calls `.model_dump()`; mcp 1.x tolerated the
      dict). Neither reaches the socket, which is what a connection failure proves.
+  4. THE WIRE — the provider actually ATTACHES the resolved credential to the
+     request. Arms 1-3 grade the provider and the transport path, but none of them
+     observes a credential leaving the process, so a `_client()` that dropped
+     `auth=provider` passed all three while sending NO credential on every real call
+     (measured: that mutant was green through arm 3). This arm points the endpoint at
+     a socket this script binds and grades the bytes that arrive.
 
-No server is started: the client extra deliberately ships no server support, and
-every one of these failures happens before the first byte is sent.
+No SERVER is started: the client extra deliberately ships no server support, so
+arms 1-3 fail before the first byte is sent. Arm 4 is the deliberate exception and
+it IS the point — its only listener is a bare socket this script owns, standing in
+for a server solely to observe the credential ON the wire.
 """
 from __future__ import annotations
 

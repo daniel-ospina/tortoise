@@ -306,9 +306,13 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 # `docs/architecture/11609-STRUCTURAL-BLOCKERS.md`, and `tortoise/mcp_client.py:973`
 # (`fastmcp-slim==3.4.6`) — plus a stale CITATION in `.github/dependabot.yml`, which
 # pointed at a comment that no longer said what it quoted (that one this guard cannot
-# see; it scans literals). Historical records (`CHANGELOG.md`, `docs/plans/*`) are
-# deliberately NOT scanned — they record what a PAST release pinned, which stays true
-# of that release.
+# see; it scans literals). `CHANGELOG.md` and `docs/plans/*` are deliberately NOT in
+# the scan set — but NOT because they are all historical: a changelog entry legitimately
+# NAMES versions ("bumped `fastmcp` from A to B"), which is a record of a change, not a
+# restatement of the current pin, and scanning for a literal cannot tell the two apart.
+# The exception that proves the rule is a `[Unreleased]` bullet asserting the CURRENT
+# tree's pin as policy — one such sentence existed in `CHANGELOG.md`'s thin-client entry
+# and was hand-corrected in this PR (#15310), because no scan covers it.
 #
 # `tortoise/mcp_client.py` is in the scan set because it was the REAL MISS: it is the
 # module this guard's rationale is about, and it is the one file the first cut of this
