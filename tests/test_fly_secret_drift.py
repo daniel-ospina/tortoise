@@ -3047,28 +3047,61 @@ def _called_name(func: ast.expr) -> str | None:
     return None
 
 
+def _definition_time_names(tree: ast.AST) -> set[int]:
+    """Ids of nodes evaluated while a DEFINITION is being built, not on a decision.
+
+    A decorator argument (`@deco(_embedder_warmup_enabled())`), a parameter default
+    (`def g(x=_embedder_warmup_enabled())`) and a class base
+    (`class C(_embedder_warmup_enabled())`) all CALL the reader, and none of them
+    branches on it — the definition is constructed either way. Their nearest
+    enclosing STATEMENT is the `def`/`class` itself, so the bare-expression rule in
+    `_reader_call_lines` does not see them (#15344 review round 4).
+    """
+    marked: set[int] = set()
+    for node in ast.walk(tree):
+        groups: list[list[ast.expr | None]] = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            groups = [list(node.decorator_list), list(node.args.defaults),
+                      list(node.args.kw_defaults)]
+        elif isinstance(node, ast.ClassDef):
+            groups = [list(node.decorator_list), list(node.bases)]
+        elif isinstance(node, ast.Lambda):
+            groups = [list(node.args.defaults), list(node.args.kw_defaults)]
+        for group in groups:
+            for entry in group:
+                if entry is not None:
+                    marked.update(id(child) for child in ast.walk(entry))
+    return marked
+
+
 def _reader_call_lines(source: str) -> set[int]:
     """1-based lines on which *source* **DECIDES** with the warm-up flag reader.
 
     A call BY BARE OR DOTTED NAME (`_embedder_warmup_enabled()`, `self.…()`), in a
-    DECIDING position: the call must not be the whole of a bare expression
-    statement. `if not _embedder_warmup_enabled():`, `x = _embedder_warmup_enabled()`
-    and `return _embedder_warmup_enabled()` decide; `_logger.debug("gate=%r",
-    _embedder_warmup_enabled())`, `print(…)` and a decorator argument only REPORT the
-    flag — the Python twin of the diagnostic `echo` that the round-2 review measured
+    DECIDING position. `if not _embedder_warmup_enabled():`,
+    `x = _embedder_warmup_enabled()` and `return _embedder_warmup_enabled()` decide.
+    These only REPORT it and are excluded: a bare call statement
+    (`_logger.debug("gate=%r", _embedder_warmup_enabled())`, `print(…)`) and a
+    definition-time call (a decorator argument, a parameter default, a class base)
+    — the Python twins of the diagnostic `echo` the round-2 review measured
     (#15344), and the reason a cite left pointing at a freshly added log line stays
     green otherwise.
 
     Residual, stated: an aliased or `getattr` dispatch is not recognised, so such a
     cite over-blocks (fail-CLOSED — it reports "no call" about code that does read
-    the flag); and a call in a deciding position that still only reports (e.g. a
-    logging factory returning a value an `if` ignores) is not distinguishable here.
+    the flag); a call in a deciding position that still only reports (a logging
+    factory returning a value an `if` ignores) is not distinguishable here; and a
+    reader CALLED INSIDE A LAMBDA BODY (`h = lambda: _embedder_warmup_enabled()`)
+    counts, because its nearest statement is the assignment.
     """
     tree = ast.parse(source)
     parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    definition_time = _definition_time_names(tree)
     lines: set[int] = set()
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and _called_name(node.func) == _WARMUP_READER):
+            continue
+        if id(node) in definition_time:
             continue
         stmt: ast.AST | None = node
         while stmt is not None and not isinstance(stmt, ast.stmt):
@@ -3086,17 +3119,26 @@ def _deciding_shell_lines(lines: list[str]) -> str:
 
     A comment that spells the variable and a diagnostic `echo`/`printf` that prints
     it are the same shape #15335 is about: they NAME the flag without reading it to
-    decide anything. Measured (`#15344` review rounds 1-2): the comment line at
-    `entrypoint.sh:428` and the diagnostic `echo` at `:446` each satisfied the needle
-    while gating nothing. Both are dropped here, also behind `command`/`builtin`/
-    `exec` and a path prefix.
+    decide anything. Measured (`#15344` review rounds 1-3): the comment line at
+    `entrypoint.sh:428`, the diagnostic `echo` at `:446` and print verbs behind
+    `command`/`builtin`/`exec`/a path each satisfied the needle while gating
+    nothing. Dropped here: comment lines, and a print at LINE START, optionally
+    behind leading `NAME=value` assignments, a wrapper (`command`, `builtin`,
+    `exec`, `sudo`, `env`, `nohup`, `nice`, `time`) and ANY path prefix.
+
+    Residual, stated: a print that is not at line start (`… && echo …`,
+    `if …; then echo …; fi`, `{ echo …; }`) or that is a different command
+    (`cat <<< "$NAME"`, `logger "$NAME"`) still satisfies the needle — the arm has
+    no shell parser, and no cited line is one of those today.
     """
+    _print_verb = (
+        r"\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+        r"(?:(?:command|builtin|exec|sudo|env|nohup|nice|time)\s+)*"
+        r"(?:/?[\w.-]+/)*(?:echo|printf)\b"
+    )
     return "\n".join(
         ln for ln in lines
-        if not ln.lstrip().startswith("#")
-        and not re.match(
-            r"\s*(?:(?:command|builtin|exec|/usr/bin/|/bin/)\s*)?(?:echo|printf)\b", ln
-        )
+        if not ln.lstrip().startswith("#") and not re.match(_print_verb, ln)
     )
 
 
@@ -3213,6 +3255,13 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines("from m import _embedder_warmup_enabled\n") == set()
     assert _reader_call_lines('_w = _embedder_warmup_enabled\n_w()\n') == set()
     assert _reader_call_lines("getattr(m, '_embedder_warmup_enabled')()\n") == set()
+    # …definition-time calls do not branch on it either (#15344 round 4): a decorator
+    # argument, a parameter default and a class base all run while the definition is
+    # BUILT. Residual the docstring states: a lambda BODY does count.
+    assert _reader_call_lines("@deco(_embedder_warmup_enabled())\ndef g():\n    pass\n") == set()
+    assert _reader_call_lines("def g(x=_embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("class C(_embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("h = lambda: _embedder_warmup_enabled()\n") == {1}
     # (2) The shell rule: comments and print verbs decide nothing, the assignment
     # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature.
     shell_span = [
@@ -3220,17 +3269,32 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         '    echo "skipped (TORTOISE_EMBEDDER_WARMUP=${TORTOISE_EMBEDDER_WARMUP})"',
         '    command printf "%s" "$TORTOISE_EMBEDDER_WARMUP"',
         '    /bin/echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    /usr/local/bin/echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    sudo echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    FOO=1 echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    builtin echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    local _flag="${TORTOISE_EMBEDDER_WARMUP:-}"',
         '    case "${_flag,,}" in',
     ]
     deciding = _deciding_shell_lines(shell_span)
-    assert deciding.splitlines() == shell_span[5:]
+    assert deciding.splitlines() == shell_span[8:]
     assert "TORTOISE_EMBEDDER_WARMUP" in deciding
-    # A span of comments and prints alone carries NO read: that is the hole the two
-    # review rounds measured, and it must stay shut.
-    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:5])
+    # A span of comments and prints alone carries NO read: that is the hole the review
+    # rounds measured, and it must stay shut.
+    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:8])
     assert _deciding_shell_lines(shell_span[:1]) == ""
+    # The RESIDUAL boundary, pinned so the published claim cannot drift from the code:
+    # a print that is not at line start, or a different command, still counts.
+    for not_at_line_start in (
+        '    [ -n "$X" ] && echo "TORTOISE_EMBEDDER_WARMUP"',
+        '    if true; then echo "TORTOISE_EMBEDDER_WARMUP"; fi',
+        '    cat <<< "TORTOISE_EMBEDDER_WARMUP"',
+        '    logger "TORTOISE_EMBEDDER_WARMUP"',
+    ):
+        assert "TORTOISE_EMBEDDER_WARMUP" in _deciding_shell_lines([not_at_line_start]), (
+            "the residual this arm states has changed: an in-line print now decides, so "
+            "the runbook sentence and the docstring must be updated with it"
+        )
 
 
 def test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers():
