@@ -37,9 +37,9 @@
 
 | reader | what it reads | why this plan's differs |
 |---|---|---|
-| `tortoise/projection/__init__.py:22427-22445` (embedded composite repair) | `_row[0]` label + field names from the `_row[1]`/`_row[2]` entries, **exact** membership | **cannot** tell VECTOR from FULLTEXT — it reads column 2 only for field NAMES (via `index_catalogue_has_field`), never for its type values |
-| `tortoise/hosted_backup.py:2763` `_index_has_is_operator()` | `_row[1]`, **exact field name, never substring** (its docstring: substring *"would also match an unrelated property such as `is_operator_flag`"*) | needs no type discrimination |
-| `tests/test_indexes.py:95-101` `_range_indexes()` | normalizes **both** 3.x flat rows and 4.x dict rows to `{label: {field: [types]}}` | test-only; the 3.x path is unreachable here (see the gate below) |
+| `tortoise/projection/__init__.py:22427-22450` (embedded composite repair) | `_row[0]` label + field names from the `_row[1]`/`_row[2]` entries, **exact** membership | **cannot** tell VECTOR from FULLTEXT — it reads column 2 only for field NAMES (via `index_catalogue_has_field`), never for its type values |
+| `tortoise/hosted_backup.py:2763` `_index_has_is_operator()` | `_row[1]`'s props **and `_row[2]`'s keys** — `index_catalogue_has_field` → `indexed_field_names` extends from `kinds` when it is a dict (`index_catalogue.py:101,114-115`) — **exact field name, never substring** (its docstring: substring *"would also match an unrelated property such as `is_operator_flag`"*) | needs no type discrimination |
+| `tests/test_indexes.py:95-111` `_range_indexes()` | normalizes **both** 3.x flat rows and 4.x dict rows to `{label: {field: [types]}}` | test-only; the 3.x path is unreachable here (see the gate below) |
 | `tests/test_divergence_conformance.py:133-146` | a second copy of the above | test-only |
 | **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | among the readers **in this table** it is the only one that decides VECTOR vs FULLTEXT on one field; the two test helpers above pass `types` through into `{field: [types]}` and ask only membership questions about a single kind |
 

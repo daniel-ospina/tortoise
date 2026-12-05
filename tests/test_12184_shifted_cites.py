@@ -397,13 +397,18 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # 2763 (the only `def`; `:2826`/`:2851` are call sites). The document's row and this token
     # move TOGETHER, so a re-point of one alone reds the other arm.
     (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
-    # ⛔ The other two rows of that plan's reader table were re-pointed in the same correction
-    # (main's `#15352` series moved `projection/__init__.py` and `test_indexes.py` too). This
-    # file's rule — "every re-point carries a content pin" — applies to them as well, and the
-    # table above is exactly where they would rot silently otherwise.
-    (_PLAN_4997, "tortoise/projection/__init__.py:22427-22445", _PROJ_INIT, 22427,
+    # ⛔ The other two rows of that plan's reader table were re-pointed in the same correction.
+    # ⚠️ NOT because a commit moved those files — `git diff --stat <merge-base> HEAD --
+    # tortoise/projection/__init__.py tests/test_indexes.py` is EMPTY in this PR's window, and no
+    # `#15352` commit touches either (measured 2026-12-05; an earlier revision of this comment
+    # claimed the series "moved" them, which the measurement refutes). The cites were stale from
+    # AUTHORING — `:22445` stopped five lines before the `index_catalogue_has_field(` call it
+    # names, and `95-101` ended mid-comment in a 95-111 function. This file's rule — "every
+    # re-point carries a content pin" — applies to them as well, and the table above is exactly
+    # where they would rot silently otherwise.
+    (_PLAN_4997, "tortoise/projection/__init__.py:22427-22450", _PROJ_INIT, 22427,
      "# ── Embedded repair: drop stale composite Point indexes (#522) ──"),
-    (_PLAN_4997, "tests/test_indexes.py:95-101", _TEST_INDEXES, 95,
+    (_PLAN_4997, "tests/test_indexes.py:95-111", _TEST_INDEXES, 95,
      "def _range_indexes(proj):"),
     # --- docs/evidence/13083-capability-census/README.md — the PROBE's two `file:line` cites.
     # ⛔ Added 2026-11-23: deleting the census document rewrote `probe_shape_bytes.py`'s docstring,

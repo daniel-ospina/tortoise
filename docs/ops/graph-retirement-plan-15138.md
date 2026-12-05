@@ -73,10 +73,14 @@ tool: PR `#15141`.
 >
 > **Live state measured the same day** (`docs/evidence/15138-live-door-matrix-20261205/`):
 > the meter reads **334 MB** against a **153 MB** hard stop on the plan the `402`
-> payload names (`Builder`), so the tenant is 2.2× the 153 MB hard stop; ⚠️ **the
-> `pro` in the same bundle's `tortoise_check_connection` payload is a DIFFERENT
-> dimension** — it is that call's `points` resource `tier`, not this hard stop's plan,
-> so §9.2 records the split rather than reconciling it; the REST points door and the MCP `items=` ingest arm are **refused**
+> payload names (`Builder`), so the tenant is 2.2× the 153 MB hard stop; ⛔ **`pro` is
+> NOT a second tier** — it is the internal key of the SAME tier (`pricing.py:105`,
+> `"pro": "Builder"`; `allowance_gate._plan_phrase` renders `limits["tier"]` through
+> the display-name map into the `402`'s "on the Builder plan", #4336), and
+> `tortoise_check_connection` reports that same `tier` field (`sdk.py:53271`). What
+> differs is the RESOURCE each payload carries — that call's `plan` block is `points`
+> (40,622 / 100,000), the `402`'s is `graph_storage` (334 / 153) — so read the two as
+> two resources on ONE tier, never as two plan names; the REST points door and the MCP `items=` ingest arm are **refused**
 > (`402` / `-32006`); the MCP point-create door is **served with the derived-cache fold
 > declined** (`#13829` — verified as: the four probe writes added **0** to the projection, while
 > `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
@@ -936,7 +940,7 @@ plan can execute.
 |---|---|---|
 | meter reading the gate refuses on | **334 MB** | the `402` payload's `used` (§9.3) |
 | hard stop on the tier the payload names (`Builder`) | **153 MB** (1.5 × the 102 MB cap) | same payload's `limit`; `allowance_gate.HARD_STOP_MULTIPLE` |
-| ⛔ the bundle's OTHER payload names a different tier | **`pro`** (`tortoise_check_connection`) vs **`Builder`** (the `402`) | **named, not reconciled** — the two payloads describe different resources (`points` vs `graph_storage`), and nothing here establishes which plan name is current on this org. Same discipline as the 81-vs-86 MB and 28,842-vs-214,810 rows. |
+| ⛔ the bundle's OTHER payload is a DIFFERENT **resource**, not a different tier | **`pro`** (`tortoise_check_connection`) vs **`Builder`** (the `402`) | **one tier, two resources** — `pro` is the internal identifier whose display name is `Builder` (`pricing.py:105`; `_plan_phrase`, #4336), and both payloads carry the same `limits["tier"]` (`sdk.py:53271`). The numbers differ because `account.plan` is the `points` resource (40,622 / 100,000) and the `402`'s block is `graph_storage` (334 / 153). Named, not reconciled: nothing here claims the `points` allowance and the 153 MB hard stop are one quantity. |
 | store total, five namespaces | **415 MB** | owner-measured in-app 2026-12-04/05 |
 | store-minus-meter gap | **81 MB** (415 − 334) | arithmetic over the two rows above |
 | the namespace with **no control-plane row** | **86 MB** (in-app read) | `org_{org}`, invisible to `_sweep_graph_list`, hence to the meter **and** the dump (§1.1) |
