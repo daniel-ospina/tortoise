@@ -12402,12 +12402,20 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # deploy — so the gate no longer preceded the ship and every guard was green.
     # Two edits, but a real fail-open of the declared threat surface.
     # A comment mentioning the deploy is NOT the deploy, so comment lines are
-    # stripped before matching.
+    # stripped before matching. ⚠️ The match is NORMALISED (#15312 review round
+    # 11): a shell line-continuation (`flyctl \` + newline + `deploy …`) or a
+    # doubled space is the SAME deploy, and matching the literal contiguous
+    # string made a wrapped deploy INVISIBLE — so a later step that merely echoed
+    # the command became the "the deploy", the gate was ordered against it, and
+    # the real deploy shipped from above the gate. Neither edit opens it alone
+    # (a wrap with no second mention fails CLOSED; a second mention with the
+    # deploy unwrapped is caught), but both are ordinary edits.
     def _deploy_lines(run: object) -> list[str]:
+        joined = re.sub(r"\\\n", " ", str(run))
         return [
             line
-            for line in str(run).splitlines()
-            if "flyctl deploy" in line.split("#", 1)[0]
+            for line in joined.splitlines()
+            if re.search(r"flyctl\s+deploy", line.split("#", 1)[0])
         ]
 
     deploys = {
@@ -12431,17 +12439,18 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "and a step there merely MENTIONING `flyctl deploy` satisfied the old "
         "in-job ordering check while the real deploy ran unguarded"
     )
-    assert len(deploy_at) == 1, (
-        f"expected exactly one `flyctl deploy` step in {deploy_job!r} to order "
-        f"against, found {len(deploy_at)}"
-    )
+    # ⛔ Precede EVERY deploy step, not just the one we happened to match: with a
+    # single-index check, a wrapped real deploy plus any later step echoing the
+    # command left the gate AFTER the ship and every assertion green (#15312
+    # review round 11). Requiring all of them makes a second mention harmless
+    # when it sits below the gate, and a genuine bypass when it sits above.
     parity_at = steps.index(step)
-    assert parity_at < deploy_at[0], (
-        f"the parity gate is step {parity_at} but `flyctl deploy` is step "
-        f"{deploy_at[0]} of {job_name!r} — the gate runs AFTER the image it is "
-        "supposed to protect, so a drifted requirements.txt SHIPS and the red "
+    assert all(parity_at < index for index in deploy_at), (
+        f"the parity gate is step {parity_at} but `flyctl deploy` runs at step(s) "
+        f"{sorted(deploy_at)} of {job_name!r} — the gate runs AFTER the image it "
+        "is supposed to protect, so a drifted requirements.txt SHIPS and the red "
         "lands after the fact (#15312's shape). Move the `id: parity` step "
-        "above the deploy step"
+        "above every deploy step"
     )
 
 
