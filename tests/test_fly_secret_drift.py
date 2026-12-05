@@ -3070,10 +3070,12 @@ def _definition_time_names(tree: ast.AST) -> set[int]:
     (`def g(x=_embedder_warmup_enabled())`), an ANNOTATION or return type
     (`def g(x: …()) -> …()`), a class base (`class C(_embedder_warmup_enabled())`)
     and a class keyword (`class C(metaclass=…())`) all CALL the reader, and none of
-    them branches on it — the definition is constructed either way. Their nearest
-    enclosing STATEMENT is the `def`/`class` itself, so the bare-expression rule in
-    `_reader_call_lines` does not see them (#15344 review rounds 4-5): the category
-    is the definition's OWN evaluation, not three named syntax slots.
+    them branches on it — the definition is constructed either way. The bare-expression
+    rule in `_reader_call_lines` cannot carry this category: a `def`/`class` call's
+    nearest statement IS the definition, which the rule does not drop, and for a
+    LAMBDA default or an annotated assignment the nearest statement is a plain
+    assignment, which the rule would count as a decision. The category is therefore
+    marked EXPLICITLY BY NODE, not inferred from position (#15344 review rounds 4-6).
     """
     marked: set[int] = set()
     for node in ast.walk(tree):
@@ -3572,6 +3574,17 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines("f = lambda x=_embedder_warmup_enabled(): x\n") == set()
     assert _reader_call_lines("def g(*a: _embedder_warmup_enabled()):\n    pass\n") == set()
     assert _reader_call_lines("def g(**kw: _embedder_warmup_enabled()):\n    pass\n") == set()
+    # …one case per PUBLISHED SLOT, not one per branch: six of the slots below were
+    # deletable from `_definition_time_names` with the whole file green, and deleting
+    # one fails OPEN (the form becomes a deciding read) -- the defect class this PR
+    # exists to close (#15344 review round 6).
+    assert _reader_call_lines("def g(*, x=_embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("f = lambda *, x=_embedder_warmup_enabled(): x\n") == set()
+    assert _reader_call_lines("def g(*, x: _embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("def g(x: _embedder_warmup_enabled(), /):\n    pass\n") == set()
+    assert _reader_call_lines("@deco(_embedder_warmup_enabled())\nclass C:\n    pass\n") == set()
+    assert _reader_call_lines("async def g(x=_embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("async def g() -> _embedder_warmup_enabled():\n    pass\n") == set()
     # (2) The shell rule: comments and print verbs decide nothing, the assignment
     # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature. The two
     # halves are SEPARATE lists, so the assertion below selects the retained rows by
@@ -3708,8 +3721,16 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _flag_read_call_lines(
         'return env_flag(True, "TORTOISE_EMBEDDER_WARMUP")\n'
     ) == set()
+    # the all-keyword form is caught by the "no positional arguments" guard, so it
+    # pins THAT, not the keyword rule: a call that HAS a first positional which is not
+    # the name is what discriminates the published "a name passed by KEYWORD is not
+    # read" (#15344 review round 6 -- this case was previously cited for the wrong rule).
     assert _flag_read_call_lines(
         'return env_flag(default=True, name="TORTOISE_EMBEDDER_WARMUP")\n'
+    ) == set()
+    assert _flag_read_call_lines(
+        'return env_flag("TORTOISE_EMBEDDING_MODEL_REQUIRED", '
+        'name="TORTOISE_EMBEDDER_WARMUP")\n'
     ) == set()
 
     # …and `env_flag` is accepted on any receiver SHAPE, not just a plain name:
