@@ -154,6 +154,7 @@ def _run_scan(
     before: str = "",
     same_range: bool = False,
     delete_only: bool = False,
+    rewind: bool = False,
     stub_output: str = "2 commits scanned.\nno leaks found\n",
     stub_rc: int = 0,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], str, str]:
@@ -169,6 +170,11 @@ def _run_scan(
     first, second = build(repo)
     base = second if same_range else (base or first)
     head = second if same_range else (head or second)
+    if rewind:
+        # A REWIND force-push: `before` is a DESCENDANT of the pushed commit, so it resolves
+        # perfectly (that is what keeps the unreachable-`before` arm out of the picture) while
+        # `before..SHA` is legitimately 0 commits.
+        before, head = second, first
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -291,6 +297,27 @@ _SCAN_CASES = [
         dict(fails=False, output=("is unreachable",), gitleaks_ran=True, range_="tip"),
         id="force-pushed-before-degrades-to-tip",
     ),
+    # ⛔ A REWIND FORCE-PUSH (#15287 review, P1). The second arm of the same problem, and the
+    # one the unreachable-`before` degradation does NOT cover: a force-push that resets `main`
+    # back to an ancestor leaves `before` perfectly REACHABLE (the discarded commit is usually
+    # held by a tag or another branch), so the degradation is skipped, `before..SHA` is
+    # legitimately 0 commits, and the empty-range refusal REDDED `main` for a force-push nobody
+    # can clear — a green-gate problem in the opposite direction. The refusal is therefore
+    # EVENT-AWARE: degrade on `push` (the pushed commit is always in the clone), keep it on
+    # `pull_request` (the base is fixed by the event, so a silent downgrade would change what
+    # was asked for — `empty-range-refused` above is that other half).
+    # Mutation pinned: restore the unconditional `exit 1` and this case exits 1 having scanned
+    # nothing.
+    pytest.param(
+        dict(event="push", rewind=True, stub_output="1 commits scanned.\n"),
+        dict(
+            fails=False,
+            output=("rewind force-push", "scanned 1 commit(s)"),
+            gitleaks_ran=True,
+            range_="tip-first",
+        ),
+        id="rewind-force-push-degrades-to-tip",
+    ),
 ]
 
 
@@ -315,6 +342,9 @@ def test_the_scan_step_reports_only_what_it_actually_scanned(
         assert f"--log-opts={first}..{second}" in argv[0], argv[0]
     elif expect["range_"] == "tip":
         assert f"--log-opts=-1 {second}" in argv[0], argv[0]
+    elif expect["range_"] == "tip-first":
+        # The REWIND form: the pushed commit is the ANCESTOR, so the tip scan must name it.
+        assert f"--log-opts=-1 {first}" in argv[0], argv[0]
 
 
 # ── the `S` band: every selected id exists, is live, and fires ────────────────────────────

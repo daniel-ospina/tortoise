@@ -245,8 +245,28 @@ jobs:
           if [ "$revision_range" = 1 ]; then
             commits=$(git rev-list --count "${range}")
             if [ "$commits" -lt 1 ]; then
-              echo "::error::range ${range} is empty (0 commits) — a green result here would be meaningless"
-              exit 1
+              # ⛔ A REWIND FORCE-PUSH IS THE SECOND ARM OF THE FORCE-PUSH PROBLEM, and the
+              #   unreachable-`before` degradation above does NOT cover it. A force-push that
+              #   RESETS `main` back to an ancestor leaves `before` perfectly reachable (the
+              #   discarded commit is usually still held by a tag or another branch), so
+              #   `${before}..${SHA}` is legitimately 0 commits — and the unconditional refusal
+              #   below then REDDED `main` for a force-push nobody can clear. Verified by
+              #   executing this body: `EVENT_NAME=push PUSH_BEFORE=<descendant> SHA=<ancestor>`
+              #   gave rc=1 with `rev-list --count` = 0, gitleaks never ran.
+              #   So the refusal is EVENT-AWARE. On `push` the pushed commit is always present in
+              #   the clone, so degrade to the tip form exactly as the unreachable arm does. On
+              #   `pull_request` it stays a refusal: there the base is fixed by the event, so a
+              #   silent downgrade would change what was asked for.
+              if [ "$EVENT_NAME" = "push" ]; then
+                echo "::warning::range ${range} is empty (a rewind force-push?) — scanning the pushed commit only"
+                range="-1 ${SHA}"
+                ends="${SHA}"
+                revision_range=0
+                commits=1
+              else
+                echo "::error::range ${range} is empty (0 commits) — a green result here would be meaningless"
+                exit 1
+              fi
             fi
           fi
 
