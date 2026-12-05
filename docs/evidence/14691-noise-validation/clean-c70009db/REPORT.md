@@ -103,8 +103,9 @@ provider rejected.
   _s4_section_is_content(k, v) ...)` arm (`tortoise/extractor_v2.py:16116-16119`). An empty block records
   a capture whose merge arm did not run, and a merge arm that does not run adds nothing. ⛔ "Did not run"
   is not the same as "returned no content-bearing section": an S4 EXCEPTION leaves the same `{}`
-  (`:16147-16149`, `errors.append("S4 failed: …")` skips the `:16119` assignment), so this run's four
-  empty blocks are characterised as zero-addition only because **no capture here raised** — zero S4
+  (`:16147-16149`, `errors.append("S4 failed: …")` skips the `:16119` assignment), so the four empty
+  blocks in each pass (eight in all) are characterised as zero-addition only because **no capture here
+  raised** — zero S4
   entries in any `result.errors` across all 12. The per-pass SUM is
   **15** and **13**. That sizes the component; nobody has joined it
   to the 37/43, and **no single capture's field reads 15 or 13 in both passes**.
