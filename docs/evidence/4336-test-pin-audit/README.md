@@ -84,9 +84,11 @@ uv run python tools/audit_doc_pins.py --json        # machine-readable
 uv run python tools/audit_doc_pins.py tests/foo.py  # one file
 ```
 
-**Measured population at `ad4cedfb74`:** `763` rows across `154` files; of those, **`360` rows across
+**Measured population at `ad4cedfb74`:** `763` rows across `185` files; of those, **`360` rows across
 `78` files** assert a **document** (`.md`/`.rst`/`.txt`) — the tier this audit classifies — and `403`
-assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`).
+assert **source text** (`.py`/`.sh`/`.yml`), left unclassified below (`unverified`). The file count is
+the tool's own `--by-file` footer rather than a hand tally, so it is reproducible with the command
+below — `--by-file` prints `763 rows across 185 files` at this head.
 
 Two precision passes shrank the population, and both are part of the method rather than a
 correction to it:
