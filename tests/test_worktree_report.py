@@ -319,9 +319,16 @@ def test_a_killed_suite_is_superseded_by_a_green_re_run_of_the_same_command(
     captured evidence (measured on tortoise#10452: 3 killed records from a
     predecessor lane, 5 completed re-runs, verdict still INVALID).
 
-    FAIL-ON: drop `_superseded_by_later_run` and this check returns 1 again;
-    the pair below keeps it from becoming "incomplete records are fine now" —
-    a re-run of a DIFFERENT command supersedes nothing."""
+    FAIL-ON: drop `_superseded_by_later_run` and the PRE-FIX arm below returns 1 again;
+    the pair keeps it from becoming "incomplete records are fine now" — a re-run of a
+    DIFFERENT command supersedes nothing.
+
+    ⛔ TWO ARMS, because the writer changed (#4157). A state written by TODAY's writer never
+    carries both rows in `suites` (the re-run MOVES the killed row to `superseded_suites`,
+    which is the first arm), but a state file written by the PRE-#4157 writer still does —
+    files on disk are never migrated — and `check` must keep grading that shape. The second
+    arm builds that shape directly, so the predicate stays pinned rather than passing for a
+    reason it no longer owns."""
     assert tool(wt, "init").returncode == 0
     assert tool(wt, "run", "--cmd", GREEN).returncode == 0
     state = state_of(wt)
@@ -342,6 +349,17 @@ def test_a_killed_suite_is_superseded_by_a_green_re_run_of_the_same_command(
     assert check.returncode == 0, check.stdout
     assert "suite-incomplete" not in check.stdout
     assert "37 passed" in (wt / REPORT_NAME).read_text(encoding="utf-8")
+
+    # ⛔ THE PRE-FIX STATE SHAPE: both rows in `suites` (what an older writer left on disk).
+    legacy = state_of(wt)
+    killed = dict(legacy["suites"][0], n=99, exit=None)
+    legacy["suites"].insert(0, killed)
+    put_state(wt, legacy)
+    legacy_check = tool(wt, "check")
+    assert legacy_check.returncode == 0, (
+        "a state written before #4157 still holds the killed row AND its later completed "
+        f"re-run in `suites`; `check` must grade it (measured, real tool): {legacy_check.stdout}")
+    assert "suite-incomplete" not in legacy_check.stdout
 
 
 def test_a_corrupt_state_is_reported_not_silently_trusted(wt: Path) -> None:

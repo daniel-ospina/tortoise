@@ -474,7 +474,6 @@ def render(wt: Path, state: dict[str, Any]) -> str:
         out.append("| # | superseded by | exit | finished | command | log (sha256) |")
         out.append("|---|---|---|---|---|---|")
         for suite in superseded:
-            counts = suite.get("counts")
             exit_code = "not finished" if suite.get("exit") is None else str(suite["exit"])
             sha = (suite.get("log_sha256") or "")[:12] or "—"
             out.append(
