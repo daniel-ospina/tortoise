@@ -193,7 +193,8 @@ naturally reach.
 
 1. **The canonical graph is `live-v4` (`g_2b7e4c9d1a6f8035`, namespace
    `org_{org_id}_g_2b7e4c9d1a6f8035`)** — the only graph the record covers (214,810 points;
-   the reading's provenance and its `+4`-row caveat are in §9's opening note)
+   the reading's provenance and its `+4`-row caveat are in the note under the CORRECTED
+   2026-12-05 blockquote at the top of this document)
    and the one every fleet key in use is bound to — and the control plane must **declare
    it** (promote it to `kind='default'`) rather than derive `org_{org_id}`. One name, one
    place, no tenant-data migration, no deletion. ⛔ Corrected 2026-12-05; §9.1 is the
@@ -847,7 +848,8 @@ credential's own `graph_id` or, for an org-wide credential, from the org's
 `default_graph_id`; the event journal carries the FK
 `(org_id, graph_id) → public.graphs (org_id, id)`
 (`supabase/migrations/20261201000001_record_graph_event.sql`); and the measured
-per-graph counts are **214,810 points for `live-v4`** (§9's opening note carries the reading's
+per-graph counts are **214,810 points for `live-v4`** (the note under the CORRECTED 2026-12-05
+blockquote at the top of this document carries the reading's
 provenance and its `+4`-probe-row caveat), 7 for `live-v5`, and **0** for
 `org_{org}`, `team_{org}` and `acl-verify-20261027`. A *fresh* graph therefore has a
 fresh id and **zero** record rows by construction — option (b) "stand up one clean
@@ -984,8 +986,9 @@ not lift a hold on retiring one.
    measures as `403 dashboard_login_disabled` exactly like the key verbs. **Step 0 is exempt and
    blocked separately** — its insurance copy is an in-app `run_backup_sweep`, not a bearer key, and
    what it needs is a box holding the data-plane handle.
-2. **Step 5 (purge) additionally needs the operator/internal key** (`_check_internal` on
-   `POST /v1/internal/backups/purge`) — it is not a tenant credential, by design.
+2. **Step 5 (purge) needs only the operator/internal key** (`_check_internal` on
+   `POST /v1/internal/backups/purge`) — it is not a tenant credential, and the login switch above
+   does not gate it at all, by design.
 3. Then, in order, with the artifacts §4 already specifies:
    Step 0's **insurance copy** (taken *before* the freeze, and UNVERIFIED by design — a dump of a
    moving graph cannot be verified, §4 Step 0) → **freeze** → **declare**
