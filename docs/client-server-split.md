@@ -234,6 +234,7 @@ client/verify_client.sh                         # clean-venv gate
 | `import tortoise.mcp_client` | works |
 | `import tortoise.sdk` / `import tortoise.projection` | raises ImportError |
 | `pip list` | no falkordb / falkordblite / numpy / scipy / fastapi |
+| `client/verify_client.sh` **Gate 1b** — drives the real transport with the declared `fastmcp-slim[client]`: the driver's `Auth` base pairs with the fork that fastmcp builds (`httpx2` on 4.x, `httpx` on 3.x), the credential reaches the wire, and the transport reaches a socket | passes on the pinned dist; fails on a mismatched auth fork (`Invalid "auth" argument`) |
 | Existing suites (`tests/test_mcp_client.py`, `tests/test_tortoise_client.py`) | pass against `tortoise-graph` (unchanged server tree) |
 
 ## 8a. Credentials in a long-lived session — the bridge (#10605)

@@ -301,18 +301,26 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 # ⛔ THE PROTOCOL PIN'S LITERAL LIVES ONCE PER DIST — in the requirement line, where a
 # dependency tool updates it (#15310). These files DESCRIBE the pin to a human or to
 # another automation, so a literal restated here is a copy NO tool updates: the
-# bump that moved the pin left THREE stale prose copies, each stating a version a dist
-# no longer pinned — `client/README.md`, `docs/client-server-split.md` §4 and
-# `docs/architecture/11609-STRUCTURAL-BLOCKERS.md` — plus a stale CITATION in
-# `.github/dependabot.yml`, which pointed at a comment that no longer said what it
-# quoted (that one this guard cannot see; it scans literals). Historical records
-# (`CHANGELOG.md`, `docs/plans/*`) are deliberately NOT scanned — they record what a
-# PAST release pinned, which stays true of that release.
+# bump that moved the pin left FOUR stale prose copies, each stating a version a dist
+# no longer pinned — `client/README.md`, `docs/client-server-split.md` §4,
+# `docs/architecture/11609-STRUCTURAL-BLOCKERS.md`, and `tortoise/mcp_client.py:973`
+# (`fastmcp-slim==3.4.6`) — plus a stale CITATION in `.github/dependabot.yml`, which
+# pointed at a comment that no longer said what it quoted (that one this guard cannot
+# see; it scans literals). Historical records (`CHANGELOG.md`, `docs/plans/*`) are
+# deliberately NOT scanned — they record what a PAST release pinned, which stays true
+# of that release.
+#
+# `tortoise/mcp_client.py` is in the scan set because it was the REAL MISS: it is the
+# module this guard's rationale is about, and it is the one file the first cut of this
+# guard could not see, so its stale copy survived into this branch and had to be fixed
+# by hand (`fc524ff`). A scan set that omits the highest-consequence home is the
+# omission the guard exists to prevent.
 _PIN_PROSE_HOMES = (
     ".github/dependabot.yml",
     "client/README.md",
     "docs/architecture/11609-STRUCTURAL-BLOCKERS.md",
     "docs/client-server-split.md",
+    "tortoise/mcp_client.py",
 )
 _PIN_REQUIREMENT = "client/pyproject.toml"
 # `fastmcp==X.Y.Z`, `fastmcp-slim==X.Y.Z`, `fastmcp-slim[client]==X.Y.Z`. The `==` is
@@ -338,9 +346,13 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
     stale *citation* — text that points at a comment which no longer says what was
     quoted — a restatement that omits `==` ("pins `fastmcp-slim[client]` 4.2.6"), and
-    a restatement in any file outside `_PIN_PROSE_HOMES` (the root `README.md` is one;
-    it was green when measured). All three were real in this change's history, so the
-    scan set is what the rule covers, not proof the tree is free of copies.
+    a restatement in any file outside `_PIN_PROSE_HOMES`. The first was real in this
+    change's history (`.github/dependabot.yml` quoted a comment the bump had rewritten)
+    and is still uncaught, because a literal scan cannot see a citation. The third was
+    also real, in `tortoise/mcp_client.py:973` — that file is now IN the scan set for
+    exactly that reason, so the residual is the files nobody has needed to touch yet,
+    not the one that already went stale. The scan set is what the rule covers; it is
+    not proof the tree is free of copies.
 
     The rule those files must state instead is version-free and NOT an equality
     claim: each dist owns its pin in its own `pyproject.toml`, and the two are not
