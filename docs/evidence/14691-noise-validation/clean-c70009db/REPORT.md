@@ -27,12 +27,13 @@ The previous bundle (`remeasure-0187bd5791/`) could not produce a clean after si
 failed all twelve captures at the model call and its §0.2 concluded *"A clean after run therefore needs
 the extraction credential; nothing in this PR depends on obtaining it."*
 
-That conclusion was drawn from the wrong file. `~/.pi/agent/models.json` stores **env references**
-(`$DEEPSEEK_API_KEY`) for the providers it has a reference for — 5 of its 9 entries on this host, the
-other 4 holding `"apiKey": null`, because pi's registry accepts a `$NAME` interpolation, a literal, or
-a `!command` (`docs/models.md`) and nothing requires every entry to be a reference — and the
-credential itself lives in `~/.pi/agent/auth.json`. `curl` on the value from `auth.json` returns
-**HTTP 200**. So the run was available the whole time, and this bundle is it.
+That conclusion was drawn from the wrong file. `~/.pi/agent/models.json` carries 9 provider entries, of
+which **5 hold an `$NAME` reference** (`zai`, `deepseek`, `qwen-tp`, `moonshot`, `venice`) — the other 4
+(`openrouter` and the three `qwen-token-plan*`) have **no `apiKey` field at all**, only `modelOverrides`,
+because pi's registry accepts a `$NAME` interpolation, a literal, or a `!command` (`docs/models.md:65`)
+and nothing requires every entry to be a reference. The credential itself lives in
+`~/.pi/agent/auth.json`. `curl` on the value from `auth.json` returns **HTTP 200**. So the run was
+available the whole time, and this bundle is it.
 
 The failure mode is worth naming because it will recur: a *string of the right shape in a plausible
 file* was read as *the system's state*. `****_KEY is invalid` in the error message is
@@ -57,21 +58,31 @@ provider rejected.
   (D8: a reconciled total is a product question, not a bundle one). ⛔ **This matters for T1's
   headline ratio — see §1.**
 - ⛔ **"Clean" means every capture LANDED. It does NOT mean the pipeline ran in full, and this bundle
-  is the first to count why.** Every capture's own `result.warnings` carries
-  *"S3 identity partial: the existing-item lookup did not run for N of M candidate(s)"* — in this run
-  **37 of 100** candidates in pass 1 and **43 of 107** in pass 2, i.e. around 40 % of the proposed
-  candidate set never got its existing-item lookup. It is not a defect of this run: the same warning
-  is in all four committed receipts, at 86/246 (root), 67/214 (`before`), 59/172 (partial after). The
-  sentence is emitted at `tortoise/extractor_v2.py:17008-17012`, which also records the one thing this
-  bundle knows about the consequence: a candidate whose lookup was cut may still be folded by S5
-  (`found: true`), which is why it says "did not run", not "was not folded". ⛔ **The CAUSE is not
-  established here.** The code documents a budget that can cut the *trailing* lookup queries — but that
-  comment sits on the sibling `partial` arm (`:17013-17021`), where every candidate's own query ran; for
-  the arm counted above, no cause is stated in the code and none is measured here (§5.7). **So T1's
-  +133 is not attributable to the fold boundary alone: for ~40 % of candidates the lookup that would
-  find the prior did not run.**
-  Neither this bundle nor any of its three predecessors stated that before; §5.7 keeps it in the list
-  of things this run does not explain.
+  is the first to count why.** Each capture's `result.warnings` can carry
+  *"S3 identity partial: the existing-item lookup did not run for N of M candidate(s)"*. In this run that
+  sentence is in **5 of the 6** pass-1 captures (doc-06 carries the SIBLING sentence instead — *"part of
+  the lookup did not run … but every candidate's own query ran"*, i.e. zero unchecked there) and in
+  **all 6** pass-2 captures. Counted over the captures that report it: **37 of 100** candidates in pass 1
+  and **43 of 107** in pass 2. ⛔ So the share is *at least* 37 % of pass 1's candidate set and 40 % of
+  pass 2's — not "40 % of the proposed set" for both, because pass 1's true denominator is larger than
+  100 and is **not recoverable** (the receipt strips `result.identity`). The same warning family is in
+  every committed receipt: 86/246 (root), 67/214 (`before`), 59/172 (partial after, whose 172 covers 9
+  of its 12 captures).
+
+  **Both causes are STATED in the code; the SPLIT between them is what nobody has measured.**
+  (a) The shared `max_queries` budget (default 15) `break`s on exhaustion and the legs are iterated
+  `object → event → point`, so the tail that gets cut is the POINT leg — the dedup one
+  (`tortoise/failure_policy.py:58-64` and `:69-76`; `tortoise/extractor_v2.py:7323-7330`). Measured here:
+  `stats.search_queries` is **15 in all 12 captures**.
+  (b) A candidate the S4 gap reviewer **adds** has no derived query at all, so its identity was never
+  checked (`failure_policy.py:324-331`, `:362-371`). Measured here: `stats.s4_merge.added_by_s4` = **15**
+  in pass 1 and **13** in pass 2 — which bounds that component but has never been joined to the 37/43.
+
+  The consequence is stated at `tortoise/extractor_v2.py:17008-17012`: a candidate whose lookup was cut
+  may still be folded by S5 (`found: true`), which is why the sentence says "did not run", not "was not
+  folded". **So T1's +133 is not attributable to the fold boundary alone: for a large minority of
+  candidates the lookup that would find the prior did not run.** Neither this bundle nor any of its
+  three predecessors surfaced that; §5.7 keeps the unmeasured part in the list.
 
 ## 1. The five, measured
 
@@ -231,20 +242,22 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 2. **That T5's PASS generalises.** 30 rows, one graph, one run — the smallest of the four samples.
    See §2.
 3. **Behaviour or cost on a production-sized graph.** This graph holds 283 Points at the end.
-4. **The D8 non-reconciliation** (three Point totals per window — 133 / 53 / 57 for pass 2): recorded
-   in `t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile`, not resolved here. §1 names how
-   it touches T1's ratio.
+4. **The D8 non-reconciliation** (three Point totals for one window, as `tests.T1.point_totals_do_not_reconcile`
+   names them: `taxonomy_point_delta` **133**, `pointkinds_delta` **104** [event 40 + statement 64],
+   `receipt_reported_points` **53** — and note that the **57** in §1's ratio is a FOURTH quantity, the
+   `points[]` row count, not one of the three): recorded in `t1-t5-score.json`, not resolved here. §1
+   names how it touches T1's ratio.
 5. **`#14910` stages 3–5**, the next consumer of the candidate set.
 6. **The point-leg budget ordering.** `queries_run` hits the `max_queries` ceiling (15) in every
    capture of every run recorded so far, and the legs are iterated `object → event → point`, so the
    point leg only ever gets the remainder. This run does not measure the alternative — that is a
    separate experiment with its own branch and its own fresh graph.
-7. **Why the identity lookup did not run for ~40 % of candidates (§0).** The receipt states the counts
-   and the code states the consequence (a cut candidate may still fold); **no cause is established** —
-   the budget comment in the code belongs to the sibling `partial` arm where every candidate's own query
-   ran. Nobody has measured which budget, how many of those candidates would have folded, or what
-   restoring the lookups would do to T1. **This is the cheapest untested lever in the bundle, and it is
-   upstream of the fold boundary, not downstream of it.**
+7. **The SPLIT between the two stated causes of the un-run identity lookup (§0).** Both are documented
+   in code — the shared `max_queries` budget starving the point leg, and S4-added candidates having no
+   derived query at all — and the receipt carries a figure for the second (`stats.s4_merge.added_by_s4`,
+   15 and 13). Nobody has joined them to the 37/43 counted here, or measured what restoring either would
+   do to T1. **This is the cheapest untested lever in the bundle, and it is upstream of the fold
+   boundary, not downstream of it.**
 
 ## 6. Provenance — what these artifacts do and do not record
 
