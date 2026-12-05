@@ -866,9 +866,9 @@ RETIRED_DRIVEN = (
     # `POST /v1/graphs/{graph_id}/ingest`), so it is in neither `_ENTRY_DECLARATIONS`
     # nor `RETIRED_USE_INSTEAD`, `RETIRED_TOOL_REGISTRY` does not carry it, and there
     # is no #3883 shim spec to answer it. What a migrating caller actually receives is
-    # `Unknown tool: 'tortoise_ingest'` over the MCP transport — which is why this
-    # file's case reds at `out.get("batch_id")` and why it belongs here as a recorded
-    # REFUSAL, not as shim evidence.
+    # `Unknown tool: 'tortoise_ingest'` over the MCP transport — which is why it belongs
+    # here as a recorded REFUSAL, not as shim evidence, and why this file's case pins
+    # that refusal (`test_the_archived_ingest_door_is_REFUSED_not_silently_answered`).
     # Subtracted BY NAME, exactly as the nine above are, rather than allowed through:
     # a name that is neither live nor on this list still reds.
     # Added at #15326 only because the retirement landed on `main` without this row
