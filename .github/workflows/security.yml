@@ -17,11 +17,14 @@
 #                        high-entropy shapes with no provider signature.
 #   dependencies       — a vulnerable dependency merged in a PR. Measured 2026-12-04 as a
 #                        DEPENDABOT ALERT CENSUS of the shipped requirements.txt (not this
-#                        job's own output): 42 open alerts across 10 packages (pyjwt 15,
-#                        authlib 9, mcp 5, urllib3 3, …), every one of which had reached
-#                        `main` because nothing looked. 40 of those were closed by the
-#                        Dependabot security updates enabled by this PR; the remaining
-#                        class is tracked in #15288.
+#                        job's own output): 42 open alerts across 11 packages (pyjwt 15,
+#                        authlib 9, mcp 5, urllib3 3, …) — 11 and not 10 because `fastmcp`
+#                        and `fastmcp-slim` are two packages to this instrument, carrying the
+#                        same advisory. Every one of those alerts had reached `main` because
+#                        nothing looked. 40 were closed by the security updates enabled by
+#                        this PR; the last 2 (`fastmcp`/`fastmcp-slim`, one advisory) closed
+#                        when `main` took `fastmcp==4.2.6` (#15311) — the scope that was left
+#                        is recorded on #15288.
 #   dependency-audit   — the same class, on a schedule: dependency-review only sees what
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the deployed requirements.txt
@@ -45,9 +48,13 @@
 #   Semgrep / Snyk / Trivy / ZAP. CodeQL (default setup, enabled at the repo level) does
 #   SAST with real dataflow for $0 on a public repo and needs no file; Dependabot alerts
 #   and security updates are enabled at the repo level and open fix PRs on their own —
-#   `.github/dependabot.yml` (added on `main`, #15305) configures only scheduled VERSION
-#   updates, grouped per ecosystem, and does not gate or reach the security-update path;
-#   container scanning and DAST are post-merge concerns with a stable staging target we
+#   `.github/dependabot.yml` (added on `main`, #15306 — not #15305, which closed) groups
+#   scheduled VERSION updates per
+#   ecosystem, and #15328 added grouped SECURITY updates over the same ecosystem families,
+#   so Dependabot's own fix PRs arrive batched rather than one per advisory; none of it
+#   gates anything. (Do not restate this as "only version updates": that was true at
+#   #15305 and stopped being true at #15328.)
+#   Container scanning and DAST are post-merge concerns with a stable staging target we
 #   do not have yet. Adding any of them buys a dashboard, not detection, and buys it
 #   with a second account and a rules file to maintain.
 #
@@ -346,16 +353,20 @@ jobs:
       - name: Audit the deployed requirements
         # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
         # a required check, so it never blocks a merge; it exists to answer "is the
-        # deployed requirements.txt vulnerable TODAY", and the answer at this head is yes:
+        # deployed requirements.txt vulnerable TODAY", and the answer at THIS head is yes:
         # pip-audit reports ONE advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in
-        # 3.4.10 / 4.1.2. The remedy when it reds is to bump the package its own output
-        # names, not to bypass. Deliberately NOT `continue-on-error`: a permanently green
-        # audit of a vulnerable tree is worse than a red one. ⛔ Do not restate the 42-alert
-        # Dependabot census from the header here: that is a different instrument over a
-        # different question (alerts GitHub holds on the manifest), and mixing the two makes
-        # this comment describe an answer this command never produces (the 2026-12-04 review
-        # measured 19 rows / 3 packages from this command on the then-current file, and 1
-        # today).
+        # 3.4.10 / 4.1.2, a MAJOR bump of an exact pin. `main` has since taken
+        # `fastmcp==4.2.6` (#15311), so the first scheduled run after this merges should be
+        # GREEN — and that is the interesting outcome: if it reds, the bump was incomplete
+        # or a new advisory landed, and THIS job is the only thing in the repo that looks.
+        # The remedy is to bump the package its own output names, not to bypass.
+        # Deliberately NOT `continue-on-error`: a permanently green audit of a vulnerable
+        # tree is worse than a red one. ⛔ Do not restate the 42-alert Dependabot census from
+        # the header here: that is a different instrument over a different question (alerts
+        # GitHub holds on the manifest, 11 packages because it counts `fastmcp` and
+        # `fastmcp-slim` separately), and mixing the two makes this comment describe an
+        # answer this command never produces — it reported 19 rows / 3 packages on the
+        # 2026-12-04 file and 1 today.
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
