@@ -197,11 +197,31 @@ _GITLEAKS_STUB = """#!/usr/bin/env bash
 # config", because those three are what the step distinguishes. THE RANGE SCAN is the real run; it
 # keeps whatever STUB_OUTPUT/STUB_RC the case asked for.
 probe=0
-for a in "$@"; do [ "$a" = "--config" ] && probe=1; done
+defaults=1
+for a in "$@"; do
+  if [ "$a" = "--config" ]; then probe=1; defaults=0; fi
+  case "$a" in *"-1 HEAD"*) probe=1 ;; esac
+done
 if [ "$probe" = "1" ]; then
   # WHERE and WHAT was probed, so a test can assert the probe covers the change's own paths.
   if [ -n "${STUB_CANARY_TREE:-}" ]; then
     { printf 'cwd=%s\\n' "$PWD"; find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort; } > "$STUB_CANARY_TREE"
+  fi
+  # THE DEFAULTS BASELINE (`gitleaks git` with NO --config): the step grades it FIRST, because a
+  # shape gitleaks' own global path allowlist covers (images/documents/binaries) cannot be charged
+  # to the base policy. It fires everywhere EXCEPT STUB_DEFAULTS_EXTS.
+  if [ "$defaults" = "1" ]; then
+    found=0
+    for f in $(find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort); do
+      skip=0
+      for e in ${STUB_DEFAULTS_EXTS:-}; do case "$f" in *"$e") skip=1 ;; esac; done
+      [ "$skip" = 1 ] && continue
+      printf 'File:        %s\\n' "$f"
+      found=$((found + 1))
+    done
+    printf 'leaks found: %s\\n' "$found" >&2
+    [ "$found" -gt 0 ] && exit 1
+    exit 0
   fi
   # gitleaks ALSO exits 1 when it cannot LOAD the config (FTL) — the case where rc=1 proves
   # nothing, and only the `leaks found: [1-9]` half separates "fired" from "did not run".
@@ -214,12 +234,18 @@ if [ "$probe" = "1" ]; then
     exit 0
   fi
   # Fire at every probed path, the way a working policy does — except for the directories the case
-  # says the policy allowlists (STUB_CANARY_ALLOWLISTED), which is how a path-scoped policy behaves.
+  # says the policy allowlists (STUB_CANARY_ALLOWLISTED), the extensions it allowlists
+  # (STUB_CANARY_ALLOWED_EXTS), the exact PATHS it allowlists (STUB_CANARY_ALLOWED_FILES — a
+  # file-scoped allowlist, which only an exact-path probe can catch), or the extensions the
+  # DEFAULT config allowlists (STUB_DEFAULTS_EXTS, which a `[extend] useDefault = true` policy
+  # INHERITS — so the config run must skip them exactly as the defaults run does).
   found=0
   for f in $(find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort); do
     skip=0
     for d in ${STUB_CANARY_ALLOWLISTED:-}; do case "$f" in "$d"/*) skip=1 ;; esac; done
     for e in ${STUB_CANARY_ALLOWED_EXTS:-}; do case "$f" in *"$e") skip=1 ;; esac; done
+    for e in ${STUB_DEFAULTS_EXTS:-}; do case "$f" in *"$e") skip=1 ;; esac; done
+    for p in ${STUB_CANARY_ALLOWED_FILES:-}; do [ "$f" = "$p" ] && skip=1; done
     for k in ${STUB_CANARY_BLIND_KINDS:-}; do case "$f" in *"-$k".*) skip=1 ;; esac; done
     [ "$skip" = 1 ] && continue
     printf 'File:        %s\\n' "$f"
@@ -1409,6 +1435,39 @@ def _resolve_event_if(expr: str, event_name: str) -> bool:
     return equal if op == "==" else not equal
 
 
+def _disarming_dependency_review_inputs(inputs: dict) -> list[str]:
+    """The `with:` inputs that turn `dependency-review-action` into a dashboard.
+
+    Each predicate is the documented meaning of the input at v5.0.1, not a spelling guess:
+      * `warn-only` — "this action will always complete with success";
+      * `vulnerability-check: false` — "determine if vulnerability checks should be performed";
+      * `allow-ghsas` — allowlists named advisories, so the finding is suppressed;
+      * `fail-on-severity` — the step sets `high`; `critical` blocks strictly less and `low`/
+        `moderate` more, so anything other than `high` is a different contract than the one the
+        job documents. Values are compared lower-cased because YAML/action inputs are strings.
+    """
+
+    def _falsey(value: object) -> bool:
+        return str(value).strip().strip("'\"").lower() in {"false", "0", "no", "off"}
+
+    disarming: list[str] = []
+    for key, value in inputs.items():
+        normalised = str(value).strip().strip("'\"")
+        if key == "warn-only":
+            off = not _falsey(value)
+        elif key == "vulnerability-check":
+            off = _falsey(value)
+        elif key == "allow-ghsas":
+            off = normalised not in {"", "[]", "null", "~"}
+        elif key == "fail-on-severity":
+            off = normalised.lower() != "high"
+        else:
+            off = False
+        if off:
+            disarming.append(f"{key}: {value}")
+    return disarming
+
+
 def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -> None:
     r"""#15287 review F3: the SUITE pinned the step bodies and nothing pinned the WIRING.
 
@@ -1423,8 +1482,9 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
       1. each gating job is REACHABLE on `pull_request` (its `if:` resolves true there), because
          the baseline's whole value is on the PR path;
       2. no gating job or step carries `continue-on-error`, which turns any red into a green;
-      3. the dependency-review step passes no `warn-only` input, the vendored action's own
-         disarm switch.
+      3. the dependency-review step passes NO input that disarms the vendored action — not only
+         `warn-only`, but `vulnerability-check: false`, `allow-ghsas` and a `fail-on-severity`
+         weaker than the `high` this job documents (see `_disarming_dependency_review_inputs`).
     """
     doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
     jobs = doc.get("jobs") or {}
@@ -1519,11 +1579,23 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
                 f"`jobs.{job_id}` step {name!r} sets `continue-on-error` — a failing gate step "
                 "would report success"
             )
-            if "warn-only" in (step.get("with") or {}):
+            # ⛔ EVERY DISARM SWITCH, NOT JUST `warn-only` (review at 96f0b6ef, P2 — measured).
+            # The arm refused one input while three others disarm the same action just as
+            # completely, and the docstring above claimed the vendored action's disarm switch
+            # (singular), i.e. completeness. At the pinned `actions/dependency-review-action@v5.0.1`
+            # `action.yml` declares `vulnerability-check: "A boolean to determine if vulnerability
+            # checks should be performed"`, `allow-ghsas: "Comma-separated list of allowed GitHub
+            # Advisory IDs"` and `fail-on-severity` (`low|moderate|high|critical`, i.e. anything
+            # below `high` blocks less than this job claims). Measured: a copy of this workflow with
+            # `vulnerability-check: false` on that step left THIS ARM green, and the whole security
+            # suite green — a fully disarmed gate certified by the file built to prove it cannot be
+            # disarmed.
+            disarming = _disarming_dependency_review_inputs(step.get("with") or {})
+            if disarming:
                 raise AssertionError(
-                    f"`jobs.{job_id}` step {name!r} passes the dependency-review action's "
-                    "`warn-only` input, which disarms it: findings are reported and the step "
-                    "still succeeds"
+                    f"`jobs.{job_id}` step {name!r} passes dependency-review input(s) "
+                    f"{disarming}, which disarm the gate (findings reported, step still "
+                    "succeeds). The baseline's blocking half would be decoration."
                 )
 
 
@@ -1792,3 +1864,220 @@ def test_the_scan_never_takes_its_suppressions_from_the_change_it_scans(tmp_path
     assert "--ignore-gitleaks-allow" in flags, (
         "the inline `gitleaks:allow` marker carries weight unless the flag is passed, so a change "
         f"can ship a secret marked allowed. argv: {argv!r}")
+
+
+# ── the probe grades every path the scan reads, and only blames the policy ─────────────
+
+def _repo_with_added_files(
+    tmp_path: Path,
+    name: str,
+    added: list[str],
+    *,
+    base_policy: str | None = None,
+    base_ignore: str | None = None,
+) -> tuple[Path, str, str]:
+    """A repo with a base commit and a HEAD commit that adds `added` (each holding a key)."""
+    case = tmp_path / name
+    repo = case / "repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    staged = ["a.txt"]
+    if base_policy is not None:
+        (repo / ALLOWLIST_NAME).write_text(base_policy, encoding="utf-8")
+        staged.append(ALLOWLIST_NAME)
+    if base_ignore is not None:
+        (repo / IGNORE_NAME).write_text(base_ignore, encoding="utf-8")
+        staged.append(IGNORE_NAME)
+    _git(repo, "add", *staged)
+    _git(repo, "commit", "-qm", "one")
+    base = _git(repo, "rev-parse", "HEAD")
+    for rel in added:
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(AWS_FIXTURE + "\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "two")
+    return repo, base, _git(repo, "rev-parse", "HEAD")
+
+
+def _pr_scan(
+    tmp_path: Path, repo: Path, base: str, head: str, **stub_env: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the scan step for a PR; returns (process, the case dir holding its observations)."""
+    case = tmp_path / f"scan-{abs(hash((base, head, tuple(sorted(stub_env)))))}"
+    case.mkdir(parents=True, exist_ok=True)
+    proc, _lines, _repo, _runner_temp = _scan_once(
+        case,
+        repo,
+        env={
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "PUSH_BEFORE": "",
+            "SHA": head,
+            **stub_env,
+        },
+        policy_log=case / "gitleaks.policy",
+    )
+    return proc, case
+
+
+def test_the_probe_grades_every_path_the_scan_reads(tmp_path: Path) -> None:
+    """#15287 review at 96f0b6ef: four ways the probe stopped grading what the scan reads.
+
+    Each case is a bypass or a false block MEASURED on the base this test replaces, and each
+    reds if its fix is removed:
+
+    1. an ATTACKER-CONTROLLED CAP. The enumeration was capped at 50 paths before the unique-shape
+       reduction, and `git log --name-only` emits in tree order, so the 51st path could be the
+       one that matters. A base policy allowlisting `zzz/` passed a probe that never looked at
+       `zzz/secret.py` while the real scan reported `no leaks found` over a real key there.
+    2. a FILE-SCOPED allowlist. A synthetic sibling probe in the change's directory can never
+       match `paths = ['''^tortoise/config_fixture\\.py$''']`, so the file became a blind spot
+       while the refusal text claimed path allowlists were caught.
+    3. an IMAGE/PDF change FALSE-BLOCKED. `[extend] useDefault = true` merges gitleaks' own global
+       path allowlist (images, documents, binaries), so a probe carrying the change's extension
+       was allowlisted by the DEFAULTS and the step refused a screenshot refresh — the same false
+       block it had already removed once.
+    """
+    # 1. NOTHING BEYOND THE 50TH PATH IS DROPPED. The allowlisted directory sorts last, so a cap
+    #    of 50 cuts it off — which is exactly what the old `awk 'NF && n < 50'` did.
+    many = [f"aaa/f{i:02d}.txt" for i in range(1, 51)] + ["zzz/secret.py"]
+    repo, base, head = _repo_with_added_files(tmp_path, "many", many, base_policy=BASE_CONFIG)
+    proc, case = _pr_scan(tmp_path / "many", repo, base, head, STUB_CANARY_ALLOWLISTED="zzz")
+    tree = (case / "canary.tree").read_text(encoding="utf-8")
+    assert "zzz/" in tree, (
+        "the probe never saw `zzz/secret.py`, the 51st path of the change — the enumeration is "
+        f"capped again, so a policy allowlisting it cannot be graded. probed: {tree!r}"
+    )
+    assert proc.returncode != 0, (
+        "a base policy allowlisting the directory the change's LAST path lands in was accepted; "
+        f"the probe did not look there:\n{proc.stdout}"
+    )
+
+    # 2. A FILE-SCOPED allowlist is graded by an EXACT-PATH probe. `leak.txt` is allowlisted by
+    #    PATH, not by directory or extension, so only a probe AT that path can see the blindness.
+    repo, base, head = _repo_with_added_files(
+        tmp_path, "file-scope", ["leak.txt"], base_policy=BASE_CONFIG
+    )
+    proc, case = _pr_scan(
+        tmp_path / "file-scope", repo, base, head, STUB_CANARY_ALLOWED_FILES="leak.txt"
+    )
+    assert "leak.txt" in (case / "canary.tree").read_text(encoding="utf-8"), (
+        "the probe has no canary AT the changed path, so a file-scoped allowlist can blind the "
+        "scan there with nothing red"
+    )
+    assert proc.returncode != 0, (
+        "a base policy allowlisting the changed file BY PATH was accepted — the scan then reads "
+        f"nothing in the one file this change touched:\n{proc.stdout}"
+    )
+
+    # 3. A DEFAULTED extension is REPORTED, not refused. gitleaks' own defaults allowlist `.png`,
+    #    so no policy can see a secret in one; charging that to the base policy refused every
+    #    screenshot PR once #15291 makes this job required.
+    repo, base, head = _repo_with_added_files(
+        tmp_path, "png", ["docs/screenshot.png"], base_policy=BASE_CONFIG
+    )
+    proc, case = _pr_scan(tmp_path / "png", repo, base, head, STUB_DEFAULTS_EXTS=".png")
+    assert proc.returncode == 0, (
+        "a change touching only an image was REFUSED because gitleaks' own default allowlist "
+        f"covers `.png` — a false block, not a policy verdict:\n{proc.stdout}"
+    )
+    assert "OWN defaults" in proc.stdout, (
+        f"the ungraded shapes were passed silently instead of reported:\n{proc.stdout}"
+    )
+
+
+def test_a_base_ignore_entry_cannot_silence_a_path_this_change_touches(tmp_path: Path) -> None:
+    """#15287 review at 96f0b6ef, P1: a `.gitleaksignore` entry is NOT commit-scoped.
+
+    gitleaks builds `file:rule:line` as the "global fingerprint" and skips a finding whenever it
+    is in the ignore set, whatever commit produced it (`detect/detect.go:712,721`). So an entry
+    PRE-LANDED on the base silences a secret a LATER change introduces at that same
+    file:rule:line — measured on the pinned binary as rc=0 `no leaks found` over a real AWS key.
+    The entry must therefore be honoured only for a path the range does not touch: it describes
+    the file as it stood at the base, which is the rule the policy halves already apply.
+    """
+    # 1. THE ATTACK: an entry naming a path THIS change adds.
+    repo, base, head = _repo_with_added_files(
+        tmp_path,
+        "smuggled-ignore",
+        ["evil/key.py"],
+        base_policy=BASE_CONFIG,
+        base_ignore="evil/key.py:aws-access-token:1\n",
+    )
+    _proc, case = _pr_scan(tmp_path / "smuggled-ignore", repo, base, head)
+    inherited = (case / "runner-temp" / ".gitleaksignore").read_text(encoding="utf-8")
+    assert "evil/key.py" not in inherited, (
+        "the base's `.gitleaksignore` entry for a path THIS change introduces was honoured, so "
+        "the scan would report `no leaks found` over the key that change adds"
+    )
+    assert (case / "runner-temp" / ".gitleaksignore.dropped").read_text(encoding="utf-8").strip(), (
+        "the dropped entry was not recorded, so the run cannot say why a landed suppression "
+        "stopped applying"
+    )
+
+    # 2. THE LEGITIMATE CASE STILL WORKS: an entry for a path this change does NOT touch is a
+    #    standing suppression for a known fixture and must keep suppressing, or every repo that
+    #    ever allowlisted something turns red forever.
+    repo, base, head = _repo_with_added_files(
+        tmp_path,
+        "kept-ignore",
+        ["leak.txt"],
+        base_policy=BASE_CONFIG,
+        base_ignore="fixtures/known-key.txt:aws-access-token:1\n",
+    )
+    _proc, case = _pr_scan(tmp_path / "kept-ignore", repo, base, head)
+    assert "fixtures/known-key.txt" in (case / "runner-temp" / ".gitleaksignore").read_text(
+        encoding="utf-8"
+    ), (
+        "a landed suppression for a file this change does not touch was dropped, so a known "
+        "fixture would red every PR"
+    )
+
+
+def test_the_scheduled_audit_job_cannot_be_deleted() -> None:
+    """#15287 review at 96f0b6ef, P2: `dependency-audit` was graded by NOTHING.
+
+    Measured: truncating the job out of `security.yml` left the whole security suite green (the
+    only thing that noticed was an incidental ubuntu-latest job count in another file, whose own
+    error message prescribes re-deriving the number). The job is the ONE instrument that answers
+    "is the deployed requirements.txt vulnerable TODAY", i.e. after a CVE is disclosed for a
+    dependency that already landed — `dependency-review` cannot see that. A detection that can be
+    deleted with nothing red is the fail-open shape this file exists to prevent.
+    """
+    doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = doc.get("jobs") or {}
+    assert "dependency-audit" in jobs, (
+        "security.yml no longer defines the `dependency-audit` job — the only check that sees a "
+        "CVE disclosed AFTER a dependency landed is gone, and nothing else reds"
+    )
+    job = jobs["dependency-audit"] or {}
+    assert not job.get("continue-on-error"), (
+        "`dependency-audit` sets `continue-on-error` — a vulnerable deployed requirements.txt "
+        "would report success"
+    )
+    # It is SCHEDULE-ONLY on purpose: making it a required PR check would deadlock the queue,
+    # because the job's own `if:` makes it a permanent `skipped` on pull requests.
+    condition = str(job.get("if") or "")
+    assert condition, (
+        "`dependency-audit` has no `if:` — it would then run on `pull_request`, where its "
+        "permanent `skipped` state would deadlock the queue if it were ever made required"
+    )
+    assert "pull_request" not in condition and "schedule" in condition, (
+        f"`dependency-audit`'s `if: {condition}` does not hold it to the schedule; it must stay "
+        "schedule-only"
+    )
+    bodies = "\n".join(str(step.get("run") or "") for step in job.get("steps") or [])
+    assert "pip-audit" in bodies, (
+        "no step of `dependency-audit` runs `pip-audit` — the job exists but audits nothing"
+    )
+    assert "requirements.txt" in bodies, (
+        "`dependency-audit` does not name the DEPLOYED `requirements.txt`, so it audits some "
+        "other manifest and answers a different question"
+    )
+    assert "|| true" not in bodies, (
+        "a `|| true` in `dependency-audit` swallows pip-audit's non-zero exit (it exits 1 on a "
+        "finding), turning the one post-landing detector into a green"
+    )
