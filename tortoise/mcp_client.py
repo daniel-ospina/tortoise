@@ -970,13 +970,16 @@ def _client(provider: _BearerProvider):
     # ⛔ THE AUTH BASE IS CHOSEN BY AN IMPORTABLE-MODULE TEST, SO CHECK THE PAIRING
     # HERE, WHERE fastmcp IS IMPORTED. The module-level `try: import httpx2` picks
     # the base from what is INSTALLED, not from the fastmcp that will VALIDATE it —
-    # and those can disagree: the `tortoise-client` dist pins `fastmcp-slim==3.4.6`
-    # (which uses `httpx`), so a box carrying that dist plus an `httpx2` from
-    # anything else gets `_BearerProvider(httpx2.Auth)` handed to a fastmcp 3
-    # transport, which refuses it at CONNECT with `Invalid "auth" argument` — the
-    # opaque error this provider exists to have removed. Asserting here turns that
-    # into a named, immediate failure at construction. `getattr` on the transport
-    # module reads whichever fork that fastmcp itself imported.
+    # and those can disagree: an installed fastmcp on the 3.x line builds `httpx`
+    # clients, so a box carrying one plus an `httpx2` from any other dependency gets
+    # `_BearerProvider(httpx2.Auth)` handed to a fastmcp 3 transport, which refuses
+    # it at CONNECT with `Invalid "auth" argument` — the opaque error this provider
+    # exists to have removed. Asserting here turns that into a named, immediate
+    # failure at construction. `getattr` on the transport module reads whichever
+    # fork that fastmcp itself imported. (The two dists in this repo are only ever
+    # on different lines for the window in which one bumped family lands as two
+    # Dependabot PRs — #15311 then #15310; the guard is what makes that window
+    # loud instead of silent, and it stays true after they agree again.)
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
     if _transport_httpx is None and _client_httpx.__name__ == "httpx2":
