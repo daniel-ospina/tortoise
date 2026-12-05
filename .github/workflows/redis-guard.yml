@@ -79,8 +79,8 @@ jobs:
     # skipped/neutral as non-red — so this cannot block a contribution from being
     # adopted, it only means it is not auto-checked until a member pushes it.
     # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it, the
-    # `push` runs to main (this workflow's only other trigger) see an empty
-    # `head.repo.full_name` and would skip too, silently disabling this job on main.
+    # `push` and `workflow_dispatch` runs see an empty `head.repo.full_name` and would skip
+    # too, silently disabling this job on main.
     # Pinned by `tests/test_fork_pr_pool_guard.py`.
     if: >-
       github.event_name != 'pull_request' ||

@@ -828,15 +828,19 @@ the manual step above. The drop-in is written on every run either way; the `chow
 `$SERVICE_USER`. A mismatched box is reported and left untouched — assign ownership on purpose as
 step 3, never on a scheduled pass.
 
-**Revert (write it down before step 2).** The same four commands, with the old identity:
+**Revert (write it down before step 2).** The SAME TWO HALVES, reversed — re-pointing the
+unit without handing the directory back leaves the old account unable to start it: the tree is
+`ci-runner`-owned (`_work` at 0700) after the forward step, so the drop-in's own
+`ExecStartPre` would fail as the old user and the unit would not start:
 
 ```bash
 cd /opt/gh-runner-x64          # or /opt/gh-runner-x64-<n> for instance n
 sudo ./svc.sh stop
 sudo ./svc.sh uninstall
 sudo ./svc.sh install <the-old-login-user>   # e.g. the account that ran the pre-#15267 install
+sudo chown -R <the-old-login-user>:<the-old-login-user> /opt/gh-runner-x64   # ownership follows the identity
 sudo systemctl daemon-reload && sudo ./svc.sh start
-tools/install-ci-runner-x64.sh --status      # `user=<the-old-login-user>` is the confirmation
+tools/install-ci-runner-x64.sh --status      # `user=<the-old-login-user>` AND a live unit
 ```
 
 Re-running the installer with `--user <the-old-login-user> --allow-login-user` after that keeps the

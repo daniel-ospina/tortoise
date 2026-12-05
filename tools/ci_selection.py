@@ -6656,7 +6656,7 @@ def fast_matrix_include(shards: list[dict], routing: str | None = None) -> dict:
         # runner classes, which is the failure measured 2026-10-27..30: run
         # `40986603502` (head `5a2ae6aa1`) had `test (i)`, the canary, taken by
         # `pi-runner-vm-5` (ARM64), where the leg's own 27m watchdog fired (job wall 32m12s)
-        # (`docs/ops/ci-runner-x64.md:1014`, `:1055`).
+        # (`docs/ops/ci-runner-x64.md:1018`, `:1059`).
         # A fold gets priority on the nine legs that carry the wall (the fast
         # matrix's 10 shards minus the canary_producer row); the producer
         # stays where the streak expects it. `warn=(i == 0)` keeps ONE annotation for

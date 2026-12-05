@@ -39,8 +39,11 @@ NOT the only way a fork's code can reach a fleet box, and this file must not be 
 saying it is: `python-ci.yml`'s matrix form (`runs-on: ${{ fromJSON(matrix.runner) }}`)
 emits `[self-hosted, self-hosted-x64]` on the pooled rows under `CI_SHARD_ROUTING=pool-split`,
 and a job naming `ubuntu-latest` can be answered by a pool runner through the fallback label.
-Both are governed by `scripts/ci_runner_gate.sh` and the label contract, and `_runs_on_names_pool`
-is a text reader (`"self-hosted" in str(runs_on)`) that cannot see either. Widening this scan to
+The `ubuntu-latest` route is governed by `scripts/ci_runner_gate.sh` and the label contract;
+the split route BYPASSES that gate — the selector emits the pair literally
+(`tools/ci_selection.py`, `SHARD_RUNNER_X64`) and so has no hosted fallback (the runbook says
+the same at its pool-split residual). `_runs_on_names_pool` is a text reader
+(`"self-hosted" in str(runs_on)`) and cannot see either shape. Widening this scan to
 matrix-derived labels is deliberately NOT in this change — it would remove automatic PR checks
 for fork PRs across the whole matrix — and the PR body records that as a follow-up.
 """
