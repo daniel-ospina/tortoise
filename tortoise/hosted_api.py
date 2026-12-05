@@ -51410,18 +51410,26 @@ def _lock_status_block(cfg) -> dict | None:
         #   (1) the internal-key-gated response itself, and
         #   (2) the DR driver's `log "raw status: $(redact_truncate "$STATUS" 600)"`
         #       (`.github/scripts/registry-cron.sh:2070`) — a PUBLIC Actions log on
-        #       this public repo. `lock` is the body's fifth key, so `lock.detail` sits
-        #       at ~char 128, well inside that 600-char window (measured).
+        #       this public repo. `lock` is the body's FIFTH key, so it precedes every
+        #       large block (`per_team`, `graph_totals`, analytics, telemetry) and
+        #       `lock.detail` cannot be pushed out of that window by body size.
+        #       Measured on the real endpoint with `config_error`/`storage_error`
+        #       null: body length 835, `"lock"` at char 103, `"detail"` at 188.
+        #       (The offset is body-state dependent — it moves with the length of a
+        #       non-null `storage_error` — so the invariant to rely on is the KEY
+        #       ORDER, not the literal number.)
         #
         # ⛔ And `redact_error` is MEASURED to leave
         # `/accounts/<32hex>/r2/buckets/<name>/lock` byte-identical
         # (`_redact_message`'s three rules — URI userinfo, a closed file-extension
         # list, `/<...>/{tortoise|data|tmp}` paths — match none of it). What it
-        # actually adds here is a 200-char cap plus the filesystem-path and
-        # URI-userinfo rules. The log's own scrub catches the account id only
-        # incidentally, via its generic 20+-char run rule — the very incidental catch
-        # this PR argues is not a guarantee. So this scrub is defence in depth, NOT
-        # the control: the guarantee is upstream and only upstream, in
+        # actually adds here is the exception-CLASS prefix (`"LockVerificationError: "`,
+        # which is what tells a reader witnessing a public log that this is a lock
+        # failure and not an auth or storage one), a 200-char cap, and the
+        # filesystem-path / URI-userinfo rules. The log's own scrub catches the account
+        # id only incidentally, via its generic 20+-char run rule — the very incidental
+        # catch this PR argues is not a guarantee. So this scrub is defence in depth,
+        # NOT the control: the guarantee is upstream and only upstream, in
         # `hosted_backup.fetch_r2_bucket_lock_rules`.
         out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out

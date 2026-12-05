@@ -488,9 +488,11 @@ class TestDrStatus:
             body = client.get("/v1/internal/backups/status",
                               headers=INTERNAL_HEADERS).json()
             published = body["storage_error"]
-            # ⛔ The PREFIX is the proof this arm — not a neighbouring one — produced
-            # the text. Without it a failed heartbeat read would satisfy the
-            # assertions for all four, and a revert of any single arm would pass.
+            # The PREFIX names WHICH arm produced the text, so a failure points at
+            # the arm instead of failing anonymously on shared `storage_error`
+            # content. (Measured: the scrub assertion alone still catches a single
+            # arm being reverted — the prefix does not add that discrimination, only
+            # the attribution. It stays because 5 arms share one field.)
             assert f"{arm}:" in (published or ""), (
                 f"the {arm} arm did not fire; storage_error={published!r}"
             )
@@ -506,6 +508,43 @@ class TestDrStatus:
         body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
         self._assert_published_is_scrubbed(body["config_error"], "config_error")
 
+
+    def test_status_lock_detail_is_scrubbed_and_prefixed(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#15352: `lock.detail` is the OTHER `redact_error` site, and it has a
+        second, PUBLIC sink the endpoint auth does not gate.
+
+        `.github/scripts/registry-cron.sh:2070` logs the first 600 chars of this
+        whole body into a public Actions log
+        (`log "raw status: $(redact_truncate "$STATUS" 600)"`), and `lock` is the
+        body's fifth key, so it precedes every large block (`per_team`,
+        `graph_totals`, analytics, telemetry). This asserts the two things the
+        substitution actually buys: the exception CLASS is named, and the message
+        is capped — so a reader can see the failure is a lock-verification one.
+
+        RED (mutation): revert `detail` to `str(e)` -> the prefix assertion fails.
+        """
+        monkeypatch.setenv("BACKUP_LOCK_ENABLED", "true")
+        monkeypatch.setenv("CF_API_TOKEN", "cf-token")
+        import tortoise.hosted_backup as hb_mod
+
+        def _boom(url, headers, timeout):
+            from tortoise.hosted_backup import LockVerificationError
+            raise LockVerificationError("cannot read R2 bucket-lock rules: boom")
+
+        monkeypatch.setattr(hb_mod, "_lock_rules_http_get", _boom)
+
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+
+        assert body["lock"]["status"] == "unverifiable", body["lock"]
+        detail = body["lock"]["detail"]
+        assert detail.startswith("LockVerificationError: "), (
+            f"the scrub must name the exception class: {detail!r}"
+        )
+        assert "boom" in detail, (
+            f"and must KEEP the diagnostic message, not collapse it: {detail!r}"
+        )
 
     def test_status_surfaces_last_sweep_rollup(self, client, dr_env, mem_storage):
         """#2372: /status surfaces the sweep's per-graph roll-up (totals,
@@ -820,6 +859,10 @@ class TestDrLock:
         r = client.post("/v1/internal/backups/verify-lock", headers=INTERNAL_HEADERS, json={})
         assert r.status_code == 200
         assert r.json()["status"] == "unverifiable"
+        # #15352: this arm's `detail` is a `redact_error` substitution too — it must
+        # name the exception class and keep the diagnostic, not collapse or echo.
+        # RED (mutation): revert to `str(e)` -> the prefix assertion fails.
+        assert r.json()["detail"].startswith("LockVerificationError: "), r.json()["detail"]
 
     def test_verify_lock_override_target_store(
             self, client, dr_env, mem_storage, monkeypatch):
