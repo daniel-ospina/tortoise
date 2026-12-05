@@ -220,6 +220,24 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
     assert again.json()["created"]["points"] == 0, again.json()["created"]
     assert again.json()["deduped"]["points"] == 1, again.json()["deduped"]
 
+    # ⛔ THE WRITE→READBACK IDENTITY, moved here from the archived door's capstone
+    # case (#15367). `test_13036_capstone_v2.py` drove `tortoise_ingest`, and that
+    # case asserted more than "a receipt came back": the id the receipt named must
+    # be the id the graph HANDS BACK. #14919 deleted the door and #15367 offered two
+    # ways to close the gap — drop the assertion, or carry it to the route. It is
+    # carried, because a receipt that names an id nothing can read is a receipt over
+    # a write that did not land, and no other test on this route reads a written id
+    # back. (This is the route's own reader, not `_data_sdk`, so it also catches a
+    # route that reports the SDK envelope of a DIFFERENT graph than it targeted.)
+    new_id = (body.get("ids") or {}).get("points") or []
+    assert new_id, body
+    sdk = ha._make_sdk(graph_name=f"org_{TEAM}_{CUSTOM_ID}")
+    try:
+        got = sdk.get_entity(new_id[0])
+    finally:
+        sdk.close()
+    assert got.get("id") == new_id[0], got
+
 
 def test_the_route_records_the_r1_point_create_the_door_did(sb, monkeypatch):
     """The archived door recorded a WEIGHTED `point_create` event; so must this.

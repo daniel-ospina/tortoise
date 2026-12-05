@@ -882,11 +882,21 @@ _DRIVEN_BY_TEST = (
     "tortoise_suggest_entry_points", "tortoise_write_question",
     "tortoise_record_decision", "tortoise_link_entities",
     "tortoise_adjust_relationship",
-    # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164): the name was
-    # ARCHIVED, not retired forward, so no #3883 shim answers it and it is neither live
-    # nor in `RETIRED_DRIVEN` — driving it here reddened the accounting gate below on a
-    # name that has no door to drive. Its replacement (the REST ingest route) is measured
-    # in `tests/test_11609_door_retirement.py`.
+    # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164 / #15367): the
+    # name was ARCHIVED, not retired forward, so no #3883 shim answers it and it is
+    # neither live nor in `RETIRED_DRIVEN` — driving it here reddened the accounting
+    # gate below on a name that has no door to drive. It is NOT an `UNDRIVEN` entry
+    # either: `RETIRED_DRIVEN` is only for names the #3883 shim still ANSWERS, and this
+    # door answers a plain-text refusal, so listing it there would assert a shim reply
+    # that does not exist.
+    #
+    # The replacement is measured in TWO places, because the deleted case asserted two
+    # different things: `tests/test_11609_door_retirement.py`
+    # (`TestTheDroppedDoorsDestinationIsMeasured` — the REST route exists, calls the
+    # approved `write_knowledge_batch`, resolves the tenant from the target), and
+    # `tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did`
+    # — which now also reads the created point back by the id the receipt named, the
+    # write→readback identity this file cannot assert without the door.
     "tortoise_approve_merge", "tortoise_update_knowledge",
     "tortoise_supersede_knowledge", "tortoise_delete_knowledge",
     "tortoise_get_historical_knowledge",
@@ -1572,6 +1582,14 @@ class TestWritesAreReadableBack:
                                  "type": "point"})
         assert got.get("id") == out["decision_point_id"], got
 
+    # ⛔ THE `tortoise_ingest` CASE WAS REMOVED HERE (#15367). #14919 archived the
+    # door — `POST /v1/graphs/{graph_id}/ingest` is its destination (#15164) — so
+    # this file cannot drive it: the door answers a `_PlainText` refusal and
+    # `out.get("batch_id")` raised `AttributeError`, red on main since #15164.
+    # The assertion it carried (a real bundle's receipt counted it AND its id is
+    # readable back) did not die with it: it lives on the route's own suite,
+    # `test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did`,
+    # which now reads the created point back by id. #15367 option 2, not option 1.
     def test_mine_from_session_files_a_real_item(self, seeded):
         """The raw-TRANSCRIPT arm is stdio-only BY DESIGN; the `items=` arm is
         the one served over HTTP.
