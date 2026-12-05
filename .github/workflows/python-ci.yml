@@ -1108,7 +1108,7 @@ jobs:
           # prefix then dies `uninstall-no-record-file`, which no retry can clear. See
           # `.github/scripts/pip-wedge.sh` (sibling of `npm-global-wedge.sh`, #10523).
           bash .github/scripts/pip-wedge.sh clear tortoise-graph
-          pip install -e '.[test,embeddings]' uv
+          pip install -c .github/ci-constraints.txt -e '.[test,embeddings]' uv==0.12.3
           # #1917 (CI unblock): some ubuntu-latest runner images ship a stale
           # workspace .venv that uv refuses to touch (uv #13986 / #9423 —
           # "failed to create directory .venv: File exists"), failing every
@@ -2402,7 +2402,7 @@ jobs:
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
       - name: Install package + test extras
-        run: pip install -e '.[test,embeddings]' build==1.6.0
+        run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]' build==1.6.0
         # build pinned (#1929 code-review P2): test_pack_shipping_wheel.py's
         # sdist-rebuild gate uses `python -m build` as its primary builder —
         # the [test] extra does not pull it, and a missing builder would
@@ -2961,7 +2961,7 @@ jobs:
         # [test,embeddings] — NOT just [test]: the pre-cache step imports
         # sentence_transformers (embeddings extra), and create_point calls
         # compute_embedding. Matches the sibling jobs exactly.
-        run: pip install -e '.[test,embeddings]'
+        run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
         # #1005: leaky runners accumulate redislite tempdirs from every failed
         # embedded-redis run — discover() then skips its stale-socket walk
@@ -3243,7 +3243,7 @@ jobs:
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
       - name: Install
-        run: pip install -e '.[test]' falkordblite 2>&1 | tail -2
+        run: pip install -c .github/ci-constraints.txt -e '.[test]' falkordblite 2>&1 | tail -2
       - name: Provision FalkorDB services on ephemeral host ports (#6673)
         # #6673: replaced this job's `services:` block (same mechanics as the
         # fast job). `uri_graph` is set because this job's TORTOISE_DB_URI used
@@ -3520,7 +3520,7 @@ jobs:
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
       - name: Install package + test extras
-        run: pip install -e '.[test,embeddings]'
+        run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
         # #1005: leaky runners accumulate redislite tempdirs from every failed
         # embedded-redis run — discover() then skips its stale-socket walk
@@ -3993,7 +3993,7 @@ jobs:
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
       - name: Install package + test extras
-        run: pip install -e '.[test,embeddings]'
+        run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
       - name: Run the embedded_only marker selection (URI unset — #4164)
         # Deliberately NO TORTOISE_DB_URI (the autouse D-2 skip hook fires
         # when a URI is set and would skip every marked test); CARVE_OUT=1 is
@@ -4835,7 +4835,7 @@ jobs:
         # `[postgres]` is one of the TWO skip causes (the other is the DSN).
         # `[embeddings]`/torch are deliberately absent: this file needs neither
         # (measured — same run, 71s against 204s with the embedder installed).
-        run: pip install -e '.[test,postgres]'
+        run: pip install -c .github/ci-constraints.txt -e '.[test,postgres]'
       - name: Pin the PostgreSQL CLIENT to the servers' major (#12051)
         # ⛔ THE DRILL'S CLIENT VERSION IS PART OF THE ARTIFACT'S CONTRACT.
         # `record_backup.py` resolves `pg_dump`/`pg_restore` from PATH (the

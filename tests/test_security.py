@@ -175,6 +175,30 @@ class TestResolveUnderBase:
         # relative candidate that escapes base when resolved against base's CWD
         assert resolve_under_base("../evil.md", str(base)) is None
 
+    def test_base_itself_is_not_under_base(self, tmp_path):
+        """#15262: the docstring says STRICTLY inside, so the base itself must be
+        refused — ``relative_to`` succeeds for equality, so it used to pass.
+
+        Not a style point: the one destructive consumer
+        (``batch_ingest._discard_staged``) unlinks every child of the resolved
+        directory and then rmdirs it, so a base that resolved as "safe" would
+        have been emptied. Unreachable today only because its caller
+        (``BatchCoordinator.submit``) rejects ``""``/``"."`` — the guard must
+        hold on its own, because `base/.` and `base/..` both resolve TO the base
+        and a caller validating the raw string does not see that.
+        """
+        base = tmp_path / "base"
+        base.mkdir()
+        (base / "keep.md").write_text("x")
+        assert resolve_under_base(str(base), str(base)) is None
+        assert resolve_under_base(str(base / "."), str(base)) is None
+        assert resolve_under_base(str(base / ".." / base.name), str(base)) is None
+        # Non-vacuity in the other direction: a real child still resolves, and a
+        # sibling that merely PREFIXES the base name still does not.
+        assert resolve_under_base(str(base / "keep.md"), str(base)) == \
+            (base / "keep.md").resolve()
+        assert resolve_under_base(str(base) + "_x/keep.md", str(base)) is None
+
 
 # ── ingest_dir_is_safe ─────────────────────────────────────────────────────
 
@@ -200,6 +224,18 @@ class TestIngestDirIsSafe:
         outside.mkdir()
         assert ingest_dir_is_safe(str(inside), str(base)) is True
         assert ingest_dir_is_safe(str(outside), str(base)) is False
+
+    def test_the_base_dir_itself_is_still_walkable(self, tmp_path):
+        """#15262: ``resolve_under_base`` now refuses equality, but THIS guard is
+        READ-only — walking the base cannot escape it, and
+        ``TORTOISE_INGEST_BASE_DIR=X`` + ``ingest_corpus(X)`` is the natural use.
+        Kept green deliberately, so the strict fix does not become a user-facing
+        refusal. The escape legs stay refused."""
+        base = tmp_path / "corpus"
+        base.mkdir()
+        assert ingest_dir_is_safe(str(base), str(base)) is True
+        assert ingest_dir_is_safe(str(base / "."), str(base)) is True
+        assert ingest_dir_is_safe(str(base / ".." / "corpus_x"), str(base)) is False
 
     def test_empty_rejected(self):
         assert ingest_dir_is_safe("", None) is False

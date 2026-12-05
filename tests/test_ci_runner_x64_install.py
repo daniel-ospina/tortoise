@@ -4323,8 +4323,17 @@ _REFUSAL_CITATION_SITES = (".github/workflows/ci.yml", ".github/actionlint.yaml"
 #: Every citation whose target sits AT OR BELOW the insert moved DOWN by 25; the ones above it did
 #: not. Re-derive each from the workflow, never offset the old number by the insert's size.
 _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("python-ci.yml:4838", ("pip install -e '.[test,postgres]'",)),
-    ("python-ci.yml:2957-2964", ("install-cpu-torch", "pip install -e '.[test,embeddings]'")),
+    # #15262: the two install-command needles gained `-c .github/ci-constraints.txt`
+    # (the extras no longer resolve unpinned from PyPI). The numbers did NOT move —
+    # the flag was inserted into each existing line — so this is the needle being
+    # re-read from the live file, exactly as the note above requires. The doc's own
+    # prose (`.[test,postgres]`, `install-cpu-torch` + `.[test,embeddings]`) still
+    # names what it points at.
+    ("python-ci.yml:4838",
+     ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
+    ("python-ci.yml:2957-2964",
+     ("install-cpu-torch",
+      "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
     ("python-ci.yml:4828-4830", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
     ("python-ci.yml:3242", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this

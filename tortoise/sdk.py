@@ -61143,7 +61143,15 @@ class TortoiseSDK:
                     "skipped": 0, "failed": 0, "aborted": 0, "ignored": 0,
                     "errors": [], "by_kind": {}}
         resolved_dir = _os.path.realpath(str(dir_path))
-        if ingest_base is not None and _rub(resolved_dir, ingest_base) is None:
+        # #15262: `allow_base=True` — this is a READ path, and walking the base
+        # directory itself cannot escape it. `resolve_under_base` is STRICT by
+        # default (equality refused) for the DESTRUCTIVE consumers; the same
+        # exception is what keeps `ingest_dir_is_safe` (and the CLI's documented
+        # "no positional arg + TORTOISE_INGEST_BASE_DIR" fallback) working. Two
+        # read doors of one product must not disagree on the same input, and the
+        # refusal below must never claim an escape that did not happen.
+        if ingest_base is not None and _rub(
+                resolved_dir, ingest_base, allow_base=True) is None:
             raise ValueError(
                 f"Unsafe directory {directory!r} — its resolved target "
                 f"{resolved_dir!r} is outside TORTOISE_INGEST_BASE_DIR "

@@ -341,7 +341,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/webhook_delivery.py",
-        "line": "1049",
+        "line": "1068",
         "reader": "_events_head (the subscription head fallback)",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq)",),
         "needs": "aggregate (max)",

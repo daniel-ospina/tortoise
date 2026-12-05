@@ -522,7 +522,12 @@ jobs:
           uv export --frozen --no-dev --no-editable | grep -vE '^#|^\.$' > /tmp/expected-reqs.txt
           grep -vE '^#|^\.$' requirements.txt > /tmp/committed-reqs.txt
           diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      # PINNED to a full commit SHA (superfly/flyctl-actions/setup-flyctl,
+      # v1 / master head at the time of writing, same sha as
+      # availability-watchdog.yml): this job's NEXT steps bind the production Fly
+      # org token and every provider secret, and a mutable branch would let the
+      # action's owner change the code that runs beside them (#15262).
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
       - name: Verify secrets exist
         id: verify-secrets
         # #4334: every secret is bound in `env:` and referenced as a QUOTED
