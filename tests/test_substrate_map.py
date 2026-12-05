@@ -2422,6 +2422,21 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     ("tortoise/sdk.py", 38674, "``:Document`` node).", "`_file_human_approval`'s `:38674`"),
     ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
     ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
+    # ⛔ THE `mcp_server.py` PAIR, added by `#15326` (review round 3, P2). The two
+    # rows above grade this copy's `sdk.py`/`live.py` addresses; the `:Document`
+    # retirement pair beside them was UNGRADED, and that is not a hypothetical: it
+    # was stale at `#15109`, and stale AGAIN at `#15326` (the merges between that
+    # cut and its head moved both anchors by one line, so the pair is `:4560` /
+    # `:4668`). Measured, not assumed: reverting ONLY the docstring's `:4668` back
+    # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
+    # at 64 passed — the exact stale state this commit repairs, green, because
+    # `test_12184_shifted_cites` grades the DOCUMENT's copy and nothing graded
+    # this one. Both statements occur exactly once in this docstring.
+    ("tortoise/mcp_server.py", 4560,
+     '# prop named "error" must not suppress the onboarding observation.',
+     "`mcp_server.py:4560` is the"),
+    ("tortoise/mcp_server.py", 4668, "D10 retires :Document —",
+     "`tortoise/mcp_server.py:4668`"),
 )
 
 
