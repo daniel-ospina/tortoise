@@ -176,8 +176,11 @@ version: 1
 # `manifest-integrity` drift the registration repairs) — the verb
 # packs seven shards at 794.4 s (a, e, g, h, i, k, l) and five at 794.5 s (b, c, d, f, j), so
 # `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 795.5 s (a, h, i, j, k, l) and six at 795.6 s (b, c, d, e, f, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -213,10 +216,23 @@ version: 1
 # OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
 # graded sentence above — measured here, not read off another tree — while `six at 793.7 /
 # six at 793.8` is the split at `82abff1638` (and unchanged
+# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
+# ⛔ AT `#15284`'S HEAD THIS DELTA IS TWO FILES: `tests/test_pip_constraints_gate.py` (the drift
+# gate's own suite) and `tests/test_install_cpu_torch_constraint_15284.py` (the action's merge block,
+# RUN rather than text-scraped), each registered on `core` and each carrying ONE `durations` row at
+# the flat `DEFAULT_FAST_WEIGHT` of `2.0` (`new in …`, because a file a PR ADDS cannot have a junit
+# reading yet — `#3400/#4348`), with nothing retired.
+# Measured: `set(fast_pool(head)) - set(fast_pool(main))` ->
+# `['test_install_cpu_torch_constraint_15284.py', 'test_pip_constraints_gate.py']` and the reverse
+# direction `[]`. That added weight is why the packer moves at this delta at all.
+# ⛔ THE EMISSION IS RE-DERIVED FROM THIS TREE'S OWN POOL rather than carried, and this delta makes
+# the ONE move: `--emit-push-matrix` on THIS tree prints `six at 795.5 / six at 795.6` — measured
+# here, not read off another tree — against `ten at 795.2 / two at 795.3` at `origin/main` at this
+# head. ⛔ BEFORE IT, `six at 793.7 / six at 793.8` is the split at `82abff1638` (and unchanged
 # at `f4e40147fcbb6`, `#15198`'s own parent), which is where `#15198` cut its base. The
 # 6/6 -> 10/2 re-pack is THAT landing's, the step up to `794.1 / 794.0` is `#15214`'s, the one
 # after it to `794.8 / 794.7` is `#15164`'s, and `795.2 / 795.3` is where `#15144` left it —
-# none of the four is this head's.
+# the four of those are not this head's; the +0.3 s step on from it is `#15284`'s.
 # The worst shard sits on the same 27 m
 # watchdog either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
@@ -340,6 +356,9 @@ version: 1
 # they read `seven at 794.4 / five at 794.5` here against `origin/main`'s `nine at 794.3 / three
 # at 794.2` — each measured with the verb rather than one of them restated from the other, and the
 # +0.2 s between them is this delta's added row — and the
+# they read `ten at 795.4 / two at 795.3` here — ONE step past the `ten at 795.2 / two at 795.3`
+# partition `origin/main` emits at this head, both measured with the verb rather than one of them
+# restated from the other, the step being this lane's own added row (`#15284`) — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -666,11 +685,15 @@ version: 1
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
 # ⛔ THE CHAIN BEHIND THIS HEAD'S SPLIT, newest first, each step bound to the landing that took it:
+# `#15284` (this lane) registered `tests/test_pip_constraints_gate.py` on `core` with a `durations`
+# row at the flat default weight, and took the split from `ten at 795.2 / two at 795.3` to
+# `ten at 795.4 / two at 795.3`, which is what this block's graded clause states; before it
 # `#15144`'s landing (`4926b9f369f51`, `#15163`) registered the
 # `tests/test_15144_filing_discipline.py` row in `durations` (`sdk`, at the default weight) and
 # took the split from `ten at 794.8 / two at 794.7` to
 # `ten at 795.2 / two at 795.3` AT ITS OWN LANDING — a reading of that revision, not of this one,
 # and the graded clause above states this head's emission instead; before it
+# `ten at 795.2 / two at 795.3`; before it
 # `#15164` (`6524b41a38c0a`) registered the `tests/test_14919_rest_ingest.py` row in
 # `durations` (`api`) and took the split from `ten at 794.1 / two at 794.0` to
 # `ten at 794.8 / two at 794.7`; before it
@@ -703,6 +726,9 @@ version: 1
 # `main` to `nine at 794.3 / three at 794.2` — that `#15330` step did not re-emit this block, which
 # is why `main` carried the old figures until this delta restated both sides — and this delta then
 # takes it to the graded clause's split (the last six stated
+# `794.8 / 794.7` at `6524b41a38c0a`, `795.2 / 795.3` from `4926b9f369f51` through `origin/main` at
+# this head, and `795.4 / 795.3` at `#15284`'s head (this tree) (the last six
+# stated
 # once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
@@ -710,7 +736,10 @@ version: 1
 # what that tree emits (measured: SIX shards at `792.7`, SIX at `792.8`) — the same
 # bound-to-its-revision rule is why that pair is corrected rather than carried. The worst shard
 # stayed at 27 m across all of them, which is why the watchdog moved for none.
-# ⛔ NO MOVE HAPPENS AT THIS DELTA: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
+# ⛔ ONE MOVE HAPPENS AT THIS DELTA, AND IT IS THIS LANE'S OWN ROW: from `795.2 / 795.3` at
+# `origin/main` at this head to `795.4 / 795.3` here, because the `#15284` gate test file adds a
+# `2.0` `durations` row on `core`. ⛔ Everything below is the history the block inherited, and NONE
+# of it happens at this delta: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
 # landing (`ea5ba926f28a`, which added `tests/test_15170_record_tenant_count.py` on `core` with no
 # `durations` row); the `793.9 / 794.0` -> `794.1 / 794.0` step is `#15214`'s (`adab217981017`,
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
@@ -720,6 +749,8 @@ version: 1
 # `origin/main` DO NOT emit the same partition — `#15330`'s deletion moved `main` off `795.2 / 795.3`
 # and this delta moves it again — so the two sides are stated ONCE each, in the head-delta clause
 # and the re-derived sentence above, rather than folded into one figure.
+# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`, which is the partition
+# `origin/main` still emits at this head — the re-derived sentence above states that once.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED ROWS either: `_row_claims` does read them (the
 # files are named in the graded clause), but `_carry_row_claims` reads a weight only in its OWN
 # spelling — the `carry`-run form the `tests/test_14371_offline_embed_json.py` sentence below uses —
@@ -8111,6 +8142,19 @@ surfaces:
   # (scratch trees; the live I1 read is injected) — it pins
   # tools/mergify_config_guard.py, which `core` runs on engine-wide changes.
   - test_mergify_config_guard.py
+  # #15284 review round 2 (P2): the pip-constraint drift gate. Hermetic (scratch
+  # repo trees; the committed tree is one of the arms) — it pins
+  # `.github/scripts/pip-constraints-check.py`, which `manifest-integrity` runs on
+  # every diff, and it is the file that makes that gate's fail-closed arms refuse
+  # a mutation instead of only being exercised by hand in a PR description.
+  - test_pip_constraints_gate.py
+  # #15284: the `install-cpu-torch` action WRITES `PIP_CONSTRAINT`, and the fix for the floated
+  # `fastapi`/`opentelemetry-api` pair depends on that write MERGING the workflow's file instead of
+  # replacing it. This pins the merge by RUNNING the action's own block (parsed from the YAML, never
+  # text-scraped): the inherited pins survive, three consecutive invocations are byte-identical with
+  # one `torch==` line, and an unreadable inherited path exits 1 leaving no output.
+  # Hermetic: bash, `tmp_path`, one YAML parse — no DB, no network, no key, no torch install.
+  - test_install_cpu_torch_constraint_15284.py
   - test_drift_guard.py  # #4174: the branch-drift gate must FETCH before it measures (a stale `origin/main` is not a pass) and must fail on a conflict-free revert, reporting paths + line counts
   # #4503: dual-registered -- the file also pins the EP edge-flush /
   # rebuild behaviour of `tortoise/ep.py` + the projection replay
@@ -14478,8 +14522,8 @@ carve_out:
 # WHY THE FIX IS HERE AND NOT IN THE WORKFLOW: the tier-2 PR legs are URI-EMPTY
 # (present and empty, never unset) BY DESIGN — both the URI and EXPECT_URI are
 # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape (it
-# arms only when full==true, where both are set; python-ci.yml:600-602 and
-# 1367-1368, epic #1647 Task 9 + cycle-6 P2-8), so 'provision the URI' is a
+# arms only when full==true, where both are set; python-ci.yml:1254-1255 — the
+# tier-2 branch that empties both — epic #1647 Task 9 + cycle-6 P2-8), so 'provision the URI' is a
 # reversal of a recorded decision, not a fix. A file that cannot collect in a
 # URI-less leg must therefore not be handed to one — the exact MIRROR of
 # `carve_out` above, which excludes files that cannot run in a URI-SET leg.
@@ -14494,7 +14538,7 @@ carve_out:
 # The derivation is BEHAVIOURAL, not syntactic. It runs the failing CI command
 # itself — `pytest --collect-only` over the candidate modules with the leg's own
 # environment shape (`TORTOISE_DB_URI` PRESENT AND EMPTY, not removed; see
-# python-ci.yml:606-624 and :671) — and takes "this module produced no nodeids"
+# python-ci.yml:1254-1255) — and takes "this module produced no nodeids"
 # as the rule. Four review cycles tried a static predicate (module `if`s, alias
 # renames, local wrappers, class bodies, decorators, lambdas, `**kwargs`
 # forwarding, constructed env names, transitive helpers, default arguments,
@@ -16149,6 +16193,8 @@ durations:
   test_onboarding_variants.py: 1.3  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 1.0
   test_operator_source_unit.py: 0.1
   test_pair_label_runner.py: 0.1  # ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 0.3
+  test_pip_constraints_gate.py: 2.0  # new in #15284 (review round 2, P2). The row must EXIST, not merely default ("a default is not a reading"): the `core` surface row above puts the file in `fast_pool()`, and `--integrity` stays green either way (the 0.90 coverage RATIO has headroom), so only this row records the weight. The flat `DEFAULT_FAST_WEIGHT` is deliberate and correct for a file a PR ADDS — the refresher samples push-to-main junit sweeps, so there is no CI reading yet (`#3400/#4348`); `tools/ci_timing.py --refresh-durations` replaces it from the first sweep that includes the file. The file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, so a later edit cannot drop this row silently. What the weight covers, hermetically (no DB, no network, no docker — every case builds a `tmp_path` repo tree and drives `.github/scripts/pip-constraints-check.py::main` in-process): the eleven fail-closed arms of the pip-constraint drift gate — a range pin, a duplicate, an empty file, a missing file, a pin disagreeing with `requirements.txt`, one disagreeing with `uv.lock` IN ISOLATION, a package the lock does not carry, an export COMMENTED OUT (the round-1 false pass the old whole-file substring test returned OK on), an export demoted to one step, a shadowing second top-level `env:`, a declared workflow that is missing, a decoy VALUE (`.bak`, and an absolute path into another tree), and a JOB- and a STEP-scoped `PIP_CONSTRAINT` override — plus the positive arms (the committed tree passes as shipped; the gate's declared population equals the workflows that actually export the file; both accepted spellings pass, including the accepted value re-stated at a narrower scope, which is the false-block half of the override arms).
+  test_install_cpu_torch_constraint_15284.py: 2.0  # new in #15284 (review round 3). The action's constraint merge was correct and pinned by NOTHING — its own comment names the failure mode (`the inherited pins would vanish with every check green`), so this suite runs the block out of the action's parsed YAML: inherited pins survive, three re-entries are byte-identical with exactly one `torch==` line, an unreadable inherited path exits 1 and writes no output. Hermetic: bash + `tmp_path`, no network, no torch install. Flat `2.0` like its sibling above (`#3400/#4348`: a file a PR ADDS has no junit reading yet).
   test_pipeline_cli.py: 0.1
   test_probe_json_mode.py: 0.1
   test_reader_prerendered.py: 0.1  # ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 0.7

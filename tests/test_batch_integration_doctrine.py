@@ -594,13 +594,13 @@ nailed: a count recorded when a check landed, and never re-derived after the nex
 
 **The `7fb722a9a` review's P2 is recorded as MEASURED FALSE, not "fixed".** It reported that
 ``ci-introduced-failure`` and ``DEFERRABLE_LEGS`` "do not exist" and that the leg-table pointer is out
-of range, measured against a ``python-ci.yml`` of **3791** lines. At this head that file is **4622**
+of range, measured against a ``python-ci.yml`` of **3791** lines. At this head that file is **5840**
 lines and every clause of the doctrine holds: the job is declared at
-``.github/workflows/python-ci.yml:4292`` (``if: always()``, ``actions: read``, ``GH_TOKEN``, and
+``.github/workflows/python-ci.yml:5397`` (``if: always()``, ``actions: read``, ``GH_TOKEN``, and
 "Reading the run's jobs and their step logs is the whole requirement"), it is in ``python-ci-gate``'s
-``needs:`` (:4411) and in the gate's own ``LEGS_FILE`` table (:4496), ``DEFERRABLE_LEGS`` is declared
-at :4435 (and ``changes`` is not in it), and the ``changes`` row the guard cites is :4484 (the
-leg table's ``cat > "$LEGS_FILE" <<'LEGS'`` opener is :4483). Deleting those needles would have made
+``needs:`` (:5629) and in the gate's own ``LEGS_FILE`` table (the
+``cat > "$LEGS_FILE" <<'LEGS'`` opener is :5701), ``DEFERRABLE_LEGS`` is declared at :5653 (and
+``changes`` is not in it), and the ``changes`` row the guard cites is :5702. Deleting those needles would have made
 the partition claim false —
 the defect the list was added to fix. A stale checkout, not a defect in the document.
 **The surviving CLASS — and it is the reason #10434 exists.** Earlier rounds named a
@@ -664,7 +664,7 @@ count-agnostic. Name a lane:
 
 (CI is unaffected: the `test` job runs `core`/`tier1` under the COMPUTED lane —
 `TORTOISE_DB_URI` only on the full/push arm, `TORTOISE_TEST_CARVE_OUT=1` with no URI
-on every PR run (`.github/workflows/python-ci.yml:1013-1034`, wired at `:1537-1542`) —
+on every PR run (`.github/workflows/python-ci.yml:1244-1275`, wired at `:1537-1542`) —
 so this module must stay lane-agnostic: no DB, no URI, no graph. A docs-only PR is
 `full=false`, i.e. this file's own load-bearing `tier1` run is URI-less.)
 
@@ -3856,7 +3856,7 @@ def test_the_unreproduced_gate_legs_are_named() -> None:
         )
 
     # `changes` is the diff SELECTOR: a non-deferrable row of the gate's own leg
-    # table (`.github/workflows/python-ci.yml:4484` — the row itself; `:4483` is the
+    # table (`.github/workflows/python-ci.yml:5702` — the row itself; `:5701` is the
     # `cat > "$LEGS_FILE" <<'LEGS'` opener — not in `DEFERRABLE_LEGS`), and the one leg
     # whose failure makes every other leg skip — the selection a batch's pytest run cannot
     # exercise (#10400 P3). It is argued in its own sentences, so it is pinned in the bullet.
