@@ -11813,8 +11813,9 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # (`uv lock --check`, then `uv export --frozen --no-dev --no-editable`, then a
 # diff against the committed file).
 #
-# ⛔ THAT GATE RUNS ON `push: branches: [main]` ONLY — it is not a
-# `pull_request` trigger. So a PR that moves a pin in the GENERATED file while
+# ⛔ THAT GATE RUNS ON `push: branches: [main]` AND `workflow_dispatch` — it has
+# NO `pull_request` trigger, which is the fact that matters here. So a PR that
+# moves a pin in the GENERATED file while
 # leaving `uv.lock` (the source of truth) behind is GREEN on the PR and RED on
 # `main`, where it blocks the hosted deploy. #15312 was exactly that shape at
 # head 07ff06578754: Dependabot bumped `exceptiongroup` 1.3.1 -> 1.3.2 in
@@ -11933,12 +11934,15 @@ _GATE_UV_PIN = re.compile(
 # still reads `0.12.3` — do not repeat a hand-measured "~2 lines" here.) 2000 is
 # ~9.9x the span, so ordinary comment growth cannot trip it.
 # ⛔ Re-measure with THAT recipe, never by eye, and never quote a
-# start-of-action → start-of-value distance: it is a different quantity (**165**
-# on this file, from the `astral-sh/setup-uv` token to the value's first
+# start-of-action → start-of-value distance: it is a different quantity (**242**
+# on this file, from the `astral-sh/setup-uv` token to the VALUE's first
 # character) and it drifts with the `with:` block's indentation, so it answers a
-# question nobody is asking. (The figure here read 242 until #15312's round 3
-# re-measured it; no recipe printed 242, which is the drift this line warns
-# about.) Quoting one is how this comment shipped four wrong numbers in
+# question nobody is asking. ⚠️ Measure the value, not the first occurrence of
+# its text: the step's own prose mentions `0.12.3` **165** chars in, so
+# `w.index("0.12.3")` measures the COMMENT and reads 165 (#15312's round 3
+# shipped exactly that and had to be corrected). Recipe:
+#     len(w[i:w.index("'0.12.3'", i)]) + 1   # i = w.index("astral-sh/setup-uv")
+# Quoting one is how this comment shipped four wrong numbers in
 # the cycle that added it.
 # The gate's own normalisation, as ONE restatement that the premise grades. ⛔ Do
 # not add a second literal copy of this grep: `_GATE_STRIP` was one, survived the
@@ -12102,7 +12106,18 @@ def _gate_facts(
                 global_options.append(" ".join(pieces))
             continue
         name = requirement.partition("==")[0].strip()
-        current = requirement
+        version = requirement.partition("==")[2].strip()
+        # ⛔ The COMMENT OWNER is the parsed `name==version`, NOT the raw
+        # re-joined requirement text (#15312 review round 3, measured). Keying on
+        # the raw line made a pure-spacing change (`email-validator ==2.3.0` vs
+        # `email-validator==2.3.0`) report TWO drift lines on every pin that
+        # carries a `    # via` line — all 86 pins in this file — which
+        # contradicts residual (3) ("the TOKEN TEXT … are compared; the spacing
+        # is not") and is the false block this file refuses to create. The pins
+        # arm already keys on `name`, so the two arms now agree on what
+        # identifies a requirement; variants stay distinct because their marker
+        # text lives in the version.
+        current = f"{name}=={version}"
         requirements.setdefault(name, []).append(
             (
                 requirement.partition("==")[2].strip(),
@@ -12223,6 +12238,53 @@ def _run_parity_cmd(
         f"with its source of truth. {hint}\nstderr tail:\n{proc.stderr[-2000:]}"
     )
     return proc
+
+
+def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
+    """The gate's FAILING is a fact about the STEP, not about its text.
+
+    Every premise above (and the uv-pin assert) is a `re.search` over the
+    workflow's TEXT, so all of them stay true if the step is neutered: measured,
+    adding `continue-on-error: true` under `id: parity`, and separately
+    `if: false`, returns all five premises `True` and `pin: 0.12.3` while the
+    step can no longer fail the deploy. That is the SAME no-op-gate class the
+    `diff -u` premise exists for — reached by a one-line wrap edit instead of a
+    deletion (#15312 review round 3).
+
+    ⛔ The JOB's own `if:` is deliberately NOT asserted against: `deploy-api`
+    legitimately gates on `needs.packaging-smoke.result`, so refusing a job-level
+    `if:` would false-block a correct workflow. Only `continue-on-error` is
+    refused at job level, because it silences the step wherever it sits.
+    """
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    found = [
+        (job_name, job, step)
+        for job_name, job in (workflow.get("jobs") or {}).items()
+        for step in (job.get("steps") or [])
+        if step.get("id") == "parity"
+    ]
+    assert len(found) == 1, (
+        f"expected exactly one step with `id: parity`, found {len(found)} — the "
+        "parity gate can no longer be located, so whether it can fail is "
+        "unmeasured (this is a refusal, not a pass)"
+    )
+    job_name, job, step = found[0]
+    assert "continue-on-error" not in step, (
+        "the `parity` step carries `continue-on-error` — every command premise "
+        "above stays TRUE while the step can no longer fail the deploy, so the "
+        "gate is inert and requirements.txt can drift from uv.lock again "
+        "(#15312's shape)"
+    )
+    assert "if" not in step, (
+        "the `parity` step carries an `if:` — the step is SKIPPED on the "
+        "condition it names, and every text premise above still passes, so the "
+        "gate can be switched off without deleting a line of it"
+    )
+    assert "continue-on-error" not in job, (
+        f"the `parity` step's job ({job_name!r}) carries `continue-on-error` — "
+        "that silences every step in it, including the parity gate, while all "
+        "of the text premises above stay TRUE"
+    )
 
 
 def _gate_uv_pin(workflow: str) -> str | None:
