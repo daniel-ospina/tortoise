@@ -7752,6 +7752,26 @@ def test_docker_is_never_granted_implicitly_and_says_so_when_it_is(tmp_path: Pat
         f"--allow-docker must state the cost, not just the flag: {asked.stderr}"
     )
 
+    # ⛔ AND THE GRANT PATH ITSELF, which a dry run never reaches. `ensure_service_user` is
+    # skipped entirely under `--dry-run`, so neither assertion above can see an unconditional
+    # `usermod` INSIDE it — the very edit that would grant root-equivalence to every fleet box.
+    # Measured, which is why these two arms exist: making that `usermod` unconditional left the
+    # WHOLE installer suite green (109 passed). The warning and the grant are different lines in
+    # different functions, so a test that reads only stderr tests only the warning.
+    real = _run("--count", "1", "--fallback", "off", env=env)
+    assert real.returncode == 0, real.stderr
+    real_log = (tmp_path / "sudo.log").read_text()
+    assert "usermod -aG docker" not in real_log, (
+        f"the docker group must never be granted without --allow-docker:\n{real_log}"
+    )
+
+    asked_real = _run("--count", "1", "--fallback", "off", "--allow-docker", env=env)
+    assert asked_real.returncode == 0, asked_real.stderr
+    asked_log = (tmp_path / "sudo.log").read_text()
+    assert "usermod -aG docker ci-runner" in asked_log, (
+        f"--allow-docker must actually JOIN the group, not merely warn about it:\n{asked_log}"
+    )
+
 
 def test_a_dry_run_reports_the_identity_and_mutates_nothing(tmp_path: Path):
     """`--dry-run` answers "which account will serve here" and creates NOTHING.
