@@ -26,7 +26,7 @@ revocation are control-plane writes, and §9.3 **measured** `PATCH`/`DELETE /v1/
 `POST /v1/graphs/{id}/promote` answering `403 dashboard_login_disabled`; the Step 3 revocation is
 `DELETE /v1/team/keys/{id}`, which §9.3 did **not** probe (it probed the *mint*, `POST /v1/team/keys`)
 — it is `403` **by code, not by measurement** (`revoke_api_key` → the same gated
-`get_current_org_session`, `hosted_api.py:22614`). The **Step 0 insurance copy is a different
+`get_current_org_session`, `hosted_api.py:22615`). The **Step 0 insurance copy is a different
 blocker entirely**: it is an in-app `run_backup_sweep(db=…, registry=…, storage=…, config=…)` call
 (§4 Step 0), not a bearer key and not a control-plane write, so no `dashboard_key_login` flip makes
 it runnable — it needs a box holding the data-plane handle. §9.4's switch gates the first group;
@@ -751,7 +751,7 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
 - **Row 3's measurement disagrees with the document that establishes which graph row 3 IS,
   by 5,413 Points like for like (4,294 non-operator + 1,119 operators), and no reading in this
   bundle establishes which of several explanations happened.**
-  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:212-214`) already records
+  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:224-226`) already records
   that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
   retired without retiring the graph — and `#15138` comment `7398446108` measures the recreation at
   **38,168 nodes / 11,331 Points / 71 MB** (posted 2026-12-04T01:58:59Z; the text is dated 2026-12-03,
@@ -839,7 +839,7 @@ lane or operator reads first. Evidence, with verbatim payloads and a re-run reci
 
 `live-v4` = graph id `g_2b7e4c9d1a6f8035`, namespace
 `org_{org_id}_g_2b7e4c9d1a6f8035`, whose projection is 293 MB of a 415 MB store, and which is
-metered at **334 MB against a 153 MB hard stop** (1.5 × the 102 MB tier cap) — 334 MB is the
+metered at **334 MB against a 153 MB hard stop** (1.5 × the 102 MB tier cap), where “metered” is the `402` payload's `used` — a different counter from the 293 MB the graph occupies in the store (§9.2 keeps both).
 
 **Why (a) and why not (b), in one paragraph.** The record is keyed
 `(org_id, graph_id)`: `record_writer.record_tenant_for` resolves the tenant from the
@@ -953,8 +953,10 @@ That is `teams.dashboard_key_login = false` on org `3326…`
 (`hosted_api._dashboard_key_login_reason`; the gate is `#1148`'s, applies **only** to
 the key credential, and a session JWT always passes). **No step of §4 below Step 0 can run until it
 is flipped** — not the freeze (Step 1), not the promote (Step 2), not the key revocation (Step 3, which
-needs `keys:manage`), not a tombstone (Step 4), and not the purge (Step 5, which is `_check_internal`
-and needs the operator key regardless).
+needs `keys:manage`), and not a tombstone (Step 4). ⛔ **Step 5 is NOT in that list and this flag does
+not gate it:** `backups_purge` calls `_check_internal(request)` and never resolves
+`get_current_org_session` (`hosted_api.py:52523-52533`), so the purge runs on the operator key with the
+switch still `false`.
 
 **Blocker 2 — the state the plan's own gates hold.**
 `live-v4` is HELD by the owner's 2026-11-07 ruling (`#11469`; §6's row-3 cell) until
@@ -972,7 +974,7 @@ not lift a hold on retiring one.
 | MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: the 4 probe writes added **0** (`total` 28840 → 28842, on writers this lane did not observe) |
 | MCP `tortoise_mine_knowledge_from_session(items=…)` | **refused** `-32006`, the same payload |
 | MCP `tortoise_session_capture(conversation=[…])` | **not refused** — `graph_storage.resources` is `{"points","documents"}`, so this door is not gated by the storage dimension |
-| every lifecycle verb | **403** `dashboard_login_disabled` |
+| the five lifecycle verbs §9.3 probed — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys`, `POST /v1/organizations/{id}/graphs` | **403** `dashboard_login_disabled` |
 
 ### 9.4 The exact unblock (one switch, then §4 runs as written)
 
