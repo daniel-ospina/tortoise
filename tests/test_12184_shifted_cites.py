@@ -240,7 +240,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # redded nothing: its anchors above are token-pinned on `:38320`/`opening :38301`, never on
     # the `:Document` word. The `mcp_server.py` retirement prose cannot move at all
     # (`mcp_server.py` is byte-identical base→head) and was still one low. One row each.
-    (_SUBSTRATE, '`:Document` retirement prose is at `:4667`', _MCP, 4667, "D10 retires :Document"),
+    (_SUBSTRATE, '`:Document` retirement prose is at `:4668`', _MCP, 4668, "D10 retires :Document"),
     # ⛔ RESTORED BY THE `origin/main` `8b19a388` MERGE, re-derived by content at the merged tree.
     # The conflict resolution re-pointed the DOCUMENT's figures and left these rows pointing at the
     # numbers it had just replaced, so the resolution pass dropped them as "gone" — which is exactly
@@ -326,7 +326,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # would have re-staled the cite with nothing red — the exact class this table exists to close,
     # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
     # on the refusal statement the row quotes, re-derived by CONTENT at this head.
-    (_INDEX, "`extractor_v2.py:6049-6050`", "tortoise/extractor_v2.py", 6049,
+    # ⛔ RE-DERIVED AGAIN at #15326: the merges landing between the base that row was cut on and its
+    # head grew `extractor_v2.py` past it, so the refusal sits at `:6161-6162` and
+    # `test_every_pinned_cite_lands_on_the_content_the_document_quotes` redded on EVERY head until
+    # the document above and this row were re-pointed TOGETHER (re-pointing either alone reds the
+    # other arm — the token is what the uniqueness arm matches). Re-derived BY CONTENT
+    # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py` -> 6161), never by
+    # adding an offset.
+    (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
     # mechanical re-cut keyed on the constants (how this file's audit rows were removed on
@@ -434,9 +441,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
     # matches, so re-pointing the document alone reds here (`0x, not 1x`).
-    (_SUBSTRATE, 'mcp_server.py:4559', "tortoise/mcp_server.py", 4559,
+    # ⛔ AND AGAIN at #15326: the merges between that cut and this head moved both anchors by one
+    # line, so the pair is `:4560`/`:4668`. Same re-derivation, same rule — document and row
+    # re-pointed together, by CONTENT.
+    (_SUBSTRATE, 'mcp_server.py:4560', "tortoise/mcp_server.py", 4560,
      '# prop named "error" must not suppress the onboarding observation.'),
-    (_SUBSTRATE, '`:4667`', "tortoise/mcp_server.py", 4667,
+    (_SUBSTRATE, '`:4668`', "tortoise/mcp_server.py", 4668,
      'D10 retires :Document —'),
 )
 
