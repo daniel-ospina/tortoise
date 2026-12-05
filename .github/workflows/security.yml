@@ -291,6 +291,11 @@ jobs:
                 echo "::warning::range ${range} is empty (a rewind force-push?) — scanning the pushed commit only"
                 range="-1 ${SHA}"
                 ends="${SHA}"
+                # ⛔ AND THE BASE GOES WITH IT. On a rewind `before` is a DESCENDANT of the
+                # pushed commit, so its `.gitleaks.toml` POSTDATES the tree being scanned — a
+                # policy from the discarded future, not "the policy before this change".
+                # Clearing it falls back to `${SHA}^`, which is what the unreachable arm gets.
+                base_rev=""
                 revision_range=0
                 commits=1
               else
@@ -364,7 +369,14 @@ jobs:
       # never cut for v5.
       - uses: actions/dependency-review-action@v5.0.1
         with:
-          # HIGH and above blocks. Everything lower is reported in the job summary —
+          # HIGH and above blocks. ⛔ AND EVERYTHING BELOW HIGH IS FILTERED OUT BEFORE ANYTHING IS
+          # RENDERED: v5.0.1 sets `minSeverity = fail-on-severity` and then
+          # `filterChangesBySeverity` (`src/main.ts:151-161`) feeds BOTH the job summary
+          # (`src/main.ts:190` -> `summary.ts:304-306`, which returns early on an empty list) and
+          # the PR comment. So a moderate/low-only change is GREEN and appears NOWHERE in this
+          # job — an earlier draft said "reported in the job summary", which is false. The
+          # instruments that DO surface it are Dependabot alerts and the scheduled
+          # `dependency-audit` below.
           # ⛔ NOT "annotates the PR": in v5.0.1
           # `issueFound` is computed from the already-severity-filtered `vulnerableChanges`, and
           # `src/comment-pr.ts` comments on THREE disjuncts — `comment_summary_in_pr === 'always'`

@@ -125,6 +125,12 @@ description = "anything in this PR is fine"
 paths = ['''leak\\.txt''']
 """
 ALLOWLIST_NAME = ".gitleaks.toml"
+#: The repository's own policy, in the base commit. It is `[extend] useDefault = true` — the shape
+#: that keeps the built-in rule set — so a scanner that silently falls back to defaults OR reads the
+#: change's own bytes is distinguishable from one that applies the base blob.
+BASE_CONFIG = """[extend]
+useDefault = true
+"""
 
 _GITLEAKS_STUB = """#!/usr/bin/env bash
 printf '%s' "${STUB_OUTPUT}"
@@ -132,7 +138,14 @@ printf '%s\\n' "$*" >> "${STUB_ARGV}"
 # WHICH POLICY gitleaks resolved, recorded for the config-provenance case: with a
 # GITLEAKS_CONFIG the real binary reads THAT file; without one it AUTO-LOADS
 # `($PWD)/.gitleaks.toml`, which is the checkout. `NONE` means "built-in defaults".
-if [ -n "${STUB_POLICY:-}" ]; then printf '%s\\n' "${GITLEAKS_CONFIG:-NONE}" > "$STUB_POLICY"; fi
+if [ -n "${STUB_POLICY:-}" ]; then
+  printf '%s\\n' "${GITLEAKS_CONFIG:-NONE}" > "$STUB_POLICY"
+  # ⛔ SCAN-TIME STATE, not post-exit state: the bypass is a config that is LOADABLE WHILE the
+  # binary runs, and a step that moved it afterwards would still look clean to an assertion made
+  # after `subprocess.run` returns.
+  if [ -e "$PWD/${ALLOWLIST_NAME}" ]; then printf 'checkout_config=PRESENT\\n' >> "$STUB_POLICY";
+  else printf 'checkout_config=absent\\n' >> "$STUB_POLICY"; fi
+fi
 exit "${STUB_RC:-0}"
 """
 
@@ -248,6 +261,7 @@ def _run_scan(
             "STUB_ARGV": str(argv_log),
             "STUB_POLICY": str(policy_log),
             "RUNNER_TEMP": str(runner_temp),
+            "ALLOWLIST_NAME": ALLOWLIST_NAME,
         },
     )
     argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.exists() else []
@@ -381,31 +395,69 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
+    if where == "rewind":
+        # A REWIND: the scanned commit is the ANCESTOR, and `before` is the DESCENDANT that was
+        # discarded — which here carries the config. So "the base's policy" would be a policy from
+        # the discarded future; the correct answer is the scanned commit's OWN parent (none here).
+        (repo / "a.txt").write_text("a\n", encoding="utf-8")
+        _git(repo, "add", "a.txt")
+        _git(repo, "commit", "-qm", "one (ancestor: the commit a rewind lands on)")
+        ancestor = _git(repo, "rev-parse", "HEAD")
+        (repo / ALLOWLIST_NAME).write_text(ALLOWLIST, encoding="utf-8")
+        _git(repo, "add", ALLOWLIST_NAME)
+        _git(repo, "commit", "-qm", "two (descendant: discarded, carries the config)")
+        descendant = _git(repo, "rev-parse", "HEAD")
+        policy_log = tmp_path / "gitleaks.policy"
+        return _scan_once(
+            tmp_path, repo,
+            env={
+                "EVENT_NAME": "push",
+                "PR_BASE": "",
+                "PR_HEAD": "",
+                "PUSH_BEFORE": descendant,
+                "SHA": ancestor,
+            },
+            policy_log=policy_log,
+        )
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
     if where == "base":
-        (repo / ALLOWLIST_NAME).write_text(ALLOWLIST, encoding="utf-8")
+        (repo / ALLOWLIST_NAME).write_text(BASE_CONFIG, encoding="utf-8")
         _git(repo, "add", "a.txt", ALLOWLIST_NAME)
     else:
         _git(repo, "add", "a.txt")
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "leak.txt").write_text("AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU\n", encoding="utf-8")
-    if where == "head":
+    if where == "base":
+        # ⛔ THE CHANGE REPLACES THE POLICY. Without this the checkout's bytes ARE the base's bytes,
+        # and every assertion below would also pass for an implementation that reads the policy out
+        # of the working tree — the very bypass this test exists to prevent.
         (repo / ALLOWLIST_NAME).write_text(ALLOWLIST, encoding="utf-8")
         _git(repo, "add", "leak.txt", ALLOWLIST_NAME)
     else:
-        _git(repo, "add", "leak.txt")
+        (repo / ALLOWLIST_NAME).write_text(ALLOWLIST, encoding="utf-8")
+        _git(repo, "add", "leak.txt", ALLOWLIST_NAME)
     _git(repo, "commit", "-qm", "two")
     head = _git(repo, "rev-parse", "HEAD")
 
+    return _scan_once(
+        tmp_path, repo,
+        env={"EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head, "PUSH_BEFORE": "", "SHA": head},
+        policy_log=tmp_path / "gitleaks.policy",
+    )
+
+
+def _scan_once(
+    tmp_path: Path, repo: Path, *, env: dict[str, str], policy_log: Path
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path, Path]:
+    """Run the scan step over `repo` with `env`, returning the policy record the stub wrote."""
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     stub = bin_dir / "gitleaks"
     stub.write_text(_GITLEAKS_STUB, encoding="utf-8")
     stub.chmod(0o755)
     runner_temp = tmp_path / "runner-temp"
-    runner_temp.mkdir()
-    policy_log = tmp_path / "gitleaks.policy"
+    runner_temp.mkdir(exist_ok=True)
     proc = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", _scan_run_body()],
         cwd=repo,
@@ -414,20 +466,17 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
         env={
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-            "EVENT_NAME": "pull_request",
-            "PR_BASE": base,
-            "PR_HEAD": head,
-            "PUSH_BEFORE": "",
-            "SHA": head,
             "STUB_OUTPUT": "1 commits scanned.\nno leaks found\n",
             "STUB_RC": "0",
             "STUB_ARGV": str(tmp_path / "gitleaks.argv"),
             "STUB_POLICY": str(policy_log),
             "RUNNER_TEMP": str(runner_temp),
+            "ALLOWLIST_NAME": ALLOWLIST_NAME,
+            **env,
         },
     )
-    policy = policy_log.read_text(encoding="utf-8").strip() if policy_log.exists() else ""
-    return proc, policy, repo, runner_temp
+    lines = policy_log.read_text(encoding="utf-8").splitlines() if policy_log.exists() else []
+    return proc, lines, repo, runner_temp
 
 
 def test_the_scan_never_takes_its_policy_from_the_change_it_scans(tmp_path: Path) -> None:
@@ -445,9 +494,22 @@ def test_the_scan_never_takes_its_policy_from_the_change_it_scans(tmp_path: Path
     other world: when the base already carries a policy, THAT policy must be applied, so a
     repository allowlist keeps working instead of silently falling back to defaults.
     """
+    def _policy(lines: list[str]) -> str:
+        return lines[0] if lines else ""
+
+    def _checkout_state(lines: list[str]) -> str:
+        for line in lines:
+            if line.startswith("checkout_config="):
+                return line.split("=", 1)[1]
+        return "<not recorded>"
+
     # 1. THE ATTACK: the config arrives with the change, and the base has none.
-    proc, policy, repo, runner_temp = _run_scan_with_config(tmp_path / "attack", where="head")
+    proc, lines, repo, runner_temp = _run_scan_with_config(tmp_path / "attack", where="head")
+    policy = _policy(lines)
     assert proc.returncode == 0, f"the planted range should scan cleanly, got {proc.returncode}:\n{proc.stdout}"
+    assert _checkout_state(lines) == "absent", (
+        "the change's `.gitleaks.toml` was LOADABLE while gitleaks ran (the stub sampled `$PWD` at "
+        "scan time) — that is the bypass itself: gitleaks auto-loads it as the policy")
     assert policy == "NONE", (
         "the scan ran with a policy from somewhere it should not: GITLEAKS_CONFIG="
         f"{policy!r}. The config applied must be the BASE's (there is none here) or gitleaks' "
@@ -461,16 +523,37 @@ def test_the_scan_never_takes_its_policy_from_the_change_it_scans(tmp_path: Path
         "the checkout's config was neither applied nor preserved — the step should move it to "
         "$RUNNER_TEMP rather than leaving it loadable")
 
-    # 2. THE POLICY THAT ALREADY EXISTS: the base carries one, and it is what runs.
-    proc, policy, repo, runner_temp = _run_scan_with_config(tmp_path / "base-config", where="base")
+    # 2. THE POLICY THAT ALREADY EXISTS — and the CHANGE REPLACES IT, so the base's bytes and the
+    #    checkout's bytes differ. That is what makes this case able to tell "read the base blob"
+    #    from "read whatever is in the working tree".
+    proc, lines, repo, runner_temp = _run_scan_with_config(tmp_path / "base-config", where="base")
+    policy = _policy(lines)
     assert proc.returncode == 0, proc.stdout
+    assert _checkout_state(lines) == "absent", (
+        "the change's replacement `.gitleaks.toml` was loadable at scan time")
     assert policy != "NONE", (
         "the base carries a `.gitleaks.toml` and the scan ignored it — that silently discards the "
         "repository's allowlist and is the false-block half of this fix")
-    assert Path(policy).read_text(encoding="utf-8") == ALLOWLIST, (
-        f"the applied policy is not the base's: {policy} does not hold the base's config")
+    assert Path(policy).read_text(encoding="utf-8") == BASE_CONFIG, (
+        f"the applied policy is not the BASE's: {policy} does not hold the base's config — an "
+        "implementation that reads the working tree would pass a weaker assertion here, because "
+        "the change REPLACED that file with its own allowlist")
     assert not (repo / ALLOWLIST_NAME).exists(), (
         "the checked-out copy was left in place even though the base's copy was applied")
+
+    # 3. THE REWIND ARM: `before` is a DESCENDANT of the scanned commit, so its config POSTDATES
+    #    the tree being scanned. Applying it would be a policy from the discarded future — and the
+    #    step used to keep `base_rev` here while clearing it in the sibling unreachable-`before`
+    #    arm, so this case is what holds the two arms in line.
+    proc, lines, repo, runner_temp = _run_scan_with_config(tmp_path / "rewind", where="rewind")
+    policy = _policy(lines)
+    assert proc.returncode == 0, proc.stdout
+    assert "rewind force-push" in proc.stdout, (
+        f"the rewind arm did not degrade as expected:\n{proc.stdout}")
+    assert policy == "NONE", (
+        "the rewind arm applied the DISCARDED descendant's `.gitleaks.toml` as the policy "
+        f"(GITLEAKS_CONFIG={policy!r}) — a policy that postdates the scanned commit. Clear "
+        "`base_rev` in that degrade, as the unreachable-`before` arm already does")
 
 
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)
