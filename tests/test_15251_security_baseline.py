@@ -210,6 +210,8 @@ if [ "$probe" = "1" ]; then
   for f in $(find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort); do
     skip=0
     for d in ${STUB_CANARY_ALLOWLISTED:-}; do case "$f" in "$d"/*) skip=1 ;; esac; done
+    for e in ${STUB_CANARY_ALLOWED_EXTS:-}; do case "$f" in *"$e") skip=1 ;; esac; done
+    for k in ${STUB_CANARY_BLIND_KINDS:-}; do case "$f" in *"-$k".*) skip=1 ;; esac; done
     [ "$skip" = 1 ] && continue
     printf 'File:        %s\\n' "$f"
     found=$((found + 1))
@@ -880,7 +882,7 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
         "a base config that defines no rules was applied verbatim, leaving the scan with zero "
         "rules — it reports 'no leaks found' over anything, forever"
     )
-    assert "cannot detect a secret at ANY directory" in proc.stdout, (
+    assert "cannot detect a secret at" in proc.stdout, (
         f"the refusal did not say the policy could not fire:\n{proc.stdout}"
     )
     assert not (runner_temp / "gitleaks.argv").exists(), (
@@ -900,7 +902,7 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
             f"a '{where}' base policy was ACCEPTED — the guard is line-oriented, so this config "
             "reaches gitleaks and the scan runs blind (or with a rule set the change supplied)"
         )
-        assert "cannot detect a secret at ANY directory" in proc.stdout, (
+        assert "cannot detect a secret at" in proc.stdout, (
             f"the refusal did not name the reason:\n{proc.stdout}"
         )
         assert not (runner_temp / "gitleaks.argv").exists(), (
@@ -930,7 +932,72 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
         "the probe is not at the change's own directory — a path-scoped allowlist covering that "
         f"directory would blind the real scan while the probe fires. probed: {probe_files!r}"
     )
-    assert any(f.startswith("policy-probe-") for f in probe_files), probe_files
+    probe_names = [f for f in probe_files if "policy-probe-" in f]
+    assert probe_names, probe_files
+    # ⛔ THE PROBE MUST CARRY THE CHANGE'S OWN EXTENSION AND BOTH SECRET KINDS. A fixed-shape
+    # probe (always `.txt`, always an AWS key) grades neither: measured, a policy allowlisting
+    # `.py` paths reported `no leaks found` over a real key in a `.py` file while the `.txt` probe
+    # fired, and a policy whose only rule knew the AWS shape passed while a GitHub token in the
+    # change went unseen.
+    # the change touches `.txt` and `.toml` (the fixture's head also edits the policy file), so the
+    # probe must carry exactly those extensions — a hardcoded `.txt` probe would miss a policy that
+    # allowlists the extension the change actually touches.
+    assert {name.rsplit("-", 1)[-1].split(".", 1)[-1] for name in probe_names} == {
+        "txt",
+        "toml",
+    }, probe_names
+    assert {name.rsplit("-", 1)[-1].split(".")[0] for name in probe_names} == {
+        "aws",
+        "pat",
+    }, f"the probe does not carry both secret kinds: {probe_names!r}"
+
+    # And ANY suppressed probe is a refusal: the policy cannot see a place this change touches.
+    for stub_env, why in (
+        ({"STUB_CANARY_ALLOWED_EXTS": ".txt"}, "an extension allowlist covers the probe"),
+        ({"STUB_CANARY_BLIND_KINDS": "pat"}, "the policy cannot see a GitHub token"),
+    ):
+        proc2, _policy2, _repo2, _rt2 = _run_scan_with_config(
+            tmp_path / why.split()[1], where="base", **stub_env
+        )
+        assert proc2.returncode != 0, f"accepted a policy where {why}"
+        assert "cannot detect a secret at" in proc2.stdout, proc2.stdout
+
+    # ⛔ A PATH STARTING WITH `-` MUST NOT BE READ AS AN OPTION. `dirname -dash/x.py` aborts the
+    # step under `set -e` with no `::error::` at all — a false block whose text blames the tool, in
+    # a security workflow. Spaces, `$( )`, `*` and `?` are safe because every expansion is quoted;
+    # only the leading dash needs `--`.
+    dash = tmp_path / "dash"
+    (dash / "-dash").mkdir(parents=True)
+    _git(dash, "init", "-q", "-b", "main")
+    (dash / "a.txt").write_text("a\n", encoding="utf-8")
+    # a base policy, so the PROBE actually runs — it is the probe's `dirname` that the leading
+    # dash would break, and without a config the probe is skipped entirely
+    (dash / ALLOWLIST_NAME).write_text(BASE_CONFIG, encoding="utf-8")
+    _git(dash, "add", "a.txt", ALLOWLIST_NAME)
+    _git(dash, "commit", "-qm", "one")
+    first = _git(dash, "rev-parse", "HEAD")
+    (dash / "-dash" / "leak.txt").write_text(AWS_FIXTURE + "\n", encoding="utf-8")
+    _git(dash, "add", "--", "-dash/leak.txt")
+    _git(dash, "commit", "-qm", "two")
+    second = _git(dash, "rev-parse", "HEAD")
+    proc3, _argv3, _repo3, _rt3 = _scan_once(
+        dash,
+        dash,
+        env={
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": first,
+            "PR_HEAD": second,
+            "PUSH_BEFORE": "",
+            "SHA": second,
+            "STUB_RC": "1",
+            "STUB_OUTPUT": "1 commits scanned.\nleaks found: 1\n",
+        },
+        policy_log=dash / "gitleaks.policy",
+    )
+    assert "invalid option" not in proc3.stdout + proc3.stderr, (
+        f"a path starting with `-` was parsed as an option:\n{proc3.stdout}{proc3.stderr}"
+    )
+    assert proc3.returncode == 1, f"the scan did not run normally: {proc3.returncode}\n{proc3.stdout}"
 
     # The half that makes `rc=1` mean "fired": a config-load FTL also exits 1, and accepting it
     # reopens the `[extend] path` takeover (the probe cannot resolve the path, exits 1, and the

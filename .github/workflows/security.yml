@@ -405,37 +405,50 @@ jobs:
             else
               changed=$(git log --name-only --no-renames -1 --pretty=format: "${SHA}" 2>/dev/null | head -50)
             fi
-            # ⛔ ONE PROBE PER DIRECTORY THE CHANGE TOUCHES, with a name the policy cannot target.
-            # Writing the canary into the changed FILES themselves gave two false verdicts: a path
-            # allowlist covering only some of them passed (one un-suppressed file satisfied the
-            # check), and files gitleaks skips as binary produced a refusal that blamed the policy.
-            # A plain-text probe named `<dir>/policy-probe-<rand>.txt` fixes both: it is always
-            # scannable, and a path allowlist or rule scope covering the directory still suppresses
-            # it — which IS the blindness we must refuse. The random suffix means a base policy
-            # cannot scope a rule to the probe's name and leave everything else blind (measured:
-            # a rule with `path = 'policy-canary'` did exactly that to an earlier version).
-            # ⛔ WHAT THIS DOES NOT GRADE, stated rather than left to be discovered: a NARROW path
-            # allowlist in the base config (`paths = ['^tortoise/']`) blinds the scan for that
-            # subtree while the probe still fires elsewhere, so it is accepted here. That is a
-            # repo policy landed by a reviewed config PR, not something the change under review
-            # can introduce — the probe refuses the BLINDING shapes (blanket allowlist, disabled
-            # rules, no rules, unloadable config), which is the class where a green means nothing
-            # at all. Narrowing the scan to a subtree is visible in the config diff.
-            probe_name="policy-probe-${RANDOM}.txt"
+            # ⛔ ONE PROBE PER (DIRECTORY, EXTENSION) THE CHANGE TOUCHES — because a policy keys on
+            # BOTH, and a fixed-shape probe grades neither. Measured false passes with an earlier
+            # version that planted `<dir>/policy-probe-<rand>.txt` holding an AWS key:
+            #   * an allowlist on `.py` paths -> the real scan reported `no leaks found`, rc=0,
+            #     over a real key in `tortoise/config.py`
+            #   * `[extend] useDefault = true` + `disabledRules` keeping only `aws-access-token`
+            #     -> rc=0 over a real GitHub PAT
+            #   * a config with NO `useDefault` and one custom rule matching an AWS key id
+            #     -> rc=0 over a real GitHub PAT
+            # So the probe now carries the CHANGE's own extensions and TWO independent secret kinds
+            # (an AWS key id and a GitHub token). A policy blind to either, or to an extension the
+            # change actually touches, is refused — the property a green must rest on: the policy
+            # can see what this change introduces, where it introduces it.
+            # The random suffix stops a base policy scoping a rule to the probe's own name
+            # (measured: `path = 'policy-canary'` did exactly that to an earlier version).
+            probe_name="policy-probe-${RANDOM}"
+            # `--` on dirname/mkdir so a name starting with `-` cannot be read as an option
+            # (measured: `dirname -dash/x.py` aborted the step with no `::error::`).
             printf '%s\n' "$changed" | sed '/^$/d' | while IFS= read -r rel; do
-              dirname "$rel"
-            done | sort -u | head -10 > "$RUNNER_TEMP/canary.dirs"
-            [ -s "$RUNNER_TEMP/canary.dirs" ] || printf '.\n' > "$RUNNER_TEMP/canary.dirs"
-            while IFS= read -r dir; do
+              dir=$(dirname -- "$rel")
+              base=$(basename -- "$rel")
+              case "$base" in
+                *.*) ext=".${base##*.}" ;;
+                *) ext="" ;;
+              esac
+              printf '%s\t%s\n' "$dir" "$ext"
+            done | sort -u > "$RUNNER_TEMP/canary.shapes"
+            [ -s "$RUNNER_TEMP/canary.shapes" ] || printf '.\t\n' > "$RUNNER_TEMP/canary.shapes"
+            : > "$RUNNER_TEMP/canary.probes"
+            while IFS="$(printf '\t')" read -r dir ext; do
               case "$dir" in ".") dir="" ;; esac
-              mkdir -p "$canary_dir/${dir}"
-              printf 'AWS_ACCESS_KEY_ID=AKIA%s\n' "Z7QX4LMN2PQR3STU" > "$canary_dir/${dir:+$dir/}$probe_name"
-            done < "$RUNNER_TEMP/canary.dirs"
+              mkdir -p -- "$canary_dir/${dir}"
+              for kind in aws pat; do
+                case "$kind" in
+                  aws) printf 'AWS_ACCESS_KEY_ID=AKIA%s\n' "Z7QX4LMN2PQR3STU" ;;
+                  pat) printf 'GITHUB_TOKEN=ghp_%s\n' "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8" ;;
+                esac > "$canary_dir/${dir:+$dir/}${probe_name}-${kind}${ext}"
+                printf '%s\n' "${dir:+$dir/}${probe_name}-${kind}${ext}" >> "$RUNNER_TEMP/canary.probes"
+              done
+            done < "$RUNNER_TEMP/canary.shapes"
             # ⛔ THE PROBE MUST RESOLVE PATHS THE SAME WAY THE REAL SCAN DOES: `gitleaks dir` reports
-            # `./tortoise/…`, which `paths = ['^tortoise/']` does NOT match, while `gitleaks git`
-            # reports `tortoise/…`, which it does — measured, and the consequence was a path-scoped
-            # allowlist passing the probe while the real scan stayed green over a real key. So the
-            # probe is a throwaway git repo scanned in GIT mode, exactly like the step's own run.
+            # `./tortoise/…`, which a `^tortoise/` allowlist does NOT match, while `gitleaks git`
+            # reports `tortoise/…`, which it does — measured. So the probe is a throwaway git repo
+            # scanned in GIT mode, exactly like the step's own run.
             canary_rc=0
             ( cd "$canary_dir" \
               && git init -q . \
@@ -444,26 +457,18 @@ jobs:
               && gitleaks git --config "$RUNNER_TEMP/gitleaks.toml" --redact --no-banner --verbose \
                    --log-opts="--text -1 HEAD" >"$RUNNER_TEMP/canary.log" 2>&1 ) || canary_rc=$?
             rm -rf "$canary_dir"
-            # ⛔ EVERY PROBED DIRECTORY MUST FIRE, not just one of them.
+            # ⛔ EVERY PROBED SHAPE MUST FIRE. A policy that sees the AWS canary but not the GitHub
+            # one, or the `.py` probe but not the `.yaml` one, is blind exactly where this change
+            # lives — and "at least one fired" is what let narrowing through.
             : > "$RUNNER_TEMP/canary.missing"
-            while IFS= read -r dir; do
-              case "$dir" in ".") dir="" ;; esac
-              probe_path="${dir:+$dir/}$probe_name"
-              # the probe path appears in the finding's `File:` line and in its fingerprint; match
-              # the path itself rather than one banner format
+            while IFS= read -r probe_path; do
+              [ -n "$probe_path" ] || continue
+              # the probe path appears in the finding's File line and in its fingerprint; match the
+              # path itself rather than one banner format
               grep -qF "${probe_path}" "$RUNNER_TEMP/canary.log" || printf '%s\n' "$probe_path" >> "$RUNNER_TEMP/canary.missing"
-            done < "$RUNNER_TEMP/canary.dirs"
-            # Refuse only when the policy sees NOTHING the change touches. A repo that allowlists
-            # `tests/` on purpose (the shape SECURITY.md sanctions for fixtures) would otherwise be
-            # refused on every PR that only touches tests/ — a false block, and the guarantee that
-            # matters is the one the change cannot move: a base policy cannot be introduced by the
-            # change being scanned, and a blanket/disabled/empty policy is what makes the gate
-            # blind everywhere. A NARROW path allowlist is a repo decision made in a reviewed
-            # config PR; the probe does not overrule it, and that residual is stated below.
-            probes=$(wc -l < "$RUNNER_TEMP/canary.dirs")
-            missing=$(wc -l < "$RUNNER_TEMP/canary.missing" 2>/dev/null || echo 0)
-            if [ "$probes" -gt 0 ] && [ "$missing" -ge "$probes" ]; then
-              echo "::error::the base .gitleaks.toml at ${config_base} cannot detect a secret at ANY directory this change touches ($(tr '\n' ' ' < "$RUNNER_TEMP/canary.missing")) — the scan would be blind exactly where the change lives. Refusing."
+            done < "$RUNNER_TEMP/canary.probes"
+            if [ -s "$RUNNER_TEMP/canary.missing" ]; then
+              echo "::error::the base .gitleaks.toml at ${config_base} cannot detect a secret at $(tr '\n' ' ' < "$RUNNER_TEMP/canary.missing") — a place this change touches. A path or extension allowlist, a rule scope or a disabled rule set covering it makes the scan blind exactly where the change lives. Refusing: make the policy able to see what this change introduces, or land that policy change separately."
               exit 1
             fi
             # ⛔ THE POSITIVE EVIDENCE IS THE PER-PATH MATCH ABOVE, not the summary line: gitleaks
