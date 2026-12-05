@@ -106,7 +106,7 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    wiring change must carry the one-directional form — the missing set contained
    in ``{e.name for e in TOOL_REGISTRY if e.hosted_only}`` while the extra set
    stays empty — and must not reach for a hide-by-transform implementation:
-   ``_HTTPToolFilter`` is the precedent for exactly that, and it drops the 7
+   ``_HTTPToolFilter`` is the precedent for exactly that, and it drops the 3
    ``http_policy=False`` entries (measured, see residual 3), which ARE on the
    stdio MCP surface. Weakening the equality NOW to pre-empt the wiring would
    instead buy a permanent false GREEN on every hosted_only entry while the flag

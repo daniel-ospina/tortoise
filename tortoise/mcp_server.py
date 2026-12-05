@@ -281,10 +281,11 @@ _pending_telemetry: set = set()
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
 #: function annotated ``-> list[...]`` — measured against FastMCP 3.4.6 and
 #: re-measured on the pinned 3.4.10 (`x-fastmcp-wrap-result` on the tool's output
-#: schema, ``structured_content == {"result": [...]}`` from the call; a dict
-#: return is not wrapped): every non-dict return is wrapped as
-#: ``{"result": value}``, and a function with no output schema gets no
-#: structured payload at all.
+#: schema, ``structured_content == {"result": [...]}`` from the call): every
+#: NON-OBJECT return is wrapped as ``{"result": value}`` — a scalar and a list
+#: both are — while an object-shaped return (``dict``, a dataclass, a pydantic
+#: model) IS the structured payload and is not wrapped, and a function with no
+#: output schema gets no structured payload at all.
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
 #: that stopped being countable would blind the measurement rather than be
@@ -454,8 +455,8 @@ async def _flush_mcp_telemetry() -> None:
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
 # The HTTP transport's WaitBoundMiddleware bounds the REST routes, but it is
-# INERT for MCP tool calls: FastMCP 3.4.10 runs Streamable-HTTP in SSE mode and
-# starts the EventSourceResponse BEFORE dispatching the tool
+# INERT for MCP tool calls: the pinned FastMCP 3.4.10 runs Streamable-HTTP in
+# SSE mode and starts the EventSourceResponse BEFORE dispatching the tool
 # (``mcp/server/streamable_http.py`` — "Start the SSE response (this will send
 # headers immediately)"), so ``http.response.start`` is on the wire within
 # milliseconds and there is no refusal left to substitute. The measured
