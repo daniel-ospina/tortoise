@@ -12209,7 +12209,7 @@ _code_freshness.observe(deep=True)
 # module's line count is itself cited by the prose corpus. Re-measured at this head
 # (`git grep -oh -E 'mcp_server\.py:[0-9]+' HEAD -- docs`): 192 occurrences over 56
 # files, 118 distinct addresses — the count is occurrences, not lines, so summing
-# `git grep -c` gives 192 across those 56 files. The highest docs address is
+# `git grep -c` gives 176 across those 56 files. The highest docs address is
 # `:8137`, and it IS the highest LINE-NUMBER address anywhere in the tree: #15348
 # re-keyed both higher ones to symbols (`tests/test_capture_session.py`'s `:10879`
 # and `tests/test_13036_capstone_v2.py`'s `:8220`). The SAME PATTERN RUN OVER THE
