@@ -3327,8 +3327,11 @@ class TestToolCallAdmissionBoundary:
         # `handle_modern_request` (`mcp/server/streamable_http_manager.py`), whose
         # own ladder answers it.
         ({"MCP-Protocol-Version": "1999-01-01"}, 400),
-        # ... and so is a PRESENT but EMPTY one: the SDK substitutes the default
-        # only when the header is absent (`is None`), not when it is "".
+        # ... and so is a PRESENT but EMPTY one, by the SAME route -- `""` is a
+        # non-handshake version, so the manager sends it to `handle_modern_request`
+        # too (it substitutes the default only when the header is ABSENT, `is None`)
+        # and the modern ladder's `_meta` envelope gate answers the 400
+        # (`mcp/shared/inbound.py`), not the legacy transport.
         ({"MCP-Protocol-Version": ""}, 400),
         # A declared body over the app's cap: the OUTER
         # `mcp_auth.RequestBodySizeMiddleware` (1 MB) owns this 413, and the

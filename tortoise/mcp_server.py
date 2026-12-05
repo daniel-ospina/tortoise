@@ -10986,9 +10986,11 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
         t in (CONTENT_TYPE_SSE, "text/*") for t in accepted)
     if not (has_json and has_sse):
         return False  # _validate_accept_header (check_accept_headers): 406
-    # The SDK substitutes the default only when the header is ABSENT (`is
-    # None`), so a present-but-empty value is its 400 -- `.get(k, default)`, not
-    # `or`, or an empty header would be silently upgraded to the default.
+    # `.get(k, default)`, not `or`: the SDK substitutes its default only when the
+    # header is ABSENT (`is None`), so a present-but-empty value must stay `""`
+    # rather than be silently upgraded. It is then a non-handshake version like
+    # any other unknown one, so the manager routes it to `handle_modern_request`
+    # (below) and the modern ladder answers its 400 -- never the legacy transport.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
     if version not in known_protocol_versions:
         # NOT a 400 of ours: v2 routes every non-handshake version to the modern
