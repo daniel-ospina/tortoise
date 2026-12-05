@@ -12,7 +12,7 @@ containing the first 8 hex characters, not evidence.
 (`refuse_if_not_fresh`). ⛔ The `empty_before` snapshot is **not** literally all zeros — it carries
 `namespaces[*]` names/kinds (the installed KIND VOCABULARY), `status.connected = true`,
 `stale.cutoff`/`stale.limit` (query parameters), `audit.summary.clean = true` and two `dream_health`
-reason strings. The guard does not hand-classify those: `occupancy()` (`run_ingest.py:110-113`) reads
+reason strings. The guard does not hand-classify those: `occupancy()` (`run_ingest.py:107-113` — the list arm at :107-109, the bool skip and numeric arm at :110-113) reads
 only int/float/list content and skips a fixed `_NOT_CONTENT` tuple (`run_ingest.py:85` — `namespaces`,
 `status.connected`, `stale.limit`, `audit.exit_code`), so `occupancy(empty_before)` is `{}` and the
 str/bool fields above are invisible to it **by type**, not because the list names them. What the guard
