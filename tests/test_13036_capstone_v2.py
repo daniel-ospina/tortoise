@@ -2017,8 +2017,9 @@ class TestConfidenceArms:
     @pytest.mark.parametrize("mode", _RECALL_STATE_FAMILY)
     def test_recall_arm_answers_the_seeded_claim(self, seeded, mode):
         """`recall=True` is the arm the retired ``tortoise_recall`` door retires
-        INTO — the container names it in its own dispatch set
-        (``mcp_server.py:8220``) and dispatches it at ``:8358``. It was the ONE
+        INTO — the container (`tortoise_check_confidence`) names it in its own
+        dispatch set (`_recall_only`) and dispatches it at its `if recall:` arm
+        (`return tortoise_recall(`). It was the ONE
         documented arm this file drove nothing for, so the tool still read as
         covered while all four recall intents (``state | gaps | subgraph |
         custom``) carried no payload assertion anywhere.

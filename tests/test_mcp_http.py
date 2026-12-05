@@ -2565,8 +2565,8 @@ class TestToolCallAdmissionBoundary:
     err.error``): the SITE moved, not the pass-through. And (c) any OTHER
     exception escaping the SESSION'S HANDOFF -- ``_handle_incoming``'s write of the
     responder, ``anyio.BrokenResourceError`` once the incoming stream was already
-    closed, NOT a handler -- which on v1 the blanket ``except`` in
-    ``mcp/shared/session.py`` answered with this SAME ``-32602`` / ``data: ""`` (an
+    closed, NOT a handler -- which on v1 the ``except Exception`` in
+    ``mcp/shared/session.py`` (no SDK-class test there) answered with this SAME ``-32602`` / ``data: ""`` (an
     internal failure reported as INVALID_PARAMS) and on 2.3 is NOT: the mapping
     returns ``None`` for it, and the two request-agnostic sites then answer
     differently from each other -- ``code=0`` from the legacy dispatcher,
