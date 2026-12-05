@@ -174,10 +174,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs two shards at 795.3 s (a, k) and ten at 795.4 s (b, c, d, e, f, g, h, i, j, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs seven shards at 794.4 s (a, e, g, h, i, k, l) and five at 794.5 s (b, c, d, f, j), so
+# `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -200,9 +200,10 @@ version: 1
 # `SOURCE_PATTERN`, with a `durations` row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has
 # measured it, so that `2.0` is the header default and NOT a reading); the reverse
 # direction is `[]` — nothing is retired and no existing weight is re-cut. THAT row is the
-# only bin move at this delta: it takes `origin/main`'s `ten at 795.2 / two at 795.3` to
-# this head's `two at 795.3 / ten at 795.4`, +0.1 s, with the worst shard staying on the
-# same 27 m watchdog and the headroom ratio unmoved at 2.04.
+# only bin move at this delta: it takes `origin/main`'s `nine at 794.3 / three at 794.2` to
+# this head's `seven at 794.4 / five at 794.5`, +0.2 s — the +2.0 s of flat-default weight spread
+# over twelve bins and re-packed, so EVERY shard moves and none is a measurement — with the worst
+# shard staying on the same 27 m watchdog and the headroom ratio unmoved at 2.04.
 # ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK THAT READS "the set difference is EMPTY" DESCRIBES
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
@@ -334,9 +335,9 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `two at 795.3 / ten at 795.4` here against `origin/main`'s `ten at 795.2 / two at
-# 795.3` — each measured with the verb rather than one of them restated from the other, and the
-# +0.1 s between them is this delta's added row — and the
+# they read `seven at 794.4 / five at 794.5` here against `origin/main`'s `nine at 794.3 / three
+# at 794.2` — each measured with the verb rather than one of them restated from the other, and the
+# +0.2 s between them is this delta's added row — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -664,7 +665,8 @@ version: 1
 # `#15144`'s landing (`4926b9f369f51`, `#15163`) registered the
 # `tests/test_15144_filing_discipline.py` row in `durations` (`sdk`, at the default weight) and
 # took the split from `ten at 794.8 / two at 794.7` to
-# `ten at 795.2 / two at 795.3`, which is what this block's graded clause states; before it
+# `ten at 795.2 / two at 795.3` AT ITS OWN LANDING — a reading of that revision, not of this one,
+# and the graded clause above states this head's emission instead; before it
 # `#15164` (`6524b41a38c0a`) registered the `tests/test_14919_rest_ingest.py` row in
 # `durations` (`api`) and took the split from `ten at 794.1 / two at 794.0` to
 # `ten at 794.8 / two at 794.7`; before it
@@ -692,8 +694,11 @@ version: 1
 # `792.6 / 792.5` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.7 / 793.8` at
 # `82abff1638` (and at `f4e40147fcbb6`, `#15198`'s parent — both measured, same partition),
 # `793.9 / 794.0` from `ea5ba926f28a` through `b6b1ad2a59dcf`, `794.1 / 794.0` at `adab217981017`,
-# `794.8 / 794.7` at `6524b41a38c0a` and `795.2 / 795.3` from `4926b9f369f51` on (the last five
-# stated
+# `794.8 / 794.7` at `6524b41a38c0a` and `795.2 / 795.3` from `4926b9f369f51` until `#15330`
+# (`bd08ba21199e5`) deleted `tests/test_docs_citation_refs.py` and its `durations` row, which moved
+# `main` to `nine at 794.3 / three at 794.2` — that `#15330` step did not re-emit this block, which
+# is why `main` carried the old figures until this delta restated both sides — and this delta then
+# takes it to the graded clause's split (the last six stated
 # once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
@@ -707,9 +712,10 @@ version: 1
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
 # (`6524b41a38c0a`) then took it to `794.8 / 794.7`, adding the `tests/test_14919_rest_ingest.py`
 # row in `durations` (`api`); and `#15144`'s landing (`4926b9f369f51`, `#15163`) took it on to
-# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. Both this head and
-# `origin/main` emit the same `795.2 / 795.3` partition — the re-derived sentence above states that
-# once.
+# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. ⛔ THIS HEAD AND
+# `origin/main` DO NOT emit the same partition — `#15330`'s deletion moved `main` off `795.2 / 795.3`
+# and this delta moves it again — so the two sides are stated ONCE each, in the head-delta clause
+# and the re-derived sentence above, rather than folded into one figure.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED ROWS either: `_row_claims` does read them (the
 # files are named in the graded clause), but `_carry_row_claims` reads a weight only in its OWN
 # spelling — the `carry`-run form the `tests/test_14371_offline_embed_json.py` sentence below uses —
