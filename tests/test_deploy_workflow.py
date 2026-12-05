@@ -12500,6 +12500,21 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # a deploy from ANY run body. `working-directory` cannot execute, but it can
     # redirect the command, so it stays out too.
     _bypass_report_keys = {"name", "run", "if", "env"}
+    # ⛔ AND THE `env:` ITSELF, by NAME and by VALUE (#15312 review round 15).
+    # Admitting `env` wholesale re-opened the class from underneath the byte-equal
+    # `run`: `BASH_ENV: <repo file>` in the admitted step is sourced by bash
+    # BEFORE the reporter runs, so a two-line helper file executes
+    # `flyctl deploy` above the gate while the step's keys, name and run are all
+    # untouched and the whole file stays green. Enumerating the dangerous names
+    # (`BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS`, …) is the enumeration game
+    # this guard keeps losing; an ALLOWLIST of the four values the reporter
+    # actually reads cannot be extended without a deliberate edit here.
+    _bypass_report_env = {
+        "BYPASS_INPUT_FIRED": "${{ inputs.skip-pack-smoke || false }}",
+        "BYPASS_VARIABLE_FIRED": "${{ vars.SKIP_PACK_SMOKE == 'true' }}",
+        "SKIP_PACK_SMOKE_SET_AT": "${{ vars.SKIP_PACK_SMOKE_SET_AT }}",
+        "DEPLOY_BYPASS_MARKER": "${{ runner.temp }}/deploy-bypass-marker.txt",
+    }
 
     def _may_precede(candidate: dict) -> bool:
         if candidate.get("uses") in _allowed_above_uses and "run" not in candidate:
@@ -12508,6 +12523,7 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
             candidate.get("name") == _bypass_report_step
             and set(candidate) <= _bypass_report_keys
             and candidate.get("run") == _bypass_report_run
+            and (candidate.get("env") or {}) == _bypass_report_env
         )
 
     above = steps[:parity_at]
@@ -12526,6 +12542,19 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "two above-gate steps share a name — a second copy satisfies the exact-name "
         "admission above, which is the prefix hole with a different spelling"
     )
+    # Belt-and-braces on the whole above-gate span: a `BASH_ENV`/`ENV`/`BASH_FUNC_*`
+    # variable anywhere above the gate is sourced by as many `run:` steps and makes
+    # an admitted body execute something else. The `env:` allowlist above already
+    # makes this unreachable for the reporter; this catches a future admission.
+    for index, candidate in enumerate(above):
+        for name in (candidate.get("env") or {}):
+            assert not (
+                name in {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"}
+                or name.startswith("BASH_FUNC_")
+            ), (
+                f"step {index} above the parity gate sets {name!r}, which the shell "
+                "sources before the step body runs — a deploy can hide there"
+            )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
