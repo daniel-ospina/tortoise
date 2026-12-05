@@ -125,6 +125,8 @@ description = "anything in this PR is fine"
 paths = ['''leak\\.txt''']
 """
 ALLOWLIST_NAME = ".gitleaks.toml"
+#: The OTHER file gitleaks reads as policy: `--gitleaks-ignore-path` defaults to `.`, the checkout.
+IGNORE_NAME = ".gitleaksignore"
 #: The repository's own policy, in the base commit. It is `[extend] useDefault = true` — the shape
 #: that keeps the built-in rule set — so a scanner that silently falls back to defaults OR reads the
 #: change's own bytes is distinguishable from one that applies the base blob.
@@ -445,6 +447,75 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
         env={"EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head, "PUSH_BEFORE": "", "SHA": head},
         policy_log=tmp_path / "gitleaks.policy",
     )
+
+
+def _run_scan_with_suppression(tmp_path: Path, *, carrier: str) -> tuple[
+    subprocess.CompletedProcess[str], list[str], Path
+]:
+    """Run the scan step over a change that carries its own SUPPRESSION (`carrier`).
+
+    `carrier` is `"ignore-file"` (the change adds `.gitleaksignore`) or `"allow-comment"` (an
+    added line carries `# gitleaks:allow`). Both were measured fail-open on gitleaks 8.30.1:
+    a two-commit branch whose second commit adds `.gitleaksignore` with the first commit's
+    fingerprint scans `rc=0 / no leaks found`, and `AWS_ACCESS_KEY_ID=AKIA… # gitleaks:allow`
+    scans `rc=0 / no leaks found`. Returning the stub's argv lets the caller assert the flag
+    that pins the ignore path, so this cannot pass by the step refusing for an unrelated reason.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-qm", "one")
+    base = _git(repo, "rev-parse", "HEAD")
+    leak = "AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU"
+    # The second commit is the change: it ships the secret AND the suppression for it.
+    (repo / "leak.txt").write_text(f"{leak}\n", encoding="utf-8")
+    _git(repo, "add", "leak.txt")
+    _git(repo, "commit", "-qm", "two (ships the secret, and its own suppression)")
+    fingerprint_source = _git(repo, "rev-parse", "HEAD")
+    if carrier == "ignore-file":
+        (repo / IGNORE_NAME).write_text(f"{fingerprint_source}:leak.txt:aws-access-token:1\n", encoding="utf-8")
+        _git(repo, "add", IGNORE_NAME)
+        _git(repo, "commit", "-qm", "three (adds the ignore file)")
+    else:
+        (repo / "leak.txt").write_text(f"{leak}  # gitleaks:allow\n", encoding="utf-8")
+        _git(repo, "add", "leak.txt")
+        _git(repo, "commit", "-qm", "three (marks the secret allowed inline)")
+    head = _git(repo, "rev-parse", "HEAD")
+    argv_log = repo.parent / "gitleaks.argv"
+    policy_log = repo.parent / "gitleaks.policy"
+    bin_dir = repo.parent / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "gitleaks"
+    stub.write_text(_GITLEAKS_STUB, encoding="utf-8")
+    stub.chmod(0o755)
+    runner_temp = repo.parent / "runner-temp"
+    runner_temp.mkdir(exist_ok=True)
+    proc = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _scan_run_body()],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "STUB_OUTPUT": "3 commits scanned.\nno leaks found\n",
+            "STUB_RC": "0",
+            "STUB_ARGV": str(argv_log),
+            "STUB_POLICY": str(policy_log),
+            "RUNNER_TEMP": str(runner_temp),
+            "ALLOWLIST_NAME": ALLOWLIST_NAME,
+            "IGNORE_NAME": IGNORE_NAME,
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "PUSH_BEFORE": "",
+            "SHA": head,
+        },
+    )
+    argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.exists() else []
+    return proc, argv, repo
 
 
 def _scan_once(
@@ -1218,3 +1289,45 @@ def test_the_install_step_refuses_an_architecture_it_has_no_asset_for(tmp_path: 
     assert "unsupported runner architecture" in combined, combined
     assert not argv, f"it still downloaded an asset on an architecture it has no digest for: {argv}"
     assert not sha_stdin, f"it still verified a digest on an unknown architecture: {sha_stdin!r}"
+
+
+def test_the_scan_never_takes_its_suppressions_from_the_change_it_scans(tmp_path: Path) -> None:
+    """#15287 review P0/P1: `.gitleaks.toml` is only ONE of three policy carriers.
+
+    `gitleaks git` also reads `.gitleaksignore` (fingerprints to skip) and honours an inline
+    `# gitleaks:allow` comment, and `--gitleaks-ignore-path` DEFAULTS TO `.` — this checkout. So
+    the `.toml` half closes one door of three, and both remaining ones were measured fail-open on
+    the pinned binary: a change adding `.gitleaksignore` with the previous commit's fingerprint
+    scanned `rc=0 / no leaks found`, and a leak line marked `# gitleaks:allow` did the same.
+
+    Two properties are graded, and they are different properties:
+      * the IGNORE FILE must be neutralised for the run — moved out of the checkout, with the
+        ignore path pointed somewhere the change cannot write, so the file cannot be honoured;
+      * the INLINE FORM must be REFUSED when the scanned commits ADD one. Refusing every
+        `gitleaks:allow` repo-wide would false-block a change that merely moves a line carrying a
+        legitimate one, which is why the rule is range-scoped rather than unconditional.
+    """
+    # 1. THE IGNORE-FILE ATTACK.
+    proc, argv, repo = _run_scan_with_suppression(tmp_path / "ignore", carrier="ignore-file")
+    assert proc.returncode == 0, f"the planted range should scan cleanly, got {proc.returncode}:\n{proc.stdout}"
+    flags = " ".join(argv)
+    assert "--gitleaks-ignore-path" in flags, (
+        "the scan ran without `--gitleaks-ignore-path`, so gitleaks defaulted it to `.` — this "
+        f"checkout — and the change's own `.gitleaksignore` was honoured. argv: {argv!r}")
+    assert not (repo / IGNORE_NAME).exists(), (
+        "the checkout's `.gitleaksignore` was still in place when gitleaks ran, so it could be "
+        "read as the policy — move it aside for the duration of the run")
+    assert "--ignore-gitleaks-allow" in flags, (
+        "the scan honours inline `gitleaks:allow` comments unless `--ignore-gitleaks-allow` is "
+        f"passed, so a change can ship a secret marked allowed. argv: {argv!r}")
+
+    # 2. THE INLINE-COMMENT ATTACK: refused, and refused BEFORE the scanner runs.
+    proc, argv, _ = _run_scan_with_suppression(tmp_path / "allow", carrier="allow-comment")
+    assert proc.returncode != 0, (
+        "a change that ADDS a `gitleaks:allow` comment was accepted — that is the inline form of "
+        f"the same bypass. stdout:\n{proc.stdout}")
+    assert "gitleaks:allow" in proc.stdout, (
+        f"the refusal did not name the suppression it found:\n{proc.stdout}")
+    assert not argv, (
+        "gitleaks still ran over a change that carries an added `gitleaks:allow` comment — the "
+        f"refusal must happen before the scan. argv: {argv!r}")
