@@ -12431,6 +12431,19 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
             while i < n and text[i] != "\n":
                 i += 1
             continue
+        # ⛔ `$$'…'` IS NOT ANSI-C (#15376 review round 10). `$$` is the PID
+        # expansion and the `'…'` after it is a PLAIN single-quoted string, but
+        # reading the second `$` as an ANSI-C opener left a phantom terminal quote
+        # the shell never had — which used to make `_deploy_lines` fall back to a
+        # weaker match. Every special parameter is consumed as a pair first.
+        if ch == "$" and i + 1 < n and (
+            text[i + 1].isdigit() or text[i + 1] in "?#@*-!$"
+        ):
+            buf.append(ch)
+            buf.append(text[i + 1])
+            word_start = False
+            i += 2
+            continue
         if ch == "$" and i + 1 < n and text[i + 1] == "'":
             quote = "$'"
             buf.append("$'")
@@ -12489,6 +12502,23 @@ def _parity_body_stray_lines(run: str) -> list[str]:
     ]
 
 
+def _normalise_words(text: str) -> str:
+    """Resolve backslash escapes, then strip quotes: bash's argv word remains."""
+    return _strip_quotes(re.sub(r"\\(.)", r"\1", text))
+
+
+def _strip_quotes(text: str) -> str:
+    """Remove `$"…"`/`$'…'` introducers and every quote character.
+
+    ⛔ EVERY QUOTE CHARACTER IS REMOVED, not just the EMPTY pair (#15376 review
+    round 5). `"fly"ctl deploy`, `flyctl "deploy"` and `f"ly"ctl deploy` are the
+    SAME command bash executes; stripping only `(""|'')` left all three invisible.
+    The `$` introducer must go BEFORE the quote characters, or the residue reads
+    `flyctl $deploy`.
+    """
+    return re.sub(r"[\"']", "", re.sub(r"\$(?=[\"'])", "", text))
+
+
 def _deploy_lines(run: object) -> list[str]:
     r"""The lines of a step's `run:` body that invoke the deploy — ONE implementation.
 
@@ -12514,30 +12544,16 @@ def _deploy_lines(run: object) -> list[str]:
     is flyctl's own alias on Fly's installer, so `fly deploy` releases too; `\b`
     keeps `butterfly deploy` out.
     """
-    lines, open_quote = _bash_body_lines(str(run))
-    # ⛔ A BODY THE SCANNER CANNOT PARSE IS NEVER "DEPLOY-FREE" (#15376 review round
-    # 9). This scan used to discard the terminal quote state that its sibling
-    # `_parity_body_stray_lines` REFUSES on, so one level of the same scanner called
-    # a body unparseable while the other graded it and reported no deploy. When the
-    # quotes do not balance, the segmented view is not trustworthy, so fall back to
-    # the whole-body match: over-reporting costs a loud one-line fix, under-reporting
-    # ships an image before the gate.
-    if open_quote is not None:
-        return [
-            line
-            for line in re.split(r"[;&|\n]", str(run))
-            if re.search(r"\bfly(?:ctl)?\s+deploy", line)
-        ]
-    # Strip quotes AND resolve backslash escapes: bash's argv word is what remains
-    # after both. Quotes alone still missed `flyctl depl\oy`, which bash runs as
-    # `deploy` (measured with a stub `flyctl`) while this scan matched nothing.
-    normalised = re.sub(r"\\(.)", r"\1", "\n".join(lines))
-    # `$"…"` / `$'…'` are bash's ANSI-C / locale string forms; the `$` introduces
-    # the quoting, so it must go BEFORE the quote characters or the residue reads
-    # `flyctl $deploy` and the deploy is invisible — measured, that spelling RAN
-    # the deploy while this scan matched nothing.
-    normalised = re.sub(r"\$(?=[\"'])", "", normalised)
-    normalised = re.sub(r"[\"']", "", normalised)
+    # ⛔ NO TERMINAL-QUOTE FALLBACK IS NEEDED, and the one that was here is gone
+    # (#15376 review round 10). Round 9 added a whole-body match for a body whose
+    # quotes never balance; with the `$$`/`\$` misreads fixed, no reachable body
+    # produces a phantom open quote, so the branch became UNREACHABLE — an untested
+    # second path, which is exactly how its own weakness (it matched the RAW body)
+    # survived review. It also guarded nothing real: bash does not run a line it
+    # cannot parse, and earlier complete lines are already separate entries in
+    # `lines`, so a deploy before an unbalanced quote is still found by the normal
+    # path. `_parity_body_stray_lines` refuses such a body outright.
+    lines, _open_quote = _bash_body_lines(str(run))
     found: list[str] = []
     for raw in lines:
         for segment in _command_segments(raw):
@@ -12566,38 +12582,48 @@ def _command_segments(raw: str) -> list[str]:
     `echo warm; fly deploy` deploys, `echo "fly deploy"` does not. Splitting on an
     UNQUOTED separator keeps a quoted `;` inside one segment, so prose cannot
     manufacture a boundary.
+
+    ⛔ ESCAPES ARE HONOURED (#15376 review round 8). Toggling quote state on every
+    `'`/`"` treated an ESCAPED quote as a quote, so it opened a phantom string and a
+    real `;` was never seen as a separator: `echo it\'s done; fly deploy` stayed ONE
+    segment whose command word is `echo`, the exemption skipped it, and the deploy
+    shipped from a job the gate does not precede — measured, bash ran it and the
+    scan returned `[]`.
+
+    ⛔ AND THE ANSI-C OPENER IS DECIDED AT THE `$` (#15376 review round 10), not by
+    looking back at the buffer. `buf[-1] == "$"` cannot tell an unquoted `$` from an
+    ESCAPED one (`\$`), and in bash `\$'a\'` is a literal `$` followed by a PLAIN
+    single-quoted string whose `\` does not escape anything — so its `;` IS a
+    separator. Reading it as ANSI-C made `\'` look unterminated, swallowed the `;`,
+    merged `fly deploy` into an `echo` segment, and the exemption hid a deploy bash
+    runs (measured: end-to-end GREEN). An index loop lets the decision be made where
+    bash makes it, with the same rule `_bash_body_lines` already uses.
     """
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
     escaped = False
-    for ch in raw:
-        # ⛔ ESCAPES ARE HONOURED (#15376 review round 8). Toggling quote state on
-        # every `'`/`"` treated an ESCAPED quote as a quote, so it opened a phantom
-        # string and a real `;` was never seen as a separator: `echo it\'s done; fly
-        # deploy` stayed ONE segment whose command word is `echo`, the exemption
-        # skipped it, and the deploy shipped from a job the gate does not precede —
-        # measured, bash ran it and the scan returned `[]`. An escaped apostrophe is
-        # ordinary shell, so this was a one-character bypass.
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
         if escaped:
             buf.append(ch)
             escaped = False
+            i += 1
             continue
-        # ANSI-C `$'…'` honours escapes (#15376 review round 9); see the same
-        # branch in `_bash_body_lines`. Without it `echo $'it\'s'; fly deploy`
-        # stayed ONE segment whose command word is `echo`, so the exemption hid a
-        # deploy bash runs.
         if quote == "$'":
             buf.append(ch)
             if ch == "\\":
                 escaped = True
             elif ch == "'":
                 quote = None
+            i += 1
             continue
         if quote == "'":
             buf.append(ch)
             if ch == "'":
                 quote = None
+            i += 1
             continue
         if quote == '"':
             buf.append(ch)
@@ -12605,28 +12631,47 @@ def _command_segments(raw: str) -> list[str]:
                 escaped = True
             elif ch == '"':
                 quote = None
+            i += 1
             continue
         if ch == "\\":
             buf.append(ch)
             escaped = True
+            i += 1
+            continue
+        # `$$`, `$?`, `$#`, `$@`, `$*`, `$-`, `$!`, `$0-9` are PARAMETER EXPANSIONS,
+        # not quoting: the `'` after `$$` opens a PLAIN string. Consumed as a pair
+        # first, or the second `$` of `$$` is read as an ANSI-C opener and the
+        # separator that follows is swallowed (#15376 review round 10).
+        if ch == "$" and i + 1 < n and (
+            raw[i + 1].isdigit() or raw[i + 1] in "?#@*-!$"
+        ):
+            buf.append(ch)
+            buf.append(raw[i + 1])
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and raw[i + 1] == "'":
+            # Decided AT the `$`: a `$` swallowed by the escape branch above never
+            # reaches here, so `\$'…'` stays a plain string.
+            quote = "$'"
+            buf.append("$'")
+            i += 2
             continue
         if ch in "'\"":
-            # `$'…'` is ANSI-C quoting, not the plain single-quoted string below:
-            # the `$` was appended on the previous pass, so the opener is recorded
-            # as `$'` and escapes inside it are honoured.
-            quote = "$'" if ch == "'" and buf and buf[-1] == "$" else ch
+            quote = ch
             buf.append(ch)
+            i += 1
             continue
         if ch in ";&|\n":
             segments.append("".join(buf))
             buf.clear()
+            i += 1
             continue
         buf.append(ch)
+        i += 1
     segments.append("".join(buf))
     return [segment for segment in segments if segment.strip()]
 
 
-# Commands whose ARGUMENTS are text they print or inspect, not commands they run.
 # ⛔ `sed` AND `awk` ARE NOT HERE, and their absence is the point (#15376 review
 # round 9): both EXECUTE code taken from their arguments — sed's `e` command and
 # `s///e` flag, awk's `system()` / `print … | "sh"`. Exempting them hid a deploy
@@ -13055,6 +13100,23 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # real (#15376 review round 9).
         "echo $'it\\'s'; flyctl deploy --remote-only",
         "echo $'don\\'t'; fly deploy --remote-only",
+        # ⛔ AND AN **ESCAPED** `$` IS NOT AN ANSI-C OPENER (#15376 review round 10).
+        # `\$'a\'` is a literal `$` plus a PLAIN single-quoted string whose `\`
+        # escapes nothing, so its `;` IS a separator. Reading it as ANSI-C made
+        # `\'` look unterminated, swallowed the separator, and the exemption hid a
+        # deploy bash runs (measured end-to-end GREEN).
+        "echo \\$'a\\'; fly deploy --remote-only",
+        "echo a\\$'b\\'; fly deploy --remote-only",
+        # ⛔ `$$'…'` IS NOT ANSI-C EITHER: `$$` is the PID expansion and the string
+        # after it is plain, so bash's quoting is BALANCED where the scanner used to
+        # report a phantom terminal quote — and the fail-closed fallback then had to
+        # carry these spellings. They are the only bodies that reach that fallback,
+        # so they are what makes it (and its normalisation) discriminating: with the
+        # fallback deleted, `echo $$'a\'; fly deploy` returns `[]`.
+        "echo $$'a\\'; fly deploy",
+        "echo $$'a\\'; fly \"deploy\"",
+        "echo $$'a\\'; \"fly\" deploy",
+        "echo $$'a\\'; flyctl depl\\oy",
         # ⛔ `sed` AND `awk` EXECUTE THEIR ARGUMENTS (#15376 review round 9), so
         # exempting them hid a deploy bash runs: sed's `e` command and `s///e`
         # flag, awk's `system()` / `print … | "sh"`. The pre-diff matcher caught
