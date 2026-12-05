@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-4157-1796490597-p2426258-b5b619fd",
+  "_sha": "329a1e36c176ca9ec7eb0be3663e46956b1cfdfc",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4157.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4157-supersede-suite"
+    },
+    {
+      "kind": "sha",
+      "value": "149091f5816bdedfe0de45c955af5cf1fc930e0b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-4157"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3300,
+  "duration_s": 993,
+  "ended_at": 1796491590,
+  "exit_code": 0,
+  "heartbeat_at": 1796491590,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-4157-1796490597-p2426258-b5b619fd",
+  "lease_until": 1796494890,
+  "pid": 2426258,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796490597,
+  "state": "DONE",
+  "tag": "fix-4157",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-4157"
+}
