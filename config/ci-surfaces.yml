@@ -237,18 +237,13 @@ version: 1
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
 # are all still `main`'s, so none of them is this delta's — the ONE member named above is.
-# ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so this tree's emission is re-derived from ITS
-# OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
-# graded sentence above. `six at 793.7 /
-# six at 793.8` is the split at `82abff1638` (and unchanged
-# at `f4e40147fcbb6`, `#15198`'s own parent), which is where `#15198` cut its base. The
+# ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so no second derivation is offered here. The
 # 6/6 -> 10/2 re-pack is THAT landing's, the step up to `794.1 / 794.0` is `#15214`'s, the one
 # after it to `794.8 / 794.7` is `#15164`'s, and `795.2 / 795.3` is where `#15144` left it —
 # none of the four is this head's. ⛔ THE STEP ONTO THIS HEAD'S PARTITION IS, and it is THIS LANE'S:
 # the one row above is the only difference from `origin/main`, and taking it back out of `surfaces`
 # returns the verb to `origin/main`'s `ten at 795.2 / two at 795.3` — measured, which is what makes
 # the re-pack this PR's rather than the base's (the figures are in the graded clause, once).
-# The worst shard sits on the same 27 m
 # watchdog either way.
 # ⛔ THE CLAUSE THAT STOOD HERE SAID THE OPPOSITE ON BOTH POINTS (its "delta is EMPTY", its "the
 # bins are `origin/main`'s own") and was TRUE only while this lane registered no row; at THIS head
@@ -352,14 +347,7 @@ version: 1
 # `origin/main`, the forward difference is ONE member — this lane's
 # `tests/test_15251_security_baseline.py`, with no added `durations` key — and the reverse is `[]`.
 # Two EARLIER readings are kept as HISTORY rather than as claims about this tree, because neither
-# describes the head above.
-# at THIS head the SET DIFFERENCE against `origin/main` is the member pair the head-delta clause
-# states, and no OTHER `durations` row moved — the `core` registration of `tests/test_15170_record_tenant_count.py`
-# included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
-# `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
-# `#14916`'s one `api` row plus its four retirements are all `main`'s now.
-# ⛔ THE HEAD-DELTA IS STATED WITH THE REVISION IT WAS READ AGAINST, because these readings are all
-# true and only their BASES tell them apart. Against `origin/main` `189d8831` — an earlier base this
+# describes the head above. Against `origin/main` `189d8831` — an earlier base this
 # resolution was taken against, whose data region below `fast_shards:` is NOT the one carried here
 # (that is `f1ab791f5c0e`'s, and the effect of the `#15330` step between them is stated in the
 # revision ledger below) — BOTH directions were `[]` when that
@@ -391,7 +379,7 @@ version: 1
 # both measured with the verb rather than one of them
 # restated from the other — and the
 # they read `seven at 794.4 / five at 794.5` here against `origin/main`'s `nine at 794.3 / three
-# at 794.2` — each measured with the verb rather than one of them restated from the other, and the
+# at 794.2` — each figure re-read with the verb on its own tree, never restated from the other, and the
 # +0.2 s between them is this delta's added row — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
@@ -474,14 +462,8 @@ version: 1
 # (those DID carry one), and FALSE HERE TOO: `#15198` (`ea5ba926f28a`) did take the ONE `core`
 # registration this lane then carried (`test_15170_record_tenant_count.py`), but this lane adds one of
 # its own (`tests/test_15251_security_baseline.py`), so the forward set difference is that single
-# member and only the reverse is `[]` (measured). That is the same rot in the other direction, and it
-# is why the reading is re-done per
-# (those DID carry one), and TRUE HERE AGAIN for a third reason: `#15198` (`ea5ba926f28a`) took the ONE `core` registration this
-# lane then carried (`test_15170_record_tenant_count.py`), so that head's both set differences
-# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds one `core` member and one `durations`
-# key, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
-# other direction, and it is why the reading is re-done per
-# head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
+# member and only the reverse is `[]` (measured). ⛔ A POSSESSIVE IS NOT A MEASUREMENT: name the row
+# the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
 # `tests/test_5058_provider_silent_cost.py` as "the registration THIS PR adds": TRUE on #14855's own
 # branch, FALSE on this tree because #14855 landed and that row is on both sides now. And
@@ -694,16 +676,8 @@ version: 1
 # one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`) — but the POOL
 # reading is not: this lane adds `tests/test_15251_security_baseline.py`, so the difference is that
 # ONE member with an empty reverse. It is stated once, in the head-delta paragraph above, and is
-# deliberately not restated here — which is precisely why the word is the defect, since the same
-# sentence is true on one head and false on the next. ⛔ THE BLANKET WHOLE-TREE COMPARISON THIS
-# NOTE USED TO CARRY IS DELETED rather than re-pointed: it is exactly what a reader cannot check,
-# and it was FALSE on `#14855`'s branch the moment a lane that registers a row carried it. On the
-# per-key reading this note is about, the answer IS the EQUAL one — `core` carries
-# `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`) — which is a fact about THAT
-# key and says nothing about the pool: the head-delta paragraph above states this head's
-# difference once, and this note does not restate it — which is precisely why a blanket word is
-# the defect, since the same sentence is true on one head and false on the next, and this head is
-# the TRUE one for a third, independent reason (a landing took the row). ⛔ THOSE ARE
+# deliberately not restated here — which is precisely why the word is the defect. It is the TRUE
+# one for a third, independent reason (a landing took the row). ⛔ THOSE ARE
 # THAT LANE'S FIGURES, NOT THIS HEAD'S: on #14855's own branch `durations` held exactly ONE entry
 # `main` lacked (`tests/test_5058_provider_silent_cost.py`, at the flat `DEFAULT_FAST_WEIGHT`) and
 # `surfaces` differed by that same file's three registrations (`core` / `api` / `eval`), while its
