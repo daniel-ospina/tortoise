@@ -3747,9 +3747,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 - **Why it exists.** `#14691` (`#15324`, merged as `74cd504f68`, 2026-12-04T21:31:48-05:00) gives the
   claim-prior leg its own window (`_POINT_PRIOR_WINDOW = 40`) and, in the same PR, lands the
   round-robin point render and the review cycles' disclosure comments. Twelve hunks. They are
-  **not** all pure insertions — four carry 5 deletions between them: three comment-reflow lines, the
-  hunk at old `:3771`'s 1-for-1 reword (net 0), and one code substitution in the hunk at old
-  `:3466` (`limit=limit` → `limit=leg_limit`), which is exactly why numstat reads `193`/−`5`
+  **not** all pure insertions — four carry 5 deletions between them: three comment-reflow lines and
+  two code substitutions, each 1-for-1 — the hunk at old `:3466` (`limit=limit` → `limit=leg_limit`)
+  and the hunk at old `:3771` (`search["points"][:40]` → `_round_robin_points(search)`, the
+  round-robin render named above, defined at `:3779`) — which is exactly why numstat reads `193`/−`5`
   — but none deletes a cite-bearing line, and the first sits at old `:2971`, the last at old
   `:9057`–`:9062`, so every live cite at or above them moved by that hunk's cumulative net, and the
   bundle's live cites were left on §10.48's numbers. Same class as §10.44–§10.48: an insert moves a
