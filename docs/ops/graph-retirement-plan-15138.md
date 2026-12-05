@@ -22,10 +22,12 @@ before `#10175` step 5), but because that dump exists to be the **tombstone's** 
 tombstone is held. It stays takeable at any later point: the freeze and the revocation of its keys
 leave a graph nothing writes to, which is exactly what a verifiable dump needs. ⛔ **None of them
 "proceed now" from this box, but not for one single reason.** The freeze, the declare and the key
-revocation are control-plane writes, and §9.3 **measured** `PATCH`/`DELETE /v1/graphs/{id}` and
-`POST /v1/graphs/{id}/promote` answering `403 dashboard_login_disabled`; the Step 3 revocation is
-`DELETE /v1/team/keys/{id}`, which §9.3 did **not** probe (it probed the *mint*, `POST /v1/team/keys`)
-— it is `403` **by code, not by measurement** (`revoke_api_key` → the same gated
+revocation are control-plane writes, and §9.3 **measured** `PATCH /v1/graphs/{id}` answering
+`403 dashboard_login_disabled` — **one payload**: `DELETE /v1/graphs/{id}` and
+`POST /v1/graphs/{id}/promote` take the same dependency with `gate_key_login=True` and are `403`
+**by code, not by a second probe** (`hosted_api.py:11852,11892`); the Step 3 revocation is
+`DELETE /v1/team/keys/{id}`, which §9.3 did **not** probe either (it probed the *mint*,
+`POST /v1/team/keys`) — it is `403` **by code, not by measurement** (`revoke_api_key` → the same gated
 `get_current_org_session`, `hosted_api.py:22615`). The **Step 0 insurance copy is a different
 blocker entirely**: it is an in-app `run_backup_sweep(db=…, registry=…, storage=…, config=…)` call
 (§4 Step 0), not a bearer key and not a control-plane write, so no `dashboard_key_login` flip makes
@@ -76,9 +78,9 @@ tool: PR `#15141`.
 > `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
 > session-capture door is **not gated by `graph_storage` at all**; and the four lifecycle verbs whose
 > handlers take `get_current_org_session` — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key
-> **mint** — answer `403 dashboard_login_disabled` for API-key auth on this org (the Step 3
-> revocation is the same gate by code, not by probe; Step 0's copy is not a control-plane write at
-> all). ⛔ **Graph creation, `POST /v1/organizations/{id}/graphs`, is NOT behind this flag** and an
+> **mint** — are closed to API-key auth on this org: `PATCH /v1/graphs/{id}` **measured** `403
+> dashboard_login_disabled`, the other three the same gate **by code, not by probe** (so is the Step 3
+> revocation; Step 0's copy is not a control-plane write at all). ⛔ **Graph creation, `POST /v1/organizations/{id}/graphs`, is NOT behind this flag** and an
 > earlier cut of this list wrongly included it — see §9.3. §9.4 names the single switch that unblocks
 > the rest.
 
@@ -997,7 +999,7 @@ not lift a hold on retiring one.
 | MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: the 4 probe writes added **0** (`total` 28840 → 28842, on writers this lane did not observe) |
 | MCP `tortoise_mine_knowledge_from_session(items=…)` | **refused** `-32006`, the same payload |
 | MCP `tortoise_session_capture(conversation=[…])` | **not refused** — `graph_storage.resources` is `{"points","documents"}`, so this door is not gated by the storage dimension |
-| the four lifecycle verbs §9.3 probes — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys` | **403** `dashboard_login_disabled` |
+| the four lifecycle verbs behind `get_current_org_session` — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys` | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (one payload); the other three **by code**, same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), not separately probed |
 | `POST /v1/organizations/{id}/graphs` (graph creation) | **not** behind this flag — `get_current_org_gated`, `hosted_api.py:33459-33460`; deleg/scope arms **not measured** |
 
 ### 9.4 The exact unblock (one switch, then §4 runs as written)

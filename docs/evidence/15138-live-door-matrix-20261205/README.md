@@ -1,5 +1,5 @@
 ---
-title: "#15138 — one over-cap tenant, five write doors, five answers (measured 2026-12-05)"
+title: "#15138 — one over-cap tenant, five write doors, five answers — and one door that was never behind the flag (measured 2026-12-05)"
 type: evidence
 domain: platform
 doc_status: live
@@ -10,7 +10,7 @@ aboutSubjects: Tortoise graph topology, graph_storage allowance gate, per-door w
 aboutObjects: "#15138, #13829, #13989, #13082, #15141, docs/ops/graph-retirement-plan-15138.md"
 ---
 
-# `#15138` — one over-cap tenant, five write doors, five answers
+# `#15138` — one over-cap tenant, five write doors, five answers — and one door that was never behind the flag
 
 This is the **live** half of `#15138`'s measurement: not what the store holds
 (that is `docs/evidence/15138-topology-census-20261204/`), but **what the
@@ -90,7 +90,10 @@ the unrowed namespace entirely** (~80 MB), so the gate is refusing on an
 is why this lane does not touch the meter's scope (plan §1.1: "read the org's
 declared storage key" is the rule once the key is correct).
 
-## 3. Five write doors, five answers — the same tenant, the same minute
+## 3. Five write doors, five answers — and one door that was never behind the flag
+
+All rows are the same tenant, measured in the same minute; the last row (`5b`) is a **correction**,
+not a sixth answer — it exists so the door that was wrongly listed in row 5 is visibly accounted for.
 
 | # | door | resource | measured answer |
 |---|---|---|---|
@@ -98,7 +101,7 @@ declared storage key" is the rule once the key is correct).
 | 2 | MCP `tortoise_create_entity(type="point")` | `points`, `truth_carried` | **SERVED**, and the **derived-cache fold is DECLINED** (§3.1) |
 | 3 | MCP `tortoise_mine_knowledge_from_session(items=…)` | `points` | **refused** — `{"code":-32006, "error":"Team graph_storage allowance reached … used 334 …"}` (verbatim the §2 payload) |
 | 4 | MCP `tortoise_session_capture(conversation=[…])` | `sessions` | **NOT refused** — `graph_storage.resources = {"points","documents"}`, so this door is not gated by the storage dimension at all; the call ran into extraction and returned `-32009` (wait-budget, *"the write may still complete"*) |
-| 5 | the four lifecycle doors behind `get_current_org_session` (`PATCH`/`DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `POST /v1/team/keys`) | management | **403** `dashboard_login_disabled` (§4) |
+| 5 | the four lifecycle doors behind `get_current_org_session` (`PATCH`/`DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `POST /v1/team/keys`) | management | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (the payload in §4); the other three **403 by code**, not by a second probe: same `get_current_org_session` dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`) |
 | 5b | `POST /v1/organizations/{id}/graphs` (graph creation) | management | **NOT probed as a 403** — ⛔ CORRECTED 2026-12-05: it takes `get_current_org_gated`, which never calls the gate (§4.1), so this row was wrong when it listed it with the four |
 
 Doors 1–3 are three different answers to *"may this tenant write?"* from three
@@ -132,8 +135,12 @@ measurement of "214,810" must be read against that.
 
 ## 4. The management set is closed to API keys on this tenant
 
-The four lifecycle verbs whose handlers take `get_current_org_session` — the ones the retirement plan
-needs — answer:
+`PATCH /v1/graphs/{id}` — one of the four lifecycle verbs whose handlers take
+`get_current_org_session`, and the one this bundle probed — answered, verbatim. ⛔ **One payload, four
+verbs:** `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `POST /v1/team/keys` take the same
+dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), so they are **403 by code, not by a
+second probe** — presenting them as four measured answers would break this bundle's own rule (`:18-19`:
+"nothing is inferred from code alone").
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
