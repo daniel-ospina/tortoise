@@ -2762,6 +2762,20 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # Out-sinks (`read_status_out`, `_truncation_out`) are instruments, not levers: the
         # `/v1/search` door names them too.
         "tools/read_wave_latency.py": frozenset({"run"}),
+        # ⛔ A MIRROR of `extractor_v2._fts_rows`, on the probe's OWN stated contract:
+        # its docstring says it re-runs "the capture leg's EXACT call shape
+        # (``extractor_v2._fts_rows``)", and the call passes the same TWO lever flags
+        # the capture leg passes (`_record_reads=False`, `_valid_time_rerank=False`)
+        # while omitting `_rerank_candidates` — because `_fts_rows` omits it. The
+        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record at
+        # `tortoise/extractor_v2.py:2931`), so opting this probe out would make its
+        # window-recall column a measurement of a reader the capture leg does not run.
+        # Same ground as `tools/miss_rate_m5.py` and the `docs/runbook` mirrors above.
+        # Landed with #13911 only because the file arrived on `main` (c920fdd99e,
+        # #14691 cycle-8) with no grant, and `main`'s own lane had not run this census
+        # since — so the failure-only baseline could not exempt it on any PR.
+        "docs/evidence/14691-noise-validation/remeasure-0187bd5791/probe_claim_priors.py":
+            frozenset({"main"}),
     }
     seen_external: set[str] = set()
     # ⛔ ``docs/runbook`` holds the recorded-baseline diagnostics (gold-rank,
