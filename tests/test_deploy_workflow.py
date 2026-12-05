@@ -11850,12 +11850,12 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # reads this enumeration as "everything else is byte-faithful": (1) the ORDER of
 # package blocks and of `--hash=` lines, and of the `# via` comments within a pin
 # line (prose: sorted, so their order does not matter); (2) blank lines;
-# (3) whitespace and continuation STYLE — `_gate_visible_lines`
-# strips indentation, trailing whitespace and the pip line-continuation `\`, so
-# a re-indent or a re-wrapped pin is invisible here even though the gate's
-# `diff -u` reddens on it; (4) HASH-LINE MULTIPLICITY — a duplicated `--hash=`
-# line is collapsed by the `frozenset`, and a `--hash=` line before any pin is
-# dropped by both halves. All of those are cosmetic for pip — none changes what
+# (3) RE-INDENTATION and trailing whitespace on a line that is kept — the pip
+# continuation `\` is NOT tolerated: it binds a `--hash=` line to its
+# requirement, and pip IGNORES a detached one (aborting in `--require-hashes`
+# mode), so the binding IS compared; (4) HASH-LINE MULTIPLICITY — a duplicated
+# `--hash=` line is collapsed by the `frozenset`, and a `--hash=` line before any
+# pin is dropped by both halves. All of those are cosmetic for pip — none changes what
 # is installed or from where — and the pinned gate still compares them. (A
 # duplicated PIN line IS compared: each pin line is its own entry, so a
 # duplicate name — uv's universal resolution — cannot be collapsed either.) The
@@ -11905,21 +11905,21 @@ def _parse_requirement_pins(text: str) -> dict[str, tuple[tuple[str, frozenset[s
     """
     entries: list[list[object]] = []  # [name, version, set[str]] in file order
     current: list[object] | None = None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.endswith("\\"):  # pip requirements line-continuation
-            line = line[:-1].strip()
-        if not line or line.startswith("#") or line == ".":
-            continue
+    previous_continued = False
+    for line, continued in _gate_lines(text):
         if line.startswith("--hash="):
-            if current is not None:
+            # Only a CONTINUED line binds its hash to the requirement above it;
+            # a detached `--hash=` is an option pip ignores (and aborts on under
+            # `--require-hashes`), so it must not be credited to the pin.
+            if current is not None and previous_continued:
                 current[2].add(line.split("=", 1)[1])  # type: ignore[union-attr]
+            previous_continued = continued
             continue
-        if "==" not in line:
-            continue
-        name, _, version = line.partition("==")
-        current = [name.strip(), version.strip(), set()]
-        entries.append(current)
+        if "==" in line:
+            name, _, version = line.partition("==")
+            current = [name.strip(), version.strip(), set()]
+            entries.append(current)
+        previous_continued = continued
     grouped: dict[str, list[tuple[str, frozenset[str]]]] = {}
     for name, version, hashes in entries:
         grouped.setdefault(str(name), []).append((str(version), frozenset(hashes)))
@@ -11933,42 +11933,87 @@ def _render_pins(variants: tuple[tuple[str, frozenset[str]], ...] | None) -> str
     return "; ".join(f"{version} hashes={sorted(hashes)}" for version, hashes in variants)
 
 
-def _render_rest(shape: tuple[tuple[str, ...], tuple[str, ...]] | None) -> str:
-    """Readable form of one owner's (comments, option lines); OPTIONS keep order."""
-    if shape is None:
-        return "<absent>"
-    comments, options = shape
-    return "; ".join((*comments, *options)) or "<none>"
+def _gate_lines(text: str) -> list[tuple[str, bool]]:
+    r"""``(line, ends_with_a_pip_continuation)`` for the lines the gate can see.
 
+    `deploy-hosted.yml` strips with `grep -vE '^#|^\.$'`, and BOTH patterns are
+    ANCHORED, so the predicate is on the RAW line: an INDENTED comment — uv's
+    `    # via <dependents>` attribution — SURVIVES it and is diffed by the
+    gate's `diff -u`, and so does a dot line carrying whitespace (` .`), which pip
+    reads as a local-directory requirement and fails on in `/app`
+    (requirements.txt's own header says so).
 
-def _gate_visible_lines(text: str) -> list[str]:
-    r"""The lines `deploy-hosted.yml`'s `grep -vE '^#|^\.$'` leaves, trimmed.
-
-    BOTH patterns are ANCHORED, so the predicate is on the RAW line: an INDENTED
-    comment — uv's `    # via <dependents>` attribution — SURVIVES it and is
-    diffed by the gate's `diff -u`, and so does a dot line carrying whitespace
-    (` .`), which pip reads as a local-directory requirement and fails on in
-    `/app` (requirements.txt's own header says so). Re-deriving a weaker
-    predicate here is how a semantic difference reads as no difference at all.
+    The continuation flag is returned, not stripped, because it is LOAD-BEARING:
+    the trailing `\` is what binds a `--hash=` (or `--global-option` /
+    `--config-settings`) line to its requirement. Pip IGNORES a detached one
+    ("line 2 has --hash but no requirement") and then aborts in
+    `--require-hashes` mode, which this fully-hashed file trips — so treating the
+    backslash as cosmetic style was a measurable false green, not a tolerance.
     """
-    kept: list[str] = []
+    out: list[tuple[str, bool]] = []
     for raw in text.splitlines():
-        if not raw.strip():  # blank lines carry no dependency fact
+        continued = raw.rstrip().endswith("\\")
+        line = raw.rstrip()
+        if continued:
+            line = line[:-1]
+        line = line.strip()
+        if not line:  # blank lines carry no dependency fact
             continue
-        if raw.startswith("#") or raw == ".":  # the gate's `^#` / `^\.$`
+        if raw.startswith("#") or raw.rstrip() == ".":  # the gate's `^#` / `^\.$`
             continue
-        kept.append(raw.rstrip("\\").strip())  # pip line-continuation
-    return kept
+        out.append((line, continued))
+    return out
+
+
+def _option_lines(text: str) -> list[str]:
+    """Non-pin, non-comment lines in FILE ORDER.
+
+    Order matters: pip applies a requirements file's OPTIONS in file order, so a
+    later `--index-url` wins, and `-c`/`-r` are expanded where they sit. A
+    DETACHED `--hash=` line belongs here too — it is an option pip ignores, not a
+    fact about the requirement above it.
+    """
+    out: list[str] = []
+    previous_continued = False
+    for line, continued in _gate_lines(text):
+        if line.startswith("--hash=") and previous_continued:
+            previous_continued = continued
+            continue  # bound to its requirement: graded by the pin comparison
+        if "==" not in line and not line.startswith("#"):
+            out.append(line)
+        previous_continued = continued
+    return out
+
+
+def _comments_by_owner(text: str) -> dict[str | None, tuple[str, ...]]:
+    """`#` comment lines per pin LINE they follow (``None`` = before any pin).
+
+    Keyed by the whole pin line, not the bare name: `uv`'s universal resolution
+    can emit one package once per environment marker, and a name-keyed group
+    merges the variants' `# via` lines, so two VARIANTS swapping their dependents
+    keeps the multiset identical and reads as no change — the false green the
+    gate's `diff -u` catches. Comments are SORTED within an owner: they are
+    prose, so their order carries no pip semantics.
+    """
+    grouped: dict[str | None, list[str]] = {}
+    current: str | None = None
+    for line, _continued in _gate_lines(text):
+        if "==" in line:
+            current = line  # the whole pin line: name + version/marker
+            continue
+        if line.startswith("#"):
+            grouped.setdefault(current, []).append(line)
+    return {owner: tuple(sorted(lines)) for owner, lines in grouped.items()}
 
 
 def _requirement_drift(committed: str, expected: str) -> list[str]:
     """Every fact the deploy parity gate compares, as readable drift lines.
 
-    Two comparisons, because the gate compares two kinds of fact: the pins pip
-    installs (`name -> (version, hashes)`), and the remaining gate-visible lines
-    (notably `# via` attribution and option lines such as `--index-url`).
-    Ordering and blank lines are deliberately left to the gate — see the module
-    comment above `_PARITY_LOCK_CHECK_CMD` for why, and for the exact residual.
+    Three comparisons, because the gate compares three kinds of fact: the pins
+    pip installs (`name -> (version, hashes)`, the hashes BOUND by a
+    continuation), the option lines in file order, and the `#` comments (uv's
+    `# via` attribution) per pin line. What is deliberately left to the gate is
+    enumerated above `_PARITY_LOCK_CHECK_CMD`.
     """
     committed_pins = _parse_requirement_pins(committed)
     expected_pins = _parse_requirement_pins(expected)
@@ -11987,48 +12032,26 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
                 f"!= uv.lock=({_render_pins(expected_pins[name])})"
             )
 
-    def _rest(text: str) -> dict[str | None, tuple[tuple[str, ...], tuple[str, ...]]]:
-        """Gate-visible non-pin lines per pin line: (sorted `#` lines, ordered options).
-
-        Keyed by the whole pin line (name AND version/marker), not by the bare
-        name: `uv`'s universal resolution can emit one package once per
-        environment marker, and a name-keyed group merges the variants' `# via`
-        lines into one sorted list, so two VARIANTS swapping their dependents
-        keeps the multiset identical and reads as no change — the same false
-        green one level down from the package-level swap, and the gate's
-        `diff -u` reds on it.
-
-        Two tolerances, both stated above: the ORDER of `#` comments carries no
-        pip semantics (prose, so sorted), while the ORDER of OPTION lines does —
-        pip applies a requirements file's options in file order, so a later
-        `--index-url` wins — so options are compared in order.
-        """
-        grouped: dict[str | None, list[str]] = {}
-        current: str | None = None
-        for line in _gate_visible_lines(text):
-            if line.startswith("--hash="):
-                continue  # graded by the pin comparison above
-            if "==" in line:
-                current = line  # the whole pin line: name + version/marker
-                continue  # graded by the pin comparison above
-            grouped.setdefault(current, []).append(line)
-        return {
-            owner: (
-                tuple(sorted(line for line in lines if line.startswith("#"))),
-                tuple(line for line in lines if not line.startswith("#")),
-            )
-            for owner, lines in grouped.items()
-        }
-
-    committed_rest = _rest(committed)
-    expected_rest = _rest(expected)
-    for owner in sorted(set(committed_rest) | set(expected_rest), key=str):
-        if committed_rest.get(owner) != expected_rest.get(owner):
+    committed_comments = _comments_by_owner(committed)
+    expected_comments = _comments_by_owner(expected)
+    for owner in sorted(set(committed_comments) | set(expected_comments), key=str):
+        if committed_comments.get(owner) != expected_comments.get(owner):
             where = f"under {owner}" if owner else "before any pin"
             detail.append(
                 f"gate-visible lines {where}: requirements.txt="
-                f"({_render_rest(committed_rest.get(owner))}) != uv.lock export="
-                f"({_render_rest(expected_rest.get(owner))})"
+                f"{committed_comments.get(owner, ())} != uv.lock export="
+                f"{expected_comments.get(owner, ())}"
+            )
+
+    committed_options = _option_lines(committed)
+    expected_options = _option_lines(expected)
+    for position in range(max(len(committed_options), len(expected_options))):
+        here = committed_options[position] if position < len(committed_options) else None
+        there = expected_options[position] if position < len(expected_options) else None
+        if here != there:
+            detail.append(
+                f"option line #{position + 1} (pip applies these IN ORDER): "
+                f"requirements.txt={here!r} != uv.lock export={there!r}"
             )
     return detail
 
@@ -12206,13 +12229,27 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             id="via-attribution-swaps-between-packages",
         ),
         pytest.param(
-            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            # The trailing `\\` is what BINDS the hash to the pin. Pip IGNORES a
+            # detached `--hash=` line ("has --hash but no requirement") and then
+            # aborts in `--require-hashes` mode, which this fully-hashed file
+            # trips — so dropping it is a SEMANTIC change, not cosmetic style.
             "aaa==1.0.0\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "requirements.txt=(1.0.0 hashes=[])",
+            "the continuation backslash dropped: the hash line DETACHES from its "
+            "requirement, pip ignores it and the install aborts under "
+            "`--require-hashes` — the gate reds on it",
+            id="continuation-backslash-dropped-is-drift",
+        ),
+        pytest.param(
+            # The genuinely cosmetic half of the same axis: re-indent the hash
+            # line, KEEPING the continuation, so the binding is unchanged.
+            "aaa==1.0.0 \\\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n        --hash=sha256:11\n",
             "",
-            "continuation/indentation style is the stated residual: `_gate_visible_"
-            "lines` joins the continuation and trims, none of which changes what "
-            "pip installs, and the pinned gate still diffs it",
-            id="continuation-style-is-tolerated",
+            "re-indentation with the continuation KEPT is cosmetic: the hash stays "
+            "bound to its requirement, so pip installs the same thing",
+            id="reindent-with-continuation-is-tolerated",
         ),
         pytest.param(
             'aaa==1.0.0 ; python_version < "3.11"\n    # via dep-a\n'
@@ -12229,7 +12266,7 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
         pytest.param(
             "aaa==1.0.0\n .\n",
             "aaa==1.0.0\n",
-            "requirements.txt=(.)",
+            "requirements.txt='.'",
             "a DOT line carrying whitespace (` .`) is KEPT by the gate's ANCHORED "
             "`^\\.$` and is a local-directory requirement to pip — a broader dot "
             "filter reads it as no change at all",
@@ -12240,7 +12277,7 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "--index-url https://b.invalid/simple\naaa==1.0.0\n",
             "--index-url https://b.invalid/simple\n"
             "--index-url https://a.invalid/simple\naaa==1.0.0\n",
-            "before any pin",
+            "option line #1",
             "option lines are applied by pip IN FILE ORDER (a later `--index-url` "
             "wins), so swapping them changes where the image installs FROM — a "
             "sorted comparison reads it as no change",
@@ -12265,10 +12302,10 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             # One name, two variants (uv's universal resolution). A NAME-keyed dict
             # is last-wins here, so a bump in the FIRST variant used to read as no
             # change at all while the two hash sets were merged into one.
-            'aaa==1.0.0 ; python_version < "3.11"\n    --hash=sha256:11\n'
-            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n',
-            'aaa==1.5.0 ; python_version < "3.11"\n    --hash=sha256:11\n'
-            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n',
+            'aaa==1.0.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n',
+            'aaa==1.5.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n',
             "aaa: requirements.txt=(1.0.0 ; python_version <",
             "a DUPLICATE name's first variant bumped while the last one is "
             "unchanged: last-wins collapses the variants, so the guard is green "
@@ -12278,10 +12315,10 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
         pytest.param(
             # The same duplicate-name file with the variants REORDERED: sorting per
             # name is what keeps the declared order tolerance true for this shape.
-            'aaa==1.0.0 ; python_version < "3.11"\n    --hash=sha256:11\n'
-            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n',
-            'aaa==2.0.0 ; python_version >= "3.11"\n    --hash=sha256:22\n'
-            'aaa==1.0.0 ; python_version < "3.11"\n    --hash=sha256:11\n',
+            'aaa==1.0.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n'
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n',
+            'aaa==2.0.0 ; python_version >= "3.11" \\\n    --hash=sha256:22\n'
+            'aaa==1.0.0 ; python_version < "3.11" \\\n    --hash=sha256:11\n',
             "",
             "variant ORDER must not matter for a duplicate name — the per-name "
             "lists are sorted, so a reordered `uv export` is not a false block",
@@ -12289,7 +12326,7 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
         ),
         pytest.param(
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
-            "aaa==1.0.0 \\\n    --hash=sha256:11\n    --hash=sha256:11\n",
+            "aaa==1.0.0 \\\n    --hash=sha256:11 \\\n    --hash=sha256:11\n",
             "",
             "HASH-LINE MULTIPLICITY is the stated residual: the hash set collapses a "
             "duplicated `--hash=` line, which is cosmetic for pip (the gate still "
