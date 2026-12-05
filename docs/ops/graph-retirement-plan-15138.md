@@ -547,10 +547,13 @@ because no key moves here.
 
 ### Step 4 — TOMBSTONE (one graph at a time, lowest risk first)
 
-Order: `acl-verify-20261027` → `live-v5`. ⛔ **`live-v4` does not follow.** It is held by a
-recorded owner ruling, not by this order (§6), so the sequence **ends at `live-v5`** until that
-gate opens — a tombstone on row 3 is not a lower-priority item, it is an item this plan is
-forbidden to reach.
+Order: `acl-verify-20261027` (the rehearsal) → `live-v5` → `team_{ORG}` (§5.4's row 2). Row 2's
+tombstone is sequenced **here, after Step 2**, because that namespace *is* the default row's
+namespace until the promote moves it (§9.4 item 3) — while its **dump** is taken *before* Step 2
+at the `default` prefix (§5.4), so only the tombstone sits in this step. ⛔ **`live-v4` does not
+follow.** It is held by a recorded owner ruling, not by this order (§6), so the sequence **stops
+before row 3** until that gate opens — a tombstone on row 3 is not a lower-priority item, it is an
+item this plan is forbidden to reach.
 
 ```bash
 curl -X DELETE "$API/v1/graphs/{GID}?org_id={ORG}" \
