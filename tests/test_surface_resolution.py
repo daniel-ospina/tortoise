@@ -434,9 +434,9 @@ def test_live_mcp_surface_registers_every_entry():
     (residual 3, #3905 — the public swap was measured and REJECTED): the public
     call applies the instance's transforms, and ``create_http_app()`` attaches
     ``_HTTPToolFilter`` to this shared module-level ``mcp``, so under the test
-    lane ``list_tools()`` returns 75 of 82 — missing exactly the 7
+    lane ``list_tools()`` returns 24 of 27 — missing exactly the 3
     ``http_policy=False`` entries this assertion must see. ``_list_tools()``
-    resolves the components without transforms and returns 82. The private-API
+    resolves the components without transforms and returns 27. The private-API
     coupling is deliberate and pinned by
     ``test_live_surface_dependency_tripwire``.
 
@@ -481,7 +481,7 @@ def test_live_mcp_tools_are_callable():
 # The live-surface assertions resolve the registration surface through
 # fastmcp's PRIVATE ``FastMCP._list_tools()``, because the public
 # ``list_tools()`` applies the ``_HTTPToolFilter`` that ``create_http_app()``
-# attaches to this shared instance (measured: 75 of 82). Three facts about the
+# attaches to this shared instance (measured: 24 of 27). Three facts about the
 # private method are load-bearing: it stays present, it stays async on a
 # ``FastMCP`` instance, and each returned tool exposes ``.name`` and ``.fn``. A
 # fastmcp upgrade can change any of them, and the breakage would present as a

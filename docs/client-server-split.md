@@ -114,8 +114,12 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
   by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
   string; §8a)
-  **without** the server extra (uvicorn/websockets/cyclopts) and without
-  fastapi/numpy/scipy/falkordb. The pin `==3.4.10` matches the server's
+  **without** the server extra's own declarations (cyclopts, websockets) and
+  without fastapi/numpy/scipy/falkordb. Note `uvicorn` DOES arrive transitively —
+  `fastmcp-slim[client]` requires `mcp`, and `mcp` declares
+  `uvicorn>=0.31.1; sys_platform != "emscripten"` unconditionally — so uvicorn's
+  presence is not a signal that the server extra was installed. The pin
+  `==3.4.10` matches the server's
   `fastmcp==3.4.10` — protocol/API lockstep.
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
