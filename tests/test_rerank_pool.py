@@ -2767,10 +2767,19 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # (``extractor_v2._fts_rows``)", and the call passes the same TWO lever flags
         # the capture leg passes (`_record_reads=False`, `_valid_time_rerank=False`)
         # while omitting `_rerank_candidates` — because `_fts_rows` omits it. The
-        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record at
-        # `tortoise/extractor_v2.py:2931`), so opting this probe out would make its
-        # window-recall column a measurement of a reader the capture leg does not run.
-        # Same ground as `tools/miss_rate_m5.py` and the `docs/runbook` mirrors above.
+        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record on
+        # `_fts_rows`' own `_valid_time_rerank` keyword — cite it by symbol, as that
+        # record and the probe both do: `extractor_v2.py` drifts with every insertion
+        # above it, and an earlier version of THIS comment already named the wrong
+        # line), so opting this probe out would make its window-recall column a
+        # measurement of a reader the capture leg does not run.
+        # Same ground as `tools/miss_rate_m5.py` above — and, unlike that row and
+        # `tools/window_quality_m2.py`, ⚠️ the ground here is **UNPINNED**: nothing
+        # asserts this probe still passes those two flags and still omits
+        # `_rerank_candidates`, and this census structurally cannot (it passes on
+        # "opts out OR is granted", and adding `_rerank_candidates=False` to the probe
+        # would flip it to the opt-out arm and keep CI GREEN while it measured the
+        # wrong reader). Read this as a grant with its reason stated, not as coverage.
         # Landed with #13911 only because the file arrived on `main` (c920fdd99e,
         # #14691 cycle-8) with no grant, and `main`'s own lane had not run this census
         # since — so the failure-only baseline could not exempt it on any PR.
