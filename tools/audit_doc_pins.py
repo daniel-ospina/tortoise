@@ -243,6 +243,13 @@ def code_span(text: str) -> str:
     """
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * (longest + 1)
+    # A fence placed directly against a backtick in the text MERGES with it:
+    # `code_span("`x")` would open with a three-run and close with a two-run, which
+    # is unbalanced and renders as literal text. CommonMark removes one space from
+    # each side only when the content has a space on BOTH sides, so padding
+    # symmetrically separates the runs without altering the content.
+    if text.startswith("`") or text.endswith("`"):
+        return f"{fence} {text} {fence}"
     return f"{fence}{text}{fence}"
 
 
