@@ -860,10 +860,17 @@ RETIRED_DRIVEN = (
     "tortoise_expand_relationships", "tortoise_check_structure",
     "tortoise_calibrate_summary",
     # ⛔ #15164 ("a REST ingest route for the structured bundle") retired the bare
-    # `tortoise_ingest` door, and this file still drives it — the #3883 shim answers a
-    # retired name, so the case stays to record what a caller migrating off it
-    # receives. Subtracted BY NAME here, exactly as the nine above are, rather than
-    # allowed through: a name that is neither live nor on this list still reds.
+    # `tortoise_ingest` door, and this file still drives it. ⚠️ UNLIKE the nine above,
+    # this one is NOT shim-served: it was ARCHIVED outright
+    # (`archive/mcp-tools/b13-last-door/`, destination
+    # `POST /v1/graphs/{graph_id}/ingest`), so it is in neither `_ENTRY_DECLARATIONS`
+    # nor `RETIRED_USE_INSTEAD`, `RETIRED_TOOL_REGISTRY` does not carry it, and there
+    # is no #3883 shim spec to answer it. What a migrating caller actually receives is
+    # `Unknown tool: 'tortoise_ingest'` over the MCP transport — which is why this
+    # file's case reds at `out.get("batch_id")` and why it belongs here as a recorded
+    # REFUSAL, not as shim evidence.
+    # Subtracted BY NAME, exactly as the nine above are, rather than allowed through:
+    # a name that is neither live nor on this list still reds.
     # Added at #15326 only because the retirement landed on `main` without this row
     # and no completed `main` run followed it, so #9984's failure-only baseline could
     # not exempt it on any tests-touching PR (#13768).
