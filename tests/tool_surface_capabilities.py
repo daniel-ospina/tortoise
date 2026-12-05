@@ -1311,7 +1311,7 @@ def write_classification_violations(entries, mcp_src: str | None = None) -> list
                 f"tiers (#9576)")
         if reached_writes:
             if e.http_policy:
-                if e.annotations is None or e.annotations.readOnlyHint is not False:
+                if e.annotations is None or e.annotations.read_only_hint is not False:
                     out.append(
                         f"{e.name}: read-only annotation but handler reaches "
                         f"write(s) {sorted(reached_writes)}")
@@ -1332,7 +1332,7 @@ def write_classification_violations(entries, mcp_src: str | None = None) -> list
         # read-through tool, and the only ways to green would be to re-declare
         # the false read hint or to take the tool away from read keys.
         writer_annotated = (
-            e.annotations is not None and e.annotations.readOnlyHint is False
+            e.annotations is not None and e.annotations.read_only_hint is False
         )
         if writer_annotated and e.name not in _ms.WRITE_TOOL_NAMES and not (
                 e.risk == MAINTENANCE_TIER
@@ -1358,14 +1358,14 @@ def write_classification_violations(entries, mcp_src: str | None = None) -> list
             # may be a synthetic subset, so a missing tool is skipped.
             continue
         if e.name not in _ms.WRITE_TOOL_NAMES or (
-                e.annotations is None or e.annotations.readOnlyHint is not False):
+                e.annotations is None or e.annotations.read_only_hint is not False):
             out.append(
                 f"{e.name}: non-SDK writer operation {operation!r} not "
                 f"writer-classified in WRITE_TOOL_NAMES")
     for operation in sorted(NON_SDK_WRITER_OPERATIONS):
         for e in by_method.get(operation, []):
             if e.name not in _ms.WRITE_TOOL_NAMES or (
-                    e.annotations is None or e.annotations.readOnlyHint is not False):
+                    e.annotations is None or e.annotations.read_only_hint is not False):
                 out.append(
                     f"{e.name}: non-SDK writer operation {operation!r} not "
                     f"writer-classified in WRITE_TOOL_NAMES")
@@ -1485,11 +1485,11 @@ def exemption_set_violations(entries) -> list[str]:
     for e in entries:
         if e.annotations is None:
             continue
-        read_hint = e.annotations.readOnlyHint is True
+        read_hint = e.annotations.read_only_hint is True
         if read_hint != (e.risk == "read"):
             out.append(
                 f"{e.name}: readOnlyHint disagrees with the risk tier — "
-                f"risk={e.risk!r}, readOnlyHint={e.annotations.readOnlyHint} "
+                f"risk={e.risk!r}, readOnlyHint={e.annotations.read_only_hint} "
                 f"(#4122: only risk='read' may claim readOnlyHint)")
         if bool(e.writes) != (e.risk in WRITE_RISK_TIERS):
             out.append(

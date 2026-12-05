@@ -43270,8 +43270,8 @@ class TortoiseSDK:
                 # ⛔ The correction is recorded HERE and deliberately NOT in the message: a tracker
                 # state is not something a shipped string can keep true (the issue may be filed
                 # tomorrow), and the archaeology of what an earlier wording said is not a fact a
-                # caller can act on. The message states the design fact only. Pinned by
-                # `tests/test_13634_9063_pointer_resolves.py`.
+                # caller can act on. Pointer-free: `#9063` closed COMPLETED without deciding.
+                # Pinned by `tests/test_calibration.py::test_the_declared_prior_refusal_names_no_closed_issue`.
                 raise ValueError(
                     f"set_point_baseline: {claim_id!r} is a :{labels[0]}, not a "
                     f":Point — nothing was written. Baselines are writable on "
@@ -65965,8 +65965,9 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 #: review F4). The guard was first wired for `create_entity` alone while the
 #: comment above enumerates THREE declaring doors; the second cut enumerated
 #: three units and still MISSED `_create_point` — the callee of the
-#: `tortoise_create_point` #3883 shim (`mcp_server.py:4545`, still answering,
-#: still declaring). `_create_point` validates before its fold too
+#: `tortoise_create_point` #3883 shim (`mcp_server.py::tortoise_create_point`, its
+#: `_quota_gated(..., truth_carried=True)` call still answering, still declaring).
+#: `_create_point` validates before its fold too
 #: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
 #: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the
 #: verdict exactly like `_assess_source` did. The enumeration is therefore checked

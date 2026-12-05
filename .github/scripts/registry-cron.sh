@@ -15,6 +15,12 @@
 #      not_eligible`) — every prefix is still measured, and every NON-FRESH one
 #      logged, but a pool the sweep will never write again is not a DR failure.
 #      Fail-open: no eligibility label ⇒ assert the WHOLE pool, as before.
+#      #15104: a SECOND excluded population, for a different reason — a prefix
+#      whose org has no row in the control-plane census at all reads `per_team:
+#      departed`, is counted and disclosed on its own line, and is asserted by no
+#      counter (nothing can ever write it again). Measured 2026-12-04: 63 of 94
+#      prefixes were of that class, 82% of the asserted-stale set. The archives
+#      are NOT erased by this — that is #15104 Decision 1(A), still owed.
 #   2. GET /status (classify: connect-fail → APP_DOWN; app-503/429 → up)
 #   3. kill-switch check — a DISABLED sweep is NOT automatically intentional:
 #      config_error → SWEEP_CONFIG_ERROR; storage_error → R2_UNLISTABLE (#3147:
@@ -1166,6 +1172,31 @@ STALE_TEAMS=""     # the same teams, one `- <org> — <age>m` line each
 # read measures the WHOLE pool, which can only over-alert, never silence.
 NOT_ELIGIBLE_IDS="" # newline-delimited org ids outside the sweep's eligible set
 SCOPED_OUT_COUNT=0   # pools measured but NOT asserted (not DR-covered, #14981)
+# #15104 (Decision 1B): the DEPARTED population — an R2 prefix whose org has no
+# row in a CERTIFIED control-plane census (the watcher labels it `departed`).
+# The sweep only ever archives orgs it enumerates, so nothing will write such a
+# prefix again and its archive age grows for ever BY CONSTRUCTION. Measured
+# 2026-12-04: 63 of 94 prefixes were of this class — 82% of the 77 the leg was
+# asserting stale, which is why POOL_MEASURED_FRESH was unreachable and the
+# recovery window was INERT. It is NOT the same class as `not_eligible` (#14981):
+# the cause is a deleted org, not an eligibility gate, so it gets its own count,
+# its own sentence and its own log line — a triager sent to "check the tier
+# filter" for a deleted org is being sent to the wrong system.
+#
+# Fail-open, like every other label here — and the rule is EXACTLY this, because
+# an earlier version of this comment overstated it:
+#   * a degraded/unconfirmed/empty/foreign census CREATES no departure, so every
+#     prefix this poll can SEE keeps its asserted label;
+#   * a degraded read CARRIES a departure already certified on an earlier poll
+#     (the watcher keeps that memory itself, `_last_departed`), so the exclusion
+#     can still apply. That asymmetry is deliberate: a departure is a
+#     control-plane fact, and an unreadable read is not evidence that revokes it,
+#     while re-deriving ages across a blip would file a per-tenant STALE for the
+#     whole cohort and close it again on the next certified poll.
+# What this list therefore never does is name an org whose departure was never
+# certified, and the driver discloses the population it excludes either way.
+DEPARTED_IDS=""      # newline-delimited org ids with no control-plane row
+DEPARTED_OUT_COUNT=0 # pools measured but NOT asserted (departed org, #15104)
 
 # #2796 (review P1): `aws --output text` renders a LIST as ONE tab-separated
 # line, so a bare `while read` measured only the LAST team. Split on tabs first
@@ -1190,6 +1221,18 @@ org_in_scope() { # <org_id>
   return 0
 }
 
+# org_departed <org_id>: 0 when the org has NO control-plane row (the watcher's
+# `departed` label — CREATED only by a certified census, and CARRIED through a
+# blind one, see DEPARTED_IDS), 1 otherwise. Same
+# `case` shape as `org_in_scope`, one class over (#15104).
+org_departed() { # <org_id>
+  [ -n "$DEPARTED_IDS" ] || return 1
+  case $'\n'"$DEPARTED_IDS"$'\n' in
+    *$'\n'"$1"$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
 # ── 0a-scope. WHICH POOL the direct leg asserts freshness over (#14981) ─────
 # Best-effort and deliberately non-fatal: this probe decides a POPULATION, not
 # an outcome, so a failure here must never cost the run (the same rule as the
@@ -1209,6 +1252,17 @@ SCOPE_REASON=""
 # REFUSED"; a positive count is published on the verdict line, because a
 # silently-dropped key makes the printed population short of the payload.
 SCOPE_REFUSED_COUNT=0
+# #15104: same, for the `departed` keys (see DEPARTED_IDS below).
+DEPARTED_REFUSED_COUNT=0
+# #15104: was the departed population CERTIFIED by this poll, or CARRIED from an
+# earlier certified one because this poll's census was blind? Published by the
+# app (`/status` → `watcher.departed_carried`, the same seam as
+# `eligible_degraded`). A carried population can be hours old, so the disclosure
+# must not call it CONFIRMED — the driver used to, and that was a claim it could
+# not make. Absent field (an app that predates the publish) reads as NOT carried,
+# i.e. the pre-#15104 behaviour: the label is what the app said, and the driver
+# says which population it is excluding.
+DEPARTED_CARRIED=0
 if [ "$SIMULATE_APP_DOWN" = "true" ]; then
   SCOPE_REASON="simulate_app_down"
 else
@@ -1360,26 +1414,84 @@ else
     if ! SCOPE_KEYS="$(printf '%s' "$SCOPE_STATUS" | jq -c \
         'if (.per_team|type)=="object" then
            [ (.per_team|to_entries[]|select(.value=="not_eligible")|.key) ] as $all
+           | [ (.per_team|to_entries[]|select(.value=="departed")|.key) ] as $dep
            | { ids: [ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")) ],
-               refused: ([ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")|not) ] | length) }
-         else { ids: [], refused: 0 } end' \
+               refused: ([ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")|not) ] | length),
+               departed_ids: [ $dep[] | select(test("\\A[A-Za-z0-9_-]+\\z")) ],
+               departed_refused: ([ $dep[] | select(test("\\A[A-Za-z0-9_-]+\\z")|not) ] | length) }
+         else { ids: [], refused: 0, departed_ids: [], departed_refused: 0 } end' \
         2>/dev/null)"; then
       NOT_ELIGIBLE_IDS=""
+      DEPARTED_IDS=""
       SCOPE_REASON="eligibility keys unreadable this run"
     else
       NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_KEYS" | jq -r '.ids[]' 2>/dev/null || true)"
+      # #15104: the departed population is read from the SAME one-shot result, so
+      # the two populations can never disagree about which payload they describe.
+      DEPARTED_IDS="$(printf '%s' "$SCOPE_KEYS" | jq -r '.departed_ids[]' 2>/dev/null || true)"
       SCOPE_REFUSED_COUNT="$(printf '%s' "$SCOPE_KEYS" | jq -r '.refused // empty' 2>/dev/null || true)"
+      DEPARTED_REFUSED_COUNT="$(printf '%s' "$SCOPE_KEYS" | jq -r '.departed_refused // 0' 2>/dev/null || true)"
+      # #15104: the provenance of the departed population, read from the SAME
+      # response this probe already holds. Only exactly `false`/absent reads as a
+      # certified population (the `eligible_degraded` form): `true`, `1`, `"true"`
+      # or anything else that is not exactly false is treated as CARRIED, so a
+      # malformed flag can only make the disclosure MORE cautious.
+      if printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.departed_carried as $c | $c == null or $c == false)' >/dev/null 2>&1; then
+        DEPARTED_CARRIED=0
+      else
+        DEPARTED_CARRIED=1
+      fi
       case "$SCOPE_REFUSED_COUNT" in
         ''|*[!0-9]*)
           NOT_ELIGIBLE_IDS=""
+          DEPARTED_IDS=""
           SCOPE_REFUSED_COUNT=0
           SCOPE_REASON="eligibility key counts unreadable this run"
           ;;
         *)
           if [ "$SCOPE_REFUSED_COUNT" -gt 0 ] && [ -z "$NOT_ELIGIBLE_IDS" ]; then
+            # #15104: this arm makes the scope UNKNOWN. The EXCLUSION is blocked
+            # by the loop gate — `org_departed` is consulted only under
+            # `[ "$SCOPE_TRUSTED" = "1" ]`, and no arm can reach the loop with a
+            # trusted verdict and no readable population — so nothing is
+            # un-asserted here. `DEPARTED_IDS` is deliberately NOT cleared: one
+            # live mechanism, not two, because two inert-in-isolation guards make
+            # a case that reddens only for their conjunction (measured in review
+            # cycle 4: the clearing alone made the gate removal unobservable).
+            # The verdict line and the disclosure line are inside
+            # `SCOPE_TRUSTED=1` blocks, so the stale counter cannot be published
+            # either.
             SCOPE_REASON="every not_eligible key failed the id-shape filter (${SCOPE_REFUSED_COUNT} refused, 0 measured) — the labels were not readable as ids"
           else
-            SCOPE_TRUSTED=1
+            case "$DEPARTED_REFUSED_COUNT" in
+              ''|*[!0-9]*)
+                # #15104: an unreadable departed count means the classification
+                # was not readable this run. Drop the WHOLE verdict (fail open →
+                # assert every prefix) rather than publish a departed population
+                # of zero that was never measured — the "unknown reads as zero"
+                # shape this probe refuses everywhere else.
+                NOT_ELIGIBLE_IDS=""
+                DEPARTED_IDS=""
+                SCOPE_REFUSED_COUNT=0
+                SCOPE_REASON="departed key counts unreadable this run"
+                ;;
+              *)
+                # #15104 review P2: SYMMETRIC with the not_eligible arm above —
+                # "every departed key was refused" is not a measured zero either,
+                # and reporting it as one publishes a verified claim about a
+                # classification this run did not read (the #14981 round-10
+                # defect, one population over). A PARTIAL refusal still passes
+                # and is disclosed in SCOPE_REFUSED_NOTE.
+                if [ "$DEPARTED_REFUSED_COUNT" -gt 0 ] && [ -z "$DEPARTED_IDS" ]; then
+                  NOT_ELIGIBLE_IDS=""
+                  DEPARTED_IDS=""
+                  SCOPE_REFUSED_COUNT=0
+                  SCOPE_REASON="every departed key failed the id-shape filter (${DEPARTED_REFUSED_COUNT} refused, 0 measured) — the labels were not readable as ids"
+                else
+                  SCOPE_TRUSTED=1
+                fi
+                ;;
+            esac
           fi
           ;;
       esac
@@ -1396,10 +1508,37 @@ if [ "$SCOPE_TRUSTED" = "1" ]; then
   if [ "${SCOPE_REFUSED_COUNT:-0}" -gt 0 ]; then
     SCOPE_REFUSED_NOTE="; ${SCOPE_REFUSED_COUNT} not_eligible key(s) failed the id-shape filter (asserted as in-scope, not counted)"
   fi
+  # #15104 review P2: a refused `departed` key is the SAME #14981 round-10 defect
+  # one population over — the disclosure count would be silently short of the
+  # payload and the refused prefix is still asserted. Say both.
+  if [ "${DEPARTED_REFUSED_COUNT:-0}" -gt 0 ]; then
+    SCOPE_REFUSED_NOTE="${SCOPE_REFUSED_NOTE}; ${DEPARTED_REFUSED_COUNT} departed key(s) failed the id-shape filter (asserted as in-scope, not counted)"
+  fi
   if [ -n "$NOT_ELIGIBLE_IDS" ]; then
     log "eligibility scope: CONFIRMED — $(printf '%s\n' "$NOT_ELIGIBLE_IDS" | wc -l | tr -d ' ') org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered)${SCOPE_REFUSED_NOTE}"
+  elif [ -n "$DEPARTED_IDS" ]; then
+    # #15104: "the whole pool is a DR target" would be a FALSE claim on a pool
+    # that still holds departed orgs' prefixes, so the zero-out-of-scope sentence
+    # is only printed when there is no departed population either.
+    log "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set; $(printf '%s\n' "$DEPARTED_IDS" | awk 'NF { n++ } END { print n+0 }') org(s) have NO control-plane row (departed — named on the next line)${SCOPE_REFUSED_NOTE}"
   else
-    log "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR target)"
+    log "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR target)${SCOPE_REFUSED_NOTE}"
+  fi
+  if [ -n "$DEPARTED_IDS" ]; then
+    # #15104 (Decision 1B): counted and DISCLOSED, never asserted. This line is
+    # the disclosure — the class is worthless if the only place it appears is a
+    # label an operator has to go looking for.
+    DEPARTED_COUNT="$(printf '%s\n' "$DEPARTED_IDS" | awk 'NF { n++ } END { print n+0 }')"
+    if [ "$DEPARTED_CARRIED" = "1" ]; then
+      # #15104: the population was established on an earlier poll; THIS poll's
+      # census could not support a claim, so the class is carried, not verified.
+      # Say which. Calling it CONFIRMED would be the same "publish a verified
+      # claim about a classification this run did not read" defect the scope
+      # gate refuses everywhere else.
+      log "departed orgs: CARRIED — ${DEPARTED_COUNT} org(s) with NO row in the control-plane census own a surviving R2 prefix; this run's census read could not certify the population, so the count is carried from the last poll that could (it may be stale — re-measure before acting). Those prefixes are measured, disclosed and NOT asserted (#15104); their archive age is not a DR failure, and the archives are NOT erased (#15104 Decision 1(A), still owed)."
+    else
+      log "departed orgs: CONFIRMED — ${DEPARTED_COUNT} org(s) with NO row in the control-plane census own a surviving R2 prefix; those prefixes are measured, disclosed and NOT asserted (#15104). Nothing will ever write them again, so their archive age is not a DR failure — and the archives are NOT erased, which is #15104 Decision 1(A) and is still owed."
+    fi
   fi
 else
   log "eligibility scope: UNKNOWN (${SCOPE_REASON}) — asserting freshness over the WHOLE pool (fail-open toward alerting)"
@@ -1477,9 +1616,22 @@ if [ "$R2_OK" = "1" ]; then
       # would also skip the listing calls, which is what keeps R2_LIST_OK
       # honest on a genuine storage fault.
       org_scoped=1
+      # #15104: the parenthetical a reader sees for an EXCLUDED prefix depends on
+      # WHY it was excluded — a deleted org and an eligibility gate are different
+      # investigations. The default sentence is #14981's, unchanged.
+      org_scope_note="outside the sweep's eligible set (not DR-covered)"
       if ! org_in_scope "$org_id"; then
         org_scoped=0
         SCOPED_OUT_COUNT=$((SCOPED_OUT_COUNT + 1))
+      elif [ "$SCOPE_TRUSTED" = "1" ] && org_departed "$org_id"; then
+        # #15104: the org's control-plane row is GONE (the watcher says so from a
+        # CERTIFIED census) while the prefix survives. Nothing will ever write it
+        # again, so its age is not a DR failure — and it is NOT `not_eligible`
+        # either: the cause is a deleted org, not the tier/backup_enabled gate,
+        # and "not_eligible" would send a triager to the wrong system.
+        org_scoped=0
+        DEPARTED_OUT_COUNT=$((DEPARTED_OUT_COUNT + 1))
+        org_scope_note="its organization no longer exists (departed org — no control-plane row)"
       fi
       # #2375: DEFAULT-graph freshness ONLY — nested default segment
       # (backups/{org_id}/default/) + legacy flat (pre-#2313 default dumps;
@@ -1602,7 +1754,7 @@ if [ "$R2_OK" = "1" ]; then
             UNPARSEABLE_TEAMS="${UNPARSEABLE_TEAMS}- ${org_id} — newest archive timestamp '$(redact_truncate "$newest" 80)' could not be parsed
 "
           else
-            log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — outside the sweep's eligible set (not DR-covered), not asserted"
+            log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — ${org_scope_note}, not asserted"
           fi
         else
           age_min=$(( ($(date +%s) - newest_ts) / 60 ))
@@ -1621,7 +1773,7 @@ if [ "$R2_OK" = "1" ]; then
               # need it), but the sweep will never write this org again, so it is
               # not a DR failure. Counting it made the pool permanently unfresh
               # and the recovery window unreachable.
-              log "team ${org_id}: newest archive ${age_min}m old — outside the sweep's eligible set (not DR-covered), not counted"
+              log "team ${org_id}: newest archive ${age_min}m old — ${org_scope_note}, not counted"
             fi
           fi
           if [ "$age_min" -gt "$DRIVER_DOWN_MIN" ] && [ "$org_scoped" = "1" ]; then
@@ -1641,7 +1793,7 @@ if [ "$R2_OK" = "1" ]; then
             log "team ${org_id}: team prefix present but no default archive — treating pool as stale"
             POOL_STALE=1
           else
-            log "team ${org_id}: prefix present but no default archive — outside the sweep's eligible set (not DR-covered), not counted"
+            log "team ${org_id}: prefix present but no default archive — ${org_scope_note}, not counted"
           fi
         else
           # An absence we could not confirm is NOT an absence (unknown != no
@@ -1719,6 +1871,13 @@ fi
 # from the scope verdict instead of from the counter.
 if [ "$SCOPE_TRUSTED" = "1" ]; then
   POOL_SCOPE_NOTE="${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted)"
+  # #15104: the departed population is counted SEPARATELY, because it is a
+  # different exclusion for a different reason. Printing it under the #14981
+  # sentence sent an operator to the eligibility gate for an org that was
+  # DELETED.
+  if [ "${DEPARTED_OUT_COUNT:-0}" -gt 0 ]; then
+    POOL_SCOPE_NOTE="${POOL_SCOPE_NOTE}, ${DEPARTED_OUT_COUNT} with no control-plane row (departed org, not asserted)"
+  fi
 else
   # #14981 review P3 (round 10): this read "(nothing out of scope)", which is a
   # claim about the POPULATION — and the scope is UNKNOWN, so no run measured
@@ -1798,6 +1957,24 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
   if [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
     POOL_LIST_NOTE="
 ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL: it is excluded whether or not its listing answered, and neither its age nor its emptiness is a DR failure (#14981). An excluded prefix is logged when it is stale, unparseable or archive-less — a FRESH one is counted here and appears nowhere else, which is not a gap in the evidence but the reason it is not asserted."
+  fi
+  # #15104 (Decision 1B): the DEPARTED population is disclosed in its own
+  # sentence, with its own cause and its own unresolved obligation. Folding it
+  # into the #14981 paragraph would name the wrong remedy (a tier filter) and
+  # would quietly drop the fact that the archives still exist.
+  if [ "${DEPARTED_OUT_COUNT:-0}" -gt 0 ]; then
+    # #15104 review P3: `DEPARTED_OUT_COUNT` is incremented from CARRIED labels
+    # too, so an unconditional "NO row in the control-plane census" publishes a
+    # CONFIRMED-sounding claim about a population THIS run's census did not
+    # certify — the same defect the classification comment above refuses at the
+    # log site ("publish a verified claim about a classification this run did not
+    # read"). Thread the provenance into the body, not just the log line.
+    DEPARTED_PROVENANCE=""
+    if [ "${DEPARTED_CARRIED:-}" = "1" ]; then
+      DEPARTED_PROVENANCE=" ⚠️ CARRIED population: this run's census read could NOT certify these orgs, so the count and per-team labels are carried from the last poll that could — re-measure before acting on it."
+    fi
+    POOL_LIST_NOTE="${POOL_LIST_NOTE}
+ℹ️ Also scoped out, for a DIFFERENT reason: ${DEPARTED_OUT_COUNT} team prefix(es) belong to org(s) with NO row in the control-plane census (\`per_team: departed\`, #15104).${DEPARTED_PROVENANCE} The sweep only archives orgs it enumerates, so nothing will ever write those prefixes again and their archive age is not a DR failure — asserting it filed an alarm that could never resolve (measured 2026-12-04: 63 of 94 prefixes, 82% of the asserted-stale set, so the pool could never read measured-fresh and this incident's recovery window was INERT). They are MEASURED and counted in the pool total above, never counted as stale. ⚠️ The archives themselves are NOT erased: erasing a departed org's pool is #15104 Decision 1(A), which is destructive, needs owner sign-off, and is still OWED (see \`docs/retention-and-deletion.md\`, the team-account row). This classification is a disclosure layer, not a substitute for it."
   fi
   if [ "$R2_LIST_OK" != "1" ]; then
     # The tenants below WERE measured; the pool as a whole was not. Say so in
@@ -2053,8 +2230,19 @@ if [ "$ENABLED" != "true" ]; then
     # scoping change closes everywhere else. Name the population the arm
     # actually judges, and keep the excluded count in the sentence so the total
     # is never silently short of the R2 prefix count.
-    if [ "$SCOPE_TRUSTED" = "1" ] && [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
-      SWEEP_OFF_POPULATION="$(( R2_TEAM_COUNT - SCOPED_OUT_COUNT )) team prefix(es) inside the sweep's eligible set (${SCOPED_OUT_COUNT} more are outside it, not DR-covered and not asserted)"
+    # #15104: the DEPARTED population is not part of the population this verdict
+    # is drawn from either — nothing can ever write those prefixes, so they can
+    # never contribute the >240m reading. Subtracting only `SCOPED_OUT_COUNT`
+    # republished the #14981 round-14 F3 defect ("a population wider than the one
+    # the verdict came from") one class over: on the measured shape (2 live + 63
+    # departed, no `not_eligible` keys) it named 65 prefixes for a verdict drawn
+    # from 2.
+    if [ "$SCOPE_TRUSTED" = "1" ] && { [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ] || [ "${DEPARTED_OUT_COUNT:-0}" -gt 0 ]; }; then
+      # #15104 review P3: same provenance rule as the POOL_LIST_NOTE sentence —
+      # a carried population must not be published as a measured one.
+      DEPARTED_CLAUSE="${DEPARTED_OUT_COUNT} have no control-plane row and are not asserted either"
+      [ "${DEPARTED_CARRIED:-}" = "1" ] && DEPARTED_CLAUSE="${DEPARTED_OUT_COUNT} are CARRIED as having no control-plane row (this run's census could not certify them) and are not asserted either"
+      SWEEP_OFF_POPULATION="$(( R2_TEAM_COUNT - SCOPED_OUT_COUNT - DEPARTED_OUT_COUNT )) team prefix(es) inside the sweep's eligible set (${SCOPED_OUT_COUNT} more are outside it, not DR-covered and not asserted; ${DEPARTED_CLAUSE})"
     else
       SWEEP_OFF_POPULATION="${R2_TEAM_COUNT} team prefix(es)"
     fi

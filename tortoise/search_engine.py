@@ -4339,18 +4339,46 @@ def run_vector_query(
             start = time.monotonic()
 
             def _sig_cypher(sig: str) -> str:
+                # ⛔ `$limit` HERE IS THE WINDOW, NOT THE CALLER'S `k` (`#13911`).
+                # The engine picks its candidate WINDOW from this bind, and the
+                # read's own status / `documentKind` predicate lands AFTER that
+                # choice (see `vec_status_filter` above) — so a window sized `k`
+                # loses one answer for every excluded row inside it, and nothing
+                # over-fetched or asserted the shortfall. Measured on a real
+                # FalkorDB v4.20.6 (54-row index cohort, cosine HNSW, two terminal rows
+                # near the query): `k=10` answered **8** rows and recorded
+                # `mechanism=index, reason=ok`, while the brute-force scan for the
+                # same query answered 10.
+                #
+                # ⛔ AND THE ROW COUNT ALONE CANNOT SAY WHY THE ANSWER IS SHORT —
+                # "the predicate ate two" and "the cohort holds eight" are the
+                # same number. So the window is measured IN THE SAME STATEMENT:
+                # `collect`/`UNWIND` carries `size()` of what the engine yielded
+                # BEFORE the predicate as `_window` on every survivor. A full
+                # window (`_window == $limit`) proves there are rows behind it and
+                # the leg re-queries WIDER; a short one IS the cohort, and the
+                # short answer is then the true answer. One statement per window,
+                # exact, and no separate probe.
+                # (Measured on v4.20.6: `k=10` → a 10-row window with **8** survivors — the
+                # pre-fix answer; `k=200` → a 54-row window, i.e. the whole cohort, with 52.)
                 if sig == "B":
                     # Docs form: k first, vecf32-wrapped query — verified on
                     # falkordblite 0.10.0's bundled module ("Invalid arguments
                     # for procedure" on A, works on B).
-                    return (
+                    head = (
                         f"CALL db.idx.vector.queryNodes('{label}', 'embedding', $limit, vecf32($query_vec)) "
                         "YIELD node, score "
-                        + vec_status_filter +
-                        f"RETURN node.{id_field}, score, "
-                        f"{recency_key_expr('node')} AS recency "
-                        "LIMIT $limit"
+                        "WITH node, score "
+                        "WITH collect(node) AS _nodes, collect(score) AS _scores "
+                        "WITH _nodes, _scores, size(_nodes) AS _window "
+                        "UNWIND range(0, _window - 1) AS _i "
+                        "WITH _nodes[_i] AS node, _scores[_i] AS score, _window "
                     )
+                    tail = (
+                        f"RETURN node.{id_field}, score, "
+                        f"{recency_key_expr('node')} AS recency, _window "
+                    )
+                    return head + vec_status_filter + tail + "LIMIT $limit"
                 # Signature A (RediSearch-style): repo-pinned docker image
                 # falkordb/falkordb-server:v4.16.7.
                 #
@@ -4363,22 +4391,55 @@ def run_vector_query(
                 # the same quantity signature B's engine score carries. If
                 # the engine lacks vec.cosineDistance the query raises and the
                 # outer handler degrades to the brute-force scan as before.
-                return (
+                head = (
                     f"CALL db.idx.vector.queryNodes('{label}', 'embedding', $query_vec, $limit) "
                     "YIELD node "
-                    + vec_status_filter +
+                    "WITH node "
+                    "WITH collect(node) AS _nodes "
+                    "WITH _nodes, size(_nodes) AS _window "
+                    "UNWIND range(0, _window - 1) AS _i "
+                    "WITH _nodes[_i] AS node, _window "
+                )
+                tail = (
                     f"RETURN node.{id_field}, "
                     "vec.cosineDistance(node.embedding, vecf32($query_vec)) AS score, "
-                    f"{recency_key_expr('node')} AS recency "
-                    "LIMIT $limit"
+                    f"{recency_key_expr('node')} AS recency, _window "
                 )
+                return head + vec_status_filter + tail + "LIMIT $limit"
 
-            def _query_nodes(sig: str):
+            def _query_nodes(sig: str, fetch: int, *, timeout: int | None):
                 return graph.query(
                     _sig_cypher(sig),
-                    params={"query_vec": query_vec, "limit": limit},
-                    timeout=_graph_timeout_ms,
+                    params={"query_vec": query_vec, "limit": fetch},
+                    timeout=timeout,
                 ).result_set
+
+            def _window_size(rows: list) -> int | None:
+                """What the engine yielded BEFORE this read's predicate (`_window`).
+
+                ⛔ ``None`` IS NOT ``0`` (#13911/#13610's rule): a store whose row
+                shape carries no `_window` column — an older engine, a driver that
+                pared the projection, a test double — cannot prove there is another
+                row behind the window, and a read that widened on a guess would pay
+                round trips it cannot justify. So an unreadable window answers
+                None and the leg keeps the answer it has, which is exactly the
+                pre-#13911 behaviour rather than a wrong one.
+                """
+                for row in rows:
+                    try:
+                        return int(row[3])
+                    except (IndexError, TypeError, ValueError):
+                        continue
+                return None
+
+            def _query_window(fetch: int, *, timeout: int | None):
+                """One window, with the #1359 signature retry around it."""
+                try:
+                    return _query_nodes(preferred, fetch, timeout=timeout)
+                except Exception as e:
+                    if not _signature_failure(str(e).lower()):
+                        raise  # non-signature failure → brute-force below
+                    return _query_nodes(fallback, fetch, timeout=timeout)
 
             def _signature_failure(msg: str) -> bool:
                 return (
@@ -4440,12 +4501,86 @@ def run_vector_query(
             # retries the other; anything else falls through to brute-force.
             preferred = "B" if vector_index_api == "cypher" else "A"
             fallback = "A" if preferred == "B" else "B"
-            try:
-                rows = _query_nodes(preferred)
-            except Exception as e:
-                if not _signature_failure(str(e).lower()):
-                    raise  # non-signature failure → brute-force below
-                rows = _query_nodes(fallback)
+            rows = _query_window(limit, timeout=_graph_timeout_ms)
+            # ⛔ WIDEN ONLY WHEN THE ENGINE PROVES THERE IS MORE BEHIND THE
+            # WINDOW (`_window == fetch`), never on a guess (`#13911`).
+            # `queryNodes` selects its window rows BEFORE the read's own status /
+            # `documentKind` predicate lands, so every excluded row INSIDE the
+            # window shrinks the post-filter answer below `k` — measured on
+            # FalkorDB v4.20.6: `k=10` over a 54-row index cohort with two terminal rows
+            # near the query answered **8**, recorded `mechanism=index, reason=ok`,
+            # while the brute-force scan for the SAME query answered 10 (it filters
+            # ahead of its own LIMIT). Two rows a caller asked for, gone, reported
+            # as healthy — the `#5090` Q2 class, on the leg the vector move keeps
+            # as its fallback.
+            #
+            # `_window < fetch` means the engine could not fill the window: that
+            # short answer IS the cohort (every live neighbour, already), so the
+            # loop stops and the caller's short list is the true one. Widening
+            # repeats the SAME statement with a larger `$limit`, so each wider
+            # window's survivors include the narrower one's — monotone, and it
+            # terminates at the cohort in at most `log2(cohort / limit)` steps.
+            # Total cost is geometric in the window and is paid only on a label
+            # this predicate actually filters — `vec_status_filter` empty ⇒ ONE
+            # window, no widening, the same rows the pre-#13911 statement returned
+            # (its text has grown the `_window` columns; its CHOICE has not).
+            # ⛔ `rows` IS PART OF THE CONDITION because the ZERO-row filtered
+            # answer is `#8429` review F2's recorded verdict (populated cohort,
+            # predicate excluded it → `ok`/0, NO scan); this change does not reopen
+            # it, and `_index_yields_any_node` below still owns that decision.
+            # ⛔ Each widened attempt is handed what is LEFT of the read, never a
+            # fresh budget — the same `#11691`/`#13290` rule the fall-through scan
+            # below obeys, or a widening loop could outlive the read whose rows the
+            # collector then discards as `timeout`.
+            if vec_status_filter:
+                _fetch = limit
+                while rows and len(rows) < limit:
+                    _window = _window_size(rows)
+                    if _window is None or _window < _fetch:
+                        break
+                    _fetch *= 2
+                    try:
+                        wider = _query_window(
+                            _fetch, timeout=remaining_read_ms(_leg_started_at,
+                                                              timeout_ms))
+                    except Exception as e:  # noqa: BLE001, RUF100
+                        # ⛔ A WIDENED ATTEMPT THAT FAILS MUST NOT DESTROY THE
+                        # ANSWER ALREADY IN HAND (review round 1, blocking).
+                        # `remaining_read_ms` floors at 1 ms, so an attempt
+                        # issued near the deadline WILL raise — and unguarded
+                        # that exception unwound into the branch's own
+                        # `except Exception`, discarding a window the engine
+                        # had already proved (`_window == _fetch`, survivors
+                        # in hand) and falling through to a FULL LABEL SCAN
+                        # that was never in the pre-#13911 plan for this
+                        # read. Widening is an IMPROVEMENT on a short
+                        # answer; failing to improve it leaves the answer, so
+                        # the leg keeps the window it has and records the
+                        # shortfall it actually measured (the same
+                        # `mechanism=index, reason=ok, count<k` the caller got
+                        # before this change, now only when the budget ran
+                        # out rather than on every filtered label).
+                        logger.debug(
+                            "vector index widening to %d failed (%s) — keeping "
+                            "the %d rows already proved", _fetch, e, len(rows))
+                        break
+                    # ⛔ AND AN EMPTY WIDER ANSWER IS THE SAME CASE AS A RAISING
+                    # ONE (verification round 3): the only difference between
+                    # the attempts is the `$limit` bind, and survivors are
+                    # monotone in the window — a wider window CANNOT answer
+                    # fewer rows than a narrower one, so an empty one is an
+                    # engine anomaly, never evidence that the proved 8 are
+                    # wrong. Unguarded, `rows = []` handed the read to the
+                    # zero-row path and returned NOTHING where the window in
+                    # hand held answers (measured: 8 in hand → 0 returned, 4
+                    # calls including the label scan).
+                    if not wider:
+                        logger.debug(
+                            "vector index widening to %d answered NOTHING while "
+                            "the %d-row window held rows — keeping that window",
+                            _fetch, len(rows))
+                        break
+                    rows = wider
             elapsed = (time.monotonic() - start) * 1000
             if elapsed > timeout_ms:
                 # #561: latency warning only — keep the rows.
@@ -4534,15 +4669,14 @@ def run_vector_query(
                 # it. That is NOT the `#10121` defect: it needs an exact distance
                 # tie across more than `limit` rows on an indexed store, where
                 # `#10121` is the lexical scorer's constant score across the whole
-                # corpus. It is stated rather than over-fetched because a bigger k
-                # only shrinks the window (any tie group above it still
-                # truncates) and would change this leg's cost and its
-                # `min_similarity` semantics for a case no pin covers yet. A
-                # remedy belongs here as its own change — over-fetch or an ordered
-                # scan — with a docker-lane pin that ties MORE rows than the
-                # caller's `limit`; `tests/test_search_engine_gaps.py::
-                # TestRunVectorQuery`'s `#6214` case ties THREE rows at `limit=10`
-                # and cannot see it.
+                # corpus. ⚠️ `#13911`'s widening below does NOT close it: the loop
+                # widens on the POST-FILTER survivor count, so it stops as soon as
+                # the caller's `k` is filled — the arbitrary choice WITHIN a tie
+                # group that already fills `k` is untouched. A remedy belongs here
+                # as its own change — an ordered scan or a tie-aware fetch — with a
+                # docker-lane pin that ties MORE rows than the caller's `limit`;
+                # `tests/test_search_engine_gaps.py::TestRunVectorQuery`'s `#6214`
+                # case ties THREE rows at `limit=10` and cannot see it.
                 #
                 # #5583: the engine's value is a DISTANCE (lower is better), NOT a
                 # similarity. `db.idx.vector.queryNodes` returns `1 - cosine` for a
@@ -4602,6 +4736,16 @@ def run_vector_query(
                                 mechanism=MECHANISM_INDEX)
                         return []
                     out = kept
+                # ⛔ TRUNCATE TO THE CALLER'S `k`, AFTER the ordering pass and
+                # after the floor (`#13911`). The window was widened past `k` so
+                # the predicate could not eat answers; the caller still asked for
+                # at most `limit` rows, and it is the NEAREST ones that survive
+                # because the sort above is by distance. Truncating before the
+                # floor would drop floored rows' neighbours that the caller
+                # legitimately asked for; `out` is already ≤ `limit` whenever no
+                # widening happened, so the pre-#13911 answers are unchanged.
+                if len(out) > limit:
+                    out = out[:limit]
                 _record(ran=True, degraded=False, reason="ok", count=len(out),
                         mechanism=MECHANISM_INDEX)
                 return out

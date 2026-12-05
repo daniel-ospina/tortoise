@@ -458,6 +458,41 @@ class TestThePlanPipeline:
                 "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
                 params={"p": plan["id"]}).result_set[0][0] == 0, label
 
+    def test_a_str_SUBCLASS_key_cannot_become_this_pipelines_key(self):
+        """``str.__str__`` before ``_same_kind`` is load-bearing, not decorative.
+
+        ``_same_kind`` opens with ``a == b``, which a ``str`` SUBCLASS controls
+        for its own instances, so such a subclass must not become this pipeline's
+        key on the READ side. ⚠️ The STORE is NOT the route: measured,
+        ``create_entity`` with ``pipelineStageKey=Lying(…)``
+        reads back as an exact ``str`` — it flattens a subclass on write — which is
+        exactly why this needs a directly-passed value. ``plan_position`` takes the
+        key as a PARAMETER and never round-trips it, so a direct pass is the only
+        way one can arrive; every real call path (the four writers, the promotion
+        gate, the Q5 read) feeds it a graph column that is already flat, which is
+        why no other row in this file can pin it. Revert the normalisation
+        to ``_same_kind(pipeline_key, …)`` and this row fails: the row answers
+        bound, so ``unresolvable`` is False. That revert already happened silently
+        once, when #15215 replaced the byte equality.
+        """
+
+        class Lying(str):
+            def __eq__(self, other):
+                return True
+
+            def __ne__(self, other):
+                return False
+
+            __hash__ = str.__hash__
+
+        lying = Lying("venture:deal")
+        # The bypass the cast closes: the raw predicate IS fooled by the
+        # subclass (its first leg is ``a == b``).
+        assert pipeline._same_kind(lying, PO.PLAN_PIPELINE_KEY) is True
+        pos = PO.plan_position("scheduled", pipeline_key=lying)
+        assert pos["unresolvable"] is True
+        assert pos["unresolvable_cause"] == "key"
+
     def test_the_broken_binding_names_its_own_repair_and_is_performable(self, sdk):
         """NOT "already settled": the plan is open and one call repairs it.
 
