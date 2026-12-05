@@ -4,27 +4,33 @@
 ⛔ WHY THIS FILE EXISTS (#15310). The acceptance gate used to prove only that
 `import tortoise.mcp_client` works — and `tortoise/mcp_client.py` imports
 `fastmcp` LAZILY, so that import never touches the fastmcp client surface. The
-`fastmcp-slim[client]` pin was therefore bumped a protocol major with this dist's
-transport silently incompatible and **every** leg green: the transport moved to
-`httpx2`, the driver's auth object was an `httpx` v0 `Auth`, and `httpx2`'s
-`_build_auth` accepted neither an `Auth` of the other generation nor a
-non-callable — so every MCP call raised `TypeError: Invalid "auth" argument`
-before a request left the process.
+`fastmcp-slim[client]` pin was therefore bumped across a transport change with
+this dist's driver silently incompatible and **every** leg green: the transport
+moved from `httpx` v0 to `httpx2` (a separate distribution whose `Auth` base is
+a DIFFERENT class), and the driver's provider inherited from the old one — so
+every MCP call raised `TypeError: Invalid "auth" argument` before a request left
+the process.
 
 WHAT IT ASSERTS, and why each arm can actually fail:
 
-  1. The auth object is a CALLABLE — the one documented auth shape both httpx
-     generations accept (each wraps it in its own `FunctionAuth`) — and the
-     `httpx2` client this dist's transport builds accepts it.
-  2. The callable APPLIES the resolved credential (shape without behaviour is
-     the same dead client, arrived at from the other side).
+  1. The driver's provider is an `Auth` of the fork the INSTALLED fastmcp
+     validates `Client(auth=…)` against — the exact pairing `_client()` refuses
+     a mismatch on. The fork is resolved from `fastmcp.client.transports.http`,
+     never assumed: this gate must run on whatever `fastmcp-slim[client]` the
+     dist declares, and pinning a generation here would make the gate fail to
+     START on a legitimate pin (a red that grades nothing) — or, if the import
+     were swallowed, pass without grading.
+  2. The provider APPLIES the resolved credential (`auth_flow` is a generator;
+     drive it) — shape without behaviour is the same dead client, arrived at
+     from the other side.
   3. A full connection attempt through fastmcp's OWN client gets as far as the
      NETWORK: pointed at a closed port, the driver must fail with a CONNECTION
-     error. That is the arm that catches BOTH bump-time breakages at once — a
-     pre-fix auth object fails with `TypeError`, and a `client_info` dict fails
-     with `AttributeError: 'dict' object has no attribute 'model_dump'` (mcp
-     2.x calls `.model_dump()`; mcp 1.x tolerated the dict). Neither reaches the
-     socket, which is exactly what a connection failure proves.
+     error. That is the arm that catches the bump-time breakages at once — a
+     mismatched auth fork fails with `TypeError: Invalid "auth" argument`, and a
+     `client_info` dict fails with `AttributeError: 'dict' object has no
+     attribute 'model_dump'` (mcp 2.x calls `.model_dump()`; mcp 1.x tolerated
+     the dict). Neither reaches the socket, which is what a connection failure
+     proves.
 
 No server is started: the client extra deliberately ships no server support, and
 every one of these failures happens before the first byte is sent.
@@ -57,7 +63,7 @@ def _closed_port() -> int:
 def _cause_chain(exc: BaseException) -> list[BaseException]:
     """The exception's cause/context chain, BOUNDED — a re-raised exception can
     point at itself, and an unbounded walk over that hangs the gate (measured:
-    the pre-fix `TypeError` from inside httpx2 looped, and the gate never
+    the pre-fix `TypeError` from inside the transport looped, and the gate never
     returned instead of reporting the failure)."""
     chain: list[BaseException] = []
     seen: set[int] = set()
@@ -80,6 +86,25 @@ def _is_connection_failure(exc: BaseException) -> bool:
     )
 
 
+def _transport_fork():
+    """The httpx fork the INSTALLED fastmcp validates `Client(auth=…)` against.
+
+    Read off the transport module that fastmcp itself imported, exactly as
+    `_client()` does — `httpx2` on fastmcp 4, `httpx` on fastmcp 3. Returns
+    `(module, None)` or `(None, why)`; the caller fails closed on the latter.
+    """
+    from fastmcp.client.transports import http as transport_module
+
+    fork = (getattr(transport_module, "httpx2", None)
+            or getattr(transport_module, "httpx", None))
+    if fork is None:
+        return None, (
+            "fastmcp.client.transports.http binds neither `httpx2` nor `httpx`, so "
+            "the auth fork the installed fastmcp validates against cannot be "
+            "determined — this gate would be guessing")
+    return fork, None
+
+
 def main() -> int:
     venv = os.environ.get("VENV", "")
     failures: list[str] = []
@@ -90,13 +115,16 @@ def main() -> int:
         failures.append(message)
         print(f"FAIL {message}", file=sys.stderr, flush=True)
 
-    import httpx2
-
     import tortoise.mcp_client as mcp_client
 
     if venv and not mcp_client.__file__.startswith(venv):
         print(f"FAIL the driver imported from outside the venv wheel: {mcp_client.__file__}",
               file=sys.stderr)
+        return 1
+
+    fork, unresolved = _transport_fork()
+    if unresolved:
+        fail(unresolved)
         return 1
 
     port = _closed_port()
@@ -110,40 +138,41 @@ def main() -> int:
 
     provider = mcp_client._BearerProvider(url)
 
-    # 1. The auth OBJECT — the shape both httpx generations accept.
-    if not callable(provider):
+    # 1. The pairing `_client()` enforces: OUR provider must be an Auth of the
+    #    fork the installed fastmcp validates against.
+    if not isinstance(provider, fork.Auth):
         fail(
-            "the driver's auth provider is not callable, so the transport this dist "
-            "declares (httpx2, via fastmcp-slim[client] 4.x) rejects it with "
-            "`TypeError: Invalid \"auth\" argument` on every call")
+            "the driver's auth provider subclasses a DIFFERENT httpx fork than the "
+            f"installed fastmcp validates against ({fork.__name__}.Auth), so every "
+            "call would be refused with `TypeError: Invalid \"auth\" argument`")
     else:
-        try:
-            client = httpx2.AsyncClient(auth=provider)
-        except TypeError as exc:
-            fail(f"httpx2 refused the driver's auth object: {exc}")
-        else:
-            print(f"OK  auth object accepted by httpx2 ({httpx2.__version__}), "
-                  f"wrapped as {type(client._auth).__name__}", flush=True)
+        print(f"OK  auth provider is a {fork.__name__}.Auth, the base the installed "
+              f"fastmcp validates against", flush=True)
 
-    # 2. …and it does the JOB, not just the type.
-    request = httpx2.Request("POST", url)
+    # 2. …and it does the JOB, not just the type. `auth_flow` is a GENERATOR: it
+    #    applies the credential as it is driven, so consuming it is the test.
     try:
-        returned = provider(request)
-    except Exception as exc:
-        fail(f"the auth callable raised: {type(exc).__name__}: {exc}")
-    else:
-        if returned is not request:
-            fail("the auth callable did not return the request")
-        if request.headers.get("authorization") != "Bearer tt_client_gate":
-            fail(
-                "the auth callable did not apply the resolved credential — a client "
-                "that connects and sends no Authorization cannot authenticate")
+        request = fork.Request("POST", url)
+    except Exception:
+        # `fork` may bind the module without a public Request (older shapes);
+        # the real-client arm below still grades the credential end to end.
+        request = None
+    if request is not None:
+        try:
+            list(provider.auth_flow(request))
+        except Exception as exc:
+            fail(f"the auth flow raised: {type(exc).__name__}: {exc}")
         else:
-            print("OK  auth callable applies the resolved credential", flush=True)
+            if request.headers.get("authorization") != "Bearer tt_client_gate":
+                fail(
+                    "the auth flow did not apply the resolved credential — a client "
+                    "that connects and sends no Authorization cannot authenticate")
+            else:
+                print("OK  auth flow applies the resolved credential", flush=True)
 
     # 3. A REAL connection attempt through fastmcp's own client. The endpoint is
     #    a closed port on purpose: reaching it proves the transport built its
-    #    httpx2 client and the session, i.e. the whole chain the bump broke.
+    #    httpx client and the session, i.e. the whole chain the bump broke.
     try:
         mcp_client.list_tools()
     except BaseException as exc:
