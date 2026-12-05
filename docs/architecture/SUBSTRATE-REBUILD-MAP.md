@@ -314,16 +314,16 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4667`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`, one line each in a file this population already
+`tortoise/sdk.py:38716` and `_file_human_approval`'s `:38758`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4559` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4667`; `sdk.py:38132` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
+`:Document` retirement prose is at `:4667`; `sdk.py:38216` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38247`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;
-`:38631` is the `:Source` line immediately above it) and `:38674` in `_file_human_approval`
-(opening `:38652`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+`:Document` docstring lines are `:38716` in `record_decision` (opening `:38696`;
+`:38715` is the `:Source` line immediately above it) and `:38758` in `_file_human_approval`
+(opening `:38736`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
 insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` in this tree — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
 `TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31593` here — `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this

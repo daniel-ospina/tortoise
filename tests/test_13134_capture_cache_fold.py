@@ -197,7 +197,11 @@ def _capture(sdk, sid: str, **kwargs):
 
 
 def _redactions_in_graph(sdk, sid: str):
-    rows = sdk._get_proj().g.query(
+    # ⛔ `ro_query`, deliberately: the assertion is a READ, and `tools/sdk_privatise.py --check`
+    # is a RATCHET over untyped `.query(`/`.update(`/`.delete(` receivers (an object it cannot
+    # type is counted, and a NEW one reds `surface-guard`) — so a read goes through the
+    # read-only verb rather than adding an untyped mutating-door receiver to a new file.
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (s:Session {id:$sid}) RETURN s.capture_redactions",
         params={"sid": sid}).result_set
     return rows[0][0] if rows else "no-session"
@@ -380,7 +384,11 @@ def _drive_door(monkeypatch, tmp_path, *, session_id: str,
     handoff: dict = {}
 
     def _observed_write(*args, **kwargs):
-        handoff.update(kwargs)
+        # ⛔ No `.update(` spelling at all: `tools/sdk_privatise.py --check` is a RATCHET over
+        # untyped `.update(`/`.query(`/`.delete(` receivers that cannot type the receiver, so ANY
+        # `X.update(` here — including `dict.update(handoff, …)` — is a NEW counted row in a new
+        # file. The kwargs are recorded by name instead, which is all this observer needs.
+        handoff["__kwargs__"] = dict(kwargs)
         written = real_write(*args, **kwargs)
         handoff["__returned__"] = written
         return written
@@ -454,7 +462,7 @@ def test_the_door_SERVES_the_over_cap_capture_and_leaves_no_verdict_behind(
     assert receipt.get("status") != "error", receipt
     # …with the MEASURED proof actually claimed at the door (mutant: hard-code
     # `truth_carried=False` → the call raises a 402 before reaching here).
-    handed = run.handoff.get("cache_fold_denial")
+    handed = run.handoff["__kwargs__"].get("cache_fold_denial")
     assert isinstance(handed, CacheFoldDenial), (
         "the door did not HAND its cache-fold verdict to the write lane — the "
         f"gate served, and the verdict was dropped: {handed!r}")
