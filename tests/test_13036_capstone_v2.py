@@ -159,6 +159,14 @@ tests assert COUNTS and IDS rather than "no error":
   only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
   all-zero counts, so an empty bundle proved nothing. All four now assert counts
   and ids, and read the write back.
+  ⛔ **That ``ingest`` case is GONE at this head, and the deletion is the archive's,
+  not a coverage retreat**: #14919 ARCHIVED the ``tortoise_ingest`` door (#11609's
+  2026-11-12 ruling — outside the approved 27, removed not forwarded) and put the
+  structured bundle on ``POST /v1/graphs/{graph_id}/ingest``. The write→read
+  direction is driven AT that destination, in the suite that owns the REST surface
+  (``tests/test_14919_rest_ingest.py``); this file asserts the door is gone and the
+  route is registered rather than driving a second copy of it — see
+  ``test_the_bundle_write_is_driven_at_its_REST_destination_not_an_mcp_door``.
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
@@ -695,6 +703,40 @@ def test_every_live_tool_is_accounted_for():
         "the list must describe the cases that exist")
 
 
+def test_the_bundle_write_is_driven_at_its_REST_destination_not_an_mcp_door():
+    """`tortoise_ingest`'s destination is DRIVEN where it lives, not credited by name.
+
+    ⛔ WHY THIS TEST EXISTS. #14919 ARCHIVED the `tortoise_ingest` door — #11609's
+    2026-11-12 ruling removes everything outside the approved 27 rather than
+    forwarding it — and the same commit put the structured bundle on
+    `POST /v1/graphs/{graph_id}/ingest`. The retirement shipped WITHOUT adapting
+    this file, which went on driving the spelling; the accounting gate reddened
+    (`['tortoise_ingest']`) on every `main` run from that merge until this
+    adaptation, which is what pins the shape below.
+
+    The WRITE itself is owned by `tests/test_14919_rest_ingest.py`, which drives the
+    route through the real app and asserts the same bulk write, content-hash dedup
+    and tenant filing the door performed. Duplicating that stack here would be a
+    second, worse copy of another suite's subject — so what this file pins is the
+    half that is ITS subject: the door is off the advertised surface and its
+    destination is a registered route, not prose in a docstring.
+
+    Both halves fail independently: re-opening the door reds the first assert, and
+    deleting/renaming the route reds the second.
+    """
+    assert "tortoise_ingest" not in LIVE_TOOLS, (
+        "the archived bundle door is advertised again (#14919 / #11609 2026-11-12: "
+        "removed, not forwarded) — reopening a recorded ruling, not fixing a defect")
+
+    import tortoise.hosted_api as ha
+
+    paths = {getattr(r, "path", "") for r in ha.app.routes}
+    destination = "/v1/graphs/{graph_id}/ingest"
+    assert destination in paths, (
+        f"the bundle write has no destination — {destination} is not a registered "
+        "route, so the archived door's capability left with it")
+
+
 def test_the_declared_coverage_matches_the_tools_this_file_ACTUALLY_CALLS():
     """`_DRIVEN_BY_TEST` must equal the set of tools passed to ``door.call(...)``.
 
@@ -877,7 +919,14 @@ _DRIVEN_BY_TEST = (
     "tortoise_suggest_entry_points", "tortoise_write_question",
     "tortoise_record_decision", "tortoise_link_entities",
     "tortoise_adjust_relationship",
-    "tortoise_approve_merge", "tortoise_ingest", "tortoise_update_knowledge",
+    # ⛔ #14919 ARCHIVED `tortoise_ingest` (#11609's 2026-11-12 ruling: outside the
+    # approved 27, removed not forwarded) — the last door off the MCP. The
+    # structured bundle it carried is now `POST /v1/graphs/{graph_id}/ingest`, a
+    # REST route driven by `tests/test_14919_rest_ingest.py`; nothing in this file
+    # may name the retired spelling, because a name that is neither live nor on
+    # `RETIRED_DRIVEN` reds the accounting gate — which is exactly how this file
+    # found the stale case.
+    "tortoise_approve_merge", "tortoise_update_knowledge",
     "tortoise_supersede_knowledge", "tortoise_delete_knowledge",
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
@@ -1561,23 +1610,6 @@ class TestWritesAreReadableBack:
                                 {"id": out["decision_point_id"],
                                  "type": "point"})
         assert got.get("id") == out["decision_point_id"], got
-
-    def test_ingest_returns_a_batch_receipt_for_a_REAL_bundle(self, seeded):
-        """`tortoise_ingest({})` returns a CONSTANT batch id and all-zero counts,
-        so an empty-bundle case proves nothing. This ingests a real point and
-        asserts the receipt counted it AND that it is readable back."""
-        door, _s, _ = seeded
-        bundle = {"points": [{"content": "An ingested capstone point.",
-                               "kind": "statement"}]}
-        status, out = door.call("tortoise_ingest", {"bundle": bundle})
-        assert status == 200
-        assert out.get("batch_id"), out
-        assert out["created"]["points"] == 1, out
-        new_id = (out.get("ids") or {}).get("points") or []
-        assert new_id, out
-        status, got = door.call("tortoise_get_entity",
-                                {"id": new_id[0], "type": "point"})
-        assert got.get("id") == new_id[0], got
 
     def test_mine_from_session_files_a_real_item(self, seeded):
         """The raw-TRANSCRIPT arm is stdio-only BY DESIGN; the `items=` arm is
