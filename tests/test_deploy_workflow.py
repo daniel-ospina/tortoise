@@ -12321,13 +12321,19 @@ _PARITY_LINE_ALLOWED: tuple[tuple[str, str], ...] = tuple(
 _SEPARATORS = " \t\n;&|()`<>"
 
 
-def _bash_body_lines(text: str) -> list[str]:
+def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
     r"""The lines BASH would execute, in bash's order: spliced, uncommented.
 
+    Returns the lines and the TERMINAL quote state (`None` = balanced, else the
+    still-open quote character). That state is the real "this body does not parse"
+    signal: bash's quoting spans lines, so an unterminated `'` swallows everything
+    after it, and grading the swallowed text means grading a script the shell never
+    runs. Counting quotes per PHYSICAL line is NOT that signal and is a false block
+    — it reds an ordinary `# don't …` annotation, where the apostrophe is comment
+    prose and bash never sees it.
+
     One implementation, so the guard and its own regression test cannot grade by
-    different rules. An UNBALANCED quote is not modelled (bash's state spans
-    lines); callers that need that refusal do it themselves, which is why this
-    returns lines rather than a verdict.
+    different rules.
     """
     lines: list[str] = []
     buf: list[str] = []
@@ -12365,6 +12371,18 @@ def _bash_body_lines(text: str) -> list[str]:
             # Bash deletes the pair outright: the two physical halves are ONE word.
             i += 2
             continue
+        if ch == "\\" and i + 1 < n:
+            # An escape. Both characters are LITERAL, which is what makes a
+            # following `\\`+newline a plain backslash and then a command
+            # SEPARATOR rather than a splice: measured, `echo A \\\\` + newline +
+            # `echo B` runs TWO commands, while `echo A \\` + newline + `echo B`
+            # runs ONE. Grading the even run as a splice ADMITTED a pipeline bash
+            # rejects outright (the export never writes its file).
+            buf.append(ch)
+            buf.append(text[i + 1])
+            word_start = False
+            i += 2
+            continue
         if ch == "#" and word_start:
             # A comment, ending at the PHYSICAL newline; a trailing `\` in it
             # continues nothing, so the next line still executes.
@@ -12382,7 +12400,7 @@ def _bash_body_lines(text: str) -> list[str]:
             word_start = ch in _SEPARATORS
         i += 1
     end_line()
-    return [line for line in lines if line.strip()]
+    return [line for line in lines if line.strip()], quote
 
 
 def _parity_body_stray_lines(run: str) -> list[str]:
@@ -12392,30 +12410,35 @@ def _parity_body_stray_lines(run: str) -> list[str]:
     BASH'S ORDER by `_bash_body_lines` — see the block above for the three live
     bypasses that getting that order wrong produced.
 
-    ⛔ A LINE WITH AN UNBALANCED QUOTE IS REFUSED OUTRIGHT. Bash's quoting state
-    spans lines, so an admitted line that closes a string with the wrong character
-    (`grep -vE "^#|^\.$' …`) leaves a quote OPEN, and everything a comment cut
-    removes is then INSIDE that string — where `$(…)` still EXECUTES. Quote state
-    and comment state cannot be reasoned about independently, so an odd count of
-    `'` or `"` on a physical line is a refusal: the loud direction, because the
-    false block is one line to fix and the admitted line ships an image.
+    ⛔ A BODY THAT NEVER CLOSES ITS QUOTE IS REFUSED. Bash's quoting state spans
+    lines, so an admitted line that closes a string with the wrong character
+    (`grep -vE "^#|^\.$' …`) leaves a quote OPEN, and everything after it — which
+    this scanner would grade as code — is string content the shell never runs.
+    Grading a body the shell cannot parse means grading the wrong script, so the
+    scanner's TERMINAL state is the refusal signal.
+
+    ⛔ AND THE REFUSAL IS *NOT* AN ODD QUOTE COUNT PER PHYSICAL LINE (#15376 review
+    round 5). That was the earlier form and it false-blocked ordinary prose: an
+    inline annotation or comment line containing an apostrophe (`# don't edit
+    requirements.txt by hand`) red the guard, while bash ran exactly the gate —
+    measured, and both shapes are in this file's declared-tolerated set. A
+    comment's apostrophe never enters bash's quoting, so the per-line count was
+    measuring English, not shell. Over 40 000 adversarial bodies the per-line count
+    admitted nothing the terminal state does not, and every body whose refusal
+    depended on it was prose: it could only false-block.
 
     ⛔ Cutting can ADMIT a line, by shortening it to exactly a gate line — so
     "stripping only shortens, therefore it is safe" is FALSE and is not the
     argument here. The safety rests on the cut matching the shell's own rule.
     """
-    body = run or ""
-    unbalanced = [
-        raw.strip()
-        for raw in body.splitlines()
-        if any(raw.count(quote) % 2 for quote in ("'", '"'))
-    ]
-    stray = [
+    lines, open_quote = _bash_body_lines(run or "")
+    if open_quote is not None:
+        return [f"<unterminated {open_quote} quote: the body does not parse>"]
+    return [
         line
-        for line in _bash_body_lines(body)
+        for line in lines
         if not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED)
     ]
-    return unbalanced + [line for line in stray if line not in unbalanced]
 
 
 def _deploy_lines(run: object) -> list[str]:
@@ -12443,7 +12466,12 @@ def _deploy_lines(run: object) -> list[str]:
     is flyctl's own alias on Fly's installer, so `fly deploy` releases too; `\b`
     keeps `butterfly deploy` out.
     """
-    normalised = re.sub(r"[\"']", "", "\n".join(_bash_body_lines(str(run))))
+    lines, _open_quote = _bash_body_lines(str(run))
+    # Strip quotes AND resolve backslash escapes: bash's argv word is what remains
+    # after both. Quotes alone still missed `flyctl depl\oy`, which bash runs as
+    # `deploy` (measured with a stub `flyctl`) while this scan matched nothing.
+    normalised = re.sub(r"\\(.)", r"\1", "\n".join(lines))
+    normalised = re.sub(r"[\"']", "", normalised)
     return [
         line
         for line in normalised.split("\n")
@@ -12790,6 +12818,10 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         '"fly"ctl deploy --remote-only',
         'flyctl "deploy" --remote-only',
         'f"ly"ctl deploy --remote-only',
+        # A BACKSLASH ESCAPE is the other half of word resolution: bash resolves
+        # `depl\oy` to `deploy`, and stripping only quotes left it invisible.
+        "flyctl depl\\oy --remote-only",
+        "flyctl d'e'ploy --remote-only",
         # `fly` is flyctl's own alias on Fly's installer, so this releases too.
         "fly deploy --remote-only",
     ]
@@ -12996,6 +13028,52 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             shipped.replace(
                 "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
                 "diff -u /tmp/committed-reqs.txt \\\n  /tmp/expected-reqs.txt",
+                1,
+            ),
+            False,
+        ),
+        (
+            # Bash splices only an UNESCAPED `\`-newline. `\\` is a literal
+            # backslash and the newline then ends the command, so the continuation
+            # line here is a syntax error and the export never writes its file.
+            # Grading the even run as a splice ADMITTED a body bash rejects —
+            # measured: `echo A \\\\` + newline + `echo B` runs TWO commands,
+            # `echo A \\` + newline + `echo B` runs ONE.
+            "even backslash run before a newline (`\\\\` is literal, not a splice)",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | ",
+                "uv export --frozen --no-dev --no-editable \\\\\n",
+                1,
+            ),
+            True,
+        ),
+        (
+            # The refusal is the scanner's TERMINAL quote state, not an odd count
+            # per line. This row is what makes that refusal discriminating — a body
+            # that never closes its quote is the real "bash will not run this".
+            "unterminated quote at the end of the body (the body does not parse)",
+            shipped.replace(
+                "uv lock --check", "uv lock --check\necho 'never closed", 1
+            ),
+            True,
+        ),
+        (
+            # ...and the per-line odd count that used to stand in for it red on
+            # comment PROSE, where bash never sees the apostrophe. Both shapes are
+            # in this file's declared-tolerated set.
+            "inline annotation containing an apostrophe (comment prose, not quoting)",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check  # don't edit requirements by hand",
+                1,
+            ),
+            False,
+        ),
+        (
+            "comment-only line containing an apostrophe",
+            shipped.replace(
+                "uv lock --check",
+                "# don't edit requirements.txt by hand\nuv lock --check",
                 1,
             ),
             False,
