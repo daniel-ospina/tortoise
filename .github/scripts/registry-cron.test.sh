@@ -5059,7 +5059,7 @@ run_driver
 assert_eq "$RC" 1 "135b. a CARRIED departed population still reds on the live org"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*CARRIED population: this run.s census read could NOT certify these orgs' \
   "135b. … and the filed body carries its PROVENANCE, not a confirmed claim"
-assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*census (\(`per_team: departed`\)|\(#15104\))\. The sweep only' \
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*census \(`per_team: departed`, #15104\)\. The sweep only' \
   "135b. … so the unqualified settled wording is not used for a carried population"
 
 # ── 135c. The same provenance rule on the SWEEP_OFF arm, whose population clause
