@@ -2575,8 +2575,8 @@ class TestToolCallAdmissionBoundary:
     too (``lowlevel/server.py``'s ``except Exception``).
     Arms (b) and (c) are REPORTED rather than fixed (there is no member to name
     in either, and the fix is the SDK's). Arm (a)'s params leg is what these
-    tests bound, end to end. ⛔ Arm (c) is UNMEASURED on mcp 2.3 **and its wire
-    form CHANGED**, so ``tortoise#15318`` must re-derive the NEW one rather than
+    tests bound, end to end. ⛔ Arm (c)'s REACHABILITY is UNMEASURED on mcp 2.3;
+    its wire form is DERIVED above, so ``tortoise#15318`` must re-derive the NEW one rather than
     look for this signature. Its v1 instrument was a ``ServerSession`` stream API
     v2 removed, so ``test_second_arm_of_the_signature_is_a_broken_incoming_stream``
     -- a name that predates this census; it measures arm (c) -- skips until

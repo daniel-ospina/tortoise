@@ -10652,10 +10652,10 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # once that stream was closed -- NOT a handler, which v1 answered ``code=0`` too) was
 # ALSO answered with this exact ``-32602`` / ``data: ""``: an internal failure as INVALID_PARAMS.
 #
-# ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2, AND ITS WIRE FORM CHANGED, so #15318
-# must be re-derived by measuring the NEW one rather than by looking for this
-# signature. MEASURED on 2.3.0: an internal failure is NOT reported as
-# INVALID_PARAMS any more.
+# ⛔ THAT ARM'S REACHABILITY IS UNMEASURED ON MCP SDK v2, and its wire form is
+# NOT the v1 one -- read from the mapping's source on 2.3.0, not executed: an
+# exception the mapping returns ``None`` for is NOT reported as INVALID_PARAMS
+# any more (``code=0`` legacy / ``-32603`` modern), so #15318 must measure it.
 # ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` maps a
 # ``pydantic.ValidationError`` to the ``-32602`` / ``data: ""`` form and passes an
 # ``MCPError`` through with its OWN ``ErrorData`` (which can carry that same
