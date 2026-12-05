@@ -265,9 +265,10 @@ dropped.
 ⚠️ **Dependency: `ENUM_DELTA` remains the mass-deletion alarm.** Classifying a
 departed prefix as non-asserted removes it from this leg's red, so the signal
 that a FLEET of orgs disappeared in one run must come from somewhere — it does:
-the sweep's `ENUM_DELTA` (census collapse against the monotone `census_peak`,
-#8040/#15074). Retiring or weakening that guard while this class is in place
-would leave a bulk org deletion detected by nothing on the driver surface.
+the sweep's `ENUM_DELTA` (census collapse against the monotone
+`census_peak`, #8040/#15074). Retiring or weakening that guard while this class
+is in place would leave a bulk org deletion detected by nothing on the driver
+surface.
 
 **When the labels are trusted.** Fail-open, in the direction #3658 chose: no
 labels ⇒ no scoping ⇒ the WHOLE pool is asserted, exactly as before #14981.
