@@ -7564,6 +7564,13 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
 # has to parse JSON twice and the failure arms lose the envelope the seam repairs.
 # `tests/test_mcp_wrap_envelope_error_8482.py`'s class sweep is what caught it (typed
 # carriers 15 against the floor 16).
+# ⛔ SCOPE — this restores ONE door to its pre-bump shape; it does not close the class.
+# The nine `-> Any` container doors (`get`, `get_entity`, `overview`, `graph_overview`,
+# `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`,
+# `review_link_candidates`) derive no output schema under fastmcp 4 and so ship a bare
+# text block for a list return (`tortoise_overview` builds its `{"result": …}` by hand
+# for exactly this reason). Typing them is an ADVERTISED-output-schema change on nine
+# contract doors and owes an owner approval; it is not a tidy-up for this lane.
 def tortoise_get_governance(subject_id: str) -> list[dict]:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.
 
