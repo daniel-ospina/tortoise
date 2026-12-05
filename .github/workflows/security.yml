@@ -20,10 +20,14 @@
 #                        job's own output): 42 open alerts across 11 packages (pyjwt 15,
 #                        authlib 9, mcp 5, urllib3 3, …) — 11 because `fastmcp` and
 #                        `fastmcp-slim` are two packages to this instrument, carrying the SAME
-#                        advisory. (The job's OWN command reported the same 42 rows on that file
-#                        as `42 known vulnerabilities in 10 packages`: same rows, one fewer
-#                        package, because pip-audit folds the pair. Two instruments, two package
-#                        counts, so name which one a number came from.) Every one of those
+#                        advisory. (The job's OWN command, run on that same file, reports
+#                        `41 known vulnerabilities in 9 packages` — ONE FEWER ROW as well as
+#                        fewer packages, because pip-audit folds the `fastmcp`/`fastmcp-slim`
+#                        pair into a single row: 40 non-`fastmcp` rows + 1 folded row. ⛔ The
+#                        package counts differ by TWO (11 vs 9) and this comment does not
+#                        derive that from the fold — the fold explains the row, not the whole
+#                        gap. Two instruments, three numbers, so name which one a number came
+#                        from rather than reconciling them in prose.) Every one of those
 #                        alerts had reached `main` because nothing looked. 40 were then closed
 #                        by the Dependabot security-update PRs, and the last 2
 #                        (`fastmcp`/`fastmcp-slim`, one advisory) by the `3.4.6` -> `3.4.10` bump
@@ -414,8 +418,9 @@ jobs:
         # from the header here: that is a different instrument over a different question
         # (alerts GitHub holds on the manifest, 11 packages because it counts `fastmcp` and
         # `fastmcp-slim` separately), and mixing the two makes this comment describe an
-        # answer this command never produces — on the 2026-12-04 file it reported the same 42
-        # rows, as `42 known vulnerabilities in 10 packages`.
+        # answer this command never produces — on the 2026-12-04 file it reported
+        # `41 known vulnerabilities in 9 packages`, which is the 42-alert census MINUS the row
+        # pip-audit folds away, not the same 42 rows.
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
