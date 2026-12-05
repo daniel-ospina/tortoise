@@ -12364,6 +12364,9 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
     buf: list[str] = []
     word_start = True
     quote: str | None = None
+    # Open COMMAND SUBSTITUTIONS, innermost last: "bt" for `` `…` ``, "paren" for
+    # `$(…)`. A comment does not survive its own substitution's closing delimiter.
+    subs: list[str] = []
     i, n = 0, len(text)
 
     def end_line() -> None:
@@ -12424,6 +12427,43 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
             buf.append(text[i + 1])
             word_start = False
             i += 2
+            continue
+        # ⛔ A CLOSER DOES NOT BEGIN A NEW WORD (#15376 review round 11). `_SEPARATORS`
+        # contains `` ` `` and `)`, so the delimiter that CLOSES a command
+        # substitution set `word_start`, a `#` following it was read as the start of
+        # an unquoted comment, and the comment cut — which runs to the physical
+        # newline — swallowed the closer and EVERYTHING after it. bash does not:
+        # `` `#`; flyctl deploy `` and `echo $()#; flyctl deploy` both RUN the
+        # deploy, while this scanner reduced each line to `` ` `` / `echo $()` and
+        # `_deploy_lines` returned `[]` (measured end-to-end GREEN, the image shipping
+        # from a job the gate does not precede). Differential measurement over 15 364
+        # generated bodies found 19 fail-open shapes, ALL of this one root; the other
+        # eleven word boundaries agreed with bash.
+        #
+        # Grading a `#` after a closer as CODE is the conservative direction: bash may
+        # treat some of them as comment text, so a body can be over-reported (loud),
+        # never silently under-reported. The stack is what tells a closer from an
+        # opener — a `)` outside `$(…)` is a plain separator.
+        if ch == "`":
+            if subs and subs[-1] == "bt":
+                subs.pop()
+            else:
+                subs.append("bt")
+            buf.append(ch)
+            word_start = False
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            subs.append("paren")
+            buf.append("$(")
+            word_start = False
+            i += 2
+            continue
+        if ch == ")" and subs and subs[-1] == "paren":
+            subs.pop()
+            buf.append(ch)
+            word_start = False
+            i += 1
             continue
         if ch == "#" and word_start:
             # A comment, ending at the PHYSICAL newline; a trailing `\` in it
@@ -13117,6 +13157,15 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         "echo $$'a\\'; fly \"deploy\"",
         "echo $$'a\\'; \"fly\" deploy",
         "echo $$'a\\'; flyctl depl\\oy",
+        # ⛔ A COMMENT DOES NOT OUTLIVE ITS OWN SUBSTITUTION'S CLOSER (#15376 review
+        # round 11). `_SEPARATORS` contains `` ` `` and `)`, so a `#` AFTER a
+        # substitution's closer looked like an unquoted comment, and the cut ran to
+        # the physical newline — swallowing the closer and everything after it. bash
+        # runs these; the scanner reduced each line to `` ` `` / `echo $()` and
+        # returned `[]`. 19 fail-open shapes shared this one root.
+        "`#`; flyctl deploy --remote-only",
+        "echo $()#; flyctl deploy --remote-only",
+        "echo warm`#`; fly deploy --remote-only",
         # ⛔ `sed` AND `awk` EXECUTE THEIR ARGUMENTS (#15376 review round 9), so
         # exempting them hid a deploy bash runs: sed's `e` command and `s///e`
         # flag, awk's `system()` / `print … | "sh"`. The pre-diff matcher caught
@@ -13134,6 +13183,19 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # `fly` is flyctl's own alias on Fly's installer, so this releases too.
         "fly deploy --remote-only",
     ]
+    # ⛔ THE TERMINAL QUOTE STATE IS PINNED TOO (#15376 review round 11). The
+    # `$$`/`\$` rule exists in BOTH scanners but only `_command_segments` was
+    # graded, because `_deploy_lines` re-parses through it — so reverting the
+    # `_bash_body_lines` copy left `159 passed` while changing the switch between
+    # "grade these lines against the allowlist" and "refuse the body as
+    # unparseable". `$$'…'` is the PID expansion followed by a PLAIN string, so the
+    # terminal quote is BALANCED; reading the second `$` as an ANSI-C opener leaves
+    # a phantom `$'` and the parity body is then refused.
+    assert _bash_body_lines("echo $$'a\\'; fly deploy")[1] is None, (
+        "`$$'…'` is the PID expansion followed by a plain quoted string, so the "
+        "body parses; a phantom terminal quote here refuses a valid parity body "
+        "as unparseable"
+    )
     for body in assert_would:
         assert _deploy_lines(body), (
             f"the deploy scan does not see the deploy in {body!r} — it is invisible "
