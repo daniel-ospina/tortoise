@@ -2283,8 +2283,17 @@ class TestDrDrill:
         assert "deadbeefdeadbeef1234" not in detail
         assert detail.startswith("Drill failed: restore failed: https://")
 
+    @pytest.mark.parametrize("exc,http_status,record_status", [
+        # The two `except` arms in `_drill_execute` are SEPARATE write sites, so a
+        # single-exception case cannot tell "both pinned" from "one pinned, one
+        # dead" — measured: reverting only the `ValueError`/`rejected` arm left the
+        # whole file green. Both are exercised, one case, coarsest grain.
+        (RuntimeError, 503, "failed"),
+        (ValueError, 409, "rejected"),
+    ])
     def test_drill_failure_RECORD_detail_is_scrubbed(
-            self, client, dr_env, mem_storage, monkeypatch):
+            self, client, dr_env, mem_storage, monkeypatch, exc, http_status,
+            record_status):
         """#15352: the persisted record's `detail["error"]` carries the same text.
 
         `_drill_execute` writes the raw exception into `ops/drills/last.json`, which
@@ -2292,8 +2301,8 @@ class TestDrDrill:
         indirection away from the response `detail` the case above pins. The scrub
         is at the WRITE site, so a revert is invisible to the response-only test.
 
-        RED (mutation): restore `detail={"error": str(e)}` in `_drill_execute` →
-        the account id and the signature appear in the stored record.
+        RED (mutation): restore `detail={"error": str(e)}` on EITHER arm of
+        `_drill_execute` → the account id and the signature appear in the record.
         """
         _seed_team("team_x", nodes=1)
         client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
@@ -2307,7 +2316,7 @@ class TestDrDrill:
         host = TestDrStatus._CF_HOST
 
         def _boom(*_a, **_kw):
-            raise RuntimeError(
+            raise exc(
                 f"restore failed: {host}"
                 f"/backups/team_x/default/x/dump.enc?X-Amz-Signature=deadbeef"
             )
@@ -2322,10 +2331,10 @@ class TestDrDrill:
             "/v1/internal/backups/drill", headers=INTERNAL_HEADERS,
             json={"org_id": "team_x", "backup_key": backup_key},
         )
-        assert r.status_code == 503, r.text
+        assert r.status_code == http_status, r.text
 
         record = json.loads(mem_storage.download(ha_mod._DRILL_RECORD_KEY))
-        assert record["status"] == "failed", record
+        assert record["status"] == record_status, record
         published = record["detail"]["error"]
         assert account not in published, (
             f"the CF account id was persisted into the drill record: {published!r}"

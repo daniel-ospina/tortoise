@@ -51405,18 +51405,24 @@ def _lock_status_block(cfg) -> dict | None:
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
         # #15352: the exception text used to carry the bucket name, the CF account id
-        # and the failing route. THIS field's only sink is the internal-key-gated response
-        # (the DR driver reads `.storage_error`/`.config_error`/`.last_sweep`, never this
-        # `detail`), so this scrub is defence in depth, NOT the control.
+        # and the failing route. ⛔ This field has TWO sinks, and the first version of
+        # this comment named only the wrong one:
+        #   (1) the internal-key-gated response itself, and
+        #   (2) the DR driver's `log "raw status: $(redact_truncate "$STATUS" 600)"`
+        #       (`.github/scripts/registry-cron.sh:2070`) — a PUBLIC Actions log on
+        #       this public repo. `lock` is the body's fifth key, so `lock.detail` sits
+        #       at ~char 128, well inside that 600-char window (measured).
         #
-        # ⛔ Stated precisely, because the first version of this comment overclaimed it:
-        # `redact_error` is MEASURED to leave `/accounts/<32hex>/r2/buckets/<name>/lock`
-        # byte-identical (`_redact_message`'s three rules — URI userinfo, a closed
-        # file-extension list, `/<...>/{tortoise|data|tmp}` paths — match none of it). What
-        # it actually adds here is a 200-char cap plus the filesystem-path and URI-userinfo
-        # rules. The guarantee for the tenant identifiers is upstream and only upstream:
-        # `hosted_backup.fetch_r2_bucket_lock_rules` no longer raises with Cloudflare's
-        # payload at all.
+        # ⛔ And `redact_error` is MEASURED to leave
+        # `/accounts/<32hex>/r2/buckets/<name>/lock` byte-identical
+        # (`_redact_message`'s three rules — URI userinfo, a closed file-extension
+        # list, `/<...>/{tortoise|data|tmp}` paths — match none of it). What it
+        # actually adds here is a 200-char cap plus the filesystem-path and
+        # URI-userinfo rules. The log's own scrub catches the account id only
+        # incidentally, via its generic 20+-char run rule — the very incidental catch
+        # this PR argues is not a guarantee. So this scrub is defence in depth, NOT
+        # the control: the guarantee is upstream and only upstream, in
+        # `hosted_backup.fetch_r2_bucket_lock_rules`.
         out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
