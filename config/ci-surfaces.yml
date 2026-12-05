@@ -213,7 +213,7 @@ version: 1
 # must not be confused with the split at `#15330`'s OWN landing (`bd08ba21199e5`): that one is
 # ALSO `794.3 / 794.2` in estimate but partitions `nine / three`, while this head's is
 # `six / six`. ⛔ The revision is named because `main` AHEAD of that landing is neither split —
-# `origin/main` `c70009dbbb71`, the base three lines above, emits `seven at 794.4 / five at 794.5`
+# `origin/main` `c70009dbbb71`, the base named in the head-delta clause above, emits `seven at 794.4 / five at 794.5`
 # — so "`main`" alone is falsified by the base this paragraph itself names.
 # ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK THAT READS "the set difference is EMPTY" DESCRIBES
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
