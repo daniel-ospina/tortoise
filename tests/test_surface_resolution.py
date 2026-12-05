@@ -106,7 +106,7 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    wiring change must carry the one-directional form — the missing set contained
    in ``{e.name for e in TOOL_REGISTRY if e.hosted_only}`` while the extra set
    stays empty — and must not reach for a hide-by-transform implementation:
-   ``_HTTPToolFilter`` is the precedent for exactly that, and it drops the 7
+   ``_HTTPToolFilter`` is the precedent for exactly that, and it drops the 3
    ``http_policy=False`` entries (measured, see residual 3), which ARE on the
    stdio MCP surface. Weakening the equality NOW to pre-empt the wiring would
    instead buy a permanent false GREEN on every hosted_only entry while the flag
@@ -118,11 +118,11 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    the instance's transforms and ``create_http_app()`` attaches ``_HTTPToolFilter``
    to the shared module-level ``mcp`` (``mcp_server.py``, registered once),
    executed at import by ``tortoise/hosted_api.py`` — which the test lane pulls
-   in. Measured under pytest: ``list_tools()`` and
-   ``list_tools(run_middleware=False)`` BOTH return 75 of 82 names, missing
-   exactly the 7 ``http_policy=False`` entries, while ``_list_tools()`` returns
-   82. In a BARE interpreter the filter is not yet attached and both calls return
-   82 — so the public swap would be green locally and red in the lane that runs
+   in. Measured under pytest on fastmcp 4.2.6: ``list_tools()`` and
+   ``list_tools(run_middleware=False)`` BOTH return 24 of 27 names, missing
+   exactly the 3 ``http_policy=False`` entries, while ``_list_tools()`` returns
+   27. In a BARE interpreter the filter is not yet attached and both calls return
+   27 — so the public swap would be green locally and red in the lane that runs
    it, the worst kind of coupling: a guard whose subject changes with the
    process. The issue's "no transform is attached to the global mcp" premise is
    stale for this tree.
@@ -431,9 +431,9 @@ def test_live_mcp_surface_registers_every_entry():
     (residual 3, #3905 — the public swap was measured and REJECTED): the public
     call applies the instance's transforms, and ``create_http_app()`` attaches
     ``_HTTPToolFilter`` to this shared module-level ``mcp``, so under the test
-    lane ``list_tools()`` returns 75 of 82 — missing exactly the 7
+    lane ``list_tools()`` returns 24 of 27 — missing exactly the 3
     ``http_policy=False`` entries this assertion must see. ``_list_tools()``
-    resolves the components without transforms and returns 82. The private-API
+    resolves the components without transforms and returns 27. The private-API
     coupling is deliberate and pinned by
     ``test_live_surface_dependency_tripwire``.
 

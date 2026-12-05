@@ -977,6 +977,22 @@ def _client(provider: _BearerProvider):
     # opaque error this provider exists to have removed. Asserting here turns that
     # into a named, immediate failure at construction. `getattr` on the transport
     # module reads whichever fork that fastmcp itself imported.
+    #
+    # ⛔ IT REFUSES, IT DOES NOT ADAPT, and the reason is the provenance chain, not
+    # laziness. Re-basing the provider onto the other fork's `Auth` would give the
+    # TRANSPORT a provider the caller never sees: `sent`/`withheld` are recorded on
+    # the object handed to `Client(auth=…)`, and every credential refusal is
+    # classified from `provider.sent` (`_raise_if_credential_was_missing(exc,
+    # provider.sent)`). The rebased copy would carry that state and the caller's
+    # would not, so the named `MCP-KEY-EMPTY` / `MCP-CREDENTIAL-HOST-MISMATCH`
+    # answers would silently degrade to the raw transport error — the #10605/#3656
+    # class this module exists to remove. Nor can the two be bridged by wrapping:
+    # an `httpx2` `auth_flow` yields an `httpx2.Request`, which the other fork's
+    # transport cannot accept. So the mismatch is NAMED and the remedy is the
+    # caller's (install the pairing their fastmcp pins) — a configuration our own
+    # contract already rules out, since `tortoise-client` and `tortoise-graph` are
+    # not co-installable (`docs/client-server-split.md`) and nothing in either
+    # dist's dependency set pulls `httpx2` into a fastmcp-3 environment.
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
     if _transport_httpx is None and _client_httpx.__name__ == "httpx2":

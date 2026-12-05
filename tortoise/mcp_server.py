@@ -10864,11 +10864,17 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
       ``application/json`` part in the ``;``/``,``-split (its 415), so
       ``application/jsonx`` keeps the 415 that the prefix gate above let
       through.
-    * ``_check_accept_headers`` -- both media types, because this app is built
-      with ``json_response=False`` (SSE responses); otherwise the transport
-      answers 406.
-    * ``_validate_protocol_version`` -- absent means the negotiated default, an
-      unsupported value is the transport's 400 ``-32600``.
+    * ``StreamableHTTPServerTransport._validate_accept_header`` (which delegates
+      to the module-level ``check_accept_headers``) -- both media types, because
+      this app is built with ``json_response=False`` (SSE responses); otherwise
+      the transport answers 406.
+    * the VERSION clause -- absent means the negotiated default
+      (``DEFAULT_NEGOTIATED_VERSION``, which IS in the handshake set); a value
+      outside ``HANDSHAKE_PROTOCOL_VERSIONS`` never reaches the legacy transport
+      at all, because the manager routes it to ``handle_modern_request``
+      (``mcp/server/streamable_http_manager.py``), whose gates are a different
+      ladder this predicate does not reproduce. The guard therefore stands down
+      (returns False) for those, rather than judging them against legacy framing.
     * ``RequestBodyLimitMiddleware`` -- a DECLARED length within
       ``DEFAULT_MAX_REQUEST_BODY_SIZE``; without the bound this middleware would
       buffer an unbounded body and then replace that limit's 413. In THIS app
@@ -10959,13 +10965,16 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     has_sse = has_wildcard or any(
         t in (CONTENT_TYPE_SSE, "text/*") for t in accepted)
     if not (has_json and has_sse):
-        return False  # _validate_accept_header: 406
+        return False  # _validate_accept_header (check_accept_headers): 406
     # The SDK substitutes the default only when the header is ABSENT (`is
     # None`), so a present-but-empty value is its 400 -- `.get(k, default)`, not
     # `or`, or an empty header would be silently upgraded to the default.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
     if version not in known_protocol_versions:
-        return False  # _validate_protocol_version: 400 -32600
+        # NOT a 400 of ours: v2 routes every non-handshake version to the modern
+        # entry (see the bullet above), so the legacy transport never sees it and
+        # this guard must not answer for a request it does not dispatch.
+        return False
     declared = headers.get("content-length")
     if declared is None:
         return False  # chunked: RequestBodyLimitMiddleware counts the bytes
