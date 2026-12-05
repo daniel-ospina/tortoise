@@ -556,7 +556,7 @@ def test_a_foreign_arch_marker_is_dropped_so_the_repair_still_heals(tmp_path: Pa
     labels GitHub lets you remove), so a literal union leaves `self-hosted-arm64` on an x86 box —
     the measured pre-#2327 stamp (`docs/ops/ci-runner-x64.md:626-628`) — and the runbook still sells
     `--repair-labels` as the manual heal that "re-applies this arch's marker"
-    (`docs/ops/ci-runner-x64.md:782-783`). Keeping
+    (`docs/ops/ci-runner-x64.md:904-905`). Keeping
     the alien marker makes an arm64-specific job routable to an x86 box and produce a wrong
     artifact: a false PASS, not a queue delay (this file's own header).
     `tools/runner_autoscale.py::_preserve_labels` re-derives the arch marker rather than preserving
@@ -2359,6 +2359,39 @@ def _stub_tool(bin_dir: Path, name: str, body: str) -> None:
     p.chmod(0o755)
 
 
+#: GNU `install`'s `-D` (create the destination's parents) has no BSD equivalent, and BSD/macOS
+#: `install` rejects the call outright. The installer writes its drop-in with `install -D`, so on a
+#: dev box EVERY install-mode arm reded at "cannot install the unit drop-in (is sudo available?)" —
+#: a HOST limitation reported as a product failure, pointing at a `sudo` that is fine. This shim is
+#: installed ONLY where the real tool cannot do what the product asks, so a Linux CI box still runs
+#: the real `install` (see `_gnu_install`).
+_INSTALL_D_SHIM = """
+# emulates GNU `install -D -m MODE SRC DST` where the host's install has no -D
+mode=0644; src=; dst=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -D) shift ;;
+    -m) mode="$2"; shift 2 ;;
+    *)  if [ -z "$src" ]; then src="$1"; else dst="$1"; fi; shift ;;
+  esac
+done
+[ -n "$dst" ] || exit 2
+mkdir -p "$(dirname "$dst")" && cp "$src" "$dst" && chmod "$mode" "$dst"
+"""
+
+
+def _gnu_install() -> bool:
+    """Does THIS host's `install` implement GNU's `-D`? A `--version` read, not a guess."""
+    tool = shutil.which("install")
+    if not tool:
+        return False
+    try:
+        out = subprocess.run([tool, "--version"], capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - a broken host tool
+        return False
+    return "GNU" in (out.stdout + out.stderr)
+
+
 def _uninstall_env(tmp_path: Path, **extra: str) -> dict[str, str]:
     """An uninstall env with `sudo`/`gh` stubs, a pinned arch, and a hermetic unit directory.
 
@@ -2981,7 +3014,7 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
     )
     installer = INSTALLER.read_text().splitlines()
 
-    # `install-ci-runner-x64.sh:740` AND the bare `:756` the section writes after the first one. The
+    # `install-ci-runner-x64.sh:879` AND the bare `:895` the section writes after the first one. The
     # lookbehind keeps `config.sh:76-81` (a DIFFERENT file, cited in the `--uninstall` paragraph) out.
     # ⛔ THE END OF A RANGE IS CAPTURED AND CHECKED, not discarded. It used to be (`:448-\d+` matched,
     # end ignored), and that is exactly how a re-measurement that bumped STARTS left six ends stale —
@@ -3058,47 +3091,47 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
 
     # cited number -> a regex the line at that number must match, i.e. what the sentence names
     anchors: dict[int, str] = {
-        1689: r'^  if \[ ! -f "\$UNIT_DIR/\$\(unit_for "\$name"\)" \]; then',  # systemd block header
-        1667: r'^    say "downloading \$url"',  # "registration at" (the block's first line)
-        111: r"^# EXIT — the one distinction",  # "Exit codes (`:107-134`)"
-        256: r"VALIDATED ONCE, BEFORE THE MODE DISPATCH",  # the flag/--count validation
-        447: r"^is_runner_install\(\) \{",  # "the proof is `is_runner_install` at"
-        451: r"the fallback label: follow the gate's own state",  # "label resolution at"
-        455: r"^fallback_engaged\(\) \{",
-        478: r'^case "\$\{CI_RUNNER_OS_LABEL:-off\}" in',  # the flag, validated once
-        483: r"^resolve_os_label\(\) \{",  # "resolve_os_label"
-        515: r"^resolve_labels\(\) \{",
-        554: r"label algebra: the UNION",  # "the union's label algebra at"
-        578: r"^is_foreign_arch_label\(\) \{",  # "TWO NAMED CARVE-OUTS"
-        606: r"── status ──",  # the `--status` block
-        629: r"label-coverage — labels the workflows name",  # "the label-coverage block"
-        969: r"label-coverage read NOTHING",  # no workflows -> exit 4
-        977: r"could not read \$runs_on_unreadable",  # a partial read -> exit 4
-        986: r"found NO runs-on label to check",  # zero labels -> exit 4
+1909: r'^  if \[ ! -f "\$UNIT_DIR/\$\(unit_for "\$name"\)" \]; then',  # systemd block header
+1864: r'^    say "downloading \$url"',  # "registration at" (the block's first line)
+        123: r"^# EXIT — the one distinction",  # "Exit codes (`:107-134`)"
+281: r"VALIDATED ONCE, BEFORE THE MODE DISPATCH",  # the flag/--count validation
+579: r"^is_runner_install\(\) \{",  # "the proof is `is_runner_install` at"
+583: r"the fallback label: follow the gate's own state",  # "label resolution at"
+        587: r"^fallback_engaged\(\) \{",
+610: r'^case "\$\{CI_RUNNER_OS_LABEL:-off\}" in',  # the flag, validated once
+615: r"^resolve_os_label\(\) \{",  # "resolve_os_label"
+        647: r"^resolve_labels\(\) \{",
+686: r"label algebra: the UNION",  # "the union's label algebra at"
+710: r"^is_foreign_arch_label\(\) \{",  # "TWO NAMED CARVE-OUTS"
+738: r"── status ──",  # the `--status` block
+768: r"label-coverage — labels the workflows name",  # "the label-coverage block"
+1108: r"label-coverage read NOTHING",  # no workflows -> exit 4
+1116: r"could not read \$runs_on_unreadable",  # a partial read -> exit 4
+1125: r"found NO runs-on label to check",  # zero labels -> exit 4
         # ⛔ A BARE `}` CANNOT ANCHOR A CLAIM ABOUT A SPECIFIC CONSTRUCT: it matches any of the file's
         # function ends, which is how `:386` (the DROP-IN writer's brace) stayed green for one review
         # round while the sentence promised `resolve_labels`. The number is kept here so the two-way
         # table stays complete, and the claim is re-checked against the CONSTRUCT below.
-        552: r"^\}$",  # "whose body ends at its `}` on"
-        1204: r"exit 5",  # the uncovered verdict
-        1226: r'MODE" = repair',  # "--repair-labels UNIONS" / the repair block
-        1233: r'^  if \[ "\$FALLBACK" = off \]; then',  # "--fallback off is REFUSED"
-        1251: r"UNREADABLE LABEL SET IS A REFUSAL",  # "An unreadable current label set is a REFUSAL"
-        1398: r"`relabelled` IS A CLAIM ABOUT THE SERVER",  # "relabelled … is a claim about the server"
-        1430: r'MODE" = labels',  # "`--print-labels`"
-        1457: r'MODE" = install',  # "the two mode blocks" / "only an install"
-        1462: r'\|\| die "this installer is for x86_64',  # "the refusal itself dies at"
-        1465: r"FORK HEADROOM FIRST",  # "forks"
-        1485: r"DISK NEXT",  # "disk"
-        1492: r"CPU LAST",  # "cpu/memory"
-        1515: r"^# ── uninstall",  # the span's first line ("`--uninstall` deletes only what it can PROVE")
-        1516: r'MODE" = uninstall',  # "`uninstall`"
-        1659: r'^for i in \$\(seq 1 "\$COUNT"\); do',  # "the scale loop"
-        1662: r"dry-run: would download",  # "the run at … is the dry-run echo"
-        1670: r'\[ "\$got" = "\$SHA256_LINUX_X64" \]',  # "sha256 pin" / "verify"
-        1673: r"registration-token",  # "token"
-        1678: r"^    set -- --unattended",  # "one argv"
-        1680: r'\./config\.sh "\$@"',  # "`config.sh`"
+684: r"^\}$",  # "whose body ends at its `}` on"
+1343: r"exit 5",  # the uncovered verdict
+1365: r'MODE" = repair',  # "--repair-labels UNIONS" / the repair block
+1372: r'^  if \[ "\$FALLBACK" = off \]; then',  # "--fallback off is REFUSED"
+1390: r"UNREADABLE LABEL SET IS A REFUSAL",  # "An unreadable current label set is a REFUSAL"
+1537: r"`relabelled` IS A CLAIM ABOUT THE SERVER",  # "relabelled … is a claim about the server"
+1569: r'MODE" = labels',  # "`--print-labels`"
+1596: r'MODE" = install',  # "the two mode blocks" / "only an install"
+1601: r'\|\| die "this installer is for x86_64',  # "the refusal itself dies at"
+1604: r"FORK HEADROOM FIRST",  # "forks"
+1624: r"DISK NEXT",  # "disk"
+1631: r"CPU LAST",  # "cpu/memory"
+1654: r"^# ── uninstall",  # the span's first line ("`--uninstall` deletes only what it can PROVE")
+1655: r'MODE" = uninstall',  # "`uninstall`"
+1856: r'^for i in \$\(seq 1 "\$COUNT"\); do',  # "the scale loop"
+1859: r"dry-run: would download",  # "the run at … is the dry-run echo"
+1867: r'\[ "\$got" = "\$SHA256_LINUX_X64" \]',  # "sha256 pin" / "verify"
+1870: r"registration-token",  # "token"
+1875: r"^    set -- --unattended",  # "one argv"
+1877: r'\./config\.sh "\$@"',  # "`config.sh`"
     }
 
     unknown = sorted(cited - anchors.keys())
@@ -3137,11 +3170,11 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
     # (a pin over refs nobody writes is pinning nothing).
     range_ends: dict[tuple[int, int], list[str]] = {
         # exit codes, through "0 does not mean covered"
-        (111, 138): [r"erosion to zero"],
+        (123, 155): [r"erosion to zero"],
         # label resolution: `fallback_engaged` + `resolve_os_label` + `resolve_labels` to ITS close
-        (451, 552): [r'^  LABELS="\$LABELS\$OS_LABELS"$', r"^\}$"],
+        (583, 684): [r'^  LABELS="\$LABELS\$OS_LABELS"$', r"^\}$"],
         # the OS-label flag, validated once — the `case` through its `esac`
-        (478, 481): [r'die "CI_RUNNER_OS_LABEL must be off', r"^esac$"],
+        (610, 613): [r'die "CI_RUNNER_OS_LABEL must be off', r"^esac$"],
         # ⛔ THE UNION'S LABEL ALGEBRA IS ALL FOUR READERS, NOT THE FIRST ONE. This entry used to pin
         # `is_host_label`'s `return 1`/`}` — i.e. it was calibrated to the doc's WRONG end `:569`, so
         # the table CERTIFIED a span that stops two predicates short of what "the union's label
@@ -3149,25 +3182,25 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
         # `is_version_pinned_hosted_label` (:592-594) all follow, and the NEXT bullet cites `:578-594`
         # as living inside this union — a span cannot contain its own sibling. The end is the version
         # pin's `grep` and its brace.
-        (554, 594): [r"grep -qiE", r"^\}$"],
+        (686, 726): [r"grep -qiE", r"^\}$"],
         # the two carve-out predicates: foreign-arch, then the version pin's own `grep`
-        (578, 594): [r"grep -qiE", r"^\}$"],
+        (710, 726): [r"grep -qiE", r"^\}$"],
         # the `--status` block, through its `exit 0` and closing `fi`
-        (606, 1206): [r"^  exit 0$", r"^fi$"],
+        (738, 1345): [r"^  exit 0$", r"^fi$"],
         # the label-coverage block: its header `say` to the uncovered verdict
-        (629, 1204): [r"exit 5"],
+        (768, 1343): [r"exit 5"],
         # the repair block: its mode line through `exit "$rc"` and the closing `fi`
-        (1226, 1419): [r'exit "\$rc"', r"^fi$"],
+        (1365, 1558): [r'exit "\$rc"', r"^fi$"],
         # the `--fallback off` refusal itself: the `die`, then the `fi` that closes it
-        (1233, 1235): [r"only UNIONS", r"^  fi$"],
+        (1372, 1374): [r"only UNIONS", r"^  fi$"],
         # the install guards, through the memory-headroom `say`
-        (1457, 1513): [r"headroom: cpu ok", r"^fi$"],
+        (1596, 1652): [r"headroom: cpu ok", r"^fi$"],
         # `--uninstall` deletes only what it can PROVE
-        (1515, 1642): [r'^  exit "\$rc"$', r"^fi$"],
+        (1654, 1781): [r'^  exit "\$rc"$', r"^fi$"],
         # registration: the sha256 pin through `config.sh`
-        (1667, 1680): [r'\./config\.sh "\$@"'],
+        (1864, 1877): [r'\./config\.sh "\$@"'],
         # systemd install/start: `svc.sh install` through `svc.sh start`
-        (1689, 1699): [r"svc\.sh start"],
+        (1909, 1924): [r"svc\.sh start"],
     }
 
     spans = {
@@ -3373,8 +3406,8 @@ def test_every_installer_citation_outside_the_runbook_lands_on_the_symbol_it_nam
         # here already made", which is where the citing docstring's quotation continues into.
         (
             "tests/test_runner_tool_contract.py",
-            936,
-            941,
+            1075,
+            1080,
         ): r"the choice every other arm here already made",
     }
     spans: set[tuple[str, int, int]] = set()
@@ -3835,10 +3868,10 @@ def test_every_runbook_citation_in_this_file_lands_on_what_it_names():
     anchors: dict[int, str] = {
         95: r"DROPS the whole class on re-registration",
         626: r"A foreign arch marker",
-        782: r"install-ci-runner-x64\.sh --repair-labels` re-applies\s+this arch's marker",
+        904: r"install-ci-runner-x64\.sh --repair-labels` re-applies\s+this arch's marker",
         # 8g's docstring quotes the phantom-test-name relay; anchored on the TEST NAME it names,
         # so a future shift of that sentence reds here instead of leaving the quotation adrift.
-        907: r"test_the_changes_job_carries_no_job_scope_env",
+        1029: r"test_the_changes_job_carries_no_job_scope_env",
         # 8h-bis quotes the label-contract table for the pre-mitigation absolute it pins: the two
         # rows a comment about what the pool CLAIMS must land on (the pair, and `:26` alone).
         25: r"\*\*GitHub-hosted, plus — as a temporary mitigation",
@@ -3890,7 +3923,7 @@ _RUNBOOK_TEST_REF = re.compile(r"(tests/[A-Za-z0-9_/]+\.py)::(test_[A-Za-z0-9_]+
 def test_every_test_name_the_runbook_names_exists():
     """⛔ A RUNBOOK REFERENCE TO A TEST THAT DOES NOT EXIST READS AS CONFIRMATION.
 
-    `docs/ops/ci-runner-x64.md:907` told the operator the job-scope lever is a red check
+    `docs/ops/ci-runner-x64.md:1029` told the operator the job-scope lever is a red check
     "`tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`" — and no test of
     that name existed in the tree (the guard was
     `test_the_opt_in_is_step_scoped_so_no_env_sits_above_the_capstone_gate`). Nothing redded: the
@@ -3960,7 +3993,7 @@ _TOOLS_RUNBOOK_ANCHORS: dict[int, str] = {
     26: r"^\| `ubuntu-24\.04` \| 10 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
     90: r"still does \*\*not\*\* claim any",
     95: r"DROPS the whole class on re-registration",
-    885: r"^\| `40986603502`",
+    1007: r"^\| `40986603502`",
 }
 
 
@@ -4045,8 +4078,8 @@ _SHORTHAND_RE = re.compile(r"`:(?P<start>\d+)(?:-(?P<end>\d+))?`")
 #: shorthand start line -> a regex the cited window must match (the sentence it names).
 _SHORTHAND_RUNBOOK_ANCHORS: dict[int, str] = {
     54: r"the ARM64 VMs register `self-hosted, Linux, ARM64",
-    806: r"The OPT-IN split \(`CI_SHARD_ROUTING=pool-split`\)",
-    926: r"three pool legs were killed at their own watchdogs",
+    928: r"The OPT-IN split \(`CI_SHARD_ROUTING=pool-split`\)",
+    1048: r"three pool legs were killed at their own watchdogs",
 }
 
 
@@ -6215,7 +6248,7 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
         # sentence (the fifth reason, `test-record-postgres`'s client-major pin), so the
         # relay was re-derived from THIS head rather than carried forward — the same
         # discipline this comment already records for the 866 → 869 move.
-        ("docs/ops/ci-runner-x64.md", 907): r"test_the_changes_job_carries_no_job_scope_env",
+        ("docs/ops/ci-runner-x64.md", 1029): r"test_the_changes_job_carries_no_job_scope_env",
         # ⛔ the capstone pin's re-cut history is NOT here, and its absence is the fix, not a gap:
         # it used to be ("tests/test_capstone_preregistration_9075.py", 1703), and that number was
         # re-derived SEVEN times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because the
@@ -6834,6 +6867,16 @@ def _dropin_env(tmp_path: Path, *, unit_present: bool, **extra: str) -> dict[str
     _stub_tool(bin_dir, "sudo", f'printf "%s\\n" "$*" >> {tmp_path / "sudo.log"}\nexec "$@"')
     _stub_tool(bin_dir, "systemctl", f'printf "%s\\n" "$*" >> {tmp_path / "systemctl.log"}\nexit 0')
     _stub_tool(bin_dir, "gh", 'echo "tok"')
+    # ⛔ THE ACCOUNT OPERATIONS ARE STUBBED FOR EXACTLY THE REASON `systemctl` IS (#15267 B1): this
+    # fixture runs the REAL install path as an unprivileged test user, and a real `useradd`/`chown`
+    # would either fail (reding every arm for a reason unrelated to the arm) or MUTATE the box the
+    # tests run on. The `sudo` stub EXECs its argv, so these are found on PATH and exit 0 — and they
+    # are found only here, which keeps the developer's account database out of the test.
+    for _tool in ("useradd", "usermod", "chown"):
+        _stub_tool(bin_dir, _tool, "exit 0")
+    
+    if not _gnu_install():
+        _stub_tool(bin_dir, "install", _INSTALL_D_SHIM)
     unit_dir = tmp_path / "systemd"
     unit_dir.mkdir(exist_ok=True)
     if unit_present:
@@ -7465,3 +7508,275 @@ def test_a_sizing_unit_that_would_wrap_is_refused_before_the_product(tmp_path: P
     for good in ("0", "2", "8", "16"):
         r = _run("--count", "1", "--dry-run", env={**env, "CI_RUNNER_MEM_PER_RUNNER_GB": good})
         assert r.returncode == 0, f"{good!r} must be accepted, got {r.returncode}: {r.stderr}"
+
+
+# ── 14. the pool's own identity and its sandbox (#15267 B1/B2/B3) ──────────────────────────────
+# The exposure these pin: `svc.sh install` was given `${GITHUB_ACTOR:-cmux}` — the LOGIN user that
+# ran the installer — so a pool job ran as the same account that holds this box's fleet checkouts,
+# credentials and agent state. Each test below is one BEHAVIOUR, not one key:
+#   B1  jobs run as a dedicated account, created once, and the login user is refused;
+#   B2  the unit is sandboxed, with the runner dir as its only writable path, and `docker` (which is
+#       root-equivalent and would make that sandbox decorative) is never granted implicitly;
+#   B3  a (re)start cannot inherit the previous job's checkout.
+def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(tmp_path: Path):
+    """`svc.sh install` gets the SERVICE USER — plus ownership of the dir the unit will run in.
+
+    Non-vacuity: `$GITHUB_ACTOR` (the pre-#15267 argument, and the login user by default) appears
+    nowhere in the argv the test reads, so restoring the old argument reds this.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
+    _svc_stub(Path(env["CI_RUNNER_BASE"]), unit_dir, _unit_for(), log=tmp_path / "sudo.log")
+
+    r = _run("--count", "1", "--fallback", "off", env={**env, "GITHUB_ACTOR": "the-login-user"})
+    assert r.returncode == 0, f"install must succeed, got {r.returncode}: {r.stderr}"
+
+    log = (tmp_path / "sudo.log").read_text()
+    assert "svc.sh install ci-runner" in log, (
+        f"the unit must be installed for the dedicated service user, not the invoking account:\n{log}"
+    )
+    assert "the-login-user" not in log, f"`$GITHUB_ACTOR` must play no part in the identity:\n{log}"
+    assert f"chown -R ci-runner:ci-runner {env['CI_RUNNER_BASE']}" in log, (
+        f"the runner dir must be handed to the service user (chown -R):\n{log}"
+    )
+    assert "useradd --system --create-home --shell /usr/sbin/nologin ci-runner" in log, (
+        f"the account must be created as a system account with no login shell:\n{log}"
+    )
+
+
+def test_the_login_user_is_refused_unless_it_is_named_explicitly(tmp_path: Path):
+    """Exit 2 BEFORE any mutation when `--user` is the invoking account; 1 for an unusable name.
+
+    The distinction matters to a caller: 1 is "you typed the flag wrong", 2 is "this box would run
+    jobs as the account that owns the fleet" — and neither may download, register or write a unit.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+
+    refused = _run("--count", "1", "--dry-run", "--user", me, env=env)
+    assert refused.returncode == 2, (
+        f"installing as the login user must be a GUARD refusal (2), got {refused.returncode}: "
+        f"{refused.stderr}"
+    )
+    assert me in refused.stderr and "pool jobs would run as the account" in refused.stderr, refused.stderr
+
+    allowed = _run("--count", "1", "--dry-run", "--user", me, "--allow-login-user", env=env)
+    assert allowed.returncode == 0, allowed.stderr
+    assert "--allow-login-user" in allowed.stderr and "PARTIAL" in allowed.stderr, (
+        f"--allow-login-user must say out loud what partial isolation means: {allowed.stderr}"
+    )
+
+    # A name useradd/systemd would not both accept is a USAGE error, and `root` is never acceptable.
+    for bad in ("Root", "", "9lives", "has space", "root", "a.b"):
+        r = _run("--count", "1", "--dry-run", "--user", bad, env=env)
+        assert r.returncode == 1, f"--user {bad!r} must be a usage error (1), got {r.returncode}: {r.stderr}"
+
+    # …and an unknown flag stays a usage error rather than being silently ignored.
+    assert _run("--nonsense", env=env).returncode == 1
+
+
+def test_the_unit_is_sandboxed_with_the_runner_dir_as_its_only_writable_path(tmp_path: Path):
+    """The sandbox keys, and the ONE path it must be able to write.
+
+    `ProtectSystem=strict` without a correct `ReadWritePaths=` is a runner that starts and dies, so
+    the assertion is not "the key exists" but "the key names THIS box's runner dir".
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
+    unit = _unit_for()
+    _svc_stub(Path(env["CI_RUNNER_BASE"]), unit_dir, unit, log=tmp_path / "sudo.log")
+
+    r = _run("--count", "1", "--fallback", "off", env=env)
+    assert r.returncode == 0, f"install must succeed, got {r.returncode}: {r.stderr}"
+    text = (unit_dir / f"{unit}.d" / "10-restart-and-memory.conf").read_text()
+
+    for key in (
+        "NoNewPrivileges",
+        "ProtectSystem",
+        "ProtectHome",
+        "PrivateTmp",
+        "ProtectKernelTunables",
+        "ProtectKernelModules",
+        "ProtectControlGroups",
+        "RestrictSUIDSGID",
+        "RestrictRealtime",
+        "RemoveIPC",
+        "LockPersonality",
+    ):
+        assert _section_of(text, key) == "[Service]", f"{key}= is not a [Service] key of the drop-in:\n{text}"
+    assert "ProtectSystem=strict" in text, text
+    assert "ProtectHome=yes" in text, text
+    assert f"ReadWritePaths={env['CI_RUNNER_BASE']} /tmp" in text, (
+        f"the runner dir (and nothing else) must be writable under ProtectSystem=strict:\n{text}"
+    )
+
+
+def test_each_instances_dropin_names_its_own_dir_not_the_base():
+    """`--count N` puts instance n in `<base>-n`, so `ReadWritePaths=` must name THAT dir.
+
+    Under `ProtectSystem=strict` the named paths are the ONLY writable ones, so a drop-in naming
+    `$BASE` leaves every instance but the first owning nothing: its `_work`/`_diag` are read-only,
+    the `ExecStartPre` `rm -rf` fails on a non-empty `_work`, and the unit trips StartLimit.
+
+    ⛔ `DEFAULT_COUNT` is 2 and the runbook installs `--count 2`, so `$BASE` was the BROKEN path on
+    every box — and the count-1 arm above is blind to it, because instance 1 keeps the base dir
+    (`$BASE == $rdir`). That asymmetry is exactly how this shipped: a variable typo in a file whose
+    only drop-in test could not distinguish the two.
+
+    Pinned at the SOURCE rather than by installing `--count 2`: this harness' stub runner has no
+    executable `bin/Runner.Listener`, so a second instance's `config.sh` fails before any drop-in is
+    written (measured — the arm fails with `cannot execute binary file`, not with a wrong path).
+    A source pin asserts the same property without pretending to have exercised an install.
+    """
+    import re
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parent.parent
+              / "tools" / "install-ci-runner-x64.sh").read_text()
+    body = script[script.index("write_unit_dropin() {"):]
+    body = body[:body.index('} >"$tmp"')]
+
+    assert 'printf \'ReadWritePaths=%s /tmp\\n\' "$rdir"' in body, (
+        "ReadWritePaths must be derived from the INSTANCE dir ($rdir), not the base ($BASE):\n"
+        + "\n".join(l for l in body.splitlines() if "ReadWritePaths" in l)
+    )
+    assert '"$BASE"' not in body.split("ReadWritePaths")[1].splitlines()[0], (
+        "the ReadWritePaths line names $BASE, which under --count N belongs to instance 1 only"
+    )
+    assert 'Environment=HOME=%s/home' in body, (
+        "HOME must be redirected inside the unit: ProtectHome=yes hides the account's own home, "
+        "so gh/uv cache writes would target a directory the unit cannot see"
+    )
+    assert "ExecStartPre=/bin/mkdir -p %s/home" in body, (
+        "the redirected HOME must exist before ExecStart"
+    )
+
+
+def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
+    """`ExecStartPre` clears `_work` — and ONLY `_work`: `_actions`/`_tool` are caches (#15267 B3).
+
+    A wipe of the caches would make every start pay a re-download, so the "clears `_work`" half and
+    the "leaves the caches" half are the same assertion, checked against the REAL instance dir.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
+    unit = _unit_for()
+    _svc_stub(Path(env["CI_RUNNER_BASE"]), unit_dir, unit, log=tmp_path / "sudo.log")
+
+    r = _run("--count", "1", "--fallback", "off", env=env)
+    assert r.returncode == 0, f"install must succeed, got {r.returncode}: {r.stderr}"
+    text = (unit_dir / f"{unit}.d" / "10-restart-and-memory.conf").read_text()
+
+    clears = [ln for ln in text.splitlines() if ln.startswith("ExecStartPre=")]
+    assert clears, f"no ExecStartPre in the drop-in, so a restart inherits the last checkout:\n{text}"
+    joined = " ".join(clears)
+    assert f"{env['CI_RUNNER_BASE']}/_work" in joined, (
+        f"ExecStartPre must clear THIS instance's `_work` dir:\n{joined}"
+    )
+    assert "_actions" not in joined and "_tool" not in joined, (
+        f"ExecStartPre must not wipe the runner caches (every start would re-download):\n{joined}"
+    )
+
+
+def test_docker_is_never_granted_implicitly_and_says_so_when_it_is(tmp_path: Path):
+    """`docker` group membership is ROOT-EQUIVALENT, so it is off by default and loud when asked for.
+
+    `JOB_TOOLS` expects `docker`, which makes the implicit grant the tempting shortcut — and it
+    would make every sandbox key above decorative on exactly the jobs that get it.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    _svc_stub(Path(env["CI_RUNNER_BASE"]), Path(env["CI_RUNNER_UNIT_DIR"]), _unit_for(), log=tmp_path / "sudo.log")
+
+    plain = _run("--count", "1", "--dry-run", env=env)
+    assert plain.returncode == 0, plain.stderr
+    # ⚠️ NOT `"docker" not in stderr`: the installer also warns when the `docker` BINARY is absent
+    # from PATH (#9018), which is a different sentence on a different subject. The claim here is
+    # about the GROUP, so the assertion names the group.
+    assert "docker group" not in plain.stderr and "usermod" not in plain.stderr, (
+        f"no docker group may be granted without --allow-docker: {plain.stderr}"
+    )
+
+    asked = _run("--count", "1", "--dry-run", "--allow-docker", env=env)
+    assert asked.returncode == 0, asked.stderr
+    assert "docker group" in asked.stderr, asked.stderr
+    assert "ROOT-EQUIVALENT" in asked.stderr and "PARTIAL" in asked.stderr, (
+        f"--allow-docker must state the cost, not just the flag: {asked.stderr}"
+    )
+
+
+def test_a_dry_run_reports_the_identity_and_mutates_nothing(tmp_path: Path):
+    """`--dry-run` answers "which account will serve here" and creates NOTHING.
+
+    This is rollout step 1 of the runbook, so the two halves are one behaviour: a plan that hides
+    the identity is useless for the staged rollout, and a plan that mutates is not a plan.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    r = _run("--count", "1", "--dry-run", "--user", "web-prod", env=env)
+    assert r.returncode == 0, r.stderr
+    assert "service user: web-prod" in r.stderr, f"the dry run must print the resolved user: {r.stderr}"
+    assert "nothing is created" in r.stderr, f"the dry run must say it creates nothing: {r.stderr}"
+    assert "svc.sh install web-prod" in r.stderr, (
+        f"the plan must name the `svc.sh install` argument the real run would use: {r.stderr}"
+    )
+    assert not (tmp_path / "sudo.log").exists(), (
+        "a dry run must not invoke sudo at all — it is a PLAN, and B1 says nothing is created"
+    )
+
+
+def test_a_runner_dir_the_sandbox_would_make_unreadable_is_refused(tmp_path: Path):
+    """`ProtectHome=yes` + a `CI_RUNNER_BASE` under a home dir = a runner that starts and dies.
+
+    `ReadWritePaths=` is the ONE sandbox value derived from a knob, and systemd DROPS a value it
+    cannot parse rather than failing the unit — so both an unusable path and an unparsable one are
+    refusals here, before anything is downloaded or registered.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+
+    for base in ("/home/someone/runner", "/root/runner", "/run/user/1000/runner"):
+        r = _run("--count", "1", "--dry-run", env={**env, "CI_RUNNER_BASE": base})
+        assert r.returncode == 2, (
+            f"{base} is hidden by ProtectHome=yes and must be a GUARD refusal (2), got "
+            f"{r.returncode}: {r.stderr}"
+        )
+        assert "ProtectHome" in r.stderr, r.stderr
+
+    for base in ("opt/runner", "a b/runner", "/opt/%i/runner"):
+        r = _run("--count", "1", "--dry-run", env={**env, "CI_RUNNER_BASE": base})
+        assert r.returncode == 1, (
+            f"{base!r} is not a path systemd can carry in ReadWritePaths= and must be a usage "
+            f"error (1), got {r.returncode}: {r.stderr}"
+        )
+    assert not (tmp_path / "sudo.log").exists(), "a refused plan must mutate nothing"
+
+
+def test_an_existing_units_identity_is_reported_and_never_retro_fitted(tmp_path: Path):
+    """⛔ A REPAIR RUN MUST NOT RE-POINT OR RESTART A SERVING UNIT (#15267 B1).
+
+    `tools/runner_autoscale.py` calls this installer on a SCHEDULE, so an install-time restart of a
+    unit whose `User=` differs would kill whatever job that runner is serving — a queue outage
+    caused by the repair path. The migration is therefore REPORTED (with the exact commands) and
+    left to the runbook's staged rollout, which performs it box by box while the box is idle.
+    """
+    env = _dropin_env(tmp_path, unit_present=True)
+    _svc_stub(Path(env["CI_RUNNER_BASE"]), Path(env["CI_RUNNER_UNIT_DIR"]), _unit_for(), log=tmp_path / "sudo.log")
+    # the unit already serves as the OLD identity — this is the state every fleet box is in
+    bin_dir = Path(env["PATH"].split(":")[0])
+    _stub_tool(
+        bin_dir,
+        "systemctl",
+        f'printf "%s\\n" "$*" >> {tmp_path / "systemctl.log"}\n'
+        'case "$*" in *"-p User"*) printf "the-old-login-user\\n" ;; esac\n'
+        "exit 0",
+    )
+
+    r = _run("--count", "1", "--fallback", "off", env=env)
+    assert r.returncode == 0, f"install must succeed, got {r.returncode}: {r.stderr}"
+    assert "the-old-login-user" in r.stderr and "svc.sh uninstall" in r.stderr, (
+        f"the mismatch must be REPORTED with the migration commands, not silently accepted: {r.stderr}"
+    )
+
+    log = (tmp_path / "sudo.log").read_text()
+    for forbidden in ("svc.sh install", "svc.sh uninstall", "svc.sh stop", "systemctl restart"):
+        assert forbidden not in log, (
+            f"a repair run must not {forbidden!r} an existing unit — that kills a serving job:\n{log}"
+        )

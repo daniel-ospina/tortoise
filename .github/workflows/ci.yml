@@ -1782,7 +1782,20 @@ jobs:
     # 15 min: measured ≈190 s locally (the driver harness alone is 167 s); the
     # cap bounds a hung harness without failing a slow-runner run.
     timeout-minutes: 15
-    if: ${{ !cancelled() }}
+    # Outsider code never touches the self-hosted pool (#15262 A). SKIPPED, not
+    # rejected: a fork PR must not show a red X, and the landing rail treats
+    # skipped/neutral as non-red — so this cannot block a contribution from being
+    # adopted, it only means it is not auto-checked until a member pushes it.
+    # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it,
+    # `workflow_call` runs (main-health-nightly) see an empty `head.repo.full_name`
+    # and would skip too, silently disabling this job off the PR path.
+    # ⚠️ AND-ed into the pre-existing `!cancelled()`, not replacing it — a bare
+    # replacement would drop the predicate that lets the later steps skip themselves.
+    # Pinned by `tests/test_fork_pr_pool_guard.py`.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     # #10237 CANARY — the pool answer, for a job that is allowed to have one.
     #
     # WHY THIS JOB AND NOT A REQUIRED ONE. `ubuntu-latest` is answered by ZERO of

@@ -54,6 +54,18 @@ jobs:
     # The #9018 tool contract below is what makes this safe ON a pool runner: `ensure gh`
     # fails CLOSED, so a box without `gh` reds this leg instead of silently skipping the
     # measurement (`tests/test_runner_tool_contract.py`).
+    #
+    # Outsider code never touches the self-hosted pool (#15262 A). SKIPPED, not
+    # rejected: a fork PR must not show a red X, and the landing rail treats
+    # skipped/neutral as non-red — so this cannot block a contribution from being
+    # adopted, it only means it is not auto-checked until a member pushes it.
+    # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it,
+    # `workflow_dispatch` runs see an empty `head.repo.full_name` and would skip
+    # too, silently disabling this job on main.
+    # Pinned by `tests/test_fork_pr_pool_guard.py`.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, self-hosted-x64]
     # The tool bounds its own `gh` calls (60s each, 300s per run) so the run
     # cannot outlive this cap; 10m is the runner-stall floor the rest of the tree
