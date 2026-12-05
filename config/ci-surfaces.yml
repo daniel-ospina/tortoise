@@ -237,7 +237,6 @@ version: 1
 # same 794.5 worst shard — so the +0.2 s figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
 # ⛔ THIS CLAUSE IS GRADED BY
-# delta; THIS delta moves the worst shard by -1.2 s and that reading is stated ONCE above. ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
