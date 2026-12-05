@@ -368,16 +368,24 @@ def compute_status(
     ⛔ WHAT IT DOES NOT COVER (#15104 review P2): the DR DRIVER. `registry-cron.sh`
     is a SEPARATE hourly process whose `POOL_STALE` leg is LABEL-BASED and
     app-independent — it reads the labels this watcher PUBLISHES, not its grace
-    state, and it never consults `in_grace` (it is present in the status payload,
-    but the driver has no reader for it). `_last_status` is assigned OUTSIDE the
-    grace gate, so while a restarted watcher is `in_grace` its status still
-    publishes the cohort as `stale`. A driver run landing in that window therefore
-    asserts the whole departed cohort, files a `POOL_STALE` incident and reds the
-    job — the outcome this change exists to de-assert — and clears only after
-    `BACKUP_POOL_RESOLVE_STREAK` consecutive fresh runs. The exposure is about one
-    poll interval per restart (default 600 s) out of a 3600 s driver period.
-    Raising the grace window does NOT remove this arm: "label absent" is
-    indistinguishable from "not departed" to the driver.
+    state. And it could not consult `in_grace` even if it tried: `compute_status`
+    keeps it in its return dict, but `hosted_api.backups_status` does not forward
+    it to `/v1/internal/backups/status` and the `ops/watcher-heartbeat.json` upload
+    omits it, so it never reaches a reader.
+
+    ⛔ THE GRACE WINDOW IS THEREFORE NEITHER THE CAUSE NOR THE BOUND. The label the
+    driver acts on is `departed`, which the two-reading hysteresis (`prior_census`
+    / `_prev_poll_census`) produces on the SECOND certified poll, independently of
+    `in_grace`. `_last_status` is assigned outside the grace gate, so the watcher
+    keeps publishing during grace — and for the first post-restart poll the label
+    it publishes is `stale`. THAT is the exposure: about one poll interval
+    (default 600 s) per restart, out of a 3600 s driver period. A driver run
+    landing in it asserts the whole departed cohort, files a `POOL_STALE` incident
+    and reds the job — the outcome this change exists to de-assert — and clears
+    only after `BACKUP_POOL_RESOLVE_STREAK` consecutive fresh runs. Raising the
+    grace window does NOT remove this arm: `stale` is the only label the driver
+    sees until the hysteresis flips, and "label absent" is indistinguishable from
+    "not departed" to it.
 
     ⚠️ THE EXACT RULE, stated once so no reader over-reads ``census_certified``:
 

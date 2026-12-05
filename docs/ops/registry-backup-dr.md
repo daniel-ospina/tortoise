@@ -208,8 +208,10 @@ Nothing will ever write such a prefix again (the sweep only archives orgs it
 enumerates), so its archive age is not a DR failure. The watcher publishes the
 class as `per_team: departed`, and the direct leg:
 
-- **measures** the prefix like any other (its age stays in the log, an operator
-  may need it) and **names the real cause** when it excludes it —
+- **measures** the prefix like any other (a *stale* one's age is logged so an
+  operator has it; a *fresh* one is counted on the verdict line and appears
+  nowhere else — the same rule as an out-of-scope prefix) and **names the real
+  cause** when it excludes it —
   `its organization no longer exists (departed org — no control-plane row)` —
   never the eligibility sentence;
 - **counts it separately**: `pool: N prefix(es) measured, M outside the sweep's
