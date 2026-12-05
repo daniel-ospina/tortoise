@@ -2439,9 +2439,10 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     that does not name the label (the two `:Document` lines are `:1390` and `:1400`).
     Every suite was green: the document's copy WAS graded by
     `test_12184_shifted_cites` (deleted with the documentation-measuring pin family,
-    #2148/1 — as of that cut NEITHER copy's citation numbers are graded, by design),
-    this file's copy by nothing, and this very docstring's
-    own text says the two "must state the same addresses".
+    #2148/1 — as of that cut the DOCUMENT's copy's citation numbers are graded by
+    nothing, by design, while THIS file's copy's four addresses stay pinned by
+    `test_the_move_lists_second_copy_cites_the_lines_that_carry_document`), and this
+    very docstring's own text says the two "must state the same addresses".
 
     The STATEMENT arm grades the mention, not just the number: a first cut asserted
     only `f":{line}" in docstring` and stayed GREEN when the move-list mention was
