@@ -11860,8 +11860,17 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # PyPI with no option line — so its position is cosmetic, and anchoring it would
 # red a pure block reorder, which is the false block this list exists to avoid;
 # (2) blank lines;
-# (3) RE-INDENTATION, and trailing whitespace on a line that does not carry the
-# continuation. The continuation itself is NOT tolerated: it binds a `--hash=`
+# (3) WHITESPACE, on every axis but the one that binds a hash: re-indentation,
+# trailing whitespace, ANY run of spaces/tabs INSIDE a line (the join strips each
+# part and rejoins with a single space, and `_gate_facts` splits on arbitrary
+# whitespace, so `aaa==1.0.0  --hash=…` and `aaa==1.0.0\t--hash=…` both compare
+# equal — measured `[]`), and extra spaces BEFORE a continuation's `\`. The TOKEN
+# TEXT and the continuation BINDING are compared; the spacing is not. ⛔ A space
+# AFTER the `\` is NOT cosmetic — it breaks pip's join altogether, so it is
+# graded — and this list previously said trailing whitespace was tolerated only
+# "on a line that does not carry the continuation", which asserted the opposite
+# of the measurement for the before-the-`\` case (#15312 review round 2).
+# The continuation itself is NOT tolerated: it binds a `--hash=`
 # line to its requirement, pip IGNORES a detached one (and aborts in
 # `--require-hashes` mode), so the binding IS compared — including the three
 # shapes that break it without changing a visible character of the pin: a
@@ -11902,8 +11911,14 @@ _PARITY_EXPORT_CMD = ("uv", "export", "--frozen", "--no-dev", "--no-editable")
 # a disagreement can be named rather than assumed away. ⚠️ The key must be the
 # `version:` LINE — `python-version:` sits in the same step and a loose
 # `version:` search reads it as the pin (measured: it returned '3.12').
+# ⛔ THE VALUE IS QUOTE-AGNOSTIC (#15312 review round 2). Pinning `'…'` meant an
+# unrelated PR that re-spelled the pin to `"0.12.3"` — astral-sh's own
+# DOCUMENTED form for this input — read as "the pin can no longer be read" and
+# redded the parity test, which is the false-block class this file promises never
+# to create. That assert also PRECEDES the comparison, so the real check never ran
+# for such a PR. The `\n[ \t]+version:` anchor still excludes `python-version:`.
 _GATE_UV_PIN = re.compile(
-    r"astral-sh/setup-uv[\s\S]{0,2000}?\n[ \t]+version:[ \t]*'([^']+)'"
+    r"astral-sh/setup-uv[\s\S]{0,2000}?\n[ \t]+version:[ \t]*['\"]?([0-9][^'\"\s]*)['\"]?"
 )
 # ⛔ THE WINDOW IS A SPAN, SO IT NEEDS A PINNED MARGIN (#15312 review cycle 3).
 # The figures below are what the REGEX measures, not what a reader eyeballs. The
@@ -11918,8 +11933,12 @@ _GATE_UV_PIN = re.compile(
 # still reads `0.12.3` — do not repeat a hand-measured "~2 lines" here.) 2000 is
 # ~9.9x the span, so ordinary comment growth cannot trip it.
 # ⛔ Re-measure with THAT recipe, never by eye, and never quote a
-# start-of-action → start-of-value distance: it is a different quantity (242 on
-# this file), and quoting one is how this comment shipped four wrong numbers in
+# start-of-action → start-of-value distance: it is a different quantity (**165**
+# on this file, from the `astral-sh/setup-uv` token to the value's first
+# character) and it drifts with the `with:` block's indentation, so it answers a
+# question nobody is asking. (The figure here read 242 until #15312's round 3
+# re-measured it; no recipe printed 242, which is the drift this line warns
+# about.) Quoting one is how this comment shipped four wrong numbers in
 # the cycle that added it.
 # The gate's own normalisation, as ONE restatement that the premise grades. ⛔ Do
 # not add a second literal copy of this grep: `_GATE_STRIP` was one, survived the
@@ -12213,19 +12232,26 @@ def _gate_uv_pin(workflow: str) -> str | None:
 
 
 def test_gate_uv_pin_reads_the_uv_version_not_the_python_version() -> None:
-    """The pin is the `version:` line, never the `python-version:` beside it.
+    """The pin is the `version:` line, never the `python-version:` beside it —
+    and it is read whatever the value's quoting.
 
     Both keys live in the same `astral-sh/setup-uv` step; a search for
     `version:` alone reads `python-version: '3.12'` and reports a uv "pin" of
     3.12 — which would then be printed in the failure diagnostic as fact.
+
+    ⛔ The SPELLINGS below are a false-block guard, not extra granularity
+    (#15312 review round 2): pinning single quotes made `version: "0.12.3"`
+    unreadable, which redded the parity test on a semantically identical edit and
+    — because that assert precedes the comparison — skipped the real check too.
     """
-    snippet = (
-        "      - uses: astral-sh/setup-uv@v7\n"
-        "        with:\n"
-        "          python-version: '3.12'\n"
-        "          version: '0.12.3'\n"
-    )
-    assert _gate_uv_pin(snippet) == "0.12.3"
+    for spelling in ("'0.12.3'", '"0.12.3"', "0.12.3"):
+        snippet = (
+            "      - uses: astral-sh/setup-uv@v7\n"
+            "        with:\n"
+            "          python-version: '3.12'\n"
+            f"          version: {spelling}\n"
+        )
+        assert _gate_uv_pin(snippet) == "0.12.3", f"unreadable pin spelling: {spelling}"
     assert _gate_uv_pin("      - uses: actions/checkout@v4\n") is None
 
 
