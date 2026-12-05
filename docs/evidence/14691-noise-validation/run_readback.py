@@ -244,7 +244,8 @@ def main() -> int:
                       event_log_path=str(OUT / "events-readback.jsonl"))
     report: dict = {
         "graph_name": GRAPH,
-        "db_uri": os.environ.get("TORTOISE_DB_URI", "").split("@")[-1],        "provenance": _provenance(),
+        "db_uri": os.environ.get("TORTOISE_DB_URI", "").split("@")[-1],
+        "provenance": _provenance(),
         "overview": elide_vectors(sdk.graph_overview()),
         "overview_sections": {},
     }

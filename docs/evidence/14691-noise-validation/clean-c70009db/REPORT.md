@@ -213,10 +213,23 @@ is the owner's call, and §6 of the previous report puts it with numbers.
      scripts at `TORTOISE_OUT=<this>/out`, because the first pass used a working-tree copy of
      `run_readback.py` whose `probe_sha256` would have matched no committed revision — the one
      checkable value in this bundle. They now carry
-     `probe_sha256 = ee15451d8a62543d81baa1972c70b804dda9617703d96f227feada8850da8429`, which equals the
-     `sha256` of the committed `run_readback.py`. **The re-run reproduced the same readback data and
-     the same five verdicts**; the only change in `t1-t5-score.json` is `tests.T3.orphan_legs.note`,
-     whose absolute wording this PR corrected.
+     `probe_sha256 = 954ea94c152f522fc79a9ec7ba0d9d7f8b47de7423dddbe8865c088fa6ffb925`, which equals
+     the `sha256` of the committed `run_readback.py`:
+
+     ```bash
+     sha256sum docs/evidence/14691-noise-validation/run_readback.py   # must equal the value above
+     ```
+
+     ⛔ **That invariant is mechanical, so maintain it mechanically:** if a later commit edits
+     `run_readback.py`, REGENERATE `readback.json` (no model call, seconds) in the same commit — a
+     stale `probe_sha256` is a broken claim in the one place this bundle offers a checkable value.
+     It has already gone stale twice in this PR's own review cycles, both times by editing the probe
+     after the last generation.
+
+     **The re-run reproduced the same readback data and the same five verdicts**; the only change in
+     `t1-t5-score.json` is `tests.T3.orphan_legs.note`, whose absolute wording this PR corrected.
+     In this final generation `t1-t5-score.json` is **byte-identical** to the previous one — only
+     `readback.json`'s provenance block moved.
    Consequences of the copy that remain: `ingest-receipt.json` keeps the mtime of the copy, and its
    record is of the original ingest (which is correct — the receipt describes that ingest, and the
    re-run made no model call). `readback.json`'s `probe_path` is the bundle-root script path, because
@@ -224,7 +237,8 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 3. **The commit instant vs the run's wall clock.** The ingest ran `2026-12-05T06:49:49Z` (first
    capture) to `06:52:49Z` (last capture of pass 2) — those are `result.provenance.ingested_at` on the
    receipt's own captures, not an estimate. The readback+score re-run recorded
-   `generated_at = 2026-12-05T07:11:52Z`. `c70009dbbb` was committed `2026-12-05T03:08:39Z`. Three
+   `generated_at = 2026-12-05T07:24:46Z` (the final regeneration; earlier passes read `07:11:52Z`).
+   `c70009dbbb` was committed `2026-12-05T03:08:39Z`. Three
    different numbers; only the last is the commit's age, and the first is the measurement's.
 
 ## 7. Reproducing
@@ -235,9 +249,12 @@ re-measurement can target its own graph **and** its own output directory without
 **repo-relative** and the commands are run from the worktree root:
 
 ```bash
-export TORTOISE_DB_URI="$(uv run python tools/test_lane.py uri)"   # a private lane container
-                                                                  # (docker://:@host:port/db) — never
-                                                                  # the shared instance, never live-v5
+# The lane container. `test_lane.py uri` prints `export KEY='value'` LINES, not a URI, and the
+# tool documents the two-step form deliberately (tools/test_lane.py:274) — do not collapse it
+# into `eval "$(…)"`, because a failed run prints nothing and would leave a silent empty target.
+uri="$(uv run python tools/test_lane.py uri)" || exit 1
+eval "$uri"                                      # sets TORTOISE_DB_URI (docker://:@host:port/db)
+
 export TORTOISE_GRAPH='xv14691_clean_<sha8>'      # a NEW empty graph (default: xv14691_noise)
 export TORTOISE_OUT="$(git rev-parse --show-toplevel)/docs/evidence/14691-noise-validation/clean-<sha8>/out"
 export DEEPSEEK_API_KEY='…'                       # extraction credential, ingest only
