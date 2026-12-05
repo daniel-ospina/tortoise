@@ -201,11 +201,13 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             range="${PR_BASE}..${PR_HEAD}"
             ends="${PR_BASE} ${PR_HEAD}"
+            base_rev="${PR_BASE}"
             # `A..B`: emptiness is a question git can answer about THIS range.
             revision_range=1
           elif [ -n "${PUSH_BEFORE:-}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
             range="${PUSH_BEFORE}..${SHA}"
             ends="${PUSH_BEFORE} ${SHA}"
+            base_rev="${PUSH_BEFORE}"
             revision_range=1
           else
             # First push to a branch, or a manual dispatch: scan the tip commit only.
@@ -213,6 +215,7 @@ jobs:
             # make the range unparseable.
             range="-1 ${SHA}"
             ends="${SHA}"
+            base_rev=""
             revision_range=0
           fi
           # ⛔ A FORCE-PUSH MAKES `before` UNREACHABLE, and that is not an error (#15287 review).
@@ -232,6 +235,7 @@ jobs:
               echo "::warning::before=${PUSH_BEFORE} is unreachable from this clone (force-push?) — scanning the pushed commit only"
               range="-1 ${SHA}"
               ends="${SHA}"
+              base_rev=""
               revision_range=0
             fi
           fi
@@ -290,6 +294,36 @@ jobs:
                 exit 1
               fi
             fi
+          fi
+
+          # ⛔ THE SCANNER MUST NEVER TAKE ITS POLICY FROM THE CHANGE IT IS SCANNING.
+          # With no `--config`/`GITLEAKS_CONFIG`, gitleaks 8.30.1 AUTO-LOADS
+          # `${source}/.gitleaks.toml` (cmd/git.go:43 -> initConfig(source); cmd/root.go:189),
+          # and `source` is this job's checkout — i.e. the PR's own tree. So a PR that adds or
+          # edits `.gitleaks.toml` could allowlist the very secret it introduces, and the run
+          # would look like an ordinary green: `scanned N commit(s)`, no `::warning::`, exit 0.
+          # Measured on the pinned binary: a commit adding `AWS_ACCESS_KEY_ID=AKIA…` is rc=1
+          # without a config, and rc=0 with a working-tree `.gitleaks.toml` carrying
+          # `paths = ['''leak\.txt''']` — same commit, same range, opposite verdict. The
+          # "using existing gitleaks config" line is `Debug()`, so nothing in the job log shows
+          # the policy change either.
+          # Fix, in two halves so BOTH the "no config yet" and "config exists" worlds are covered:
+          # (a) when the base carries a config, scan with THAT copy — the policy as it stood
+          #     before this change; (b) either way, move the checkout's copy out of the way, so
+          #     an auto-load cannot happen and gitleaks falls back to its BUILT-IN defaults.
+          config_base="${base_rev:-}"
+          if [ -z "$config_base" ] && git rev-parse --verify --quiet "${SHA}^" >/dev/null 2>&1; then
+            config_base="${SHA}^"
+          fi
+          if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaks.toml" 2>/dev/null; then
+            git show "${config_base}:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml"
+            export GITLEAKS_CONFIG="$RUNNER_TEMP/gitleaks.toml"
+            echo "scanning with the .gitleaks.toml at ${config_base} (the policy BEFORE this change, never the checked-out copy)"
+          else
+            echo "no .gitleaks.toml at the base — scanning with gitleaks' built-in defaults, so a config added by this change cannot allowlist anything"
+          fi
+          if [ -e .gitleaks.toml ]; then
+            mv .gitleaks.toml "$RUNNER_TEMP/checked-out.gitleaks.toml"
           fi
 
           log=$(mktemp)

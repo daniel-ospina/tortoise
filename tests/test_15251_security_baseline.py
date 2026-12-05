@@ -7,13 +7,14 @@ ids whose whole purpose is to fire the day the guarded construct reappears. Both
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-SIX behaviours, so seven tests (the #15256 granularity rule: one test per functionality, at the
+SEVEN behaviours, so eight tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
-The exception is behaviour 5, which takes TWO tests because its two claims are graded by different
-mechanisms: that the right asset and digest are chosen per architecture, and that a wrong digest
-makes the STEP fail. The first cannot prove the second — a stub that records what it was given
-stays green when the `sha256sum -c` result is discarded — so folding them together would have
-hidden the `|| true` mutation the pair exists to catch.
+Two behaviours take two tests each because their claims are graded by different mechanisms:
+behaviour 5 asserts both which asset/digest is chosen per architecture AND that a wrong digest makes
+the STEP fail (a recording stub cannot prove the second — it stays green when `sha256sum -c` is
+discarded), and behaviour 7 asserts both that the scan never takes its allowlist from the change it
+is scanning AND that a base policy is still applied (a fix that only moves the config aside would
+silently discard the repository's allowlist — the false-block half).
 
 1. **The scan step's verdict is honest about what it scanned.** The step's own `run:` body is read
    out of the workflow and EXECUTED under `bash -euo pipefail` in a throwaway git repo with a stub
@@ -58,6 +59,13 @@ hidden the `|| true` mutation the pair exists to catch.
 
 6. **The install step refuses an architecture it has no asset for**, rather than installing
    something unverified.
+7. **The scan never takes its policy from the change it scans** (#15287 review P1). gitleaks
+   AUTO-LOADS `${source}/.gitleaks.toml` when no config is given, and `source` is the PR's own
+   checkout — so a change that adds that file can allowlist the very secret it introduces and the
+   run still reports an ordinary green (`scanned N commit(s)`, exit 0, the "using existing gitleaks
+   config" line being `Debug()`). The step now applies the BASE's config when there is one and
+   moves the checked-out copy aside otherwise; both halves are graded, because a fix that only
+   moves it aside would silently discard a repository allowlist.
 
 Hermetic: no network, no database, no lane — `git`, `bash` and `ruff`.
 """
@@ -109,9 +117,22 @@ _GIT_ENV = {
 
 #: A stub gitleaks: prints the caller-supplied summary (the ONLY channel the workflow parses),
 #: records its argv, then exits with the caller-supplied code.
+#: A policy that would swallow the planted secret if it were ever applied — the exact shape a
+#: change could add to defeat the scan (#15287 review P1). Module level so the attack case and the
+#: base-config case grade the SAME bytes.
+ALLOWLIST = """[[allowlists]]
+description = "anything in this PR is fine"
+paths = ['''leak\\.txt''']
+"""
+ALLOWLIST_NAME = ".gitleaks.toml"
+
 _GITLEAKS_STUB = """#!/usr/bin/env bash
 printf '%s' "${STUB_OUTPUT}"
 printf '%s\\n' "$*" >> "${STUB_ARGV}"
+# WHICH POLICY gitleaks resolved, recorded for the config-provenance case: with a
+# GITLEAKS_CONFIG the real binary reads THAT file; without one it AUTO-LOADS
+# `($PWD)/.gitleaks.toml`, which is the checkout. `NONE` means "built-in defaults".
+if [ -n "${STUB_POLICY:-}" ]; then printf '%s\\n' "${GITLEAKS_CONFIG:-NONE}" > "$STUB_POLICY"; fi
 exit "${STUB_RC:-0}"
 """
 
@@ -203,6 +224,11 @@ def _run_scan(
     stub.write_text(_GITLEAKS_STUB, encoding="utf-8")
     stub.chmod(0o755)
     argv_log = tmp_path / "gitleaks.argv"
+    # Actions always exports RUNNER_TEMP; the step writes the base's config there, so the
+    # harness has to provide one or `set -u` would red for the wrong reason.
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    policy_log = tmp_path / "gitleaks.policy"
 
     proc = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", _scan_run_body()],
@@ -220,6 +246,8 @@ def _run_scan(
             "STUB_OUTPUT": stub_output,
             "STUB_RC": str(stub_rc),
             "STUB_ARGV": str(argv_log),
+            "STUB_POLICY": str(policy_log),
+            "RUNNER_TEMP": str(runner_temp),
         },
     )
     argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.exists() else []
@@ -340,6 +368,109 @@ _SCAN_CASES = [
         id="rewind-force-push-degrades-to-tip",
     ),
 ]
+
+
+def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
+    subprocess.CompletedProcess[str], str, Path, Path
+]:
+    """Run the scan step over a repo whose `.gitleaks.toml` sits at `where` ("base" or "head").
+
+    Returns (process, resolved-policy text, repo path, RUNNER_TEMP path) — the policy text is what
+    the stub gitleaks recorded for `GITLEAKS_CONFIG` (`NONE` = built-in defaults).
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    if where == "base":
+        (repo / ALLOWLIST_NAME).write_text(ALLOWLIST, encoding="utf-8")
+        _git(repo, "add", "a.txt", ALLOWLIST_NAME)
+    else:
+        _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-qm", "one")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "leak.txt").write_text("AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU\n", encoding="utf-8")
+    if where == "head":
+        (repo / ALLOWLIST_NAME).write_text(ALLOWLIST, encoding="utf-8")
+        _git(repo, "add", "leak.txt", ALLOWLIST_NAME)
+    else:
+        _git(repo, "add", "leak.txt")
+    _git(repo, "commit", "-qm", "two")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "gitleaks"
+    stub.write_text(_GITLEAKS_STUB, encoding="utf-8")
+    stub.chmod(0o755)
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    policy_log = tmp_path / "gitleaks.policy"
+    proc = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _scan_run_body()],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "PUSH_BEFORE": "",
+            "SHA": head,
+            "STUB_OUTPUT": "1 commits scanned.\nno leaks found\n",
+            "STUB_RC": "0",
+            "STUB_ARGV": str(tmp_path / "gitleaks.argv"),
+            "STUB_POLICY": str(policy_log),
+            "RUNNER_TEMP": str(runner_temp),
+        },
+    )
+    policy = policy_log.read_text(encoding="utf-8").strip() if policy_log.exists() else ""
+    return proc, policy, repo, runner_temp
+
+
+def test_the_scan_never_takes_its_policy_from_the_change_it_scans(tmp_path: Path) -> None:
+    """#15287 review P1: a change must not be able to allowlist the secret it introduces.
+
+    gitleaks 8.30.1 AUTO-LOADS `${source}/.gitleaks.toml` when no config is given
+    (`cmd/git.go:43` -> `initConfig(source)`, `cmd/root.go:189`), and `source` is this job's
+    checkout — the PR's own tree. Measured on the pinned binary: the SAME commit adding
+    `AWS_ACCESS_KEY_ID=AKIA…` is rc=1 without a config and rc=0 with a working-tree
+    `.gitleaks.toml` whose allowlist covers the file, and the "using existing gitleaks config"
+    line is `Debug()`, so the job log shows nothing either. That is a green gate that looked at
+    nothing, reached by editing a file the gate itself reads.
+
+    Both directions are graded, because a fix that only MOVES the config aside would regress the
+    other world: when the base already carries a policy, THAT policy must be applied, so a
+    repository allowlist keeps working instead of silently falling back to defaults.
+    """
+    # 1. THE ATTACK: the config arrives with the change, and the base has none.
+    proc, policy, repo, runner_temp = _run_scan_with_config(tmp_path / "attack", where="head")
+    assert proc.returncode == 0, f"the planted range should scan cleanly, got {proc.returncode}:\n{proc.stdout}"
+    assert policy == "NONE", (
+        "the scan ran with a policy from somewhere it should not: GITLEAKS_CONFIG="
+        f"{policy!r}. The config applied must be the BASE's (there is none here) or gitleaks' "
+        "built-in defaults — never the copy the change itself added")
+    assert "no .gitleaks.toml at the base" in proc.stdout, (
+        f"the step did not say which policy it used:\n{proc.stdout}")
+    assert not (repo / ALLOWLIST_NAME).exists(), (
+        "the checkout's `.gitleaks.toml` was still in place when gitleaks ran, so it could be "
+        "AUTO-LOADED as the policy — move it aside for the duration of the run")
+    assert (runner_temp / "checked-out.gitleaks.toml").exists(), (
+        "the checkout's config was neither applied nor preserved — the step should move it to "
+        "$RUNNER_TEMP rather than leaving it loadable")
+
+    # 2. THE POLICY THAT ALREADY EXISTS: the base carries one, and it is what runs.
+    proc, policy, repo, runner_temp = _run_scan_with_config(tmp_path / "base-config", where="base")
+    assert proc.returncode == 0, proc.stdout
+    assert policy != "NONE", (
+        "the base carries a `.gitleaks.toml` and the scan ignored it — that silently discards the "
+        "repository's allowlist and is the false-block half of this fix")
+    assert Path(policy).read_text(encoding="utf-8") == ALLOWLIST, (
+        f"the applied policy is not the base's: {policy} does not hold the base's config")
+    assert not (repo / ALLOWLIST_NAME).exists(), (
+        "the checked-out copy was left in place even though the base's copy was applied")
 
 
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)
