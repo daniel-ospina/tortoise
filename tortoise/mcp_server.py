@@ -2219,10 +2219,18 @@ def _violates_wrap_envelope(schema: dict, structured: Any) -> bool:
        which is why the check is driven by ``required`` and not by the
        declared type alone.
 
-    ``structured is None`` is NOT a violation: FastMCP omits the payload only for
-    a tool with NO output schema; under one, a serialization failure raises
-    `ToolError` (`fastmcp/tools/base.py:519-532`). Repairing that would mark a
-    possibly-successful call as an error on a shape it has no producer for.
+    ``structured is None`` is NOT a violation, and it cannot reach this predicate
+    from the dispatch path: :func:`_maybe_wrap_envelope_violation` returns early
+    unless the payload is a dict, and :func:`_wrap_envelope_schema` yields a schema
+    only for an ``x-fastmcp-wrap-result`` tool — whose value is wrapped, so a
+    ``None`` return arrives as ``{"result": None}``, a dict. ⛔ FastMCP DOES omit
+    the payload for a schema'd tool that returns ``None`` (measured on 4.2.6: a
+    ``-> dict`` tool returning ``None`` keeps ``output_schema``
+    ``{"type": "object", ...}`` and ships ``structured_content=None``), so "only
+    for a tool with NO output schema" would be false; under a schema a
+    serialization FAILURE raises `ToolError` (`fastmcp/tools/base.py:519-532`)
+    rather than producing ``None``. Repairing either here would mark a
+    possibly-successful call as an error.
     """
     if structured is None:
         return False
