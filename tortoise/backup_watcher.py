@@ -366,9 +366,12 @@ def compute_status(
     deleted on resolve, so the re-file is a new issue set).
 
     ⛔ WHAT IT DOES NOT COVER (#15104 review P2): the DR DRIVER. `registry-cron.sh`
-    is a SEPARATE hourly process whose `POOL_STALE` leg is LABEL-BASED and
-    app-independent — it reads the labels this watcher PUBLISHES, not its grace
-    state. And it could not consult `in_grace` even if it tried: `compute_status`
+    is a SEPARATE hourly process whose `POOL_STALE` leg is app-independent and
+    MEASURES every prefix's archive age itself — it consults the labels this
+    watcher PUBLISHES only as EXCLUSIONS (`org_departed` removes an org from the
+    stale count, `org_in_scope` from the eligible one), never as assertions, and
+    it does not read the watcher's grace state. And it could not consult
+    `in_grace` even if it tried: `compute_status`
     keeps it in its return dict, but `hosted_api.backups_status` does not forward
     it to `/v1/internal/backups/status` and the `ops/watcher-heartbeat.json` upload
     omits it, so it never reaches a reader.
@@ -383,9 +386,9 @@ def compute_status(
     landing in it asserts the whole departed cohort, files a `POOL_STALE` incident
     and reds the job — the outcome this change exists to de-assert — and clears
     only after `BACKUP_POOL_RESOLVE_STREAK` consecutive fresh runs. Raising the
-    grace window does NOT remove this arm: `stale` is the only label the driver
-    sees until the hysteresis flips, and "label absent" is indistinguishable from
-    "not departed" to it.
+    grace window does NOT remove this arm: the `org_departed` EXCLUSION is ABSENT
+    until the hysteresis flips, and a missing label is indistinguishable from
+    "not departed" to a leg that measures ages rather than trusting labels.
 
     ⚠️ THE EXACT RULE, stated once so no reader over-reads ``census_certified``:
 

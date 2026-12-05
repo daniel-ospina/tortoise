@@ -1963,8 +1963,18 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
   # into the #14981 paragraph would name the wrong remedy (a tier filter) and
   # would quietly drop the fact that the archives still exist.
   if [ "${DEPARTED_OUT_COUNT:-0}" -gt 0 ]; then
+    # #15104 review P3: `DEPARTED_OUT_COUNT` is incremented from CARRIED labels
+    # too, so an unconditional "NO row in the control-plane census" publishes a
+    # CONFIRMED-sounding claim about a population THIS run's census did not
+    # certify — the same defect the classification comment above refuses at the
+    # log site ("publish a verified claim about a classification this run did not
+    # read"). Thread the provenance into the body, not just the log line.
+    DEPARTED_PROVENANCE=""
+    if [ "${DEPARTED_CARRIED:-}" = "1" ]; then
+      DEPARTED_PROVENANCE=" ⚠️ CARRIED population: this run's census read could NOT certify these orgs, so the count and per-team labels are carried from the last poll that could — re-measure before acting on it."
+    fi
     POOL_LIST_NOTE="${POOL_LIST_NOTE}
-ℹ️ Also scoped out, for a DIFFERENT reason: ${DEPARTED_OUT_COUNT} team prefix(es) belong to org(s) with NO row in the control-plane census (\`per_team: departed\`, #15104). The sweep only archives orgs it enumerates, so nothing will ever write those prefixes again and their archive age is not a DR failure — asserting it filed an alarm that could never resolve (measured 2026-12-04: 63 of 94 prefixes, 82% of the asserted-stale set, so the pool could never read measured-fresh and this incident's recovery window was INERT). They are MEASURED and counted in the pool total above, never counted as stale. ⚠️ The archives themselves are NOT erased: erasing a departed org's pool is #15104 Decision 1(A), which is destructive, needs owner sign-off, and is still OWED (see \`docs/retention-and-deletion.md\`, the team-account row). This classification is a disclosure layer, not a substitute for it."
+ℹ️ Also scoped out, for a DIFFERENT reason: ${DEPARTED_OUT_COUNT} team prefix(es) belong to org(s) with NO row in the control-plane census (\`per_team: departed\`, #15104).${DEPARTED_PROVENANCE} The sweep only archives orgs it enumerates, so nothing will ever write those prefixes again and their archive age is not a DR failure — asserting it filed an alarm that could never resolve (measured 2026-12-04: 63 of 94 prefixes, 82% of the asserted-stale set, so the pool could never read measured-fresh and this incident's recovery window was INERT). They are MEASURED and counted in the pool total above, never counted as stale. ⚠️ The archives themselves are NOT erased: erasing a departed org's pool is #15104 Decision 1(A), which is destructive, needs owner sign-off, and is still OWED (see \`docs/retention-and-deletion.md\`, the team-account row). This classification is a disclosure layer, not a substitute for it."
   fi
   if [ "$R2_LIST_OK" != "1" ]; then
     # The tenants below WERE measured; the pool as a whole was not. Say so in
@@ -2228,7 +2238,11 @@ if [ "$ENABLED" != "true" ]; then
     # departed, no `not_eligible` keys) it named 65 prefixes for a verdict drawn
     # from 2.
     if [ "$SCOPE_TRUSTED" = "1" ] && { [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ] || [ "${DEPARTED_OUT_COUNT:-0}" -gt 0 ]; }; then
-      SWEEP_OFF_POPULATION="$(( R2_TEAM_COUNT - SCOPED_OUT_COUNT - DEPARTED_OUT_COUNT )) team prefix(es) inside the sweep's eligible set (${SCOPED_OUT_COUNT} more are outside it, not DR-covered and not asserted; ${DEPARTED_OUT_COUNT} have no control-plane row and are not asserted either)"
+      # #15104 review P3: same provenance rule as the POOL_LIST_NOTE sentence —
+      # a carried population must not be published as a measured one.
+      DEPARTED_CLAUSE="${DEPARTED_OUT_COUNT} have no control-plane row and are not asserted either"
+      [ "${DEPARTED_CARRIED:-}" = "1" ] && DEPARTED_CLAUSE="${DEPARTED_OUT_COUNT} are CARRIED as having no control-plane row (this run's census could not certify them) and are not asserted either"
+      SWEEP_OFF_POPULATION="$(( R2_TEAM_COUNT - SCOPED_OUT_COUNT - DEPARTED_OUT_COUNT )) team prefix(es) inside the sweep's eligible set (${SCOPED_OUT_COUNT} more are outside it, not DR-covered and not asserted; ${DEPARTED_CLAUSE})"
     else
       SWEEP_OFF_POPULATION="${R2_TEAM_COUNT} team prefix(es)"
     fi
