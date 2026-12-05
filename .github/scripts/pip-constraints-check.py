@@ -501,6 +501,25 @@ def _shadow_reason(code: str, body: str = "") -> str | None:
     # `if "PIP_CONSTRAINT" not in code and _is_prose(code)`, so `echo "PIP_CONSTRAINT is set, never
     # pass --isolated to pip"` still reddened as an `--isolated` install. A line that can only PRINT
     # cannot install anything, and `_is_prose` refuses a `$GITHUB_ENV` write, so the ordering is safe.
+    # ⛔ A PROCESS SUBSTITUTION IS A PROGRAM, NOT AN ARGUMENT (#15284, round-28 review P2 — measured).
+    # `<(…)` and `>(…)` run their contents asynchronously, so `echo <(PIP_CONSTRAINT=/dev/null pip
+    # install -e .)` PRINTS a filename while ALSO running an install with the variable blanked. The
+    # prose early-return above judged the whole line by its `echo` head and cleared it, and the
+    # operator list the earlier rounds built covers `$(…)` and backticks but not this third spelling
+    # of the same feature. Measured on this tree before the arm existed: `echo <(pip --isolated
+    # install)`, `echo <(PIP_CONSTRAINT=/dev/null pip install)` and `echo <(uv pip install)` all
+    # returned None, i.e. a green gate over each; the identical text WITHOUT the `echo` head was
+    # refused, which is what makes the head the defect rather than the construct.
+    # ⛔ NOT FIXED BY ADDING `<(` TO THE OPERATOR LIST: that reds the committed tree at
+    # `python-ci.yml:1597` (`done < <(printf … | python3 -c …)`, a legitimate redirect-from-substitution),
+    # and it would still let the four shapes above through wherever the uv arm's redirect stripper
+    # eats `(`+`uv` first (measured). The inner program is analysed by RECURSION, so the wrapper's
+    # own words cannot decide the verdict — the same rule the `bash -c`/`eval` arm follows.
+    for _sub in re.finditer(r"[<>]\((?:[^()]|\([^()]*\))*\)", code):
+        _inner = _sub.group(0)[2:-1]
+        _nested = _shadow_reason(_inner.strip(), _inner)
+        if _nested is not None:
+            return f"runs a PROCESS SUBSTITUTION whose program {_nested}"
     if _is_prose(code):
         return None
     if "--isolated" in code and re.search(r"(?:\bpip3?\b|\B-m\s*pip\b)", code):
@@ -1044,8 +1063,17 @@ def main(argv: list[str] | None = None) -> int:
                 # The slice itself writes `PIP_CONSTRAINT` by design (it MERGES the inherited
                 # file); it is pinned behaviourally by its own suite, so it is REMOVED from the scan
                 # while everything else in the same action is still scanned.
-                tail = body.find(chr(10), end)
-                body = body[:start] + (body[tail:] if tail != -1 else "")
+                # ⛔ CUT WHERE THE SUITE CUTS, NOT TO THE END OF THE SENTINEL LINE (#15284, round-28
+                # review P2 — measured). This removed `body[start:` to the newline AFTER the end
+                # sentinel; `tests/test_install_cpu_torch_constraint_15284.py::_merge_block` slices
+                # `body[start:end]`, i.e. only up to the sentinel's START. The gap between those two
+                # cuts was a blind spot BOTH instruments share: a shadow appended to the sentinel line
+                # (`echo "Pinned torch==…"; echo "PIP_CONSTRAINT=/tmp/evil.txt" >> "$GITHUB_ENV"`)
+                # measured gate rc=0 and a green suite, while in CI that line runs and its write is
+                # the LAST `PIP_CONSTRAINT=` in `$GITHUB_ENV`, so it wins for the rest of the job.
+                # Keeping the sentinel line in the scan costs nothing: after quote-stripping it is
+                # prose (it merely PRINTS the path).
+                body = body[:start] + body[end:]
             for line_no, code in _logical_code_lines(body):
                 shadow = _shadow_reason(code, body)
                 if shadow is None:

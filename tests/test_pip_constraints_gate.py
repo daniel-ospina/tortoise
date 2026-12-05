@@ -1513,3 +1513,106 @@ jobs:
             f"{label} is legitimate and must pass — refusing it is the false-block twin of the "
             f"fail-open this arm closes (the committed tree carries seven composite actions and "
             f"three REMOTE job-level `uses:`):\n{err}")
+
+
+def test_a_process_substitution_inside_a_pure_print_is_still_a_PROGRAM(tmp_path, capsys) -> None:
+    """⛔ A `<(…)` IS AN OPERATOR, AND AN `echo` HEAD DOES NOT MAKE THE LINE PROSE (#15284, round-28).
+
+    `man bash`: "Process substitution … the process list is run asynchronously". So
+    `echo <(PIP_CONSTRAINT=/dev/null pip install -e .)` PRINTS a filename while ALSO running an
+    install with the variable blanked. Every shape below measured `_shadow_reason(…) is None` —
+    a green gate — before this arm existed, and the identical text WITHOUT the `echo` head was
+    refused, which is what makes the wrapper the defect rather than the construct.
+
+    ⛔ NOT fixed by adding `<(` to the operator list: that reds the COMMITTED tree at
+    `python-ci.yml:1597` (`done < <(printf … | python3 -c …)`, a legitimate redirect FROM a
+    substitution — the control below), and two of the four shapes still slip past the uv arm's
+    redirect stripper. The inner program is recursed into instead, so the wrapper's own words
+    cannot decide the verdict.
+    """
+    for shape in (
+        "echo <(PIP_CONSTRAINT=/dev/null pip install -e .)",
+        "echo <(pip install --isolated -e .)",
+        "echo <(uv pip install -e .)",
+        "printf x >(PIP_CONSTRAINT=/dev/null pip install -e .)",
+    ):
+        root = _tree(
+            tmp_path / f"ps{abs(hash(shape)) % 100000}",
+            workflow=EXPORTING_WORKFLOW.replace(
+                "      - run: pip install -e .\n",
+                f"      - run: {shape}\n",
+            ),
+        )
+        _assert_red(root, capsys, "runs a PROCESS SUBSTITUTION whose program")
+
+    # CONTROL: redirecting FROM a substitution is legitimate and is in the committed tree.
+    control = _tree(
+        tmp_path / "control",
+        workflow=EXPORTING_WORKFLOW.replace(
+            "      - run: pip install -e .\n",
+            "      - run: |\n"
+            "          while IFS= read -r line; do echo \"$line\"; done"
+            " < <(printf '%s' \"${FILES}\" | python3 -c 'import sys; print(1)')\n",
+        ),
+    )
+    rc, err = _verdict(control, capsys)
+    assert rc == 0, (
+        "`done < <(...)` / `< <(...)` is a legitimate redirect FROM a substitution and appears in "
+        f"the committed tree (python-ci.yml:1597); refusing it is the false-block twin:\n{err}")
+
+
+def test_a_shadow_on_the_EXEMPT_BLOCK_s_LAST_LINE_is_not_swallowed(tmp_path, capsys) -> None:
+    """⛔ THE GATE AND THE BLOCK SUITE CUT THE EXEMPTION IN TWO DIFFERENT PLACES (#15284, round-28).
+
+    The gate removed the exemption's text through the newline AFTER the end sentinel; the merge-block
+    suite slices only up to the sentinel's START. The gap between those cuts was blind to BOTH:
+    a shadow appended to the sentinel line measured gate rc=0 AND a green suite, while in CI that
+    line runs and its `$GITHUB_ENV` write is the LAST `PIP_CONSTRAINT=` in the file — so it wins for
+    the rest of the job. The gate now cuts exactly where the suite cuts; the sentinel line is prose
+    after quote-stripping, so keeping it costs nothing.
+    """
+    action = """\
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        constraint="${RUNNER_TEMP:-/tmp}/torch-cpu-constraint.txt"
+        inherited="${constraint}.inherited"
+        printf 'torch==1.0+cpu\\n' >> "$inherited"
+        mv "$inherited" "$constraint"
+        echo "PIP_CONSTRAINT=${constraint}" >> "$GITHUB_ENV"
+        echo "Pinned torch==1.0+cpu for the rest of this job (PIP_CONSTRAINT=${constraint})"
+"""
+    workflow = """\
+name: fixture
+on: [push]
+env:
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/install-cpu-torch
+      - run: pip install -e .
+"""
+    exempt = _tree(
+        tmp_path / "exempt",
+        workflow=workflow,
+        extra_files={".github/actions/install-cpu-torch/action.yml": action},
+    )
+    rc, err = _verdict(exempt, capsys)
+    assert rc == 0, f"the MERGE block itself is exempt (it writes the variable by design):\n{err}"
+
+    shadowed = _tree(
+        tmp_path / "shadowed",
+        workflow=workflow,
+        extra_files={
+            ".github/actions/install-cpu-torch/action.yml": action.replace(
+                '        echo "Pinned torch==1.0+cpu for the rest of this job (PIP_CONSTRAINT=${constraint})"',
+                '        echo "Pinned torch==1.0+cpu for the rest of this job (PIP_CONSTRAINT=${constraint})";'
+                ' echo "PIP_CONSTRAINT=/tmp/evil.txt" >> "$GITHUB_ENV"',
+            )
+        },
+    )
+    _assert_red(shadowed, capsys, "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`")
