@@ -20,8 +20,12 @@ For **`live-v4` only**, the **verified dump** is deferred too — **not** becaus
 reach a read-only export (they do not: it forbids a prune, a *"clean"*, a backfill and a delete
 before `#10175` step 5), but because that dump exists to be the **tombstone's** precondition and the
 tombstone is held. It stays takeable at any later point: the freeze and the revocation of its keys
-leave a graph nothing writes to, which is exactly what a verifiable dump needs. The freeze, the
-Step 0 insurance copy and the revocation of its keys proceed now.
+leave a graph nothing writes to, which is exactly what a verifiable dump needs. ⛔ **None of them
+"proceed now" from this box** — the freeze, the Step 0 insurance copy and the revocation of its keys
+are all control-plane writes (`PATCH`/`DELETE`/`promote`, `DELETE /v1/team/keys/{id}`) and §9.3
+measures every one of them answering `403 dashboard_login_disabled`; they may proceed once the
+switch in §9.4 is flipped, or with an owner/admin session. What §6's gate permits is a question
+about the *decision*; §9.4's switch is the separate, measured *credential* gate in front of it.
 
 Measurement behind it: `docs/evidence/15138-topology-census-20261204/` (what was
 measured, with the refusal text for everything that could not be). Resolver and census
@@ -31,7 +35,18 @@ tool: PR `#15141`.
 > NOT `org_{org_id}`. §9 below supersedes §1 row 1 and §2 clause 1, and the per-namespace
 > fate in both is replaced by §9.1.** The record, read through the tenant GUC
 > (`#15170`/`#15176`), holds **214,810 points for `live-v4`**, 7 for `live-v5`, and **0**
-> for `org_{org}` / `team_{org}` / `acl-verify`. Under `#13082` the graph is a capped
+> for `org_{org}` / `team_{org}` / `acl-verify`.
+>
+> **Where that 214,810 comes from, and what it is not.** It is a `point` count for
+> `g_2b7e4c9d1a6f8035` taken **through the tenant GUC** on **2026-12-04** — the same axis
+> `tools/record_tenant_count.py --graph-resident` adjudicates, and an ad-hoc read that sets no GUC
+> answers `0` on a populated record (`#15170`/`#15176`). Two limits are recorded rather than
+> smoothed: the reading's instant is known only to the day (the audit trail in `#15138`'s
+> `2026-12-05T05:21Z` comment carries no minute), and the 2026-12-05 door-matrix probe wrote **+4**
+> confirmed rows to this graph afterwards, so a re-read today is expected to differ by at least
+> those (`docs/evidence/15138-live-door-matrix-20261205/README.md` §3.1). Re-derive it before
+> relying on the exact integer: `#15138`'s own rule for the `.record` block is *"cite the instant,
+> not the number"* (`record-health-20261204T045247Z.json` `_note`). Under `#13082` the graph is a capped
 > projection **of the record**, so a namespace with 86 MB and zero record rows is
 > **unbacked legacy** — declaring it canonical (as §1/§2 did) would make the product's one
 > memory instance a namespace the record cannot reproduce. **The correction reaches further than those two places**, and this is
@@ -165,7 +180,8 @@ naturally reach.
 **The decision, in four clauses:**
 
 1. **The canonical graph is `live-v4` (`g_2b7e4c9d1a6f8035`, namespace
-   `org_{org_id}_g_2b7e4c9d1a6f8035`)** — the only graph the record covers (214,810 points)
+   `org_{org_id}_g_2b7e4c9d1a6f8035`)** — the only graph the record covers (214,810 points;
+   the reading's provenance and its `+4`-row caveat are in §9's opening note)
    and the one every fleet key in use is bound to — and the control plane must **declare
    it** (promote it to `kind='default'`) rather than derive `org_{org_id}`. One name, one
    place, no tenant-data migration, no deletion. ⛔ Corrected 2026-12-05; §9.1 is the
@@ -581,7 +597,12 @@ curl -m 300 -X POST "$API/v1/internal/backups/purge" \
 ownership guard → `GRAPH.DELETE` → backup artifacts → stamp `purged_at`, **row kept**.)
 
 **Verify:** the row carries `purged_at` (and `purged_residual=false`); the namespace is
-absent from the store; the trash list no longer offers a restore. A `residual=true` row
+absent from the store; the trash list no longer offers a restore. ⛔ **The bare `team_{ORG}` row of
+§5.4 is the by-design exception to the first two clauses:** `_purge_tombstone` accepts only
+`org_{tid}_{gid}` / `team_{tid}_{gid}`, so a bare org-level namespace is **RETAINED** and the row is
+stamped `purged_residual=true` — that is its expected outcome, not the ownership guard tripping, and
+not a retry. Read this Verify as `purged_residual=false` for every row whose namespace derives from
+its graph id, and `true`-with-bytes-retained for the bare one. A `residual=true` row
 means the ownership guard tripped — the **namespace was retained** because it no longer
 derives from that graph id, and that is an operator question, not a retry.
 
@@ -806,7 +827,8 @@ credential's own `graph_id` or, for an org-wide credential, from the org's
 `default_graph_id`; the event journal carries the FK
 `(org_id, graph_id) → public.graphs (org_id, id)`
 (`supabase/migrations/20261201000001_record_graph_event.sql`); and the measured
-per-graph counts are **214,810 points for `live-v4`**, 7 for `live-v5`, and **0** for
+per-graph counts are **214,810 points for `live-v4`** (§9's opening note carries the reading's
+provenance and its `+4`-probe-row caveat), 7 for `live-v5`, and **0** for
 `org_{org}`, `team_{org}` and `acl-verify-20261027`. A *fresh* graph therefore has a
 fresh id and **zero** record rows by construction — option (b) "stand up one clean
 instance and let the record feed it" would reproduce exactly the defect this issue
@@ -935,15 +957,21 @@ not lift a hold on retiring one.
 ### 9.4 The exact unblock (one switch, then §4 runs as written)
 
 1. **Flip `dashboard_key_login` for org `3326a01ea34ae595d84de5d8f9`** (`true`), or hand
-   the lane an owner/admin **session** for it. That is the whole blocker for Steps 2–4.
+   the lane an owner/admin **session** for it. That is the whole blocker for **Steps 1–4** — Step 1's
+   freeze is `PATCH /v1/graphs/{GID}`, which §9.3 measures as `403 dashboard_login_disabled` exactly
+   like `promote` and the key verbs, so no step of §4 can run until it is flipped.
 2. **Step 5 (purge) additionally needs the operator/internal key** (`_check_internal` on
    `POST /v1/internal/backups/purge`) — it is not a tenant credential, by design.
 3. Then, in order, with the artifacts §4 already specifies:
-   freeze → dump (verified) → declare (`POST /v1/graphs/g_2b7e4c9d1a6f8035/promote`) →
-   revoke `tk_eb30094` (a key cannot be bound to the promoted default, so it is revoked or
-   replaced by an org-wide key — §4 Step 3) → re-take the dump → tombstone → verify the row
-   inactive → purge, rehearsing on
-   `acl-verify-20261027` first.
+   Step 0's **insurance copy** (taken *before* the freeze, and UNVERIFIED by design — a dump of a
+   moving graph cannot be verified, §4 Step 0) → **freeze** → **declare**
+   (`POST /v1/graphs/g_2b7e4c9d1a6f8035/promote`) → **revoke** `tk_eb30094` (a key cannot be bound
+   to the promoted default, so it is revoked or replaced by an org-wide key — §4 Step 3; the Step 1
+   *read-only* verification credential is the one key that survives this arrow) → **verified dump**
+   (the one the gate trusts: taken after the freeze *and* the cut, when no writer remains, §4
+   Step 1/§5.4) → **tombstone** → **verify the row inactive** → **purge**, rehearsing on
+   `acl-verify-20261027` first. ⛔ This is §4's order; an earlier cut of this list put a *verified*
+   dump before the credential cut, which is the one sequence §4 says cannot produce one.
    ⛔ **Promote `live-v4` (Step 2) before touching `team_{org}`** — that namespace *is* the
    default row's namespace today; tombstoning the row while it still carries it is how a
    deleted graph comes back.
@@ -962,7 +990,9 @@ not lift a hold on retiring one.
    `{"sessions"}`. The module's own prose says *"the storage dimensions are gated on the
    write doors (`points`/`documents`)"* — but a session capture is the door that writes
    the most nodes per call, and it is the door that grew this tenant's projection from
-   11.5k to 28.8k nodes while already 2.2× over the cap. **This is a bypass of the cap
+   11.5k to 28.8k **non-operator Points** while already 2.2× over the cap (`structure.total` is
+   non-operator Points, not nodes — §8.2's own reading reports `operators 6530` separately, and the
+   same document measures 38,168 *nodes* on 12-03). **This is a bypass of the cap
    on the door the cap exists to bound.** ⛔ It must not be closed by adding `"sessions"`
    to the set before retirement/curation exists: that would refuse the fleet's own
    ingestion with no way back under the cap, i.e. an outage in place of a hole. Sequence
