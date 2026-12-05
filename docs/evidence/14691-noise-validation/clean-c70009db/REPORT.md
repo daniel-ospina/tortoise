@@ -89,7 +89,10 @@ provider rejected.
   `:17008-17012`. **So T1's +133 is not attributable to the fold boundary alone: for a large minority of
   candidates the lookup that would find the prior did not run.** ⛔ The MECHANISM is not new to this
   bundle: `remeasure-0187bd5791/REPORT.md:121-130` already named the starved point leg and `:200-203`
-  called budgeting it first "the next lane's cheapest lever". What is new here is the candidate-level
+  called budgeting the point leg first "the next lane's cheapest lever". Its own sentence is hedged and
+  prices the trade — *"may be budgeting the point leg first (a real trade — it would starve object/event
+  recall instead)"* — and that price is restated here: budgeting the point leg first is not free, it
+  starves object/event recall. What is new here is the candidate-level
   COUNT (37/100, 43/107) and the S4 component's size; §5.7 keeps the unmeasured split in the list.
 
 ## 1. The five, measured
@@ -212,7 +215,8 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 - **T3** fails on exactly **two** names, and the failure is **band-dependent, which the verdict does
   not say**. `RULE_T3`'s traceability conjunct is *name presence*: exact in the corpus text, or
   **≥ 0.8** content-token overlap — the band is borrowed from T1's restatement test, and
-  `score_t1_t5.py:610-614` states both that choice and its consequence:
+  `score_t1_t5.py:607-609` and `:616` state that choice (the `>= 0.8` threshold and the comment naming
+  RULE_T3's band as the one T1 uses) and `:610-614` its consequence:
 
   | name | best overlap | in band (≥ 0.8)? | at T5's 0.6 naming band? |
   |---|---|---|---|
@@ -266,9 +270,10 @@ is the owner's call, and §6 of the previous report puts it with numbers.
    in code — the shared `max_queries` budget starving the point leg, and S4-added candidates having no
    derived query at all — and the receipt carries a figure for the second (`stats.s4_merge.added_by_s4`,
    15 and 13). Nobody has joined them to the 37/43 counted here, or measured what restoring either would
-   do to T1. `remeasure-0187bd5791/REPORT.md:200-203` already called budgeting the point leg first
-   "the next lane's cheapest lever"; this bundle adds only the candidate-level count and the S4 size to
-   that judgement. **It is upstream of the fold boundary, not downstream of it.**
+   do to T1. `remeasure-0187bd5791/REPORT.md:200-203` already proposed budgeting the point leg first —
+   hedged ("may be") and priced ("it would starve object/event recall instead"), a trade that survives
+   into this bundle's judgement: budgeting the point leg is not free. This bundle adds only the
+   candidate-level count and the S4 size. **It is upstream of the fold boundary, not downstream.**
 
 ## 6. Provenance — what these artifacts do and do not record
 
