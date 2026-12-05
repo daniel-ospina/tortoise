@@ -77,8 +77,9 @@ tool: PR `#15141`.
 > (`402` / `-32006`); the MCP point-create door is **served with the derived-cache fold
 > declined** (`#13829` — verified as: the four probe writes added **0** to the projection, while
 > `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
-> session-capture door is **not gated by `graph_storage` at all**; and the four lifecycle verbs whose
-> handlers take `get_current_org_session` — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key
+> session-capture door is **not gated by `graph_storage` at all**; and the four lifecycle verbs this
+> plan needs (13 handlers take `get_current_org_session`; these four are the ones that matter here) —
+> `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key
 > **mint** — are closed to API-key auth on this org: `PATCH /v1/graphs/{id}` **measured** `403
 > dashboard_login_disabled`, the other three the same gate **by code, not by probe** (so is the Step 3
 > revocation; Step 0's copy is not a control-plane write at all). ⛔ **Graph creation, `POST /v1/organizations/{id}/graphs`, is NOT behind this flag** and an
@@ -951,8 +952,8 @@ left standing rather than as work this plan performs.
 ### 9.3 The two blockers, both measured, neither of them the gate
 
 **Blocker 1 — the lifecycle verbs are closed to API-key auth on this tenant.**
-`PATCH /v1/graphs/{id}` was **probed** and answered (§9.4's table and the bundle's §4 carry the same
-one payload; the bundle's rule is *“nothing is inferred from code alone”*, so one payload is one
+`PATCH /v1/graphs/{id}` was **probed** and answered (this section's door table below and the bundle's
+§4 carry the same one payload; the bundle's rule is *“nothing is inferred from code alone”*, so one payload is one
 answer). `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `POST /v1/team/keys` take the
 same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`) and are therefore `403`
 **by code, not by a second probe** — stated as what they are:
@@ -1012,9 +1013,11 @@ measurement and which is code):
 
 1. **Flip `dashboard_key_login` for org `3326a01ea34ae595d84de5d8f9`** (`true`), or hand
    the lane an owner/admin **session** for it. That is the whole blocker for **Steps 1–4**: their
-   verbs are `PATCH`/`DELETE /v1/graphs/{id}` and `promote` (Step 1's freeze included), all `403`
-   `dashboard_login_disabled` — the `PATCH` probe measured it, the other two follow from the same
-   dependency (`gate_key_login=True`, `hosted_api.py:11852,11892`) and are not separately probed.
+   verbs are `PATCH /v1/graphs/{id}` (Step 1's freeze), `promote` (Step 2), `DELETE /v1/team/keys/{id}`
+   (Step 3's revocation) and `DELETE /v1/graphs/{id}` (Step 4's tombstone) — all `403`
+   `dashboard_login_disabled`: the `PATCH` probe measured it, and the other three follow from the same
+   dependency (`gate_key_login=True`, `hosted_api.py:11852,11892`; the revocation's `:22615`) and are
+   not separately probed.
    **Step 0 is exempt and
    blocked separately** — its insurance copy is an in-app `run_backup_sweep`, not a bearer key, and
    what it needs is a box holding the data-plane handle.
