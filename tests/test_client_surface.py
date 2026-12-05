@@ -300,13 +300,15 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 # ⛔ THE PROTOCOL PIN'S LITERAL LIVES ONCE PER DIST — in the requirement line, where a
 # dependency tool updates it (#15310). These files DESCRIBE the pin to a human or to
 # another automation, so a literal restated here is a copy NO tool updates: the
-# bump that moved the pin left four stale copies, each stating a version its dist
-# no longer pinned. Historical records (`CHANGELOG.md`, `docs/plans/*`) are
-# deliberately NOT scanned — they record what a PAST release pinned, which stays
-# true of that release.
+# bump that moved the pin left five stale copies, each stating a version a dist no
+# longer pinned — the four below plus `docs/architecture/11609-STRUCTURAL-BLOCKERS.md`,
+# which cites the root pin when it quotes the FastMCP source. Historical records
+# (`CHANGELOG.md`, `docs/plans/*`) are deliberately NOT scanned — they record what a
+# PAST release pinned, which stays true of that release.
 _PIN_PROSE_HOMES = (
     ".github/dependabot.yml",
     "client/README.md",
+    "docs/architecture/11609-STRUCTURAL-BLOCKERS.md",
     "docs/client-server-split.md",
 )
 _PIN_REQUIREMENT = "client/pyproject.toml"
@@ -332,9 +334,11 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     * `.github/dependabot.yml` — which quoted that comment, so deleting the comment
       it quoted made it a stale citation as well as a stale literal.
 
-    The rule those files must state instead is version-free ("the client's
-    `fastmcp-slim[client]` pin equals `tortoise-graph`'s `fastmcp` pin"), which is
-    what keeps the sentence true across the next bump.
+    The rule those files must state instead is version-free and NOT an equality
+    claim: each dist owns its pin in its own `pyproject.toml`, and the two are not
+    required to match (#15311 reversed the "lockstep" reading; #15310 is the
+    batch that re-matched them). Naming a version — or asserting the pins are
+    equal — is what keeps going stale across the next bump.
     """
     declared = [
         (n, line) for n, line in enumerate(
@@ -361,6 +365,6 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
     ]
     assert not restated, (
         "the protocol pin is restated in prose, where no dependency tool updates it — "
-        "state the RULE (the two pins must be equal) and point at the requirement line "
-        "instead (#15310):\n  " + "\n  ".join(restated)
+        "state the rule version-free (each dist owns its pin; the two need not match) "
+        "and point at the requirement line instead (#15310):\n  " + "\n  ".join(restated)
     )
