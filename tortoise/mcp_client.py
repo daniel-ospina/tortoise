@@ -983,6 +983,29 @@ def _client(provider: _BearerProvider):
     # silent, and it stays true after they agree again. A difference WITHIN one fork
     # (e.g. 4.1.x vs 4.2.6, both `httpx2`) is not visible here — the guard grades the
     # fork the transport validates against, not the version string.)
+    #
+    # ⛔ IT REFUSES, IT DOES NOT ADAPT, and the reason is the provenance chain, not
+    # laziness. Re-basing the provider onto the other fork's `Auth` would give the
+    # TRANSPORT a provider the caller never sees: `sent`/`withheld` are recorded on
+    # the object handed to `Client(auth=…)`, and credential refusals are
+    # classified from that provenance pair (`_raise_if_credential_was_missing(exc,
+    # provider.sent)`; the host-mismatch refusal from `provider.withheld`). The
+    # rebased copy would carry that state and the caller's
+    # would not, so the named `MCP-KEY-EMPTY` / `MCP-CREDENTIAL-HOST-MISMATCH`
+    # answers would silently degrade to the raw transport error — the #10605/#3656
+    # class this module exists to remove (`MCP-CREDENTIAL-HOST-MISMATCH` is
+    # classified from `provider.withheld`, `MCP-KEY-EMPTY` from `provider.sent`, so
+    # both halves of the provenance pair are load-bearing). Nor can the two be
+    # bridged by FORWARDING the request across forks: an `httpx2` `auth_flow` yields
+    # an `httpx2.Request`, which the other fork's transport cannot accept. A
+    # re-applying adapter (run this flow's header write against the target fork's
+    # request and copy `sent`/`withheld` back to the caller's provider) is
+    # conceivable; it is not built, because our own dependency sets never CREATE
+    # the mismatch — nothing pulls `httpx2` into a fastmcp-3 environment, and the
+    # two dists are not co-installable (`docs/client-server-split.md` §5, the
+    # `tortoise` package collision, not an httpx one). An `httpx2` a third party
+    # installs beside the client dist is OUT of contract — and is exactly the box
+    # the refusal names, so the remedy stays the caller's: install their pairing.
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
     if _transport_httpx is None and _client_httpx.__name__ == "httpx2":

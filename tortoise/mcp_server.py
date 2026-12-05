@@ -279,9 +279,9 @@ _pending_telemetry: set = set()
 
 #: Keys under which a tool result carries its item collection, in priority
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
-#: function annotated ``-> list[...]`` — measured against the pinned FastMCP
-#: 3.4.10: every non-dict return is wrapped as ``{"result": value}``, and a
-#: function with no output schema gets no structured payload at all.
+#: function annotated ``-> list[...]`` — measured on the pinned FastMCP 4.2.6,
+#: where the wrap comes from the OUTPUT SCHEMA's flag, and a tool with NO schema
+#: structures a dict ONLY — an unannotated list has none (`fastmcp/tools/base.py:537-549`).
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
 #: that stopped being countable would blind the measurement rather than be
@@ -451,7 +451,7 @@ async def _flush_mcp_telemetry() -> None:
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
 # The HTTP transport's WaitBoundMiddleware bounds the REST routes, but it is
-# INERT for MCP tool calls: FastMCP 3.4.10 runs Streamable-HTTP in SSE mode and
+# INERT for MCP tool calls: FastMCP 4.2.6 runs Streamable-HTTP in SSE mode and
 # starts the EventSourceResponse BEFORE dispatching the tool
 # (``mcp/server/streamable_http.py`` — "Start the SSE response (this will send
 # headers immediately)"), so ``http.response.start`` is on the wire within
@@ -2068,8 +2068,8 @@ async def _check_mcp_op_budget(name: str, org_id: str) -> None:
 #
 # A tool annotated `-> list[dict]` gets FastMCP's wrap envelope: the output
 # schema becomes `{result: <array schema>, required: [result],
-# x-fastmcp-wrap-result: true}` and `Tool._convert_result` writes
-# `structured_content = {"result": <value>}` (fastmcp/tools/base.py:363-369).
+# x-fastmcp-wrap-result: true}` and `Tool.convert_result` writes
+# `structured_content = {"result": <value>}` (fastmcp/tools/base.py:543-548).
 # The envelope is a promise about the SUCCESS shape, and every conforming
 # client enforces it: the TS SDK validates `structuredContent` against the
 # advertised `outputSchema` whenever that field is PRESENT and refuses the
@@ -2219,10 +2219,18 @@ def _violates_wrap_envelope(schema: dict, structured: Any) -> bool:
        which is why the check is driven by ``required`` and not by the
        declared type alone.
 
-    ``structured is None`` is NOT a violation: FastMCP omits the payload when
-    serialization fails (fastmcp/tools/base.py:352-354). Repairing that would
-    mark a possibly-successful call as an error on a shape this defect has no
-    producer for — a different root, deliberately left alone.
+    ``structured is None`` is NOT a violation, and it cannot reach this predicate
+    from the dispatch path: :func:`_maybe_wrap_envelope_violation` returns early
+    unless the payload is a dict, and :func:`_wrap_envelope_schema` yields a schema
+    only for an ``x-fastmcp-wrap-result`` tool — whose value is wrapped, so a
+    ``None`` return arrives as ``{"result": None}``, a dict. ⛔ FastMCP DOES omit
+    the payload for a schema'd tool that returns ``None`` (measured on 4.2.6: a
+    ``-> dict`` tool returning ``None`` keeps ``output_schema``
+    ``{"type": "object", ...}`` and ships ``structured_content=None``), so "only
+    for a tool with NO output schema" would be false; under a schema a
+    serialization FAILURE raises `ToolError` (`fastmcp/tools/base.py:519-532`)
+    rather than producing ``None``. Repairing either here would mark a
+    possibly-successful call as an error.
     """
     if structured is None:
         return False
@@ -10604,26 +10612,33 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # ── #3656: say WHY a `tools/call` is rejected ────────────────────
 # The producer of the observed signature -- HTTP 200 carrying
 # ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the SDK's
-# admission path, and on MCP SDK v2 that path is two steps, both of which land on
-# the same wire form. (The v1 framing named ``mcp/shared/session.py`` and
-# ``BaseSession._receive_loop``; v2 deleted that module and that class -- the
-# corrected v2 chain is stated here, and the stale names are not repeated.):
+# admission path, and on MCP SDK v2 that path is two steps; the SECOND lands on
+# that same wire form only for an `MCPError` carrying it or a `ValidationError`
+# (the same mapping renders both so, not only in step 1); every exception that
+# is NEITHER maps differently -- see "WHAT THIS CANNOT REACH" below (v1 MEASURED; the 2.3.0 wire
+# form is read from the mapping's source, not executed). (The v1 framing named
+# ``mcp/shared/session.py`` and ``BaseSession._receive_loop``; v2 deleted that
+# module and that class -- the corrected v2 chain is stated here, and the stale
+# names are not repeated.):
 #
 #   1. ``mcp/server/runner.py`` runs the method's params validation; a
 #      ``pydantic.ValidationError`` is turned into error data by
 #      ``mcp/shared/jsonrpc_dispatcher.py::handler_exception_to_error_data``,
-#      whose fall-through renders exactly ``-32602 "Invalid request
+#      whose ValidationError branch renders exactly ``-32602 "Invalid request
 #      parameters"`` with ``data: ""`` -- the wire form #3656 observed.
-#   2. The same mapping is reached by any other exception escaping a request
-#      handler on that path, for a perfectly well-formed request, with no
-#      validator involved.
+#   2. The same wire form can also arrive from a handler that RAISES an
+#      ``MCPError`` carrying it, or a ``pydantic.ValidationError`` -- the mapping
+#      renders BOTH to that form wherever they are raised, not only in step 1 --
+#      on that path, for a well-formed request, with no params validator involved.
+#      Every escaping exception that is NEITHER maps elsewhere (``code=0``
+#      legacy / ``-32603`` modern): the arm re-derivation #15318 owes.
 #
 # Two consequences follow, and both are tortoise's to fix:
 #
-#   1. The reason is DISCARDED. The SDK logs it (``Failed to validate
-#      request: ...``) and puts nothing actionable on the wire, which is
-#      exactly the harm #3656 reports -- "the client learns nothing
-#      actionable".
+#   1. The reason is DISCARDED — and on 2.3.0 SILENTLY, which is worse than the v1
+#      framing this block carried: v1 logged ``Failed to validate request: ...``,
+#      and no such server-side log exists now; both mapping call sites skip their
+#      ``logger.exception``. So #3656's harm stands, not lessened.
 #   2. The signature is unclassifiable after the fact. #3656 could only be
 #      reported as an observation because no artifact said which member the
 #      server objected to.
@@ -10632,25 +10647,37 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): step 2 above -- any exception
-# escaping a request handler (demonstrated on v1: ``anyio.BrokenResourceError``
-# when the session's incoming-message stream was already broken) is ALSO answered
-# with this exact ``-32602`` / ``data: ""``, for a perfectly well-formed request,
-# with no validator involved. ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2. The v1
-# session it was reproduced against no longer exists -- v2 deleted `BaseSession`
-# / `_receive_loop` / `ServerSession._handle_incoming` (`mcp/shared/session.py`
-# does not exist) -- so
+# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception of any
+# ``Exception`` type -- the ``except`` names no SDK class there -- escaping the
+# SESSION'S HANDOFF to the server loop (``_handle_incoming``'s responder write;
+# ``BrokenResourceError`` once that stream was closed -- NOT a handler, which v1
+# answered ``code=0`` too) was ALSO answered with this exact ``-32602`` / ``data: ""``.
+# ⛔ ``except Exception`` is still a TYPE test (a ``CancelledError`` propagates); it
+# has no SDK-CLASS discrimination: an internal failure as INVALID_PARAMS.
+#
+# ⛔ THAT ARM'S REACHABILITY IS UNMEASURED ON MCP SDK v2, and its wire form is
+# NOT the v1 one -- read from the mapping's source on 2.3.0, not executed: an
+# exception the mapping returns ``None`` for is NOT reported as INVALID_PARAMS
+# any more (``code=0`` legacy / ``-32603`` modern), so #15318 must measure it.
+# ``mcp.shared.jsonrpc_dispatcher.handler_exception_to_error_data`` maps a
+# ``pydantic.ValidationError`` to the ``-32602`` / ``data: ""`` form and passes an
+# ``MCPError`` through with its OWN ``ErrorData`` (which can carry that same
+# signature, so "no validator involved" does not make the signature
+# validator-owned); every OTHER exception returns ``None`` there, and the two
+# request-agnostic sites then answer differently from each other -- the legacy
+# dispatcher emits ``code=0, message=str(e)`` and ``mcp/server/runner.py``'s
+# modern path emits ``-32603`` ``INTERNAL_ERROR``.
+#
+# The v1 session this was reproduced against is gone as well (v2 deleted
+# `BaseSession` / `_receive_loop` / `ServerSession._handle_incoming`;
+# `mcp/shared/session.py` does not exist), so
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary::
-# test_second_arm_of_the_signature_is_a_broken_incoming_stream now SKIPS, and
-# fails loudly if the seam returns; re-deriving it is tortoise#15318. The
-# SUBSTANCE survives at v2's two request-agnostic producer sites --
-# `mcp/shared/direct_dispatcher.py` (the exception -> error-data mapping) and
-# `mcp/server/runner.py` (params re-validation) -- but nothing here shows the
-# transport can reach that state, so whether it is client-visible on ``/mcp`` is
-# unestablished. It is reported rather than papered over: there is no "member" to
-# name in that arm, and inventing one would be a lie. The underlying defect
-# there is the SDK's, not tortoise's -- an internal failure is reported as
-# INVALID_PARAMS.
+# test_second_arm_of_the_signature_is_a_broken_incoming_stream -- arm (c), its
+# name predating the census -- now SKIPS and fails loudly if the seam returns.
+# Nothing here shows the transport can reach that state, so whether it is
+# client-visible on ``/mcp`` is unestablished. It is
+# reported rather than papered over: there is no "member" to name in that arm, and
+# inventing one would be a lie.
 #
 # The fix runs the SDK's OWN model for the ENVELOPE VERDICT, so an envelope is
 # never refused that the session would serve. That guarantee is pinned in
@@ -10709,12 +10736,17 @@ def _tools_call_rejection(raw: Any, *,
     ``str | int``), and it admits ``meta`` only because that misspelling is an
     ignored extra. The claim is recorded here in its corrected form.
 
-    Gate 3 is also the producer of the arm this guard names (the receive loop is
-    the one exception SITE, and it has a second arm this guard cannot reach --
-    see the module comment above). The same SDK ``except`` answers a well-formed
-    request when ``_handle_incoming`` raises, and there is no member to name in
-    that arm -- the caller passes through and the SDK keeps the last word, which
-    is why this guard is a message fix and not a fix for #3656's transient.
+    Gate 3 is also the producer of the arms this guard names (one exception SITE,
+    with TWO arms it cannot reach -- arms (b) and (c); see the module comment).
+    On v2 that site is ``JSONRPCDispatcher._handle_request``'s ``except
+    Exception`` (``mcp/shared/jsonrpc_dispatcher.py``), which answers a
+    well-formed request out of the same mapping when a handler raises, and there
+    is no member to name in that arm -- the caller passes through and the SDK
+    keeps the last word, which is why this guard is a message fix and not a fix
+    for #3656's transient. ⛔ The v1 names for this site (``BaseSession`` /
+    ``_receive_loop`` / ``ServerSession._handle_incoming``) are DELETED in v2 and
+    are not used as if they existed: ``grep -rn _handle_incoming`` over mcp 2.3.0
+    and fastmcp 4.2.6 returns nothing.
 
     ``version`` is the request's ``mcp-protocol-version`` HEADER (the middleware
     passes it); absent means ``DEFAULT_NEGOTIATED_VERSION``, which is what the
@@ -10864,11 +10896,17 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
       ``application/json`` part in the ``;``/``,``-split (its 415), so
       ``application/jsonx`` keeps the 415 that the prefix gate above let
       through.
-    * ``_check_accept_headers`` -- both media types, because this app is built
-      with ``json_response=False`` (SSE responses); otherwise the transport
-      answers 406.
-    * ``_validate_protocol_version`` -- absent means the negotiated default, an
-      unsupported value is the transport's 400 ``-32600``.
+    * ``StreamableHTTPServerTransport._validate_accept_header`` (which delegates
+      to the module-level ``check_accept_headers``) -- both media types, because
+      this app is built with ``json_response=False`` (SSE responses); otherwise
+      the transport answers 406.
+    * the VERSION clause -- absent means the negotiated default
+      (``DEFAULT_NEGOTIATED_VERSION``, which IS in the handshake set); a value
+      outside ``HANDSHAKE_PROTOCOL_VERSIONS`` never reaches the legacy transport
+      at all, because the manager routes it to ``handle_modern_request``
+      (``mcp/server/streamable_http_manager.py``), whose gates are a different
+      ladder this predicate does not reproduce. The guard therefore stands down
+      (returns False) for those, rather than judging them against legacy framing.
     * ``RequestBodyLimitMiddleware`` -- a DECLARED length within
       ``DEFAULT_MAX_REQUEST_BODY_SIZE``; without the bound this middleware would
       buffer an unbounded body and then replace that limit's 413. In THIS app
@@ -10959,13 +10997,18 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     has_sse = has_wildcard or any(
         t in (CONTENT_TYPE_SSE, "text/*") for t in accepted)
     if not (has_json and has_sse):
-        return False  # _validate_accept_header: 406
-    # The SDK substitutes the default only when the header is ABSENT (`is
-    # None`), so a present-but-empty value is its 400 -- `.get(k, default)`, not
-    # `or`, or an empty header would be silently upgraded to the default.
+        return False  # _validate_accept_header (check_accept_headers): 406
+    # `.get(k, default)`, not `or`: the SDK substitutes its default only when the
+    # header is ABSENT (`is None`), so a present-but-empty value must stay `""`
+    # rather than be silently upgraded. It is then a non-handshake version like
+    # any other unknown one, so the manager routes it to `handle_modern_request`
+    # (below) and the modern ladder answers its 400 -- never the legacy transport.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
     if version not in known_protocol_versions:
-        return False  # _validate_protocol_version: 400 -32600
+        # NOT a 400 of ours: v2 routes every non-handshake version to the modern
+        # entry (see the bullet above), so the legacy transport never sees it and
+        # this guard must not answer for a request it does not dispatch.
+        return False
     declared = headers.get("content-length")
     if declared is None:
         return False  # chunked: RequestBodyLimitMiddleware counts the bytes
@@ -12163,24 +12206,24 @@ _code_freshness.observe(deep=True)
 #
 # ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
 # the same reason `live_write.py` carries the #14163 arm-naming helpers. This
-# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
-# references under `docs/` (measured 2026-11-29 at this head AND at `origin/main`,
-# which agree: `git grep -oh -E 'mcp_server\.py:[0-9]+' <rev> -- docs` → 187
-# occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
-# is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
-# address is `:8137` (the highest LINE-NUMBER address anywhere in the tree is
-# `:10879`, in a TEST row — `tests/test_capture_session.py:6833` — and the SAME
-# PATTERN RUN OVER THE WHOLE TREE returns two larger hits, both `served_from:`
-# git shas at `config/surface-manifest.yml:2002,2270`, not line numbers; the cite
-# suites grade neither, they grade `sdk.py` rows and symbol-anchored anchors),
-# addressed by NUMBER and re-derived
-# by no test, so a shift in this file reddens NOTHING while every address past it
+# module's line count is itself cited by the prose corpus. Re-measured at this head
+# (`git grep -oh -E 'mcp_server\.py:[0-9]+' HEAD -- docs`): 192 occurrences over 56
+# files (176 matching lines — a line can carry two cites), 118 distinct addresses.
+# The highest docs address is
+# `:8137`, and it IS the highest LINE-NUMBER address anywhere in the tree: #15348
+# re-keyed both higher ones to symbols (`tests/test_capture_session.py`'s `:10879`
+# and `tests/test_13036_capstone_v2.py`'s `:8220`). The SAME PATTERN RUN OVER THE
+# WHOLE TREE returns two larger hits, both `served_from:` git shas at `config/surface-manifest.yml:2146,2388`,
+# not line numbers; the cite suites grade `sdk.py` rows and symbol-anchored anchors,
+# and of THIS file's addresses they re-derive only the `:4568`/`:4676` rows that
+# `tests/test_12184_shifted_cites.py` pins by content. Every OTHER address here is
+# re-derived by no test, so a shift reddens those rows while every other address past it
 # silently points at different code (fresh-context review of #14846, measured: a
 # 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
-# cited as `:4543` and living at `:4561`).
+# cited as `:4543`, now at `:4676`).
 #
 # ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
-# `_scrub_error`'s own body IS rewritten (two lines for two, at `:3925-3926`),
+# `_scrub_error`'s own body IS rewritten (two lines for two, at `:4003-4004`),
 # which is exactly why the COUNT is what has to hold — and nothing mechanically
 # checks it, so a comment claiming more than that would read as if something did.
 #
