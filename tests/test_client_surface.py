@@ -447,8 +447,8 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
             defects.append(
                 f"STALE STAGED-ROLLOUT WORDING: the live pins are EQUAL, so the "
                 f"window is closed, but {path} still carries `{marker}`. Delete the "
-                "sentence (and the version literals inside it) together with the "
-                "dead _DECLARED_DESYNCS entry it describes."
+                "sentence (and the version literals inside it) together with any "
+                "_DECLARED_DESYNCS entry it describes."
             )
     return defects
 
@@ -466,12 +466,21 @@ def _stated_pair_defects(
     """
     if client_version == server_version:
         return []
+    client_literal = f"{CLIENT_PROTOCOL_DIST}[client]=={client_version}"
+    server_literal = f"{SERVER_PROTOCOL_DIST}=={server_version}"
+    # The client file's own pin literal IS its dependency line, so requiring that
+    # literal here grades the dependency (which `_exact_pin` already covers) and
+    # leaves the sentence's number free to rot — the comment could say "this file
+    # 3.4.9" two lines above a `==3.4.10` pin and certify clean. Its PROSE form is
+    # what this arm grades. The docs carry no declaration line, so the literals
+    # there are the prose.
+    required = {
+        CLIENT_PYPROJECT: (f"this file {client_version}", server_literal),
+        DOCS_SPLIT: (client_literal, server_literal),
+    }
     defects = []
     for path, text in texts.items():
-        for literal in (
-            f"{CLIENT_PROTOCOL_DIST}[client]=={client_version}",
-            f"{SERVER_PROTOCOL_DIST}=={server_version}",
-        ):
+        for literal in required.get(path, (client_literal, server_literal)):
             if literal not in text:
                 defects.append(
                     f"WINDOW PAIR NOT STATED: the live pins are {client_version}/"
@@ -679,11 +688,16 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     with pytest.raises(AssertionError, match="EXACT"):
         _exact_pin(ranged, "fastmcp")
 
-    # The PyPI-description scanner must match the literal form a sibling bump's
-    # hunk reintroduces, or that assertion certifies nothing either.
-    assert _VERSION_LITERAL.search("Both dists pin the same `fastmcp==3.4.6` protocol version."), (
-        "the client/README.md scanner no longer matches a protocol-pin literal"
-    )
+    # The PyPI-description scanner must match every literal form it has to refuse,
+    # or narrowing it to one of them certifies the others clean.
+    for sample in (
+        "`fastmcp==3.4.6`",
+        "`fastmcp-slim[client]==3.4.6`",
+        "`fastmcp-slim[client,server]==3.4.6`",
+    ):
+        assert _VERSION_LITERAL.search(sample), (
+            f"the client/README.md scanner no longer matches {sample}"
+        )
 
     # While the window is open the pair lives in prose, so a stale pair is a
     # finding — and this arm is injected like the others, or deleting it is free.
