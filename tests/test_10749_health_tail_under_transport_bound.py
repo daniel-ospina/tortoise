@@ -403,7 +403,7 @@ async def test_the_seam_binds_its_deadline_where_the_tool_body_can_read_it(monke
 
     before = time.monotonic()
     await mcp_server._await_under_mcp_wait_bound(
-        "tortoise_health", {}, version=None, task_meta=None)
+        "tortoise_health", {}, version=None)
     after = time.monotonic()
 
     assert seen["deadline"] is not None, (
@@ -1157,7 +1157,7 @@ def test_the_seam_does_not_leak_its_deadline_into_the_next_dispatch(monkeypatch)
 
     async def dispatch_then_the_gap():
         await mcp_server._await_under_mcp_wait_bound(
-            "tortoise_health", {}, version=None, task_meta=None)
+            "tortoise_health", {}, version=None)
         # The gap the reset exists for: a second dispatch on the SAME task, after the first
         # returned. Nothing between them may carry a deadline forward.
         seen.append(mcp_server._mcp_remaining_wait_bound())
@@ -1579,7 +1579,7 @@ async def test_the_seam_binds_the_REMAINING_bound_not_a_fresh_one(monkeypatch):
 
     before = time.monotonic()
     await mcp_server._await_under_mcp_wait_bound(
-        "tortoise_health", {}, version=None, task_meta=None)
+        "tortoise_health", {}, version=None)
     after = time.monotonic()
 
     assert seen["deadline"] is not None, "the seam bound no deadline at all on the aged-stamp arm"

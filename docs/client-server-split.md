@@ -115,8 +115,16 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
   string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
-  fastapi/numpy/scipy/falkordb. The pin `==3.4.10` matches the server's
-  `fastmcp==3.4.10` — protocol/API lockstep.
+  fastapi/numpy/scipy/falkordb. The pin is DELIBERATELY NOT the server's:
+  `tortoise-graph` moved to `fastmcp==4.2.6` / `mcp==2.3.0` in the
+  `mcp-server-stack` bump (#15311) and this dist stays on the fastmcp 3.x line
+  (`==3.4.10`, whose `mcp` is 1.30), so the two pins no longer agree and
+  "lockstep" must not be read into them. Interop is a PROTOCOL question and it
+  holds: `mcp` 2.3.0's `HANDSHAKE_PROTOCOL_VERSIONS`
+  (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) still carries the
+  version `mcp` 1.30 speaks, so the two majors negotiate. `mcp_client.py` is
+  SHARED with this dist, so its `Auth` base and its `client_info` are chosen for
+  the INSTALLED fastmcp and `_client()` refuses a pairing it cannot satisfy.
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
@@ -136,8 +144,11 @@ pattern).** Both dists carry the same version number at release
 - The MCP tool surface is additive within a minor — the server never removes
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
-- Both dists pin the same protocol dependency (`fastmcp==3.4.10` /
-  `fastmcp-slim[client]==3.4.10`), the strongest mechanical coupling.
+- The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency pins do
+  NOT (`fastmcp==4.2.6` server / `fastmcp-slim[client]==3.4.10` client, #15311).
+  That bullet used to claim both dists pinned the same one — the client half is
+  kept on the fastmcp 3.x line on purpose (§4), and the coupling that remains is
+  protocol-level, measured against `HANDSHAKE_PROTOCOL_VERSIONS`.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
   server); coupling is documented + enforced by CI drift checks.

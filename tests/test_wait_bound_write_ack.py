@@ -882,8 +882,7 @@ def slow_dispatch(monkeypatch):
     """
     finished: list = []
 
-    async def _slow(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _slow(name, arguments, *, version=None, run_middleware=True):
         await asyncio.sleep(0.3)
         finished.append(name)
         return ms.ToolResult(content="{}", structured_content={"ok": True})
@@ -911,7 +910,7 @@ async def test_the_seam_returns_the_write_contract_and_still_abandons(slow_dispa
     consequence, which is what this change does.
     """
     result = await ms._await_under_mcp_wait_bound(
-        "tortoise_create_point", {}, version=None, task_meta=None)
+        "tortoise_create_point", {}, version=None)
 
     err = _error(result)
     assert err["code"] == ERR_TIMEOUT
