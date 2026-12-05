@@ -43,8 +43,9 @@ The instrument that should have caught this is `known_kinds(bucket)` /
 strips the namespace and checks the BARE name (`kind_is_known` → `kind.split(':', 1)[-1]`),
 so `kind_is_known('product-strategy:workflow', 'pointKind')` is True even though no
 declaration produces that spelling. The read-filter expansion is the set that carries the
-ANSWER (`read_filter_kinds(<kind>)` enumerates every spelling the tree stores for that
-kind), so that is what arm 1 grades — derived from the registry, never copied from a
+ANSWER (it enumerates every spelling this tree's read path ACCEPTS for that kind — the set a
+stored value must be in to be findable at all, which is exactly what a phantom falls out of),
+so that is what arm 1 grades — derived from the registry, never copied from a
 manifest.
 
 ⚠️ WHAT ARM 2 IS NOT
@@ -79,9 +80,9 @@ WHAT EACH ARM MEASURES
    row. An entry must name a row that still exists AND cite an issue, and the checker itself is
    graded so the arm cannot be the vacuous escape hatch it would otherwise be.
 
-⛔ Nothing here is imported from a manifest or transcribed from a doc: every expected
-spelling comes from the loaded registry, and the row list comes from `MIGRATIONS` — so a
-new row is graded the moment it lands.
+⛔ NO expected spelling is a hand-copied transcription: they come from the loaded registry
+(`read_filter_kinds`, `list_all_kinds`) and the canonical core sets, and the row list comes
+from `MIGRATIONS` — so a new row, or a manifest edit, is graded without touching this file.
 """
 from __future__ import annotations
 

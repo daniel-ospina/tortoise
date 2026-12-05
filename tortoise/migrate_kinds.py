@@ -138,8 +138,12 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # row's intent — retire the bare `objectKind` to its namespaced CORE form —
     # and drops the phantom.
     # ⚠️ RESIDUAL, stated rather than implied: a graph that ALREADY ran a release
-    # with the `dev:indicator` row holds `objectKind:'dev:indicator'` nodes, which
-    # the row above cannot reach (it matches only the bare `'indicator'`). The
+    # with the `dev:indicator` row AND IN WHICH THAT ROW MATCHED holds nodes on
+    # `objectKind:'dev:indicator'`, which the row above cannot reach (it matches only
+    # the bare `'indicator'`). The qualifier is not pedantry: `_do_migrate` compiles a
+    # `MATCH … SET … RETURN count(n)`, so a run in which the row matched NOTHING
+    # (a graph holding no bare `indicator` object) stores nothing and leaves nothing
+    # to repair. The
     # REPAIR ROW directly below re-types them, and it is a `MIGRATIONS` row on
     # purpose rather than a hand-written statement: `_do_migrate` matches
     # `{kindProp: $old}` on ANY `$old`, so a NAMESPACED source spelling is

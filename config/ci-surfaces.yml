@@ -9080,9 +9080,9 @@ surfaces:
   # `MIGRATIONS`, builds no graph and touches no network, so it needs no database and
   # runs UNCHANGED whether or not `TORTOISE_DB_URI` is set. ⛔ It is NOT in
   # `carve_out:` — membership there is an explicit list a test is ENROLLED in, never
-  # something inferred from its purity (nothing in `tools/ci_selection.py` derives it), so
-  # the URI lane is the leg that selects this file; measured with a live URI it passes
-  # either way.
+  # something inferred from its purity (nothing in `tools/ci_selection.py` derives it) —
+  # and it is NOT in `uri_requiring:` either, so the DOCKER FAST LEG (surface `core`, a
+  # `TORTOISE_DB_URI` live) is what runs it; measured with a live URI it passes.
   # Registered because an unlisted file is a `manifest-integrity` red (#1262) AND
   # runs in no leg (#1349/#2938) — green by absence, on the one file that exists to
   # stop a `MIGRATIONS` row revert.
