@@ -4791,7 +4791,10 @@ operator who read the line above as "CI defends this" would never run it.
 > resolves each cite above by NAME↔NUMBER **and requires the cited span to CALL the reader** — an
 > import or a comment that spells the identifier is not a flag read (entry 4 above cited exactly such
 > a span while the real gate had moved below it, and every other check passed) — so a merge that
-> moves the code reds instead of rotting it silently. The manifest used to carry a sibling copy and
+> moves the code reds instead of rotting it silently. The CALL rule is an AST check and applies to the
+> Python cites; entry 5 is a shell read (`_flag` assigned from the variable, then dispatched by
+> `case` on it), so it is held to the needle on NON-COMMENT lines — a comment that spells the
+> variable no longer satisfies it (#15335). The manifest used to carry a sibling copy and
 > its own pin; **this change** deletes the
 > `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that
 > block landed on top of it seven minutes later — which is what produced the duplicate), so there is

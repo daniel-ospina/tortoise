@@ -3048,15 +3048,15 @@ def _called_name(func: ast.expr) -> str | None:
 
 
 def _reader_call_lines(source: str) -> set[int]:
-    """1-based lines on which *source* **CALLS** the warm-up flag reader.
+    """1-based lines on which *source* **calls** the warm-up flag reader.
 
-    AST, deliberately: the needle check below is a substring test, so an IMPORT
-    (`from tortoise.embeddings import _embedder_warmup_enabled`), a COMMENT that
-    spells `_embedder_warmup_enabled()` and a docstring all satisfy it while
-    reading nothing — measured, #15335, which is why this arm now requires the
-    CALL and not the NAME. `if not _embedder_warmup_enabled():` and
-    `elif _embedder_warmup_enabled():` are both `ast.Call`s, so the real reader
-    spans still pass.
+    A call BY BARE OR DOTTED NAME (`_embedder_warmup_enabled()`, `self.…()`): an
+    aliased or `getattr` dispatch is not recognised, so such a cite over-blocks
+    (fail-CLOSED — it reports "no call" about code that does read the flag).
+    AST, deliberately: the substring test below cannot tell
+    `elif _embedder_warmup_enabled():` from an IMPORT, a COMMENT that spells
+    `_embedder_warmup_enabled()` or a docstring — measured, #15335, which is why
+    this arm now requires the call and not the name.
     """
     return {
         node.lineno
@@ -3096,7 +3096,16 @@ def _assert_every_citation_reads_the_flag(
             f"{artifact}: {fname}:{lo}-{hi} is outside the file ({len(body)} lines)"
         )
         span = "\n".join(body[lo - 1:hi])
-        assert _READER_NEEDLE[fname] in span, (
+        # The needle is read over NON-COMMENT lines for the shell cite: a comment
+        # that spells the variable is the same shape #15335 is about, and the shell
+        # has no AST to ask for the call — so the comment lines are dropped rather
+        # than the rule (`entrypoint.sh:432` assigns `_flag` from the variable,
+        # `:435` dispatches on it with `case "${_flag,,}"`; neither is a comment).
+        # Python cites take the exact AST answer below instead.
+        haystack = span if fname.endswith(".py") else "\n".join(
+            ln for ln in body[lo - 1:hi] if not ln.lstrip().startswith("#")
+        )
+        assert _READER_NEEDLE[fname] in haystack, (
             f"{artifact}: {fname}:{lo}-{hi} is cited as a TORTOISE_EMBEDDER_WARMUP "
             f"reader, but the cited lines do not read it — a merge moved the code "
             f"and the cite went stale. Re-pin the numbers in {artifact} (the "
@@ -3112,18 +3121,20 @@ def _assert_every_citation_reads_the_flag(
         # check above cannot tell `elif _embedder_warmup_enabled():` from an
         # import, a comment or a docstring that spells the same identifier while
         # this arm — and the runbook sentence it enforces — promises operators it
-        # can. Python only: `entrypoint.sh`'s read is a shell `[[ … ]]` on the
-        # env var (`_flag`), whose own needle (`TORTOISE_EMBEDDER_WARMUP`) is the
-        # right unit there and has no AST; that residual is stated, not hidden.
+        # can. Python only: `entrypoint.sh` reads the env var into `_flag` and
+        # dispatches on it with `case`, so its needle
+        # (`TORTOISE_EMBEDDER_WARMUP`) is the right unit there and has no AST; its
+        # comment lines are excluded above, and that is the whole residual.
         if fname.endswith(".py") and symbol != _READER_NEEDLE[fname]:
             if fname not in call_lines_by_file:
                 call_lines_by_file[fname] = _reader_call_lines(path.read_text())
             assert any(lo <= n <= hi for n in call_lines_by_file[fname]), (
                 f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol}, and it MENTIONS "
-                f"{_READER_NEEDLE[fname]} — but no line in that span CALLS it. An "
-                f"import, a comment or a docstring that spells the identifier is "
-                f"not a flag read (#15335), so the cite points a reader of "
-                f"{artifact} at code that does not do what the sentence says. "
+                f"{_READER_NEEDLE[fname]} — but no line in that span makes a call "
+                f"to it (by bare or dotted name). An import, a comment or a "
+                f"docstring that spells the identifier is not a flag read "
+                f"(#15335), so the cite points a reader of {artifact} at code that "
+                f"does not do what the sentence says. "
                 f"Cited lines: {span[:300]!r}"
             )
         # NAME↔NUMBER: the cited line must sit inside the function named for it.
