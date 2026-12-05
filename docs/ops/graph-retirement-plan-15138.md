@@ -790,7 +790,7 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   *"already refuses writes"* is
   also not a graph observed **growing +47 Points in three minutes** (row 3, §4 Steps 0–1).
   Neither reading establishes what the OTHER one read, which is the same provenance gap §8
-  applies to row 4, one row up — and neither the cap nor the earlier count is mentioned anywhere
+  applies to row 4, the next bullet down — and neither the cap nor the earlier count is mentioned anywhere
   in this bundle, which is why this bullet exists rather than a footnote. A candidate
   explanation, not a conclusion: `#10175`'s own measurement holds that the node cap is **per
   ORG**, not per graph — `max_points` lives on the org row and is compared against
