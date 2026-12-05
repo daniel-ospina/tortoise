@@ -686,6 +686,20 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
                 "baseline would silently skip every PR outside that subset, which is a gate that "
                 "reports nothing rather than a gate that passed"
             )
+        # ⛔ `types:` IS THE FOURTH WAY TO MAKE THE GATE UNREACHABLE (#15287 review cycle 3, P2):
+        # measured, `on.pull_request.types: [closed]` left this arm GREEN while both gating jobs
+        # ran on no OPEN pull request — the baseline would grade the PR after it had already been
+        # merged. Absent means the default set (`opened`/`synchronize`/`reopened`); present must
+        # still cover the two events a code change arrives through.
+        if "types" in pr_trigger:
+            declared = pr_trigger["types"]
+            declared = [declared] if isinstance(declared, str) else list(declared or [])
+            missing = {"opened", "synchronize"} - set(declared)
+            assert not missing, (
+                f"security.yml's `on.pull_request.types` is {declared!r}, which omits "
+                f"{sorted(missing)} — a PR that is opened or pushed to would not run the "
+                "baseline at all, so the gate would only ever see a PR it was pointed at"
+            )
 
     for job_id in _GATING_JOBS:
         assert job_id in jobs, (
@@ -699,6 +713,30 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
             "the gate then runs on no pull request at all. The baseline is enforced on the PR "
             "path; a job that cannot be reached there is decoration."
         )
+        # ⛔ `needs:` IS THE FIFTH WAY (#15287 review cycle 3, P2): measured, giving `secrets`
+        # `needs: [dependency-audit]` left this arm GREEN while the gate was skipped on every PR,
+        # because `dependency-audit` itself is schedule-only. A gating job is only as reachable as
+        # the jobs it waits on, so every dependency's own `if:` is resolved here too — transitively,
+        # through the same resolver, so a chain cannot hide a schedule-only ancestor.
+        pending = list(job.get("needs") or [])
+        seen: set[str] = set()
+        while pending:
+            dep = pending.pop()
+            if dep in seen or dep in _GATING_JOBS:
+                continue
+            seen.add(dep)
+            assert dep in jobs, (
+                f"`jobs.{job_id}.needs` names `{dep}`, which this workflow does not define — the "
+                "job can never become runnable"
+            )
+            dep_job = jobs[dep] or {}
+            dep_condition = dep_job.get("if")
+            assert dep_condition is None or _resolve_event_if(dep_condition, "pull_request"), (
+                f"`jobs.{job_id}` needs `{dep}`, whose `if: {dep_condition}` is FALSE on a "
+                "`pull_request` — so the gate is SKIPPED on every PR while its own `if:` reads "
+                "as reachable"
+            )
+            pending.extend(dep_job.get("needs") or [])
         assert not job.get("continue-on-error"), (
             f"`jobs.{job_id}` sets `continue-on-error` — that converts every red this gate "
             "produces into a green run, which is the fail-open shape it exists to prevent"
