@@ -3537,6 +3537,12 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines("if not _embedder_warmup_enabled():\n    pass\n") == {1}
     assert _reader_call_lines("x = _embedder_warmup_enabled()\n") == {1}
     assert _reader_call_lines("return _embedder_warmup_enabled()\n") == {1}
+    # …BARE OR DOTTED: `_called_name` resolves both, and the arm's own red message
+    # promises "by bare or dotted name". Removing the `ast.Attribute` arm of
+    # `_called_name` left the suite green while a dotted reader read became invisible
+    # (#15344 review round 5).
+    assert _reader_call_lines("if not self._embedder_warmup_enabled():\n    pass\n") == {1}
+    assert _reader_call_lines("return tortoise.embeddings._embedder_warmup_enabled()\n") == {1}
     assert _reader_call_lines('_logger.debug("gate=%r", _embedder_warmup_enabled())\n') == set()
     assert _reader_call_lines("print(_embedder_warmup_enabled())\n") == set()
     # …and the NAME alone, or a dispatch the AST cannot follow, is not a call: that
@@ -3559,6 +3565,13 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     # An ANNOTATED ASSIGNMENT's annotation is definition-time too (#15344 round 6).
     assert _reader_call_lines("x: _embedder_warmup_enabled() = 1\n") == set()
     assert _reader_call_lines("h = lambda: _embedder_warmup_enabled()\n") == {1}
+    # …while a LAMBDA PARAMETER DEFAULT and a VARARG/KWARG ANNOTATION are still
+    # definition-time, so they only report: two published forms no test fed, and both
+    # were deletable from `_definition_time_names` with the suite green -- making them
+    # deciding reads (#15344 review round 5).
+    assert _reader_call_lines("f = lambda x=_embedder_warmup_enabled(): x\n") == set()
+    assert _reader_call_lines("def g(*a: _embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("def g(**kw: _embedder_warmup_enabled()):\n    pass\n") == set()
     # (2) The shell rule: comments and print verbs decide nothing, the assignment
     # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature. The two
     # halves are SEPARATE lists, so the assertion below selects the retained rows by
@@ -3687,6 +3700,27 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         'return env_flag("TORTOISE_EMBEDDER_WARMUP_LEGACY", True)\n'
     ) == set()
     assert _flag_read_call_lines('return os.getenv("TORTOISE_EMBEDDING_MODEL_REQUIRED")\n') == set()
+
+    # …and the name must be the FIRST POSITIONAL argument. Relaxing that to "any
+    # positional argument" kept the suite green and made `env_flag(True, NAME)` count
+    # -- a call that carries the name while reading a DIFFERENT variable, which is
+    # fail-OPEN (#15344 review round 5).
+    assert _flag_read_call_lines(
+        'return env_flag(True, "TORTOISE_EMBEDDER_WARMUP")\n'
+    ) == set()
+    assert _flag_read_call_lines(
+        'return env_flag(default=True, name="TORTOISE_EMBEDDER_WARMUP")\n'
+    ) == set()
+
+    # …and `env_flag` is accepted on any receiver SHAPE, not just a plain name:
+    # narrowing the branch to `ast.Name` receivers kept the suite green while
+    # `self._ENV.env_flag(...)` silently stopped counting (#15344 review round 5).
+    assert _flag_read_call_lines(
+        'return self._ENV.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n'
+    ) == {1}
+    assert _flag_read_call_lines(
+        'return app.config.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n'
+    ) == {1}
     # …and it is non-vacuous on the SHIPPED resolver: the read it does is found.
     real_resolver = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
     lo, hi = _resolver_definition_span()
