@@ -291,8 +291,8 @@ version: 1
 # cannot move.
 #
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
-# LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the ONE pool
-# member and ONE `durations` key this delta adds are stated in the head-delta clause above, and
+# LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the members this
+# delta adds are stated in the head-delta clause above, and
 # every `main` row named below sits in the pool on BOTH sides — which is what makes it `main`'s
 # rather than this lane's. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
