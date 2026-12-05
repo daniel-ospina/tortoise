@@ -176,7 +176,7 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb, on THIS tree, whose pool is
-# those rows MINUS the two `durations` rows this delta retires, packs six at 794.3 s (a, b, c, d, f, j)
+# those rows MINUS the two `durations` entries this delta retires, packs six at 794.3 s (a, b, c, d, f, j)
 # and six shards at 794.2 s (e, g, h, i, k, l), so
 # `ceil(794.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
