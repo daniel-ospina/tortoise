@@ -4250,7 +4250,7 @@ def test_pi_processes_sees_a_real_long_path_lane(monkeypatch) -> None:
         SIGINT, SIGHUP) → **INCONCLUSIVE**, naming the 10 s deadline. The box killed it (OOM,
         an orphan sweep, the shard's own `timeout`) and a killed child has no `argv[0]` for
         any census to match, so the expiry says nothing about the flag. Before this split
-        that case redded a REQUIRED shard on a diff (`tests/test_12184_shifted_cites.py`)
+        that case redded a REQUIRED shard on a diff (`tests/test_12184_shifted_cites (deleted by `#14924`).py`)
         that cannot reach this file.
 
         ⛔ HOW THE 2026-11-23 INCIDENT IS ATTRIBUTED — THE INFERENCE, NOT THE ROW TEXT. The
@@ -4483,7 +4483,7 @@ def test_pi_processes_sees_a_real_long_path_lane(monkeypatch) -> None:
                 # some OTHER `pi` (the runner box itself runs one) is a healthy census. Ten
                 # seconds of polling cannot make a dead process visible, so that red measured
                 # what happened to the FIXTURE, not the `-ww` flag — and it redded a REQUIRED
-                # shard on a diff (`tests/test_12184_shifted_cites.py`) that cannot reach this
+                # shard on a diff (`tests/test_12184_shifted_cites (deleted by `#14924`).py`) that cannot reach this
                 # file at all. WHICH exit a dead child gets depends on WHY it died, and the
                 # returncode only says that much — its SIGN decides between "the box killed it"
                 # and "it died on its own": `_OUTSIDE_SIGNALS` (SIGKILL/SIGTERM/SIGINT/SIGHUP)

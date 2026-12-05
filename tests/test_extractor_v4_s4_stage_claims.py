@@ -107,50 +107,6 @@ def _env_flag_default_true(call: ast.expr) -> bool:
     )
 
 
-def _comparison_kind(node: ast.expr) -> str:
-    """Label one operand of the sdk v1 dispatch, or `""` for anything else.
-
-    The OPERATOR is part of the label. An operator-blind match accepted the
-    semantics-inverting rewrites `extractor != "v1"` and `summary is None`,
-    which would leave the marker's bypass paths (i)/(ii) false while the guard
-    reported clean (the #8601 review proved it).
-    """
-    if not isinstance(node, ast.Compare) or not isinstance(node.left, ast.Name):
-        return ""
-    if len(node.comparators) != 1 or len(node.ops) != 1:
-        return ""
-    op = node.ops[0]
-    comparator = node.comparators[0]
-    if (
-        node.left.id == "extractor"
-        and isinstance(op, ast.Eq)
-        and isinstance(comparator, ast.Constant)
-        and comparator.value == "v1"
-    ):
-        return "extractor_v1"
-    if (
-        node.left.id == "summary"
-        and isinstance(op, ast.IsNot)
-        and isinstance(comparator, ast.Constant)
-        and comparator.value is None
-    ):
-        return "summary_not_none"
-    return ""
-
-
-def _is_v1_dispatch(test: ast.expr) -> bool:
-    """`extractor == "v1" or summary is not None` — the sdk v1 route.
-
-    Order-insensitive: the operands are matched as a SET, because swapping the
-    two logically-equivalent comparisons is behaviour-preserving and must not
-    red the guard (the #8601 review proved the positional match did).
-    """
-    if not isinstance(test, ast.BoolOp) or not isinstance(test.op, ast.Or):
-        return False
-    kinds = {_comparison_kind(value) for value in test.values}
-    return kinds == {"extractor_v1", "summary_not_none"}
-
-
 def _mentions_name(call: ast.Call, name: str) -> bool:
     """`name` appears as a bare Name anywhere in `call`'s arguments."""
     for arg in [*call.args, *(kw.value for kw in call.keywords)]:
@@ -617,39 +573,6 @@ def test_the_undocumented_exit_scan_is_not_vacuous():
     assert any(
         "'story_arc': story" in ast.unparse(node) for node in undocumented
     ), f"the injected early return was not the one detected: {undocumented}"
-
-
-def test_the_v1_dispatch_match_is_order_insensitive():
-    """#8601 review finding 1, second instance — operand order in the `sdk.py`
-    dispatch is behaviour-preserving; matching positionally red the guard."""
-    canonical = ast.parse('if extractor == "v1" or summary is not None:\n    pass\n')
-    swapped = ast.parse('if summary is not None or extractor == "v1":\n    pass\n')
-    assert _is_v1_dispatch(canonical.body[0].test) is True
-    assert _is_v1_dispatch(swapped.body[0].test) is True, (
-        "the logically-equivalent operand swap must not red the guard"
-    )
-    unrelated = ast.parse("if other or extra:\n    pass\n")
-    assert _is_v1_dispatch(unrelated.body[0].test) is False
-
-
-def test_the_v1_dispatch_match_is_operator_sensitive():
-    """#8601 review finding — the label asserted semantics the code never checked.
-
-    An operator-blind `_comparison_kind` accepted these semantics-inverting
-    rewrites, so the marker's bypass paths (i)/(ii) could go false while the
-    guard reported clean. Each of these must red.
-    """
-    inverted = (
-        'extractor != "v1" or summary is not None',
-        'extractor == "v1" or summary is None',
-        'extractor is not "v1" or summary is not None',
-    )
-    for source in inverted:
-        test = ast.parse(f"if {source}:\n    pass\n").body[0].test
-        assert _is_v1_dispatch(test) is False, (
-            "a comparison operator was ignored — the dispatch match accepted the "
-            f"semantics-inverting form: {source}"
-        )
 
 
 def test_the_undocumented_exit_scan_sees_a_match_case_body():

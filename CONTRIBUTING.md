@@ -393,7 +393,11 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > (`tools/cypher_inventory.py --check`, run by `cypher-diff.yml`) rather than in a test.
 > **OVERRIDES:** the `invariant-protecting` carve-out above, on TWO of its three examples.
 > (1) *"a cited symbol still exists"* — the owner's rule for `#14924` is that a citation is
-> not behaviour, so the symbol-resolution arms went with the address arms. (2) *"a design's own
+> not behaviour, so the symbol-resolution arms **in the files this change deletes** went with the
+> address arms. ⛔ This does NOT retire the class: `tests/_cite_resolution.py` is UNTOUCHED and
+> still pins `file:line` addresses for `tests/test_7949_capstone_measure.py` and
+> `tests/test_7949_capstone_verdict_check.py`, so an address pin that a customer-facing artefact
+> needs is still legal and still gated. (2) *"a design's own
 > table stays internally consistent"* — a document's own arithmetic is not behaviour either, so
 > a pin that recomputes a report's stated totals from its own rows was NOT kept: it reds when the
 > prose moves and never when the product misbehaves. ⛔ The carve-out's remaining example — *"a
