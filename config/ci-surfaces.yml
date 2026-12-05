@@ -226,8 +226,10 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; the +0.2 s re-pack is `#15316`'s and the +0.3 s of pool weight above is this delta's, so
-# neither figure is restated here. ⛔ THIS CLAUSE IS GRADED BY
+# delta; THIS delta moves no bin — its +0.3 s of net pool weight re-partitions members at the
+# same 794.5 worst shard — so the +0.2 s figure in the sentence above is `#15198`'s and is stated
+# there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
+# ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
