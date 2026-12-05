@@ -229,8 +229,12 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
     # a write that did not land, and no other test on this route reads a written id
     # back. (This is the route's own reader, not `_data_sdk`, so it also catches a
     # route that reports the SDK envelope of a DIFFERENT graph than it targeted.)
+    # ⛔ `new_id[0]` below needs no non-emptiness guard of its own: `assert
+    # body["ids"]["points"]` above IS that guard, on this same `body` object, which is
+    # not mutated in between. An `assert new_id` here would be a tautology — measured:
+    # emptying the receipt's `ids.points` reds the earlier line and never reaches this
+    # one (#15367 review round 6, mutation pass).
     new_id = (body.get("ids") or {}).get("points") or []
-    assert new_id, body
     sdk = ha._make_sdk(graph_name=f"org_{TEAM}_{CUSTOM_ID}")
     try:
         got = sdk.get_entity(new_id[0])
