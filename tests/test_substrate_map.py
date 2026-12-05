@@ -2437,8 +2437,10 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note
     that does not name the label (the two `:Document` lines are `:1390` and `:1400`).
-    Every suite was green: the document's copy is graded by
-    `test_12184_shifted_cites`, this file's copy by nothing, and this very docstring's
+    Every suite was green: the document's copy WAS graded by
+    `test_12184_shifted_cites` (deleted with the documentation-measuring pin family,
+    #2148/1 — as of that cut NEITHER copy's citation numbers are graded, by design),
+    this file's copy by nothing, and this very docstring's
     own text says the two "must state the same addresses".
 
     The STATEMENT arm grades the mention, not just the number: a first cut asserted
