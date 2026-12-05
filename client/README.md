@@ -185,9 +185,10 @@ server never removes or renames tools mid-minor). The two dists' PROTOCOL
 dependency pins are NOT required to match: the engine moved to fastmcp 4 / `mcp`
 2 (the `mcp-server-stack` bump, #15311) and this dist followed it in #15310, so
 today both carry the same one — that is this batch, not a rule. They interoperate
-either way, at the protocol level: `mcp` 2.3's `HANDSHAKE_PROTOCOL_VERSIONS`
-still carries the version `mcp` 1.30 speaks, so a 3.x client negotiates with a
-4.x server. The pins themselves live once each, in each dist's `pyproject.toml`.
+either way, at the protocol level: `mcp-types` 2.3's
+`mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` still carries the version `mcp`
+1.30 speaks, so a 3.x client negotiates with a 4.x server. The pins themselves
+are declared once each, in each dist's `pyproject.toml`.
 Policy details:
 [docs/client-server-split.md §Version coupling](https://github.com/daniel-ospina/tortoise/blob/main/docs/client-server-split.md).
 

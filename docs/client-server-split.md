@@ -152,13 +152,16 @@ pattern).** Both dists carry the same version number at release
   pins are NOT required to match. They last matched at #15281 (both on the 3.x line);
   #15311 then moved the engine alone to fastmcp 4 / `mcp` 2, and #15310 re-matched
   them, so today both dists carry the same one — that is the batch, not a rule, and
-  "lockstep" is not the claim. Interop is a PROTOCOL question and it was measured,
-  not assumed: mcp 2.3's `HANDSHAKE_PROTOCOL_VERSIONS` still carries the version
-  mcp 1.30 speaks (2025-11-25), so a 3.x client negotiates with a 4.x server. What
+  "lockstep" is not the claim. Interop is a PROTOCOL question: `mcp-types` 2.3's
+  `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` — not an attribute of the `mcp`
+  package itself — still carries the version `mcp` 1.30 speaks (2025-11-25; the
+  1.30 half is read from that release's published metadata, since 1.30 is not
+  installed in this tree), so a 3.x client negotiates with a 4.x server. What
   keeps the two honest is `mcp_client.py` — a module SHARED with the client dist —
   choosing its `Auth` base and its `client_info` for the INSTALLED fastmcp and
-  refusing a pairing it cannot satisfy. The version literal lives once, in each
-  dist's `pyproject.toml`. `multi-ecosystem-groups` was evaluated as the way to
+  refusing a pairing it cannot satisfy. The version is DECLARED once, in each
+  dist's `pyproject.toml`; the root's derived `uv.lock` / `requirements.txt` mirror
+  it and are not a second declaration. `multi-ecosystem-groups` was evaluated as the way to
   make a cross-ecosystem bump structural and **deliberately NOT adopted** (#15307,
   settled from dependabot-core rather than from the docs): in a multi-ecosystem job
   every dependency outside the `patterns` silently stops being updated at all, so a

@@ -978,8 +978,11 @@ def _client(provider: _BearerProvider):
     # failure at construction. `getattr` on the transport module reads whichever
     # fork that fastmcp itself imported. (A pin difference between the two dists is
     # PERMITTED at any time, not only while one bumped family lands as two Dependabot
-    # PRs — #15311 then #15310 was one such window; the guard makes any difference
-    # loud instead of silent, and it stays true after they agree again.)
+    # PRs — #15311 then #15310 was one such window; the guard makes any FORK-level
+    # difference (fastmcp 3 ships `httpx`, fastmcp 4 ships `httpx2`) loud instead of
+    # silent, and it stays true after they agree again. A difference WITHIN one fork
+    # (e.g. 4.1.x vs 4.2.6, both `httpx2`) is not visible here — the guard grades the
+    # fork the transport validates against, not the version string.)
     _transport_httpx = (getattr(_fastmcp_http_transport, "httpx2", None)
                         or getattr(_fastmcp_http_transport, "httpx", None))
     if _transport_httpx is None and _client_httpx.__name__ == "httpx2":

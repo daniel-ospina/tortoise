@@ -110,11 +110,13 @@ Two independent reads agree — the pinned FastMCP source and a live probe.
 in the root `pyproject.toml` (`uv.lock` and the generated `requirements.txt` are
 derived from it) — so a line-numbered citation drifts on every bump. Cite the METHOD,
 not the line: `fastmcp.tools.base.Tool.convert_result`. The wrap-selection BLOCK
-quoted below is byte-identical in the 3.x and 4.x sources and only its address moved
-(`:357-369` under fastmcp 3, `:537-549` under 4.2.6), which is the drift this note
-exists to stop repeating — ⛔ the METHOD around it is NOT identical (4.x adds the
-`is_content_result` computation and the prefab passthrough), so cite the method and
-quote the block, never claim the method is unchanged:
+quoted below is the same CODE in the 3.x and 4.x sources — only its address moved
+(`:357-369` under fastmcp 3, `:537-549` under 4.2.6) — and the quote drops each
+source's two explanatory comments while adding `# <-` annotations of this note's
+own, so it is NOT byte-identical to either. That address drift is what this note
+exists to stop repeating — ⛔ the METHOD around it is NOT identical either (4.x adds
+the `is_content_result` computation and the prefab passthrough), so cite the method
+and quote the block, never claim the method is unchanged:
 
 ```python
 if self.output_schema is None:            # <- `-> Any` lands here

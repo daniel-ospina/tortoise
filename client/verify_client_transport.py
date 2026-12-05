@@ -31,7 +31,9 @@ WHAT IT ASSERTS, and why each arm can actually fail:
      `TypeError: Invalid "auth" argument` for a mismatched auth fork, and
      `AttributeError: 'dict' object has no attribute 'model_dump'` for a
      `client_info` dict (mcp 2.x calls `.model_dump()`; mcp 1.x tolerated the
-     dict). Neither reaches the socket, which is what a connection failure proves.
+     dict). Neither reaches the socket: both fail during connect, before a request
+     is sent. That is what separates them from the healthy path, where the SAME
+     closed port yields a CONNECTION error raised by the network layer.
   4. THE WIRE — the provider actually ATTACHES the resolved credential to the
      request. Arms 1-3 grade the provider and the transport path, but none of them
      observes a credential leaving the process, so a `_client()` that dropped
@@ -163,9 +165,11 @@ def main() -> int:
     #    applies the credential as it is driven, so consuming it is the test.
     #    ⛔ FAIL CLOSED if this fork binds no `Request`: arm 3 dials a CLOSED port and
     #    passes on any connection-level failure, so it grades the transport PATH and
-    #    not the credential — skipping arm 2 would leave a driver that sends no
-    #    `Authorization` at all exiting 0 (measured: gate green on exactly that
-    #    mutant). An arm this gate cannot run is a refusal, not a pass.
+    #    not the credential. Arm 2 is the narrower, IN-PROCESS signal — the
+    #    `auth_flow` emits the credential at all — while arm 4 is the end-to-end proof
+    #    that it reaches the wire (arm 4 is what fails a driver sending no
+    #    `Authorization`), so the two grade different things and neither is redundant.
+    #    An arm this gate cannot run is a refusal, not a pass.
     try:
         request = fork.Request("POST", url)
     except Exception as exc:
