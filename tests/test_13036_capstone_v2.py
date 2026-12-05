@@ -155,18 +155,17 @@ tests assert COUNTS and IDS rather than "no error":
   does, rather than as a claim about when it became true.
 * ``source_reliability`` used ``out.get("url", <seed>)``, whose default made a
   payload MISSING the field pass. It now has no default.
-* ``create_edge``, ``write_question``, ``record_decision`` and ``ingest`` asserted
-  only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
-  all-zero counts, so an empty bundle proved nothing. Three of the four now assert
-  counts and ids, and read the write back; the ``ingest`` case LEFT THIS FILE WITH
-  ITS DOOR — `#14919` / `#15164` ARCHIVED `tortoise_ingest` (removed, not retired
-  forward) once the REST route it needed existed, so it is not live and is outside
-  this file's population. What replaced it is measured in
-  ``tests/test_11609_door_retirement.py``
-  (``TestTheDroppedDoorsDestinationIsMeasured``) plus the receipt and
-  write→readback assertions in
-  ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``.
-
+* ``create_edge``, ``write_question`` and ``record_decision`` asserted only "no
+  error". ``ingest({})`` in particular returned a CONSTANT batch id with all-zero
+  counts, so an empty bundle proved nothing. ``write_question`` and
+  ``record_decision`` now assert counts and ids AND read the write back through the
+  get lane; ``create_edge`` asserts the relation and both endpoints out of the
+  tool's own reply plus the ``created`` flag, which is NOT a readback (see its
+  docstring — the reply's ``edge`` is built from the caller's arguments). ⛔ NOT
+  four any more: `ingest`'s case left with its door when `#14919` archived
+  `tortoise_ingest` — it is not live, so it is outside this file's population — and
+  its receipt-plus-readback assertion moved to the route that replaced the door
+  (`test_14919_rest_ingest.py`, `#15367`).
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
@@ -1327,8 +1326,17 @@ class TestWritesAreReadableBack:
         assert got.get("op_type") == "NAND", got
 
     def test_create_edge_writes_a_typed_relation(self, seeded):
-        """Asserts the EDGE ITSELF, not merely the absence of an error — a
-        no-op or a wrongly-directed edge must fail."""
+        """Asserts the edge the tool's REPLY carries, plus the `created` flag — a
+        no-op (an already-linked pair) answers `created=False` and fails here.
+
+        ⛔ It cannot catch a WRONGLY-DIRECTED edge, and this docstring said it
+        could until #15367's review cycle 2 measured it: the reply's `edge` is
+        built from the caller's own arguments (`sdk.py`,
+        `{"relation": relation, "from": from_id, "to": to_id}`), so the two
+        direction assertions below echo the input — a write that landed reversed
+        passes all of them. `tortoise_link_entities` has no get lane of its own,
+        so a readback would have to walk the edge from a point; that gap is
+        recorded here rather than claimed as coverage."""
         door, s, _ = seeded
         status, out = door.call("tortoise_link_entities",
                                 {"relation": "produces", "from_id": s["claim"],
