@@ -239,7 +239,7 @@ version: 1
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
-# paragraph below, because a second statement of the same span is the splice this block polices.
+# paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here. The eleven retirements
 # THIS delta makes do, and their re-pack is stated ONCE above; `--emit-push-matrix` on both trees
@@ -729,7 +729,7 @@ version: 1
 # what that tree emits (measured: SIX shards at `792.7`, SIX at `792.8`) — the same
 # bound-to-its-revision rule is why that pair is corrected rather than carried. The worst shard
 # stayed at 27 m across all of them, which is why the watchdog moved for none.
-# ⛔ NO MOVE HAPPENS AT THIS DELTA: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
+# ⛔ NONE OF THOSE STEPS IS THIS DELTA'S: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
 # landing (`ea5ba926f28a`, which added `tests/test_15170_record_tenant_count.py` on `core` with no
 # `durations` row); the `793.9 / 794.0` -> `794.1 / 794.0` step is `#15214`'s (`adab217981017`,
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
