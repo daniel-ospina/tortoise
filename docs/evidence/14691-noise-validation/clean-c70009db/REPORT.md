@@ -112,10 +112,17 @@ no sampled row was unsupported. That is consistent with the product getting bett
 consistent with sampling. **It is one run, and it is not proof that the product stopped inventing
 connections.**
 
-## 3. T1 — the test the issue exists for — did not move
+## 3. T1 — the test the issue exists for — is still FAIL
 
 `Point +133` on the second ingestion of the same six documents, with 47.4 % of pass-2 receipt rows
 restating a pass-1 point.
+
+⛔ **"Still FAIL", not "unchanged".** The four committed runs' T1 deltas are `+145`, `+109`, `+109`
+and `+133` — this one is none of those numbers, and a *no-difference* claim needs the same controlled
+comparison a *difference* claim does, which §2 says these runs cannot supply (§5.1: no difference here
+is attributable to any commit). The supported statement is verdict-level and it is the one that
+matters: **T1 fails in all four samples, and this run's +133 is the largest of the four on a clean
+side.**
 
 The previous bundle measured two distinct things about the 22 created claims its (partial) after run
 put above the NOOP band, and they are **not interchangeable**:
@@ -207,8 +214,13 @@ is the owner's call, and §6 of the previous report puts it with numbers.
    three artifact files were produced by a first pass and then a re-run:
    - `ingest-receipt.json` was written to the bundle root's `out/` (the scripts default to `out/`
      beside themselves) and then copied into `clean-c70009db/out/` so the first run's artifacts could
-     be restored. The first run's `out/` was restored and verifies byte-identically (`sha256sum -c`
-     over the three restored files: all `OK`), so the tree's `../out/` is what it was before.
+     be restored. The first run's `out/` was restored at that moment and verified byte-identically
+     (`sha256sum -c` over the three restored files: all `OK`). ⛔ **It is NOT byte-identical to
+     `HEAD~`-of-base any more, and this PR is why:** regenerating the ROOT `out/t1-t5-score.json` for
+     the corrected `orphan_legs.note` (below) changes one line of it. So of the three bundle-root
+     artifacts, `ingest-receipt.json` and `readback.json` are unchanged by this PR and
+     `t1-t5-score.json` carries a one-line prose change with **no number moved** — check it with
+     `git diff <base> -- docs/evidence/14691-noise-validation/out/t1-t5-score.json`.
    - `readback.json` and `t1-t5-score.json` were **re-generated in place** with the final committed
      scripts at `TORTOISE_OUT=<this>/out`, because the first pass used a working-tree copy of
      `run_readback.py` whose `probe_sha256` would have matched no committed revision — the one
@@ -288,11 +300,12 @@ The event logs a run writes (`out/events*.jsonl`) are ignored at any `out/` dept
 `.gitignore`, so following the recipe above does not leave untracked logs in the evidence tree.
 
 `out/` in **this** directory is the clean run's artifact set (`ingest-receipt.json`, `readback.json`,
-`t1-t5-score.json`); the first run's artifacts remain at the bundle root (`../out/`), byte-identical to
-how they were committed (§6.2). Re-running `score_t1_t5.py` over these artifacts reproduces **identical
-verdicts** — verified, `cmp` clean against the committed file. It is not "byte-identical for any run":
-the extraction model is the only source of variation in a re-*ingest*, and this scorer is deterministic
-given its inputs.
+`t1-t5-score.json`); the first run's artifacts remain at the bundle root (`../out/`), with
+`ingest-receipt.json` and `readback.json` unchanged by this PR and `t1-t5-score.json` differing only in
+the `orphan_legs.note` line (§6.2 — no number moved). Re-running `score_t1_t5.py` over these artifacts
+reproduces **identical verdicts** — verified, `cmp` clean against the committed file. It is not
+"byte-identical for any run": the extraction model is the only source of variation in a re-*ingest*,
+and this scorer is deterministic given its inputs.
 
 ⛔ **Test coverage, stated precisely.** `tests/test_14691_noise_evidence.py` (28 tests, passing)
 pins the **bundle root's** artifacts and report — the `31a320e392` run. It does **not** read this
