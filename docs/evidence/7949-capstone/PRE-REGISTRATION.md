@@ -3762,7 +3762,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   `:15417`→`:15605` (the vet flag), `:15874`→`:16062` and `:15875`→`:16063` (the classify call and
   the gate it feeds), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
   `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites),
-  `:15995`→`:16189` and `:15996`→`:16190` (the union VET gate and the `_run_vet_pass` call it wraps),
+  `:16001`→`:16189` and `:16002`→`:16190` (the union VET gate and the `_run_vet_pass` call it wraps),
+  and `A4-PER-LAYER.md`'s two cites into the same file — `:11712` (the kind check) and `:12002` (the
+  `"pointKind": pkind` persist) — the one live carrier §10.48 lists that this sweep had left
+  un-re-derived,
   and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes), plus the two
   probe-docstring cites the same sweep missed and review caught: `:15420`→`:15608`
   (`_edus_from_conversation`) and `:15386`→`:15574` (`classify_later`) in
