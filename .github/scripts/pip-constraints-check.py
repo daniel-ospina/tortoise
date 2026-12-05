@@ -185,7 +185,7 @@ def _strip_trailing_comment(line: str) -> str:
 
 
 def _logical_code_lines(body: str) -> list[tuple[int, str]]:
-    """Shell LOGICAL lines: comments dropped PER PHYSICAL LINE, then continuations joined.
+    """Shell LOGICAL lines with their FIRST PHYSICAL line number, comments dropped, continuations joined.
 
     ⛔ A PHYSICAL-LINE SCAN IS A FALSE PASS (#15284 review round 4, P1). Every `run: |` block in
     these workflows wraps with a trailing backslash, so `python -m pip install -e ".[test]" \\` +
@@ -197,18 +197,89 @@ def _logical_code_lines(body: str) -> list[tuple[int, str]]:
     is discarded — measured rc=0 over
     `# fetch deps \\` + `pip install --isolated -e .`, which bash EXECUTES (a trailing backslash on a
     comment does not continue the comment). So comments are dropped before the join.
+
+    ⛔ THE QUOTE/ESCAPE STATE IS CARRIED ACROSS THE WHOLE BODY, AND THE LINE NUMBER IS THE PHYSICAL ONE
+    (#15284, round-30 review P2 + P3 — both measured):
+
+      * A per-LINE strip resets `quote` at every newline, but bash does NOT: an unterminated `"` at
+        the end of one line keeps the quoting open, so a `#` at the start of the next line is DATA
+        and the command after the closing quote runs. Measured rc=0 over a `run:` body of
+        `NOTE="see the warning:` / `# do not pass --isolated" ; pip install --isolated -e .` — the
+        gate printed OK while `bash` executed the install (and the same bytes on ONE line red).
+      * The reported number used to be the index in the JOINED text, so a body with four comment
+        lines above a shadow reported `(line 3: …)` for a shadow on physical line 6 — the only
+        actionable thing a reader gets from the red, pointing at the wrong place in a `run:` block
+        that is hundreds of lines long.
+
+    So this is ONE scanner over the body: it tracks quote kind, escape and word-start exactly as
+    `_strip_trailing_comment` does (that function is the per-line projection of this one and is kept
+    for the single-line callers), and it keeps the physical line number of the line each logical line
+    STARTS on.
     """
-    kept = []
-    for raw in body.splitlines():
-        stripped = _strip_trailing_comment(raw)
-        if stripped.strip():
-            kept.append(stripped)
-    joined = re.sub(r"\\\n", " ", "\n".join(kept))
-    return [
-        (index, raw.strip())
-        for index, raw in enumerate(joined.splitlines(), 1)
-        if raw.strip()
-    ]
+    logical: list[tuple[int, str]] = []
+    current: list[str] = []
+    start_line = 1
+    quote: str | None = None
+    escaped = False
+    at_word_start = True
+    continued = False  # previous physical line ended in an unescaped backslash
+
+    def flush() -> None:
+        nonlocal current, continued
+        text = "".join(current)
+        if text.strip():
+            logical.append((start_line, text.strip()))
+        current = []
+        continued = False
+
+    for line_no, raw in enumerate(body.splitlines(), 1):
+        if not current:
+            start_line = line_no
+        # ⛔ A NEWLINE IS WHITESPACE, SO IT STARTS A WORD — but not inside a quote, and not when the
+        # previous line ended in a backslash (`continued`) that joined them into one word. Without
+        # this reset, a full-line comment left `at_word_start` False and the NEXT line's leading `#`
+        # was read as data (measured: the committed tree redded on every comment that names the
+        # variable, which is the false-block twin of the fail-open this scanner removes).
+        if quote is None and not continued:
+            at_word_start = True
+        for index, char in enumerate(raw):
+            if escaped:
+                escaped = False
+                at_word_start = False
+                current.append(char)
+                continue
+            if quote is not None:
+                current.append(char)
+                if quote == '"' and char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                continue
+            if char == "\\":
+                # A trailing backslash CONTINUES the logical line; anywhere else it escapes the next
+                # character, which is why `done\ #` keeps its `#` as data (round 29).
+                escaped = True
+                at_word_start = False
+                if index == len(raw) - 1:
+                    continued = True
+                    current.append(" ")
+                else:
+                    current.append(char)
+                continue
+            if char in "\"'":
+                quote = char
+                at_word_start = False
+                current.append(char)
+                continue
+            if char == "#" and at_word_start:
+                break  # rest of THIS physical line is a comment; the quote state persists
+            current.append(char)
+            at_word_start = char.isspace()
+        if not continued:
+            flush()
+        escaped = False  # a backslash cannot escape a newline boundary it did not join
+    flush()
+    return logical
 
 
 #: A PROVABLE READ of the variable: `$PIP_CONSTRAINT`, `${PIP_CONSTRAINT}`, `"${PIP_CONSTRAINT:?msg}"`,

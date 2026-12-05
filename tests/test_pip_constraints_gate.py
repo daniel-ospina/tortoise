@@ -1691,3 +1691,68 @@ def test_an_ESCAPED_hash_is_data_not_a_comment(tmp_path, capsys) -> None:
     rc, err = _verdict(control, capsys)
     assert rc == 0, (
         f"a REAL trailing comment that merely names the variable must stay a comment:\n{err}")
+
+
+def test_a_quote_left_open_on_line_ONE_keeps_the_next_line_s_hash_as_data(tmp_path, capsys) -> None:
+    """⛔ BASH DOES NOT CLOSE A QUOTE AT A NEWLINE, AND THE STRIPPER USED TO (#15284, round 30 — measured).
+
+    `_strip_trailing_comment` ran once PER PHYSICAL LINE, so `quote` reset at every newline. Bash keeps
+    it open, so a `#` at the start of the next line is DATA and the command after the closing quote
+    runs. Measured rc=0 (gate printed OK) over a `run:` body of
+
+        NOTE="see the warning:
+        # do not pass --isolated" ; pip install --isolated -e .
+
+    while `bash` executed the install — and the SAME bytes on ONE line red. The state is now carried
+    across the whole body, so the shape reds with the reason naming the flag.
+
+    The control is the same text with the quote CLOSED on its own line: there the `#` really is a
+    comment, and refusing it would be the false-block twin (a legitimate multi-line string that
+    happens to mention the flag).
+    """
+    multiline = _tree(
+        tmp_path / "multiline_quote",
+        workflow=EXPORTING_WORKFLOW.replace(
+            "      - run: pip install -e .\n",
+            "      - run: |\n"
+            '          NOTE="see the warning:\n'
+            '          # do not pass --isolated" ; pip install --isolated -e .\n',
+        ),
+    )
+    _assert_red(multiline, capsys, "runs pip with `--isolated`")
+
+    closed = _tree(
+        tmp_path / "closed_quote",
+        workflow=EXPORTING_WORKFLOW.replace(
+            "      - run: pip install -e .\n",
+            "      - run: |\n"
+            '          NOTE="see the warning"\n'
+            '          # do not pass --isolated\n'
+            "          pip install -e .\n",
+        ),
+    )
+    rc, err = _verdict(closed, capsys)
+    assert rc == 0, f"a closed quote makes the next line a real comment:\n{err}"
+
+
+def test_the_reported_line_number_is_the_PHYSICAL_one(tmp_path, capsys) -> None:
+    """⛔ THE `(line N: …)` IN A RED IS THE ONLY ACTIONABLE PART, AND IT POINTED AT THE WRONG LINE.
+
+    The number was the index in the comment-stripped, continuation-joined text, so a body with four
+    comment lines above a shadow reported `(line 3: …)` for a shadow on physical line 5 — measured.
+    In the real workflows a `run:` block is hundreds of lines, so that sends a reader to the wrong
+    place. Every logical line now carries the physical line number of the line it STARTS on.
+    """
+    body_lines = ["# a comment", "# another comment", "set -e", "echo setup", "uv pip install -e ."]
+    root = _tree(
+        tmp_path / "lines",
+        workflow=EXPORTING_WORKFLOW.replace(
+            "      - run: pip install -e .\n",
+            "      - run: |\n" + "".join(f"          {line}\n" for line in body_lines),
+        ),
+    )
+    rc, err = _verdict(root, capsys)
+    assert rc == 1, f"an unfrozen `uv pip` must be refused:\n{err}"
+    assert "(line 5:" in err, (
+        "the red must name PHYSICAL line 5 — the `uv pip` line in the `run:` block above. A number "
+        f"measured in the joined text is unactionable:\n{err}")

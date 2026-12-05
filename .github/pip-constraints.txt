@@ -53,14 +53,30 @@
 #   Do not read this file as evidence that the install path honours the lock.
 #
 # WHY BOTH PACKAGES, AND WHY THE LOCK'S EXACT PINS
-#   Pinning only one leaves the float free to break the pair again from the other
-#   side, and pinning a RANGE re-introduces exactly the drift this file exists to
-#   stop: `fastapi` floats ahead of the lock, so a future release can raise its
-#   `opentelemetry-api` floor above ours and pip would then fail to resolve at all.
-#   With both pinned, the resolver is as consistent as `uv.lock`, and a lock bump
-#   that moves either pin is caught by the drift gate
+#   The primary reason is ALIGNMENT: both names are what `requirements.txt` and
+#   `uv.lock` carry, and a prefix that resolves them fresh is a prefix that can
+#   disagree with the lock. Pinning them exactly is what makes the two agree, and a
+#   lock bump that moves either pin is caught by the drift gate
 #   (`.github/scripts/pip-constraints-check.py`, run from `manifest-integrity`)
-#   rather than silently diverging.
+#   rather than silently diverging. A RANGE would re-introduce exactly the drift
+#   this file exists to stop.
+#   ⛔ CORRECTED (review round 30): an earlier cut of this paragraph gave the reason
+#   as "a future `fastapi` can raise its `opentelemetry-api` floor above ours and pip
+#   would then fail to resolve at all". That is not reproducible and is not why the
+#   second pin is here. Measured on the wheels: `fastapi==0.141.1` ships NO
+#   `fastapi/telemetry` module at all and declares no `opentelemetry` requirement
+#   (`pip download --no-deps fastapi==0.141.1` -> zero `telemetry` files, zero
+#   `Requires-Dist` naming opentelemetry), so the module that made the three-positional
+#   call cannot run from it — the `fastapi` pin alone removes the measured `TypeError`,
+#   and `opentelemetry-api` cannot re-break that pair from the other side.
+#   ⛔ AND THE SECOND PIN HAS A COST THIS FILE ACCEPTS RATHER THAN HIDES: it holds a
+#   package that is a FLOOR of others. `fastmcp-slim 4.2.7` (an extra of this tree's
+#   `mcp` dependency) requires `opentelemetry-api>=1.45.2`, so the next `fastmcp-slim`
+#   that raises that floor makes `pip install -e '.[test]'` unsatisfiable in every leg
+#   at once — the exact "pip cannot resolve" failure, arriving from the direction this
+#   paragraph used to argue against. Mitigation is the file itself: the pin and the
+#   floor move together in a one-line change, and the drift gate reds the moment the
+#   lock disagrees, so the fix is discoverable rather than silent.
 #
 # HOW TO UPDATE
 #   Bump the pin HERE in the same commit that moves `uv.lock`/`requirements.txt`
