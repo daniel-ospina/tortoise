@@ -21,11 +21,16 @@ reach a read-only export (they do not: it forbids a prune, a *"clean"*, a backfi
 before `#10175` step 5), but because that dump exists to be the **tombstone's** precondition and the
 tombstone is held. It stays takeable at any later point: the freeze and the revocation of its keys
 leave a graph nothing writes to, which is exactly what a verifiable dump needs. ⛔ **None of them
-"proceed now" from this box** — the freeze, the Step 0 insurance copy and the revocation of its keys
-are all control-plane writes (`PATCH`/`DELETE`/`promote`, `DELETE /v1/team/keys/{id}`) and §9.3
-measures every one of them answering `403 dashboard_login_disabled`; they may proceed once the
-switch in §9.4 is flipped, or with an owner/admin session. What §6's gate permits is a question
-about the *decision*; §9.4's switch is the separate, measured *credential* gate in front of it.
+"proceed now" from this box, but not for one single reason.** The freeze, the declare and the key
+revocation are control-plane writes, and §9.3 **measured** `PATCH`/`DELETE /v1/graphs/{id}` and
+`POST /v1/graphs/{id}/promote` answering `403 dashboard_login_disabled`; the Step 3 revocation is
+`DELETE /v1/team/keys/{id}`, which §9.3 did **not** probe (it probed the *mint*, `POST /v1/team/keys`)
+— it is `403` **by code, not by measurement** (`revoke_api_key` → the same gated
+`get_current_org_session`, `hosted_api.py:22614`). The **Step 0 insurance copy is a different
+blocker entirely**: it is an in-app `run_backup_sweep(db=…, registry=…, storage=…, config=…)` call
+(§4 Step 0), not a bearer key and not a control-plane write, so no `dashboard_key_login` flip makes
+it runnable — it needs a box holding the data-plane handle. §9.4's switch gates the first group;
+what §6's gate permits is a question about the *decision*, which is independent of both.
 
 Measurement behind it: `docs/evidence/15138-topology-census-20261204/` (what was
 measured, with the refusal text for everything that could not be). Resolver and census
@@ -38,9 +43,13 @@ tool: PR `#15141`.
 > for `org_{org}` / `team_{org}` / `acl-verify`.
 >
 > **Where that 214,810 comes from, and what it is not.** It is a `point` count for
-> `g_2b7e4c9d1a6f8035` taken **through the tenant GUC** on **2026-12-04** — the same axis
-> `tools/record_tenant_count.py --graph-resident` adjudicates, and an ad-hoc read that sets no GUC
-> answers `0` on a populated record (`#15170`/`#15176`). Two limits are recorded rather than
+> `g_2b7e4c9d1a6f8035`, taken **through the tenant GUC** on **2026-12-04** — the axis an ad-hoc
+> read cannot reach at all (an unset GUC answers `0` on a populated record,
+> `#15170`/`#15176`), and a **proper subset** of the `node_identity` axis
+> `tools/record_tenant_count.py --graph-resident` judges: that tool takes the GRAPH's residency as a
+> **supplied operand** and counts the record over six labels (Point, Event, Subject, Object, Source,
+> Session), so `rows < resident` is the verdict it can speak and a `point`-only count is not it.
+> Two limits are recorded rather than
 > smoothed: the reading's instant is known only to the day (the audit trail in `#15138`'s
 > `2026-12-05T05:21Z` comment carries no minute), and the 2026-12-05 door-matrix probe wrote **+4**
 > confirmed rows to this graph afterwards, so a re-read today is expected to differ by at least
@@ -59,11 +68,14 @@ tool: PR `#15141`.
 >
 > **Live state measured the same day** (`docs/evidence/15138-live-door-matrix-20261205/`):
 > the meter reads **334 MB** against a **153 MB** hard stop on the `pro` tier, so the
-> tenant is 2.2× over; the REST points door and the MCP `items=` ingest arm are **refused**
+> tenant is 2.2× the 153 MB hard stop; the REST points door and the MCP `items=` ingest arm are **refused**
 > (`402` / `-32006`); the MCP point-create door is **served with the derived-cache fold
-> declined** (`#13829`, verified: 4 creates, projection total unmoved); the session-capture
-> door is **not gated by `graph_storage` at all**; and **every lifecycle verb this plan
-> needs is `403 dashboard_login_disabled`** for API-key auth on this org. §9.4 names the
+> declined** (`#13829` — verified as: the four probe writes added **0** to the projection, while
+> `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
+> session-capture door is **not gated by `graph_storage` at all**; and the lifecycle verbs §9.3
+> **measured** — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key **mint** and graph creation —
+> all answer `403 dashboard_login_disabled` for API-key auth on this org (the Step 3 revocation is the
+> same gate by code, not by probe; Step 0's copy is not a control-plane write at all). §9.4 names the
 > single switch that unblocks the execution.
 
 ---
@@ -365,7 +377,8 @@ This is `set_graph_recording` (`supabase_control.py:5283`): it sets the per-grap
 working — and nothing else stops.** It **stops** one gate, the capture handler
 (`hosted_api._session_recording_allowed`); the column is also *read
 back* by `graph_metadata` (`supabase_control.py:4494`), `GET /v1/graphs`
-(`hosted_api.list_graphs`) and the SDK's graph list (`sdk.py:52613`), and none of those gates a
+(`hosted_api.list_graphs`) and the SDK's graph list (`sdk.py:52810` `list_memory_graphs`, whose
+`:52849` reads `"recording": props.get("recording")`), and none of those gates a
 write. A direct write verb (`tortoise_create_point`, an ingest, a diary write) still lands
 on a frozen graph. ⛔ **So do not read this step as "the graph is quiet"** — the verify below is
 the proof, and a `total` that still moves means a writer this override does not gate, which
@@ -602,9 +615,9 @@ absent from the store; the trash list no longer offers a restore. ⛔ **The bare
 `org_{tid}_{gid}` / `team_{tid}_{gid}`, so a bare org-level namespace is **RETAINED** and the row is
 stamped `purged_residual=true` — that is its expected outcome, not the ownership guard tripping, and
 not a retry. Read this Verify as `purged_residual=false` for every row whose namespace derives from
-its graph id, and `true`-with-bytes-retained for the bare one. A `residual=true` row
+its graph id, and `true`-with-bytes-retained for the bare one. Any **other** `residual=true` row
 means the ownership guard tripped — the **namespace was retained** because it no longer
-derives from that graph id, and that is an operator question, not a retry.
+derives from that graph id — and that is an operator question, not a retry.
 
 ---
 
@@ -652,7 +665,14 @@ and a tombstone **is** available on it.
 RETAINED, the row is stamped `purged_residual`, and Step 5 calls that *"an operator question,
 not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone → purge, a defined
 path that knowingly keeps the bytes** — and it is the row whose **path** the pre-step-2 dump belongs
-to. The permission itself is general, and §4's gate grants it only because the gate bars a tombstone
+to. ⛔ **That order is not interchangeable with §9.4's linear list, and the difference is the
+PREFIX:** taken *before* the promote, row 2's dump is the synthesized **default** entry
+(`backups/{ORG}/default/…`, §4 Step 0); taken after it the row is `kind='custom'` and the dump is
+`backups/{ORG}/{gid}/…` — which Step 5 **deletes** (`_purge_graph_storage` removes exactly
+`backups/{org_id}/{graph_id}/` and `ops/teams/{org_id}/graphs/{graph_id}/`, `backup_sweep.py:3894-3896`,
+and preserves a bare-name path as `ambiguous_flats`). So for **row 2** the dump this plan rests on is
+the PRE-promote one, exactly as written here; §9.4's list describes the general path, where the
+post-cut dump is gid-keyed and Step 5's own copy-out (§4 Step 5) is the thing that keeps it. The permission itself is general, and §4's gate grants it only because the gate bars a tombstone
 on a copy taken while something still writes: `census.json`'s `declared_keys` bind every live key to
 `live-v4` or `live-v5`, so **no live key is bound to `team_{ORG}` at all** — and none to
 `acl-verify-20261027` either. **That binding, not step 1's freeze, is the ground** (the freeze stops
@@ -731,7 +751,7 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
 - **Row 3's measurement disagrees with the document that establishes which graph row 3 IS,
   by 5,413 Points like for like (4,294 non-operator + 1,119 operators), and no reading in this
   bundle establishes which of several explanations happened.**
-  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:196-198`) already records
+  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:212-214`) already records
   that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
   retired without retiring the graph — and `#15138` comment `7398446108` measures the recreation at
   **38,168 nodes / 11,331 Points / 71 MB** (posted 2026-12-04T01:58:59Z; the text is dated 2026-12-03,
@@ -818,8 +838,8 @@ lane or operator reads first. Evidence, with verbatim payloads and a re-run reci
 ### 9.1 The end state, chosen: **(a) keep `live-v4` and shrink its projection**
 
 `live-v4` = graph id `g_2b7e4c9d1a6f8035`, namespace
-`org_{org_id}_g_2b7e4c9d1a6f8035`, currently 293 MB of a 415 MB store and 334 MB of a
-334 MB-metered account.
+`org_{org_id}_g_2b7e4c9d1a6f8035`, whose projection is 293 MB of a 415 MB store, and which is
+metered at **334 MB against a 153 MB hard stop** (1.5 × the 102 MB tier cap) — 334 MB is the
 
 **Why (a) and why not (b), in one paragraph.** The record is keyed
 `(org_id, graph_id)`: `record_writer.record_tenant_for` resolves the tenant from the
@@ -893,8 +913,8 @@ the unbounded arm is the default), and the journal-side `record_projection.repla
 (`projection_eviction.py` — *"It does not run unless a door asks for it"*, `:46-47`;
 `allowance_gate.enforce_allowances(make_room=…)` defaults to `None`,
 `allowance_gate.py:2082`; §9.5 item 3), and this same document records the projection
-**growing** past the only counter it measured (§9.5 item 1: "from 11.5k to 28.8k nodes while
-already 2.2× over the cap"). A candidate explanation requiring no cap at all is §3/§8's hand-delete
+**growing** past the only counter it measured (§9.5 item 1: "from 11.5k to 28.8k non-operator
+Points while already 2.2× the hard stop"). A candidate explanation requiring no cap at all is §3/§8's hand-delete
 and recreation of this namespace — a projection younger than the record — but **that is a
 candidate, not a reconciliation**, and it matters for the reversibility claim in §9.1: a
 rebuild writes whatever the record holds, and how much of the projection the record covers is
@@ -931,8 +951,8 @@ left standing rather than as work this plan performs.
 
 That is `teams.dashboard_key_login = false` on org `3326…`
 (`hosted_api._dashboard_key_login_reason`; the gate is `#1148`'s, applies **only** to
-the key credential, and a session JWT always passes). **No step of §4 can run until it
-is flipped** — not the promote (Step 2), not the key revocation (Step 3, which
+the key credential, and a session JWT always passes). **No step of §4 below Step 0 can run until it
+is flipped** — not the freeze (Step 1), not the promote (Step 2), not the key revocation (Step 3, which
 needs `keys:manage`), not a tombstone (Step 4), and not the purge (Step 5, which is `_check_internal`
 and needs the operator key regardless).
 
@@ -949,7 +969,7 @@ not lift a hold on retiring one.
 | door | answer |
 |---|---|
 | REST `POST /v1/points` | **402** `used 334 / limit 153` |
-| MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: 4 creates, projection `total` unmoved |
+| MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: the 4 probe writes added **0** (`total` 28840 → 28842, on writers this lane did not observe) |
 | MCP `tortoise_mine_knowledge_from_session(items=…)` | **refused** `-32006`, the same payload |
 | MCP `tortoise_session_capture(conversation=[…])` | **not refused** — `graph_storage.resources` is `{"points","documents"}`, so this door is not gated by the storage dimension |
 | every lifecycle verb | **403** `dashboard_login_disabled` |
@@ -957,9 +977,11 @@ not lift a hold on retiring one.
 ### 9.4 The exact unblock (one switch, then §4 runs as written)
 
 1. **Flip `dashboard_key_login` for org `3326a01ea34ae595d84de5d8f9`** (`true`), or hand
-   the lane an owner/admin **session** for it. That is the whole blocker for **Steps 1–4** — Step 1's
-   freeze is `PATCH /v1/graphs/{GID}`, which §9.3 measures as `403 dashboard_login_disabled` exactly
-   like `promote` and the key verbs, so no step of §4 can run until it is flipped.
+   the lane an owner/admin **session** for it. That is the whole blocker for **Steps 1–4**: their
+   verbs are `PATCH`/`DELETE /v1/graphs/{id}` and `promote` (Step 1's freeze included), which §9.3
+   measures as `403 dashboard_login_disabled` exactly like the key verbs. **Step 0 is exempt and
+   blocked separately** — its insurance copy is an in-app `run_backup_sweep`, not a bearer key, and
+   what it needs is a box holding the data-plane handle.
 2. **Step 5 (purge) additionally needs the operator/internal key** (`_check_internal` on
    `POST /v1/internal/backups/purge`) — it is not a tenant credential, by design.
 3. Then, in order, with the artifacts §4 already specifies:
@@ -990,8 +1012,8 @@ not lift a hold on retiring one.
    `{"sessions"}`. The module's own prose says *"the storage dimensions are gated on the
    write doors (`points`/`documents`)"* — but a session capture is the door that writes
    the most nodes per call, and it is the door that grew this tenant's projection from
-   11.5k to 28.8k **non-operator Points** while already 2.2× over the cap (`structure.total` is
-   non-operator Points, not nodes — §8.2's own reading reports `operators 6530` separately, and the
+   11.5k to 28.8k **non-operator Points** while already 2.2× the hard stop (`structure.total` is
+   non-operator Points, not nodes — §9.2's table row reports `operators 6530` separately, and the
    same document measures 38,168 *nodes* on 12-03). **This is a bypass of the cap
    on the door the cap exists to bound.** ⛔ It must not be closed by adding `"sessions"`
    to the set before retirement/curation exists: that would refuse the fleet's own

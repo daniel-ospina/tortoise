@@ -115,9 +115,11 @@ which returned real node ids (`1a244bb7819-…`, `…c1ba2-…`, `…c28a7-…`,
 05:52Z  total 28842  operators 6530
 ```
 
-`total` moved **+2 over five minutes**, and those two are other lanes' capture
-writes (door 4 — which does fold); the four probe writes added **0** to the
+`total` moved **+2 over five minutes**; the four probe writes added **0** to the
 projection and are each readable again by `tortoise_get_entity` (record-served).
+⛔ **Which writer produced those 2 is NOT observed here** — the candidate is another
+lane's capture (door 4, which does fold), but this bundle measured `+2`, not who wrote
+it. The claim this supports needs only the second half: the 4 probes added 0.
 That is `#13829` working exactly as designed: a truth-carried door is served, the
 graph stops growing, and reads fall back to the record.
 
