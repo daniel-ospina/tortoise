@@ -12452,6 +12452,44 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "lands after the fact (#15312's shape). Move the `id: parity` step "
         "above every deploy step"
     )
+    # ⛔ WHAT MAY SIT ABOVE THE GATE, POSITIONALLY (#15312 review round 12).
+    #
+    # Identifying the deploy by its TEXT is a losing game: `flyctl "deploy"`,
+    # `flyctl depl\oy`, `flyctl dep""loy` and `flyctl $ARG` all EXECUTE the deploy
+    # (measured with a stub `flyctl` recording argv) and none of them matched the
+    # matcher — so obfuscating the deploy AND moving it above the gate left every
+    # assertion green. Constraining POSITION closes the class instead of the next
+    # spelling: only the three steps that legitimately precede the gate today may
+    # sit there, so no spelling of any deploy can be placed above it.
+    #
+    # The text search above is kept as defence in depth: it still catches a deploy
+    # moved into ANOTHER job, which this check does not look at.
+    # Residual, deliberately out of scope: a deploy hidden inside one of the
+    # allowlisted `uses:` actions is an action-pinning question, not this guard's.
+    _allowed_above = (
+        ("uses", "actions/checkout@v4"),
+        ("uses", "astral-sh/setup-uv@v7"),
+        ("name-prefix", "Bypass report"),
+    )
+
+    def _may_precede(candidate: dict) -> bool:
+        return any(
+            (kind == "uses" and candidate.get("uses") == value)
+            or (kind == "name-prefix" and str(candidate.get("name", "")).startswith(value))
+            for kind, value in _allowed_above
+        )
+
+    above = [
+        index for index, candidate in enumerate(steps[:parity_at]) if not _may_precede(candidate)
+    ]
+    assert not above, (
+        f"step(s) {above} sit ABOVE the parity gate in {job_name!r} and are not "
+        "one of the steps allowed to (checkout, setup-uv, the pack-smoke bypass "
+        "report). A deploy placed above the gate ships an unguarded image, and it "
+        "cannot be excluded by matching `flyctl deploy` as text — shell quoting "
+        "hides any spelling. If a new step legitimately belongs above the gate, "
+        "add it here in the same commit and say why"
+    )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
