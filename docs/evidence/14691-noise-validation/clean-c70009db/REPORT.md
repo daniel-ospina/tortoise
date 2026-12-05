@@ -97,8 +97,10 @@ widest T5 sample in the bundle.
 ⛔ **What neither table may be read as.** They are **not** a regression or improvement series: the
 four runs differ in head, in container, in corpus-artifact vintage and in the correctness of their
 after side, with nothing controlled. The `before` column is a different head; the middle column was
-not a clean run and its own report says its counts are lower bounds. Only the last column is a clean
-measurement, and it is one run.
+not a clean run and its own report says its counts are lower bounds. **Only the last column is clean
+AND at the head this report is about** — two of the other columns (the bundle root and `before`) are
+clean runs too, by the same all-twelve-captures criterion, which is exactly why they are not
+interchangeable with this one: a clean run at another head is not a control for a run at this head.
 
 ⛔ **T4 did not "recover".** The previous bundle documented T4 flipping on a **single mint**: the
 `core:decision` node appears in one run and not the next, on the same corpus and the same model.
@@ -300,8 +302,11 @@ therefore goes through `db_identity()` (host, port, path; scheme, credentials an
 spelling), and it **fails closed** when either record is absent, because `None == None` would silently
 disable it — measured, before the fix.
 
-The event logs a run writes (`out/events*.jsonl`) are ignored at any `out/` depth by this directory's
-`.gitignore`, so following the recipe above does not leave untracked logs in the evidence tree.
+The event logs a run writes (`events*.jsonl` and their `.position` files) are ignored by this
+directory's `.gitignore` **by glob, at any `out/` depth** — verified with `git check-ignore` for
+`events.jsonl`, `events-readback.jsonl` and the not-yet-existing `events-probe.jsonl` /
+`events-turn.jsonl` — so following the recipe above does not leave untracked logs in the evidence tree,
+and a future third handle is covered without touching the ignore file again.
 
 `out/` in **this** directory is the clean run's artifact set (`ingest-receipt.json`, `readback.json`,
 `t1-t5-score.json`); the first run's artifacts remain at the bundle root (`../out/`), with
