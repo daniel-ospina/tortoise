@@ -165,17 +165,20 @@ pattern).** Both dists carry the same version number at release
   lone `/client` bump stays a reviewer's decision rather than a gap in the config.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server). **No CI leg COMPARES the two pins.** Measured at this head, as a snapshot
-  (`git grep -ln 'client/pyproject'`): the tracked readers are
-  `.github/dependabot.yml` — which UPDATES that `pyproject.toml` per ecosystem and, by
-  its own header, cannot span package managers — `tests/test_client_surface.py`,
-  which only pins where the literal may appear, `validation/check-license-surface.py`,
-  which reads it for its SPDX string, and `docs/license-notes.md` +
-  `client/tortoise/__init__.py`, which are prose and a docstring. None reads either
-  pin to check it against the other, and the `/client` legs build, whitelist and
-  drive the wheel without comparing a pin — so the coupling is documented + reviewed,
-  and a bump that changes what the transport can accept is caught only by
-  `client/verify_client.sh` Gate 1b, which drives the real transport (#15310).
+  server). **No CI leg COMPARES the two pins.** Measured at this head, as a
+  snapshot — `git grep -ln 'client/pyproject'` returns exactly
+  `client/tortoise/__init__.py`, `docs/client-server-split.md`,
+  `docs/license-notes.md`, `tests/test_client_surface.py` and
+  `validation/check-license-surface.py`, and of those only two are executable:
+  the test, which pins *where* the literal may appear, and the license checker,
+  which reads it for its SPDX string. Separately, `.github/dependabot.yml`
+  UPDATES that `pyproject.toml` without naming the path (its `directory` is
+  `/client`) and, by its own header, cannot span package managers. None of these
+  reads either pin to check it against the other, and the `/client` legs build,
+  whitelist and drive the wheel without comparing a pin — so the coupling is
+  documented + reviewed, and a bump that changes what the transport can accept is
+  caught only by `client/verify_client.sh` Gate 1b, which drives the real
+  transport (#15310).
 - **Co-installation hazard (PR #1313 conf 78):** both dists install a
   top-level `tortoise` package. Installing `tortoise-client` AND
   `tortoise-graph` in the SAME environment overwrites files and breaks the

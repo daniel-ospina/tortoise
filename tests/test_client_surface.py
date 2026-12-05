@@ -321,18 +321,21 @@ _PIN_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[client\])?==\d+\.\d+\.\d+")
 def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose():
     """A prose copy of the pin is a copy no dependency tool updates (#15310).
 
-    RED before this change, at FOUR locations — the requirement is the only place
-    the literal may appear, and each of these was a copy of the client's previous
-    `fastmcp*` pin that the bump left behind:
+    RED before this change at THREE prose homes — the requirement line is the only
+    place the literal may appear, and each of these carried a copy of the client's
+    previous `fastmcp*` pin that the bump left behind (measured with this guard's
+    own `_PIN_LITERAL` against the base):
 
-    * `client/pyproject.toml:41-52` — "The pin matches tortoise-graph's fastmcp==<the
-      previous pin>", one line above the requirement that says 4.2.6, and the text
-      `.github/dependabot.yml` cited as its authority;
     * `client/README.md` §Version coupling — "Both dists pin the same
       `fastmcp==<the previous pin>` protocol version";
     * `docs/client-server-split.md` §4 — the dependency inventory;
-    * `.github/dependabot.yml` — which quoted that comment, so deleting the comment
-      it quoted made it a stale citation as well as a stale literal.
+    * `docs/architecture/11609-STRUCTURAL-BLOCKERS.md` — the root-pin citation that
+      scopes its FastMCP source quote.
+
+    ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
+    stale *citation* — text that points at a comment which no longer says what was
+    quoted — and a restatement that omits `==` ("pins `fastmcp-slim[client]` 4.2.6").
+    Both were real in this change's history; neither matches `_PIN_LITERAL`.
 
     The rule those files must state instead is version-free and NOT an equality
     claim: each dist owns its pin in its own `pyproject.toml`, and the two are not

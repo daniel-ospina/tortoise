@@ -25,12 +25,12 @@ WHAT IT ASSERTS, and why each arm can actually fail:
      from the other side.
   3. A full connection attempt through fastmcp's OWN client gets as far as the
      NETWORK: pointed at a closed port, the driver must fail with a CONNECTION
-     error. That is the arm that catches the bump-time breakages at once — a
-     mismatched auth fork fails with `TypeError: Invalid "auth" argument`, and a
-     `client_info` dict fails with `AttributeError: 'dict' object has no
-     attribute 'model_dump'` (mcp 2.x calls `.model_dump()`; mcp 1.x tolerated
-     the dict). Neither reaches the socket, which is what a connection failure
-     proves.
+     error. That is the arm that catches the bump-time breakages at once — both
+     surface as `RuntimeError: Client failed to connect: …`, with the cause being
+     `TypeError: Invalid "auth" argument` for a mismatched auth fork, and
+     `AttributeError: 'dict' object has no attribute 'model_dump'` for a
+     `client_info` dict (mcp 2.x calls `.model_dump()`; mcp 1.x tolerated the
+     dict). Neither reaches the socket, which is what a connection failure proves.
 
 No server is started: the client extra deliberately ships no server support, and
 every one of these failures happens before the first byte is sent.

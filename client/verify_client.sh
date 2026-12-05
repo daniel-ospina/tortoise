@@ -109,11 +109,12 @@ echo "== Gate 1b: the declared transport can DRIVE the driver (#15310) =="
 # Gate 1 above proves `import tortoise.mcp_client` works, and that import touches
 # NO part of the fastmcp client surface (mcp_client imports fastmcp lazily). So a
 # `fastmcp-slim[client]` bump could move the transport to another HTTPX generation
-# while every leg stayed green: a protocol-major bump did exactly that (the driver's auth
-# object was an `httpx` v0 `Auth`, the new transport builds `httpx2` clients, and
-# every MCP call raised `TypeError: Invalid "auth" argument`). This gate drives
-# the real transport — see client/verify_client_transport.py for what each arm
-# proves and why it cannot pass on a broken driver.
+# while every leg stayed green: a protocol-major bump did exactly that (the driver's
+# auth object was an `httpx` v0 `Auth`, the new transport builds `httpx2` clients, and
+# every MCP call failed with `RuntimeError: Client failed to connect: Invalid "auth"
+# argument` — the TypeError is its cause). This gate drives the real transport — see
+# client/verify_client_transport.py for what each arm proves and why it cannot pass on
+# a broken driver.
 #
 # Run from $NEUTRAL: the script is `-I`-isolated and scrubs its own directory from
 # sys.path, so `tortoise` resolves to the installed WHEEL, never to client/tortoise.
