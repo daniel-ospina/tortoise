@@ -2684,7 +2684,7 @@ class TestToolCallAdmissionBoundary:
             assert body["error"]["code"] == -32602, body
             assert body["id"] == request_id, body
 
-    # ── the oracle: a REAL ServerSession, driven with the raw body ─────────
+    # ── the oracle: the SDK's own decode + params validation, raw body ──────
 
     @staticmethod
     def _sdk_session_verdict(raw, *, timeout=0.5):

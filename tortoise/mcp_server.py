@@ -10656,8 +10656,9 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # never refused that the session would serve. That guarantee is pinned in
 # tests/test_mcp_http.py::TestToolCallAdmissionBoundary against the SDK's own
 # decode + ``parse_client_request`` (``_sdk_session_verdict``) -- NOT against a
-# live ``ServerSession``, which mcp 2.3 no longer offers and which that class's
-# docstring records as unmeasurable here. That oracle cannot detect SDK-side
+# live ``ServerSession``: mcp 2.3 KEEPS the class but replaced its stream pair
+# with ``(DispatchContext, Connection)``, so it drives no incoming-message stream
+# and the test class records the arm as unmeasurable here. That oracle cannot detect SDK-side
 # drift (it calls the same functions the guard calls); what it pins is this
 # guard's USE of them. It is NOT a claim about the transport gates, which are a
 # transcription with a documented drift edge -- see
@@ -10719,18 +10720,23 @@ def _tools_call_rejection(raw: Any, *,
     passes it); absent means ``DEFAULT_NEGOTIATED_VERSION``, which is what the
     transport substitutes for era routing.
 
-    ⛔ THAT HEADER IS A PROXY FOR THE DATUM THE SERVER VALIDATES AGAINST, and the
-    two are not the same thing: the server's request path validates params with
-    ``self.connection.protocol_version`` — the version negotiated at ``initialize``
-    — not with the per-request header (measured on mcp 2.3.0: ``mcp/server/
-    runner.py`` binds ``version = self.connection.protocol_version``). They agree
-    today only because every version in ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves
-    ``tools/call`` to ONE surface class, so a stale or absent header cannot change
-    the verdict. If a future version carries a different ``tools/call`` surface,
-    a client that negotiated it and sent no header would be validated here against
-    2025-03-26 — the OVER-STRICT direction this guard forbids — and that is the
-    case where this function must be handed the negotiated version instead of the
-    header.
+    ⛔ THAT HEADER IS THE SAME DATUM THE SERVER VALIDATES AGAINST — measured, not
+    assumed. ``mcp/server/runner.py`` reads
+    ``version = self.connection.protocol_version``, and on the surface this guard
+    is installed on that connection is NOT negotiated: ``create_http_app`` runs
+    the transport stateless (``stateless_http=True``), and mcp 2.3.0's
+    ``StreamableHTTPSessionManager._handle_stateless_request`` builds
+    ``Connection.from_envelope(pv if pv is not None else
+    DEFAULT_NEGOTIATED_VERSION, …)`` from this very header. So guard and server
+    path see the identical string — spied during an admitted HTTP ``tools/call``
+    with ``mcp-protocol-version: 2025-11-25``: the guard's
+    ``parse_client_request`` and ``runner.py``'s own call both report
+    ``'2025-11-25'`` — and with no header both fall to the same default. There is
+    no over-strict case here to design around. (What makes the verdict
+    insensitive to the VALUE is that every version in
+    ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves ``tools/call`` to one surface class;
+    modern versions never reach this guard at all — era routing sends them to
+    ``handle_modern_request``, see ``_transport_would_dispatch_jsonrpc_post``.)
 
     Returns None when the envelope is one the SDK admits -- and ALSO whenever
     the reproduction cannot be made (funcs unavailable, a version whose surface
