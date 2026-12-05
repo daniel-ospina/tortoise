@@ -10605,9 +10605,9 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # The producer of the observed signature -- HTTP 200 carrying
 # ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the SDK's
 # admission path, and on MCP SDK v2 that path is two steps; the SECOND lands on
-# that same wire form only when the escaping exception carries it (an
-# ``MCPError``), while every other exception maps differently -- see "WHAT THIS
-# CANNOT REACH" below, which is the measured half. (The v1 framing named
+# that same wire form only for an `MCPError` carrying it or a `ValidationError`
+# (the same mapping renders both so, not only in step 1); every exception that
+# is NEITHER maps differently -- see "WHAT THIS CANNOT REACH" below, measured. (The v1 framing named
 # ``mcp/shared/session.py`` and ``BaseSession._receive_loop``; v2 deleted that
 # module and that class -- the corrected v2 chain is stated here, and the stale
 # names are not repeated.):
@@ -10618,11 +10618,11 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 #      whose ValidationError branch renders exactly ``-32602 "Invalid request
 #      parameters"`` with ``data: ""`` -- the wire form #3656 observed.
 #   2. The same wire form can also arrive from a handler that RAISES an
-#      ``MCPError`` carrying it, on that path, for a perfectly well-formed
-#      request, with no validator involved. Every OTHER escaping exception maps
-#      elsewhere (``code=0`` legacy / ``-32603`` modern) -- that is the arm
-#      re-derivation #15318 owes, and "WHAT THIS CANNOT REACH" below is what was
-#      measured.
+#      ``MCPError`` carrying it, or a ``pydantic.ValidationError`` -- the mapping
+#      renders BOTH to that form wherever they are raised, not only in step 1 --
+#      on that path, for a well-formed request, with no params validator involved.
+#      Every escaping exception that is NEITHER maps elsewhere (``code=0``
+#      legacy / ``-32603`` modern): the arm re-derivation #15318 owes.
 #
 # Two consequences follow, and both are tortoise's to fix:
 #

@@ -2552,12 +2552,14 @@ class TestToolCallAdmissionBoundary:
     hosted surface the SDK session starts ``Initialized`` (``stateless_http`` is
     on), so the "before initialization was complete" raise in the v2 request path
     (`mcp/server/runner.py`) cannot fire -- ``Connection.from_envelope`` sets
-    ``initialized`` there. The reported signature has TWO producers, both on that
+    ``initialized`` there. The reported signature has THREE producers, all on that
     path: (a) params validation raising, mapped to the opaque
     ``-32602`` / ``data: ""`` by
-    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) a
-    NON-validation exception escaping a request handler for a WELL-FORMED
-    request, which is why "no validator involved" does not make the signature
+    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) an
+    exception escaping a request handler for a WELL-FORMED request that is
+    neither an ``MCPError`` nor a ``pydantic.ValidationError`` (both of those the
+    same mapping renders to this signature, so they are not instances of (b)),
+    which is why "no validator involved" does not make the signature
     validator-owned. Arm (a) is what these tests bound, end to end; arm (b) is
     REPORTED rather than fixed (there is no member to name in it, and the fix
     for it is the SDK's). On v1 arm (b) was measured to answer with this SAME
