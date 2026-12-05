@@ -805,6 +805,7 @@ What the unit carries, and what each part buys:
    sudo ./svc.sh install ci-runner          # writes the unit with the new User=
    sudo systemctl daemon-reload && sudo ./svc.sh start
    ```
+
 4. **Prove it, on the artifact.** Three reads, all required:
    - `--status` shows `user=ci-runner` for THAT unit (systemd's record, not the plan);
    - a job actually **schedules to that runner and passes** — `gh api

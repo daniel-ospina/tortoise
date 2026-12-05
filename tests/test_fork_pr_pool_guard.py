@@ -150,7 +150,7 @@ def test_every_pool_job_reachable_from_a_fork_pull_request_carries_the_skip_guar
         "(`github.event_name != 'pull_request' || "
         "github.event.pull_request.head.repo.full_name == github.repository`) to the job's "
         "`if:`, ANDing it into any existing predicate, or record the job in "
-        f"RECORDED_EXEMPTIONS with its reason:\n  " + "\n  ".join(unguarded)
+        "RECORDED_EXEMPTIONS with its reason:\n  " + "\n  ".join(unguarded)
     )
 
 

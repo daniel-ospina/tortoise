@@ -556,7 +556,7 @@ def test_a_foreign_arch_marker_is_dropped_so_the_repair_still_heals(tmp_path: Pa
     labels GitHub lets you remove), so a literal union leaves `self-hosted-arm64` on an x86 box —
     the measured pre-#2327 stamp (`docs/ops/ci-runner-x64.md:626-628`) — and the runbook still sells
     `--repair-labels` as the manual heal that "re-applies this arch's marker"
-    (`docs/ops/ci-runner-x64.md:904-905`). Keeping
+    (`docs/ops/ci-runner-x64.md:905-906`). Keeping
     the alien marker makes an arm64-specific job routable to an x86 box and produce a wrong
     artifact: a false PASS, not a queue delay (this file's own header).
     `tools/runner_autoscale.py::_preserve_labels` re-derives the arch marker rather than preserving
@@ -3868,10 +3868,10 @@ def test_every_runbook_citation_in_this_file_lands_on_what_it_names():
     anchors: dict[int, str] = {
         95: r"DROPS the whole class on re-registration",
         626: r"A foreign arch marker",
-        904: r"install-ci-runner-x64\.sh --repair-labels` re-applies\s+this arch's marker",
+        905: r"install-ci-runner-x64\.sh --repair-labels` re-applies\s+this arch's marker",
         # 8g's docstring quotes the phantom-test-name relay; anchored on the TEST NAME it names,
         # so a future shift of that sentence reds here instead of leaving the quotation adrift.
-        1029: r"test_the_changes_job_carries_no_job_scope_env",
+        1030: r"test_the_changes_job_carries_no_job_scope_env",
         # 8h-bis quotes the label-contract table for the pre-mitigation absolute it pins: the two
         # rows a comment about what the pool CLAIMS must land on (the pair, and `:26` alone).
         25: r"\*\*GitHub-hosted, plus — as a temporary mitigation",
@@ -3923,7 +3923,7 @@ _RUNBOOK_TEST_REF = re.compile(r"(tests/[A-Za-z0-9_/]+\.py)::(test_[A-Za-z0-9_]+
 def test_every_test_name_the_runbook_names_exists():
     """⛔ A RUNBOOK REFERENCE TO A TEST THAT DOES NOT EXIST READS AS CONFIRMATION.
 
-    `docs/ops/ci-runner-x64.md:1029` told the operator the job-scope lever is a red check
+    `docs/ops/ci-runner-x64.md:1030` told the operator the job-scope lever is a red check
     "`tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`" — and no test of
     that name existed in the tree (the guard was
     `test_the_opt_in_is_step_scoped_so_no_env_sits_above_the_capstone_gate`). Nothing redded: the
@@ -3993,7 +3993,7 @@ _TOOLS_RUNBOOK_ANCHORS: dict[int, str] = {
     26: r"^\| `ubuntu-24\.04` \| 10 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
     90: r"still does \*\*not\*\* claim any",
     95: r"DROPS the whole class on re-registration",
-    1007: r"^\| `40986603502`",
+    1008: r"^\| `40986603502`",
 }
 
 
@@ -4078,8 +4078,8 @@ _SHORTHAND_RE = re.compile(r"`:(?P<start>\d+)(?:-(?P<end>\d+))?`")
 #: shorthand start line -> a regex the cited window must match (the sentence it names).
 _SHORTHAND_RUNBOOK_ANCHORS: dict[int, str] = {
     54: r"the ARM64 VMs register `self-hosted, Linux, ARM64",
-    928: r"The OPT-IN split \(`CI_SHARD_ROUTING=pool-split`\)",
-    1048: r"three pool legs were killed at their own watchdogs",
+    929: r"The OPT-IN split \(`CI_SHARD_ROUTING=pool-split`\)",
+    1049: r"three pool legs were killed at their own watchdogs",
 }
 
 
@@ -6248,7 +6248,7 @@ def test_the_relays_a_sibling_test_file_makes_land_on_what_they_name():
         # sentence (the fifth reason, `test-record-postgres`'s client-major pin), so the
         # relay was re-derived from THIS head rather than carried forward — the same
         # discipline this comment already records for the 866 → 869 move.
-        ("docs/ops/ci-runner-x64.md", 1029): r"test_the_changes_job_carries_no_job_scope_env",
+        ("docs/ops/ci-runner-x64.md", 1030): r"test_the_changes_job_carries_no_job_scope_env",
         # ⛔ the capstone pin's re-cut history is NOT here, and its absence is the fix, not a gap:
         # it used to be ("tests/test_capstone_preregistration_9075.py", 1703), and that number was
         # re-derived SEVEN times (1590 → 1596 → 1673 → 1682 → 1693 → 1701 → 1703) because the
@@ -7628,7 +7628,6 @@ def test_each_instances_dropin_names_its_own_dir_not_the_base():
     written (measured — the arm fails with `cannot execute binary file`, not with a wrong path).
     A source pin asserts the same property without pretending to have exercised an install.
     """
-    import re
     from pathlib import Path
 
     script = (Path(__file__).resolve().parent.parent
@@ -7638,7 +7637,7 @@ def test_each_instances_dropin_names_its_own_dir_not_the_base():
 
     assert 'printf \'ReadWritePaths=%s /tmp\\n\' "$rdir"' in body, (
         "ReadWritePaths must be derived from the INSTANCE dir ($rdir), not the base ($BASE):\n"
-        + "\n".join(l for l in body.splitlines() if "ReadWritePaths" in l)
+        + "\n".join(line for line in body.splitlines() if "ReadWritePaths" in line)
     )
     assert '"$BASE"' not in body.split("ReadWritePaths")[1].splitlines()[0], (
         "the ReadWritePaths line names $BASE, which under --count N belongs to instance 1 only"
