@@ -41,9 +41,13 @@ concept is ideal but a precise description is enough to start.
 - Denial of service from a deliberately abusive client against your own tenant's quota
 - Reports produced solely by an automated scanner with no demonstrated impact
 - Secrets that are documentation-shaped test fixtures (for example the redaction fixtures under
-  `tests/`) — tell us anyway if one is **live**, and we will rotate it. A file that deliberately
-  contains a fixture can be marked with gitleaks' own inline `gitleaks:allow` comment, which is
-  the sanctioned remedy in our CI; please don't report those as exposures.
+  `tests/`) — tell us anyway if one is **live**, and we will rotate it. Fixtures should be
+  assembled so they do not match a scanner rule at all (our own one is split across two string
+  halves). The inline `gitleaks:allow` comment is **not** a remedy here: the scan runs with
+  `--ignore-gitleaks-allow`, so the marker carries no weight, and the sanctioned remedy is a
+  `.gitleaksignore` entry merged into the protected branch — the scan honours the base's copy of
+  that file and never the one carried by the change under review. Please don't report deliberate
+  fixtures as exposures.
 - Social engineering, physical access, and third-party services we merely use
 
 ## How we respond

@@ -334,6 +334,24 @@ jobs:
           if [ -e .gitleaks.toml ]; then
             mv .gitleaks.toml "$RUNNER_TEMP/checked-out.gitleaks.toml"
           fi
+          # ⛔ THE IGNORE FILE IS THE SAME BYPASS ONE FILE OVER, and closing only the config half
+          # left it wide open: v8.30.1 loads `<cwd>/.gitleaksignore` AND `<source>/.gitleaksignore`
+          # unconditionally (`cmd/root.go:311-318`; `-i` defaults to `.`), and
+          # `detect/detect.go:712-731` drops every finding whose `file:rule:line` (or
+          # `commit:file:rule:line`) fingerprint is in that set. So a change that adds
+          # `.gitleaksignore` saying `leak.txt:aws-access-token:1` turned a REAL finding into
+          # `no leaks found`, rc=0 — measured, not theorised.
+          # Two halves again: honour the BASE's ignore file by copying it beside the config and
+          # pointing `-i` at that DIRECTORY (an explicit path, so nothing in the checkout is
+          # consulted), then move the checkout's copy aside — required because
+          # `root.go:317` reads `<source>/.gitleaksignore` regardless of `-i`.
+          if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaksignore" 2>/dev/null; then
+            git show "${config_base}:.gitleaksignore" > "$RUNNER_TEMP/.gitleaksignore"
+            echo "honouring the .gitleaksignore at ${config_base} (the policy BEFORE this change)"
+          fi
+          if [ -e .gitleaksignore ]; then
+            mv .gitleaksignore "$RUNNER_TEMP/checked-out.gitleaksignore"
+          fi
 
           # ⛔ THE POLICY IS NOT ONLY `.gitleaks.toml`. `gitleaks git` ALSO reads a
           # `.gitleaksignore` (fingerprints to skip) and, by default, honours an inline
@@ -352,22 +370,29 @@ jobs:
             mv .gitleaksignore "$RUNNER_TEMP/checked-out.gitleaksignore"
           fi
 
-          # ⛔ AND THE INLINE FORM: `# gitleaks:allow` suppresses a finding in the line it sits on,
-          # so a change can ship a secret by marking it allowed instead of by editing a file.
-          # Measured on the pinned binary: `AWS_ACCESS_KEY_ID=AKIA… # gitleaks:allow` -> rc=0,
-          # `no leaks found`. Refusing ALL such comments repo-wide would false-block a change that
-          # merely MOVES a line carrying a legitimate one, so the rule is range-scoped: this scan
-          # fails when the scanned commits ADD one.
-          added_allow=$(git log -p --no-color ${range} 2>/dev/null | grep -E '^\+[^+].*gitleaks:allow' || true)
-          if [ -n "$added_allow" ]; then
-            echo "::error::this change ADDS a 'gitleaks:allow' suppression comment, which silences a finding inline — the scan cannot distinguish a legitimate suppression from a secret marked allowed, so remove the comment and fix or rotate the credential instead"
-            printf '%s\n' "$added_allow"
-            exit 1
-          fi
+          # ⛔ THE INLINE FORM NEEDS NO SEPARATE REFUSAL — `--ignore-gitleaks-allow` below already
+          # makes it inert, which is the property that matters (the finding still fails the run).
+          # A TEXTUAL rule over the added diff lines ("does this commit add a suppression
+          # comment?") was tried and removed: it cannot tell a suppression from prose that NAMES
+          # one, so it reds every change that documents the mechanism — including SECURITY.md
+          # advice and the test that pins this behaviour. Guarding by meaning needs the model; a
+          # flag needs neither, and the flag is the one that closes the bypass.
 
           log=$(mktemp)
           rc=0
-          gitleaks git --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$RUNNER_TEMP" --log-opts="${range}" --verbose >"$log" 2>&1 || rc=$?
+          # ⛔ BOTH FLAGS ARE LOAD-BEARING AND NEITHER IS REDUNDANT.
+          # `--ignore-gitleaks-allow` makes an inline `# gitleaks:allow` inert, so a change can no
+          # longer ship a secret beside its own suppression (measured: the marked line is rc=1).
+          # `--text` forces git to emit textual hunks: gitleaks shells `git log -p -U0 <opts>`
+          # (`sources/git.go:75`) with no `--text`, so GIT decides what has text, and a change that
+          # adds `.gitattributes` with `leak.txt binary` produces no hunk for its own secret file
+          # — measured rc=0, `scanned ~16 bytes`, over a real key. A real PNG in the range stays
+          # rc=0, so the screenshot case does not become a false positive.
+          # `--gitleaks-ignore-path` NAMES A DIRECTORY (gitleaks joins `.gitleaksignore` onto it);
+          # pointing it at $RUNNER_TEMP means the only ignore file consulted is the one written
+          # above from the BASE.
+          gitleaks git --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$RUNNER_TEMP" \
+            --log-opts="--text ${range}" --verbose >"$log" 2>&1 || rc=$?
           cat "$log"
 
           # ⛔ NO COMMIT COUNT AT ALL = THE SCAN DID NOT RUN (missing binary, refused
@@ -402,8 +427,10 @@ jobs:
           # HIGH and above blocks. ⛔ AND EVERYTHING BELOW HIGH IS FILTERED OUT BEFORE ANYTHING IS
           # RENDERED: v5.0.1 sets `minSeverity = fail-on-severity` and then
           # `filterChangesBySeverity` (`src/main.ts:151-161`) feeds BOTH the job summary
-          # (`src/main.ts:190` -> `summary.ts:304-306`, which returns early on an empty list) and
-          # the PR comment. So a moderate/low-only change is GREEN and appears NOWHERE in this
+          # (`src/main.ts:189` -> `summary.ts:148`, `addSummaryToSummary`) and the PR comment; the
+          # per-change section's empty-list early return is `src/main.ts:205` ->
+          # `summary.ts:304-306` (`addChangeVulnerabilitiesToSummary`). So a moderate/low-only
+          # change is GREEN and appears NOWHERE in this
           # job — an earlier draft said "reported in the job summary", which is false. The
           # instruments that DO surface it are Dependabot alerts and the scheduled
           # `dependency-audit` below.

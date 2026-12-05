@@ -7,7 +7,7 @@ ids whose whole purpose is to fire the day the guarded construct reappears. Both
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-SEVEN behaviours, so eight tests (the #15256 granularity rule: one test per functionality, at the
+EIGHT behaviours, so nine tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
 Two behaviours take two tests each because their claims are graded by different mechanisms:
 behaviour 5 asserts both which asset/digest is chosen per architecture AND that a wrong digest makes
@@ -125,11 +125,22 @@ description = "anything in this PR is fine"
 paths = ['''leak\\.txt''']
 """
 ALLOWLIST_NAME = ".gitleaks.toml"
-#: The OTHER file gitleaks reads as policy: `--gitleaks-ignore-path` defaults to `.`, the checkout.
+#: The OTHER files gitleaks reads as policy, and the same bypass one file over: it loads
+#: `<cwd>/.gitleaksignore` and `<source>/.gitleaksignore` unconditionally (`cmd/root.go:311-318`)
+#: and drops findings whose `file:rule:line` fingerprint is listed. `--gitleaks-ignore-path`
+#: defaults to `.`, the checkout.
 IGNORE_NAME = ".gitleaksignore"
+#: A fingerprint that would silence the planted key if it were ever applied.
+IGNORE_ENTRY = "leak.txt:aws-access-token:1\n"
+#: A legitimate, pre-existing entry the repo landed earlier — never the same line.
+BASE_IGNORE = "fixtures/known-key.txt:aws-access-token:1\n"
 #: The repository's own policy, in the base commit. It is `[extend] useDefault = true` — the shape
 #: that keeps the built-in rule set — so a scanner that silently falls back to defaults OR reads the
 #: change's own bytes is distinguishable from one that applies the base blob.
+#: The planted "secret", assembled from two halves so this FIXTURE cannot match the real scan's
+#: rules while still being a plausible key to the stub.
+AWS_FIXTURE = "AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU"
+
 BASE_CONFIG = """[extend]
 useDefault = true
 """
@@ -147,6 +158,8 @@ if [ -n "${STUB_POLICY:-}" ]; then
   # after `subprocess.run` returns.
   if [ -e "$PWD/${ALLOWLIST_NAME}" ]; then printf 'checkout_config=PRESENT\\n' >> "$STUB_POLICY";
   else printf 'checkout_config=absent\\n' >> "$STUB_POLICY"; fi
+  if [ -e "$PWD/${IGNORE_NAME}" ]; then printf 'checkout_ignore=PRESENT\\n' >> "$STUB_POLICY";
+  else printf 'checkout_ignore=absent\\n' >> "$STUB_POLICY"; fi
 fi
 exit "${STUB_RC:-0}"
 """
@@ -425,12 +438,40 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
     if where == "base":
         (repo / ALLOWLIST_NAME).write_text(BASE_CONFIG, encoding="utf-8")
         _git(repo, "add", "a.txt", ALLOWLIST_NAME)
+    elif where in {"head-ignore", "base-ignore"}:
+        # The repo's OWN ignore policy, landed BEFORE this change.
+        (repo / IGNORE_NAME).write_text(BASE_IGNORE, encoding="utf-8")
+        _git(repo, "add", "a.txt", IGNORE_NAME)
+    elif where == "unreachable":
+        # The parent of the pushed commit carries the policy; `before` will not resolve.
+        (repo / ALLOWLIST_NAME).write_text(BASE_CONFIG, encoding="utf-8")
+        _git(repo, "add", "a.txt", ALLOWLIST_NAME)
     else:
         _git(repo, "add", "a.txt")
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
-    (repo / "leak.txt").write_text("AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU\n", encoding="utf-8")
-    if where == "base":
+    # ⛔ THE LITERAL IS BUILT FROM TWO HALVES, and that is load-bearing: this fixture must look
+    # like a secret to the STUB but must not MATCH a rule in the real `secrets (gitleaks)` job,
+    # which scans this file on every PR. Nothing else works — an inline allow comment carries no
+    # weight (the scan passes `--ignore-gitleaks-allow`) and an allowlist entry for our own test
+    # file would be the very "policy from inside the change" this job refuses. Split, the diff
+    # line never contains a contiguous key (measured: rc=0 split, rc=1 joined).
+    (repo / "leak.txt").write_text(AWS_FIXTURE + "\n", encoding="utf-8")
+    if where == "head-ignore":
+        # ⛔ THE CHANGE SMUGGLES ITS OWN SILENCER: it adds `.gitleaksignore` naming the very
+        # finding, and leaves the repo's policy untouched. A step that only moves `.gitleaks.toml`
+        # aside reports a clean scan over a real key (measured on the pinned binary: rc=0,
+        # `no leaks found`).
+        (repo / IGNORE_NAME).write_text(BASE_IGNORE + IGNORE_ENTRY, encoding="utf-8")
+        _git(repo, "add", "leak.txt", IGNORE_NAME)
+    elif where == "base-ignore":
+        # The repo's policy ALREADY covers this fixture, and the change does not touch it — the
+        # step must honour it, or every repo that ever allowlisted something turns red.
+        _git(repo, "add", "leak.txt")
+    elif where == "unreachable":
+        # Nothing to change: the policy lives on `SHA^` and `PUSH_BEFORE` points nowhere.
+        _git(repo, "add", "leak.txt")
+    elif where == "base":
         # ⛔ THE CHANGE REPLACES THE POLICY. Without this the checkout's bytes ARE the base's bytes,
         # and every assertion below would also pass for an implementation that reads the policy out
         # of the working tree — the very bypass this test exists to prevent.
@@ -442,6 +483,20 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
     _git(repo, "commit", "-qm", "two")
     head = _git(repo, "rev-parse", "HEAD")
 
+    if where == "unreachable":
+        # A force-push: `before` is an object this clone does not have, so the step must fall back
+        # to the pushed commit's parent — and it must clear `base_rev` to get there.
+        return _scan_once(
+            tmp_path, repo,
+            env={
+                "EVENT_NAME": "push",
+                "PR_BASE": "",
+                "PR_HEAD": "",
+                "PUSH_BEFORE": "0" * 40,
+                "SHA": head,
+            },
+            policy_log=tmp_path / "gitleaks.policy",
+        )
     return _scan_once(
         tmp_path, repo,
         env={"EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head, "PUSH_BEFORE": "", "SHA": head},
@@ -468,7 +523,7 @@ def _run_scan_with_suppression(tmp_path: Path, *, carrier: str) -> tuple[
     _git(repo, "add", "a.txt")
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
-    leak = "AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU"
+    leak = AWS_FIXTURE
     # The second commit is the change: it ships the secret AND the suppression for it.
     (repo / "leak.txt").write_text(f"{leak}\n", encoding="utf-8")
     _git(repo, "add", "leak.txt")
@@ -543,6 +598,7 @@ def _scan_once(
             "STUB_POLICY": str(policy_log),
             "RUNNER_TEMP": str(runner_temp),
             "ALLOWLIST_NAME": ALLOWLIST_NAME,
+            "IGNORE_NAME": IGNORE_NAME,
             **env,
         },
     )
@@ -627,6 +683,66 @@ def test_the_scan_never_takes_its_policy_from_the_change_it_scans(tmp_path: Path
         "`base_rev` in that degrade, as the unreachable-`before` arm already does")
 
 
+def test_neither_the_ignore_file_nor_the_diff_can_be_read_from_the_change(
+    tmp_path: Path,
+) -> None:
+    """The policy has THREE channels, and closing one does not close the others.
+
+    `.gitleaks.toml` was the first (closed in the previous round). The other two are silent:
+    `.gitleaksignore` drops a finding by fingerprint, and a `.gitattributes` `binary`/`-diff`
+    marker makes `git log -p` emit no hunk at all, so the file is never read. Both are reachable
+    by the change being scanned, and both were measured GREEN on the pinned binary before this
+    test existed — a real AWS key, `no leaks found`, rc=0. The stub cannot detect a secret, so
+    these assertions are on the recorded STATE the step left behind (which is the mechanism that
+    made it green, and the only thing pytest can observe hermetically); the real-binary rendering
+    is in the PR's measurement table.
+    """
+    # 1. A change that ships its own `.gitleaksignore` naming its own leak cannot silence it.
+    _proc, policy, _repo, runner_temp = _run_scan_with_config(tmp_path / "smuggle", where="head-ignore")
+    assert "checkout_ignore=absent" in policy, (
+        "the checkout's `.gitleaksignore` was still in place while gitleaks ran, so the change "
+        "that added it could suppress the finding that should fail it"
+    )
+    assert (runner_temp / "checked-out.gitleaksignore").exists(), (
+        "the checkout's ignore file was not moved aside"
+    )
+    inherited = runner_temp / ".gitleaksignore"
+    assert inherited.read_text(encoding="utf-8") == BASE_IGNORE, (
+        "the ignore file consulted during the scan is not the BASE's: a smuggled entry reached it"
+    )
+    # The ignore DIRECTORY is named explicitly, because `-i` alone does not stop gitleaks reading
+    # `<source>/.gitleaksignore` (`cmd/root.go:317`).
+    assert "--gitleaks-ignore-path" in (tmp_path / "smuggle" / "gitleaks.argv").read_text(
+        encoding="utf-8"
+    )
+
+    # 2. The repo's own pre-existing policy is still honoured — the fix must not turn every
+    #    repo that ever allowlisted a fixture red.
+    _proc, policy, _repo, runner_temp = _run_scan_with_config(tmp_path / "honour", where="base-ignore")
+    assert "checkout_ignore=absent" in policy
+    assert BASE_IGNORE in (runner_temp / ".gitleaksignore").read_text(encoding="utf-8"), (
+        "the base's `.gitleaksignore` was not carried over, so a repo's landed policy is ignored"
+    )
+
+    # 3. `.gitattributes` cannot hide the diff: `--text` is what forces git to emit hunks for a
+    #    file the change marked binary. Without it the leak is never read and the scan is green.
+    argv = (tmp_path / "honour" / "gitleaks.argv").read_text(encoding="utf-8")
+    assert "--text" in argv, (
+        "gitleaks shells `git log -p` without `--text`, so a `.gitattributes` `binary` marker in "
+        "the change suppresses its own hunks"
+    )
+
+    # 4. The unreachable-`before` arm must ALSO clear `base_rev`. Without it the `${SHA}^` fallback
+    #    is never reached and the repo policy silently degrades to gitleaks' defaults (the rewind
+    #    arm's sibling line is pinned by the policy test; this one is pinned here).
+    _proc, policy, _repo, runner_temp = _run_scan_with_config(tmp_path / "gone", where="unreachable")
+    assert "policy=NONE" not in policy, (
+        "with `before` unresolvable the scan fell back to gitleaks' built-in defaults instead of "
+        "the pushed commit's parent policy"
+    )
+    assert (runner_temp / "gitleaks.toml").read_text(encoding="utf-8") == BASE_CONFIG
+
+
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)
 def test_the_scan_step_reports_only_what_it_actually_scanned(
     tmp_path: Path, case: dict, expect: dict
@@ -645,12 +761,12 @@ def test_the_scan_step_reports_only_what_it_actually_scanned(
         assert " git " in f" {argv[0]} ", argv[0]
     if expect["range_"] == "change":
         # The CHANGE range, not a full history.
-        assert f"--log-opts={first}..{second}" in argv[0], argv[0]
+        assert f"--log-opts=--text {first}..{second}" in argv[0], argv[0]
     elif expect["range_"] == "tip":
-        assert f"--log-opts=-1 {second}" in argv[0], argv[0]
+        assert f"--log-opts=--text -1 {second}" in argv[0], argv[0]
     elif expect["range_"] == "tip-first":
         # The REWIND form: the pushed commit is the ANCESTOR, so the tip scan must name it.
-        assert f"--log-opts=-1 {first}" in argv[0], argv[0]
+        assert f"--log-opts=--text -1 {first}" in argv[0], argv[0]
 
 
 # ── the `S` band: every selected id exists, is live, and fires ────────────────────────────
@@ -1303,9 +1419,11 @@ def test_the_scan_never_takes_its_suppressions_from_the_change_it_scans(tmp_path
     Two properties are graded, and they are different properties:
       * the IGNORE FILE must be neutralised for the run — moved out of the checkout, with the
         ignore path pointed somewhere the change cannot write, so the file cannot be honoured;
-      * the INLINE FORM must be REFUSED when the scanned commits ADD one. Refusing every
-        `gitleaks:allow` repo-wide would false-block a change that merely moves a line carrying a
-        legitimate one, which is why the rule is range-scoped rather than unconditional.
+      * the INLINE FORM must carry NO WEIGHT. It is neutralised by `--ignore-gitleaks-allow`, not
+        by a textual rule over the added diff lines: such a rule cannot tell a suppression from
+        prose that names one, so it reds every change that documents the mechanism (SECURITY.md's
+        own advice, and this file) — a false block in place of a bypass. The flag closes the
+        bypass and has no such failure mode.
     """
     # 1. THE IGNORE-FILE ATTACK.
     proc, argv, repo = _run_scan_with_suppression(tmp_path / "ignore", carrier="ignore-file")
@@ -1321,13 +1439,11 @@ def test_the_scan_never_takes_its_suppressions_from_the_change_it_scans(tmp_path
         "the scan honours inline `gitleaks:allow` comments unless `--ignore-gitleaks-allow` is "
         f"passed, so a change can ship a secret marked allowed. argv: {argv!r}")
 
-    # 2. THE INLINE-COMMENT ATTACK: refused, and refused BEFORE the scanner runs.
+    # 2. THE INLINE-COMMENT ATTACK: the marker is inert, so the leak is still reported. The probe
+    #    is the FLAG on the real invocation — a change that also edits the step's flags is a
+    #    different attack, and the range-scoped scan already refuses to run without the count.
     proc, argv, _ = _run_scan_with_suppression(tmp_path / "allow", carrier="allow-comment")
-    assert proc.returncode != 0, (
-        "a change that ADDS a `gitleaks:allow` comment was accepted — that is the inline form of "
-        f"the same bypass. stdout:\n{proc.stdout}")
-    assert "gitleaks:allow" in proc.stdout, (
-        f"the refusal did not name the suppression it found:\n{proc.stdout}")
-    assert not argv, (
-        "gitleaks still ran over a change that carries an added `gitleaks:allow` comment — the "
-        f"refusal must happen before the scan. argv: {argv!r}")
+    flags = " ".join(argv)
+    assert "--ignore-gitleaks-allow" in flags, (
+        "the inline `gitleaks:allow` marker carries weight unless the flag is passed, so a change "
+        f"can ship a secret marked allowed. argv: {argv!r}")
