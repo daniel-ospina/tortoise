@@ -166,8 +166,11 @@ pattern).** Both dists carry the same version number at release
   (`src/mcp/shared/version.py`, `src/mcp/types.py`; read from the published sdist,
   since 1.30 is not installed in this tree), so a 3.x client negotiates with a 4.x
   server. What keeps the two honest is `mcp_client.py` — a module SHARED with the
-  client dist — choosing its `Auth` base and its `client_info` for the INSTALLED
-  fastmcp and refusing a pairing it cannot satisfy. The version is DECLARED once, in
+  client dist — deriving its `Auth` base from the installed `httpx2` (falling back
+  to `httpx`), VERIFYING that base against the fork the installed fastmcp's
+  transport binds, and refusing a pairing it cannot satisfy; `client_info` is an
+  unconditional `Implementation`, never a choice made for the installed fastmcp.
+  The version is DECLARED once, in
   each dist's `pyproject.toml`; the root's derived `uv.lock` / `requirements.txt`
   mirror it and are not a second declaration. `multi-ecosystem-groups` was evaluated as the way to
   make a cross-ecosystem bump structural and **deliberately NOT adopted** (#15307,

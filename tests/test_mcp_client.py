@@ -1944,14 +1944,16 @@ class TestFastmcpHttpxPairingGuard:
         class _WrongForkProvider(wrong_fork.Auth):
             """A provider of the fork the installed fastmcp does NOT validate.
 
-            It is a faithful stand-in: it carries `url` (the one attribute `_client()`
-            reads, when the transport is built) and the `sent`/`withheld` provenance
-            pair the credential refusals classify from (read later, not here). ⛔ The
-            guard raises BEFORE `url` is read, so those attributes are NOT what makes
-            this test meaningful — a provider carrying none of them still satisfies
-            every assertion below. They matter only if the guard is ever DELETED:
-            then the transport builds and the test fails as a clean DID-NOT-RAISE
-            instead of an `AttributeError` on the transport.
+            It is a faithful stand-in: it carries `url` and the `sent`/`withheld`
+            provenance pair the credential refusals are classified from.
+            ⛔ ONLY `url` IS LOAD-BEARING HERE, and the distinction is the whole point:
+            the guard raises BEFORE either is read, so a provider carrying none of them
+            still satisfies every assertion below. `url` matters only if the guard is
+            ever DELETED: then `StreamableHttpTransport(url=provider.url)` builds and the
+            test fails as a clean DID-NOT-RAISE instead of an `AttributeError`. `sent` and
+            `withheld` are read only during credential-failure classification
+            (`_raise_if_credential_was_missing`, `_mismatch`), which this test never
+            reaches — it never connects.
             """
 
             url = "http://127.0.0.1:9/mcp"
