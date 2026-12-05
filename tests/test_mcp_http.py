@@ -2552,31 +2552,26 @@ class TestToolCallAdmissionBoundary:
     hosted surface the SDK session starts ``Initialized`` (``stateless_http`` is
     on), so the "before initialization was complete" raise in the v2 request path
     (`mcp/server/runner.py`) cannot fire -- ``Connection.from_envelope`` sets
-    ``initialized`` there. The reported signature has THREE producers, all on that
-    path: (a) a ``pydantic.ValidationError`` raising -- from the params
-    validation OR from INSIDE a handler, both mapped to the opaque
-    ``-32602`` / ``data: ""`` by
-    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) an
-    exception escaping a request handler for a WELL-FORMED request that is
-    neither an ``MCPError`` nor a ``pydantic.ValidationError`` (both of those the
-    same mapping renders to this signature, so they are not instances of (b)),
-    which is why "no validator involved" does not make the signature
-    validator-owned. Arm (a)'s params leg is what these tests bound, end to end;
-    arm (b) is REPORTED rather than fixed (there is no member to name in it, and
-    the fix for it is the SDK's). On v1 arm (b) was measured to answer with this SAME
-    ``-32602`` / ``data: ""`` (an ``anyio.BrokenResourceError`` once the
-    session's incoming stream was already broken -- the SDK reporting an internal
-    failure as INVALID_PARAMS). ⛔ Arm (b) is UNMEASURED on mcp 2.3 **and its
-    wire form CHANGED**, so ``tortoise#15318`` must re-derive the NEW one rather
-    than look for this signature: measured on 2.3,
-    ``handler_exception_to_error_data`` returns ``None`` for anything that is
-    neither a ``pydantic.ValidationError`` nor an ``MCPError``, and the two
-    request-agnostic sites then answer differently from each other -- ``code=0``
-    from the legacy dispatcher, ``-32603`` ``INTERNAL_ERROR`` from
-    ``mcp/server/runner.py``. (An ``MCPError`` is a THIRD producer, and a plainly
-    measured one: it passes through with its own ``ErrorData``, unchanged between
-    v1 and v2, which is how a handler can still emit that signature with no
-    validator involved.) Its v1
+    ``initialized`` there. The reported signature has THREE arms on that path, and
+    only the first TWO can produce it on mcp 2.3: (a) a
+    ``pydantic.ValidationError`` -- raised by the params validation OR from
+    INSIDE a handler -- which ``handler_exception_to_error_data`` maps to the
+    opaque ``-32602`` / ``data: ""``; (b) an ``MCPError`` a handler raises,
+    which that same function passes through with its OWN ``ErrorData`` and which
+    can carry that signature, unchanged between v1 and v2 -- this is how a
+    handler emits the form with no params validator involved; and (c) any OTHER
+    exception escaping a request handler for a WELL-FORMED request, which on v1
+    WAS answered with this SAME ``-32602`` / ``data: ""`` (an
+    ``anyio.BrokenResourceError`` once the session's incoming stream was already
+    broken -- the SDK reporting an internal failure as INVALID_PARAMS) and on
+    2.3 is NOT: the mapping returns ``None`` for it, and the two request-agnostic
+    sites then answer differently from each other -- ``code=0`` from the legacy
+    dispatcher, ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``.
+    Arms (b) and (c) are REPORTED rather than fixed (there is no member to name
+    in either, and the fix is the SDK's). Arm (a)'s params leg is what these
+    tests bound, end to end. ⛔ Arm (c) is UNMEASURED on mcp 2.3 **and its wire
+    form CHANGED**, so ``tortoise#15318`` must re-derive the NEW one rather than
+    look for this signature. Its v1
     instrument was a ``ServerSession`` stream API v2 removed, so
     ``test_second_arm_of_the_signature_is_a_broken_incoming_stream`` skips until
     it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
