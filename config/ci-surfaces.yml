@@ -194,7 +194,7 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree: against
-# `origin/main` `0187bd57` the forward set difference is ONE pool member and ONE `durations`
+# `origin/main` `f1ab791f5c0e` the forward set difference is ONE pool member and ONE `durations`
 # key, both `tests/test_15316_migration_targets_declared.py` (#15316: the `MIGRATIONS`
 # target gate, registered on `core` because `tortoise/migrate_kinds.py` matches no
 # `SOURCE_PATTERN`, with a `durations` row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has
@@ -225,7 +225,7 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta moves a bin by +0.1 s and that reading is stated ONCE above. ⛔ THIS CLAUSE IS GRADED BY
+# delta; THIS delta moves a bin by +0.2 s and that reading is stated ONCE above. ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
@@ -310,8 +310,10 @@ version: 1
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
 # `#14916`'s one `api` row plus its four retirements are all `main`'s now.
 # ⛔ THE HEAD-DELTA IS STATED WITH THE REVISION IT WAS READ AGAINST, because these readings are all
-# true and only their BASES tell them apart. Against `origin/main` `189d8831` — the tip whose data
-# region below `fast_shards:` this block's rows came from — BOTH directions were `[]` when that
+# true and only their BASES tell them apart. Against `origin/main` `189d8831` — an earlier base this
+# resolution was taken against, whose data region below `fast_shards:` is NOT the one carried here
+# (that is `f1ab791f5c0e`'s, and the effect of the `#15330` step between them is stated in the
+# revision ledger below) — BOTH directions were `[]` when that
 # resolution was taken; the member pair this delta adds is stated in the head-delta clause above,
 # not here. Against `adab217981017`, the
 # `origin/main` tip this lane started from, the forward difference is TWO members —
@@ -9093,8 +9095,12 @@ surfaces:
   # #11679 wrong-empty). `tortoise/migrate_kinds.py` matches no SOURCE_PATTERN, so a
   # row-only diff falls through to this same `core` arm — the reason its two siblings
   # above are registered too. Pure: it loads the shipped pack registry and reads
-  # `MIGRATIONS`, builds no graph and touches no network, so it needs no database and
-  # runs UNCHANGED whether or not `TORTOISE_DB_URI` is set. ⛔ It is NOT in
+  # `MIGRATIONS`, builds no graph and touches no network, so it needs no database — but a
+  # URI-less DEFAULT run does NOT collect it: `tests/_embedded.py`'s session gate refuses
+  # one (`#1647` P4), measured `env -u TORTOISE_DB_URI pytest … -q` → `6 errors`. It
+  # therefore needs a lane that either sets `TORTOISE_DB_URI` (the `core` fast leg does)
+  # or opts into the carve-out, which is a lane-level flag and NOT membership of the
+  # `carve_out:` list below. ⛔ It is NOT in
   # `carve_out:` — membership there is an explicit list a test is ENROLLED in, never
   # something inferred from its purity (nothing in `tools/ci_selection.py` derives it) —
   # and it is NOT in `uri_requiring:` either, so the DOCKER FAST LEG (surface `core`, a
@@ -16894,6 +16900,13 @@ durations:
   # which is the same "a PR ADDS a case to a file it also weighs" rot that
   # `test_no_durations_row_states_a_stale_case_count` exists to grade. What the file
   # covers: pure registry reads — the shipped
+  # box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 pytest
+  # tests/test_15316_migration_targets_declared.py -q` → 6 passed in 3.81 s in the embedded
+  # carve-out lane. ⛔ The bare-`pytest` form of that quote is NOT reproducible: a URI-less
+  # DEFAULT run errors on the session gate, so the command must name the carve-out. ⛔ The
+  # CASE COUNT is deliberately not quoted as an input — this file gained a case in its own
+  # review rounds, which is exactly how a hand-written count re-stales
+  # (`tools/ci_selection.py --integrity` is the authority). What the file covers: pure registry reads — the shipped
   # pack vocabulary, `read_filter_kinds`, the packs' own axis declarations and
   # `MIGRATIONS`; no graph, no network, no model. `tools/ci_timing.py --refresh-durations`
   # replaces this from junit once a push-to-main sweep includes the file.
