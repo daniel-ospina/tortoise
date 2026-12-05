@@ -51405,12 +51405,10 @@ def _lock_status_block(cfg) -> dict | None:
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
         # #15352: the exception text used to carry the bucket name, the CF account id
-        # and the failing route, and `_check_internal` is NOT the last hop: the DR
-        # driver publishes this field into a PUBLIC GitHub issue
-        # (.github/scripts/registry-cron.sh:180). The account id and bucket are removed
-        # at the SOURCE now (hosted_backup.py raises with CF error codes only), because
-        # neither `redact_error` nor the bash `redact()` strips either one; this scrub
-        # is the second layer, not the fix.
+        # and the failing route. THIS field's only sink is the internal-key-gated response
+        # (the DR driver reads `.storage_error`/`.config_error`/`.last_sweep`, never this
+        # `detail`), so the scrub here is the second layer. The guarantee is upstream:
+        # `hosted_backup.py` no longer raises with Cloudflare's payload at all.
         out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
@@ -52635,12 +52633,10 @@ async def backups_verify_lock(request: Request):
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
         # #15352: the exception text used to carry the bucket name, the CF account id
-        # and the failing route, and `_check_internal` is NOT the last hop: the DR
-        # driver publishes this field into a PUBLIC GitHub issue
-        # (.github/scripts/registry-cron.sh:180). The account id and bucket are removed
-        # at the SOURCE now (hosted_backup.py raises with CF error codes only), because
-        # neither `redact_error` nor the bash `redact()` strips either one; this scrub
-        # is the second layer, not the fix.
+        # and the failing route. THIS field's only sink is the internal-key-gated response
+        # (the DR driver reads `.storage_error`/`.config_error`/`.last_sweep`, never this
+        # `detail`), so the scrub here is the second layer. The guarantee is upstream:
+        # `hosted_backup.py` no longer raises with Cloudflare's payload at all.
         out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
@@ -52657,13 +52653,21 @@ async def backups_status(request: Request):
         cfg = load_config()
     except ConfigError as e:
         cfg = None
-        # #15352: a ConfigError names the env var it wanted, and often the value
-        # shape it found — and this field is NOT operator-only: the DR driver reads
-        # `/status.config_error` and files it into a PUBLIC GitHub issue
-        # (.github/scripts/registry-cron.sh:180,1874), where a repo-wide secret scan
-        # would then see it. So the boundary is public, and the text is scrubbed for a
-        # public sink. `redact_paths=False` keeps the one field an incident exists to
-        # carry (which key/file failed); the query-string credential rule still applies.
+        # #15352: a ConfigError names the env var it wanted, and often the value shape it
+        # found. This field is NOT internal-only: the DR driver reads
+        # `/status.config_error`, scrubs it with its own `redact`, and puts it in the BODY of
+        # a public GitHub issue (`SWEEP_CONFIG_ERROR`, in `.github/scripts/registry-cron.sh`
+        # — its `file_alert`; the Telegram message for that alert carries only the issue
+        # title and number, not this text). `redact` strips a 32-hex account id only
+        # incidentally, through its generic 20+-character token rule, and leaves a bare short
+        # bucket name, so it is not a guarantee. Hence the scrub HERE, at the boundary the
+        # text is actually published from. `redact_paths=False` keeps the field an incident
+        # exists to carry (which key/file failed); the query-string credential rule and the
+        # vendor-token table still apply.
+        #
+        # ⛔ NO LINE NUMBERS IN THESE COMMENTS, deliberately: three review rounds in a row
+        # found a cited `:NNNN` that the next commit had already invalidated. Name the file
+        # and the thing it does; a line number is a defect waiting for the next diff.
         config_error = redact_for_publication(str(e), redact_paths=False)
     try:
         storage = _backup_storage()

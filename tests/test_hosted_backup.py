@@ -2910,10 +2910,9 @@ def test_fetch_lock_rules_failure_modes(monkeypatch):
 
     # ⛔ THE PAYLOAD IS NOT ECHOED (#15352). Cloudflare's own error text names the route it
     # failed on — `/accounts/<account_id>/r2/buckets/<bucket>/lock` — so raising with it puts
-    # the account id and the bucket name into a string that reaches `/v1/internal/backups/verify`
-    # and, via the DR driver, a PUBLIC GitHub issue. Measured: neither `security.redact_error`
-    # nor the bash `redact()` strips either shape, so no downstream scrub can be relied on.
-    # Pinned at the SOURCE because that is the only place the guarantee can hold.
+    # both identifiers into the exception string. `security.redact_error` does NOT strip
+    # either one (measured: the route survives verbatim), so it is pinned at the SOURCE,
+    # which is the only place a guarantee can be made.
     account_id = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
     bucket = "premise-dr-prod"
     monkeypatch.setattr(
