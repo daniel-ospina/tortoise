@@ -2576,8 +2576,8 @@ class TestToolCallAdmissionBoundary:
     Arms (b) and (c) are REPORTED rather than fixed (there is no member to name
     in either, and the fix is the SDK's). Arm (a)'s params leg is what these
     tests bound, end to end. ⛔ Arm (c)'s REACHABILITY is UNMEASURED on mcp 2.3;
-    its wire form is DERIVED above, so ``tortoise#15318`` must re-derive the NEW one rather than
-    look for this signature. Its v1 instrument was a ``ServerSession`` stream API
+    its wire form is READ FROM THE MAPPING'S SOURCE there, not executed, so
+    ``tortoise#15318`` must MEASURE the arm rather than look for this signature. Its v1 instrument was a ``ServerSession`` stream API
     v2 removed, so ``test_second_arm_of_the_signature_is_a_broken_incoming_stream``
     -- a name that predates this census; it measures arm (c) -- skips until
     it is re-derived (tortoise#15318). The claim stands in ``mcp_server``; only
@@ -2761,7 +2761,7 @@ class TestToolCallAdmissionBoundary:
 
         from tortoise.mcp_server import _tools_call_rejection
 
-        caplog.set_level(logging.ERROR)  # the SDK logs a 30-error dump per reject
+        caplog.set_level(logging.ERROR)  # 2.3.0 logs nothing on this path; kept as insurance
         cheap = self.CHEAP_TOOL
         shapes = [
             self.ISSUE_REQUEST,  # #3656's request: admitted (no tool dispatch)
@@ -2842,8 +2842,11 @@ class TestToolCallAdmissionBoundary:
 
         from tortoise.mcp_server import _tools_call_rejection
 
-        # The SDK logs a 30-error dump here; keep the test output readable
-        # without a process-wide logging switch (caplog restores the level).
+        # ⛔ NOT a "30-error dump": on 2.3.0 this path logs NOTHING — both mapping
+        # call sites skip their ``logger.exception`` (see the module comment's
+        # consequence #1) — so the level is set only as insurance against a future
+        # SDK logger flooding the output, without a process-wide logging switch
+        # (caplog restores the level).
         caplog.set_level(logging.CRITICAL)
         raw = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                "params": {"name": self.CHEAP_TOOL, "arguments": {}}}
