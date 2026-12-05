@@ -108,23 +108,23 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 | Distribution | Dependencies |
 |---|---|
 | `tortoise-graph` (server) | fastapi, httpx, uvicorn, numpy, scipy, falkordb, falkordblite, pyyaml, fastmcp, prometheus-client, posthog (+ extras) |
-| `tortoise-client` (client) | `fastmcp-slim[client]==3.4.10`, `httpx>=0.27` |
+| `tortoise-client` (client) | `fastmcp-slim[client]` (this dist's own pin — not required to equal the server's), `httpx>=0.27` |
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
   by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
   string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
-  fastapi/numpy/scipy/falkordb. The pin is DELIBERATELY NOT the server's:
-  `tortoise-graph` moved to `fastmcp==4.2.6` / `mcp==2.3.0` in the
-  `mcp-server-stack` bump (#15311) and this dist stays on the fastmcp 3.x line
-  (`==3.4.10`, whose `mcp` is 1.30), so the two pins no longer agree and
-  "lockstep" must not be read into them. Interop is a PROTOCOL question and it
-  holds: `mcp` 2.3.0's `HANDSHAKE_PROTOCOL_VERSIONS`
+  fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:
+  `tortoise-graph` moved to fastmcp 4 / `mcp` 2 in the `mcp-server-stack` bump
+  (#15311) and this dist followed it in #15310, so the two agree today — that is
+  the batch, not a rule, and "lockstep" must not be read into them. Interop is a
+  PROTOCOL question and it holds: `mcp` 2.3.0's `HANDSHAKE_PROTOCOL_VERSIONS`
   (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) still carries the
-  version `mcp` 1.30 speaks, so the two majors negotiate. `mcp_client.py` is
-  SHARED with this dist, so its `Auth` base and its `client_info` are chosen for
-  the INSTALLED fastmcp and `_client()` refuses a pairing it cannot satisfy.
+  version `mcp` 1.30 speaks, so a 3.x client negotiates with a 4.x server.
+  `mcp_client.py` is SHARED with this dist, so its `Auth` base and its
+  `client_info` are chosen for the INSTALLED fastmcp and `_client()` refuses a
+  pairing it cannot satisfy.
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
