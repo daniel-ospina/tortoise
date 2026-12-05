@@ -11855,10 +11855,11 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # line to its requirement, pip IGNORES a detached one (and aborts in
 # `--require-hashes` mode), so the binding IS compared — including the three
 # shapes that break it without changing a visible character of the pin: a
-# trailing space AFTER the `\`, a blank line inside the chain, and a column-0
-# comment inside it (the last two are stripped by the gate, so only this guard
-# can see the detachment); (4) HASH-LINE MULTIPLICITY — a duplicated `--hash=`
-# line is collapsed by the `frozenset`. All of those are cosmetic for pip — none changes what
+# trailing space AFTER the `\` (pip then cannot parse the requirement at all),
+# a blank line inside the chain, and a column-0 comment inside it (for the last
+# one only this guard can see WHY the chain broke — the gate drops the comment,
+# and reds only on the line diff); (4) HASH-LINE MULTIPLICITY — a duplicated
+# `--hash=` line is collapsed by the `frozenset`. All of those are cosmetic for pip — none changes what
 # is installed or from where — and the pinned gate still compares them. (A
 # duplicated PIN line IS compared: each pin line is its own entry, so a
 # duplicate name — uv's universal resolution — cannot be collapsed either.) The
@@ -11907,9 +11908,12 @@ def _logical_lines(text: str) -> list[str]:
     r"""The LOGICAL lines pip builds — the joining rules from `req_file.py`.
 
     A raw line CONTINUES while it ends with `\` on the RAW text (so a trailing
-    space after the `\` breaks the join) and is not a comment; a blank line, a
-    column-0 comment and a `^\.$` line are stripped by the GATE, but they still
-    TERMINATE a chain, so they are consumed here rather than dropped.
+    space after the `\` breaks the join) and is not a comment. Three shapes are
+    consumed here WITHOUT being compared, for two different reasons: a column-0
+    comment and a `^\.$` line are dropped by the gate too (its `^#`/`^\.$` grep),
+    while a BLANK line is dropped ONLY HERE — the gate keeps and diffs it (that
+    is residual (2) above). All three TERMINATE a chain in pip, so none of them
+    may be skipped without also closing the join.
 
     Modelling the join is what makes this guard's answer pip's answer: the `\`
     is how a `--hash=` (or `--config-settings`) line BINDS to its requirement,
@@ -12247,8 +12251,9 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "aaa==1.0.0 \\ \n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "hashes=[]",
-            "a trailing space after the continuation breaks pip's join, so the "
-            "hash detaches and is ignored (`--require-hashes` then aborts)",
+            r"a trailing space after the continuation leaves the `\` inside the "
+            r"requirement token, so pip rejects the requirement outright "
+            r"(`Invalid requirement: '…\'`) — a harder failure than a detached hash",
             id="trailing-space-after-continuation-is-drift",
         ),
         pytest.param(
@@ -12259,7 +12264,8 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "hashes=[]",
             "a BLANK line inside a hash chain terminates pip's join, so the hash "
-            "is detached (the gate strips the blank line and never sees why)",
+            "is detached and ignored; the gate reds on the blank line but not on "
+            "the detachment",
             id="blank-line-inside-a-chain-is-drift",
         ),
         pytest.param(
