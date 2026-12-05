@@ -125,10 +125,10 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("infrastructure", "dev:infrastructure",          "object"),
     # `deployment` is a CORE event kind (ONTOLOGY §5); dev no longer declares it
     # as an objectKind (#7848), so there is no pack form to migrate a legacy
-    # `objectKind: deployment` to. Such nodes are LEFT AS-IS — a row here could
-    # only set `objectKind` to another Object kind, which would mislabel a
-    # build/deploy event as an entity. Canonical form is `:Event
-    # {eventKind:'deployment'}` — an OBJECT→EVENT move, which #15336 names by itself.
+    # `objectKind: deployment` (bare) to — and `dev:deployment`, the pre-PR row's
+    # output. Such nodes are LEFT AS-IS: a row could only set `objectKind` to
+    # another Object kind, mislabelling a build/deploy event as an entity. Canonical
+    # form is `:Event {eventKind:'deployment'}` — an OBJECT→EVENT move; #15336 owns it.
     # `indicator` is the #7860 promotion's other end: it is a CORE Object kind
     # (ONTOLOGY §5) and `dev` may no longer declare it — the pack keeps only the
     # subclass `doraMetric: indicator`. So `dev:indicator` is a spelling NO
