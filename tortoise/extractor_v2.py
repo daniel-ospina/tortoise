@@ -3394,9 +3394,10 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     not read it: it asks for ``_POINT_PRIOR_WINDOW`` (40) whatever the caller
     passes, because its question is "is this CLAIM already here" over whole
     sentences, where a 3-row window returned the true prior in 3 of 30 measured
-    cases (#14691). A caller passing ``limit=1`` therefore gets 40 point rows;
-    the returned point list is cut by the renderer (``_render_search_results``),
-    not here.
+    cases (#14691). A caller passing ``limit=1`` therefore gets 40 point rows.
+    The RETURNED list is the uncut, query-major UNION (it is what
+    ``classify_consolidation`` adjudicates against); only the RENDER of it is
+    capped, by ``_render_search_results`` → ``_round_robin_points``.
 
     Returns:
         {"mode": str, "degraded": bool, "reason": str|None,
@@ -3823,6 +3824,20 @@ def _round_robin_points(search: dict, cap: int = 40) -> list[dict]:
         if not advanced:
             break
         depth += 1
+    # A row present in ``points`` but in NO group would otherwise be dropped —
+    # and this render is reachable with a caller-supplied ``search``
+    # (``render_s4_prompt``), not only from ``search_graph``'s two-together
+    # construction. The docstring's promise is that the render never refuses to
+    # show rows it has, so sweep the remainder in query-major order.
+    if len(out) < cap:
+        for row in points:
+            rid = str(row.get("id"))
+            if rid in seen:
+                continue
+            seen.add(rid)
+            out.append(row)
+            if len(out) >= cap:
+                break
     return out
 
 

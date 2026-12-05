@@ -34,7 +34,8 @@ ingest receipt, the score, and `claim-priors.json` — the decomposition produce
    below is a LOWER BOUND, and no after/before count difference is used as evidence for the change.**
 2. **The after side was not re-run clean.** The re-run was attempted on a third fresh graph
    (`xv14691_noise_fix2`) and **all twelve captures failed identically at the model call**
-   (`llm.calls:1`, `prompt_tokens:0`, `failed_chunks:1`). The cause was diagnosed, not worked around:
+   (`llm.calls:1`, `prompt_tokens:0`, `failed_chunks:1` — from that run's own output, **not committed
+here**: the failed run left no artifact in this bundle). The cause was diagnosed, not worked around:
    the only `DEEPSEEK_API_KEY` on this host is the **literal placeholder** in
    `~/.pi/agent/models.json` (`curl` → `HTTP 401 authentication_error`, *"Your api key: ****_KEY is
    invalid"*), and the credential the first after run used was in that lane's shell environment, not
@@ -113,8 +114,9 @@ shows the prior was **not in the candidate set the classifier saw**:
    **union** of the point queries that ran, so the classifier-facing recall is **≥** this column on that
    axis. Nobody measured the union; this column is not it.
 2. **The point leg is starved, and that is a second cause the window cannot reach.** The derived queries
-   are iterated `object → event → point` (iterated at `extractor_v2.py:3465`, dict order declared at `:2872`), the
-   budget is `max_queries` (15) and the loop `break`s on exhaustion (`:3467`) — so the point leg only
+   are iterated `object → event → point` (dict order declared in `_derive_queries`; `search_graph`'s
+   `for entity_type, qs in queries` loop is where it is spent), the budget is `max_queries` (15) and
+   the loop `break`s on the `q_run >= budget` guard — so the point leg only
    ever gets the *remainder* of the budget. Measured in the artifact: **`queries_run` is 15 in all
    twelve captures**, i.e. the ceiling was hit every time. For any claim whose own prior query never
    ran, no window width helps: 3 rows and 40 rows both return nothing. How many point queries actually
@@ -127,8 +129,10 @@ This is a *deterministic* property: the same receipt text, the same graph, the s
 ⛔ The probe's call shape was CORRECTED after review cycle 3, which caught that it had been issuing a bare
 `_tortoise_fts_query(q, limit=w)` — no echo exclusion, selection not disabled — i.e. a *different
 ranking* than the leg. Re-derived under the exact shape, `before/claim-priors.json` and
-`after/claim-priors.json` are **byte-identical to the previous run** (same sha256), so the table above is
-unchanged and now measures the query the capture actually issues. The echo omission had biased the
+`after/claim-priors.json` **reproduced the same numbers exactly** (3/6/19/27 and 1/8/14/19, unchanged),
+so the table above is unchanged and now measures the query the capture actually issues. (The
+byte-identity was observed in the lane; only the re-derived files are committed, so it is not
+independently checkable from the tree.) The echo omission had biased the
 column *low*; the correct shape did not move a single case on this corpus.
 
 The NOOP/ATTACH_SOURCE ladder (`#14912`) was therefore adjudicating a claim against a candidate set
@@ -141,9 +145,10 @@ the graph.
 
 - `tortoise/extractor_v2.py`: **`_POINT_PRIOR_WINDOW = 40`**, applied to the point leg in
   `search_graph` only (`leg_limit`); the entity and event legs keep the caller's `limit`.
-- 40 is not a new number: `_render_search_results` already truncates the points section at `[:40]`
-  (`extractor_v2.py:3781`), so the S4 prompt cannot grow past a window it already declares, and rows
-  above 40 are provably never rendered there.
+- 40 is not a new number: the render's cap was already 40 (`_render_search_results` applied
+  `points[:40]` before this change; it is now `_round_robin_points`'s `cap` default, still 40), so the
+  S4 prompt cannot grow past a window it already declares, and rows above 40 are provably never
+  rendered there.
 - Comments beside the pin (§2) record *why* the boundary is not touched, so the next lane does not
   re-derive it. Nothing marks a prior attempt as reverted in this branch: the code change is one commit
   (plus three review-fix commits), and the reverted attempts exist only in this lane's history, not in
