@@ -1909,10 +1909,10 @@ for i in $(seq 1 "$COUNT"); do
   # as: the serving listener could no longer write `_work`/`_diag` (jobs fail), and the next
   # (re)start would run `ExecStartPre` as that old user against a `ci-runner`-owned tree — the
   # `mkdir`/`find` above would fail and the unit would not start at all. So ownership moves only
-  # where the unit does not exist yet (it is installed as $SERVICE_USER just below) or already runs
-  # as $SERVICE_USER. On a MISMATCHED box ownership, the `_work` mode and the unit's `User=` are
-  # reported and left alone (they migrate in runbook step 3) — but NOT the drop-in: see below.
-  # A scheduled pass MUST NOT cause an outage, while a rewritten drop-in is not an outage at all.
+  # where the unit does not exist yet (installed as $SERVICE_USER below) or already runs as it. On a
+  # MISMATCHED box `User=`, ownership AND the `_work` mode are all REPORTED and left alone (runbook
+  # step 3 migrates them) — but NOT the drop-in: see below. That rewrite restarts nothing, though
+  # `daemon-reload` applies `MemoryMax=` LIVE (§The unit's survival drop-in), so only a DEFAULT above the worst case stays outage-free.
   unit_name="$(unit_for "$name")"
   unit_path="$UNIT_DIR/$unit_name"
   cur_user="$(systemctl show -p User --value "$unit_name" 2>/dev/null || true)"
@@ -1942,7 +1942,7 @@ for i in $(seq 1 "$COUNT"); do
     ( cd "$d" && sudo ./svc.sh install "$SERVICE_USER" ) || die "svc.sh install failed for $name" 3
   else
     if [ -z "$cur_user" ] || [ "$cur_user" != "$SERVICE_USER" ]; then
-      say "WARNING: $unit_name already exists and its systemd User= is '${cur_user:-<none reported — unit not loaded>}', not '$SERVICE_USER'. Nothing was re-pointed AND the directory's ownership was left with '${cur_user:-whoever it is}': handing $d to '$SERVICE_USER' while the unit still runs as another account would break the jobs it is serving and its next start. This installer is also run on a schedule (runner_autoscale.py), so a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo chown -R $SERVICE_USER:$SERVICE_USER $d && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
+      say "WARNING: $unit_name already exists and its systemd User= is '${cur_user:-<none reported — unit not loaded>}', not '$SERVICE_USER'. Nothing was re-pointed: the unit's User= stands, the directory's ownership was left with '${cur_user:-whoever it is}', and $d/_work's mode was NOT tightened to 0700 (neither can be applied while the unit runs as another account): handing $d to '$SERVICE_USER' while the unit still runs as another account would break the jobs it is serving and its next start. This installer is also run on a schedule (runner_autoscale.py), so a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo chown -R $SERVICE_USER:$SERVICE_USER $d && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
     fi
   fi
   # ⛔ THE DROP-IN IS WRITTEN HERE — AFTER the install guard's `fi` and BEFORE `svc.sh start`, so it

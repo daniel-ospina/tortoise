@@ -7934,6 +7934,17 @@ def test_an_existing_units_identity_is_reported_and_never_retro_fitted(tmp_path:
     assert "the-old-login-user" in r.stderr and "svc.sh uninstall" in r.stderr, (
         f"the mismatch must be REPORTED with the migration commands, not silently accepted: {r.stderr}"
     )
+    # ⛔ AND THE `_work` MODE IS ONE OF THE THINGS THAT IS *REPORTED*, because the runbook sells it as
+    # the isolation property (0700: writable by the service user and nobody else) and tells the
+    # operator that a scheduled pass will TELL them it was left alone rather than migrate it. The
+    # mode is skipped on this branch (`chmod` is in the matched-only arm above), so if the warning
+    # stops naming it the operator is told nothing and has no reason to check — which is exactly how
+    # a box keeps an `_work` at 0755 while the runbook says every pooled box is at 0700. Measured:
+    # deleting the clause from the installer's WARNING left this whole suite green before this arm.
+    assert "_work" in r.stderr and "0700" in r.stderr, (
+        "the mismatch warning must name the `_work` mode it did NOT tighten — the runbook tells the "
+        f"operator this pass reports it: {r.stderr}"
+    )
 
     log = (tmp_path / "sudo.log").read_text()
     for forbidden in ("svc.sh install", "svc.sh uninstall", "svc.sh stop", "systemctl restart", "chown"):
