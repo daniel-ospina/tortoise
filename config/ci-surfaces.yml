@@ -136,12 +136,13 @@ version: 1
 # member) and RETIRES NOTHING. That is TRUE of the lane that wrote it (#15136) and FALSE on this
 # tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
 # can measure attributes it to this change. ⛔ The row `#15135` landed on `main` — the `#13989`
-# arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
-# head's manifest contribution is NONE, stated ONCE in the head-delta paragraph below: the `core`
-# registration this lane once added is `main`'s since `#15198` (`ea5ba926f28a`), and nothing in
-# `durations` moves — the two rows an earlier cut credited here belong to
+# arming measurement's pins — is not this lane's either, and it is on both sides of this fold. ⛔ NONE
+# OF THOSE IS THIS DELTA'S, and the claim is about THEM, not about this head: the `core`
+# registration this lane once added is `main`'s since `#15198` (`ea5ba926f28a`), and the two rows an
+# earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
-# surface rows only).
+# surface rows only). THIS head's own contribution is stated ONCE in the head-delta paragraph
+# below, and it is not restated in this sentence — that is the whole point of pointing at it.
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -153,8 +154,11 @@ version: 1
 # registrations, ONE pool member each, because the pool is a SET — and each taking its `durations`
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
-# paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# NONE, and it is stated ONCE, there: both set differences are empty and no `durations` row moves.
+# paragraph below names them, so they are not re-enumerated here. ⛔ THE SENTENCE THAT STOOD HERE —
+# "the delta THIS head carries is NONE", both set differences empty and no `durations` row moving —
+# is `main`'s own text describing THE HEAD IT WAS MEASURED AT, and it is FALSE from the moment a
+# later commit on this branch registers a row: the head-delta paragraph below is the ONE statement
+# of what this delta is, and this fold does not restate it.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -621,10 +625,11 @@ version: 1
 # `durations` rewrite on either side moves no member of the pool. ⛔ THE IDENTICAL-TO-`main` CLAIM
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
-# where a lane that registered a row carried it. On THIS head the per-key reading is the EQUAL
-# one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`), so the pool
-# difference IS empty; it is stated once, in the head-delta paragraph above, and is
-# deliberately not restated here — which is precisely why the word is the defect, since the same
+# where a lane that registered a row carried it. On the per-key reading this note is about, the
+# answer is the EQUAL one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now
+# (`#15198`) — which is a fact about THAT key and says nothing about the pool: the head-delta
+# paragraph above states this head's difference once, and this note does
+# not restate it — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next, and this head is the TRUE one for a third,
 # independent reason (a landing took the row). It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,

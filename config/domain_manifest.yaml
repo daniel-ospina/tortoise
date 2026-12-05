@@ -121,7 +121,12 @@ domains:
     #      graph queried without them read EMPTY, which is why they are listed.
     #      ⛔ Do NOT delete this row on the strength of #15157/#15316 having moved
     #      the rows: that would reintroduce exactly that wrong-empty for every
-    #      graph migrated before them.
+    #      graph migrated before them. The five `product-strategy:<k>` point
+    #      spellings above are GRADED — `tests/test_memory_orchestrator.py::
+    #      test_domain_template_arms_cover_every_stored_spelling` part 3 names them
+    #      literally, because no live `MIGRATIONS` row produces a
+    #      `product-strategy:<k>` POINT target any more (#15316 review P2: the
+    #      retirement had left this note, and the arm it protects, unenforced).
     #   3. POST-PROMOTION OBJECTS — `objectKind`, which is what the four S11 kinds
     #      are now (#15147 S11; `requirement` since #7848). The extractor renders
     #      the namespaced form (`core:workflow`, `product-strategy:<k>`) verbatim,

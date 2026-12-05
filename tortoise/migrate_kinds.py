@@ -17,7 +17,9 @@ Two passes, in this order (the order is load-bearing):
    named for. "Namespaced" is either a pack (`dev:epic`) or ``core:``
    (`core:indicator`): `core` is a reserved namespace, not a pack, so a row whose
    canonical form is a CORE spelling retargets to it rather than inventing a pack
-   form no declaration produces (#15316).
+   form no declaration produces (#15316). Most rows re-type a BARE core spelling;
+   a REPAIR row's `old` is instead a NAMESPACED phantom an earlier release of
+   this tool wrote (`dev:indicator`), which is the second shape the column holds.
 
 Usage:
     python3 tortoise/migrate_kinds.py
@@ -102,7 +104,11 @@ ENTITY_LABELS: dict[str, tuple[str, str]] = {
     "source":   ("Source",   "sourceKind"),
 }
 
-# Migration entries: old core kind → (new NAMESPACED kind — pack or `core:` —, entity_type)
+# Migration entries: old spelling → (new NAMESPACED kind — pack or `core:` —, entity_type).
+# The `old` is a BARE core kind for an ordinary row and a NAMESPACED PHANTOM that an
+# EARLIER release of this tool wrote for a REPAIR row — see the `dev:indicator` row in
+# the repair block below (#15316). `_do_migrate` takes `$old` as a plain parameter, so
+# both shapes compile.
 MIGRATIONS: list[tuple[str, str, str]] = [
     # ── Object kinds ───────────────────────────────────────────────────
     ("product",      "product-strategy:product",      "object"),
