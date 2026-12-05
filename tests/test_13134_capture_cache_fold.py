@@ -18,19 +18,28 @@ WHAT IS PINNED, in the order the fix is built:
 * the gate — ``sessions`` is now one of this dimension's doors; the DEFAULT arm
   (no proof) REFUSES it, the ``truth_carried`` arm SERVES it and RETURNS the
   denial (the value the door has to carry, because the gate runs under a copy of
-  the request context — see ``allowance_gate.publish_cache_fold_denial``);
+  the request context);
 * the token dimension's precedence — with both dims armed and over their caps on
   this door, the refusal names ``capture_extraction`` (tokens), not the graph,
   and no denial survives it;
 * the write lane — the capture's turns reach the RECORD, the graph keeps no turn
   node, and the one pure-cache statement (the redaction counter) is NOT issued;
 * the safety arm — when the record refuses the turns at the write, the GRAPH
-  takes them even with a denial in hand: truth outranks the cap.
+  takes them even with a denial in hand: truth outranks the cap;
+* ⛔ THE HOSTED DOOR ITSELF (section 3) — the fix's production half is two
+  keyword handoffs in ``hosted_api._capture_session_impl``: its MEASURED
+  ``truth_carried=`` and the ``cache_fold_denial=`` it gives the writer. Pinning
+  them only at the gate/``_write_session_and_turns`` level let mutants that
+  re-open the bypass or INVERT the ruling survive the whole suite, so the door is
+  driven end to end here — over-cap capture SERVED, the cache write skipped,
+  **no verdict left in the request context**, and the same call REFUSED the
+  moment the proof is absent.
 
-⚠️ NOT pinned here, deliberately: any eviction or deletion (#10976 untouched),
-any allowance number, and the writes that happen AFTER the record phase (the
-Event mint, the session ``:Source`` and extraction's Points) — those are separate
-write doors with their own truth proofs and keep their existing behaviour.
+⚠️ NOT pinned here, deliberately: any eviction or deletion (#10976 untouched)
+and any allowance number. The writes that happen AFTER the record phase (the
+Event mint, the session ``:Source`` and extraction's Points) ARE now pinned — but
+only in the direction that matters: the door must leave them untouched, i.e. it
+must leave NO verdict behind for them to consume (see section 3).
 """
 from __future__ import annotations
 
@@ -261,3 +270,236 @@ def test_the_graph_takes_the_turns_when_the_record_refuses_the_write(sdk, monkey
         "the record refused the turns AND the cache verdict suppressed the graph "
         "write: the transcript reached no store, which is the one outcome this "
         "whole change may not have")
+
+
+# ── 3. the hosted DOOR: the fix's own two handoffs, driven end to end ──────
+#
+# ⛔ WHY THIS SECTION EXISTS (#13134 review round 2, P2). The production half of
+# the fix is TWO KEYWORD HANDOFFS inside ``hosted_api._capture_session_impl``:
+#
+#   * ``truth_carried=_capture_truth_carried`` — the MEASURED proof, from
+#     ``record_writer.record_holds_turns``;
+#   * ``cache_fold_denial=_capture_cache_denial`` — the verdict given to the
+#     write lane.
+#
+# Sections 1 and 2 pin the two ENDS of that seam and never the seam: the gate is
+# driven directly and ``_write_session_and_turns`` is handed a hand-minted
+# denial, so ``grep -rn _capture_truth_carried tests/`` found a docstring and
+# nothing else. Two mutants therefore survived the whole suite:
+#
+#   ``truth_carried=_capture_truth_carried`` -> ``truth_carried=False``
+#       → an over-cap capture is REFUSED: the exact INVERSION of the 2026-11-23
+#         ruling (the excess moves off the projection, the capture is served).
+#   delete ``cache_fold_denial=_capture_cache_denial``
+#       → the gate serves and the cache KEEPS TAKING the write: #13134's bypass,
+#         re-opened, with a "declined" warning that never fires.
+#
+# Both are reddened by the single drive below, which reaches the door's own
+# keyword arguments because it drives the real impl.
+
+CONV = [
+    {"role": "user", "content": "the capture door is gated (#13134)."},
+    {"role": "assistant", "content": "and its over-cap arm is the fold"},
+]
+
+
+def _graph_row(used: float) -> dict:
+    """A MEASURED graph-storage row, in the meter's own shape.
+
+    The door does not take a ``meters=`` override (that seam belongs to the gate's
+    callers), so the reading is injected at its PRODUCTION source — the gauge
+    reader `allowance_gate._graph_storage_mb` calls. Everything above it (the
+    meter, the dimension, the hard stop) is the real code.
+    """
+    return {"graph_storage_mb": used,
+            "graph_storage_measured_at": datetime.now(UTC).isoformat(),
+            "graph_storage_repeats": 1}
+
+
+class _DoorResult:
+    def __init__(self, receipt, sdk, seam, handoff, written):
+        self.receipt = receipt
+        self.sdk = sdk
+        self.seam = seam
+        self.handoff = handoff
+        self.written = written
+
+
+def _drive_door(monkeypatch, tmp_path, *, session_id: str,
+                record_tenant: bool) -> _DoorResult:
+    """Drive ``hosted_api._capture_session_impl`` with the graph cap ARMED.
+
+    ``record_tenant`` is the PROOF, and nothing else changes between the arms: an
+    SDK with a bound record tenant and a durable journal is what
+    ``record_holds_turns`` measures, and the same SDK without the tenant is a
+    door that cannot claim its write truth-carried. The extraction is canned (the
+    ``_run_capture_bounded`` seam, #11808's own harness) so the drive stays
+    offline and deterministic.
+    """
+    import asyncio
+
+    import tortoise.record_writer as record_writer
+    from tortoise import hosted_api as ha
+    from tortoise import metering
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/record")
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(metering, "get_graph_storage_reading",
+                        lambda _org: _graph_row(244.0))
+    seam = _RecordSeam(_APPLIED)
+    monkeypatch.setattr(record_writer, "write_live_record", seam)
+
+    instance = TortoiseSDK(db_path=str(tmp_path / f"{session_id}.db"),
+                           event_log_path=str(tmp_path / f"{session_id}-events.jsonl"))
+    if record_tenant:
+        # The journal (`event_log_path`) is armed for BOTH arms on purpose: the
+        # tenant is the one fact that flips, so the refusal arm cannot pass for
+        # "no journal" when the claim under test is "no proof".
+        instance._bind_record_tenant(ORG, f"g-{session_id}")
+
+    async def _sdk_for(_org, **_kwargs):
+        return instance
+
+    async def _bounded(_slot, _fn, /, *_args, **_kwargs):
+        return ([{"id": f"{session_id}-p0", "content": "c"}],
+                {"errors": [], "warnings": [], "mode": "v2", "stats": {}})
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _sdk_for)
+    monkeypatch.setattr(ha, "_run_capture_bounded", _bounded)
+
+    # ⛔ THE HANDOFF OBSERVER. The door hands its verdict to the shared writer
+    # through ONE keyword (`cache_fold_denial=`) in a submission, so the test
+    # records what the door PASSED and what the writer RETURNED without changing
+    # either: the wrapped callee is the real one. This is the seam the fix IS —
+    # deleting the keyword (or the reservation that feeds it) is reddened here
+    # and nowhere else.
+    real_write = ha._write_session_and_turns
+    handoff: dict = {}
+
+    def _observed_write(*args, **kwargs):
+        handoff.update(kwargs)
+        written = real_write(*args, **kwargs)
+        handoff["__returned__"] = written
+        return written
+
+    monkeypatch.setattr(ha, "_write_session_and_turns", _observed_write)
+
+    org = {"org_id": ORG, "graph_id": None, "key_id": None, "tier": "solo",
+           "scopes": [], "legacy_full_access": True, "max_points": 100_000,
+           "max_sessions": None,
+           # solo's armed cap (#13084): the reading above is 3.2x it, past the
+           # 1.5x hard stop, so every arm below is genuinely over the cap.
+           "max_graph_storage_mb": 77}
+    body = ha.SessionRequest(conversation=CONV, session_id=session_id,
+                             harness="claude")
+    slot = ha._reserve_capture_slot(ha._capture_session_key(org, session_id))
+    try:
+        receipt = asyncio.run(ha._capture_session_impl(body, None, org,
+                                                      slot=slot))
+    finally:
+        slot.release()
+    return _DoorResult(receipt, instance, seam, handoff,
+                      handoff.get("__returned__"))
+
+
+def test_the_door_SERVES_the_over_cap_capture_and_leaves_no_verdict_behind(
+        monkeypatch, tmp_path, force_sparse_tfidf):
+    """⛔ THE FIX'S OWN SEAM, and the #13829 lifetime rule, in one drive.
+
+    ``force_sparse_tfidf`` is the suite's own embedder-OFF pin (#2573/#2772). The
+    subject is the quota seam; the event mint's LOCAL embedder load is a
+    cache/HF round trip this test has no opinion about, and under the hermetic
+    egress guard an uncached model costs ~2 minutes of blocked retries to learn
+    a fact this test never asserts.
+
+    Four assertions, each with the mutant that reddens it:
+
+    * the capture is SERVED and its receipt NAMES the fold —— mutant
+      ``truth_carried=False`` at the door: the call raises a 402 instead, the
+      inversion of the ruling this whole change implements;
+    * the cache took no redaction-counter write —— mutant: drop
+      ``cache_fold_denial=_capture_cache_denial`` from the writer call: the cache
+      keeps taking the write, which is #13134's bypass re-opened;
+    * the RECORD holds the turns (so "the cache declined" is not satisfied by a
+      capture that wrote nothing anywhere);
+    * NO VERDICT IS LEFT in the request context —— mutant: re-publish the
+      returned verdict at the door without an exit clear (the previous head's
+      behaviour): the extraction Event, the session ``:Source`` and the Points
+      this request writes AFTER the record phase inherit a verdict about a write
+      that already happened, and `_create_point` can refuse on it.
+    """
+    clear_cache_fold_denial()
+    run = _drive_door(monkeypatch, tmp_path, session_id="s-door-served",
+                      record_tenant=True)
+    receipt = run.receipt
+
+    # 1. SERVED — the ruling, not a refusal.
+    assert isinstance(receipt, dict), receipt
+    assert receipt.get("status") != "error", receipt
+    # …with the MEASURED proof actually claimed at the door (mutant: hard-code
+    # `truth_carried=False` → the call raises a 402 before reaching here).
+    handed = run.handoff.get("cache_fold_denial")
+    assert isinstance(handed, CacheFoldDenial), (
+        "the door did not HAND its cache-fold verdict to the write lane — the "
+        f"gate served, and the verdict was dropped: {handed!r}")
+    assert handed.dimension == "graph_storage"
+    # …and the writer NAMED the fold in its own result.
+    assert run.written is not None, "the door never reached the shared writer"
+    fold = (run.written or {}).get("cache_fold")
+    assert fold is not None and fold.get("dimension") == "graph_storage", (
+        "the over-cap capture was served without NAMING the fold it declined — "
+        f"the writer says nothing about the cache: {run.written!r}")
+    assert fold.get("outcome") == "not_applied", fold
+
+    # 2. the CACHE declined the one pure-cache statement …
+    assert _redactions_in_graph(run.sdk, "s-door-served") is None, (
+        "the over-cap cache still took the capture's write: the door's verdict "
+        "never reached the write lane (#13134's bypass, re-opened)")
+
+    # 3. … and the RECORD holds the turns, so the skip is projection lag.
+    assert [t["content"] for t in run.seam.turn_snapshots()] == [
+        "[user] the capture door is gated (#13134).",
+        "[assistant] and its over-cap arm is the fold"], (
+        "the turns reached neither the record nor the cache — the verdict "
+        "suppressed the write it was only supposed to move")
+
+    # 4. NOTHING is left for the writes that come after the record phase.
+    assert cache_fold_denial() is None, (
+        "the door left its verdict in the REQUEST context: every fold this "
+        "request submits afterwards (the extraction Event, the session "
+        "`:Source`, extracted Points) consumes a denial for a write that "
+        "already happened — the #13829 rule that a verdict must never outlive "
+        "the write it describes")
+
+
+def test_without_the_MEASURED_proof_the_door_REFUSES_the_over_cap_capture(
+        monkeypatch, tmp_path, force_sparse_tfidf):
+    """The other half of the ruling: `truth_carried` is MEASURED, not assumed.
+
+    Same org, same reading, same journal, same armed DSN — only the record
+    TENANT is absent, which is exactly the state in which the graph is the turns'
+    only durable copy. There the graph dimension must still REFUSE (#13829's
+    two-armed rule), and the refusal must be the mapped 402 body rather than an
+    unmapped 500.
+
+    Mutants this reddens on: hard-code ``truth_carried=True`` at the door (the
+    capture is served although nothing can hold it), and drop the refusal from
+    the gate's default arm.
+    """
+    from tortoise import hosted_api as ha
+
+    clear_cache_fold_denial()
+    with pytest.raises(ha.HTTPException) as refusal:
+        _drive_door(monkeypatch, tmp_path, session_id="s-door-unproven",
+                    record_tenant=False)
+
+    assert refusal.value.status_code == 402, (
+        "an over-cap capture whose truth cannot be proven was not refused with "
+        f"the mapped quota body: {refusal.value!r}")
+    detail = refusal.value.detail
+    assert (detail.get("code") if isinstance(detail, dict) else None) == (
+        "quota_exceeded"), detail
+    # …and the refusal left no verdict for a later fold either.
+    assert cache_fold_denial() is None

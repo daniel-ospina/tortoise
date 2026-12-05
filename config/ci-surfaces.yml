@@ -1404,7 +1404,11 @@ surfaces:
   # goes stale the moment a test is added.
   # DB-FREE: the gate halves use the `meters=` seam and doubles; the write-lane
   # halves use the embedded SDK + a journal + a `write_live_record` double (no
-  # DSN, no Postgres driver, no model).
+  # DSN, no Postgres driver, no model). Section 3 also drives the REAL hosted door
+  # (`hosted_api._capture_session_impl`) with the graph cap armed — the runner the
+  # fix's two keyword handoffs live in — on the same embedded SDK, with the
+  # extraction and the embedder pinned off (`force_sparse_tfidf`); still no server,
+  # no DSN, no model.
   - test_13134_capture_cache_fold.py  # #13134: dual: core
   # #13526: the ruled-dimension refusal's FACTS on the health surface — the
   # dimension that refused, the figures the gate COMPARED, and a reason string
@@ -5138,8 +5142,10 @@ surfaces:
   # block for the measured classification). `core` is what a diff to
   # `tortoise/allowance_gate.py` (no SOURCE_PATTERN) resolves to, and it is the
   # arm that runs the capture write lane's fold decisions against the embedded
-  # SDK. DB-FREE: embedded graph in a tmp dir, a journal file, and a
-  # `record_writer.write_live_record` double — no DSN and no Postgres driver.
+  # SDK, and (section 3) the hosted DOOR that hands the verdict over. DB-FREE:
+  # embedded graph in a tmp dir, a journal file, a
+  # `record_writer.write_live_record` double, a canned extraction, and the
+  # embedder pinned off — no DSN, no Postgres driver, no model.
   - test_13134_capture_cache_fold.py
   # #13526: the `core` arm of the DUAL registration (see this file's `api:`
   # block for the measured classification). `core` is what a diff to

@@ -282,7 +282,6 @@ __all__ = [
     "carry_resolved_allowances",
     "clear_cache_fold_denial",
     "enforce_allowances",
-    "publish_cache_fold_denial",
     "read_dimension",
     "reset_signal_state_for_tests",
     "unarmed_served_counts",
@@ -1774,31 +1773,24 @@ def clear_cache_fold_denial() -> None:
     derived dimension (``resource="api_keys"``, an unlimited tier, a refused
     earlier dimension) cannot publish a denial, so without this reset a verdict
     from an earlier write in the same context could be consumed by a later one.
+
+    ⛔ THERE IS NO RE-PUBLISH COUNTERPART, ON PURPOSE (#13134 review round 2).
+    ``enforce_allowances`` SETS this ContextVar for a fold in its own context;
+    a door whose gate and fold run in DIFFERENT contexts (the hosted capture:
+    the gate rides ``_graph_offload``'s copy, the fold rides a capture-pool
+    submission) carries the verdict to that fold as an ARGUMENT instead
+    (``_write_session_and_turns(cache_fold_denial=…)``). An earlier revision of
+    this module exposed ``publish_cache_fold_denial`` for the door to put the
+    verdict back into the REQUEST context, and the door never cleared it: every
+    out-of-scope fold the request submitted afterwards — the extraction Event,
+    the session ``:Source``, extracted Points — consumed a verdict about a
+    write that had already happened, and ``_create_point`` REFUSES a point whose
+    verdict it cannot cover. That is the #13829 rule this docstring states: a
+    verdict must never outlive the write it describes. A door that genuinely
+    needs cross-context publication must add it together with its exit clear;
+    none does today.
     """
     _CACHE_FOLD_DENIED.set(None)
-
-
-def publish_cache_fold_denial(denial: CacheFoldDenial | None) -> None:
-    """Re-publish a verdict that the gate returned, in the CALLER's context.
-
-    ⛔ WHY THIS EXISTS AT ALL (#13134). ``enforce_allowances`` sets the ContextVar
-    so the fold can ask ``cache_fold_denial()``. That works inside one context.
-    A door whose gate and fold run in DIFFERENT contexts — a worker submission
-    under a COPY of the request context — cannot see it, and #13829 recorded that
-    as a stated residual ("under-enforcement of a derived store"), the right
-    direction for a door nobody proved. The HOSTED capture door is proved: its
-    gate now declares ``truth_carried`` and returns the denial, and the writes
-    that must honour it are submitted later, each with its own copy of the
-    request context. So the door hands the returned verdict BACK to its own
-    context here, and every subsequent fold in that request inherits it.
-
-    ⚠️ The caller OWNS the lifetime: this is a set, not a consume, so a door that
-    publishes must clear it (``clear_cache_fold_denial``) on the way out — the
-    #13829 rule that a verdict must never outlive the write it describes.
-    ``None`` is a no-op (a served-under-cap gate publishes nothing).
-    """
-    if denial is not None:
-        _CACHE_FOLD_DENIED.set(denial)
 
 
 def _finite_used(reading: MeterReading, dim: AllowanceDimension,

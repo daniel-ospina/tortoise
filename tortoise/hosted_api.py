@@ -12422,8 +12422,11 @@ def _check_org_limit(org: dict, resource: str, *,
     # in this context's ContextVar. The capture door's FOLD runs in a different
     # context (a capture-pool submission under a copy of the request's), so a
     # ContextVar set here would be invisible there — `_check_org_limit_off_loop`
-    # returns this to its caller, which hands it to the write lane and re-publishes
-    # it (`allowance_gate.publish_cache_fold_denial`). ``None`` on every arm that
+    # returns this to its caller, which hands it to the write lane AS DATA
+    # (`cache_fold_denial=`). It is deliberately NOT re-published into this
+    # request context: the verdict may not outlive the write it describes
+    # (#13829), and every write after the record phase is another door.
+    # ``None`` on every arm that
     # published nothing: an under-cap reading, an unarmed dimension, a dimension
     # this door does not gate, and every resource but ``sessions``/``points``/
     # ``documents``.
@@ -24656,7 +24659,49 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # `#10000` requires be made at the write, not at the door): if it flipped
     # between here and the write — the breaker tripped mid-capture — the cache
     # write runs anyway, because truth outranks the cap.
-    from tortoise.record_writer import record_holds_turns
+    # ⛔ THE PROOF'S IMPORT IS GUARDED, for the reason `_carry_allowances` and
+    # `mcp_server`'s capture bridge state in-line about the allowance gate's own
+    # import: the gate's drift check is deliberately LOUD at import, and an
+    # unguarded import here would let that loudness escape this route as an
+    # unmapped ImportError/RuntimeError instead of the documented fail-closed
+    # refusal (#4051). The proof cannot be MEASURED without it, and a door that
+    # cannot prove its write truth-carried must not claim it — so the fault is
+    # REFUSED through the one published quota-fault body (the same body the
+    # gate's own unimportable arm produces a moment later), never served.
+    try:
+        from tortoise.record_writer import record_holds_turns
+    except Exception as e:  # mapped to the documented refusal below
+        _logger.error(
+            "capture truth proof unavailable (fail-closed): team=%s error=%r",
+            org.get("org_id"), e)
+        _raise_quota_check_failed(org.get("org_id"), "sessions", e)
+    # ⛔ DOOR ENTRY CLEARS, AND NOTHING RE-PUBLISHES (the #13829 lifetime rule).
+    # The clear is what keeps a verdict from an EARLIER capture in this context —
+    # a test that calls this impl twice, the MCP bridge under one `asyncio.run` —
+    # from being inherited by this request's worker copies.
+    #
+    # What it must NOT do is put the returned verdict BACK: the gate ran under a
+    # COPY of this context (`_graph_offload`), so it cannot set ours — and that is
+    # the correct lifetime. The verdict is handed to the write lane as DATA
+    # (`cache_fold_denial=_capture_cache_denial` below), because the fold it
+    # describes runs in that submission's own context. Publishing it here would
+    # give it a second, unbounded consumer: the extraction Event, the session
+    # `:Source` and the extracted Points this request writes AFTER the record
+    # phase are separate write doors with their own truth proofs, and an
+    # inherited verdict would deny them cache writes nobody capped (projection
+    # lag on writes #13134 declares untouched) — with a worse arm available on
+    # `_create_point`, which REFUSES a point it consumes a denial for and cannot
+    # cover. `cache_fold_denial()` is consume-once, so WHICH write ate the
+    # verdict would be order-dependent. Pinned by
+    # `tests/test_13134_capture_cache_fold.py` (the door leaves no verdict).
+    # ⚠️ The clear's import is guarded for the same #4051 reason as the proof
+    # above: a gate that cannot be imported cannot publish either, and the gate
+    # call below then raises the mapped refusal through `_carry_allowances`' own
+    # guarded import — so a no-op clear is the safe, already-mapped degradation.
+    try:
+        from tortoise.allowance_gate import clear_cache_fold_denial
+    except Exception:  # noqa: BLE001, RUF100 — a gate that will not import cannot publish
+        clear_cache_fold_denial = None
 
     _capture_journal = sdk._get_event_log()
     _capture_truth_carried = record_holds_turns(
@@ -24664,24 +24709,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         durable=(_capture_journal is not None
                  and getattr(_capture_journal, "durable", True)),
         tenant=getattr(sdk, "_record_tenant", None))
-    # ⛔ DOOR ENTRY CLEARS, DOOR EXIT PUBLISHES (the #13829 freshness rule). The
-    # clear is what keeps a verdict from an EARLIER capture in this context — a
-    # test that calls this impl twice, the MCP bridge under one `asyncio.run` —
-    # from being inherited by this request's worker copies. The publish is the
-    # other half: the gate ran under a COPY of this context (`_graph_offload`),
-    # so its ContextVar cannot reach us; the RETURNED verdict is re-published
-    # HERE, and every cache fold this request submits from now on inherits it.
-    from tortoise.allowance_gate import (
-        clear_cache_fold_denial,
-        publish_cache_fold_denial,
-    )
 
-    clear_cache_fold_denial()
+    if clear_cache_fold_denial is not None:
+        clear_cache_fold_denial()
     _capture_cache_denial = await _check_org_limit_off_loop(
         org, "sessions", op="check_org_limit.sessions", sdk=sdk,
         unavailable=_capture_control_plane_unavailable,
         truth_carried=_capture_truth_carried)
-    publish_cache_fold_denial(_capture_cache_denial)
     if _capture_cache_denial is not None:
         # The capture is SERVED (the record will hold it) and the CACHE declines
         # its points. Loud, because the degradation is otherwise only visible in

@@ -1545,8 +1545,9 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     # #13134: the gate RETURNS the cache-fold verdict it published (and still
     # sets the ContextVar for a fold in this context). Carrying it back is what
     # lets a door whose fold runs in ANOTHER context honour the verdict — see
-    # `_check_org_limit_off_loop` in hosted_api (the capture door) and
-    # `allowance_gate.publish_cache_fold_denial`.
+    # `_check_org_limit_off_loop` in hosted_api, whose capture door hands it to
+    # the write lane as data (`cache_fold_denial=`) rather than re-publishing it
+    # into the request context (the #13829 lifetime rule).
     _cache_denial = enforce_allowances(limits, org_id=org_id, resource=resource,
                                        truth_carried=truth_carried)
     # ── documents: DERIVED-CONSTANT cap (T2-P2a, #1726) — handled BEFORE the
