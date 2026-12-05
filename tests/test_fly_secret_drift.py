@@ -3222,10 +3222,17 @@ def _passes_the_flag_name(call: ast.Call) -> bool:
     """True when this call RESOLVES the flag from the environment by its env-var NAME.
 
     `env_flag("TORTOISE_EMBEDDER_WARMUP", True)` is the resolver's read. The other
-    accepted spellings are the CLOSED set `_resolves_env_name` pins -- `env_flag`,
-    `getenv`/`os.getenv`, `environ.get`/`os.environ.get` -- and a spelling outside it
-    over-blocks (fail-CLOSED). The arm DOES try to tell resolution contracts apart;
-    the set is short on purpose rather than open-ended.
+    accepted spellings are the CLOSED set `_resolves_env_name` pins, and the two
+    halves are NOT symmetric:
+
+    * `env_flag` is accepted BARE OR ON ANY RECEIVER (`et.env_flag(NAME, True)` is a
+      real spelling and the name is unambiguous, so it is not receiver-pinned);
+    * `getenv` and `get` ARE receiver-pinned (`os.getenv`; `environ.get` /
+      `os.environ.get`), because both are ordinary method names and `cfg.getenv` /
+      `_HELP.get` read no environment.
+
+    A spelling outside that set over-blocks (fail-CLOSED). The arm DOES try to tell
+    resolution contracts apart; the set is short on purpose rather than open-ended.
 
     ⛔ THE ENV VAR, NOT THE FUNCTION NAME (#15344 review round 2). `_READER_NEEDLE`
     also maps the Python files to `_embedder_warmup_enabled`, and accepting that
@@ -3658,10 +3665,15 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _flag_read_call_lines('return _HELP.environ.get("TORTOISE_EMBEDDER_WARMUP")\n') == set()
     assert _flag_read_call_lines('return env_truthy("TORTOISE_EMBEDDER_WARMUP")\n') == set()
     assert _flag_read_call_lines('return getenvb("TORTOISE_EMBEDDER_WARMUP")\n') == set()
-    # …while the real accessor spellings are the read.
+    # …while EVERY published spelling is the read, so each branch of the matcher is
+    # pinned: deleting one (or narrowing it) otherwise leaves the suite green and the
+    # runbook promising a spelling the code silently refuses (#15344 review round 3).
+    assert _flag_read_call_lines('return env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines('return et.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines('return getenv("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     assert _flag_read_call_lines('return os.getenv("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     assert _flag_read_call_lines('return environ.get("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
-    assert _flag_read_call_lines('return env_truthy.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines('return os.environ.get("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     # …and it is non-vacuous on the SHIPPED resolver: the read it does is found.
     real_resolver = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
     lo, hi = _resolver_definition_span()
