@@ -10680,8 +10680,8 @@ def test_the_census_git_guard_fails_closed_and_never_reds_a_shallow_checkout(tmp
        `0` would be satisfied by a command that never ran: the `#4309` shape this block exists
        to close, reproduced inside its own pin.
     2. FALSE RED — that same empty stdout was compared against a real count, so on python-ci's
-       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:968`,
-       inside the `test:` job header at `:680`) this pin failed on a CORRECT tree on every PR. The
+       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:977`,
+       inside the `test:` job header at `:689`) this pin failed on a CORRECT tree on every PR. The
        depth-1 clone below reproduces the shape: the old tree is absent, and `_census_deepen_to` reaches it
        with a bounded fetch instead of reddening — while a FULL clone that lacks the rev is
        never shallow-ified, because `tests/test_9397_about_edge_properties.py::_ensure_commit`
