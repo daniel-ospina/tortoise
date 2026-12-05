@@ -34,6 +34,14 @@ the three ways a report can lie, mechanically:
    compares it with the recorded counts (`suite-counts-differ`), so a count edited
    in the record is caught by the log it cites.
 
+   ⛔ 2 AND 3 GRADE THE ROWS IN `suites` — the CURRENT evidence — AND ONLY THOSE (#4157).
+   A row a re-run replaced is moved to `superseded_suites`, where it is the AUDIT TRAIL:
+   its log is not re-hashed, its counts are not re-derived, and its existence is not
+   checked. That is deliberate — grading retired rows would restore the permanent
+   INVALID that re-running a corrected command is supposed to clear, which is the whole
+   of #4157 — so the guarantee here is "the rows this report merges on", never "every log
+   this report ever cited".
+
 4. **The human-readable half is sealed.** Every render ends with a digest of the
    markdown it produced, and `check` recomputes it (`report-digest-mismatch`), so
    the numbers a REVIEWER reads cannot be edited away from the numbers the logs
@@ -289,6 +297,7 @@ def load_state(wt: Path) -> dict[str, Any] | None:
     if not isinstance(state, dict) or state.get("version") != STATE_VERSION:
         return None
     state.setdefault("suites", [])
+    state.setdefault("superseded_suites", [])
     state.setdefault("not_done", [])
     return state
 
@@ -329,6 +338,15 @@ def new_state(wt: Path, issue: str | None) -> dict[str, Any]:
         "base_sha": _base_sha(wt),
         "started_at": _now(),
         "suites": [],
+        # ⛔ EARLIER RUNS OF A RE-RUN COMMAND LIVE HERE, NEVER IN `suites` (#4157).
+        # `suites` is THE CURRENT STATEMENT of this lane's evidence — one row per command —
+        # and every consumer of it (the merge gate's staleness arm, `check`, the rendered
+        # report) reads it that way. This key is the audit trail: rows are MOVED here with a
+        # `superseded_by` pointer, timestamps and log paths intact, and the log FILE stays on
+        # disk (`run` never deletes one). Only `run` writes here, so a bare `write`/`note`/
+        # `init` re-render still cannot retire a row — the anti-laundering property the gate's
+        # `any()` arm exists for is preserved by construction, not relaxed.
+        "superseded_suites": [],
         "not_done": [],
     }
 
@@ -355,6 +373,9 @@ def _verdict_line(state: dict[str, Any]) -> str:
     if running:
         parts.append(f"**{len(running)} still running/incomplete**")
     parts.append(f"**{len(failed)} failed**")
+    superseded = state.get("superseded_suites") or []
+    if superseded:
+        parts.append(f"**{len(superseded)} superseded re-run(s), kept below**")
     if state["not_done"]:
         parts.append(f"**{len(state['not_done'])} noted as not done**")
     return " · ".join(parts)
@@ -443,6 +464,33 @@ def render(wt: Path, state: dict[str, Any]) -> str:
                 out.extend(tail)
                 out.append("````")
             out.append("")
+    superseded = state.get("superseded_suites") or []
+    if superseded:
+        # ⛔ AN AUDIT TRAIL, NOT EVIDENCE (#4157). Rendered BELOW `## Suites run` — never in the
+        # header, whose fixed layout the merge gate validates positionally — and never graded by
+        # `check`: a re-run of the same command replaced these rows as the current statement of
+        # that suite. The log files stay on disk, so the older output is still readable.
+        out.append("## Superseded re-runs")
+        out.append("")
+        out.append(
+            "_Earlier runs of the SAME verbatim command. A re-run supersedes the row it "
+            "replaces: the newer run is the current statement of that suite's evidence, and "
+            "only `run` can retire a row — a bare `write`/`note`/`init` re-render never does. "
+            "`run` never deletes these logs._"
+        )
+        out.append("")
+        out.append("| # | superseded by | exit | finished | command | log (sha256) |")
+        out.append("|---|---|---|---|---|---|")
+        for suite in superseded:
+            exit_code = "not finished" if suite.get("exit") is None else str(suite["exit"])
+            sha = (suite.get("log_sha256") or "")[:12] or "—"
+            out.append(
+                f"| {suite.get('n', '?')} | {suite.get('superseded_by', '?')} | {exit_code} | "
+                f"{_cell(str(suite.get('finished_at') or '—'))} | "
+                f"{_cell(str(suite.get('command') or ''))} | "
+                f"`{_cell(str(suite.get('log') or '—'))}` ({sha}) |"
+            )
+        out.append("")
     out.append("## Could not do")
     out.append("")
     if state["not_done"]:
@@ -576,7 +624,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         # reports `suite-log-hash-mismatch` on evidence it has just destroyed. That
         # is a false INVALID on honest work, and the merge path refuses on it
         # (agent-infra#2977) — a fault of the instrument, not of the lane.
-        number = max((suite["n"] for suite in state["suites"]), default=0) + 1
+        # ⛔ ACROSS SUPERSEDED ROWS TOO (`_suite_numbers`): a retired row keeps its log file,
+        # so its number is still in use and re-minting it would overwrite that log.
+        number = max(_suite_numbers(state), default=0) + 1
+        # ⛔ THE REMEDY MUST CONVERGE (#4157). Retire the rows this run replaces BEFORE the new
+        # row is appended, so the state carries ONE current row per command and the gate's
+        # per-suite staleness arm (`suites[*].finished_at`) sees the head's evidence, not the
+        # pre-head row the lane has since re-run.
+        _supersede_prior_runs(state, command, number)
         slug = _slug(command)
         log_rel = f"{STATE_DIR}/{LOGS_DIR}/{number:02d}-{slug}.log"
         log_path = wt / log_rel
@@ -707,6 +762,69 @@ def _check_digest(text: str) -> list[str]:
     if match.group(1) != report_digest(text[: match.start()]):
         return ["report-digest-mismatch"]
     return []
+
+
+def _suite_numbers(state: dict[str, Any]) -> list[int]:
+    """Every suite number this state has ever minted, CURRENT and SUPERSEDED.
+
+    The log filename is derived from `n` (`{n:02d}-{slug}.log`), so a number that only a
+    retired row used must never be re-minted — that would overwrite the retired row's log,
+    which is exactly the clobber #10474 pinned for gaps in the numbering.
+    """
+    numbers: list[int] = []
+    for key in ("suites", "superseded_suites"):
+        for suite in state.get(key) or []:
+            if not isinstance(suite, dict):
+                continue
+            try:
+                numbers.append(int(suite["n"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return numbers
+
+
+def _supersede_prior_runs(
+    state: dict[str, Any], command: str, new_n: int
+) -> list[dict[str, Any]]:
+    """Retire every CURRENT row that records this byte-identical command.
+
+    ⛔ WHY THIS EXISTS (#4157, P0). The merge gate refuses a report whose evidence
+    `predates` the merging commit, and its code-4 remedy is *"Re-run the suites AT THE HEAD
+    ON THE BRANCH through the tool … `run --cmd <the exact command>` for each suite"*. `run`
+    only ever APPENDED, so following that remedy exactly could never converge: the pre-head
+    row stayed in `suites`, the gate's `any()` kept reading its `finished_at`, and the lane
+    was refused forever — one lane consumed per pass, and `ai-review-gate` never minted, so
+    the PR could not converge by any action available to it.
+
+    THE KEY IS THE COMMAND, NOT THE LABEL, and that difference is load-bearing. A label is
+    reusable over a DIFFERENT command (`--name smoke --cmd 'true'`), so a label-keyed
+    supersede would let a lane retire a real pre-head suite by re-running a trivial one —
+    the laundering hole, reopened by the fix. The byte-identical command string is the
+    action's identity (the same key `_superseded_by_later_run` uses, and the same one a
+    build cache keys on): re-running the identical action supersedes the record it replaces,
+    because the newer run is the current statement of that evidence.
+
+    ⛔ WHAT THIS DOES NOT DO: it does not decide that a report is green. A DIFFERENT command
+    supersedes nothing, so a lane that re-runs only one of three suites still holds the other
+    two pre-head rows and is still refused — the gate's per-suite semantic is preserved
+    (`any()`, not newest-only), and its own remedy says to re-run each one.
+    """
+    key = command.strip()
+    if not key:
+        return []
+    keep: list[dict[str, Any]] = []
+    retired: list[dict[str, Any]] = []
+    for suite in state["suites"]:
+        if str(suite.get("command") or "").strip() == key:
+            suite["superseded_by"] = new_n
+            suite["superseded_at"] = _now()
+            retired.append(suite)
+        else:
+            keep.append(suite)
+    if retired:
+        state["suites"] = keep
+        state.setdefault("superseded_suites", []).extend(retired)
+    return retired
 
 
 def _superseded_by_later_run(suites: list[dict[str, Any]], idx: int) -> bool:
