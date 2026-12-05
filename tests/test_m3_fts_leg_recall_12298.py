@@ -175,9 +175,9 @@ def _rendered_heading_lines(doc: str, skip_through: int = 0) -> list[int]:
     headings inside list items, and `# Appendix` terminating nothing — while its
     setext arm FALSELY refused `---` used as a thematic break under an ATX
     heading, after a fence, and after a blockquote. `markdown-it-py` is a declared
-    test extra (`pyproject.toml`), already used as a CommonMark oracle by
-    `tests/test_blog_authoring_doc.py`, so the guard can ask the parser rather
-    than guess. Measured: `## 3. Results` + `---` -> heading + `hr` (NOT a
+    test extra (`pyproject.toml`), used as a CommonMark oracle by
+    `tests/test_blog_authoring_doc.py` until `#14924` deleted that document-shape pin,
+    so the guard can ask the parser rather than guess. Measured: `## 3. Results` + `---` -> heading + `hr` (NOT a
     setext), while `Results` + `   ---` -> a heading.
     """
     return [tok.map[0] for tok in MarkdownIt("commonmark").parse(doc)
@@ -201,8 +201,9 @@ def _unscoped_heading_forms(doc: str,
 
     Three sources, because no single one is complete:
 
-    1. THE PARSER. `markdown-it-py` (a declared test extra, already the CommonMark
-       oracle in `tests/test_blog_authoring_doc.py`) is asked which lines it
+    1. THE PARSER. `markdown-it-py` (a declared test extra, the CommonMark oracle in
+       `tests/test_blog_authoring_doc.py` until `#14924` deleted that pin) is asked
+       which lines it
        renders as headings — ATX of any level, ATX indented up to three spaces or
        behind blockquote markers, and setext underlines of ANY run length at any
        valid indent, including one inside a list item. Enumerating these by regex

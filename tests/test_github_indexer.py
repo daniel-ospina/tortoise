@@ -3177,8 +3177,9 @@ def test_7951_registration_probe_failure_fails_open(tmp_path, monkeypatch):
 # blank line, and docstring prose. ⛔ No existing gate sees it: the census pins are
 # SCALARS, `tests/test_docs_citation_refs.py` resolves markdown-to-markdown and
 # states its own limit as line PRESENCE rather than semantic correctness, and the
-# `file.py:NNNN` resolver in `tests/test_extractor_v4_citation_rot.py` is scoped
-# to a fixed set of design documents. So a wrong-but-present line ships silently.
+# `file.py:NNNN` resolver in `tests/test_extractor_v4_citation_rot.py` was scoped
+# to a fixed set of design documents (that file was deleted by `#14924` as a
+# document-shape pin). So a wrong-but-present line ships silently.
 #
 # The pin is by TEXT: an address with no pin FAILS rather than passing quietly,
 # which is what makes the next `main`-move a RED test instead of a re-read.

@@ -31,9 +31,11 @@ The tests are of two kinds, both deliberate:
 The document cites ``tortoise/hosted_api.py`` by **symbol address**
 (``hosted_api.py::<symbol>``) or **route address** (``@app.<verb>("<route>")``),
 never by absolute line number. That is the repo's own recorded rule — *the symbol
-name is authoritative, the line number is a convenience* — already enforced for the
+name is authoritative, the line number is a convenience* — enforced for the
 extractor-v4 design by ``tests/test_extractor_v4_citation_rot.py``
-(``test_every_quoted_symbol_citation_resolves_at_head``, the ``#8506`` guard). This
+(``test_every_quoted_symbol_citation_resolves_at_head``, the ``#8506`` guard) until
+``#14924`` deleted that file as a document-shape pin; this file's own arms are now
+the surviving instrument for its own citations. This
 file does not get a second, opposite-polarity instrument: pinning the number reds
 every PR that edits this 4,700-line module on a doc its author has no reason to
 touch, which is exactly what happened twice under #9178. The symbols and routes are
@@ -430,8 +432,9 @@ def test_every_code_address_in_the_design_resolves_at_head():
     """The design's citations are SYMBOL addresses, and those symbols must exist.
 
     This is the rot instrument, and it is deliberately the *same polarity* the repo
-    already owns in ``tests/test_extractor_v4_citation_rot.py``
-    (``test_every_quoted_symbol_citation_resolves_at_head``, the ``#8506`` guard): the
+    owned in ``tests/test_extractor_v4_citation_rot.py``
+    (``test_every_quoted_symbol_citation_resolves_at_head``, the ``#8506`` guard, deleted
+    by ``#14924`` as a document-shape pin): the
     rule is *"the symbol name is authoritative, the line number is a convenience"*.
     ``tortoise/hosted_api.py`` moves by hundreds of lines on unrelated merges — it did
     under this very PR, which shipped ``:27258``/``:27475`` and a ``:38600-38967`` span

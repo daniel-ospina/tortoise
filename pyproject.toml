@@ -173,7 +173,10 @@ dev = [
     # align — the unpinned agent-infra job install was the drift vector).
     "tiktoken>=0.14.0",
     # #8379 (finding 3): tests/test_blog_authoring_doc.py imports `markdown_it`
-    # directly (a real CommonMark parser, imported at the module level). It was
+    # directly (a real CommonMark parser, imported at the module level); that file was
+    # deleted by `#14924`, but `tests/test_m3_fts_leg_recall_12298.py`,
+    # `tests/test_11609_door_retirement.py` and `tests/test_closes_landing.py` import it
+    # at module level too, so the declaration still has consumers. It was
     # only transitive via fastmcp -> rich; declared HERE too so the canonical dev
     # install (`uv sync --extra embeddings --extra parity`, which does NOT
     # include the `test` extra) cannot lose it to a rich bump — the same
