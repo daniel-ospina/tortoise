@@ -182,8 +182,8 @@ A clean install of this package cannot import any engine module.
 version number**, and a client of minor version `X.Y` targets a server of
 the same minor `X.Y` (the MCP tool surface is additive within a minor — the
 server never removes or renames tools mid-minor). Both dists pin the same
-`fastmcp` protocol version — the client's `fastmcp-slim[client]` at exactly
-the server's `fastmcp` version. The two dists are bumped separately, so during
+protocol dependency, and the client's `fastmcp-slim[client]` pin TARGETS the
+server's `fastmcp` version. The two dists are bumped separately, so during
 a staged rollout one of them can land a patch ahead of the other until its
 partner lands; the versions themselves are deliberately NOT restated in this
 file (it ships as the PyPI long description, where a stale number cannot be

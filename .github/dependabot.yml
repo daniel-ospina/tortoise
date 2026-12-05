@@ -4,9 +4,9 @@
 # PR per (ecosystem x directory x advisory), so a single bump family arrived as three
 # PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
 # all 3.4.6 -> 3.4.10. Three independent PRs meant a partially-merged batch could leave
-# `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
-# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.6 —
-# protocol/API lockstep between client and server").
+# `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in lockstep
+# on purpose — a CHECKED claim, not prose: client/pyproject.toml's pin comment and
+# tests/test_client_surface.py::test_client_and_server_protocol_pins_are_in_lockstep_or_declared.
 #
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
 # combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to
