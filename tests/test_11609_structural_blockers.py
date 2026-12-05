@@ -10,7 +10,7 @@ and it pins the ONE thing a future lane is most likely to get wrong:
   **annotating a list container is not free.** It looks free — the container returns `Any`,
   the door declares `list[dict]`, so "give the container the envelope" reads like a
   type-hint change. It is a WIRE change: FastMCP selects the wrap envelope from the
-  annotation (`fastmcp/tools/base.py:363-369`), so any annotation that declares the
+  annotation (`fastmcp/tools/base.py:543-549`), so any annotation that declares the
   envelope re-wraps every already-dict arm from `<dict>` to `{"result": <dict>}`. A lane
   that annotates, sees the suite green (it pins the doors, not the containers) and ships,
   has silently changed `structuredContent` on six live tools — the #8482 class of defect
@@ -28,7 +28,8 @@ WHAT IS PINNED, AND WHAT IS DELIBERATELY NOT
     instantiates the only thing that would derive one (`FastAPIRouterAdapter`), and the
     served routes are hand-written decorators that call the SDK. `PROTECTED`'s `rest_spec`
     reason is therefore STALE, and THAT is what is pinned below;
-  · the seven `NO_CONTAINER_YET` destinations are still not MCP doors.
+  · the `NO_CONTAINER_YET` destinations are still not MCP doors — **EMPTY since #14919**,
+    which archived the last one after building its REST destination.
 
 ⛔ NOT pinned here: the retired-forward population, the pointer one-hop rule, and the
 `PROTECTED`/`NO_CONTAINER_YET` table sizes — `tests/test_11609_door_retirement.py` owns
@@ -987,7 +988,10 @@ def _mounted_router_names(source: str) -> set[str]:
     return visitor.names
 
 
-#: All seven `NO_CONTAINER_YET` destinations. A `tenancy:`/`sdk:` prefix is not an MCP door.
+#: The `NO_CONTAINER_YET` destinations. A `tenancy:`/`sdk:` prefix is not an MCP door.
+#: ⛔ EMPTY AT THIS HEAD (#14919), and asserted empty rather than left to collect nothing —
+#: see `test_the_recorded_destination_is_still_not_an_mcp_door` for why an empty
+#: parametrization would be the #13052 false-green shape.
 NO_CONTAINER_DESTINATIONS = {
     # ⛔ `tortoise_delete_point` / `tortoise_delete_entity` left this map in #11609 lane P6:
     # the owner's #9660 ruling executes the `delete_knowledge` row by KEEPING one delete entry
@@ -1009,7 +1013,18 @@ NO_CONTAINER_DESTINATIONS = {
     # ⛔ `tortoise_org_create` (`tenancy:create_memory_graph`) LEFT this map in #11609
     # lane P12: its archive is the change that made the entry false, so the destination
     # row went with it.
-    "tortoise_ingest": "sdk:write_knowledge_batch",
+    #
+    # ⛔ AND `tortoise_ingest` (`sdk:write_knowledge_batch`) LEFT IT IN #14919 — the last
+    # row, and the one this map's own docstring said "cannot be FORWARDED; removing it is
+    # an ARCHIVE batch". That batch is #14919: the REST destination
+    # `POST /v1/graphs/{graph_id}/ingest` was BUILT, its only caller
+    # (`tools/curate_graph.py` → `IngestWriter`) MOVED onto it, and the door was ARCHIVED
+    # (`archive/mcp-tools/b13-last-door/tortoise_ingest.py`). `sdk:write_knowledge_batch` is
+    # still true and still not a door — what changed is that the caller no longer needs the
+    # door, which is the only thing this map was ever holding it against.
+    #
+    # The map is EMPTY, and that is the measured end state: `tortoise_org_create` was the
+    # admin row, `tortoise_ingest` the write row, and both left by ARCHIVE.
 }
 
 
@@ -1218,11 +1233,11 @@ def test_the_union_rewraps_an_already_dict_arm():
 def test_a_wrapped_result_also_stamps_the_meta_marker():
     """⛔ §1.1's FOURTH wire fact: `_meta` — the delta a client sees without the schema.
 
-    `fastmcp/tools/base.py:368` stamps `meta={"fastmcp": {"wrap_result": True}}` whenever the
+    `fastmcp/tools/base.py:548` stamps `meta={"fastmcp": {"wrap_result": True}}` whenever the
     annotation selects the wrap, and `None` otherwise (both measured here). An `Any`
     annotation stamps NO `_meta`; every annotation that carries the envelope stamps the
     marker. ⛔ One of the six containers already stamps it BY HAND (`tortoise_graph_overview`'s
-    row-section arms, `_row_section_envelope`, `mcp_server.py:7842`), so the four-fact set is
+    row-section arms, `_row_section_envelope`'s `meta={"fastmcp": {"wrap_result": True}}`), so the four-fact set is
     the contract — for that one tool the marker is not a delta. A client that inspects `_meta`
     — FastMCP's own record that a result was wrapped — therefore sees a FOURTH delta, which
     §1.1 originally listed as three. The count is pinned so a future lane cannot re-derive
@@ -1248,8 +1263,8 @@ def test_the_hand_built_row_envelope_stamps_the_same_marker():
 
     The four-wire-fact answer says the `_meta` marker IS a delta for every container S1 would
     annotate, and is NOT one for `tortoise_graph_overview`, whose row-section arms reach the
-    same envelope through `_row_section_envelope` (`mcp_server.py:7806`, marker at `:7842`,
-    #10085). That exception is the qualifier that keeps §1.1(iv) and §2.1 true, so it has to be
+    same envelope through `_row_section_envelope`'s `meta={"fastmcp": {"wrap_result": True}}`
+    marker (#10085). That exception is the qualifier that keeps §1.1(iv) and §2.1 true, so it has to be
     ASSERTED rather than cited.
 
     ⛔ It was cited in three places and pinned NOWHERE until this test existed, and the gap is
@@ -1298,8 +1313,8 @@ def test_a_dict_annotation_cannot_be_the_answer():
     declare a type on — and FastMCP's own result validation then REFUSES the list arm.
 
     Measured: the `ValueError` is raised in `ToolResult.__init__`
-    (`fastmcp/tools/base.py:148`), reached from `convert_result`'s wrap selection at
-    `:365-368` (no wrap marker, so `structured_content=structured` — a list). It is
+    (`fastmcp/tools/base.py:169`, the check at `:201-205`), reached from `convert_result`'s wrap
+    selection at `:543-548` (no wrap marker, so `structured_content=structured` — a list). It is
     FastMCP's refusal, NOT the Tortoise SDK's: `tortoise/sdk.py` raises nothing of the kind.
     """
     with pytest.raises(ToolError, match="structured_content must be a dict or None"):
@@ -2858,7 +2873,7 @@ def test_the_search_door_is_held_by_the_envelope_not_the_route():
         "after all and the retirement broke a public route")
 
 
-# ── the seven are still not doors ─────────────────────────────────────────────
+# ── the recorded destinations are still not doors (empty since #14919) ────────
 
 def _doors_missing_the_prefix(live) -> list[str]:
     """Live door names that do NOT carry the `tortoise_` prefix.
@@ -2893,9 +2908,17 @@ def test_every_live_door_carries_the_prefix_the_destination_pins_compare_against
     assert _doors_missing_the_prefix({"delete_knowledge": object()}) == ["delete_knowledge"]
 
 
-@pytest.mark.parametrize("door,destination", sorted(NO_CONTAINER_DESTINATIONS.items()))
-def test_the_recorded_destination_is_still_not_an_mcp_door(door, destination):
-    """A retirement pointer must name a LIVE tool (`TestEveryPointerResolvesInOneHop`).
+def test_every_recorded_destination_is_still_not_an_mcp_door():
+    """The `NO_CONTAINER_YET` population is EMPTY, and it is empty as a MEASURED result.
+
+    ⛔ THIS WAS A PER-ROW PARAMETRIZATION UNTIL #14919, and it is converted rather than
+    deleted for the one reason that matters: `sorted(NO_CONTAINER_DESTINATIONS.items())`
+    over an EMPTY map collects ZERO tests, so pytest reports a green run that graded
+    nothing at all — the #13052 false-green shape, which this file has already been bitten
+    by once (`sorted(PROTECTED)` in the sibling suite). So the empty state is now the
+    ASSERTION, and the per-row loop below still runs for every row that returns.
+
+    A retirement pointer must name a LIVE tool (`TestEveryPointerResolvesInOneHop`).
 
     So a destination that exists only as an SDK method (`write_knowledge_batch`) or only as
     a router path (`tenancy:create_memory_graph`) does NOT make its door retirable — the
@@ -2906,8 +2929,24 @@ def test_the_recorded_destination_is_still_not_an_mcp_door(door, destination):
     batch that landed it". P7 registered `delete_knowledge`, `link_entities` and
     `poll_events` as MCP doors and retired the five doors that were held against them, so
     those rows moved out of this map in the same change. What remains has no MCP destination
-    of any kind, which is why it cannot be forwarded at all.
+    of any kind, which is why it cannot be forwarded at all. ⛔ #14919 removed the last one
+    by ARCHIVE (`tortoise_ingest`, after building its REST destination), so the map is empty
+    and this test's job is to keep it that way — a row reappearing here means a door is being
+    held against a destination that is not an MCP door, which is an ARCHIVE candidate, not a
+    retirement candidate.
     """
+    assert NO_CONTAINER_DESTINATIONS == {}, (
+        f"NO_CONTAINER_DESTINATIONS holds {sorted(NO_CONTAINER_DESTINATIONS)} — the "
+        "population was emptied by #14919 and a door returning means it is held against a "
+        "destination that is not an MCP door. Such a door is an ARCHIVE candidate (owner "
+        "ruling 2026-11-12: everything outside the target is removed, not forwarded), not a "
+        "forward-retirement one; re-derive the reason before adding the row back")
+    for door, destination in sorted(NO_CONTAINER_DESTINATIONS.items()):
+        _assert_destination_is_not_a_door(door, destination)
+
+
+def _assert_destination_is_not_a_door(door, destination):
+    """The per-row leg, kept intact for the next door that needs a reason."""
     from tools.bridge_table import DESTINATION
 
     assert DESTINATION.get(door) == destination, (

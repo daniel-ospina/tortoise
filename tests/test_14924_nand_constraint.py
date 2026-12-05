@@ -7466,6 +7466,14 @@ class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
             "implicit:share_of_one_whole"
         assert module._constraint_label({"label": ""}) == ""
         assert module._constraint_label({}) == ""
+        # ⛔ A FORGED ID EARNS NOTHING. The write door cannot tell a real constraint id
+        # from an invented one (it has no access to the batch's rule set), so the SCORER
+        # is what closes the forgery: only an id the engine can actually produce is
+        # credited. Without this pin, reverting `_known_constraint_ids` re-opens it
+        # silently.
+        assert module._constraint_label({"label": "constraint:fake"}) == ""
+        assert module._constraint_label(
+            {"label": "constraint:implicit:share_of_one_whole-ish"}) == ""
 
     def test_the_marker_must_be_on_the_REPLACING_side(self) -> None:
         """⛔ DIRECTION IS EVIDENCE, NOT LIST ORDER. Searching both sides for the marker
@@ -7564,3 +7572,154 @@ class TestAStateChangeSupersedesAndIsNotANAND:
         ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
         verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
+
+
+class TestTwoSourcesNeverReplaceEachOther:
+    """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
+    other"*. The two SIDES' sources are graded: distinct refuses, one-sided refuses,
+    unstated matches."""
+
+    @staticmethod
+    def _pairs(doc_a: str | None, doc_b: str | None) -> list:
+        from tortoise.connection_dispatch import dispatch_connections
+
+        a = {"content": "The office is in Lisbon.", "about_entities": ["office"]}
+        b = {"content": "We moved the office to Porto.", "about_entities": ["office"]}
+        if doc_a:
+            a["doc_id"] = doc_a
+        if doc_b:
+            b["doc_id"] = doc_b
+        batch = {"points": [a, b], "events": [],
+                 "entities": [{"name": "office", "kind": ""}],
+                 "operators": [], "relations": []}
+        return dispatch_connections(batch)["supersede_pairs"]
+
+    def test_the_same_document_replaces(self) -> None:
+        assert len(self._pairs("lease-2024", "lease-2024")) == 1
+
+    def test_two_documents_do_not(self) -> None:
+        assert self._pairs("lease-2024", "notice-2026") == []
+
+    def test_an_unstated_source_is_one_capture_and_replaces(self) -> None:
+        assert len(self._pairs(None, None)) == 1
+
+    def test_a_source_on_ONE_side_only_refuses_the_replacement(self) -> None:
+        """⛔ FAIL-SAFE. A multi-document caller that labels SOME items must not cross
+        documents, which is the risky direction: unstated is not sameness."""
+        assert self._pairs("lease-2024", None) == []
+        assert self._pairs(None, "notice-2026") == []
+
+    def test_the_UNSTATED_arm_records_an_assumption_not_a_measurement(self) -> None:
+        """⛔ The both-unstated arm of `_same_source` MATCHES because nothing on the row
+        says otherwise — it is a single-capture ASSUMPTION, and the record must not tell an
+        auditor a sameness was measured (#15108 review, P3). The reason rides
+        `supersede_pairs[].reason` (built from the verdict's `evidence`), which is what
+        `_resolve_dispatch_supersessions` copies into the record.
+
+        Reds on the pre-fix wording, which said "and comes from the same source" on BOTH
+        arms.
+        """
+        reason = self._pairs(None, None)[0]["reason"]
+        assert "same source" not in reason, reason
+        assert "single-capture assumption" in reason, reason
+
+    def test_the_STATED_arm_records_that_the_sources_match(self) -> None:
+        """The other arm must keep saying what it measured, so the two shapes stay
+        distinguishable in the record."""
+        reason = self._pairs("lease-2024", "lease-2024")[0]["reason"]
+        assert "both sides name the same source" in reason, reason
+
+
+class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
+    """The `constraint:<id>` label names the rule that PROVED the contradiction. Grading it
+    against the declared-relation set emitted an `undeclared_relation` violation on every
+    constrained write — noise that also trains a reader to ignore the violation stream."""
+    def test_the_exemption_is_a_narrow_predicate(self) -> None:
+        """⛔ BEHAVIOURAL, and narrow — the PREDICATE half only. The exemption
+        silences an `undeclared_relation` warning, so it must apply ONLY to a NAND
+        carrying a non-empty id: otherwise any caller can dodge the warning — and mint
+        forged class-(d) provenance — by labelling an ordinary operator.
+
+        ⛔ What this measures is the pure function, NOT the write path: a mutant that
+        re-inlines the old rule at `sdk._create_operator`'s call site leaves every
+        assertion below green. The call site is pinned where the behaviour is —
+        `tests/test_operator_label_vocabulary.py::TestWritePathDeclaredness::
+        test_a_constraint_label_is_exempt_only_on_a_NAND_carrying_an_id` — so neither
+        half reads as covering the other (#15108 review, P2).
+        """
+        from tortoise.sdk import is_constraint_provenance_label as exempt
+
+        assert exempt("NAND", "constraint:implicit:share_of_one_whole") is True
+        # a constraint can only ever prove an INCOMPATIBILITY
+        assert exempt("IMPL", "constraint:implicit:share_of_one_whole") is False
+        # an empty id names nothing
+        assert exempt("NAND", "constraint:") is False
+        # an ordinary undeclared verb is still graded
+        assert exempt("NAND", "totallyUndeclaredVerb") is False
+        assert exempt("NAND", None) is False
+        # ⛔ EXACT, like the door (#15108 review, P3): `_create_operator` validates
+        # `op_type` against the canonical spellings case-SENSITIVELY, so a lower-case
+        # `"nand"` never reaches a real write. A case-folding compare here would widen
+        # the exemption beyond what the door can produce; this row reds if `.upper()`
+        # comes back, because then `"nand"` would be exempted.
+        assert exempt("nand", "constraint:implicit:share_of_one_whole") is False
+
+
+class TestTheQuestionScopeShapeListIsTheShapeTheRowsCarry:
+    """⛔ THE DOCSTRING'S SHAPE LIST IS A CONTRACT (`#15108` review, cycle 2, P3).
+
+    `question_scope`'s docstring enumerates the keys a caller may rely on, and a caller
+    that builds rows to that description hands `_triage_one` whatever the description
+    names. The list has already lost two load-bearing fields once (`names`,
+    `token_seq` — the paragraph in the docstring records that measured failure), and it
+    had lost `kinds` too: `_rows_with_kinds` attaches `kinds` only for entities that
+    DECLARE a kind, `_triage_one` reads it as the declared-constraint gate's input, and a
+    `kinds`-less row is measured to make that gate "load, validate and NEVER FIRE".
+
+    These rows grade the LIST against the ROWS, so the next field added to the rows reds
+    here instead of drifting silently.
+    """
+
+    @staticmethod
+    def _batch(kind: str) -> dict:
+        return {
+            "points": [
+                {"content": "The acme licence is 20 seats.",
+                 "about_entities": ["acme licence"]},
+                {"content": "Twenty-five people need access.",
+                 "about_entities": ["acme licence"]},
+            ],
+            "events": [],
+            "entities": [{"name": "acme licence", "kind": kind}],
+        }
+
+    def test_every_key_a_scope_and_its_assertions_carry_is_named_in_the_docstring(
+            self) -> None:
+        from tortoise.connection_dispatch import question_scope
+
+        batch = self._batch("licence")
+        scopes = question_scope(batch, batch["entities"])
+        assert scopes, "the fixture must produce one scope"
+        keys = set(scopes[0]) | set(scopes[0]["assertions"][0])
+        doc = question_scope.__doc__ or ""
+        # ⛔ THE SHAPE LIST ITSELF, not the prose anywhere in the docstring: a key named
+        # only in a paragraph BELOW the list is exactly the state this row exists to
+        # catch (the list is what a caller builds rows to).
+        start = doc.index("Returns ``[")
+        shape = doc[start:doc.index("`` with only scopes")]
+        missing = sorted(k for k in keys if k not in shape)
+        assert not missing, (missing, "absent from the Returns shape list")
+
+    def test_kinds_is_present_only_when_the_entities_declare_one(self) -> None:
+        """`kinds` is CONDITIONAL — the docstring says so, and this pins the condition
+        rather than assuming every row carries the field."""
+        from tortoise.connection_dispatch import question_scope
+
+        declared = self._batch("licence")
+        rows = question_scope(declared, declared["entities"])[0]["assertions"]
+        assert all("kinds" in r for r in rows), rows
+        assert all(r["kinds"] == frozenset({"licence"}) for r in rows), rows
+
+        undeclared = self._batch("")
+        rows = question_scope(undeclared, undeclared["entities"])[0]["assertions"]
+        assert all("kinds" not in r for r in rows), rows

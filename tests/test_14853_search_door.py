@@ -1041,10 +1041,13 @@ def test_a_name_shared_with_an_UNaddressable_row_is_ambiguous_too():
 def test_a_name_naming_a_row_that_is_not_served_is_left_alone():
     """NEGATIVE CONTROL — NO MUTANT FOUND, declared rather than sold as a guard.
 
-    An absent name has no target row at all, so no edit to the resolution can
-    make this page move; it is here to pin the OUTCOME for a shape that is
-    reachable (a successor one row past the page edge) and to keep the two
-    ambiguity tests honest about what they add.
+    An absent name has no target row at all, so none of the arm's OWN rules can
+    make this page move: arm-off, family-key-removed, uniqueness-removed,
+    strip-removed and count-scope mutations all leave it green. (A fabricated
+    default such as `else: succ_id = ids[-1]` does red it — that is not one of the
+    rules, it is a different resolver.) It is here to pin the OUTCOME for a shape
+    that is reachable — a successor one row past the page edge — and to keep the
+    two ambiguity tests honest about what they add.
     """
     rows = [
         {"id": "stale", "content": "the old claim", "superseded_by": "absent"},
@@ -1280,3 +1283,53 @@ def test_the_replaced_subject_SAYS_it_was_superseded_and_by_what():
     assert stale.get("superseded_by") == SUBJECT_SUCCESSOR, stale.get("superseded_by")
     assert successor.get("status") == "live", successor
     assert not successor.get("superseded_by"), successor
+
+
+def test_a_BLANK_ONLY_carrier_or_name_is_inert():
+    """A whitespace-only string is not a name, on EITHER side of the match.
+
+    Stripping turns `"   "` into the empty key, and before this guard a
+    whitespace-only CARRIER resolved to a whitespace-only-NAMED row (measured:
+    `blank` moved above `stale`). Both halves are PRODUCT-REACHABLE, measured: a
+    blank-NAMED row is creatable — `_create_object("   ")` is accepted — and so is
+    a blank CARRIER, through the born-superseded CREATE door
+    (`_refuse_bare_lifecycle_carrier` returns as soon as the status IS
+    `superseded`, `sdk.py:6359`, and never looks at the carrier). SCOPED TO THE
+    STATUS-CARRIER AXIS: the CREATE door DOES have a successor-naming check on the
+    `goalState` axis — `_create_entity` → `_sanitize_props` (`sdk.py:54508`) →
+    `_refuse_inconsistent_goal_ending` (`sdk.py:9546`) → `_goal_successor_named`
+    (`sdk.py:6893`), pinned on the CREATE door by
+    `tests/test_13035_goal_ending_consistency.py:1477`. The `status`-carrier has
+    none there, and `sdk.py:54520-54522` says so outright ("a born-superseded
+    create that names the status stays writable"); `sdk.py:6528-6531` records the
+    consequence. `_supersede_entity` (`sdk.py:26058`, refusing at
+    `sdk.py:26241-26251`) refuses an empty stripped name on ITS door, and the
+    UPDATE door's check is `_assert_supersession_names_a_successor`
+    (`sdk.py:55314`) — but neither is the create door. The arm's contract is still
+    that a name nobody can pronounce on is inert, and an empty key is the one key
+    every WHITESPACE-ONLY name collapses onto (a padded-but-non-blank name strips
+    to its content and is unaffected).
+
+    ⛔ THE GUARDS ARE A PAIR, measured: removing either side alone leaves 70/70
+    green across THIS file and `test_14721_superseded_never_outranks.py`, because
+    an EMPTY-KEY match needs BOTH a blank carrier AND a blank-named candidate —
+    each guard alone still blocks it — while removing both reds this test and
+    nothing else. Declared here so the pair reads as the deliberate
+    belt-and-braces it is, not as two independently load-bearing rules.
+
+    ⛔ THIS TEST CARRIES EXACTLY ONE ASSERTION, ON PURPOSE. A candidate-side
+    guard has no witness of its own: the only page that can distinguish it is the
+    page above, and only with the carrier guard also removed. A second assertion
+    over a "real name beside a blank row" was tried and DELETED — it was green
+    with either guard present and with both removed, because such a carrier names
+    a row the page does not carry and the lookup misses on key equality before a
+    guard can matter. Assertions that cannot vary under a mutation are dead weight
+    that reads as coverage (agent-infra#3442 rule 3), so it is gone rather than
+    declared.
+    """
+    blank_carrier = [
+        {"id": "stale", "content": "old claim", "superseded_by": "   "},
+        {"id": "blank", "content": "   "},
+        {"id": "other", "content": "unrelated"},
+    ]
+    assert [r["id"] for r in _order(blank_carrier)] == ["stale", "blank", "other"]

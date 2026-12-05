@@ -193,6 +193,213 @@ def test_status_driver_down_suppressed_by_kill_switch():
     assert s["driver_down"] is False
 
 
+# ── #15104 Decision 1B: the DEPARTED class ─────────────────────────────────
+
+
+def test_status_departed_is_disclosed_not_asserted_stale():
+    """#15104: an R2 prefix whose org has NO row in a CERTIFIED census is
+    `departed` — a counted, disclosed class — and NOT `stale`. Asserting it
+    stale filed an alarm that could never resolve: nothing ever writes a
+    departed org's prefix again (measured 2026-12-04: 63 of 94 prefixes)."""
+    s = _status(
+        orgs=["team_live"], r2_orgs=["team_live", "team_gone"],
+        state_orgs=["team_live", "team_gone"],
+        newest_ts_by_org={"team_live": _ts(1), "team_gone": _ts(200)},
+        census_certified=True, prior_census={"team_live"},
+    )
+    assert s["per_team"]["team_gone"] == "departed"
+    assert s["per_team"]["team_live"] == "ok"
+
+
+def test_status_departed_needs_two_certified_absences():
+    """The fail-open half: a departure seen the FIRST time we look is a short
+    census read until proven otherwise, so the org keeps its asserted label for
+    that poll (see `test_watcher_universe_shrink_keeps_an_org_that_still_has_
+    archives` — the invariant this preserves)."""
+    kw = dict(
+        orgs=["team_live"], r2_orgs=["team_live", "team_gone"],
+        state_orgs=["team_live"],
+        newest_ts_by_org={"team_live": _ts(1), "team_gone": _ts(200)},
+        census_certified=True,
+    )
+    # no prior certified census at all (fresh boot) -> assert, never depart
+    assert _status(prior_census=None, **kw)["per_team"]["team_gone"] == "stale"
+    # present in the PREVIOUS certified census -> one absence only
+    assert _status(prior_census={"team_live", "team_gone"},
+                   **kw)["per_team"]["team_gone"] == "stale"
+
+
+def test_status_unconfirmed_census_never_departs():
+    """#15104's hard rule: the class may only be produced from a CERTIFIED
+    census. On an UNCONFIRMED read ``orgs`` is the last-known surface, so an
+    R2-only id is not evidence of a departure — it keeps today's fail-open
+    label (assert toward ALERTING). This is the direction the issue forbids
+    reversing: a truncated census must never silence the pool."""
+    kw = dict(
+        orgs=["team_live"], r2_orgs=["team_live", "team_gone"],
+        state_orgs=["team_live"],
+        newest_ts_by_org={"team_live": _ts(1), "team_gone": _ts(200)},
+        prior_census={"team_live"},
+    )
+    assert _status(census_certified=False, **kw)["per_team"]["team_gone"] == "stale"
+
+
+def test_status_empty_or_foreign_census_never_departs():
+    """The credibility half of #15104's fail-open rule. An EMPTY certified census
+    cannot be told apart from a broken read (a fresh deployment and a
+    permission/filter fault look identical), and a census sharing NO id with the
+    pool describes some other population — neither may resolve a live org's DR
+    alarm by calling every prefix `departed`. The same holds for an empty
+    PREVIOUS register: it carries no id, so a `is not None` test would treat the
+    first absence as the second one."""
+    kw = dict(
+        r2_orgs=["team_gone", "team_live"], state_orgs=[],
+        newest_ts_by_org={"team_gone": _ts(200)},
+        census_certified=True, prior_census=set(),
+    )
+    assert _status(orgs=[], **kw)["per_team"]["team_gone"] == "stale"
+    assert _status(orgs=["other_org"], **kw)["per_team"]["team_gone"] == "stale"
+    # The third way in, and the one the overlap test does NOT cover (it grades
+    # `orgs`, not `prior_census`): the two id sets DO overlap on `team_live`, so
+    # credibility hinges on the prior register. An empty one must read as "no
+    # previous census", exactly like `None` — otherwise `team_gone` is declared
+    # departed on its FIRST absence and a live org's DR alarm is resolved on one
+    # reading, which is the resolution this change exists to forbid.
+    assert _status(orgs=["team_live"], **kw)["per_team"]["team_gone"] == "stale"
+    assert _status(orgs=["team_live"], **{**kw, "prior_census": None})["per_team"][
+        "team_gone"
+    ] == "stale"
+    # …and the contrast that makes the two lines above mean something: a prior
+    # register that also OMITS the org is the second consecutive absence, so it
+    # does depart. (A prior register that NAMED the org would be one absence.)
+    assert _status(
+        orgs=["team_live"], **{**kw, "prior_census": {"team_live"}}
+    )["per_team"]["team_gone"] == "departed"
+
+
+def test_status_departed_does_not_revoke_on_an_uncertifiable_read():
+    """#15104 review P1: an uncertifiable census must NOT revoke a certified
+    departure. It arrives here as `orgs` (the last-known surface still carries
+    the key), so without the carry-forward the whole cohort re-derives an AGE
+    claim, the watcher files a per-tenant STALE for each of them, and a certified
+    poll two later closes them — ~63 filed issues and 63 closes per blip."""
+    kw = dict(
+        orgs=["team_a"], r2_orgs=["team_a"], state_orgs=["team_a"],
+        newest_ts_by_org={"team_a": _ts(200)},
+        census_certified=False, prior_census={"team_A_prior"},
+    )
+    carried = _status(carried_departed={"team_a"}, **kw)
+    assert carried["per_team"]["team_a"] == "departed"
+    assert carried["departed_carried"] is True
+    assert carried["departed_credible"] is False
+    # …and the same shape with NOTHING carried keeps today's asserted class.
+    assert _status(carried_departed=None, **kw)["per_team"]["team_a"] == "stale"
+    assert _status(carried_departed=set(), **kw)["per_team"]["team_a"] == "stale"
+
+
+def test_status_a_certified_census_naming_the_org_revokes_a_carried_departure():
+    """⛔ #15104 review cycle-3 P1: a carried label must YIELD to a CERTIFIED
+    census that names the org. On a degraded R2 poll `compute_status` substitutes
+    `r2_orgs = orgs`, so `org in r2_orgs` is true for every census org and
+    `departures_credible` is false — without the revocation clause a LIVE org the
+    census explicitly names would read `departed` (resolving its per-tenant kinds
+    and dropping its per-graph keys) for as long as the R2 read kept failing."""
+    s = _status(
+        orgs=["team_a"], r2_orgs=["team_a"], state_orgs=["team_a"],
+        newest_ts_by_org={"team_a": _ts(200)},
+        census_certified=True, prior_census={"team_a"},
+        carried_departed={"team_a"},
+        r2_ok=False, known_good=True,      # degraded R2, census READ and certified
+    )
+    assert s["per_team"]["team_a"] == "stale", (
+        "the census says the org is alive; the carried label must not silence it")
+    assert s["departed"] == []
+
+
+def test_status_a_credible_census_revokes_a_carried_departure():
+    """The carry-forward is ONE-WAY: a read that certifies the population neither
+    adds nor clears a member, but a credible census that CONTAINS the org
+    revokes it — so a returning org is picked up on the next certified poll."""
+    s = _status(
+        orgs=["team_a"], r2_orgs=["team_a", "team_gone"], state_orgs=["team_a"],
+        newest_ts_by_org={"team_a": _ts(1), "team_gone": _ts(200)},
+        census_certified=True, prior_census={"team_a"},
+        carried_departed={"team_gone"},
+    )
+    assert s["per_team"]["team_a"] == "ok"          # back in the census → revoked
+    assert s["departed"] == ["team_gone"]
+    assert s["departed_credible"] is True           # so the memory ADVANCES
+    assert s["departed_carried"] is False
+
+
+def test_status_carried_departure_renders_on_an_r2_degraded_poll():
+    """#15104 review F2: the runbook promises a departure already certified is
+    CARRIED through a DEGRADED read, still excluded, logged `CARRIED` not
+    `CONFIRMED`. It was not, for the R2-degraded shape: `r2_orgs` is substituted
+    by the CENSUS, so a departed org (absent from the census, present only in R2)
+    was not walked at all — `departed` read empty and `departed_carried` read
+    False, so the driver re-asserted the whole cohort and POOL_STALE reddened with
+    the unsatisfiable population this class exists to remove, on every
+    watcher-side R2 blip, with nothing to explain it.
+
+    The certified memory is the only listing this process holds for an R2-only id,
+    so it supplies the population — and only for `departed`, because
+    `departures_credible` already requires `r2_ok`."""
+    s = _status(
+        orgs=["team_live"], r2_orgs=["team_live"], state_orgs=["team_live"],
+        newest_ts_by_org={"team_live": _ts(1)},
+        census_certified=False, prior_census={"team_live"},
+        carried_departed={"team_gone"},
+        r2_ok=False, known_good=True,           # the R2 read failed
+    )
+    assert s["per_team"]["team_gone"] == "departed", (
+        "a certified departure must survive an R2 outage — the runbook says it does")
+    assert s["departed_carried"] is True, (
+        "and it must be disclosed as CARRIED, never CONFIRMED, on a blind read")
+    assert s["departed_credible"] is False
+    assert s["per_team"]["team_live"] == "ok"     # the live org is untouched
+
+
+def test_status_census_gated_first_absence_stays_asserted():
+    """#15104 review P1: with the #3658 eligibility gate WIRED, an org absent from
+    the census is absent from the eligible set too — so a ONE-absence poll used to
+    read `not_eligible` and resolve the alarm the two-reading rule exists to keep
+    asserted. It must fall through to the age classification instead."""
+    s = _status(
+        orgs=["team_live"], r2_orgs=["team_live", "team_gone"],
+        state_orgs=["team_live"],
+        newest_ts_by_org={"team_live": _ts(1), "team_gone": _ts(200)},
+        census_certified=True,
+        prior_census={"team_live", "team_gone"},   # one absence only
+        eligible_orgs={"team_live"},
+    )
+    assert s["per_team"]["team_gone"] == "stale", (
+        "one certified absence must not become a silent not_eligible")
+    # The gate still scopes a census org that is genuinely not eligible.
+    s2 = _status(
+        orgs=["team_live", "team_free"], r2_orgs=["team_live", "team_free"],
+        state_orgs=[], newest_ts_by_org={"team_live": _ts(1), "team_free": _ts(1)},
+        census_certified=True, prior_census={"team_live", "team_free"},
+        eligible_orgs={"team_live"},
+    )
+    assert s2["per_team"]["team_free"] == "not_eligible"
+
+
+def test_status_departed_beats_the_eligibility_gate():
+    """A departed org is absent from the ELIGIBLE census too (a filtered read of
+    the same rows), so the #3658 arm would claim it as `not_eligible` and send a
+    triager to the tier filter for an org that was DELETED. The departed check
+    runs first."""
+    s = _status(
+        orgs=["team_live"], r2_orgs=["team_live", "team_gone"],
+        state_orgs=["team_live"],
+        newest_ts_by_org={"team_live": _ts(1), "team_gone": _ts(200)},
+        census_certified=True, prior_census={"team_live"},
+        eligible_orgs={"team_live"},
+    )
+    assert s["per_team"]["team_gone"] == "departed"
+
+
 def test_status_simulate_forces_stale():
     s = _status(orgs=["team_a"], r2_orgs=["team_a"], state_orgs=["team_a"],
                 newest_ts_by_org={"team_a": _ts(1)},
@@ -1539,6 +1746,151 @@ def test_watcher_universe_shrink_keeps_an_org_that_still_has_archives():
     assert any("STALE — team_a" in t for t in ch.issues.values())
 
 
+def test_watcher_marks_a_departed_org_after_two_certified_absences():
+    """#15104 (Decision 1B), end to end: an R2 prefix whose org's control-plane
+    row has been gone for TWO consecutive CERTIFIED censuses reads `departed` in
+    `per_team` — counted and disclosed — instead of `stale`, and the per-tenant
+    STALE it was holding closes instead of being asserted for ever.
+
+    The one-absence step in the middle is the fail-open guard: it is the poll
+    the invariant test above pins, and it is deliberately still asserted."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)  # stale pool, org later deleted
+    _seed_state(storage, "team_a")
+    # A live org WITH a prefix: the departing cohort must be visible against a
+    # census that demonstrably describes THIS pool (the credibility test in
+    # `compute_status`), which is the production shape.
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    assert w.poll()["per_team"]["team_a"] == "stale"
+    assert any("STALE — team_a" in t for t in ch.issues.values())
+
+    w._orgs = lambda: ["team_live"]  # the org's row is GONE
+    assert w.poll()["per_team"]["team_a"] == "stale", (
+        "ONE certified absence is a short census read until proven otherwise")
+    status = w.poll()  # SECOND certified absence
+    assert status["per_team"]["team_a"] == "departed"
+    assert status["per_team"]["team_live"] == "ok"  # the live org is untouched
+    assert not any("STALE — team_a" in t for t in ch.issues.values()), (
+        "the departed org's per-tenant STALE must close, not be asserted for ever")
+
+
+def test_watcher_empty_census_does_not_advance_the_departure_reference():
+    """#15104 review P1: the hysteresis reference may only advance from a census
+    that could support a departure claim (non-empty AND overlapping the pool). An
+    answered-but-EMPTY read is indistinguishable from a broken one, so it must
+    neither establish nor reset the reference — otherwise the NEXT poll reads a
+    normal census as "absent twice" and departs a live org on its FIRST absence."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    assert w.poll()["per_team"]["team_a"] == "stale"
+
+    w._orgs = lambda: []                     # answered, but EMPTY (broken read)
+    assert w.poll()["per_team"]["team_a"] == "stale"
+
+    w._orgs = lambda: ["team_live"]          # the first real absence
+    assert w.poll()["per_team"]["team_a"] == "stale", (
+        "an empty read must not become the reference that makes this 'absent twice'")
+    assert any("STALE — team_a" in t for t in ch.issues.values())
+
+
+def test_watcher_departed_org_has_no_per_graph_keys():
+    """#15104: the per-graph table omits a departed org (the docstring's "key
+    omitted" cell), so a deleted org cannot hold a per-graph STALE that can never
+    resolve. The live org on the same surface is untouched."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    _seed_graph_archive(storage, "team_live", "g1", 1)
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"),
+                 graph_provider=lambda t: ["g1"])
+    w.poll()
+    w._orgs = lambda: ["team_live"]
+    w.poll()
+    status = w.poll()  # second certified absence -> departed
+    assert status["per_team"]["team_a"] == "departed"
+    assert "team_a:g1" not in status["per_graph"]
+    assert "team_live:g1" in status["per_graph"]
+
+
+def test_watcher_departed_memory_survives_a_degraded_r2_poll():
+    """#15104 review P2 + F2: the departed memory must NOT be round-tripped through
+    `_last_status["per_team"]` (a publication, rebuilt every poll), AND the carry
+    must actually RENDER on the outage poll — the runbook promises a certified
+    departure is still excluded and disclosed as `CARRIED` through a degraded read,
+    so a label that only appears on the poll AFTER the outage was a promise the
+    code did not keep. Measured sequence: departed -> R2 read fails -> still
+    departed/CARRIED -> census blip -> still departed, nothing filed."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()
+    w._orgs = lambda: ["team_live"]
+    w.poll()
+    assert w.poll()["per_team"]["team_a"] == "departed"
+    filed = {t for t in ch.issues.values() if "team_a" in t}
+    assert filed == set()  # the STALE was closed, nothing new filed
+
+    # The R2 read fails. `list` raising makes the whole read degraded.
+    broken = _R2Unreachable()
+    broken._objects = dict(storage._objects)   # the cache survives the outage
+    w._storage = broken
+    status = w.poll()
+    assert status["per_team"]["team_a"] == "departed", (
+        "a certified departure must stay excluded THROUGH the outage — otherwise "
+        "the driver re-asserts the cohort on every watcher-side R2 blip")
+    assert status["departed_carried"] is True
+
+    # …and now the census blips too. Only the dedicated memory can carry it.
+    def _boom():
+        raise RuntimeError("control plane unreadable")
+
+    w._orgs = _boom
+    w._storage = storage
+    status = w.poll()
+    assert status["per_team"]["team_a"] == "departed", (
+        "the carried memory, not the publication surface, is the reference")
+    assert not any("team_a" in t for t in ch.issues.values())
+
+
+def test_watcher_unreadable_census_never_marks_an_org_departed():
+    """#15104's hard rule, end to end: an unreadable census keeps every R2-only
+    prefix on today's asserted label. The class must never be produced from a
+    read the driver could not certify — a truncated census silencing the pool is
+    the one outcome the issue forbids."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()
+
+    def _boom():
+        raise RuntimeError("control plane unreadable")
+
+    w._orgs = _boom
+    for _ in range(3):
+        status = w.poll()
+    assert status["per_team"]["team_a"] == "stale"
+    assert any("STALE — team_a" in t for t in ch.issues.values())
+
+
 def test_watcher_backup_set_missing_closes_when_the_state_disappears():
     """#3658 review: a state-only org never appears in ``per_team``, so the old
     per_team resolve scan could never close its BACKUP_SET_MISSING. It must
@@ -2585,13 +2937,18 @@ def test_a_confirmed_no_manifest_org_that_HAS_state_is_not_called_never():
     # close the code cannot deliver for a restarted watcher (#9938 round 8).
     assert "IN-PROCESS register" in body, body
     assert "MANUAL close" in body, body
-    # The two-mechanism split at the end of that clause is drawn on the UNION
-    # surface, not on census membership alone: `compute_status` loops over
-    # `set(orgs + r2_orgs)`, so a departed org whose R2 prefix outlives it is
-    # still classified `not_eligible` and DOES carry a key. Pinned separately
-    # because "no `per_team` key at all" already appears in the TRUE arm-(i)
-    # sub-case above, so the old pin could not tell the two clauses apart.
-    assert "EITHER surface" in body, body
+    # The two-mechanism split at the end of that clause is drawn on WHICH
+    # exclusion applies, and #15104 changed the answer for one of the two: an org
+    # the census still names but the eligible set does not reads `not_eligible`,
+    # while an org with NO control-plane row whose R2 prefix survives now reads
+    # `departed` (the eligibility bypass in `compute_status` means it no longer
+    # falls into `not_eligible`). Both carry a `per_team` key — `compute_status`
+    # loops over `set(orgs + r2_orgs)` — so both are excluded from the cross-poll
+    # diff. Pinned separately because "no `per_team` key at all" already appears
+    # in the TRUE arm-(i) sub-case above, so the old pin could not tell the two
+    # clauses apart.
+    assert "resolved by that branch" in body, body
+    assert "resolved by the `departed` branch" in body, body
     assert "absent from BOTH surfaces" in body, body
 
 
@@ -3224,3 +3581,144 @@ def test_short_eligibility_read_cannot_silence_a_live_org():
     # the driver's scope gate fail open instead of trusting the labels.
     assert status["eligible_degraded"] is True
     assert ch.telegram != []
+
+
+def test_watcher_a_returning_org_is_not_redeparted_by_the_next_census_blip():
+    """#15104 review P2 — the carry's revocation must be DURABLE, not poll-local.
+
+    A certified census that NAMES an org revokes its `departed` label for that
+    poll, and the docs promise the org therefore "re-asserts on the first poll
+    that reads AND certifies the census". Measured before the fix: it re-asserted
+    for exactly ONE poll and was re-departed on the very next census blip, off a
+    blind read, with the certified census that named it sitting in
+    `prior_census` unread — its per-tenant kinds resolved and its per-graph keys
+    dropped for the length of a control-plane outage. That is the silencing
+    direction #15104 forbids.
+
+    One functional assertion, at the grain a user sees: once a live org has been
+    named by a certified census, no later unreadable poll may publish it
+    `departed` again without fresh absence evidence."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)   # genuinely stale — a live org's pool
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)  # keeps the census overlapping the pool
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()
+
+    # team_a's row goes missing for two certified polls -> departed.
+    w._orgs = lambda: ["team_live"]
+    assert w.poll()["per_team"]["team_a"] == "stale"
+    assert w.poll()["per_team"]["team_a"] == "departed"
+
+    # The org RETURNS to census while the R2 read is degraded: the carry must
+    # yield on the naming alone (that half already worked).
+    broken = _R2Unreachable()
+    broken._objects = dict(storage._objects)   # cached ages survive the outage
+    w._storage = broken
+    w._orgs = lambda: ["team_a", "team_live"]
+    assert w.poll()["per_team"]["team_a"] != "departed", (
+        "a certified census that names the org must revoke the carried label")
+
+    # ⛔ THE STEP THAT CATCHES THE HOLE (review round 2): one MORE answered census
+    # that merely OMITS the org, still on the degraded R2 read. It is ONE absence,
+    # so the org must stay asserted — and crucially it overwrites the single-poll
+    # `prior_census` register, which is why binding the revocation to that register
+    # left the memory armed and re-departed the org one poll later.
+    w._orgs = lambda: ["team_live"]
+    assert "team_a" not in w.poll()["per_team"], (
+        "ONE absence after a revocation is still one absence — not a departure. "
+        "(No key at all is the pre-existing degraded-R2 shape: `compute_status` "
+        "walks the census plus the carried cohort, so a census org that is merely "
+        "absent here is unpublished, and the driver asserts every unnamed prefix "
+        "— fail-open — which is the correct direction. Pinned POSITIVELY (absent, "
+        "not merely 'not departed') so a future change to the walk cannot hollow "
+        "this assertion without reddening.)")
+
+    # …and now the census blips (R2 restored). The revocation must HOLD across it.
+    w._storage = storage
+
+    def _boom():
+        raise RuntimeError("control plane unreadable")
+
+    w._orgs = _boom
+    status = w.poll()
+    assert status["per_team"]["team_a"] != "departed", (
+        "one blind poll after a certified census named the org must not re-depart "
+        "it — the revocation is a memory fact, not a single-poll yield")
+    assert status["per_team"]["team_a"] == "stale"
+
+
+def test_watcher_a_census_blip_does_not_revoke_the_departed_memory():
+    """#15104 review round 3 — the revocation's own guard, which nothing pinned.
+
+    Revocation is `elif census_confirmed:` in `_poll_inner`: only a census that
+    was READ may subtract a named org from the departed memory. Drop that guard
+    and an UNCONFIRMED poll subtracts `orgs` — which on a blip is the last-known
+    `per_team`, and on an R2-HEALTHY blip that surface still carries the departed
+    keys. The cohort's memory is wiped, the next poll re-derives an AGE claim for
+    a population that can never be refreshed, and the watcher re-files a
+    per-tenant STALE for each — the ~63-file-per-blip churn the memory exists to
+    prevent, reintroduced by the fix for it.
+
+    Caught by mutation: replacing the guard with `elif True:` leaves the whole
+    suite green and reddens only this test."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)   # a DEPARTED org's permanently-old pool
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()
+    w._orgs = lambda: ["team_live"]
+    w.poll()                                    # absence #1
+    assert w.poll()["per_team"]["team_a"] == "departed"   # absence #2 -> certified
+
+    def _boom():
+        raise RuntimeError("control plane unreadable")
+
+    # TWO consecutive census blips, R2 HEALTHY — so the departing key is still on
+    # the `per_team` surface an unguarded prune would subtract from.
+    w._orgs = _boom
+    assert w.poll()["per_team"]["team_a"] == "departed"
+    status = w.poll()
+    assert status["per_team"]["team_a"] == "departed", (
+        "a blip is not evidence that revokes a certified departure — if the memory "
+        "were cleared here, the cohort re-derives ages and re-files per tenant")
+    assert status["departed_carried"] is True
+    assert not any("team_a" in t for t in ch.issues.values()), (
+        "no per-tenant STALE may be filed for a carried departure")
+
+
+def test_watcher_a_foreign_census_never_seeds_the_two_reading_reference():
+    """#15104 review round 3 — the OTHER half of the reference guard, unpinned.
+
+    `_prev_poll_census` may advance only from a census that shares an id with the
+    pool. The empty-census test above cannot pin that clause (an empty list is
+    falsy, so it declines to advance with or without the overlap test — it is a
+    no-op against that mutant). The FOREIGN shape is where it bites: let a census
+    that describes some other population become the reference, and the NEXT poll
+    reads a normal census as "absent twice" because the live org is absent from
+    the foreign reference. The org is then DEPARTED on its FIRST real absence —
+    one reading silencing a live DR alarm, the exact outcome #15104 forbids.
+
+    Caught by mutation: dropping the overlap test (`if orgs and (set(orgs) &
+    set(r2_orgs)):` -> `if orgs:`) leaves every other test green."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)   # stale, live org
+    _seed_state(storage, "team_a")
+    _seed_archive(storage, "team_live", 1)
+    _seed_state(storage, "team_live")
+    w = _watcher(storage, ch, orgs=("team_a", "team_live"))
+    w.poll()                                  # reference established from a real census
+
+    w._orgs = lambda: ["some_other_population"]   # certified, but FOREIGN
+    w.poll()
+
+    w._orgs = lambda: ["team_live"]               # team_a absent for the FIRST time
+    assert w.poll()["per_team"]["team_a"] == "stale", (
+        "a foreign census must not become the reference: it would make this FIRST "
+        "absence read as a second one and depart a live org off a single reading")

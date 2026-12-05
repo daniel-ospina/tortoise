@@ -241,27 +241,27 @@ def list_layer(
     # then four of five, and then five of six, under three separate reviewers:
     #
     #   * `projection.FalkorProjection._resolve_entity`
-    #     (`projection/__init__.py:21099`) — behind every by-id route
+    #     (`projection/__init__.py:21546`) — behind every by-id route
     #     (`/v1/objects/{id}`, `/v1/subjects/{id}`, `/v1/sources/{id}`) AND
     #     `/belief`'s own resolution;
-    #   * `navigation._resolve_root` (`navigation.py:95`) — behind
+    #   * `navigation._resolve_root` (`navigation.py:111`) — behind
     #     `entity_relations`;
-    #   * `TortoiseSDK._list_sources` (`sdk.py:31679`) — behind `/v1/sources`,
+    #   * `TortoiseSDK._list_sources` (`sdk.py:32258`) — behind `/v1/sources`,
     #     which reaches it through `list_knowledge(kind='source')`;
-    #   * `ep.TortoiseEP._read_node` (`ep.py:790`, the `self.g.query` at `:804`)
+    #   * `ep.TortoiseEP._read_node` (`ep.py:825`, the `self.g.query` at `:839`)
     #     — behind `/belief`, through `sdk.check_confidence(claim_id=…)` →
     #     `_get_confidence` → `ep.compute_confidence`;
-    #   * `TortoiseSDK._get_point` (`sdk.py:30632`, the cache arm's
-    #     `_cache_handle().g.query` at `:30717`) — behind `/belief`'s evidence
+    #   * `TortoiseSDK._get_point` (`sdk.py:31079`, the cache arm's
+    #     `_cache_handle().g.query` at `:31164`) — behind `/belief`'s evidence
     #     arm for a Point, through `sdk._provenance`;
-    #   * `TortoiseSDK._provenance` itself (`sdk.py:38256`) — the CALLER of
+    #   * `TortoiseSDK._provenance` itself (`sdk.py:38931`) — the CALLER of
     #     `_get_point` above, and its own minting reads are the Subject arm at
-    #     `:38292` and the delegation rels at `:38315`, on top of
-    #     `_raw_entry_for_point`'s `proj.g.query` at `:38239` and
-    #     `resolve_entity_id_same_entity(proj.g, …)` at `:38288`
+    #     `:38967` and the delegation rels at `:39004`, on top of
+    #     `_raw_entry_for_point`'s `proj.g.query` at `:38914` and
+    #     `resolve_entity_id_same_entity(proj.g, …)` at `:38963`
     #     (`entity_identity.py`'s `g.query`) — so listing only its callee would
     #     read as one locus where there are three;
-    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:43696`, the
+    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44463`, the
     #     `proj.g.query` inside its per-label loop) — behind EVERY `/belief` that
     #     has a belief to report, through `sdk.check_confidence` →
     #     `_get_confidence` → `_ensure_calibrated` (that gate is on by default:

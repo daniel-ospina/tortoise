@@ -911,8 +911,10 @@ def _superseded_below_successor(ann: list[dict], *,
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
-        ``_tortoise_fts_query`` (``sdk.py:47748`` and ``sdk.py:47859``, the
-        ``#13557`` routing arms) — not reached by any call site, and inert on
+        ``_tortoise_fts_query`` (``sdk.py:47985`` and ``sdk.py:48096``, the
+        ``#13557`` routing DECISIONS being ``sdk.py:47507-47529`` /
+        ``sdk.py:47530-47573``; ``sdk.py:47574`` is the ended-scope REFUSAL gate,
+        not a served page) — not reached by any call site, and inert on
         today's data for the ``kind=`` reason, but they are the two pages of the
         SAME function this inventory would otherwise read as complete. The ended
         page's carrier is ``ended.py:267-269``'s ``successorId`` /
@@ -957,9 +959,12 @@ def _superseded_below_successor(ann: list[dict], *,
     # ONES. ``where`` drops id-less and duplicate-id rows, and counting over the
     # map would let a name shared by one addressable row and one UNaddressable
     # row read as unique — the wrong-row move this rule exists to prevent, on
-    # exactly the raw/imported graph that mints id-less ``:Object`` stubs
-    # (``search_engine``'s ``MERGE (o:Object {name:$name})``). So a name with two
-    # candidates never resolves, however many of them are addressable.
+    # exactly the raw/imported graph that mints id-less ``:Object`` stubs (the
+    # ``MERGE (o:Object {name:$name})`` shape a LEGACY/RAW/HOSTED write leaves
+    # behind — a hand-import, or a pre-#3590 capture write; the LIVE writer merges
+    # on ``id``, ``projection/entities.py``, and ``entity_identity`` carries the
+    # "legacy/hosted-stub" vocabulary for exactly these rows). So a
+    # name with two candidates never resolves, however many are addressable.
     #
     # ⛔ FAMILY-SCOPED BY THE KEY, on both sides, because ``_recall_state`` serves
     # ONE page merging Points and Objects (``sdk.py``'s ``merged = points +
@@ -974,11 +979,24 @@ def _superseded_below_successor(ann: list[dict], *,
     # entity-scoped ``_tortoise_fts_query`` page) form their own namespace, which
     # is right: that page is single-family by construction.
     #
-    # ⛔ NO SEPARATE ALLOWLIST GUARD — measured, not assumed. A `family not in
-    # (object, subject): continue` beside this key was tried first and DELETED: it
-    # was unreachable defence (the key already isolates 'point' and every other
-    # family) and a guard no mutation can red is the vacuous-pin shape this
-    # module has paid for before.
+    # ⛔ NO SEPARATE ALLOWLIST GUARD — and the SPELLING is what matters, so both
+    # were measured instead of reasoned about (2026-12-04):
+    #   * `if family is not None and family not in (object, subject): continue`
+    #     is REDUNDANT: 42/42 green with it added (``test_14853_search_door.py``'s
+    #     collected size at this head; 41/41 before its own blank-only test),
+    #     because the key already gives every family its own namespace;
+    #   * `if family not in (object, subject): continue` (no `None` exemption)
+    #     DISABLES THE ARM ON THE DOOR IT EXISTS FOR: 5 red, the object-door
+    #     invariant first — the entity-scoped `_tortoise_fts_query` page never
+    #     stamps `entity_type` (`SearchResult.to_dict` emits no such key), so
+    #     every row there would be skipped.
+    # Neither form is present. The reason the point family is safe is NOT the key
+    # alone — a string carrier ON a point row would resolve within the point
+    # namespace, against prose. It is that no read path WRITES a string carrier on
+    # a point row (``fetch_point_epistemic_state`` and ``_decorate_fallback_hits``
+    # write dicts; the string comes only from the object entity fetch), plus the
+    # key, which stops an :Object's name from resolving to a Point at all.
+    #
     # ⛔ BOTH SIDES ARE STRIPPED, because the WRITE door strips and the PAGE does
     # not. ``_supersede_entity`` stores ``str(n).strip()`` of the successor's name
     # (``sdk.py``), while the entity fetch serves ``content = n.name`` verbatim
@@ -987,13 +1005,79 @@ def _superseded_below_successor(ann: list[dict], *,
     # successor — measured: replaced Object still at index 0 — which is the
     # "wired but inert" shape this whole change exists to remove. Two rows whose
     # names differ only in padding collapse onto ONE key, so they read as
-    # ambiguous and the arm fails closed, which is the audit reader's own ruling
-    # (``audit.py`` strips before matching too).
+    # ambiguous and the arm fails closed. ⛔ NOT corroborated by the audit reader:
+    # ``audit.py:870`` matches the carrier VERBATIM —
+    # ``OPTIONAL MATCH (carrier:Object) WHERE carrier.name = sup.supersededBy``,
+    # with no ``trim``/``toLower`` anywhere in that query (the one ``toLower`` in
+    # the file, ``audit.py:2646``, is an unrelated keyword ``CONTAINS``) — so a
+    # padded successor is a separate residual THERE, and this arm's strip is a
+    # divergence from it, not an echo of it.
+    #
+    # ⛔ A BLANK-ONLY NAME IS NOT A NAME, on either side. Stripping makes `"   "`
+    # into the empty key, and an unguarded version let a whitespace-only CARRIER
+    # resolve to a whitespace-only-NAMED row (measured: `blank` moved above
+    # `stale`). ⛔ BOTH HALVES ARE PRODUCT-REACHABLE, and the difference was
+    # measured rather than assumed:
+    #   * a blank-NAMED row is creatable — ``_create_object("   ")`` is ACCEPTED
+    #     and lands a real ``:Object``, because that door does no name validation;
+    #   * a blank CARRIER is writable too, through the BORN-SUPERSEDED CREATE
+    #     door: ``_refuse_bare_lifecycle_carrier`` returns as soon as the status
+    #     IS ``superseded`` (``sdk.py:6359``) and never looks at the carrier. ⛔
+    #     SCOPED TO THE STATUS-CARRIER AXIS: the CREATE door DOES have a
+    #     successor-naming check on the ``goalState`` axis — ``_create_entity``
+    #     calls ``_sanitize_props`` (``sdk.py:54508``), which refuses through
+    #     ``_refuse_inconsistent_goal_ending`` (``sdk.py:9546``) →
+    #     ``_goal_successor_named`` (``sdk.py:6893``), pinned on the CREATE door by
+    #     ``tests/test_13035_goal_ending_consistency.py:1477``. What has no check
+    #     there is the ``status``-carrier, which ``sdk.py:54520-54522`` states
+    #     outright ("a born-superseded create that names the status stays
+    #     writable"), and ``sdk.py:6528-6531`` records the consequence
+    #     ("``create_object``/``create_subject`` have NO second check … so those
+    #     rows were born ``superseded`` naming nobody"). The naming check on the
+    #     UPDATE door is ``_assert_supersession_names_a_successor``
+    #     (``sdk.py:55314``, called from one site, ``sdk.py:56726``), and
+    #     ``_supersede_entity`` (``sdk.py:26058``, refusing at
+    #     ``sdk.py:26241-26251``) refuses an empty stripped name on ITS door — but
+    #     neither is the create door. So this guard closes a LIVE wrong-row move
+    #     that a STATUS-ONLY blank carrier and a blank-named ``:Object`` can reach
+    #     together, not a raw/imported shape alone.
+    #
+    # ⛔ THE TWO GUARDS ARE A PAIR, and that is stated because it was MEASURED:
+    # removing EITHER side alone leaves 70/70 green across
+    # ``test_14853_search_door.py`` (42) and
+    # ``test_14721_superseded_never_outranks.py`` (28) — the 42/42 above is the
+    # first file alone — because an EMPTY-KEY match
+    # needs BOTH a blank CARRIER (``succ.strip()``) AND a blank-NAMED candidate
+    # (``name.strip()``) — each guard alone still blocks the match, so neither is
+    # independently load-bearing — while removing BOTH reds
+    # ``test_a_BLANK_ONLY_carrier_or_name_is_inert`` and nothing else. They are kept
+    # together because each one alone would silently reopen the hole if the other
+    # side's rule ever changes — the same belt-and-braces the addressability check
+    # uses. ⛔ AN EMPTY KEY IS NOT "ANYTHING PADDED": a padded-but-non-blank name
+    # strips to its CONTENT and still resolves (measured: `superseded_by="  the new
+    # claim  "` beside a row whose `content` is `"the new claim"` DOES move —
+    # `['succ', 'stale']` — so padding is not inert). The empty key is the one key
+    # every WHITESPACE-ONLY name collapses onto, and it is the only inert one.
+    #
+    # ⛔ WHY A REDUNDANT PAIR IS KEPT WHEN THE FAMILY ALLOWLIST WAS DELETED
+    # (asked, so stated): the allowlist changed no OUTPUT on any page a read path
+    # can BUILD — the key scopes a match to one family AND nothing writes a string
+    # carrier on a point row (the reason at the top of this block, which is why the
+    # key alone would not have been enough) — so no REACHABLE page reached it. That
+    # is a statement about REACHABILITY on this head, not a rule about guards: the
+    # self-naming guard ~30 lines below is kept while being red-proof over 30 000
+    # random pages, because there it protects against a FUTURE placement body rather
+    # than describing a present one. The distinguishing question is "does its
+    # removal change any OUTPUT, now or under a plausible next body?", not "can a
+    # test red it".
+    # This pair DOES move output: remove both and the wrong-row move returns, which
+    # is a measured red. Each half here blocks a real match too — it is only the
+    # COMBINATION that is over-determined.
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):
         name = row.get("content")
-        if not (isinstance(name, str) and name):
+        if not (isinstance(name, str) and name.strip()):
             continue
         key = (row.get("entity_type"), name.strip())
         name_hits[key] = name_hits.get(key, 0) + 1
@@ -1003,7 +1087,7 @@ def _superseded_below_successor(ann: list[dict], *,
     for row, rid in zip(ann, ids, strict=True):
         succ = row.get("superseded_by")
         succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
-        if succ_id is None and isinstance(succ, str) and succ:
+        if succ_id is None and isinstance(succ, str) and succ.strip():
             key = (row.get("entity_type"), succ.strip())
             if name_hits.get(key) == 1 and key in by_name:
                 succ_id = ids[by_name[key]]

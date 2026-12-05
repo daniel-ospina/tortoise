@@ -264,7 +264,7 @@ two growing this module above the declaration, and before that
 `grep -nF` above, never the number beside it: this diff touches no line of that module,
 which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
 as nothing) and the graph migration
-`relabel_legacy_documents` (`migrate_kinds.py:167`).
+`relabel_legacy_documents` (`migrate_kinds.py:278`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's
 heading down to `### The one interface that must not be broken` — the
@@ -312,25 +312,29 @@ map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4657`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4676`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38395` and `_file_human_approval`'s `:38437`, one line each in a file this population already
+`tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4549` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4568` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4657`; `sdk.py:37895` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37926`
+`:Document` retirement prose is at `:4676`; `sdk.py:38132` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38395` in `record_decision` (opening `:38375`;
-`:38394` is the `:Source` line immediately above it) and `:38437` in `_file_human_approval`
-(opening `:38415`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964`: below `11609-STRUCTURAL-BLOCKERS.md`'s
-`sdk.py:31422` (`TortoiseSDK.list_knowledge`), which therefore did NOT move, and above all
-seven `sdk.py` addresses in this paragraph) moved the eight this cut re-anchors — those seven
-plus `write_knowledge_batch`'s `:36039` in `11609-STRUCTURAL-BLOCKERS.md`; each was re-anchored BY CONTENT at
-that head — the fragment grepped and the pin re-anchored on the line carrying it — never by
-adding the constant, and the merged `:31964` hunk's `+54` on top of the earlier `+26` is why
-the offset is not the `+34` the previous pass carried — and this eighth move's
+`:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;
+`:38631` is the `:Source` line immediately above it) and `:38674` in `_file_human_approval`
+(opening `:38652`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` in this tree — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
+`git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31593` here — `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
+paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
+`:36210` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
+constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
+the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.
+⛔ AND RE-DERIVED ONCE MORE at `#15144`, whose `sdk.py` insert moved every address in this paragraph:
+the `+80`/`+34`/`+26` history above is why no constant was carried to it either — each figure was
+grepped and re-anchored on the line carrying its fragment at that head. And this eighth move's
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
