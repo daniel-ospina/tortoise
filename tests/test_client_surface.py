@@ -472,7 +472,10 @@ def _pin_literal_re(literal: str) -> re.Pattern[str]:
     `_VERSION_LITERAL` accepts `fastmcp == 3.4.6`, so this arm must too — a guard
     that refuses a correctly-respaced paragraph forces its own typography.
     """
-    return re.compile(re.escape(literal).replace("==", r"\s*==\s*"))
+    # `(?!\w|\.)`: `search` matches a PREFIX, so without a boundary `==3.4.10`
+    # would accept `==3.4.100` and `==3.4.10rc1` — a wrong live pair certified clean
+    # in the one state where the prose IS the record of the pair.
+    return re.compile(re.escape(literal).replace("==", r"\s*==\s*") + r"(?![\w.])")
 
 
 def _stated_pair_defects(
@@ -677,7 +680,7 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
             'dependencies = ["fastmcp-slim[client]==3.4.10", "httpx>=0.27"]'
         ),
         DOCS_SPLIT: (
-            "- **Staged rollout — the state this doc is written against.** The two dists\n"
+            "- **Staged rollout — The state this doc is written against.** The two dists\n"
             "  are bumped by SEPARATE dependabot PRs. At this commit\n"
             "  `client/pyproject.toml` pins `fastmcp-slim[client]==3.4.10` while root\n"
             "  `pyproject.toml` still pins `fastmcp==3.4.6`."
