@@ -12595,23 +12595,36 @@ def _deploy_lines(run: object) -> list[str]:
     # path. `_parity_body_stray_lines` refuses such a body outright.
     lines, _open_quote = _bash_body_lines(str(run))
     found: list[str] = []
-    for raw in lines:
-        for segment in _command_segments(raw):
-            word = _resolved_word(segment)
-            # ⛔ THE EXEMPTION IS PER OCCURRENCE, NOT PER LINE (#15376 review round 7).
-            # Exempting a whole line that STARTS with `echo` missed `echo warm; fly
-            # deploy` — a real deploy — and matching the raw line missed every
-            # quoted spelling (`"fly" deploy`, `fly "deploy"`, `$"fly" deploy`), so
-            # the alias was simultaneously blind and noisy. Splitting into SIMPLE
-            # COMMANDS first, then resolving each one's words, fixes both directions
-            # with one rule and applies it to `flyctl` and the bare `fly` alias
-            # alike: an `echo`/`printf` that PRINTS a deploy is not a deploy, and
-            # anything else that resolves to `flyctl deploy` is.
-            if _is_text_inspection(segment, word):
-                continue
-            if re.search(r"\bfly(?:ctl)?\s+deploy", segment_normalised(segment)):
-                found.append(segment_normalised(segment).strip())
-                break
+    segments = [(raw, segment) for raw in lines for segment in _command_segments(raw)]
+    # ⛔ NO EXEMPTION WHEN THE BODY HOLDS AN EXECUTOR OR A PIPE (#15376 review round
+    # 13): `echo "flyctl deploy" | sh`, `... | "$SHELL"`, `... > f && sh f` and the
+    # two-line `echo … > f` / `bash f` all RUN the deploy, and every one was exempted
+    # as "printing". The executor is per BODY (a later line can consume a file an
+    # earlier one wrote) and the pipe is per LINE (its consumer may be a variable
+    # this scan cannot resolve), so one flag each is what keeps the trade loud.
+    body_has_executor = any(
+        _resolved_word(segment) in _EXECUTORS for _, segment in segments
+    )
+    for raw, segment in segments:
+        word = _resolved_word(segment)
+        # ⛔ THE EXEMPTION IS PER OCCURRENCE, NOT PER LINE (#15376 review round 7).
+        # Exempting a whole line that STARTS with `echo` missed `echo warm; fly
+        # deploy` — a real deploy — and matching the raw line missed every
+        # quoted spelling (`"fly" deploy`, `fly "deploy"`, `$"fly" deploy`), so
+        # the alias was simultaneously blind and noisy. Splitting into SIMPLE
+        # COMMANDS first, then resolving each one's words, fixes both directions
+        # with one rule and applies it to `flyctl` and the bare `fly` alias
+        # alike: an `echo`/`printf` that PRINTS a deploy is not a deploy, and
+        # anything else that resolves to `flyctl deploy` is.
+        if (
+            not body_has_executor
+            and not _PIPE.search(raw)
+            and _is_text_inspection(segment, word)
+        ):
+            continue
+        if re.search(r"\bfly(?:ctl)?\s+deploy", segment_normalised(segment)):
+            found.append(segment_normalised(segment).strip())
+            break
     return found
 
 
@@ -12722,6 +12735,21 @@ def _command_segments(raw: str) -> list[str]:
 # guard already makes elsewhere.
 _TEXT_INSPECTION = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head",
                     "tail", "test", "["}
+
+# ⛔ WHERE THE PRINTED TEXT GOES DECIDES WHETHER PRINTING WAS HARMLESS (#15376
+# review round 13). The exemption's premise is "this segment only PRINTS/INSPECTS
+# the text", and its previous test was purely IN-BAND (no `$(`, backtick, `<(`). It
+# never asked where stdout goes, so `echo "flyctl deploy" | sh` was exempted while
+# bash ran the deploy — and `origin/main`'s matcher CAUGHT four of those six
+# shapes, so the exemption made a detected deploy undetected. That is a data-flow
+# question a name-based text scan cannot answer in general (#15390); what it CAN do
+# is refuse to exempt anything when the body holds an interpreter or a pipe, which
+# over-reports (loud) instead of under-reporting (silent).
+_EXECUTORS = {
+    "sh", "bash", "dash", "zsh", "ksh", "ash", "busybox", "source", ".", "eval",
+    "xargs", "env", "python", "python3", "perl", "node", "ruby",
+}
+_PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 
 
 def _is_text_inspection(segment: str, word: str) -> bool:
@@ -13179,6 +13207,17 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         "head -1 <(fly deploy)",
         "grep x <(flyctl deploy)",
         "[ -n <(flyctl deploy) ]",
+        # ⛔ AND WHERE THE PRINTED TEXT GOES MATTERS (#15376 review round 13): piping
+        # or redirecting it into an interpreter RUNS the deploy, so the exemption must
+        # not apply. `origin/main`'s matcher caught four of these, so exempting them
+        # made a detected deploy undetected.
+        'echo "flyctl deploy --remote-only" | sh',
+        "printf '%s\\n' \"fly deploy --remote-only\" | bash",
+        'echo "flyctl deploy --remote-only" | . /dev/stdin',
+        'echo "flyctl deploy --remote-only" > f && sh f',
+        'echo "flyctl deploy" > f\nbash f',
+        'echo "flyctl deploy" | "$SHELL"',
+        'cat <<< "flyctl deploy" | sh',
         # ⛔ `sed` AND `awk` EXECUTE THEIR ARGUMENTS (#15376 review round 9), so
         # exempting them hid a deploy bash runs: sed's `e` command and `s///e`
         # flag, awk's `system()` / `print … | "sh"`. The pre-diff matcher caught
