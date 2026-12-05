@@ -5043,6 +5043,39 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*1 team prefix\(es\) belong to 
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*are NOT erased' \
   "135. … and keeps the 1(A) erasure obligation visibly owed, not silently dropped"
 
+# ── 135b. #15104 review 4: the CARRIED provenance MUST reach the incident body,
+# not just the log line. `DEPARTED_OUT_COUNT` is incremented from carried labels
+# too, so a body that unconditionally says "NO row in the control-plane census"
+# publishes a CONFIRMED-sounding claim about a classification this run never
+# read. Non-vacuity (measured by mutation): deleting the carried branch in
+# registry-cron.sh leaves the suite green without this case — the disclosure can
+# be removed silently, which is exactly what this row exists to prevent.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed","teamB":"stale"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"departed_carried":true}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "135b. a CARRIED departed population still reds on the live org"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*CARRIED population: this run.s census read could NOT certify these orgs' \
+  "135b. … and the filed body carries its PROVENANCE, not a confirmed claim"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*census (\(`per_team: departed`\)|\(#15104\))\. The sweep only' \
+  "135b. … so the unqualified settled wording is not used for a carried population"
+
+# ── 135c. The same provenance rule on the SWEEP_OFF arm, whose population clause
+# asserted "have no control-plane row" from a count that also includes carried
+# labels. Rows 3b/135 cover the certified wording; this one is reachable only
+# with `enabled:false` AND a departed population, which no earlier case built.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed","teamB":"stale"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"departed_carried":true}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 1 "135c. off + a stale in-scope pool still reds"
+assert_filed "$(cat "$LOG")" SWEEP_OFF_STALE "135c. … and files SWEEP_OFF_STALE"
+assert_match "$(cat "$LOG")" 'are CARRIED as having no control-plane row \(this run.s census could not certify them\)' \
+  "135c. … with the carried population labelled as CARRIED, not measured"
+
 # ── 136. #15104 fail-open: NO `departed` label ⇒ the WHOLE pool is asserted,
 # exactly as before. The rule is CREATES-vs-CARRIES (stated in full in the
 # script header and in compute_status): a departure is only ever CREATED by a
