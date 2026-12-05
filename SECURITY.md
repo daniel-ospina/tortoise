@@ -46,8 +46,12 @@ concept is ideal but a precise description is enough to start.
   halves). The inline `gitleaks:allow` comment is **not** a remedy here: the scan runs with
   `--ignore-gitleaks-allow`, so the marker carries no weight, and the sanctioned remedy is a
   `.gitleaksignore` entry merged into the protected branch — the scan honours the base's copy of
-  that file and never the one carried by the change under review. Please don't report deliberate
-  fixtures as exposures.
+  that file and never the one carried by the change under review. Note what an entry covers: a
+  three-part `file:rule:line` entry is honoured **only for a path the change does not touch**
+  (otherwise it could silence a secret that change introduces at that same line — a fingerprint is
+  not commit-scoped), so a pull request that edits the fixture file itself needs a commit-scoped
+  four-part `commit:file:rule:line` entry, or the fixture reshaped so no entry is needed. Please
+  don't report deliberate fixtures as exposures.
 - Social engineering, physical access, and third-party services we merely use
 
 ## How we respond
