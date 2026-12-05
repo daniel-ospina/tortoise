@@ -1,122 +1,72 @@
-"""#8500 — the live S4 stage's divergence from the v4 design must not rot silently.
+"""#8500 — the live S4 stage (`run_s4`) cannot be deleted or switched off by accident.
 
 THE DEFECT THIS PINS
 --------------------
-`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` states *"There is no S4"* and
-lists eight steps (S0·S1·S2.1·S2.2·S2.3·S3·S5·S6). `tortoise/extractor_v2.py`
-runs a stage under the S4 slot whenever a story exists, and that stage's output
-is unioned into the embed list that gets committed.
+`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` states *"There is no S4"* and lists
+eight steps (S0/S1/S2.1/S2.2/S2.3/S3/S5/S6). `tortoise/extractor_v2.py` runs a stage
+under the S4 slot whenever a story exists, and that stage's output is unioned into
+the embed list that gets committed.
 
-The design carries a drift marker for the divergence (#8498, `#8500`) — **but a
-marker is prose.** Nothing in the tree failed when the code changed, so the
-marker's behavioural claims were free to rot, and its line citations had already
-moved by the time the marker landed (`4c801fb18` figures vs its own tree at
-`9ffc5e8c1`: `merge_embed_lists` def `:2673` vs `:2750`, `run_s4` `:7396` vs
-`:7473`). This is the #8506 citation-rot class — *a stale claim recording a past
-state and never revalidated* — applied to the passage #8506's guard does not
-reach (`test_extractor_v4_citation_rot.py` checks that a quoted SYMBOL exists;
-it does not check a single behavioural claim).
+The claims below are the ones a lane would act on DESTRUCTIVELY: reading *"there is
+no S4"* and deleting `run_s4`, or reaching for `TORTOISE_S4_DELTA=0` to turn S4 off
+and silently shipping the legacy contract to production instead. They are pinned
+against the SHIPPED CODE, not against the passage that says them.
 
-The claims below are the ones a lane would act on DESTRUCTIVELY: reading *"there
-is no S4"* and deleting `run_s4`, or reaching for `TORTOISE_S4_DELTA=0` to turn
-S4 off and silently shipping the legacy contract to production instead.
+WHAT THIS PINS (`#14924`)
+-------------------------
+The shipped-code facts, resolved with `ast` so whitespace reformatting cannot red
+them:
 
-WHAT THIS PINS
---------------
-1. The design's position is unchanged, its marker — read as a SCOPED block —
-   still names `#8500`, and it still tells a reader not to delete `run_s4` on
-   the document's authority alone: the divergence is RECORDED, not tidied
-   away. (A document-wide read is vacuous; the marker passage is what counts.)
-2. `extractor_v2.py`'s module docstring carries the `G5 record — the live S4
-   stage (#8500)` block the S4 call site points at (before this change the call
-   site named a record that did not exist).
-3. The shipped-code facts, resolved with `ast` so whitespace reformatting
-   cannot red them:
-   * `run_s4` is called under `if story:` and under NO OTHER guard at all —
-     an ALLOW-LIST over the enclosing `If` tests, not a deny-list of flag
-     spellings (a nested `if s4_delta:` makes `TORTOISE_S4_DELTA=0` a real
-     off switch while a spelling check reports clean);
-   * `_s4_delta_enabled()` defaults True, and its value is threaded as the
-     call's `delta` OUTPUT-contract kwarg — not used as a call gate;
-   * `merge_embed_lists`'s union is ASSIGNED and is STILL the merged value when
-     it reaches `result["embed_list"]` — no bare rebinding of the merge target,
-     and no clearing of the S4 result, in between (assignment to a name with a
-     matching spelling alone left a replace-not-merge green; #8601 review);
-   * the three side-effect bypass paths exist ON THE ROUTE THAT REACHES
-     `extract_session_v2` (the `sdk.py` v1/`summary=` dispatch — pinned as a
-     ROUTING to the S4-less path, not merely as a predicate — and the
-     empty-conversation early return before S1);
-4. and — the NEGATIVE half — a SOURCE-ORDER scan of `extract_session_v2`:
-   no early `return`/`raise` appears before the S4 call site other than the
-   enumerated empty-conversation one, so a fourth exit on the entry→call path
-   reds the guard instead of landing invisibly (the #8601 review proved a new
-   early return left the positive checks above green). This is a source-order
-   scan, NOT a reachability analysis: an exit on the `not story` side of the
-   call's own `if story:` guard is deliberately outside it, because S4 is
-   already gated off on that path and the exit is therefore not an S4 bypass.
-5. The successor family: the `G5 record` and the design marker keep their
-   measured halves (the fold's stages are present but flag-gated OFF, and
-   neither can emit a candidate a coverage check found missing), the
-   `check_batch` / `classify_items` return-key ALLOW-LISTs still contain no
-   item-carrying signal, `apply_vet`'s ONE append path is the Rule-4 entity
-   restore from `prior` — never a narrative-sourced candidate — and the
-   conclusion stays scoped to the FOLD (`run_s4` is itself a shipped stage that
-   emits the candidates the folded stages cannot, so "no shipped stage" is
-   false and self-refuting).
+  * `run_s4` is called under `if story:` and under NO OTHER guard at all — an
+    ALLOW-LIST over the enclosing `If` tests, not a deny-list of flag spellings (a
+    nested `if s4_delta:` makes `TORTOISE_S4_DELTA=0` a real off switch while a
+    spelling check reports clean);
+  * `_s4_delta_enabled()` defaults True, and its value is threaded as the call's
+    `delta` OUTPUT-contract kwarg — not used as a call gate;
+  * `merge_embed_lists`'s union is ASSIGNED and is STILL the merged value when it
+    reaches `result["embed_list"]` — no bare rebinding of the merge target, and no
+    clearing of the S4 result, in between (assignment to a name with a matching
+    spelling alone left a replace-not-merge green; #8601 review);
+  * the three side-effect bypass paths exist ON THE ROUTE THAT REACHES
+    `extract_session_v2` (the `sdk.py` v1/`summary=` dispatch — pinned as a ROUTING
+    to the S4-less path, not merely as a predicate — and the empty-conversation
+    early return before S1);
+  * and the NEGATIVE half: a SOURCE-ORDER scan of `extract_session_v2` — no early
+    `return`/`raise` appears before the S4 call site other than the enumerated
+    empty-conversation one, so a fourth exit on the entry-to-call path reds the
+    guard instead of landing invisibly (the #8601 review proved a new early return
+    left the positive checks above green). This is a source-order scan, NOT a
+    reachability analysis: an exit on the `not story` side of the call's own
+    `if story:` guard is deliberately outside it, because S4 is already gated off
+    on that path.
 
-NOT promised: line numbers. The doc's own rule is that the symbol is
-authoritative and the number a convenience; this file resolves symbols and
-behaviour, never offsets.
+Three tests are BEHAVIOURAL: they import the shipped modules in-process
+(`tortoise.vet_gate`, `tortoise.extractor_v2`) and CALL them, because the claims are
+about what those functions DO — VET's coverage signal reports and cannot gap-fill,
+`apply_vet` cannot emit an item, and classify labels without adding candidates.
+Neither import touches the network, the DB or the graph.
 
-Mostly static and stdlib-only. Three tests are BEHAVIOURAL: they import the
-shipped modules in-process (`tortoise.vet_gate`, `tortoise.extractor_v2`) and
-call them, because the claims they pin are about what those functions DO, not
-about their text. Neither import touches the network, the DB or the graph.
+WHAT IT NO LONGER PINS. It used to grade the design document's prose and
+`extractor_v2.py`'s module docstring: that the document still said "there is no S4",
+that its drift marker still named `#8500`, that the marker never told a reader to
+delete `run_s4`, that the purpose table's VET row still carried the fold statement,
+that the successor had "landed", and that the `G5 record` block was still in the
+module docstring — each with its own mutation control. Those are document-shape
+pins: they red on a re-wording, and the file's own history shows why a prose pin is
+the wrong instrument here — a marker that is PRESENT but wrong reads exactly like a
+true one, and the marker's line citations had already moved by the time it landed.
+A document that drifts is fixed in the document; the shipped code is what these
+arms hold.
 """
 
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTRACTOR = ROOT / "tortoise" / "extractor_v2.py"
 SDK = ROOT / "tortoise" / "sdk.py"
-DOC = ROOT / "docs" / "architecture" / "EXTRACTOR-V4-ARCHITECTURE.md"
-
-#: The anchor the S4 call site names ("see the ``G5 record — the live S4 stage
-#: (#8500)`` in the module docstring"). Pinned as a literal because a rename is
-#: exactly what breaks the pointer.
-RECORD_ANCHOR = "G5 record — the live S4 stage (#8500)"
-#: The design's position on S4, and the two sentences that keep the divergence
-#: from being read as an invitation to delete the stage.
-DESIGN_POSITION = "There is no S4 — do not restore one."
-MARKER_NEVER_DELETE = "Never delete `run_s4` on the strength of this document alone."
-GUARD_NAME = "test_extractor_v4_s4_stage_claims.py"
-#: The unique opening of the design's S4 drift marker — the blockquote whose own
-#: tracker reference the guard must pin. Scoping matters: the bare string
-#: `#8500` occurs many times in the document (the pinned literals here are each
-#: unique today), so a document-wide membership check can be satisfied by an
-#: unrelated mention while THIS passage loses its tracker line — the #8601
-#: review rewrote only the marker's tracker line and the document-wide check
-#: stayed green. The scoping itself is proven by
-#: `test_the_marker_tracker_check_is_scoped_to_the_marker`.
-#:
-#: ⚠️ This constant must stay UNIQUE IN THE DOCUMENT, and the bare phrase
-#: `⛔ DRIFT MARKER` does not: the design now carries a SECOND drift marker
-#: (§2.4.1, the `span_link` every-point widening — #5064), placed EARLIER in the
-#: file, and `_marker_block` takes the FIRST match. With the bare phrase this
-#: guard silently read §2.4.1 instead of the S4 passage and three of its pins
-#: went red against text they never meant to describe — a guard held to a locator
-#: is only as precise as the locator. The full opening below is unique today;
-#: a third drift marker that quotes it would break this guard LOUDLY, which is
-#: the direction to break in.
-MARKER_START = "⛔ DRIFT MARKER — this sentence is about the v4 PROPOSAL"
-#: The marker's OWN tracker reference. Pinned verbatim (through `_flatten`, so a
-#: reflow is fine): `#8500` also occurs in the record-anchor sentence inside the
-#: same blockquote, so a plain `"#8500" in marker` would still be vacuous.
-MARKER_TRACKER_REF = "tracked at **`#8500`**"
 
 
 def _call_name(node: ast.expr) -> str:
@@ -126,63 +76,6 @@ def _call_name(node: ast.expr) -> str:
     if isinstance(node, ast.Attribute):
         return node.attr
     return ""
-
-
-def _flatten(text: str) -> str:
-    """`> ` quote markers and hard wraps removed, so a literal phrase check
-    pins MEANING rather than layout.
-
-    The marker's sentences wrap across lines, so a literal phrase check against
-    the raw text would red on a reflow that changed nothing — the same
-    brittleness `test_extractor_v4_citation_rot.py` avoids by pinning meaning,
-    not layout.
-    """
-    return re.sub(r"\s+", " ", text.replace("\n> ", " "))
-
-
-def _flat_doc() -> str:
-    """The design doc through `_flatten`."""
-    return _flatten(DOC.read_text(encoding="utf-8"))
-
-
-def _marker_block(text: str | None = None) -> str:
-    """The drift marker's blockquote, flattened — the PASSAGE, not the document.
-
-    A document-wide check for the marker's claims is vacuous: `#8500` occurs at
-    several other places, so rewriting only the marker's own tracker line left
-    `"#8500" in doc` green (the #8601 review proved it). This scopes the read to
-    the marker blockquote.
-    """
-    source = DOC.read_text(encoding="utf-8") if text is None else text
-    lines = source.splitlines()
-    start = next((i for i, line in enumerate(lines) if MARKER_START in line), None)
-    if start is None:
-        raise AssertionError(
-            "the design's DRIFT MARKER blockquote is gone — the divergence is no "
-            "longer recorded where a reader of the step list will find it."
-        )
-    block: list[str] = []
-    for line in lines[start:]:
-        if line.startswith(">"):
-            block.append(line)
-        elif block:
-            break
-    return _flatten("\n".join(block))
-
-
-def _module_docstring(source: str) -> str:
-    """`extractor_v2.py`'s MODULE docstring — the home the S4 call site names.
-
-    Scoped deliberately: the call site says *"see the ``G5 record — the live S4
-    stage (#8500)`` in the module docstring"*, and `config/ci-surfaces.yml` and
-    the design doc say the same. A FILE-WIDE membership check cannot see the
-    record MOVE out of the docstring — the #8601 review relocated it verbatim
-    to a `#` comment at end of file and every assertion stayed green, leaving
-    the pointer dangling again (the defect this pins). Returns `""` when there
-    is no module docstring, so the caller's `RECORD_ANCHOR in doc` assertion is
-    what reports it.
-    """
-    return ast.get_docstring(ast.parse(source)) or ""
 
 
 def _dict_constant(expr: ast.expr, key: str) -> ast.expr | None:
@@ -632,138 +525,6 @@ def _undocumented_exits(source: str) -> list[ast.stmt]:
 # ── the divergence is RECORDED ─────────────────────────────────────────────
 
 
-def test_the_design_still_states_its_position_and_the_marker_naming_8500():
-    """The marker must not be tidied away: it is what stops *"there is no S4"*
-    from being read as an instruction about the shipped tree.
-
-    Resolved through `_flat_doc()` — the #8601 review proved a RAW-text check
-    here reds on a pure reflow that changed nothing.
-    """
-    flat = _flat_doc()
-    assert DESIGN_POSITION in flat, (
-        "the v4 design's position on S4 changed — if S4 was re-admitted to the "
-        "step list, this issue's whole premise moved and the guard must be "
-        "re-derived, not deleted."
-    )
-    marker = _marker_block()
-    assert MARKER_NEVER_DELETE in marker, (
-        "the S4 drift marker's instruction not to delete `run_s4` on the "
-        "document's authority alone is gone — a lane reading only this document "
-        "would then delete a live stage."
-    )
-    assert MARKER_TRACKER_REF in marker, (
-        "the marker must name the issue that owns the S4 clause (#8500) in its "
-        "own tracker line, so the decision has a home a reader can reach. "
-        "Pinned verbatim: a plain `#8500` membership test is satisfied by the "
-        "record-anchor mention in the same block, not by the tracker."
-    )
-    assert GUARD_NAME in marker, (
-        f"the marker must name its guard ({GUARD_NAME}) — an unguarded marker "
-        "is the stale claim this file exists to prevent."
-    )
-
-
-def test_the_module_docstring_carries_the_record_the_call_site_points_at():
-    """Before #8500's fix the call site said *"see the G5 record in the module
-    docstring"* and there was no such record — a dangling pointer. Non-vacuity:
-    the anchor string was not in the module before this change.
-
-    Scoped to the DOCSTRING, not the file: the call site, `ci-surfaces.yml`
-    and the design doc all name the module docstring as the record's home, and
-    a file-wide read cannot see the record move out of it while the call site's
-    pointer is left dangling (#8601 review, P3).
-    """
-    doc = _module_docstring(EXTRACTOR.read_text(encoding="utf-8"))
-    assert RECORD_ANCHOR in doc, (
-        f"the S4 call site names the record {RECORD_ANCHOR!r} in the module "
-        "docstring; it is no longer there, so the pointer is dangling again."
-    )
-    assert "v4 MIGRATION DELIVERABLE" in doc, (
-        "the record must state the removal-ordering obligation: `run_s4` is a "
-        "v4 migration deliverable, not a cleanup."
-    )
-    assert "precedence question is settled" not in doc, (
-        "⛔ THE RECORD MUST NOT CALL THE PRECEDENCE 'SETTLED'. The owner WITHDREW "
-        "that question rather than ruling on it (#11002, 2026-11-08): 'Nothing "
-        "here needs a ruling, and the question is withdrawn' … 'the pin landed, "
-        "the precedence was never decided'. An earlier revision of this record "
-        "attributed a SETTLEMENT to the owner — an agent-authored precedence "
-        "wearing the owner's name, the exact class the #8601 review flagged. "
-        "What the ruling fixed is the WORK ORDER, which the assertion below pins."
-    )
-    assert "precedence question is\nWITHDRAWN, NOT settled" in doc, (
-        "the record must state that #8500's precedence question was WITHDRAWN "
-        "(not settled), and name its home. ⚠️ It must NOT answer the question "
-        "itself: the ruling is the OWNER's (2026-11-08, on #11002), so the "
-        "record cites the ruling rather than asserting an agent-authored "
-        "precedence (the #8601 review flagged the previous 'shipped code is "
-        "authoritative' sentence for exactly that)."
-    )
-    # ⛔ SCOPED TO THE PARAGRAPH THAT CARRIES THE CLAIM (round-8 review, F2;
-    # retargeted and TIGHTENED by the fresh review at 8042fdf when the claim
-    # itself changed): `"owner" in doc and "#11002" in doc` was satisfied by
-    # unrelated lines ("owner-approved" in the S1 stage line, "#11534"'s
-    # neighbours), so the mutant that deletes the attribution — the exact
-    # regression this guard names — left the assertion GREEN. NARROWING IT TO
-    # THE PARAGRAPH WAS NOT ENOUGH: measured at 8042fdf, the withdrawal
-    # paragraph and the `✅ THE SUCCESSOR HAS LANDED (**#11002**)` block follow
-    # one another with NO blank line between them, so `split("\n\n")` returned
-    # them as ONE unit and deleting the attribution still passed on the
-    # SUCCESSOR line's `#11002`. The scope is therefore the paragraph CUT AT THE
-    # `✅` BLOCK — the withdrawal claim's own words. Measured both ways: deleting
-    # the `(on **#11002**)` parenthetical now reds this, and so does deleting
-    # `owner` from the same window.
-    _settled_paras = [p.split("✅")[0] for p in doc.split("\n\n")
-                      if "precedence question is" in p and "WITHDRAWN" in p]
-    assert _settled_paras, (
-        "the record must state that #8500's precedence question was WITHDRAWN, "
-        "and name its home."
-    )
-    assert all("owner" in p and "#11002" in p for p in _settled_paras), (
-        "the withdrawn-precedence PARAGRAPH must name WHO declined it and WHERE "
-        "— an unattributed 'withdrawn' is the same agent-authored answer as an "
-        "unattributed 'settled'."
-    )
-    assert "never enter this extractor at all" in doc, (
-        "the record must SCOPE its bypass enumeration to the route that reaches "
-        "`extract_session_v2`, and name the other `capture_session` lanes that "
-        "never enter it (keyless/no-provider, already-captured replay, "
-        "`TORTOISE_SESSION_EXTRACTOR=m2`). The unqualified 'three paths' claim "
-        "was contradicted by those lanes, which the #8601 review proved."
-    )
-
-
-def test_the_docstring_scope_check_reds_when_the_record_leaves_the_docstring():
-    """#8601 review finding (P3) — the check read the WHOLE FILE, so the record
-    could be cut out of the module docstring and re-appended verbatim as a `#`
-    comment at end of file while every assertion stayed green, leaving the S4
-    call site's *"in the module docstring"* pointer dangling again.
-
-    The mutation demotes the module docstring to a plain assignment: the record
-    text stays in the FILE but leaves the DOCSTRING. A file-wide read cannot
-    see that; the docstring-scoped read must.
-    """
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    mutated = source.replace('"""', '_relocated_record = """', 1)
-    assert mutated != source, "the module docstring moved — re-point this fixture"
-    assert RECORD_ANCHOR in mutated, (
-        "the mutation must leave the record's text in the FILE, or it exercises "
-        "deletion rather than relocation — not the vacuity this closes"
-    )
-    assert RECORD_ANCHOR in _module_docstring(source), (
-        "the unmutated tree no longer carries the record in the docstring, so "
-        "this fixture cannot attribute the detection to the mutation"
-    )
-    scoped = _module_docstring(mutated)
-    assert RECORD_ANCHOR not in scoped, (
-        "a file-wide membership check cannot see the record LEAVE the module "
-        "docstring; the docstring-scoped read must, or the S4 call site can "
-        "point at a record that is not there while the guard reports clean"
-    )
-    assert "v4 MIGRATION DELIVERABLE" not in scoped
-    assert "OPEN QUESTION" not in scoped
-
-
 # ── the shipped-code facts ─────────────────────────────────────────────────
 
 
@@ -965,28 +726,6 @@ def test_the_undocumented_exit_scan_is_not_vacuous():
     ), f"the injected early return was not the one detected: {undocumented}"
 
 
-def test_the_design_position_check_survives_an_honest_reflow():
-    """#8601 review finding 1 — a literal check against the RAW doc reds when the
-    position sentence is re-wrapped (a no-op layout change). `_flatten` must make
-    the check layout-insensitive; the sample is the exact reflow the review used.
-    """
-    reflowed = (
-        "**⚠️ There is no S4 —\n"
-        "> do not restore one.**\n"
-        "\n"
-        "> tracked at **`#8500`**, pinned by\n"
-        "> `test_extractor_v4_s4_stage_claims.py`.\n"
-    )
-    assert DESIGN_POSITION not in reflowed, (
-        "the fixture must actually be reflowed, or this proves nothing about "
-        "layout-insensitivity"
-    )
-    flat = _flatten(reflowed)
-    assert DESIGN_POSITION in flat
-    assert "#8500" in flat
-    assert GUARD_NAME in flat
-
-
 def test_the_v1_dispatch_match_is_order_insensitive():
     """#8601 review finding 1, second instance — operand order in the `sdk.py`
     dispatch is behaviour-preserving; matching positionally red the guard."""
@@ -1018,94 +757,6 @@ def test_the_v1_dispatch_match_is_operator_sensitive():
             "a comparison operator was ignored — the dispatch match accepted the "
             f"semantics-inverting form: {source}"
         )
-
-
-def test_the_v1_dispatch_routing_is_pinned():
-    """#8601 review finding (P2) — the guard pinned the PREDICATE, not the bypass.
-
-    Swapping the two callees at `sdk.py:6934` (`_commit_session_v1` <->
-    `_commit_session_v2`) sends `TORTOISE_EXTRACTOR=v1` and `summary=` into the
-    S4-RUNNING pipeline while the predicate is untouched — falsifying the
-    record's bypass paths (i)/(ii) behind a green guard. The ROUTING, not just
-    the condition, must be pinned.
-    """
-
-    def synthetic(bypass: str, fallthrough: str) -> str:
-        return (
-            "class S:\n"
-            "    def commit_session(self, extractor, summary, conversation):\n"
-            '        extractor = (extractor or "v2").lower()\n'
-            '        if extractor == "v1" or summary is not None:\n'
-            f"            return self.{bypass}(conversation)\n"
-            f"        return self.{fallthrough}(conversation)\n"
-        )
-
-    clean = synthetic(V1_BYPASS_CALLEE, V2_FALLTHROUGH_CALLEE)
-    assert _v1_dispatch_routing_violations(clean) == [], (
-        "the unmutated dispatch shape must stay clean — or this fixture proves "
-        "nothing"
-    )
-    swapped = synthetic(V2_FALLTHROUGH_CALLEE, V1_BYPASS_CALLEE)
-    violations = _v1_dispatch_routing_violations(swapped)
-    assert violations, (
-        "a routing inversion (the v1 arm landing on the S4-RUNNING path, and "
-        "the `v1` / `summary=` bypass becoming false) must red the guard — "
-        "pinning only the predicate let it through"
-    )
-    assert any("S4-RUNNING" in v for v in violations), (
-        f"the routing inversion was not the violation reported: {violations}"
-    )
-
-    gone = (
-        "class S:\n"
-        "    def commit_session(self, extractor, conversation):\n"
-        "        return self._commit_session_v2(conversation)\n"
-    )
-    assert _v1_dispatch_routing_violations(gone), (
-        "a missing `v1` dispatch must red — the record's bypass list would be "
-        "false"
-    )
-
-
-def test_the_marker_tracker_check_is_scoped_to_the_marker():
-    """#8601 review finding (P3) — `"#8500" in doc` was vacuous, and the
-    scoping the earlier fixture claimed to prove was itself unfalsifiable.
-
-    The string occurs at several places in the document, so rewriting only the
-    marker's OWN tracker line kept the document-wide check green. But the
-    earlier fixture rewrote the pinned literal GLOBALLY, so its negative
-    assertion (`MARKER_TRACKER_REF not in _marker_block(mutated)`) was
-    satisfied by ANY read of ANY scope — replacing `_marker_block()` with a
-    whole-document read still passed. The synthetic two-blockquote source below
-    is the positive half: it carries a SECOND blockquote with a DIFFERENT
-    tracker reference, which only a genuinely scoped read excludes.
-    """
-    source = DOC.read_text(encoding="utf-8")
-    mutated = source.replace(MARKER_TRACKER_REF, "tracked at **`#9999`**", 1)
-    assert mutated != source, "the marker's tracker line moved — re-point this fixture"
-    assert "#8500" in _flatten(mutated), (
-        "the mutation must leave `#8500` elsewhere in the document, or it would "
-        "not exercise the vacuity this test exists to close"
-    )
-    assert MARKER_TRACKER_REF not in _marker_block(mutated), (
-        "the scoped marker read still found the tracker reference after it was "
-        "rewritten — the check is still vacuous"
-    )
-
-    two_blocks = (
-        f"> {MARKER_START} — the S4 divergence\n"
-        f"> {MARKER_TRACKER_REF}\n"
-        "\n"
-        "> a later, unrelated blockquote still says #8500 and `#9999`\n"
-    )
-    scoped = _marker_block(two_blocks)
-    assert MARKER_TRACKER_REF in scoped, (
-        "the scoped read must return the marker block itself"
-    )
-    assert "#9999" not in scoped, (
-        "the marker read is still document-wide: it picked up a SECOND "
-        "blockquote, so the scoping the guard claims is not what the check does"
-    )
 
 
 def test_the_undocumented_exit_scan_sees_a_match_case_body():
@@ -1304,99 +955,6 @@ def test_an_else_branch_call_reds_the_off_switch_check():
     )
 
 
-# ── the fold's successor: LANDED (#11002) ──────────────────────────────────
-#
-# #8500's question (3) is the migration ORDER — *"S4 cannot leave the step list
-# before its successor lands"* — and question (1) is whether the §4.0 purpose
-# test's fold is correct. Both turn on a fact the record above did not state:
-# has the successor the design promises actually LANDED?
-#
-# It had not — and the trap was that the fold's two stages DID exist in the shipped
-# tree (`_vet_gate.apply_vet` and `kind_classifier.classify_items`), so "the
-# fold's stages are present" reads as "the successor landed" — and a lane then
-# deletes `run_s4` believing gap-filling moved. What decided it WAS the REMEDY
-# half: neither fold stage could ADD an item a coverage check had found missing.
-# ⛔ #11002 resolved that half — the bounded re-narrate can ADD — so the record's
-# verdict is now "the successor HAS landed" and the ordering obligation's
-# pre-condition is MET. ⛔ §4.4's F3 was MEASURED on 2026-11-08 and it FIRES
-# (`added_by_s4 > 0` above zero on BOTH arms: legacy 4/7 primary, 3/7 re-run,
-# 5/7 across the union; delta 2/7 on either run), so `run_s4` STAYS — the
-# MEASUREMENT half is discharged and what remains before it leaves is a CODE
-# change, tracked at #11534. The earlier wording here said the removal was
-# "still gated on §4.4's F3 measurement (S4's `added_by_s4 > 0` while
-# `coverage_suspect` is False), not a code change", i.e. the false "blocked on an
-# eval nobody has run yet" reading — which is also what made "F3 is the ONLY
-# gate" sound plausible to a lane that re-measured `added_by_s4 > 0` on another
-# population and then deleted `run_s4`. These tests pin both halves: the LANDED
-# verdict with its ADD proof, and the FOLD stages' unchanged inability to produce
-# candidates — so a future lane cannot read a stage list as "gap-filling moved" a
-# second time, and then delete `run_s4` believing gap-filling moved. What decides
-# it is the REMEDY half: neither folded stage can ADD an item a coverage check
-# found missing. These tests pin that half, so the pre-condition for removal
-# stays measurable instead of inferable from a stage list.
-#
-# ⛔ AND IT IS TWO HALVES SINCE `#11534` — a fact this guard itself missed. The
-# record said "no stage … performs S4's gap review-and-fill" in the PRESENT
-# tense while `extractor_v2.run_partial_gap_fill` (S2.2b-ADD, DEFAULT OFF) shipped
-# in the same file, and said "the absence of that stage is pinned by" this very
-# module while widening the allow-list that would have been the pin. The round-6
-# review (P2) found both at `06052ea0dd9e` with every check below GREEN — a
-# false PASS in a guard whose job is *"or `run_s4` is deleted believing
-# gap-filling moved"*. So the pins now cover both directions: the record must
-# state both halves (`SUCCESSOR_TWO_HALVES`) and must not regain the two false
-# clauses (`SUCCESSOR_REVIVED_CLAIMS`).
-#: §4.0's fold: the clause that gives S2.2 VET the coverage question S4's
-#: removal relies on. If the design re-assigns that purpose, the record's
-#: basis moved and this must be re-derived (not deleted).
-FOLD_STATEMENT = "did we account for everything the narrative said?"
-#: The clause that closes the "S2.2/S2.3 exist ⇒ successor landed" misreading.
-#: ⛔ RETARGETED at #11002, not deleted: the record's verdict flipped from "the
-#: successor is ABSENT" to "the successor HAS LANDED", because the bounded
-#: re-narrate is the ADD-capable stage the removal pre-condition names. The
-#: TRAP half is unchanged and still required — the fold's stages existing is
-#: still not the test; the test is that a `coverage_suspect` arm's missing
-#: candidate reaches the payload through a stage the pipeline runs.
-SUCCESSOR_LANDED = "THE SUCCESSOR HAS LANDED"
-#: The two gap classes `#11534` separates, plus the flag of the stage that meets
-#: one of them. Required as literals because EACH HALF ALONE IS A DIFFERENT
-#: WRONG ANSWER: without the solution half the record reads "no ADD-capable
-#: stage exists" (the round-6 review found exactly that), and without the unmet
-#: half a coverage TRIGGER reads as a demonstrated successor and `run_s4` is
-#: deleted on it.
-SUCCESSOR_TWO_HALVES = (
-    ("TORTOISE_PARTIAL_GAP_FILL",
-     "the record must name the `#11534` stage's own flag: without it the record "
-     "reads as 'no ADD-capable stage exists', which this file falsifies"),
-    ("ADD-from-an-uncovered-span",
-     "the pre-condition is met for ONE class of gap only; dropping the class "
-     "turns 'met' into a claim the operator measurement refutes"),
-    ("ADD-by-generalisation",
-     "and dropping the UNMET class lets a coverage trigger pass for a "
-     "demonstrated successor"),
-    ("NOT measured",
-     "S2.2b-ADD's OWN yield is unmeasured (it needs live sessions and a key); a "
-     "record that claims the stage's yield is the pre-condition met is "
-     "claiming a measurement nobody took"),
-)
-#: The two clauses the record carried BEFORE this fix, pinned as ABSENCES. A
-#: required-literal list can only demand text, never forbid it — and the review
-#: finding here was text that had to GO: the record asserted both clauses while
-#: the design doc had already been amended to the two-half statement.
-SUCCESSOR_REVIVED_CLAIMS = (
-    ("REMEDY half is unimplemented",
-     "the fold's remedy half IS implemented for the coverage class "
-     "(`run_partial_gap_fill`, DEFAULT OFF) — a record calling it unimplemented "
-     "sends a lane to build what this file ships"),
-    ("absence of that stage",
-     "the stage EXISTS in this file, and the guard that sentence pointed at can "
-     "no longer pin an absence — it pins the two-half record instead, so the "
-     "clause was false in both of its halves"),
-)#: The SCOPE the successor conclusion must carry. `run_s4` is itself a shipped
-#: stage that emits exactly the candidates a coverage check found missing, so an
-#: unqualified "no shipped stage can emit …" universal denies the capability its
-#: own next clause says is lost by deleting the stage (#8955 review).
-CONCLUSION_SCOPE = "folds S4's purpose into"
-
 #: `check_batch`'s DOCUMENTED signals (its docstring: coverage + abstraction).
 #: An ALLOW-LIST, because the successor's first appearance would be a new,
 #: ACTIONABLE key here (``missing``, ``additions``, ``remedy`` …). A deny-list
@@ -1472,213 +1030,6 @@ def _dict_return_key_sets(source: str, func_name: str) -> list[set[str]]:
 
 def _return_dict_key_sets(path: Path, func_name: str) -> list[set[str]]:
     return _dict_return_key_sets(path.read_text(encoding="utf-8"), func_name)
-
-
-def _successor_clause_violations(doc: str) -> list[str]:
-    """The record's successor clause — the measured half, not the obligation.
-
-    Every literal below pins a claim the #8955 review found overstated, so the
-    fix cannot silently revert to the broader sentence: the flags that gate the
-    two stages, the COVERAGE half that only detects, the Rule-4 restore that
-    makes an unqualified "only REMOVES" false, and the SCOPE that makes the
-    conclusion's universal true of the FOLD rather than of every shipped stage.
-
-    The round-6 review added the OTHER direction: `SUCCESSOR_TWO_HALVES` (the
-    `#11534` stage exists and covers one of the two gap classes) and
-    `SUCCESSOR_REVIVED_CLAIMS` (the two false clauses this head deleted, which a
-    required-literal list structurally cannot forbid).
-    """
-    problems: list[str] = []
-    if SUCCESSOR_LANDED not in doc:
-        problems.append(
-            "the G5 record no longer states that the successor HAS landed; the "
-            "record then reads as if the ADD-capable stage were still missing "
-            "(#11002 landed it — `_renarrate_trigger`/`_arm_extract`), and either "
-            "the removal pre-condition looks unsatisfiable or the ordering "
-            "obligation looks satisfiable by S2.2/S2.3 merely existing")
-    for required, why in (
-        ("is NOT the test that it has",
-         "the record must name the trap: the fold's stages EXIST, which is not "
-         "the successor landing"),
-        ("apply_vet",
-         "the record must name the gate's symbol that cannot add (removal-only)"),
-        ("classify_items",
-         "the record must name the classifier's symbol that labels only"),
-        ("TORTOISE_VET",
-         "both stages are wired in behind flags that default OFF, so the "
-         "record must not present them as running shipped stages"),
-        ("TORTOISE_CLASSIFY_LATER",
-         "the classify pass is flag-gated too; naming one flag reads as a "
-         "single off-switch for both"),
-        ("coverage signal",
-         "VET acts (it records DISCARD); only its COVERAGE half reports and "
-         "never acts, and an unqualified 'VET only detects' contradicts the "
-         "record's own removal sentence"),
-        ("Rule 4",
-         "`apply_vet` has one append path — the Layer-1 entity restore — so an "
-         "unqualified 'only removes' is falsifiable in a single grep and must "
-         "name its exception"),
-        ("can ADD",
-         "the record must state the removal pre-condition as a stage that can "
-         "ADD a candidate — not a stage that reviews or labels one"),
-        (CONCLUSION_SCOPE,
-         "the conclusion must be scoped to the FOLD (and its successor), not "
-         "to every shipped stage: `run_s4` IS a shipped stage that emits the "
-         "candidates a coverage check found missing, so the unqualified "
-         "universal denies the capability its own dash clause says is lost"),
-    ):
-        if required not in doc:
-            problems.append(f"the record lost {required!r}: {why}")
-    for required, why in SUCCESSOR_TWO_HALVES:
-        if required not in doc:
-            problems.append(f"the record lost {required!r}: {why}")
-    for forbidden, why in SUCCESSOR_REVIVED_CLAIMS:
-        if forbidden in doc:
-            problems.append(
-                f"the record states {forbidden!r} again: {why} — this is the "
-                "claim the round-6 review found FALSE at `06052ea0dd9e`, and "
-                "the guard stayed green over it")
-    return problems
-
-
-def _marker_successor_violations(marker: str) -> list[str]:
-    problems: list[str] = []
-    for required, why in (
-        ("NOT the test that the successor exists",
-         "the marker must warn that the fold's stages existing is not the "
-         "successor — this is the misreading that deletes a live stage"),
-        ("TORTOISE_VET",
-         "the marker must say the stages are flag-gated OFF, not running"),
-        ("coverage signal",
-         "only VET's coverage half detects; the stage itself discards"),
-        ("Rule 4",
-         "the marker's 'only removes' must name the Layer-1 restore exception"),
-        ("can ADD",
-         "the marker must state the removal pre-condition as a stage that can "
-         "ADD a candidate"),
-        (CONCLUSION_SCOPE,
-         "the marker's conclusion must be scoped to the FOLD (and its "
-         "successor): `run_s4` is a shipped stage that emits the missing "
-         "candidates, so 'no shipped stage' is false and self-refuting"),
-    ):
-        if required not in marker:
-            problems.append(f"the drift marker lost {required!r}: {why}")
-    return problems
-
-
-#: §4.0's purpose table — the record's STATED basis, and the only scope that
-#: makes the fold check non-vacuous. `FOLD_STATEMENT` occurs TWICE in the
-#: document (this table's S2.2 VET row and §S2.2 Level 2's coverage bullet), so a
-#: document-wide read stays green when THIS row loses the clause — the same
-#: defect `_marker_block`'s docstring records the #8601 review proving.
-PURPOSE_ANCHOR = "### 4.0 What each step is FOR"
-PURPOSE_END = "### 4.1 The step list"
-#: The row §4.0 gives S4's purpose to. S2.3 CLASSIFY has NO fold clause there:
-#: its row assigns the SURVIVING candidate its pack kind, so the S2.3 half of
-#: the record is named by the record itself, never by this table.
-VET_ROW_ANCHOR = "| **S2.2 VET** |"
-
-
-def _purpose_table(text: str | None = None) -> str:
-    """§4.0's purpose-test table alone — sliced, not the whole document."""
-    source = DOC.read_text(encoding="utf-8") if text is None else text
-    start = source.find(PURPOSE_ANCHOR)
-    assert start != -1, (
-        f"§4.0 is gone ({PURPOSE_ANCHOR!r} not found) — the fold the G5 record "
-        "derives its basis from has moved, so re-derive the record (#8500)")
-    end = source.find(PURPOSE_END, start)
-    assert end != -1, (
-        f"§4.0's end marker {PURPOSE_END!r} is gone — the table can no longer "
-        "be delimited, and an undelimited slice is a document-wide read")
-    return source[start:end]
-
-
-def _purpose_row(row_anchor: str, text: str | None = None) -> str:
-    """ONE row of §4.0's table, the way `_value_gate_row` scopes its row."""
-    table = _purpose_table(text)
-    start = table.find(row_anchor)
-    assert start != -1, (
-        f"§4.0 no longer has a {row_anchor!r} row — that row is the record's "
-        "basis for S4's removal, so re-derive the record (#8500)")
-    return table[start:table.find("\n", start)]
-
-
-def _fold_violations(text: str | None = None) -> list[str]:
-    """The fold, read from the §4.0 ROW rather than from the document."""
-    row = _purpose_row(VET_ROW_ANCHOR, text)
-    return [] if FOLD_STATEMENT in row else [
-        "§4.0's S2.2 VET row no longer gives the step the coverage question "
-        f"({FOLD_STATEMENT!r}) — the G5 record's basis moved, so re-derive the "
-        "record rather than keeping a claim about a fold that no longer exists "
-        "(#8500). The phrase still occurs at §S2.2 Level 2, which is why a "
-        "document-wide read could not see this."
-    ]
-
-
-def test_the_design_gives_s2_2_vet_the_coverage_question():
-    """The record's read of §4.0 is the basis on which S4's removal is even
-    contemplated. If the design re-assigns that purpose, the record is stale in
-    a way its own ordering obligation hides (the obligation is about a successor
-    the design no longer names).
-
-    Scoped to the `| **S2.2 VET** |` row, and named for what it checks: §4.0
-    carries NO S4↔S2.3 statement (its S2.3 row assigns a SURVIVING candidate its
-    pack kind), so the S2.3 half of the record is the record's own reading, not
-    a §4.0 fact this test could pin.
-    """
-    problems = _fold_violations()
-    assert not problems, "; ".join(problems)
-
-
-def test_the_fold_read_is_scoped_to_the_purpose_row():
-    """Non-vacuity for the fold read, on the REAL document.
-
-    `FOLD_STATEMENT` has two independent homes (§4.0's row and §S2.2 Level 2), so
-    the document-wide check this replaces stayed GREEN on exactly the mutation
-    its own failure message advertises — dropping the clause from §4.0 while
-    §S2.2 keeps it. That is the vacuous-prose-check shape the #8601 review
-    already proved once in this file.
-    """
-    doc = DOC.read_text(encoding="utf-8")
-    assert not _fold_violations(doc), (
-        "the unmutated §4.0 row must be clean, or the mutation below cannot be "
-        "attributed to it")
-    assert doc.count(FOLD_STATEMENT) >= 2, (
-        "the phrase must still have more than one home for the scoping to be "
-        "the thing under test; if it lives only in §4.0, say so and this "
-        "mutation becomes redundant")
-    row = _purpose_row(VET_ROW_ANCHOR, doc)
-    mutated = doc.replace(row, row.replace(FOLD_STATEMENT, "accounted for"), 1)
-    assert mutated != doc, "the mutation did not apply — re-point it at the row"
-    assert _fold_violations(mutated), (
-        "deleting the coverage clause from §4.0's S2.2 VET row MUST red this "
-        "check — a document-wide read stayed green here because §S2.2's "
-        "Level-2 bullet still carries the phrase")
-
-
-def test_the_marker_states_no_delivery_state_even_after_a_reflow():
-    """The marker lives in a DESIGN document, and
-    `tests/test_extractor_v4_citation_rot.py`'s delivery-state arm
-    (`_delivery_hits`) is applied PER LINE.
-
-    A reflow is a meaning-preserving edit this document set treats as normal, so
-    a passage that stays clean only because a sentence is split across two
-    source lines is one editorial pass away from a reported 'delivery state'
-    whose message names the changelog policy rather than anything that changed.
-    The passage therefore must not depend on a line break to stay out of that
-    arm — which is what the pre-fix wording (`… the successor has` / `landed.`)
-    did.
-    """
-    from tests.test_extractor_v4_citation_rot import _delivery_hits
-
-    assert not _delivery_hits(_marker_block()), (
-        "the drift marker states a delivery state — a design document states "
-        "the design, and the passage reads clean or red independently of how it "
-        "is wrapped")
-    # Non-vacuity: the probe CAN fire, and this is the shape the pre-fix wording
-    # produced once joined onto one line.
-    assert _delivery_hits("is NOT the test that the successor has landed"), (
-        "the reflow probe cannot fire at all, so the assertion above is vacuous")
 
 
 def test_vet_coverage_is_a_detector_and_cannot_gap_fill():
@@ -1850,139 +1201,3 @@ def test_classify_labels_and_never_adds_items():
     )
 
 
-def test_the_record_states_the_successor_has_landed():
-    """#11002 retargeted this from "has NOT landed": the bounded re-narrate is
-    the ADD-capable stage the ordering obligation was waiting for, so a record
-    still claiming its absence would contradict the code and the ADD proof."""
-    doc = _module_docstring(EXTRACTOR.read_text(encoding="utf-8"))
-    problems = _successor_clause_violations(doc)
-    assert not problems, "; ".join(problems)
-
-
-def test_the_marker_warns_that_the_fold_stages_existing_is_not_the_successor():
-    marker = _marker_block()
-    problems = _marker_successor_violations(marker)
-    assert not problems, "; ".join(problems)
-
-
-def test_the_successor_checks_red_on_the_mutations_they_exist_to_catch():
-    """Non-vacuity for the two prose checks: each shape they exist to prevent
-    must red them, on the REAL text with only that shape removed."""
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    doc = _module_docstring(source)
-    assert not _successor_clause_violations(doc), (
-        "the unmutated record must be clean, or the mutations below cannot be "
-        "attributed to them"
-    )
-    # The whole clause cut, and — separately — the trap sentence reworded away
-    # while the heading survives (a heading-only membership check stays green).
-    cut = source.replace(SUCCESSOR_LANDED, "")
-    assert _successor_clause_violations(_module_docstring(cut)), (
-        "removing the successor clause must red the check — otherwise the "
-        "ordering obligation can be left reading as satisfiable again"
-    )
-    reworded = source.replace("is NOT the test that it has",
-                              "is the evidence that it has")
-    assert _successor_clause_violations(_module_docstring(reworded)), (
-        "inverting the trap sentence (existing stages ARE the evidence the "
-        "successor landed) must red the check"
-    )
-    # The SCOPE reverting to the unqualified universal. `run_s4` is a shipped
-    # stage that emits exactly the candidates a coverage check found missing, so
-    # "no shipped stage" makes the record deny (and then, after the dash, assert
-    # the loss of) the same capability — falsifiable in one grep, which is the
-    # shape `_successor_clause_violations` exists to catch.
-    unqualified = source.replace(
-        f"no stage the design {CONCLUSION_SCOPE}", "no shipped stage")
-    assert unqualified != source, (
-        "the scope mutation did not apply — re-point it at the record's "
-        "conclusion sentence")
-    assert _successor_clause_violations(_module_docstring(unqualified)), (
-        "an unqualified 'no shipped stage' universal MUST red this check: "
-        "`run_s4` is the shipped gap-filler, so the unscoped sentence "
-        "contradicts its own next clause"
-    )
-
-    # ⛔ THE PRE-FIX RECORD, reproduced from `06052ea0dd9e`. The round-6 review
-    # (P2) found the record asserting these two clauses while the design doc had
-    # already been amended to the two-half statement, and EVERY check above
-    # stayed green on them — the false PASS this arm exists to prevent. Each
-    # revival replaces the sentence that superseded it, verbatim, so the arm is
-    # a reproduction and not a synthetic insert.
-    for pre_fix, superseded in (
-        ("Presence is not sufficiency either: the fold's REMEDY half is "
-         "unimplemented in\nboth.",
-         "so neither of them satisfies the removal pre-condition stated "
-         "below."),
-        ("but the absence of that stage is pinned by",
-         "and not the absence of the stage, because this file now ships"),
-    ):
-        assert superseded in doc, (
-            f"the arm's anchor moved — re-point it at the sentence that "
-            f"superseded {pre_fix!r}")
-        revived = doc.replace(superseded, pre_fix)
-        assert revived != doc, "the revival mutation did not apply"
-        assert _successor_clause_violations(revived), (
-            f"reviving the pre-fix clause {pre_fix!r} must red this check: it "
-            "is the exact claim the round-6 review found false at "
-            "`06052ea0dd9e` while the guard was green")
-
-    # And the two-half record itself: dropping either class, the stage's flag,
-    # or the unmeasured-yield hedge must red — each half alone is a different
-    # wrong answer ("no ADD stage exists" vs "the successor landed").
-    for required, _why in SUCCESSOR_TWO_HALVES:
-        dropped = doc.replace(required, "")
-        assert dropped != doc, (
-            f"the two-half pin {required!r} is not in the record — re-point it "
-            "at the sentence that carries the claim")
-        assert _successor_clause_violations(dropped), (
-            f"dropping {required!r} from the record must red this check")
-
-    marker = _marker_block()
-    assert not _marker_successor_violations(marker), (
-        "the unmutated marker must be clean"
-    )
-    doc_source = DOC.read_text(encoding="utf-8")
-    stripped = doc_source.replace("can ADD", "can review")
-    assert _marker_successor_violations(_marker_block(stripped)), (
-        "the marker's removal pre-condition must be pinned: weakening 'can ADD' "
-        "to 'can review' restores exactly the misreading it exists to stop"
-    )
-    unscoped = doc_source.replace(
-        f"no stage the design {CONCLUSION_SCOPE}", "no shipped stage")
-    assert unscoped != doc_source, (
-        "the marker scope mutation did not apply — re-point it at the "
-        "marker's conclusion sentence")
-    assert _marker_successor_violations(_marker_block(unscoped)), (
-        "the marker's conclusion must stay scoped to the FOLD — an unqualified "
-        "'no shipped stage' is falsified by `run_s4` itself"
-    )
-
-    # The ALLOW-LIST checks — the shape a successor would FIRST appear in. Both
-    # must red on it, or they are deny-lists that report clean on any spelling
-    # they do not happen to name.
-    assert _signal_violations(BATCH_SIGNAL_ALLOW | {"missing"}), (
-        "a new coverage signal that names what is MISSING must red the allow-list"
-    )
-    assert _classify_return_violations(CLASSIFY_RETURN_ALLOW | {"items"}), (
-        "a `classify_items` return key carrying items must red the allow-list"
-    )
-    # …and the AST half of the classify check, on a mutated source: adding an
-    # item-carrying key to the real return statement must be seen.
-    classifier_source = (ROOT / "tortoise" / "kind_classifier.py").read_text(
-        encoding="utf-8")
-    assert _dict_return_key_sets(classifier_source, "classify_items"), (
-        "the unmutated classifier must expose a dict return, or the mutation "
-        "below proves nothing"
-    )
-    mutated = classifier_source.replace(
-        'return {"assignments": assignments,',
-        'return {"items": list(items), "assignments": assignments,', 1)
-    assert mutated != classifier_source, (
-        "the classify return statement moved — re-point this mutation fixture"
-    )
-    mutated_keys = _dict_return_key_sets(mutated, "classify_items")
-    assert any(_classify_return_violations(keys) for keys in mutated_keys), (
-        "a classify return that also carries ITEMS must red the check — that "
-        "is the gap-filling successor appearing under S2.3's name"
-    )

@@ -381,6 +381,21 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 >   never delete the pin when nothing asserts the behaviour, because an unasserted
 >   behaviour is a regression, not a cleanup.
 >
+> ⛔ **AND A THIRD CLASS IS NOW DELETED RATHER THAN KEPT: the ADDRESS pin** (`#14924`). A
+> test whose subject is a *citation* — a `file:line` number inside a document, a markdown
+> table's counts, a document's own line cap, or a document's list of test NAMES — reds when
+> prose moves and never when the product misbehaves. A stale address is a documentation
+> defect: it is fixed in the document, not policed by the suite. `#14924` removed that class
+> (`test_12184_shifted_cites.py`, `test_10000_cache_projection_cite_pin.py`,
+> `test_13098_cypher_inventory.py`'s ~25-count pins and its §0/§1 prose arms,
+> `test_memory_md_hygiene.py`'s line cap, and the report/evidence/plan-consistency pins),
+> and where such a check has value it lives in the TOOL that measures it
+> (`tools/cypher_inventory.py --check`, run by `cypher-diff.yml`) rather than in a test.
+> **OVERRIDES:** the `invariant-protecting` carve-out above, which keeps a cited symbol
+> that must still exist — the owner's rule for `#14924` is that a citation is not
+> behaviour, so the symbol-resolution arms went with the address arms. Evidence and the
+> per-file classification: `#14924`'s PR body.
+>
 > **A RED IS A TO-DO, NOT AN ARGUMENT.** When a behaviour test cannot pass without a code
 > change, file the code change with the failing test as its evidence. Do not soften the
 > assertion to keep the old pin green, and do not edit the document to match the current
