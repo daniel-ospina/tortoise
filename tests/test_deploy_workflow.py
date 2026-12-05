@@ -12453,11 +12453,18 @@ def _bash_body_lines(text: str) -> tuple[list[str], str | None]:
             word_start = False
             i += 1
             continue
-        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+        # ⛔ EVERY UNQUOTED `(` OPENS A CONSTRUCT WHOSE `)` DOES NOT BEGIN A WORD
+        # (#15376 review round 14). `$((…))`, `((…))` and `x=(…)` are parts of a
+        # WORD in bash, so a glued `#` after their `)` is LITERAL and the rest of the
+        # line runs: `assets=(a b)#; flyctl deploy` and `n=$((1))#; flyctl deploy`
+        # both release the image while this scanner cut them at the `#` (measured).
+        # Treating every `(` this way also covers a plain subshell, where bash WOULD
+        # read `(a)#x` as a comment — the conservative, over-reporting direction.
+        if ch == "(":
             subs.append("paren")
-            buf.append("$(")
-            word_start = False
-            i += 2
+            buf.append(ch)
+            word_start = True
+            i += 1
             continue
         if ch == ")" and subs and subs[-1] == "paren":
             subs.pop()
@@ -12586,7 +12593,11 @@ def _deploy_lines(run: object) -> list[str]:
     # earlier one wrote) and the pipe is per LINE (its consumer may be a variable
     # this scan cannot resolve), so one flag each is what keeps the trade loud.
     body_has_executor = any(
-        _resolved_word(segment) in _EXECUTORS for _, segment in segments
+        any(
+            _executes_its_arguments(w)
+            for w in re.split(r"\s+", segment_normalised(segment))
+        )
+        for _, segment in segments
     )
     for raw, segment in segments:
         word = _resolved_word(segment)
@@ -12730,7 +12741,22 @@ _TEXT_INSPECTION = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head",
 _EXECUTORS = {
     "sh", "bash", "dash", "zsh", "ksh", "ash", "busybox", "source", ".", "eval",
     "xargs", "env", "python", "python3", "perl", "node", "ruby",
+    # ⛔ A SHELL NAMED BY VARIABLE IS STILL A SHELL (#15376 review round 14). The
+    # pipe rule only catches `| "$SHELL"`; `"$SHELL" f` runs a file with no pipe at
+    # all, and `command sh f` / `exec sh f` put a WRAPPER in word position so
+    # `_resolved_word` never returned an executor — measured, a body that way left
+    # both guards GREEN while `origin/main` caught it.
+    "$shell", "${shell}",
 }
+def _executes_its_arguments(word: str) -> bool:
+    """Is this word (anywhere in the command) a shell/interpreter/executor?
+
+    Case-insensitive because the shell-named-by-variable spellings are canonically
+    `$SHELL` / `${SHELL}`, and EVERY word is tested rather than only the first: a
+    wrapper (`command sh f`, `exec sh f`) puts the shell in a later position, so a
+    list of wrapper names is unnecessary — and was measurably inert when it existed.
+    """
+    return word.lower() in _EXECUTORS
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 
 
@@ -13164,10 +13190,10 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         "echo a\\$'b\\'; fly deploy --remote-only",
         # ⛔ `$$'…'` IS NOT ANSI-C EITHER: `$$` is the PID expansion and the string
         # after it is plain, so bash's quoting is BALANCED where the scanner used to
-        # report a phantom terminal quote — and the fail-closed fallback then had to
-        # carry these spellings. They are the only bodies that reach that fallback,
-        # so they are what makes it (and its normalisation) discriminating: with the
-        # fallback deleted, `echo $$'a\'; fly deploy` returns `[]`.
+        # report a phantom terminal quote. These rows pin the `$$` pair branch in
+        # `_command_segments`: without it `echo $$'a\'; fly deploy` stayed ONE
+        # `echo` segment and the exemption hid the deploy (measured; the branch in
+        # `_bash_body_lines` is pinned separately by the terminal-state assertion).
         "echo $$'a\\'; fly deploy",
         "echo $$'a\\'; fly \"deploy\"",
         "echo $$'a\\'; \"fly\" deploy",
@@ -13200,6 +13226,22 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         'echo "flyctl deploy" > f\nbash f',
         'echo "flyctl deploy" | "$SHELL"',
         'cat <<< "flyctl deploy" | sh',
+        # ⛔ A WRAPPER DOES NOT LAUNDER THE EXECUTOR (#15376 review round 14):
+        # `command sh f` / `exec sh f` put the shell in a later word, and `"$SHELL" f`
+        # is a shell named by variable with no pipe at all. All three released the
+        # image while `origin/main` caught them — a regression, not a gap.
+        'echo "flyctl deploy --remote-only" > f\ncommand sh f',
+        'echo "flyctl deploy --remote-only" > f\nexec sh f',
+        'echo "flyctl deploy" > f\n"$SHELL" f',
+        'echo "flyctl deploy" > f\n${SHELL} f',
+        # ⛔ `$((…))`, `((…))` AND `x=(…)` ARE PARTS OF A WORD (#15376 review round
+        # 14), so a glued `#` after their `)` is literal and the line RUNS. The
+        # scanner cut at the `#` and released the image.
+        "assets=(a b)#; flyctl deploy --remote-only",
+        "n=$((1))#; flyctl deploy --remote-only",
+        # The backtick CLOSER rule had no row: only a `#` INSIDE the backticks was
+        # covered, so reverting the closer left the suite green.
+        "echo `x`#; fly deploy --remote-only",
         # ⛔ `sed` AND `awk` EXECUTE THEIR ARGUMENTS (#15376 review round 9), so
         # exempting them hid a deploy bash runs: sed's `e` command and `s///e`
         # flag, awk's `system()` / `print … | "sh"`. The pre-diff matcher caught
