@@ -9,7 +9,11 @@ containing the first 8 hex characters, not evidence.
 **Graph:** `xv14691_clean_c70009db`, one private lane container (`db_uri`
 `redis://127.0.0.1:16400/tortoise_test_matrix` — a lane container, never the shared instance, never
 `live-v5`), created empty for this run and verified empty by the harness's own freshness guard
-(`refuse_if_not_fresh`; the receipt's `empty_before` is all zeros).
+(`refuse_if_not_fresh`). ⛔ The `empty_before` snapshot is **not** literally all zeros, and the two
+non-zero fields are legitimately non-content: `namespaces[*].kind_count` (the installed KIND
+VOCABULARY) and `stale.limit` (a query parameter) — the same two subtrees the harness's own
+`_NOT_CONTENT` list classifies as never-content. What the guard reads is zero: `taxonomy` all zero,
+`structure.total` 0, `operators` 0, `audit.node_count`/`edge_count` 0, `stale.count` 0.
 **Corpus:** the bundle's committed fixture `corpus/noise-corpus.json`, unchanged — 6 documents,
 5,280 chars, ingested twice (pass 1, then pass 2 with a distinct `-replay` session id).
 **Credential:** `DEEPSEEK_API_KEY` exported from this host's credential store for the duration of the
@@ -24,7 +28,9 @@ failed all twelve captures at the model call and its §0.2 concluded *"A clean a
 the extraction credential; nothing in this PR depends on obtaining it."*
 
 That conclusion was drawn from the wrong file. `~/.pi/agent/models.json` stores **env references**
-(`$DEEPSEEK_API_KEY`) for every provider by design — that is what a model registry does — and the
+(`$DEEPSEEK_API_KEY`) for the providers it has a reference for — 5 of its 9 entries on this host, the
+other 4 holding `"apiKey": null`, because pi's registry accepts a `$NAME` interpolation, a literal, or
+a `!command` (`docs/models.md`) and nothing requires every entry to be a reference — and the
 credential itself lives in `~/.pi/agent/auth.json`. `curl` on the value from `auth.json` returns
 **HTTP 200**. So the run was available the whole time, and this bundle is it.
 
@@ -57,7 +63,7 @@ provider rejected.
 |---|---|---|---|
 | **T1** | duplicate multiplication | **FAIL** | `Point 150 → 283` (**+133**); `Object 13 → 14` (+1); `Subject 10 → 10` (+0); `Event 12 → 26` (+14); `Source 6 → 12`; **27 of 57** pass-2 receipt rows restate a pass-1 point (47.4 %). The second pass's own accounting: 53 points reported by the product, dedup `new` 40 / `content_hash_hit` 17. |
 | **T2** | same fact, two wordings | **FAIL** | doc-03 emits **1** goal point, doc-06 emits **2**, and the shared-id set is **empty** — the same fact is not one thing carrying two sources. `doc_06_ids_unresolved_in_doc_03` has 2 ids. The entity-delta leg also fails, on `Object +2` across doc-06's ingest — its axes are **Object and Subject only**, because `RULE_T2` excludes Event (`legs.entity_axes`, and the rule's own note that counting Event "would fail T2 on an axis this bundle declares clean"). Event did move (`+2`) and is not part of that leg. |
-| **T3** | orphan share | **FAIL** | orphan share **8 of 24 = 33.3 %** by the write receipt (the majority conjunct **passes**), `orphans_by_door` **0** — but the traceability conjunct **fails**, on exactly **2 names**: *"the ownership map"* (`core:standard`) and *"the chilled-goods operation"* (`core:workflow`). ⛔ Read §4 before quoting this as "invented": the verdict is band-dependent and the band is the scorer's. |
+| **T3** | orphan share | **FAIL** | orphan share **8 of 24 = 33.3 %** by the write receipt (the majority conjunct **passes**), and the traceability conjunct **fails**, on exactly **2 names**: *"the ownership map"* (`core:standard`) and *"the chilled-goods operation"* (`core:workflow`). `orphans_by_door` reads **0**, but that door counts a Point *mention* as a connection — see §4. ⛔ Read §4 before quoting this as "invented": the verdict is band-dependent and the band is the scorer's. |
 | **T4** | type collapse | **PASS** | **11 kinds** across 24 entities, `core:decision` **minted** (`decision_leg.graded = true`, *"the delivery partner decision"*), role leg 3 subjects, document leg 12 sources over 6 ingested documents. |
 | **T5** | invented connections | **PASS** | **30 sampled, 30 supported, 0 unsupported.** Tier split: 20 verbatim, 10 paraphrase, 0 none. Predicate histogram `related` 15 / `ownedBy` 13 / `managedBy` 1 / `IMPL` 1. |
 
@@ -185,7 +191,19 @@ is the owner's call, and §6 of the previous report puts it with numbers.
   *"two names fall outside the traceability band, and one of them is inside the naming band T5 uses"*.
   It is a real signal — `the chilled-goods operation` generalises doc-02's *"chilled goods"* into a
   workflow noun the corpus never names as one — but reading it as "the product invents entities" would
-  over-read a threshold. Connectivity itself is **not** the problem: `orphans_by_door` is **0**.
+  over-read a threshold.
+
+  ⛔ **`orphans_by_door` = 0 does NOT mean connectivity is fine, and this report said it did until
+  review cycle 8.** The two figures measure different relations. In
+  `t1-t5-score.json` → `tests.T3.orphans_by_write_receipt.rows`, all **8** of those entities carry
+  `door_connected_counts` with **`points` > 0 and every structural axis at 0** — `operators` 0,
+  `documents` 0, `events` 0, `subjects` 0, `objects` 0, `sessions` 0. They read as "connected" only
+  because a Point *mentions* them, and the scorer excludes Points from its own population for exactly
+  that reason (`tests.T3.population.note`: a Point's edges are epistemic bindings the write receipt
+  does not enumerate). So the door's 0 is a **weaker instrument returning a systematic 0** — it is 0 in
+  all four committed runs while the receipt-orphans are 5/27, 5/28, 7/30 and 8/24 — and the honest
+  reading is the opposite of the one this section used to give: **the 8 entities that got no written
+  link have no structural link of any kind.** T3's orphan signal is real; the door does not refute it.
 
 ## 5. What this does NOT establish
 
