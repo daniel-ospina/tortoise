@@ -9,10 +9,14 @@ containing the first 8 hex characters, not evidence.
 **Graph:** `xv14691_clean_c70009db`, one private lane container (`db_uri`
 `redis://127.0.0.1:16400/tortoise_test_matrix` — a lane container, never the shared instance, never
 `live-v5`), created empty for this run and verified empty by the harness's own freshness guard
-(`refuse_if_not_fresh`). ⛔ The `empty_before` snapshot is **not** literally all zeros, and the two
-non-zero fields are legitimately non-content: `namespaces[*].kind_count` (the installed KIND
-VOCABULARY) and `stale.limit` (a query parameter) — the same two subtrees the harness's own
-`_NOT_CONTENT` list classifies as never-content. What the guard reads is zero: `taxonomy` all zero,
+(`refuse_if_not_fresh`). ⛔ The `empty_before` snapshot is **not** literally all zeros — it carries
+`namespaces[*]` names/kinds (the installed KIND VOCABULARY), `status.connected = true`,
+`stale.cutoff`/`stale.limit` (query parameters), `audit.summary.clean = true` and two `dream_health`
+reason strings. The guard does not hand-classify those: `occupancy()` (`run_ingest.py:110-113`) reads
+only int/float/list content and skips a fixed `_NOT_CONTENT` tuple (`run_ingest.py:85` — `namespaces`,
+`status.connected`, `stale.limit`, `audit.exit_code`), so `occupancy(empty_before)` is `{}` and the
+str/bool fields above are invisible to it **by type**, not because the list names them. What the guard
+reads is zero: `taxonomy` all zero,
 `structure.total` 0, `operators` 0, `audit.node_count`/`edge_count` 0, `stale.count` 0.
 **Corpus:** the bundle's committed fixture `corpus/noise-corpus.json`, unchanged — 6 documents,
 5,280 chars, ingested twice (pass 1, then pass 2 with a distinct `-replay` session id).
@@ -63,9 +67,11 @@ provider rejected.
   sentence is in **5 of the 6** pass-1 captures (doc-06 carries the SIBLING sentence instead — *"part of
   the lookup did not run … but every candidate's own query ran"*, i.e. zero unchecked there) and in
   **all 6** pass-2 captures. Counted over the captures that report it: **37 of 100** candidates in pass 1
-  and **43 of 107** in pass 2. ⛔ So the share is *at least* 37 % of pass 1's candidate set and 40 % of
-  pass 2's — not "40 % of the proposed set" for both, because pass 1's true denominator is larger than
-  100 and is **not recoverable** (the receipt strips `result.identity`). The same warning family is in
+  and **43 of 107** in pass 2. ⛔ So the share is **under 37 %** of pass 1's candidate set — 37 is the
+  numerator over five captures' 100 candidates, and the true denominator is larger than that (doc-06
+  contributes candidates with zero unchecked) and is **not recoverable**, because the receipt strips
+  `result.identity` — and **40.2 %** of pass 2's, where all six captures report. The two passes are NOT
+  the same figure, which is why "around 40 % of the proposed set" was wrong. The same warning family is in
   every committed receipt: 86/246 (root), 67/214 (`before`), 59/172 (partial after, whose 172 covers 9
   of its 12 captures).
 
@@ -78,11 +84,13 @@ provider rejected.
   checked (`failure_policy.py:324-331`, `:362-371`). Measured here: `stats.s4_merge.added_by_s4` = **15**
   in pass 1 and **13** in pass 2 — which bounds that component but has never been joined to the 37/43.
 
-  The consequence is stated at `tortoise/extractor_v2.py:17008-17012`: a candidate whose lookup was cut
-  may still be folded by S5 (`found: true`), which is why the sentence says "did not run", not "was not
-  folded". **So T1's +133 is not attributable to the fold boundary alone: for a large minority of
-  candidates the lookup that would find the prior did not run.** Neither this bundle nor any of its
-  three predecessors surfaced that; §5.7 keeps the unmeasured part in the list.
+  The consequence is stated at `tortoise/extractor_v2.py:17002-17005` — a candidate whose lookup was cut
+  may still be folded by S5 (`found: true`) — and the "did not run" sentence itself is emitted at
+  `:17008-17012`. **So T1's +133 is not attributable to the fold boundary alone: for a large minority of
+  candidates the lookup that would find the prior did not run.** ⛔ The MECHANISM is not new to this
+  bundle: `remeasure-0187bd5791/REPORT.md:121-130` already named the starved point leg and `:200-203`
+  called budgeting it first "the next lane's cheapest lever". What is new here is the candidate-level
+  COUNT (37/100, 43/107) and the S4 component's size; §5.7 keeps the unmeasured split in the list.
 
 ## 1. The five, measured
 
@@ -116,8 +124,10 @@ is D8 (§0), and it is named here rather than divided away.
 ⛔ **There is a FOURTH committed measurement, and this table omits it.** The bundle **root**
 `out/` is the run at head `31a320e392` (`../REPORT.md:3`), on graph `xv14691_noise` and container
 `127.0.0.1:16420` — a different container from every other run here. Its rules object is
-**byte-identical** to this run's (both `sha256` = `7cb0360e4fe3`), so it is verdict-bearing under the
-same rules, and its verdicts were: **T1 FAIL** `134 → 243` (+109), 40 of 61 restate (65.6 %);
+**byte-identical** to this run's — `sha256` over the canonicalised object
+(`json.dumps(rules, sort_keys=True)`) is `7cb0360e4fe3` for both, which is the form a reader has to
+reproduce; the artifacts themselves are written with `indent=2`, so hashing the file's raw block gives
+a different digest — so it is verdict-bearing under the same rules, and its verdicts were: **T1 FAIL** `134 → 243` (+109), 40 of 61 restate (65.6 %);
 **T2 FAIL**; **T3 FAIL**; **T4 PASS** with **13 kinds**; **T5 FAIL, 3 unsupported of 47** — the
 widest T5 sample in the bundle.
 
@@ -256,8 +266,9 @@ is the owner's call, and §6 of the previous report puts it with numbers.
    in code — the shared `max_queries` budget starving the point leg, and S4-added candidates having no
    derived query at all — and the receipt carries a figure for the second (`stats.s4_merge.added_by_s4`,
    15 and 13). Nobody has joined them to the 37/43 counted here, or measured what restoring either would
-   do to T1. **This is the cheapest untested lever in the bundle, and it is upstream of the fold
-   boundary, not downstream of it.**
+   do to T1. `remeasure-0187bd5791/REPORT.md:200-203` already called budgeting the point leg first
+   "the next lane's cheapest lever"; this bundle adds only the candidate-level count and the S4 size to
+   that judgement. **It is upstream of the fold boundary, not downstream of it.**
 
 ## 6. Provenance — what these artifacts do and do not record
 
