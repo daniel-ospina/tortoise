@@ -317,12 +317,13 @@ def _graph_row(used: float) -> dict:
 
 
 class _DoorResult:
-    def __init__(self, receipt, sdk, seam, handoff, written):
+    def __init__(self, receipt, sdk, seam, handoff, written, leftover):
         self.receipt = receipt
         self.sdk = sdk
         self.seam = seam
         self.handoff = handoff
         self.written = written
+        self.leftover = leftover
 
 
 def _drive_door(monkeypatch, tmp_path, *, session_id: str,
@@ -395,13 +396,23 @@ def _drive_door(monkeypatch, tmp_path, *, session_id: str,
     body = ha.SessionRequest(conversation=CONV, session_id=session_id,
                              harness="claude")
     slot = ha._reserve_capture_slot(ha._capture_session_key(org, session_id))
+
+    # ⛔ THE VERDICT IS READ INSIDE THE DRIVE, and that is load-bearing:
+    # ``asyncio.run`` runs the coroutine in a Task created with a COPY of the
+    # caller's context, so a ContextVar the door sets (or leaks) is INVISIBLE to
+    # the test afterwards — a post-`asyncio.run` read would pass on the very
+    # pre-fix code this pins. Read it in the door's own context, right after the
+    # capture, where a leaked verdict is still there to find.
+    async def _drive():
+        receipt = await ha._capture_session_impl(body, None, org, slot=slot)
+        return receipt, cache_fold_denial()
+
     try:
-        receipt = asyncio.run(ha._capture_session_impl(body, None, org,
-                                                      slot=slot))
+        receipt, leftover = asyncio.run(_drive())
     finally:
         slot.release()
     return _DoorResult(receipt, instance, seam, handoff,
-                      handoff.get("__returned__"))
+                      handoff.get("__returned__"), leftover)
 
 
 def test_the_door_SERVES_the_over_cap_capture_and_leaves_no_verdict_behind(
@@ -414,16 +425,19 @@ def test_the_door_SERVES_the_over_cap_capture_and_leaves_no_verdict_behind(
     egress guard an uncached model costs ~2 minutes of blocked retries to learn
     a fact this test never asserts.
 
-    Four assertions, each with the mutant that reddens it:
+    Three assertions about the seam, each with the mutant that reddens it
+    (plus the two witnesses that stop them passing for the wrong reason):
 
-    * the capture is SERVED and its receipt NAMES the fold —— mutant
-      ``truth_carried=False`` at the door: the call raises a 402 instead, the
-      inversion of the ruling this whole change implements;
-    * the cache took no redaction-counter write —— mutant: drop
-      ``cache_fold_denial=_capture_cache_denial`` from the writer call: the cache
-      keeps taking the write, which is #13134's bypass re-opened;
-    * the RECORD holds the turns (so "the cache declined" is not satisfied by a
-      capture that wrote nothing anywhere);
+    * the capture is SERVED — mutant ``truth_carried=False`` at the door: the
+      call raises a 402 instead, the inversion of the ruling this change
+      implements;
+    * the door HANDS the verdict to the write lane, and the writer NAMES the
+      fold it declined —— mutant: drop ``cache_fold_denial=_capture_cache_denial``
+      from the writer call: the gate serves and the verdict is dropped, which is
+      #13134's bypass re-opened;
+    * the CACHE took no redaction-counter write, and the RECORD holds both turns
+      (so "the cache declined" cannot pass on a capture that wrote nothing
+      anywhere);
     * NO VERDICT IS LEFT in the request context —— mutant: re-publish the
       returned verdict at the door without an exit clear (the previous head's
       behaviour): the extraction Event, the session ``:Source`` and the Points
@@ -466,12 +480,12 @@ def test_the_door_SERVES_the_over_cap_capture_and_leaves_no_verdict_behind(
         "suppressed the write it was only supposed to move")
 
     # 4. NOTHING is left for the writes that come after the record phase.
-    assert cache_fold_denial() is None, (
+    assert run.leftover is None, (
         "the door left its verdict in the REQUEST context: every fold this "
         "request submits afterwards (the extraction Event, the session "
         "`:Source`, extracted Points) consumes a denial for a write that "
         "already happened — the #13829 rule that a verdict must never outlive "
-        "the write it describes")
+        f"the write it describes ({run.leftover!r})")
 
 
 def test_without_the_MEASURED_proof_the_door_REFUSES_the_over_cap_capture(
@@ -501,5 +515,3 @@ def test_without_the_MEASURED_proof_the_door_REFUSES_the_over_cap_capture(
     detail = refusal.value.detail
     assert (detail.get("code") if isinstance(detail, dict) else None) == (
         "quota_exceeded"), detail
-    # …and the refusal left no verdict for a later fold either.
-    assert cache_fold_denial() is None
