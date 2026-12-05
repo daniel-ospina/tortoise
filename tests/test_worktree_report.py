@@ -487,6 +487,15 @@ def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path)
     The pair: the same report is INVALID while the bad row is UNSUPERSEDED, and valid
     once a later run of the same command completes — the log corruption is unchanged
     in both halves, so the only variable is the supersede.
+
+    ⛔ TWO ARMS, because the writer changed (#4157). A state written by TODAY's writer
+    never holds both rows in `suites` (the re-run MOVES the stale row into
+    `superseded_suites`, where `check` no longer grades it — the last arm below), but a
+    state file written by the PRE-#4157 writer does, and files on disk are never
+    migrated. Without the pre-fix arm the `suite-log-hash-mismatch` skip at the
+    `_superseded_by_later_run` site is unpinned: measured, deleting it leaves this whole
+    file green, and the lanes it repairs (a stale hash from the pre-
+    `_kill_process_group` writer) go back to a permanent INVALID.
     """
     assert tool(wt, "init").returncode == 0
     assert tool(wt, "run", "--cmd", GREEN).returncode == 0
@@ -506,6 +515,18 @@ def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path)
         "re-running the command did not supersede the stale row, so an honest lane "
         f"can never clear its own INVALID: {repaired.stdout}")
     assert "suite-log-hash-mismatch" not in repaired.stdout, repaired.stdout
+
+    # (c) THE PRE-FIX STATE SHAPE: the stale row and its later completed re-run BOTH in
+    # `suites`, which is what an older writer left on disk. `check` must still grade it.
+    legacy = state_of(wt)
+    legacy["suites"] = list(legacy["superseded_suites"]) + legacy["suites"]
+    legacy["superseded_suites"] = []
+    put_state(wt, legacy)
+    legacy_check = tool(wt, "check", "--json")
+    assert legacy_check.returncode in (0, 3), (
+        "a state written before #4157 holds the stale-hash row AND its later completed "
+        f"re-run in `suites`; `check` must grade it: {legacy_check.stdout}")
+    assert "suite-log-hash-mismatch" not in legacy_check.stdout, legacy_check.stdout
 
 
 # ── #4157 (P0): the gate's own printed remedy must CONVERGE ──────────────────
