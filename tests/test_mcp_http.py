@@ -2553,16 +2553,17 @@ class TestToolCallAdmissionBoundary:
     on), so the "before initialization was complete" raise in the v2 request path
     (`mcp/server/runner.py`) cannot fire -- ``Connection.from_envelope`` sets
     ``initialized`` there. The reported signature has THREE producers, all on that
-    path: (a) params validation raising, mapped to the opaque
+    path: (a) a ``pydantic.ValidationError`` raising -- from the params
+    validation OR from INSIDE a handler, both mapped to the opaque
     ``-32602`` / ``data: ""`` by
     ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) an
     exception escaping a request handler for a WELL-FORMED request that is
     neither an ``MCPError`` nor a ``pydantic.ValidationError`` (both of those the
     same mapping renders to this signature, so they are not instances of (b)),
     which is why "no validator involved" does not make the signature
-    validator-owned. Arm (a) is what these tests bound, end to end; arm (b) is
-    REPORTED rather than fixed (there is no member to name in it, and the fix
-    for it is the SDK's). On v1 arm (b) was measured to answer with this SAME
+    validator-owned. Arm (a)'s params leg is what these tests bound, end to end;
+    arm (b) is REPORTED rather than fixed (there is no member to name in it, and
+    the fix for it is the SDK's). On v1 arm (b) was measured to answer with this SAME
     ``-32602`` / ``data: ""`` (an ``anyio.BrokenResourceError`` once the
     session's incoming stream was already broken -- the SDK reporting an internal
     failure as INVALID_PARAMS). ⛔ Arm (b) is UNMEASURED on mcp 2.3 **and its
