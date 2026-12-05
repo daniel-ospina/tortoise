@@ -10634,10 +10634,10 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 #
 # Two consequences follow, and both are tortoise's to fix:
 #
-#   1. The reason is DISCARDED. The SDK logs it (``Failed to validate
-#      request: ...``) and puts nothing actionable on the wire, which is
-#      exactly the harm #3656 reports -- "the client learns nothing
-#      actionable".
+#   1. The reason is DISCARDED — and on 2.3.0 SILENTLY, which is worse than the v1
+#      framing this block carried: v1 logged ``Failed to validate request: ...``,
+#      and no such server-side log exists now; both mapping call sites skip their
+#      ``logger.exception``. So #3656's harm stands, not lessened.
 #   2. The signature is unclassifiable after the fact. #3656 could only be
 #      reported as an observation because no artifact said which member the
 #      server objected to.
