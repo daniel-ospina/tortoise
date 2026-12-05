@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -433,29 +434,71 @@ def test_every_selected_security_id_is_a_live_guard(tmp_path: Path) -> None:
 #: The `github.*` contexts a run-level `concurrency.group` may use, resolved for the events that
 #: share `refs/heads/main`. Deliberately narrow: an expression using a context that is not here
 #: fails the test rather than being graded as a literal no run will ever see.
+#: Two distinct commits, so a caller can prove two pushes do NOT share a group.
+_PUSH_SHA = "a" * 40
+_OTHER_PUSH_SHA = "b" * 40
+
 _CONCURRENCY_CONTEXTS: dict[str, dict[str, str]] = {
     "push": {
         "github.workflow": "security",
         "github.ref": "refs/heads/main",
         "github.event_name": "push",
+        "github.sha": _PUSH_SHA,
     },
     "schedule": {
         "github.workflow": "security",
         "github.ref": "refs/heads/main",
         "github.event_name": "schedule",
+        "github.sha": _PUSH_SHA,
+    },
+    "pull_request": {
+        "github.workflow": "security",
+        "github.ref": "refs/pull/15287/merge",
+        "github.event_name": "pull_request",
+        "github.sha": _PUSH_SHA,
     },
 }
 
+#: The one non-trivial expression shape `concurrency.group` uses here: `cond == 'x' && 'y' || ctx`.
+#: Evaluated STRUCTURALLY and never by `eval`, so an expression this test cannot read is a FAILURE
+#: rather than a silent pass over a literal that no run will ever see.
+_TERNARY_RE = re.compile(
+    r"^(?P<cond>github\.[\w.]+)\s*==\s*'(?P<want>[^']*)'\s*&&\s*'(?P<yes>[^']*)'\s*\|\|\s*(?P<no>github\.[\w.]+)$"
+)
+_BLOCK_RE = re.compile(r"\$\{\{\s*(?P<body>[^}]+?)\s*\}\}")
 
-def _resolve_concurrency(expr: str, event_name: str) -> str:
-    """Substitute the `github.*` contexts a concurrency expression may carry for one event."""
-    ctx = _CONCURRENCY_CONTEXTS[event_name]
-    resolved = expr
-    for name, value in ctx.items():
-        resolved = resolved.replace(f"${{{{ {name} }}}}", value)
+
+def _eval_block(body: str, ctx: dict[str, str]) -> str:
+    """Resolve ONE `${{ ... }}` body against a single event's context."""
+    body = body.strip()
+    ternary = _TERNARY_RE.match(body)
+    if ternary:
+        cond, no = ternary.group("cond"), ternary.group("no")
+        assert cond in ctx and no in ctx, (
+            f"concurrency ternary {body!r} names a context _CONCURRENCY_CONTEXTS does not "
+            f"resolve for this event ({sorted(ctx)}) - extend it deliberately"
+        )
+        return ternary.group("yes") if ctx[cond] == ternary.group("want") else ctx[no]
+    assert body in ctx, (
+        f"concurrency expression {body!r} is not a context this test resolves ({sorted(ctx)}) - "
+        "extend _CONCURRENCY_CONTEXTS deliberately instead of grading a literal no run will ever see"
+    )
+    return ctx[body]
+
+
+def _resolve_concurrency(expr: str, event_name: str, *, sha: str | None = None) -> str:
+    """Substitute the `github.*` contexts a concurrency expression may carry for one event.
+
+    `sha` overrides the event's default commit, which is how a caller proves that two DIFFERENT
+    pushes do not share a group.
+    """
+    ctx = dict(_CONCURRENCY_CONTEXTS[event_name])
+    if sha is not None:
+        ctx["github.sha"] = sha
+    resolved = _BLOCK_RE.sub(lambda m: _eval_block(m.group("body"), ctx), expr)
     assert "${{" not in resolved, (
         f"concurrency expression {expr!r} still carries an unresolved context after "
-        f"substituting {sorted(ctx)} — extend _CONCURRENCY_CONTEXTS deliberately instead of "
+        f"substituting {sorted(ctx)} - extend _CONCURRENCY_CONTEXTS deliberately instead of "
         "grading a literal that no run will ever see"
     )
     return resolved
@@ -485,6 +528,33 @@ def test_the_scheduled_audit_is_not_dropped_by_a_push_run() -> None:
         "one, and neither event cancels in progress — so a queued push silently replaces the "
         "queued audit and it does not run for another week. Key the group on the event too "
         "(e.g. `${{ github.event_name }}`)."
+    )
+
+    # ⛔ AND TWO PUSHES TO MAIN MUST NOT SHARE A GROUP EITHER (#15287 review follow-up).
+    #   Keying on `event_name` fixed schedule-vs-push, but every push to main still resolved to one
+    #   group (`push` + `refs/heads/main`), so a push arriving while an earlier push run was still
+    #   PENDING replaced it — and a push run scans only its own `before..sha`, so the replaced run's
+    #   commits were then scanned by nothing, with no red to say so. Asserting only
+    #   `schedule != push` stays green over that shape, which is the vacuity this row removes.
+    push_a = _resolve_concurrency(group, "push", sha=_PUSH_SHA)
+    push_b = _resolve_concurrency(group, "push", sha=_OTHER_PUSH_SHA)
+    assert push_a != push_b, (
+        f"two pushes to main at DIFFERENT commits resolve to the SAME concurrency group {push_a!r}. "
+        "GitHub cancels the previously pending run when a new run queues in a group, and a push run "
+        "scans only `before..sha` - so the replaced run's commits are never scanned and nothing reds. "
+        "Discriminate non-PR runs per commit (e.g. `${{ github.sha }}`)."
+    )
+
+    # ⛔ THE PULL_REQUEST ARM MUST STAY STABLE ACROSS PUSHES, or `cancel-in-progress` is dead: a
+    #   per-commit key on PRs would give every push its own group, so a superseded PR run would
+    #   never be cancelled. This is the other half of the same expression - pinning only the non-PR
+    #   uniqueness would let a fix that keys EVERYTHING on the sha regress it silently.
+    pr_a = _resolve_concurrency(group, "pull_request", sha=_PUSH_SHA)
+    pr_b = _resolve_concurrency(group, "pull_request", sha=_OTHER_PUSH_SHA)
+    assert pr_a == pr_b, (
+        f"two pushes to the same PR resolve to DIFFERENT concurrency groups ({pr_a!r} vs {pr_b!r}), "
+        "so `cancel-in-progress: true` can never supersede an older PR run - the sha must "
+        "discriminate non-PR runs only."
     )
 
 
@@ -568,3 +638,89 @@ def test_each_gating_job_is_reachable_on_a_pull_request_and_cannot_fail_open() -
                     "`warn-only` input, which disarms it: findings are reported and the step "
                     "still succeeds"
                 )
+
+
+# ── the install step: the runner's own architecture picks the asset ────────────────────
+
+#: The gitleaks install step, located by name for the same reason as `SCAN_STEP`.
+INSTALL_STEP = "Install gitleaks"
+
+
+def _hex64(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def test_the_install_step_matches_the_asset_to_the_runners_architecture() -> None:
+    """The install step's CONTRACT: no architecture is hard-coded, and an unknown one fails closed.
+
+    `runs-on` is this repo's ambiguous label — the ARM64 VMs register it too
+    (`docs/ops/ci-runner-x64.md`) — so a hard-coded `linux_x64` asset lands on aarch64 and dies with
+    `Exec format error`: a red the PR author cannot fix, and a hard merge block once #15291 makes
+    this job required. A checksum cannot catch it (the digest is architecture-independent), so the
+    only guard is that the asset is CHOSEN from `uname -m`.
+
+    These assertions are a contract, not a shape: any implementation that reads the runner's
+    architecture, composes the asset from it, pins a digest PER architecture, and refuses an
+    architecture it has no digest for satisfies them. Mutation pinned: replace the `${arch}` in the
+    URL with a literal `x64` and the first assertion reds.
+
+    NOT executed end-to-end on purpose: it would download a real release tarball and install a
+    binary into `$RUNNER_TEMP`, which costs network in a unit test for no coverage the contract
+    below does not already give.
+    """
+    doc = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    steps = doc["jobs"]["secrets"]["steps"]
+    matching = [s for s in steps if s.get("name") == INSTALL_STEP]
+    assert len(matching) == 1, f"expected exactly one {INSTALL_STEP!r} step, found {len(matching)}"
+    step = matching[0]
+    body = step.get("run")
+    assert isinstance(body, str) and body.strip(), f"{INSTALL_STEP!r} has no run body"
+
+    # 1. The asset's architecture is a VARIABLE, never a literal, so it cannot be x64-only.
+    assert re.search(r"_linux_\$\{?arch", body), (
+        "the install step's asset URL does not select its architecture from a variable - a literal "
+        "`linux_x64` here is the shipped false-block (it dies with `Exec format error` on an ARM64 "
+        f"runner):\n{body}"
+    )
+
+    # 2. It reads the runner's own machine type, the only honest source for that variable.
+    assert "uname -m" in body, (
+        "the install step does not consult `uname -m`, so the asset it downloads cannot follow the "
+        "runner's architecture"
+    )
+
+    # 3. Every architecture it can select has its OWN pinned digest, and the digests differ — a
+    #    copied constant would "verify" the wrong binary and pass.
+    env = step.get("env") or {}
+    digests = {k: v for k, v in env.items() if k.startswith("GITLEAKS_SHA256_")}
+    assert len(digests) >= 2, (
+        f"the install step pins {len(digests)} architecture digest(s) ({sorted(digests)}); a job "
+        "that can land on two architectures needs one pinned digest per architecture"
+    )
+    for name, value in digests.items():
+        assert _hex64(value), f"{name} is not a 64-hex sha256: {value!r}"
+    assert len(set(digests.values())) == len(digests), (
+        f"two architecture digests are identical ({digests}) - one of them is wrong and the check "
+        "would pass a binary it never verified"
+    )
+
+    # 4. It FAILS CLOSED on an architecture it has no digest for. Matched on the refusal, not on the
+    #    `case` syntax, so a one-line and a multi-line arm both satisfy it.
+    catch_all = re.search(r"\*\)(?P<arm>.*?)\besac\b", body, re.S)
+    assert catch_all, "the install step's architecture selection has no catch-all arm"
+    assert re.search(r"\bexit\s+[1-9]\d*\b", catch_all.group("arm")), (
+        "the catch-all architecture arm does not fail closed - an unknown runner would install an "
+        f"unverified binary instead of refusing:\n{catch_all.group('arm')}"
+    )
+
+    # 5. The tarball is job-private. A fixed shared path (`/tmp/...`) is a correctness race on the
+    #    self-hosted pool, which runs more than one runner per host: a concurrent job can replace
+    #    the file between `sha256sum -c` and `tar -xzf` and have its own binary installed as this
+    #    gate (#15287 review, shared-state finding).
+    tarball_assignments = re.findall(r"^\s*tarball=\"(?P<path>[^\"]+)\"", body, re.M)
+    assert tarball_assignments, "the install step does not assign a tarball path to a variable"
+    for path in tarball_assignments:
+        assert path.startswith("$RUNNER_TEMP") or path.startswith("${RUNNER_TEMP"), (
+            f"the install step downloads to {path!r}, which is not job-private; a fixed path is "
+            "shared state on a pool that runs several runners per host"
+        )

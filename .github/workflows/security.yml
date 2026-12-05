@@ -77,8 +77,11 @@ on:
 permissions:
   contents: read
 
-# A superseded PR run is dead weight — cancel it. Never cancel a `main` run: its result
-# is the record for that commit.
+# A superseded PR run is dead weight — cancel it. A `main` push run must never be REPLACED:
+# a push scans only its OWN range (`before..sha`), so nothing re-scans those commits later, and a
+# run cancelled before it starts is not a red — the commits would be missed silently.
+# `cancel-in-progress: false` does NOT protect a run from that; it only protects one that has
+# already started. What protects it is giving each non-PR run its own group (below).
 #
 # ⛔ THE GROUP IS KEYED ON THE EVENT, NOT JUST THE REF (#15287 review F2).
 #   `github.ref` is `refs/heads/main` for BOTH `push` to main and `schedule` (and for a
@@ -90,8 +93,18 @@ permissions:
 #   non-PR events by design — so a push arriving while a run was in progress silently
 #   replaced the queued audit, which then did not run for another week. Nothing reports
 #   that: a run cancelled before it starts is not a red.
+# ⛔ AND KEYED ON THE COMMIT FOR EVERY NON-PR RUN (#15287 review follow-up).
+#   Keying on `event_name` fixed the `schedule`-vs-`push` collision, but two PUSHES to main still
+#   resolved to ONE group (`event_name=push`, `ref=refs/heads/main`), and GitHub cancels the
+#   previously PENDING run when a new one queues in the same group — so a push arriving while an
+#   earlier push run was still queued REPLACED it. That loses coverage PERMANENTLY: a push run's
+#   range is `before..sha`, so the next push covers `new_before..new_sha` and never the commits in
+#   between, and a cancelled-before-start run is not a red, so nothing reports the gap.
+#   `github.sha` discriminates those runs; the `pull_request` arm keeps a group that is STABLE
+#   across pushes to the same PR, which is what still lets `cancel-in-progress` supersede an older
+#   PR run.
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: security-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
