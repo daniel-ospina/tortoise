@@ -34,6 +34,14 @@ the three ways a report can lie, mechanically:
    compares it with the recorded counts (`suite-counts-differ`), so a count edited
    in the record is caught by the log it cites.
 
+   ⛔ 2 AND 3 GRADE THE ROWS IN `suites` — the CURRENT evidence — AND ONLY THOSE (#4157).
+   A row a re-run replaced is moved to `superseded_suites`, where it is the AUDIT TRAIL:
+   its log is not re-hashed, its counts are not re-derived, and its existence is not
+   checked. That is deliberate — grading retired rows would restore the permanent
+   INVALID that re-running a corrected command is supposed to clear, which is the whole
+   of #4157 — so the guarantee here is "the rows this report merges on", never "every log
+   this report ever cited".
+
 4. **The human-readable half is sealed.** Every render ends with a digest of the
    markdown it produced, and `check` recomputes it (`report-digest-mismatch`), so
    the numbers a REVIEWER reads cannot be edited away from the numbers the logs
@@ -468,7 +476,7 @@ def render(wt: Path, state: dict[str, Any]) -> str:
             "_Earlier runs of the SAME verbatim command. A re-run supersedes the row it "
             "replaces: the newer run is the current statement of that suite's evidence, and "
             "only `run` can retire a row — a bare `write`/`note`/`init` re-render never does. "
-            "The logs below remain on disk._"
+            "`run` never deletes these logs._"
         )
         out.append("")
         out.append("| # | superseded by | exit | finished | command | log (sha256) |")
