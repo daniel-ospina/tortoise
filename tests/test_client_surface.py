@@ -780,7 +780,12 @@ _VERSION_LITERAL = re.compile(
 # The pair's PROSE half: `client/pyproject.toml`'s comment says which side leads
 # (`this file 3.4.10`), a number that no `dist==version` literal carries.
 _PROSE_PIN = re.compile(
-    rf"this\s+file\s+(?P<version>{_VERSION_TOKEN})", re.IGNORECASE
+    # Tolerates the delimiters the sibling scanners tolerate: these files spell
+    # literals in backticks, so `this file `3.4.9`` is the natural spelling and a
+    # whitespace-only pattern missed it in BOTH directions — a stale prose pin
+    # merged green, and a CORRECT `this file `3.4.10-1`` red.
+    rf"this\s+file[\s`\"']*(?P<version>{_VERSION_TOKEN})",
+    re.IGNORECASE,
 )
 
 def _stale_pin_literals(text: str, accepted: set[str]) -> list[str]:
@@ -822,7 +827,10 @@ _PIN_MENTION = re.compile(
     # losing (`to 3.4.6`, `version 3.4.6`, `at v3.4.6` each graded green while
     # `at 3.4.6` red). A dist name followed by an operator, or by a word that can
     # only introduce a version, plus an optional `v`, is a restated pin.
-    rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\b(?:at|to|version)\s+)?"
+    # REPEATABLE, not applied once: `at version 3.4.6` stacks two connectors, and a
+    # single-match group certified it clean in both the PyPI arm and the closed-state
+    # pair arm while `at 3.4.6` and `version 3.4.6` red.
+    rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\b(?:at|to|version)\s+)*"
     rf"v?(?P<version>{_VERSION_TOKEN})",
     re.IGNORECASE,
 )
@@ -1043,12 +1051,25 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     # The phrase itself must not be matched case- and whitespace-exact: `This file
     # 3.4.6`, a double space or a tab is the same statement, and a case-sensitive
     # pattern certified every one of them clean in the state this arm grades.
-    for spelling in ("This file 3.4.6", "this  file 3.4.6", "this file\t3.4.6"):
+    for spelling in (
+        "This file 3.4.6",
+        "this  file 3.4.6",
+        "this file\t3.4.6",
+        # These files spell literals in backticks, so the delimited form is the
+        # natural one — a whitespace-only pattern missed it in BOTH directions (a
+        # stale prose pin merged green, and a CORRECT one red).
+        "this file `3.4.6`",
+        'this file "3.4.6"',
+    ):
         near_prose = {**closed, CLIENT_PYPROJECT: f"# the rule ({spelling})"}
         assert any(
             "STALE PROSE PIN" in d
             for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=near_prose)
         ), f"{spelling!r} was not read as a `this file <version>` statement"
+    correct_prose = {**closed, CLIENT_PYPROJECT: "# the rule (this file `3.4.10`)"}
+    assert _pin_defects("3.4.10", "3.4.10", declared={}, texts=correct_prose) == [], (
+        "a CORRECT `this file `3.4.10`` was red by the prose arm"
+    )
     # ...and a window marker left behind in a NEAR SYNONYM must red just as the
     # exact phrasing does, because a close naturally rewrites the tense/verb.
     for synonym in (
@@ -1100,6 +1121,8 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "it still pins `fastmcp-slim` to 3.4.6",
         "`fastmcp-slim` version 3.4.6",
         "pins `fastmcp-slim` at v3.4.6",
+        # Two STACKED connectors: the alternation must be repeatable, not applied once.
+        "pins `fastmcp-slim` at version 3.4.6",
         "`fastmcp>=3.4.6`",
         "`fastmcp-slim~=3.4.6`",
     ):
