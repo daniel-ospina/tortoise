@@ -107,10 +107,10 @@ runs:
         #
         # ⛔ #15284: `PIP_CONSTRAINT` is a SINGLE value and the line below OVERWRITES it,
         # so a constraint the WORKFLOW exported (`.github/pip-constraints.txt`) would be
-        # silently dropped — in the jobs that use this action (NINE on this tree, five of
-        # them in the exporting workflows: python-ci.yml's `test`, `test-slow`,
-        # `test-concurrency-falkor`, `test-carve-out`, `test-d14-hosted-api`, plus
-        # post-merge-validation's `validate` and three eval/perf jobs), i.e. the legs whose
+        # silently dropped — in the jobs that use this action (NINE on this tree, SIX of them in
+        # the exporting workflows: python-ci.yml's `test`, `test-slow`, `test-concurrency-falkor`,
+        # `test-carve-out`, `test-d14-hosted-api`, plus post-merge-validation.yml's `validate`, and
+        # three eval/perf jobs), i.e. the legs whose
         # pip prefix must not float `fastapi`/`opentelemetry-api`. MERGE the inherited
         # file in instead of replacing it, and refuse rather than drop it when the
         # inherited path cannot be read: a constraint that vanishes without a red is
