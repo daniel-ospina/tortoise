@@ -130,60 +130,6 @@ _MERGE_BLOCK_END = 'echo "Pinned torch=='
 
 
 
-def _strip_trailing_comment(line: str) -> str:
-    r"""The line up to an unquoted `#` that starts a comment.
-
-    ⛔ A TRAILING COMMENT IS STILL A COMMENT (#15284 review round 8). Only whole-line comments were
-    dropped, so a provable read followed by `# PIP_CONSTRAINT= must be set` reddened — blaming the
-    read for what the comment said, which is exactly the misattribution the round-7 paragraph
-    declares fixed. A `#` opens a comment only at the start of a word, outside both quote kinds.
-
-    ⛔ AND BACKSLASH IS AN ESCAPE (#15284, round-29 review P2 — measured). Without that, this function cut
-    the line at a `#` BASH TREATS AS DATA, and since it runs over every body before any arm sees the
-    text, one such `#` blinded the assign, `$GITHUB_ENV`, `--isolated`, `uv pip` and catch-all arms
-    for the rest of the line at once. Measured rc 0 on each of:
-        `echo done\ # ; echo "PIP_CONSTRAINT=/tmp/e" >> "$GITHUB_ENV"`
-        `echo done\ # ; pip install --isolated -e .`
-        `echo done\ # ; uv pip install -e .`
-    Bash keeps that `#` as DATA because the escaped space did not end the word — verified:
-    `bash -c 'echo done\ # ; echo RAN'` prints `done #` and then `RAN`, so the trailing install
-    really runs. The same happened inside a quoted span (`echo "a \" # " ; …` looked unterminated).
-    So: outside single quotes, a backslash consumes the next character, and a `#` only opens a
-    comment when it begins a word — not after an escaped space.
-    """
-    quote: str | None = None
-    escaped = False
-    # ⛔ BASH'S RULE IS "AT THE START OF A WORD", NOT "AFTER WHITESPACE" (#15284, round-29).
-    # Tracking the word boundary directly is what makes the escaped-space case fall out: `done\ #`
-    # has `#` MID-WORD because the space it follows was escaped, so it is DATA — which is why
-    # `bash -c 'echo done\ # ; echo RAN'` prints `done #` and then runs RAN. An earlier attempt asked
-    # "is a backslash immediately before this `#`?" which is the wrong question (measured: still cut).
-    at_word_start = True
-    for index, char in enumerate(line):
-        if escaped:
-            escaped = False
-            at_word_start = False
-            continue
-        if quote is not None:
-            if quote == '"' and char == "\\":
-                escaped = True
-            elif char == quote:
-                quote = None
-            continue
-        if char == "\\":
-            escaped = True
-            at_word_start = False
-            continue
-        if char in "\"'":
-            quote = char
-            at_word_start = False
-            continue
-        if char == "#" and at_word_start:
-            return line[:index]
-        at_word_start = char.isspace()
-    return line
-
-
 def _logical_code_lines(body: str) -> list[tuple[int, str]]:
     """Shell LOGICAL lines with their FIRST PHYSICAL line number, comments dropped, continuations joined.
 
@@ -197,6 +143,12 @@ def _logical_code_lines(body: str) -> list[tuple[int, str]]:
     is discarded — measured rc=0 over
     `# fetch deps \\` + `pip install --isolated -e .`, which bash EXECUTES (a trailing backslash on a
     comment does not continue the comment). So comments are dropped before the join.
+
+    ⛔ THIS IS THE ONLY COMMENT SCANNER (#15284, round-31 review P3): a second, per-physical-line copy
+    named `_strip_trailing_comment` sat beside it with NO callers while its docstring claimed
+    "single-line callers" that did not exist — two copies of the shell scanner is the exact shape
+    round 28 found between this file and the block suite, and it would have had to be fixed twice.
+    It is deleted, not reconciled: one scanner, no drift.
 
     ⛔ THE QUOTE/ESCAPE STATE IS CARRIED ACROSS THE WHOLE BODY, AND THE LINE NUMBER IS THE PHYSICAL ONE
     (#15284, round-30 review P2 + P3 — both measured):
@@ -212,8 +164,7 @@ def _logical_code_lines(body: str) -> list[tuple[int, str]]:
         that is hundreds of lines long.
 
     So this is ONE scanner over the body: it tracks quote kind, escape and word-start exactly as
-    `_strip_trailing_comment` does (that function is the per-line projection of this one and is kept
-    for the single-line callers), and it keeps the physical line number of the line each logical line
+    a comment scanner does, and it keeps the physical line number of the line each logical line
     STARTS on.
     """
     logical: list[tuple[int, str]] = []
@@ -250,9 +201,9 @@ def _logical_code_lines(body: str) -> list[tuple[int, str]]:
                 continue
             if quote is not None:
                 current.append(char)
-                if quote == '"' and char == "\\":
+                if quote in ('"', "ansi") and char == "\\":
                     escaped = True
-                elif char == quote:
+                elif char == quote or (quote == "ansi" and char == "'"):
                     quote = None
                 continue
             if char == "\\":
@@ -265,6 +216,16 @@ def _logical_code_lines(body: str) -> list[tuple[int, str]]:
                     current.append(" ")
                 else:
                     current.append(char)
+                continue
+            if char == "'" and current and current[-1] == "$":
+                # ⛔ `$'…'` IS ANSI-C QUOTING, AND BASH HONOURS `\'` INSIDE IT (#15284, round-31
+                # review P1 — measured). Treating it as a plain single quote meant `\'` CLOSED the
+                # quote, so `echo $'it\'s # ' ; PIP_CONSTRAINT=/tmp/e pip install -e .` had its `#`
+                # read as a comment opener and THE REST OF THE LINE deleted from every arm — gate
+                # rc 0 (OK) while bash ran the install. Same class as round 29's `\ #`, wider radius.
+                quote = "ansi"
+                at_word_start = False
+                current.append(char)
                 continue
             if char in "\"'":
                 quote = char
@@ -520,9 +481,17 @@ _UNSET_RE = re.compile(r"\b(unset(\s+-\w+)*|env\s+-u)\s+[\"']?PIP_CONSTRAINT\b")
 _INSTALLER_ALTS = (
     r"(?<![\w.-])pip3?(?:\s+-\S+)*\s+(?:install|wheel|download)\b",
     r"python[0-9.]*\s*-m\s*pip(?:\s+-\S+)*\s+(?:install|wheel|download)\b",
-    r"uv\s+pip\s+(?:install|sync|compile)\b",
+    # ⛔ OPTIONS MAY SIT BEFORE `pip` OR BEFORE THE SUBCOMMAND (#15284, round-31 review P2 —
+    # measured on uv 0.12.5: `uv --no-cache pip install` and `uv pip -q install` both install, and
+    # both were GREEN because this arm required `uv pip <subcommand>` CONTIGUOUSLY; the catch-all
+    # could not rescue them because the line names no `PIP_CONSTRAINT`).
+    r"uv\b(?:\s+--?[\w-]+(?:=\S+)?|\s+\S+=\S+)*\s+pip\s+(?:-\S+\s+)*(?:install|sync|compile)\b",
 )
 _INSTALLER = "(?:" + "|".join(_INSTALLER_ALTS) + ")"
+
+#: `uv pip <subcommand>` with uv/PIP options in EITHER position, named ONCE so the two arms that
+#: need it cannot drift (the narrowing in rounds 12-13 was a fix applied to one copy).
+_UV_PIP_INSTALL = _INSTALLER_ALTS[2]
 
 #: The WIPE is what is being refused, so this arm keeps the bare-`uv pip` coverage it had before the
 #: vocabulary was shared: `env -i uv pip list` installs nothing, but narrowing this branch is a
@@ -631,7 +600,7 @@ def _shadow_reason(code: str, body: str = "") -> str | None:
         return None
     if "--isolated" in code and re.search(r"(?:\bpip3?\b|\B-m\s*pip\b)", code):
         return "runs pip with `--isolated`, which ignores `PIP_CONSTRAINT`"
-    if re.search(r"\buv\s+pip\s+(install|sync|compile)\b", code):
+    if re.search(_UV_PIP_INSTALL, code):
         # ⛔ EVERY `--constraint`, not the first (#15284 review round 9): the flag is repeatable and uv
         # applies ALL of them, so `--constraint requirements.txt --constraint /tmp/evil.txt` was green
         # over a half-unvouched set — the threat the docstring names (a constraints file can carry
@@ -663,9 +632,7 @@ def _shadow_reason(code: str, body: str = "") -> str | None:
             # message blaming a resolved install that does not happen. Quoted text is blanked for the
             # anchor because that is prose, not a command; a wrapper's quoted program is still reached
             # by `_PROGRAM_IN_QUOTES_RE` below.
-            if not re.search(
-                r"\buv\s+pip\s+(install|sync|compile)\b", _QUOTED_RE.sub("", segment)
-            ):
+            if not re.search(_UV_PIP_INSTALL, _QUOTED_RE.sub("", segment)):
                 continue
             # ⛔ EACH INVOCATION STANDS OR FALLS ON ITSELF (#15284 review round 12): `--frozen` in one
             # segment used to vouch the whole line, and constraints collected from one segment

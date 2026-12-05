@@ -1756,3 +1756,48 @@ def test_the_reported_line_number_is_the_PHYSICAL_one(tmp_path, capsys) -> None:
     assert "(line 5:" in err, (
         "the red must name PHYSICAL line 5 — the `uv pip` line in the `run:` block above. A number "
         f"measured in the joined text is unactionable:\n{err}")
+
+
+def test_ANSI_C_quoting_keeps_its_hash_and_uv_options_may_sit_either_side_of_pip(tmp_path, capsys) -> None:
+    """⛔ TWO WAYS A REAL COMMAND WAS DELETED FROM THE SCAN (#15284, round-31 review P1 + P2).
+
+    `$'…'` is ANSI-C quoting and bash HONOURS `\\'` inside it, so treating it as a plain single
+    quote closed the span at `it\\'s` and read the following `#` as a comment opener — deleting the
+    rest of the line from EVERY arm at once. Measured rc 0 (gate printed OK) over
+    `echo $'it\\'s # ' ; PIP_CONSTRAINT=/tmp/e pip install -e .` while bash ran the install
+    (verified in bash: it prints `it's #` and then runs the pipeline).
+
+    `uv pip <subcommand>` was matched CONTIGUOUSLY, but uv accepts options before `pip` and before
+    the subcommand — `uv --no-cache pip install -e .`, `uv pip -q install -e .` and
+    `uv -q pip install -e .` all install for uv 0.12.5 (measured with real venvs) and all three
+    were GREEN, because the catch-all cannot fire on a line that names no `PIP_CONSTRAINT`.
+
+    Both controls stay green: `$'plain'` followed by a real comment is a comment, `uv pip list` is
+    read-only, and `uv run pip install` runs pip itself (which DOES read `PIP_CONSTRAINT`).
+    """
+    for shape, fragment in (
+        ("echo $'it\\'s # ' ; PIP_CONSTRAINT=/tmp/e pip install -e .", "assigns `PIP_CONSTRAINT`"),
+        ("echo $'it\\'s # ' ; pip install --isolated -e .", "runs pip with `--isolated`"),
+        ("uv --no-cache pip install -e .", "runs `uv pip` without"),
+        ("uv pip -q install -e .", "runs `uv pip` without"),
+        ("uv -q pip install -e .", "runs `uv pip` without"),
+    ):
+        root = _tree(
+            tmp_path / f"r31{abs(hash(shape)) % 100000}",
+            workflow=EXPORTING_WORKFLOW.replace(
+                "      - run: pip install -e .\n",
+                "      - run: |\n" + "".join(f"          {line}\n" for line in shape.split("\n")),
+            ),
+        )
+        _assert_red(root, capsys, fragment)
+
+    for shape in ("echo $'plain' # a real comment about PIP_CONSTRAINT", "uv pip list"):
+        root = _tree(
+            tmp_path / f"ok{abs(hash(shape)) % 100000}",
+            workflow=EXPORTING_WORKFLOW.replace(
+                "      - run: pip install -e .\n",
+                "      - run: |\n" + "".join(f"          {line}\n" for line in shape.split("\n")),
+            ),
+        )
+        rc, err = _verdict(root, capsys)
+        assert rc == 0, f"{shape!r} is legitimate (a real comment / a read-only uv call):\n{err}"
