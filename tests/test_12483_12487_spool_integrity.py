@@ -542,22 +542,28 @@ def test_a_FAILED_quarantine_refuses_instead_of_overwriting_the_log(tmp_path, mo
     locked = _write_meta(tmp_path, "sess-q")
     stored = [{"role": "user", "content": f"turn-{i}"} for i in range(6)]
     log = _write_turns(tmp_path, "sess-q", stored)
-    real_replace = spool_mod.os.replace
+    real_link = spool_mod.os.link
 
     def refuse_orphan(src, dst, *a, **kw):
-        # Only the quarantine move fails; the tmp -> live-log replace still works,
+        # Only the quarantine MOVE fails; the tmp -> live-log replace still works,
         # which is the exact shape that turned the failure into an overwrite.
+        # ⛔ The quarantine is `os.link` into the suffix slot, NOT `os.replace`
+        # (#14359 cycle 6: check-then-replace was a TOCTOU that let a second
+        # quarantine overwrite the first one's bytes). Injecting the failure at
+        # `os.replace` therefore stopped reaching the quarantine at all and this
+        # row silently exercised the happy path; the mutation target moved with
+        # the syscall.
         if str(dst).find(".orphan") >= 0:
             raise OSError(13, "Permission denied", str(dst))
-        return real_replace(src, dst, *a, **kw)
+        return real_link(src, dst, *a, **kw)
 
-    monkeypatch.setattr(spool_mod.os, "replace", refuse_orphan)
+    monkeypatch.setattr(spool_mod.os, "link", refuse_orphan)
     _lock(locked)
     try:
         res = write_spool_entry(tmp_path, _snapshot("sess-q", turns=stored[:1]), ROOMY)
     finally:
         _unlock(locked)
-        monkeypatch.setattr(spool_mod.os, "replace", real_replace)
+        monkeypatch.setattr(spool_mod.os, "link", real_link)
 
     assert res["written"] is False
     assert res["discards"][-1]["retained"] is True

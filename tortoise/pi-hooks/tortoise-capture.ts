@@ -1,4 +1,4 @@
-// tortoise-hook-version: 37
+// tortoise-hook-version: 38
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -314,8 +314,8 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
-  lstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -1541,7 +1541,8 @@ export function postCapture(
 // a TTL / max-age / "prune after N days" CONTRADICTS that ruling. A count or
 // byte bound is a size bound, not a clock — and it is an ADMISSION bound, not an
 // eviction trigger: only a FILED entry (whose content is already on the wire) or
-// a quarantined `.orphan` (unreachable to every surface) may ever be reclaimed.
+// a quarantined `.orphan` (undeliverable — `orphanPaths` enumerates it for
+// accounting only, and no drain can file one back) may ever be reclaimed.
 // A spool at a ceiling with nothing reclaimable is SATURATED: it REFUSES the
 // write, records the refusal, keeps the backlog, and reports
 // `capture: SATURATED`. The oldest undelivered entry is never reaped to make
@@ -2375,6 +2376,16 @@ export function spoolEntryBytes(dir: string, sessionId: string): number {
   return total;
 }
 
+function entryBytesBySession(dir: string, metas: SpoolMeta[]): Map<string, number> {
+  const bytes = new Map<string, number>();
+  for (const meta of metas) {
+    if (!bytes.has(meta.session_id)) {
+      bytes.set(meta.session_id, spoolEntryBytes(dir, meta.session_id));
+    }
+  }
+  return bytes;
+}
+
 /** Whether the turn log exists with bytes — the gate between the TWO
  *  empty-transcript outcomes (#7708). An ABSENT/zero-byte log is
  *  `transcript_empty` (removed — provably nothing to keep); a log with bytes is
@@ -2389,16 +2400,25 @@ function turnLogHasContent(dir: string, sessionId: string): boolean {
 }
 
 /** Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
- *  Used when the META is corrupt and the transcript (which the corruption never
- *  touched, and which is the only copy) must survive (#7708). An empty/absent
- *  log is removed. A numeric suffix keeps an earlier orphan from being
- *  clobbered. Best-effort: a rename failure leaves the log in place.
+ *  Used when the META is corrupt (#7708) or a non-extending rewrite cannot use
+ *  its bytes (#14359). An empty/absent log is removed. A numeric suffix keeps
+ *  an earlier orphan from being clobbered. Returns the orphan path so a writer
+ *  can restore the original if the replacement fails.
  *
- *  NOT re-fileable — the honesty this owes a reader who finds an `.orphan`: the
- *  entry key is `sha256(session_id)[:32]` and the corrupt meta (the only copy of
- *  the session id) is REMOVED, so no verb can rebuild the session id the server
- *  needs. The bytes are kept FOR FORENSICS, not for a retry. (The wording here
- *  once said "recoverable", which overstated what the name can deliver.) */
+ *  NOT re-fileable — the honesty this owes a reader who finds an `.orphan`, and
+ *  it differs by CALL SITE, so it must not be stated for both at once:
+ *
+ *  * from the corrupt-META path the session id is gone — that meta was the only
+ *    copy and it is REMOVED;
+ *  * from the WRITE path (#14359) it is still there — the sibling
+ *    `<key>.meta.json` at the SAME key stays readable and carries `session_id`
+ *    (on a failed write it is not even rewritten). What is unrecoverable is the
+ *    link from the orphaned BYTES to it: that meta describes the NEW turns.
+ *
+ *  Either way the bytes are kept FOR FORENSICS, not for a retry. (The wording
+ *  here once said "recoverable", which overstated the name's reach; the
+ *  correction then over-ran the other way by claiming the id is gone on both
+ *  paths, which is why the split above is explicit.) */
 function quarantineLog(log: string): string | undefined {
   let size = 0;
   try {
@@ -2414,17 +2434,32 @@ function quarantineLog(log: string): string | undefined {
     }
     return undefined;
   }
+  // ⛔ `linkSync` INTO THE SUFFIX SLOT, never `existsSync`-then-`renameSync` — the
+  // same TOCTOU the failed-write restore had. Two quarantines for one key (the hook
+  // path and the meta scan, plus the Python leg on the same directory) can both pick
+  // `.orphan2`, and the second rename silently REPLACES the first one's bytes under
+  // a name that says they were preserved (#14359 review cycle 6). `link` is atomic
+  // and fails EEXIST, so the loop moves to the next suffix.
   let target = `${log}.orphan`;
   let suffix = 1;
-  while (existsSync(target)) {
-    suffix += 1;
-    target = `${log}.orphan${suffix}`;
+  for (;;) {
+    try {
+      linkSync(log, target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        suffix += 1;
+        target = `${log}.orphan${suffix}`;
+        continue;
+      }
+      return undefined;
+    }
+    break;
   }
   try {
-    renameSync(log, target);
+    unlinkSync(log);
   } catch {
-    // leave it in place — better than deleting it
-    return undefined;
+    // leave it in place — better than deleting it; the orphan name holds the
+    // bytes, the log name may linger too
   }
   // ⛔ THE SUCCESS PATH MUST RETURN THE TARGET (#14347 review, cycle 2,
   // finding 5). Without it this function returned `undefined` on SUCCESS too, so
@@ -2434,9 +2469,95 @@ function quarantineLog(log: string): string | undefined {
   return target;
 }
 
+/** Does THIS entry key already have a quarantined log beside its meta?
+ *
+ *  The ordering witness for the drain's empty-transcript arm (#14359, the twin of
+ *  `capture_spool._adopt_sibling_orphan`): `writeSpoolEntry` moves an unusable
+ *  log aside rather than deleting it, so "log absent, orphan for this key
+ *  present" is the state a process killed between the quarantine and the
+ *  replacement write leaves. A sibling orphan therefore makes the empty arm
+ *  UNPROVABLE and the torn arm (keep + terminal) the only safe reading. */
+/** Does THIS entry key already have a quarantined log beside its meta?
+ *
+ *  The ordering witness for the drain's empty-transcript arm (#14359, the twin of
+ *  `capture_spool._adopt_sibling_orphan`): `writeSpoolEntry` moves an unusable
+ *  log aside rather than deleting it, so "log absent, orphan for this key
+ *  present" is the state a process killed between the quarantine and the
+ *  replacement write leaves.
+ *
+ *  Unlike `orphanPaths` (which sorts the WHOLE spool by mtime), this filters to
+ *  one key, so a spool full of unrelated orphans costs one directory read — it is
+ *  called from the drain's per-entry path. */
+function siblingOrphanExists(dir: string, sessionId: string): boolean {
+  const prefix = `${entryKey(sessionId)}.turns.jsonl.orphan`;
+  try {
+    return readdirSync(entriesDir(dir)).some((name) => name.startsWith(prefix));
+  } catch {
+    // An unlistable directory is not proof of absence, and this predicate only
+    // ever WIDENS the safe reading (keep, never unlink).
+    return true;
+  }
+}
+
+/** Put a same-key orphan's bytes BACK as the turn log, and return the log.
+ *
+ *  The second half of the #14359 kill-window fix (twin of
+ *  `capture_spool._adopt_sibling_orphan`). Recording `transcript_torn` and keeping
+ *  the ENTRY is not enough: the bytes would stay in the orphan class, and that
+ *  class is exactly what `pruneSpool` BYTE-evicts once `maxTotalBytes` binds. The
+ *  entry would survive as a husk whose log was deleted one write later.
+ *
+ *  Adopting makes the bytes a LOG — which an UNFILED entry's log never loses to
+ *  the prune (capture-loss) and which `spoolEntryBytes` counts.
+ *
+ *  `linkSync` for the same reason the failed-write restore uses it: the slot is
+ *  absent, but the Python leg shares this directory, and only an atomic
+ *  create-or-fail can tell "still absent" from "someone just wrote it". A hard
+ *  link shares the inode, so the bytes are never copied. Any failure leaves the
+ *  orphan exactly as it was. */
+function adoptSiblingOrphan(dir: string, sessionId: string): string | undefined {
+  const log = logPathFor(dir, sessionId);
+  const prefix = `${entryKey(sessionId)}.turns.jsonl.orphan`;
+  let names: string[];
+  try {
+    // NEWEST first, not by name: a key can hold several orphans
+    // (`.orphan`, `.orphan2`, …), lexicographic order takes the OLDEST, and the
+    // prune then spends the newest — the drain keeps stale bytes and loses fresh
+    // ones under a ledger line saying they were put back. mtime is the
+    // transcript's own age (a rename preserves it).
+    names = readdirSync(entriesDir(dir))
+      .filter((n) => n.startsWith(prefix))
+      .sort((a, b) => {
+        const am = mtimeOf(join(entriesDir(dir), a));
+        const bm = mtimeOf(join(entriesDir(dir), b));
+        if (am !== bm) return bm - am;
+        return a < b ? -1 : a > b ? 1 : 0;
+      });
+  } catch {
+    return undefined;
+  }
+  for (const name of names) {
+    const orphan = join(entriesDir(dir), name);
+    try {
+      linkSync(orphan, log);
+    } catch {
+      // EEXIST (a log exists after all) or hard links unsupported: leave the bytes
+      // in the orphan rather than risk a copy.
+      continue;
+    }
+    try {
+      unlinkSync(orphan);
+    } catch {
+      // the adopted name stays; the log now holds the same inode
+    }
+    return log;
+  }
+  return undefined;
+}
+
 /** Quarantined turn logs in the entries dir, OLDEST first (#8531 review).
  *
- *  `quarantineLog` moves a corrupt-meta entry's transcript aside as
+ *  `quarantineLog` moves an unusable transcript aside as
  *  `<key>.turns.jsonl.orphan[N]`. Nothing else reads that name, so without this
  *  accounting the bytes are invisible to `spoolEntryBytes` and to the meta scan:
  *  the spool could grow past `maxTotalBytes` without bound the moment a meta was
@@ -2878,6 +2999,10 @@ export function writeSpoolEntry(
   dir: string,
   snapshot: SpoolSnapshot,
   bounds: SpoolBounds = DEFAULT_BOUNDS,
+  deps: {
+    atomicWrite?: (path: string, text: string) => void;
+    quarantine?: (log: string) => string | undefined;
+  } = {},
 ): { written: boolean; bytes: number; discards: DiscardRecord[] } {
   const discards: DiscardRecord[] = [];
   if (snapshot.turns.length === 0) {
@@ -3137,6 +3262,30 @@ export function writeSpoolEntry(
       }
     }
   }
+
+  // ⛔ THE GATE IS "BYTES THIS WRITE CANNOT USE" — not "is rewriting", and not
+  // "the meta is unreadable" (#14359). TWO arms produce such bytes:
+  //   * the meta is UNUSABLE ... that is `divergentBytes`, computed above; and
+  //   * the meta is READABLE but the log holds bytes the parse could not turn
+  //     into a prior: it PARSED TO ZERO TURNS (a torn first append, a foreign or
+  //     partial format), or it does not END ON A RECORD BOUNDARY, so its torn
+  //     tail's turn is counted in no meta and no reader (#3963).
+  //     ⛔ THIS ARM IS WHY THE GATE CANNOT LIVE ONLY IN THE `unusablePrior` BRANCH.
+  //     `divergentBytes` was computed THERE, so a readable meta skipped the byte
+  //     test entirely, `stored` was empty so `extendsLog` was false, and the
+  //     full-snapshot write REPLACED the stored bytes with no `.orphan`, no
+  //     record and no accounting (measured on the Python twin: 34 stored bytes
+  //     of `{"note": "half-written"}` + `[1, 2, 3]` went to nothing, silently).
+  // ⛔ A DELIBERATE rewrite — a MAX_TURNS window shift, a branch, a compaction —
+  // PARSED its predecessor and is replacing it on purpose. That is NOT this
+  // class, and must not be: keeping a copy there spends a whole log of the byte
+  // ceiling on every turn of a long session, and `pruneSpool` only reclaims
+  // orphans under a ceiling, so that litter then evicts ANOTHER session's FILED
+  // entry to pay for a copy nothing lost.
+  const unusableBytes =
+    divergentBytes > 0 ||
+    (turnLogHasContent(dir, snapshot.sessionId) &&
+      (stored.length === 0 || !logHasCompleteRecords(logPath)));
 
   const logText = extendsLog
     ? snapshot.turns.slice(stored.length).map(serialiseTurn).join("")
@@ -3400,18 +3549,22 @@ export function writeSpoolEntry(
   }
 
   let quarantineNote: string | undefined;
-  if (divergentBytes > 0) {
-    // ⛔ THE GATE IS THE BYTES ON DISK, NOT THE PARSED TURN COUNT — see the
-    // diverge arm above (cycle-2 finding 1).
-    //
-    // ⛔ THE QUARANTINE HAPPENS HERE, ON THE ADMITTED PATH ONLY (#14347 review
-    // F3/F4). Above the guards it mutated the spool before the decision. And
-    // `quarantineLog` returns `undefined` for TWO outcomes — "nothing to keep"
-    // and "the rename FAILED" — so accepting it blindly fell through to
-    // `atomicWrite` over the still-present log: a DESTRUCTION disclosed as a
-    // retention (`retained: true`). A log that still has bytes after a failed
-    // quarantine is the third disposition — REFUSE, entry byte-identical.
-    const quarantined = quarantineLog(logPath);
+  // The ledger may not lie in EITHER direction, so what was quarantined is
+  // described by the arm that produced it: a READABLE meta is never reported as
+  // one that "could not be read or used".
+  const quarantineArm = unusablePrior ? "unusable-meta" : "readable-meta-unusable-bytes";
+  const quarantineDesc = unusablePrior
+    ? priorDesc
+    : `the stored meta (${basename(metaPath)}) is readable but its turn log holds` +
+      " bytes this write cannot use";
+  let quarantined: string | undefined;
+  if (!extendsLog && unusableBytes) {
+    // The note states the BYTES moved aside, so measure BEFORE the rename (an
+    // `.orphan` is no longer at `logPath`), and let a torn-tail log be described
+    // by its parsed turns as well as its bytes.
+    divergentBytes = divergentBytes || fileSize(logPath);
+    divergentTurns = divergentTurns || stored.length;
+    quarantined = (deps.quarantine ?? quarantineLog)(logPath);
     if (quarantined === undefined && fileSize(logPath) > 0) {
       discards.push(
         recordRefusal(
@@ -3422,13 +3575,13 @@ export function writeSpoolEntry(
             reason: DISCARD_META_UNREADABLE,
             retained: true,
             detail:
-              `${priorDesc}, and its stored turn log could not be moved aside` +
+              `${quarantineDesc}, and its stored turn log could not be moved aside` +
               ` (${divergentTurns} parsed turn(s) still at ${basename(logPath)}) —` +
               " so this snapshot was REFUSED and the entry left byte-identical:" +
               " writing it would overwrite the very turns this path exists to" +
               " preserve",
           },
-          { stamp: `unusable-meta-unquarantinable:${snapshot.sessionId}` },
+          { stamp: `${quarantineArm}-unquarantinable:${snapshot.sessionId}` },
         ),
       );
       return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
@@ -3454,6 +3607,7 @@ export function writeSpoolEntry(
   }
 
   try {
+    const writeAtomic = deps.atomicWrite ?? atomicWrite;
     if (extendsLog) {
       // fsync the append: this is the path holding the MOST RECENT turns, and a
       // power loss (not just a process kill) must not drop them.
@@ -3465,11 +3619,32 @@ export function writeSpoolEntry(
         closeSync(fd);
       }
     } else {
-      atomicWrite(logPath, logText);
+      writeAtomic(logPath, logText);
     }
-    atomicWrite(metaPath, metaText);
+    writeAtomic(metaPath, metaText);
     sweepStaleTempFiles(dir);
   } catch (err) {
+    // ⛔ `linkSync`, NOT `stat`-then-`renameSync`. Both legs write this ONE
+    // directory, so the bytes can appear from the Python leg at any moment; a
+    // check-then-rename is a two-syscall TOCTOU that would OVERWRITE a
+    // replacement which landed in between — silently dropping the newest turn
+    // while its meta claims the write succeeded. `link` is atomic and fails with
+    // EEXIST the moment ANY log exists, so the old bytes can only ever fill an
+    // ABSENT slot. On any failure they stay in the orphan, which is strictly
+    // better than overwriting live data.
+    if (quarantined !== undefined) {
+      try {
+        linkSync(quarantined, logPath);
+        try {
+          unlinkSync(quarantined);
+        } catch {
+          // the orphan name stays; the log holds the same inode
+        }
+      } catch {
+        // EEXIST (a log landed first) or hard links unsupported: leave the bytes
+        // in the orphan rather than risk clobbering or copying.
+      }
+    }
     // A filesystem failure (full disk, read-only home) is a LOSS — record it
     // with a reason rather than returning an empty discard list (the silent
     // drop this issue exists to remove). When the quarantine already ran its
@@ -3554,6 +3729,17 @@ export function writeSpoolEntry(
   return { written: true, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
 }
 
+/** mtime in ms, or 0 when unreadable (the orphan is the OLDEST then — the safe
+ *  direction for newest-first adoption: an unreadable candidate loses to a
+ *  readable one, and the name tiebreak keeps the choice deterministic). */
+function mtimeOf(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 function fileSize(path: string): number {
   try {
     return statSync(path).size;
@@ -3598,10 +3784,11 @@ function compareAge(a: SpoolMeta, b: SpoolMeta): number {
  * `spool_saturated` — bounded disk without destroying the backlog. Mirrors
  * `capture_spool.py::prune_spool` (the two legs share one directory).
  *
- * A quarantined turn log (`quarantineLog`) has no meta, so it is absent from the
- * meta scan and from `spoolEntryBytes`: its bytes are counted HERE and it is
- * evicted (oldest first, by mtime) AFTER the filed-entry pass and before any
- * UNFILED live entry. Without this, the byte ceiling stopped applying the moment
+ * A quarantined turn log (`quarantineLog`) is absent from BOTH accounting
+ * paths — `orphanPaths` is not `metas`, and `spoolEntryBytes` addresses only
+ * `<key>.meta.json` + `<key>.turns.jsonl`, never an `.orphan` — so its bytes are
+ * counted HERE and it is evicted (oldest first, by mtime) AFTER the filed-entry
+ * pass and before any UNFILED live entry. Without this, the byte ceiling stopped applying the moment
  * a meta was quarantined and the spool could grow past it without bound (#8531
  * review). A quarantined log goes LAST of the evictable classes, not first: a
  * FILED entry's content is already on the wire, so reclaiming it is a CERTAIN
@@ -3611,6 +3798,33 @@ function compareAge(a: SpoolMeta, b: SpoolMeta): number {
  * eviction is still a real loss, and its record names that class in the same
  * `loss` vocabulary the live entries use (#6388).
  */
+/** Is this orphan's capture the ONLY copy left? (#14359 review cycle 5)
+ *
+ *  The prune must not spend it: it runs at the end of the very write that created
+ *  it. Two witnesses, both keyed off the orphan's own name
+ *  (`<entryKey>.turns.jsonl.orphan[N]`):
+ *
+ *  * the key is the session being written in this call — its own fresh orphan is
+ *    never the prune's to spend; and
+ *  * the key still has a readable `.meta.json` and NO `.turns.jsonl`: the writer
+ *    moved the log aside and has not replaced it (yet, or ever — a kill leaves it
+ *    so), and nothing but a drain adopting it back can deliver those bytes.
+ *
+ *  Everything else is #8531's cheap reclaim: a key whose log still exists is
+ *  SUPERSEDED, and a key with no meta is undeliverable. Twin of
+ *  `capture_spool._orphan_is_only_copy`. */
+function orphanIsOnlyCopy(dir: string, orphan: string, keepSessionId: string | null | undefined): boolean {
+  const name = basename(orphan);
+  const key = name.split(".turns.jsonl.orphan")[0];
+  // ⚠️ `!= null` (loose) on purpose: `pruneSpool` passes `undefined` when there is
+  // no entry to keep, and `undefined !== null` is TRUE — which made this call
+  // `entryKey(undefined)` and throw a TypeError on the first orphan, unseen because
+  // nothing type-checks `tortoise/pi-hooks` and every test passed a string or null.
+  if (keepSessionId != null && key === entryKey(keepSessionId)) return true;
+  if (!existsSync(join(entriesDir(dir), `${key}.meta.json`))) return false;
+  return !existsSync(join(entriesDir(dir), `${key}.turns.jsonl`));
+}
+
 export function pruneSpool(
   dir: string,
   keepSessionId: string | undefined,
@@ -3619,9 +3833,10 @@ export function pruneSpool(
   const discards: DiscardRecord[] = [];
   const { metas, unreadable } = listSpoolEntries(dir);
   const orphans = orphanPaths(dir);
+  const entryBytes = entryBytesBySession(dir, metas);
   const ranked = metas
     .filter((m) => m.session_id !== keepSessionId)
-    .map((m) => ({ meta: m, bytes: spoolEntryBytes(dir, m.session_id) }))
+    .map((meta) => ({ meta }))
     .sort((a, b) => {
       // #6388: the SAFE loss goes first — `entryFiled` is the SAME predicate the
       // drain's skip clause uses, so "already on the wire" here means exactly
@@ -3644,7 +3859,7 @@ export function pruneSpool(
   // one definition, shared with `spoolSaturated` (`liveUnreadableStems`).
   let count = metas.length + liveUnreadableStems(dir, unreadable).length;
   let total =
-    metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
+    [...entryBytes.values()].reduce((sum, bytes) => sum + bytes, 0) +
     // #12483: the retained-unreadable class is on disk and can never be evicted
     // (see `unreadableEntryBytes`), so it counts here too — otherwise the
     // eviction loop spends the filed class trying to reach a ceiling it cannot.
@@ -3663,7 +3878,13 @@ export function pruneSpool(
   // entries), so it belongs in the ceiling test and never in the decrement.
   const orphanBytes = orphans.reduce((sum, path) => sum + fileSize(path), 0);
   const evictableBytes =
-    ranked.reduce((sum, r) => sum + (entryFiled(r.meta) ? r.bytes : 0), 0) + orphanBytes;
+    // ⛔ ONE COUNT PER SESSION (#14359 shape 2), the same arithmetic as `total`
+    // above: a second meta naming one filed session must not make eviction look
+    // twice as able to relieve the ceiling as it is — this is the operand
+    // `bytesReachable`, and so the loop's own stop, is decided on.
+    [...new Set(ranked.filter((r) => entryFiled(r.meta)).map((r) => r.meta.session_id))]
+      .reduce((sum, sid) => sum + (entryBytes.get(sid) ?? 0), 0) +
+    orphanBytes;
   // ⛔ DO NOT SPEND THE FILED CLASS FOR ROOM THAT CAN NEVER BE MADE (#12483).
   // The PERMANENT classes — an undelivered entry (never evicted) and a
   // retained-unreadable one (no meta to rank) — cannot shrink, so if their bytes
@@ -3692,13 +3913,18 @@ export function pruneSpool(
   // unfiled entry still has a surface that can deliver it — and an unfiled entry
   // is never evicted at all (capture-loss). The record names the class in the
   // same `loss` vocabulary the live entries use (#6388).
-  for (const { meta, bytes } of ranked.filter(({ meta: m }) => entryFiled(m))) {
+  for (const { meta } of ranked.filter(({ meta: m }) => entryFiled(m))) {
     // #14347 review, cycle 3, finding 1: `bytesReachable` false means no eviction
     // can bring the byte term under the ceiling (the permanent classes alone are
     // over it), so a loop still testing `total <= maxTotalBytes` never stops on
     // that axis and spends the whole filed class for a count overage that needed
     // one eviction.
     if (count <= bounds.maxEntries && (total <= bounds.maxTotalBytes || !bytesReachable)) break;
+    // ⛔ ONE DEBIT PER SESSION (#14359 shape 2): `spoolEntryBytes` keys off the
+    // meta's `session_id` field, so a second meta naming an already-evicted
+    // session would subtract the same bytes twice and drive `total` below zero.
+    const bytes = entryBytes.get(meta.session_id) ?? 0;
+    entryBytes.delete(meta.session_id);
     const reason =
       total > bounds.maxTotalBytes ? DISCARD_BYTES_EXCEEDED : DISCARD_COUNT_EXCEEDED;
     // #6388: name the CLASS of loss. The discard line is the only surface a cap
@@ -3718,6 +3944,17 @@ export function pruneSpool(
   }
   for (const orphan of orphans) {
     if (total <= bounds.maxTotalBytes || !bytesReachable) break;
+    // ⛔ AN ORPHAN CAN BE THE ONLY COPY, and the quarantine that creates one is
+    // followed IMMEDIATELY by this prune (`writeSpoolEntry` ends in it). A write
+    // that moves unusable bytes aside and then EVICTS them in the same call
+    // destroys what it just promised to keep, returns `written: true`, and logs
+    // `UNREACHABLE` about bytes it can name. Mirrors
+    // `capture_spool._orphan_is_only_copy`: skip the key being written now, and
+    // any key that still has a readable meta and NO turn log (the kill-window
+    // state, where only a drain adopting it back can deliver those bytes). What
+    // stays spendable is #8531's class: an entry that still has a log, or no meta
+    // naming it at all.
+    if (orphanIsOnlyCopy(dir, orphan, keepSessionId)) continue;
     const size = fileSize(orphan);
     discards.push(
       recordDiscard(dir, {
@@ -3725,8 +3962,10 @@ export function pruneSpool(
         reason: DISCARD_BYTES_EXCEEDED,
         detail:
           `spool is ${total} bytes > maxTotalBytes=${bounds.maxTotalBytes}` +
-          "; evicted a quarantined log (UNREACHABLE: its meta is gone, so" +
-          " whether it was ever filed is unknown)",
+          "; evicted a quarantined log (UNREACHABLE: its entry still holds a" +
+          " turn log, so this copy is SUPERSEDED by it — or no meta names it at" +
+          " all. Either way no drain can file it back; whether it was ever" +
+          " delivered is unknown)",
       }),
     );
     try {
@@ -3819,6 +4058,7 @@ export function spoolSaturated(
     replacesSessionId?: string;
     addsEntry?: boolean;
     pendingOrphanBytes?: number;
+    keepSessionId?: string;
   } = {},
   opts: { repair?: boolean } = {},
 ): boolean {
@@ -3917,7 +4157,7 @@ export function admissionSaturated(
   return spoolSaturated(
     dir,
     bounds,
-    { projectedBytes, replacesSessionId, addsEntry, pendingOrphanBytes },
+    { projectedBytes, replacesSessionId, addsEntry, pendingOrphanBytes, keepSessionId: sessionId },
     { repair: false },
   );
 }
@@ -3941,15 +4181,26 @@ function saturatedForMetas(
     replacesSessionId?: string;
     addsEntry?: boolean;
     pendingOrphanBytes?: number;
+    keepSessionId?: string;
   } = {},
   unreadableBytes = 0,
   unreadableCount = 0,
 ): boolean {
-  // Bytes `pruneSpool` may reclaim WITHOUT spending an undelivered entry: the
-  // orphan class is byte-evictable only (see below).
-  const reclaimableOrphanBytes = orphanPaths(dir).reduce((sum, path) => sum + fileSize(path), 0);
+  // USAGE is every byte on disk, the only-copy orphans included. CREDIT is only
+  // what `pruneSpool` may SPEND: an orphan that is the only copy of a capture is
+  // skipped by `orphanIsOnlyCopy`, so crediting it admits a write nothing can
+  // make room for. The keep witness must be the one `pruneSpool` gets for this
+  // write (the session being written, or the entry it replaces) — the mirror of
+  // `capture_spool._saturated_for_metas`.
+  const { projectedBytes, replacesSessionId, keepSessionId } = projection;
+  const keep = keepSessionId ?? replacesSessionId;
+  const orphans = orphanPaths(dir);
+  const orphanBytes = orphans.reduce((sum, path) => sum + fileSize(path), 0);
+  const reclaimableOrphanBytes = orphans
+    .filter((path) => !orphanIsOnlyCopy(dir, path, keep))
+    .reduce((sum, path) => sum + fileSize(path), 0);
   let total =
-    metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
+    [...entryBytesBySession(dir, metas).values()].reduce((sum, bytes) => sum + bytes, 0) +
     // #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
     // evicted, so it is added to the total and NOT to the reclaimable credit.
     // Without this the byte ceiling stopped enforcing the moment an entry became
@@ -3963,8 +4214,10 @@ function saturatedForMetas(
     // promised to keep. They are NOT reclaimable credit either — credit would say
     // "prune may delete them", which is the outcome being avoided.
     (projection.pendingOrphanBytes ?? 0) +
-    reclaimableOrphanBytes;
-  const { projectedBytes, replacesSessionId } = projection;
+    // ⛔ USAGE, not CREDIT (#14359 cycle 5): an orphan that is the only copy of a
+    // capture still OCCUPIES the disk, so it is in the total; `reclaimableOrphanBytes`
+    // (the only-copy filter) is what every comparison below subtracts.
+    orphanBytes;
   // The COUNT answer and the BYTE answer are different questions (#14347
   // review, cycle 2, finding 4). The caller's answer is the POST-WRITE entry
   // count: `addsEntry` is `true` only when the session is not on disk at all —
@@ -5174,14 +5427,42 @@ async function flushSpoolPass(
         // An absent/zero-byte log is provably empty; a log with bytes may be
         // the only copy of the conversation, so it is RECORDED and KEPT
         // (terminal) rather than unlinked.
-        summary.discarded.push(
-          turnLogHasContent(dir, meta.session_id)
-            ? quarantineEntry(
-                dir, meta, DISCARD_TRANSCRIPT_TORN,
-                "turn log has bytes but no parseable turn — kept", nowMs,
-              )
-            : discardEntry(dir, meta, DISCARD_TRANSCRIPT_EMPTY, "turn log is empty"),
-        );
+        //
+        // ⛔ "ABSENT" IS NOT "PROVABLY EMPTY" WHEN AN ORPHAN FOR THIS KEY EXISTS
+        // (#14359 review, mirrors `capture_spool._flush_one`): `writeSpoolEntry`
+        // renames those bytes aside BEFORE it writes the replacement, so a process
+        // killed in that window leaves a readable meta, no log, and the bytes in
+        // `<key>.turns.jsonl.orphan[N]`. Unlinking would delete a capture whose
+        // bytes this module itself moved — and the ledger would call it
+        // `transcript_empty`, i.e. "there was nothing to keep". The torn arm KEEPS
+        // it, which is reversible (`--retry-terminal`); the only cost of being
+        // wrong here is a retained entry.
+        if (turnLogHasContent(dir, meta.session_id)) {
+          summary.discarded.push(
+            quarantineEntry(
+              dir, meta, DISCARD_TRANSCRIPT_TORN,
+              "turn log has bytes but no parseable turn — kept", nowMs,
+            ),
+          );
+        } else if (siblingOrphanExists(dir, meta.session_id)) {
+          const restored = adoptSiblingOrphan(dir, meta.session_id);
+          summary.discarded.push(
+            quarantineEntry(
+              dir, meta, DISCARD_TRANSCRIPT_TORN,
+              restored !== undefined
+                ? "no turn log, but an `.orphan` for this key held its bytes —" +
+                  " put back as the log and kept"
+                : "no turn log, but an `.orphan` for this key exists and could" +
+                  " not be put back as the log (a log may have landed, or hard" +
+                  " links are unsupported) — kept",
+              nowMs,
+            ),
+          );
+        } else {
+          summary.discarded.push(
+            discardEntry(dir, meta, DISCARD_TRANSCRIPT_EMPTY, "turn log is empty"),
+          );
+        }
         continue;
       }
 

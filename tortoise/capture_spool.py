@@ -26,7 +26,10 @@ capture spool is type-2 user data kept "until the user deletes it", and that a
 TTL / max-age / "prune after N days" CONTRADICTS that ruling. A count or byte
 bound is a size bound, not a clock — and **it is an ADMISSION bound, not an
 eviction trigger**: only a FILED entry (whose content is already on the wire) or
-a quarantined `.orphan` (unreachable to every surface) may ever be reclaimed. A
+a quarantined `.orphan` that is NOT the only copy (an `.orphan` whose entry still
+holds a turn log is superseded by it, and one with no meta names nothing that can
+be filed; the drain DOES adopt a same-key orphan back when the entry has no log,
+so that class is never spent) may ever be reclaimed. A
 spool at a ceiling with nothing reclaimable is SATURATED: it REFUSES the write,
 records the refusal, keeps the backlog, and reports `capture: SATURATED`. The
 oldest undelivered entry is never reaped to make room (capture-loss, 2026-11-01;
@@ -1354,13 +1357,14 @@ def _entry_bytes(root: Path, session_id: str) -> int:
 def _orphan_paths(root: Path) -> list[Path]:
     """Quarantined turn logs in the entries dir, OLDEST first.
 
-    ``_quarantine_log`` moves a corrupt-meta entry's transcript aside as
-    ``<key>.turns.jsonl.orphan[N]``. Nothing else reads that name, so without
-    this accounting the bytes are invisible to ``_entry_bytes`` and to the meta
-    scan: the spool could grow past ``max_total_bytes`` without bound the moment
-    a meta was quarantined (#8531 review). A rename preserves mtime, so an
-    orphan carries the age of the transcript it holds and oldest-first eviction
-    is deterministic.
+    ``_quarantine_log`` moves an entry's transcript aside as
+    ``<key>.turns.jsonl.orphan[N]`` when its bytes are unusable — under a corrupt
+    meta (#7708) or under a rewrite that could not use them (#14359). Nothing
+    else reads that name, so without this accounting the bytes are invisible to
+    ``_entry_bytes`` and to the meta scan: the spool could grow past
+    ``max_total_bytes`` without bound the moment a meta was quarantined (#8531
+    review). A rename preserves mtime, so an orphan carries the age of the
+    transcript it holds and oldest-first eviction is deterministic.
     """
     d = _entries_dir(root)
     try:
@@ -1379,6 +1383,19 @@ def _orphan_paths(root: Path) -> list[Path]:
         except OSError:
             continue
     return [path for _mtime, _name, path in sorted(found)]
+
+
+def _file_mtime(path: Path) -> float:
+    """mtime, or 0.0 when it cannot be read (the orphan is the OLDEST then).
+
+    0.0 is the conservative direction for the only caller (newest-first adoption):
+    an unreadable candidate loses to a readable one, and if ALL are unreadable the
+    name tiebreak still makes the choice deterministic.
+    """
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _file_size(path: Path) -> int:
@@ -1429,41 +1446,168 @@ def _turn_log_has_content(root: Path, session_id: str) -> bool:
     terminal and KEPT — the bytes on disk may be the only copy). `stat()` does
     not need read permission, so a present-but-unreadable log still counts as
     content and is never deleted.
+
+    ⚠️ Pair it with :func:`_adopt_sibling_orphan` before treating "absent" as
+    "provably empty": the writer renames an unusable log aside BEFORE writing its
+    replacement, so "no log" can mean "a writer moved those bytes to an
+    `.orphan`" (#14359).
     """
     return _file_size(_log_path(root, session_id)) > 0
+
+
+def _adopt_sibling_orphan(root: Path, session_id: str) -> tuple[str, Path | None]:
+    """Put a same-key orphan's bytes BACK as the turn log. Returns (outcome, log).
+
+    The outcome is a FOUR-VALUE answer on purpose, so a ledger line can describe
+    the arm that actually ran instead of guessing (#14359 review cycle 5). One
+    ``None`` used to cover three unrelated states, and all three were reported as
+    "an `.orphan` for this key exists — a writer moved the bytes aside":
+
+    * ``"adopted"`` — the bytes are the turn log again (second value is the log);
+    * ``"absent"`` — there is no orphan for this key (it may have been pruned, or a
+      drain already took it). The caller's empty arm is now PROVABLY empty;
+    * ``"unlistable"`` — the entries dir could not be read, so nothing is proven: an
+      unlistable directory is not an absent orphan. The caller keeps the entry;
+    * ``"unrestorable"`` — an orphan is there and the link failed (no hard links on
+      this filesystem, ENOSPC for the directory entry). The bytes stay in the orphan
+      class, which the caller must say out loud, because that class is evictable.
+
+    NEWEST FIRST. `_orphan_paths` renames never clobber, so a key can hold several
+    (`.orphan`, `.orphan1`, …) and lexicographic order would adopt the OLDEST while
+    the prune then spent the NEWEST — the drain would keep the stale bytes and lose
+    the fresh ones, under a ledger line saying "put back … and kept" (measured by
+    review). mtime is the transcript's own age (a rename preserves it), so the
+    newest is the most recent capture, which is the one the meta's session names.
+
+    ``os.link`` for the same reason the failed-write restore uses it: the log slot is
+    absent, but the other leg shares this directory, and only an atomic create-or-fail
+    can tell "still absent" from "someone just wrote it". A hard link shares the
+    orphan's inode, so the bytes are never copied and cannot be half-written; the
+    orphan name is then dropped. Any failure leaves the orphan exactly as it was.
+    """
+    import contextlib as _ctx
+    key = entry_key(session_id)
+    prefix = f"{key}.turns.jsonl.orphan"
+    entries_dir = _entries_dir(root)
+    try:
+        with os.scandir(entries_dir) as it:
+            candidates = [Path(e.path) for e in it if e.name.startswith(prefix)]
+    except OSError:
+        return "unlistable", None
+    if not candidates:
+        return "absent", None
+    log = _log_path(root, session_id)
+    # Newest first; ties broken by name so the choice is deterministic.
+    for orphan in sorted(candidates,
+                         key=lambda p: (-_file_mtime(p), p.name)):
+        try:
+            os.link(orphan, log)
+        except FileExistsError:
+            # ⛔ "A LOG LANDED" IS NOT "PROVABLY EMPTY" (#14359 review cycle 6,
+            # measured P1). This used to return `"absent"`, whose only other
+            # meaning is "no orphan for this key" — so the drain took its
+            # PROVABLY-EMPTY arm and unlinked BOTH the meta and the turn log that
+            # the other leg had just written, recording `transcript_empty` ("there
+            # was nothing to keep"). Two legs on one directory is the normal case
+            # this module asserts everywhere else, and the caller already tested
+            # `_turn_log_has_content` before calling, so it cannot re-enter its
+            # "has content" arm: the just-landed capture was destroyed and the
+            # orphan then became class-(c) and was pruned. `"occupied"` keeps the
+            # entry and says why.
+            return "occupied", None
+        except OSError:
+            return "unrestorable", None
+        with _ctx.suppress(OSError):
+            os.unlink(orphan)
+        return "adopted", log
+    return "absent", None
 
 
 def _quarantine_log(log: Path) -> Path | None:
     """Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
 
-    Used by `list_spool_metas` when the META is corrupt: the transcript has
-    nothing to do with the corruption and is the only copy, so deleting it turns
-    a bad `meta.json` into permanent data loss (#7708). An empty/absent log is
-    removed (nothing to keep); a log with bytes is renamed to
-    ``<name>.turns.jsonl.orphan`` with a numeric suffix so an earlier orphan is
-    never clobbered. Best-effort: a rename failure leaves the log in place,
-    which is still better than deleting it.
+    TWO call sites, one rule: bytes no writer could use are never destroyed.
 
-    NOT re-fileable — the honesty this owes the reader who finds an `.orphan`:
-    the entry's key is ``sha256(session_id)[:32]`` and the corrupt meta (the only
-    copy of the session id) is REMOVED, so no verb can reconstruct the session
-    id the server needs. The bytes are preserved FOR FORENSICS (grep a lost turn,
-    recover a prefix by hand), not for a retry. The wording here once said
-    "recoverable", which overstated what the name can deliver.
+    * `list_spool_metas` when the META is corrupt — the transcript has nothing
+      to do with the corruption and is the only copy, so deleting it turns a
+      bad `meta.json` into permanent data loss (#7708);
+    * :func:`write_spool_entry` when a non-extending rewrite is about to replace
+      a log it CANNOT use (the readable-meta zero-parse shape, or a torn tail —
+      #14359). A DELIBERATE rewrite is not that case and is not quarantined.
+
+    An empty/absent log is removed (nothing to keep); a log with bytes is renamed
+    to ``<name>.turns.jsonl.orphan`` with a numeric suffix so an earlier orphan
+    is never clobbered. Best-effort: a rename failure leaves the log in place,
+    which is still better than deleting it. Returns the orphan path (or None), so
+    a caller that moves the log aside BEFORE a write can put the bytes back when
+    that write fails.
+
+    NOT re-fileable — the honesty this owes the reader who finds an `.orphan`.
+    The orphan's OWN bytes are what cannot be retried: nothing records which
+    capture they belonged to, and no verb reconstructs it from the log alone.
+    The SESSION ID, though, differs by call site and must not be overstated
+    either way:
+
+    * from `list_spool_metas` it is gone — the corrupt meta (the only copy) is
+      REMOVED;
+    * from `write_spool_entry` it is still there — the sibling
+      ``<key>.meta.json`` at the SAME key remains readable and carries
+      ``session_id`` in cleartext (and on the failed-write path it is not even
+      rewritten). So the id is one directory listing away; what is NOT
+      recoverable is the link from the orphaned BYTES to it, because that
+      meta now describes the NEW turns and its digest covers only them.
+
+    The bytes are preserved FOR FORENSICS (grep a lost turn, recover a prefix by
+    hand), not for a retry. The wording here once said "recoverable", which
+    overstated what the name can deliver; this paragraph then over-corrected to
+    "not recoverable from an orphan on either call site", which was false for
+    the writer path — an overstatement in the opposite direction is the same
+    defect (#14359 review).
+
+    ⚠️ AN ORPHAN CARRIES THE MTIME OF THE TRANSCRIPT IT HOLDS (a rename preserves
+    it), and `_orphan_paths` evicts oldest-first — correct only while every
+    producer's age is REAL. TWO producers remain:
+
+    * the corrupt-meta path (age is the transcript's own — exactly right); and
+    * the write path — the readable-meta zero-parse shape and the TORN TAIL
+      (`_log_has_complete_records` is False), one orphan per such rewrite. Its
+      mtime is also the transcript's own, i.e. recent, so the ordering still
+      holds.
+
+    What the #14359 gate deliberately EXCLUDES is the class that would break it:
+    a DELIBERATE rewrite (a MAX_TURNS window shift, a branch, a compaction) has a
+    good log whose mtime is the NEWEST possible, so quarantining those would put
+    the freshest bytes at the BACK of a fresh log's worth of litter — and spend a
+    whole log of the byte ceiling per turn. That class is why the gate asks
+    ``unusable_bytes`` rather than "not extends".
     """
     if _file_size(log) <= 0:
         with contextlib.suppress(OSError):
             log.unlink()
         return None
+    # ⛔ `os.link` INTO THE SUFFIX SLOT, never `exists()`-then-`os.replace`.
+    # The check-then-replace is the same TOCTOU the failed-write restore used to
+    # have: two quarantines for one key (the write path and the meta scan are both
+    # called synchronously from the turn hook, and the other leg writes the same
+    # directory) can both pick `.orphan2`, and the second `os.replace` silently
+    # REPLACES the first one's bytes — destroying a capture under a name that says
+    # it was preserved (#14359 review cycle 6). `link` creates the name atomically
+    # and fails `EEXIST`, so the loop retries the next suffix; the source is
+    # unlinked only after its bytes are reachable under the orphan name.
     target = log.with_name(log.name + ".orphan")
     suffix = 1
-    while target.exists():
-        suffix += 1
-        target = log.with_name(f"{log.name}.orphan{suffix}")
-    try:
-        os.replace(log, target)
-    except OSError:
-        return None
+    while True:
+        try:
+            os.link(log, target)
+        except FileExistsError:
+            suffix += 1
+            target = log.with_name(f"{log.name}.orphan{suffix}")
+            continue
+        except OSError:
+            return None
+        break
+    with contextlib.suppress(OSError):
+        log.unlink()
     return target
 
 
@@ -3025,8 +3169,56 @@ def write_spool_entry(
                           if entry_on_disk else 0),
                 "discards": discards}
 
+    # ⛔ THE GATE IS "BYTES THIS WRITE CANNOT USE" — not "is rewriting", and not
+    # "the meta is unreadable" (#14359). TWO arms produce such bytes:
+    #   * the meta is UNUSABLE (unreadable, or ABSENT over a surviving log) and
+    #     this write is non-extending, so it uses NO prior at all — `stored` is
+    #     dropped. That is `divergent_bytes`, computed in the arm above; and
+    #   * the meta is READABLE but the log holds bytes the parse could not turn
+    #     into a prior: it PARSED TO ZERO TURNS (a torn first append, a
+    #     foreign/partial format), or it does not END ON A RECORD BOUNDARY, so
+    #     its torn tail's turn is counted in no meta and no reader (#3963).
+    #     ⛔ THIS ARM IS WHY THE GATE CANNOT LIVE ONLY IN THE `unusable` BRANCH.
+    #     `divergent_bytes` was computed THERE, so a readable meta skipped the
+    #     byte test entirely, `len(stored) == 0` made `extends` False, and the
+    #     full-snapshot `_atomic_write` below REPLACED the stored bytes with no
+    #     `.orphan`, no record and no accounting. Measured: a log of
+    #     `{"note": "half-written"}` + `[1, 2, 3]` beside a readable meta went
+    #     from 34 stored bytes to nothing, silently (#14359 shape 1).
+    # ⚠️ STATED SCOPE, so the sentence above is not read as wider than it is:
+    # the class is "the WHOLE log is unparseable" or "it ends torn" — NOT "any
+    # unparseable line". A log whose prefix parses and which ends on a boundary
+    # (one junk line in the middle) is neither, so a rewrite of it still drops
+    # that line with no orphan. That shape needs a producer that emits it (none
+    # does — both legs serialise turn-by-turn) and it is identical on the base;
+    # widening the gate to catch it would have to give up the rule below.
+    # ⛔ A DELIBERATE rewrite — a MAX_TURNS window shift, a branch, a compaction —
+    # PARSED its predecessor and is replacing it on purpose. That is NOT this
+    # class, and must not be: keeping a copy there spends a whole log of the byte
+    # ceiling on every turn of a long session (measured: 40 rewrites of a 110 KB
+    # log leave 4.39 MB of orphans against 110 KB live), and because `prune_spool`
+    # only reclaims orphans under a ceiling, that litter then makes the spool
+    # evict ANOTHER session's FILED entry to pay for a copy nothing lost.
+    unusable_bytes = (
+        divergent_bytes > 0
+        or (_turn_log_has_content(root, snapshot.session_id)
+            and (not stored or not _log_has_complete_records(log_path))))
+    # The ledger may not lie in EITHER direction, so what was quarantined is
+    # described by the arm that produced it: a READABLE meta is never reported as
+    # one that "could not be read or used".
+    quarantine_arm = "unusable-meta" if unusable else "readable-meta-unusable-bytes"
+    quarantine_desc = (
+        prior_desc if unusable else
+        f"the stored meta ({meta_path.name}) is readable but its turn log holds"
+        " bytes this write cannot use")
+    # ⛔ `quarantined` is INITIALISED here, not only inside the gate: the
+    # failed-write restore below reads it on EVERY path, and a name that exists
+    # only when a quarantine ran is a `NameError` on the ordinary append/resync
+    # write — the exact opposite of the safety this block adds.
+    quarantined: Path | None = None
     quarantine_note: str | None = None
-    if divergent_bytes:
+    quarantine_note: str | None = None
+    if not extends and unusable_bytes:
         # ⛔ THE GATE IS THE BYTES ON DISK, NOT THE PARSED TURN COUNT — see the
         # diverge arm above (cycle-2 finding 1): a byte-bearing log that parses
         # to zero turns must still be quarantined, never overwritten.
@@ -3039,6 +3231,11 @@ def write_spool_entry(
         # `_atomic_write` over the still-present log: a DESTRUCTION disclosed as a
         # retention (`retained: True`). A log that still has bytes after a failed
         # quarantine is the third disposition — REFUSE, entry byte-identical.
+        # The note states the BYTES moved aside, so measure BEFORE the rename (a
+        # `.orphan` is no longer at `log_path`), and let a torn-tail log be
+        # described by its parsed turns as well as its bytes.
+        divergent_bytes = divergent_bytes or _file_size(log_path)
+        divergent_turns = divergent_turns or len(stored)
         quarantined = _quarantine_log(log_path)
         if quarantined is None and _file_size(log_path) > 0:
             discards.append(_record_refusal(root, {
@@ -3047,13 +3244,13 @@ def write_spool_entry(
                 "reason": DISCARD_META_UNREADABLE,
                 "retained": True,
                 "detail": (
-                    f"{prior_desc}, and its stored turn log could not be"
+                    f"{quarantine_desc}, and its stored turn log could not be"
                     f" moved aside ({divergent_turns} parsed turn(s) still at"
                     f" {log_path.name}) — so this snapshot was REFUSED and the"
                     " entry left byte-identical: writing it would overwrite the"
                     " very turns this path exists to preserve"
                 ),
-            }, stamp=f"unusable-meta-unquarantinable:{snapshot.session_id}"))
+            }, stamp=f"{quarantine_arm}-unquarantinable:{snapshot.session_id}"))
             return {"written": False,
                     "bytes": _entry_bytes(root, snapshot.session_id),
                     "discards": discards}
@@ -3090,6 +3287,25 @@ def write_spool_entry(
             _atomic_write(log_path, log_text)
         _atomic_write(meta_path, meta_text)
     except OSError as exc:
+        # The rewrite did NOT land — so put BACK anything moved aside above.
+        # An ABSENT log is the drain's PROVABLY-EMPTY arm (`_flush_one` records
+        # `transcript_empty` and UNLINKS the entry), so leaving it absent would
+        # let our own failed write convert a fileable capture into a deletion
+        # that reports "there was nothing to keep" — the false-reason class this
+        # module exists to close (#14359 review).
+        #
+        # ⛔ `os.link`, NOT `stat`-then-`os.replace`. Both legs write this ONE
+        # directory, so the bytes can appear from the other leg at any moment; a
+        # check-then-replace is a two-syscall TOCTOU that would OVERWRITE a
+        # replacement which landed in between — silently dropping the newest
+        # turn while its meta claims the write succeeded. `link` is atomic and
+        # fails with `EEXIST` the moment ANY log exists, so the old bytes can
+        # only ever fill an ABSENT slot. On any failure the bytes stay in the
+        # orphan, which is still better than overwriting live data.
+        if quarantined is not None:
+            with contextlib.suppress(OSError):
+                os.link(quarantined, log_path)
+                os.unlink(quarantined)
         # A filesystem failure (full disk, read-only home) is a LOSS — record
         # it with a reason rather than returning an empty discard list.
         # When the quarantine already ran, its bytes are STILL PRESERVED — that
@@ -3289,6 +3505,7 @@ def spool_saturated(
     *,
     projected_bytes: int | None = None,
     replaces_session_id: str | None = None,
+    keep_session_id: str | None = None,
     adds_entry: bool | None = None,
     pending_orphan_bytes: int = 0,
     repair: bool = True,
@@ -3314,9 +3531,12 @@ def spool_saturated(
     test — prune may delete them, so they are room — while a COUNT overage is
     still only relievable by a filed entry, because prune's orphan pass is
     byte-gated and never touches the count. A quarantined orphan's
-    delivered-ness is still unknowable (``_quarantine_log`` removed the meta,
-    the only copy of ``filed_key``), which is why it is evicted LAST; it is not
-    a reason to call the spool unshrinkable.
+    delivered-ness is still unknowable — under a CORRUPT meta
+    (``_quarantine_log``) the record that carried ``filed_key`` was removed, and
+    under the #14359 write-path quarantine the surviving meta describes the NEW
+    turns, so its ``filed_key`` is not evidence about the orphaned bytes — which
+    is why an orphan is evicted LAST; it is not a reason to call the spool
+    unshrinkable.
 
     PROJECTION. A write path does not ask about the spool as it is, it asks
     whether the write ITSELF can land: pass the entry's post-write size as
@@ -3349,6 +3569,7 @@ def spool_saturated(
         root, metas, bounds,
         projected_bytes=projected_bytes,
         replaces_session_id=replaces_session_id,
+        keep_session_id=keep_session_id,
         adds_entry=adds_entry,
         pending_orphan_bytes=pending_orphan_bytes,
         unreadable_bytes=_unreadable_entry_bytes(root, unreadable),
@@ -3366,6 +3587,7 @@ def _saturated_for_metas(
     *,
     projected_bytes: int | None = None,
     replaces_session_id: str | None = None,
+    keep_session_id: str | None = None,
     adds_entry: bool | None = None,
     pending_orphan_bytes: int = 0,
     unreadable_bytes: int = 0,
@@ -3383,19 +3605,44 @@ def _saturated_for_metas(
     only, so the two callers cannot drift apart.
     """
     orphans = _orphan_paths(root)
-    # Bytes prune may reclaim WITHOUT spending an undelivered entry: the orphan
-    # class is byte-evictable only (see the docstring above).
-    reclaimable_orphan_bytes = sum(_file_size(p) for p in orphans)
-    total = sum(_entry_bytes(root, m["session_id"]) for m in metas)
+    # ⛔ USAGE AND CREDIT ARE TWO DIFFERENT NUMBERS, and collapsing them made the
+    # #14359 cycle-5 fix inert (measured by review: with the filter added to
+    # `total` AND subtracted in the ceiling test, the verdict was invariant — the
+    # filter could be reverted with the suite still green).
+    #
+    # USAGE is every byte on disk, the only-copy orphans included: they occupy the
+    # disk exactly like any other byte.
+    # CREDIT is only what the prune may actually SPEND: an orphan that is the only
+    # copy of a capture is skipped by `_orphan_is_only_copy`, so crediting it would
+    # admit a write on bytes nothing can reclaim — the write lands, the prune skips,
+    # the spool sits above the ceiling with no record, and the same admit repeats.
+    # The predicate and the prune must agree on what is spendable, exactly as
+    # `_saturated_for_metas` and `prune_spool` must agree on the entry side.
+    orphan_bytes = sum(_file_size(p) for p in orphans)
+    # The keep witness must be the SAME one `prune_spool` is given for this write
+    # (the session being written, or the entry it replaces); otherwise the credit
+    # counts this write's own fresh orphan that the prune will skip.
+    keep = keep_session_id if keep_session_id is not None else replaces_session_id
+    reclaimable_orphan_bytes = sum(
+        _file_size(p) for p in orphans if not _orphan_is_only_copy(root, p, keep))
+    # ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2). `_entry_bytes` keys
+    # off the meta's own `session_id` FIELD, not the file the meta was read from,
+    # so a per-meta sum credits one entry's bytes once PER META NAMING IT, while
+    # `_cheap_spool_scan` — the admission fast path's upper bound — sums every
+    # regular file in `entries/` exactly once. Measured: `<key(s-a)>.meta.json`
+    # plus its 1,000-byte log plus a hand-placed `dup.meta.json` also naming
+    # `s-a` gave disk 1,094 bytes, cheap 1,094, this predicate 2,118. No writer
+    # path produces the shape (both legs derive the file name and the field from
+    # one id), but a hand-placed copy must not make the ceiling arithmetic
+    # describe bytes that do not exist.
+    total = sum(_entry_bytes(root, sid)
+                for sid in {m["session_id"] for m in metas})
     # #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
     # evicted, so it is added to the total and NOT to the reclaimable credit
     # (`unreadable_bytes`). Without this the byte ceiling stopped enforcing the
     # moment an entry became unreadable — measured 5,228 bytes in `entries/`
     # against `max_total_bytes=1000` with the predicate answering False.
     total += unreadable_bytes
-    # Orphan bytes are the only credit prune may spend, so they are in the total
-    # AND in `reclaimable_orphan_bytes` (subtracted at every comparison below).
-    total += reclaimable_orphan_bytes
     # …and the SAME argument holds for the COUNT ceiling (#12483 said "both
     # ceilings"; only the byte axis was fixed first). An unreadable entry is not
     # in `len(metas)`, so counting only parsed metas let writes be admitted past
@@ -3404,6 +3651,12 @@ def _saturated_for_metas(
     # to rank, never evicted) so they belong in the FLOOR as well as the total,
     # exactly like the byte term.
     total += pending_orphan_bytes
+    # ⛔ USAGE, not CREDIT (#14359 cycle 5): an orphan that is the only copy of a
+    # capture still OCCUPIES the disk, so it is in the total; the only-copy filter
+    # lives only in `reclaimable_orphan_bytes`, which every comparison below
+    # SUBTRACTS. Putting the filter on both sides made the fix inert — the verdict
+    # was invariant and the filter could be reverted with the suite still green.
+    total += orphan_bytes
     parsed_count = len(metas) + unreadable_count
     # `adds_entry` is the COUNT answer and `replaces_session_id` is the BYTE
     # answer, and they are NOT the same question (#14347 review, cycle 2,
@@ -3458,7 +3711,13 @@ def _saturated_for_metas(
     # queue to admit it).
     filed = [m for m in metas
              if _entry_is_filed(m) and m.get("session_id") != replaces_session_id]
-    floor_bytes = total - sum(_entry_bytes(root, m["session_id"]) for m in filed) \
+    # …and the FLOOR's subtraction carries the same dedup, or the arithmetic is
+    # incoherent with the total it is subtracted FROM: two filed metas naming one
+    # session would subtract that session's bytes twice and drive the floor below
+    # the size of a spool that has nothing left to evict — weakening the very
+    # refusal this floor exists to reach (#12483).
+    floor_bytes = total - sum(_entry_bytes(root, sid)
+                              for sid in {m["session_id"] for m in filed}) \
         - reclaimable_orphan_bytes
     # ⛔ THE STRICT ARM'S FLOOR MUST CARRY THE `+1` THE WRITER WILL ADD (#14347
     # review, cycle 6, finding 1). `strict` means "no projection was offered",
@@ -3556,9 +3815,36 @@ def _admission_saturated(
         root, bounds,
         projected_bytes=projected_bytes,
         replaces_session_id=replaces_session_id,
+        keep_session_id=session_id,
         adds_entry=adds_entry,
         pending_orphan_bytes=pending_orphan_bytes,
         repair=False)
+
+
+def _orphan_is_only_copy(root: Path, orphan: Path, keep_session_id: str | None) -> bool:
+    """Whether this orphan's bytes are the ONLY copy of a capture (#14359 c5).
+
+    The prune must not spend them: it is called at the end of the very write that
+    created them. Two witnesses, both keyed off the orphan's own name —
+    ``<entry_key>.turns.jsonl.orphan[N]``, where the entry key is
+    ``sha256(session_id)[:32]``:
+
+    * the key still has a readable ``.meta.json`` and NO ``.turns.jsonl``: the
+      writer moved the log aside and has not replaced it (yet, or ever — a kill
+      leaves it that way). Nothing but a drain adopting the orphan back can deliver
+      those bytes; and
+    * the key is the session being written in this call — its own fresh orphan is
+      never the prune's to spend.
+
+    Everything else is the cheap reclaim #8531 added the pass for: a key whose log
+    still exists is SUPERSEDED by it, and a key with no meta is undeliverable.
+    """
+    key = orphan.name.split(".turns.jsonl.orphan", 1)[0]
+    if keep_session_id is not None and key == entry_key(keep_session_id):
+        return True
+    if not (_entries_dir(root) / f"{key}.meta.json").exists():
+        return False
+    return not (_entries_dir(root) / f"{key}.turns.jsonl").exists()
 
 
 def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAULT_BOUNDS) -> list[dict]:
@@ -3584,13 +3870,14 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     work and records `spool_saturated` — bounded disk without destroying the
     backlog.
 
-    A quarantined turn log (``_quarantine_log``) has no meta, so it is absent
-    from the meta scan and from ``_entry_bytes``: its bytes are counted HERE and
-    it is evicted (oldest first, by mtime) AFTER the filed-entry pass and before
-    any UNFILED live entry. Without this, the byte ceiling stopped applying the
-    moment a meta was quarantined and the spool could grow past it without bound
-    — one full transcript per corrupt meta, each up to ``max_entry_bytes``
-    (#8531 review). A quarantined log goes LAST of the evictable classes, not
+    A quarantined turn log (``_quarantine_log``) is absent from BOTH accounting
+    paths — ``_orphan_paths`` does not enumerate it into ``metas``, and
+    ``_entry_bytes`` addresses only ``<key>.meta.json`` + ``<key>.turns.jsonl``,
+    never an ``.orphan`` — so its bytes are counted HERE and it is evicted
+    (oldest first, by mtime) AFTER the filed-entry pass and before any UNFILED
+    live entry. Without this, the byte ceiling stopped applying the moment a log
+    was quarantined and the spool could grow past it without bound — one full
+    transcript per quarantine, each up to ``max_entry_bytes`` (#8531 review). A quarantined log goes LAST of the evictable classes, not
     first: a FILED entry's content is already on the wire, so reclaiming it is a
     CERTAIN zero-cost choice, while an orphan's delivered-ness is unknowable
     (``_quarantine_log`` removes the corrupt meta, which was the only copy of
@@ -3616,7 +3903,19 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     # A stem that still has its meta OR its live turn log is still an entry —
     # one definition, shared with `spool_saturated` (`_live_unreadable_stems`).
     count = len(metas) + len(_live_unreadable_stems(root, unreadable))
-    total = sum(_entry_bytes(root, m["session_id"]) for m in metas)
+    # ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2) — the SAME arithmetic
+    # `_saturated_for_metas` uses, and it has to be the same or the two predicates
+    # disagree about one spool. `_entry_bytes` keys off the meta's `session_id`
+    # FIELD, not the file the meta was read from, so a per-META sum credits one
+    # entry's bytes once per meta naming it and invents bytes that are not on
+    # disk: with a duplicate meta, promotion (per-session) admits a write the
+    # spool can hold while this loop (per-meta) believes it is over the byte
+    # ceiling and evicts a FILED entry to pay for a copy that does not exist. The
+    # map is ALSO what the loop decrements (`pop`), so a second meta naming an
+    # already-evicted session can never be spent twice.
+    entry_bytes = {sid: _entry_bytes(root, sid)
+                   for sid in {m["session_id"] for m in metas}}
+    total = sum(entry_bytes.values())
     # #12483: the retained-unreadable class is on disk and can never be evicted
     # (see `_unreadable_entry_bytes`), so it counts here too — otherwise the
     # eviction loop spends the filed class trying to reach a ceiling it cannot.
@@ -3652,8 +3951,12 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     # entries + one 2,000-byte undelivered entry at max_entries=3,
     # max_total_bytes=1000 lost all 5) and was still over the byte ceiling
     # afterwards — the same #10175 violation this floor exists to prevent.
-    evictable_bytes = sum(_entry_bytes(root, m["session_id"]) for m in ranked
-                          if _entry_is_filed(m))
+    # …and the reachable set is deduped the same way `total` is: a second meta
+    # naming one filed session must not make eviction look twice as able to
+    # relieve the ceiling as it is — this is the operand `bytes_reachable`, and
+    # so the loop's own stop, is decided on.
+    evictable_bytes = sum(entry_bytes[sid] for sid in
+                          {m["session_id"] for m in ranked if _entry_is_filed(m)})
     evictable_bytes += sum(_file_size(path) for path in orphans)
     bytes_reachable = (total > bounds.max_total_bytes
                        and total - evictable_bytes <= bounds.max_total_bytes)
@@ -3666,10 +3969,13 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     # before it: a FILED entry is a CERTAIN zero-cost reclaim (its content is on
     # the wire), while an orphan's delivered-ness is unknowable — so the certain
     # option is spent FIRST. An orphan is, however, still preferable to an
-    # UNFILED live entry: it is unreachable to every surface (a corrupt meta
-    # moved it aside, so no drain can file it and no reader can list it), while
-    # an unfiled entry still has a surface that can deliver it — and an unfiled
-    # entry is never evicted at all (capture-loss). The record names the class in
+    # UNFILED live entry: an orphan whose entry has been REWRITTEN is not
+    # recoverable through that log (it holds the new turns, not these bytes) and is
+    # the only spendable orphan class besides the meta-less one, while an
+    # unfiled entry still has a surface that can deliver it — and an unfiled entry
+    # is never evicted at all (capture-loss). ⚠️ An orphan that IS the only copy
+    # (its key has a readable meta and NO log) is skipped entirely by this pass,
+    # see `_orphan_is_only_copy`: the drain can adopt it back, so it is not spent. The record names the class in
     # the same `loss` vocabulary the live entries use (#6388).
     for meta in ranked:
         # #14347 review, cycle 3, finding 1: `bytes_reachable` False means no
@@ -3689,7 +3995,9 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
         # #6388 ranking; this makes it the whole candidate set.
         if not _entry_is_filed(meta):
             continue
-        size = _entry_bytes(root, meta["session_id"])
+        # Popped, not looked up: the bytes leave `total` at most ONCE however
+        # many metas name this session (#14359).
+        size = entry_bytes.pop(meta["session_id"], 0)
         # #6388: name the CLASS of loss. The discard line is the only surface a
         # cap eviction has, and "spool has 1001 entries" alone read (fairly, from
         # that text) as "something was dropped", with no way to tell the safe
@@ -3716,14 +4024,38 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     for orphan in orphans:
         if total <= bounds.max_total_bytes or not bytes_reachable:
             break
+        # ⛔ AN ORPHAN CAN BE THE ONLY COPY, and the quarantine that creates one is
+        # followed IMMEDIATELY by this prune (`write_spool_entry` ends in it). So a
+        # write that moves unusable bytes aside and then evicts them in the same
+        # call destroys exactly what it just promised to keep, reports
+        # `written: True`, and logs `UNREACHABLE` about bytes it can name
+        # (#14359 review cycle 5, measured: fresh spool, one unusable rewrite at
+        # the ceiling → `orphans: []`, only copy gone).
+        #
+        # The test is the ONLY-COPY witness, not "is it an orphan":
+        #   * its key still has a readable meta AND no turn log — the state a
+        #     writer leaves when it moved the bytes aside (or was killed between
+        #     the move and the replacement). Nothing can deliver those bytes but a
+        #     drain adopting them back (`_flush_one`), so they are the only copy;
+        #   * this is the session being WRITTEN right now (`keep_session_id`): its
+        #     own fresh orphan is never the prune's to spend.
+        # Everything else keeps #8531's meaning: an orphan whose entry still has a
+        # log is superseded by that log, and an orphan with no meta at all is
+        # undeliverable — both are the cheap reclaim the byte bound exists for. The
+        # spool is then SATURATED (refuse, do not destroy), which is what
+        # `spool_saturated` already reports for this state.
+        if _orphan_is_only_copy(root, orphan, keep_session_id):
+            continue
         size = _file_size(orphan)
         discards.append(record_discard(root, {
             "session_id": f"orphan:{orphan.name}",
             "reason": DISCARD_BYTES_EXCEEDED,
             "detail": (
                 f"spool is {total} bytes > max_total_bytes={bounds.max_total_bytes}"
-                "; evicted a quarantined log (UNREACHABLE: its meta is gone,"
-                " so whether it was ever filed is unknown)"
+                "; evicted a quarantined log (UNREACHABLE: its entry was REWRITTEN"
+                " since — the log beside it holds the NEW turns, not these bytes —"
+                " or no meta names it at all. Either way no drain can file it back;"
+                " whether it was ever delivered is unknown)"
             ),
         }))
         with contextlib.suppress(OSError):
@@ -4885,14 +5217,56 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # terminal. Deleting it here was the exact data loss this PR exists to
         # close — and the TS twin already tolerated the torn append, so the legs
         # disagreed about the consequence.
+        #
+        # ⛔ "ABSENT" IS NOT "PROVABLY EMPTY" WHEN AN ORPHAN FOR THIS KEY EXISTS
+        # (#14359 review). `write_spool_entry` renames those bytes aside BEFORE it
+        # writes the replacement, so a process killed in that window leaves
+        # exactly this state: a readable meta, no log, and its bytes sitting in
+        # `<key>.turns.jsonl.orphan[N]`. Unlinking here would then delete a
+        # capture whose bytes this module itself moved, and the ledger would say
+        # `transcript_empty` — "there was nothing to keep" — about bytes we had
+        # just decided were worth keeping.
+        #
+        # Keeping the ENTRY is only half of it, which the first version of this
+        # arm missed: the bytes would still be in the ORPHAN class, and that class
+        # is what `prune_spool` byte-evicts once the ceiling binds — so the entry
+        # survived as a husk whose log was deleted one write later (measured by
+        # review). `_adopt_sibling_orphan` puts them back as the LOG, which an
+        # UNFILED entry never loses to the prune and which `_entry_bytes` counts.
+        # The consequence is unchanged (torn → record, keep, terminal): this arm
+        # restores the BYTES, it does not decide to deliver — the entry is still
+        # terminal, and `--retry-terminal` clears the marker so a later drain
+        # re-attempts (it will re-terminalise while the bytes are still torn).
         if _turn_log_has_content(root, sid):
             summary.discarded.append(_quarantine_entry(
                 root, meta, DISCARD_TRANSCRIPT_TORN,
                 "turn log has bytes but no parseable turn — kept", now_ms,
             ))
         else:
-            summary.discarded.append(_discard_entry(
-                root, meta, DISCARD_TRANSCRIPT_EMPTY, "turn log is empty"))
+            outcome, _restored = _adopt_sibling_orphan(root, sid)
+            if outcome == "absent":
+                # Nothing on disk and nothing moved aside: provably empty.
+                summary.discarded.append(_discard_entry(
+                    root, meta, DISCARD_TRANSCRIPT_EMPTY, "turn log is empty"))
+            else:
+                summary.discarded.append(_quarantine_entry(
+                    root, meta, DISCARD_TRANSCRIPT_TORN,
+                    {
+                        "adopted": "no turn log, but an `.orphan` for this key held"
+                                   " its bytes — put back as the log and kept",
+                        "unlistable": "no turn log, and the entries directory could"
+                                      " not be read — cannot prove the log is empty;"
+                                      " kept",
+                        "occupied": "no turn log when we looked, but one LANDED while"
+                                    " we asked — nothing can prove it is empty; kept",
+                        "unrestorable": "no turn log, and an `.orphan` for this key"
+                                        " could not be linked back (no hard links,"
+                                        " or ENOSPC) — its bytes stay in the orphan"
+                                        " class, which is never evicted for a key"
+                                        " with a meta and no log; kept",
+                    }[outcome],
+                    now_ms,
+                ))
         return
     # The digest of what will actually be POSTed. The CAS below compares the
     # disk against THIS, never against the stale pre-POST meta: a writer that
