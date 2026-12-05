@@ -11830,8 +11830,8 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # SECOND one silently — `uv export --frozen` happily exports a stale lock. The
 # `uv-lock-check` job does not cover that hole either: it is gated on
 # `changes.outputs.uv_lock` (`.github/workflows/ci.yml`), which is true only for
-# a `pyproject.toml`/`uv.lock` diff, so a requirements-only change (this PR's
-# exact shape) runs neither command at PR time.
+# a `pyproject.toml`/`uv.lock` diff, so a requirements-only change (the
+# dependabot head's shape, `07ff06578754`) runs neither command at PR time.
 #
 # HOW, AND WHY NOT A PLAIN TEXT DIFF. The gate's own `diff -u` also reddens on a
 # cosmetic reorder. That is acceptable for it — `deploy-hosted.yml` pins the uv
@@ -11938,9 +11938,10 @@ _GATE_UV_PIN = re.compile(
 # on this file, from the `astral-sh/setup-uv` token to the VALUE's first
 # character) and it drifts with the `with:` block's indentation, so it answers a
 # question nobody is asking. ⚠️ Measure the value, not the first occurrence of
-# its text: the step's own prose mentions `0.12.3` **165** chars in, so
-# `w.index("0.12.3")` measures the COMMENT and reads 165 (#15312's round 3
-# shipped exactly that and had to be corrected). Recipe:
+# its text: the step's own prose mentions `0.12.3` at
+# `w.index("0.12.3") - i == 165`, so a bare `w.index("0.12.3")` returns an
+# absolute file offset (31814) and a bare 165 is meaningless (#15312's round 3
+# shipped exactly that and round 4 caught the recipe). Recipe:
 #     len(w[i:w.index("'0.12.3'", i)]) + 1   # i = w.index("astral-sh/setup-uv")
 # Quoting one is how this comment shipped four wrong numbers in
 # the cycle that added it.
@@ -12033,8 +12034,13 @@ def _logical_lines(text: str) -> list[str]:
 
     Modelling the join is what makes this guard's answer pip's answer: the `\`
     is how a `--hash=` (or `--config-settings`) line BINDS to its requirement,
-    and pip detaches — then IGNORES, and then aborts under `--require-hashes`,
-    which this fully-hashed file trips — when the chain breaks.
+    and pip detaches — then IGNORES it — when the chain breaks
+    (`req_file.py: "%s line %s has --hash but no requirement, and will be
+    ignored."`). ⛔ It does NOT then abort: `--require-hashes` is not passed on
+    any install path in this repo (`Dockerfile.hosted:17` is a plain
+    `pip install -r requirements.txt`), so the DETACHED hash is simply dropped
+    and the artifact installs UNVERIFIED, silently — a stronger reason to grade
+    the binding than the abort this comment used to claim (#15312 round 4).
     """
     logical: list[str] = []
     parts: list[str] = []
@@ -12240,21 +12246,11 @@ def _run_parity_cmd(
     return proc
 
 
-def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
-    """The gate's FAILING is a fact about the STEP, not about its text.
+def _parity_step() -> tuple[str, dict, dict]:
+    """The `id: parity` step of `deploy-hosted.yml`, with its job.
 
-    Every premise above (and the uv-pin assert) is a `re.search` over the
-    workflow's TEXT, so all of them stay true if the step is neutered: measured,
-    adding `continue-on-error: true` under `id: parity`, and separately
-    `if: false`, returns all five premises `True` and `pin: 0.12.3` while the
-    step can no longer fail the deploy. That is the SAME no-op-gate class the
-    `diff -u` premise exists for — reached by a one-line wrap edit instead of a
-    deletion (#15312 review round 3).
-
-    ⛔ The JOB's own `if:` is deliberately NOT asserted against: `deploy-api`
-    legitimately gates on `needs.packaging-smoke.result`, so refusing a job-level
-    `if:` would false-block a correct workflow. Only `continue-on-error` is
-    refused at job level, because it silences the step wherever it sits.
+    Raises a REFUSAL rather than passing when it cannot be located: "the gate is
+    gone" and "the gate is fine" must not be the same answer.
     """
     workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
     found = [
@@ -12268,7 +12264,28 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "parity gate can no longer be located, so whether it can fail is "
         "unmeasured (this is a refusal, not a pass)"
     )
-    job_name, job, step = found[0]
+    return found[0]
+
+
+def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
+    """The gate's FAILING is a fact about the STEP's YAML, not about its text.
+
+    Every premise above (and the uv-pin assert) is a `re.search` over the
+    workflow's TEXT, so all of them stay true if the step is neutered: measured,
+    adding `continue-on-error: true` under `id: parity`, and separately
+    `if: false`, returns all five premises `True` and `pin: 0.12.3` while the
+    step can no longer fail the deploy (#15312 review round 3).
+
+    ⚠️ This covers the YAML-level ways only. A SHELL-level wrap (`if false; then
+    …; fi` around the body) leaves every key intact — that class is closed by
+    `test_the_parity_step_can_actually_fail` below, which runs the body.
+
+    ⛔ The JOB's own `if:` is deliberately NOT asserted against: `deploy-api`
+    legitimately gates on `needs.packaging-smoke.result`, so refusing a job-level
+    `if:` would false-block a correct workflow. Only `continue-on-error` is
+    refused at job level, because it silences the step wherever it sits.
+    """
+    job_name, job, step = _parity_step()
     assert "continue-on-error" not in step, (
         "the `parity` step carries `continue-on-error` — every command premise "
         "above stays TRUE while the step can no longer fail the deploy, so the "
@@ -12284,6 +12301,61 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         f"the `parity` step's job ({job_name!r}) carries `continue-on-error` — "
         "that silences every step in it, including the parity gate, while all "
         "of the text premises above stay TRUE"
+    )
+
+
+def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
+    """Run the gate's OWN `run:` body: green on the committed files, red on drift.
+
+    This is the assertion that survives every way of neutering the step — YAML
+    keys, a shell-level `if false; then …; fi` wrap, `|| true`, a prepended
+    `set +e` — because it asks the only question that matters: does the step
+    FAIL when `requirements.txt` stops being the export of `uv.lock`? (#15312
+    review round 4: with a shell wrap installed, all five text premises and both
+    YAML assertions stayed green while the step was a no-op.)
+
+    The body is run in a throwaway tree holding copies of the three inputs, and
+    its fixed `/tmp/…` paths are re-pointed into that tree, so parallel xdist
+    workers cannot collide on the same scratch files.
+    """
+    _, _, step = _parity_step()
+    body = step.get("run")
+    assert isinstance(body, str) and "diff -u" in body, (
+        "the `parity` step has no `run:` body carrying the gate's `diff -u` — the "
+        "step cannot be executed, so this guard would prove nothing"
+    )
+    for name in ("pyproject.toml", "uv.lock", "requirements.txt"):
+        shutil.copy(ROOT / name, tmp_path / name)
+    script = body.replace("/tmp/", f"{tmp_path}/")
+
+    def _run_gate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=_PARITY_TIMEOUT_S * 3,
+        )
+
+    clean = _run_gate()
+    assert clean.returncode == 0, (
+        "the gate fails on the COMMITTED files, before any drift is introduced — "
+        "so its red can no longer be read as 'the requirement file drifted':\n"
+        f"{clean.stdout[-2000:]}\n{clean.stderr[-2000:]}"
+    )
+    committed = tmp_path / "requirements.txt"
+    original = committed.read_text(encoding="utf-8")
+    drifted = original.replace("exceptiongroup==1.3.2", "exceptiongroup==1.3.1")
+    assert drifted != original, (
+        "the drift this test introduces (`exceptiongroup` 1.3.2 -> 1.3.1) no "
+        "longer changes requirements.txt — the fixture, not the gate, is stale"
+    )
+    committed.write_text(drifted, encoding="utf-8")
+    red = _run_gate()
+    assert red.returncode != 0, (
+        "the gate PASSES on a `requirements.txt` that is not the export of "
+        "`uv.lock` — the step is INERT, so a drifted generated file reaches the "
+        "hosted deploy green (#15312's exact shape)"
     )
 
 
@@ -12506,15 +12578,18 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
         ),
         pytest.param(
             # The trailing `\\` is what BINDS the hash to the pin. Pip IGNORES a
-            # detached `--hash=` line ("has --hash but no requirement") and then
-            # aborts in `--require-hashes` mode, which this fully-hashed file
-            # trips — so dropping it is a SEMANTIC change, not cosmetic style.
+            # detached `--hash=` line ("has --hash but no requirement, and will be
+            # ignored"), and no install path here passes `--require-hashes`
+            # (`Dockerfile.hosted:17` is a plain `-r requirements.txt`), so the
+            # hash is DROPPED and the image installs unverified — a SEMANTIC
+            # change, not cosmetic style (#15312 round 4: the abort this used to
+            # claim does not happen).
             "aaa==1.0.0\n    --hash=sha256:11\n",
             "aaa==1.0.0 \\\n    --hash=sha256:11\n",
             "requirements.txt=(1.0.0 hashes=[])",
             "the continuation backslash dropped: the hash line DETACHES from its "
-            "requirement, pip ignores it and the install aborts under "
-            "`--require-hashes` — the gate reds on it",
+            "requirement, pip drops the hash and the artifact installs "
+            "UNVERIFIED — the gate reds on it",
             id="continuation-backslash-dropped-is-drift",
         ),
         pytest.param(
