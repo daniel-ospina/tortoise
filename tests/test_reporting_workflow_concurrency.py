@@ -175,6 +175,14 @@ UNFILTERED_PUSH_OK = {
         "push is starved (see MERGED_TREE_GUARD)"
     ),
     "publish-pypi.yml": "the push arm is a TAG (`v*`), and GitHub does not evaluate `paths` for tag pushes",
+    "security.yml": (
+        "a secret scanner cannot take a path filter: ANY merged tree can carry a "
+        "credential, in a doc, a fixture, or a generated file, and the file that "
+        "carries it is exactly the one a `paths:` list would be written to exclude. "
+        "The scan STEP is range-scoped to the pushed commits and costs ~1 s; the job "
+        "is ~1 min, dominated by the `fetch-depth: 0` clone it needs. That is what the "
+        "whole-tree question costs on every push (#15251)"
+    ),
 }
 
 # The guard that keeps a lint-red MAIN from reddening every PR's merge ref
@@ -243,6 +251,15 @@ PER_UNIT_GROUP_OK = {
         "the JOB is skipped before a runner is allocated for ALL internal "
         "traffic (its `if:` excludes the owner and the queue's own batch PRs), "
         "so the only fan-out is external `opened` events — one per unit."
+    ),
+    "security.yml": (
+        "the bound is the TRIGGER, not a cap: the `sha` key applies only to "
+        "non-PR events (the `pull_request` arm resolves to a per-PR constant and "
+        "is superseded by `cancel-in-progress`), and for `push` the unit IS the "
+        "pushed commit — one run per push to `main`, each of which is work that "
+        "must run, because a push scans only its own `before..sha` range and a "
+        "replaced run's commits are then scanned by nothing. Fanning out is the "
+        "CORRECT outcome here; a constant group was the silent-drop bug."
     ),
 }
 
@@ -458,7 +475,13 @@ def test_every_workflow_declares_a_concurrency_block(path: Path) -> None:
     )
 
 
-_PER_UNIT_TOKENS = ("comment.id", "issue.number", "pull_request.number", "run_id")
+#: `sha` is here because #15287 introduced the first PR-EVENT workflow keyed on the COMMIT: a push
+#: run scans only its own `before..sha` range, so two pushes to `main` MUST NOT share a group (a
+#: replaced run's commits are then scanned by nothing, silently). Adding the token is what makes
+#: that shape visible to this rule at all — without it the guard returned early and the first
+#: workflow to take the shape was ungraded. `main-lint.yml` also keys on `sha` but takes no
+#: per-event trigger, so it is not examined here.
+_PER_UNIT_TOKENS = ("comment.id", "issue.number", "pull_request.number", "run_id", "sha")
 _PER_EVENT_TRIGGERS = {"issues", "issue_comment", "pull_request", "pull_request_target"}
 
 # The ONE expression `finding-provenance`'s concurrency group may resolve through

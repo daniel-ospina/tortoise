@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -295,3 +296,124 @@ def test_client_gate_and_allowlists_derive_their_module_set():
         assert module not in verify, (
             f"verify_client.sh Gate 0 hard-codes {module} — derive the allowlist instead"
         )
+
+
+# ⛔ THE PROTOCOL PIN'S LITERAL LIVES ONCE PER DIST — in the requirement line, where a
+# dependency tool updates it (#15310). These files DESCRIBE the pin to a human or to
+# another automation, so a literal restated here is a copy NO tool updates: the
+# bump that moved the pin left FOUR stale prose copies, each stating a version a dist
+# no longer pinned — `client/README.md`, `docs/client-server-split.md` §4,
+# `docs/architecture/11609-STRUCTURAL-BLOCKERS.md`, and `tortoise/mcp_client.py:973`
+# (`fastmcp-slim==3.4.6`) — plus a stale CITATION in `.github/dependabot.yml`, which
+# pointed at a comment that no longer said what it quoted (that one this guard cannot
+# see; it scans literals). `CHANGELOG.md` and `docs/plans/*` are deliberately NOT in
+# the scan set — but NOT because they are all historical: a changelog entry legitimately
+# NAMES versions ("bumped `fastmcp` from A to B"), which is a record of a change, not a
+# restatement of the current pin, and scanning for a literal cannot tell the two apart.
+# The exception that proves the rule is a `[Unreleased]` bullet asserting the CURRENT
+# tree's pin as policy — one such sentence existed in `CHANGELOG.md`'s thin-client entry
+# and was hand-corrected in this PR (#15310), because no scan covers it.
+#
+# `tortoise/mcp_client.py` is in the scan set because it was the REAL MISS: it is the
+# module this guard's rationale is about, and it is the one file the first cut of this
+# guard could not see, so its stale copy survived into this branch and had to be fixed
+# by hand (`fc524ff`). A scan set that omits the highest-consequence home is the
+# omission the guard exists to prevent.
+_PIN_PROSE_HOMES = (
+    ".github/dependabot.yml",
+    "client/README.md",
+    "docs/architecture/11609-STRUCTURAL-BLOCKERS.md",
+    "docs/client-server-split.md",
+    "tortoise/mcp_client.py",
+)
+_PIN_REQUIREMENT = "client/pyproject.toml"
+# `fastmcp==X.Y.Z`, `fastmcp-slim==X.Y.Z`, `fastmcp-slim[client]==X.Y.Z`. The `==` is
+# what makes a match a RESTATEMENT OF THE PIN rather than prose naming a version
+# ("fastmcp 3.x", which these same docs legitimately use for a measurement).
+_PIN_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[client\])?==\d+\.\d+\.\d+")
+
+
+def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose():
+    """A prose copy of the pin is a copy no dependency tool updates (#15310).
+
+    RED before this change at FOUR prose homes — the requirement line is the only
+    place the literal may appear, and each of these carried a `fastmcp…==X.Y.Z`
+    literal that no dependency tool would ever have updated (measured with this
+    guard's own `_PIN_LITERAL` against the base, `origin/main`). **Two of the four
+    were already false at base; two were true at base and go stale on the next bump:**
+
+    * `docs/architecture/11609-STRUCTURAL-BLOCKERS.md:109` — **already stale**: it
+      cited the engine's pin as `fastmcp==3.4.10` while base's root `pyproject.toml`
+      pinned `fastmcp==4.2.6`;
+    * `tortoise/mcp_client.py:973` — **already stale**: it said the client dist pins
+      `fastmcp-slim==3.4.6` while base pinned `==3.4.10`. Fixed by hand in `fc524ff`,
+      and this is why the file is in the scan set — it was the highest-consequence
+      home and the first cut of this guard could not see it;
+    * `client/README.md:185-190` §Version coupling — **true at base, and the one that
+      carries a CLAIM as well as a literal**: it quoted both live pins
+      (`fastmcp-slim[client]==3.4.10`, `fastmcp==4.2.6`) inside a sentence asserting the
+      two are "deliberately NOT identical". So it fails twice over — the literal goes
+      stale on a bump, and the sentence's assertion is falsified OUTRIGHT the moment the
+      client moves to `4.2.6`. A scan for the literal alone would leave that claim
+      unchecked, which is why this home had to change in this PR and not on a later one;
+    * `docs/client-server-split.md` §4 — **true at base**, same shape: the dependency
+      inventory's `fastmcp-slim[client]==3.4.10` row.
+
+    ⛔ "Already stale" is not the same as "the real ones". A copy that is still correct
+    at base is exactly what a reader trusts, and the README case shows the harder half:
+    some of these passages assert a RELATION between the pins, not just a version, so a
+    literal scan finds them and still cannot tell you the relation stopped holding.
+
+    ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
+    stale *citation* — text that points at a comment which no longer says what was
+    quoted — a restatement that omits `==` ("pins `fastmcp-slim[client]` 4.2.6"), and
+    a restatement in any file outside `_PIN_PROSE_HOMES`. The first was real in this
+    change's history (`.github/dependabot.yml` quoted a comment the bump had rewritten)
+    and is still uncaught, because a literal scan cannot see a citation. The third was
+    also real, in `tortoise/mcp_client.py:973` — that file is now IN the scan set for
+    exactly that reason. The residual is therefore any file outside
+    `_PIN_PROSE_HOMES`, INCLUDING files this change touched (`CHANGELOG.md` is one) and
+    this test file's own comments, which carry the literal as an example — not "files
+    nobody has needed to touch yet". The scan set is what the rule covers; it is not
+    proof the tree is free of copies.
+
+    The rule those files must state instead is version-free and NOT an equality
+    claim: each dist owns its pin in its own `pyproject.toml`, and the two are not
+    required to match (#15311 reversed the "lockstep" reading; #15310 is the
+    batch that re-matched them). Naming a version — or asserting the pins are
+    equal — is what keeps going stale across the next bump.
+    """
+    text = (REPO_ROOT / _PIN_REQUIREMENT).read_text(encoding="utf-8")
+    declared = tomllib.loads(text).get("project", {}).get("dependencies") or []
+    required = [hit for dep in declared for hit in _PIN_LITERAL.findall(dep)]
+    assert required, (
+        f"{_PIN_REQUIREMENT} declares no `fastmcp…==X.Y.Z` requirement — this guard "
+        "would be vacuous, and the client dist would ship with no protocol pin at all"
+    )
+    # ⛔ Compare the PARSED requirement against the RAW file, never the SHAPE of a line.
+    # The invariant is "the literal appears only in `[project].dependencies`"; asserting
+    # that its line starts with a quote instead would RED a legitimate reformatting of
+    # the array (one line rather than one-per-line) and report it as a prose copy that
+    # does not exist — a false red with a false diagnosis, which is worse than no guard.
+    seen = [hit for line in text.splitlines() for hit in _PIN_LITERAL.findall(line)]
+    stray = list(seen)
+    for hit in required:
+        stray.remove(hit)
+    assert not stray, (
+        f"{_PIN_REQUIREMENT} restates the pin outside `[project].dependencies`: "
+        f"{stray}. A copy in a comment is never updated by a dependency tool, so the "
+        "next bump leaves a false statement in the tree (#15310)"
+    )
+
+    restated = [
+        f"{rel}:{n}: {line.strip()}"
+        for rel in _PIN_PROSE_HOMES
+        for n, line in enumerate(
+            (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines(), 1)
+        if _PIN_LITERAL.search(line)
+    ]
+    assert not restated, (
+        "the protocol pin is restated in prose, where no dependency tool updates it — "
+        "state the rule version-free (each dist owns its pin; the two need not match) "
+        "and point at the requirement line instead (#15310):\n  " + "\n  ".join(restated)
+    )

@@ -125,6 +125,17 @@ output/functionality."*
 free to change. A test that constrains *how* something is built is not coverage — it is a second, worse copy
 of the design, and it fails whenever the design legitimately improves.
 
+**If you were dispatched because a check went red, classify the test before repairing it.** The one question:
+*what would I have to change to make this pass?* If the answer is **product code**, ask the second half:
+*would a better implementation of the same behaviour redden this test?* If yes, it is a shape-pin — delete or
+collapse it (see below), and never revert the improvement to satisfy it. If no — the assertion names an output
+or a behaviour that is genuinely wrong — it is a real product test: fix the code. If the answer is not product
+code — a doc, a citation or a similar artifact-about-the-product (see the bullet below for its carve-out: a
+manifest row or registry entry counts only where it restates documentation, so the MCP/SDK surface baseline is
+**Keep**) — the test is measuring the artifact *about* the product, not the product: **delete it**, and say so
+in the PR body. If you are unsure, do not re-pin: take the measurement and read `docs/ONTOLOGY.md` first (both
+bullets below), then delete or keep, and say which and why in the PR body.
+
 - **One test per functionality, at the largest sensible grain.** Ten granular tests describing one behaviour
   are worse than one test asserting it: each facet is a design assertion, and any of them can red for a
   reason that is not a defect.
@@ -137,6 +148,16 @@ of the design, and it fails whenever the design legitimately improves.
 - **Delete or collapse:** shape-pinning (key order, log wording, mock call counts, helper signatures),
   several granular tests for one behaviour (**collapse into one**), tests that exist only to satisfy another
   gate, and fixtures encoding the output of a known defect.
+- **Measuring the artifact is not measuring the product — delete it.** A test that reads a doc, a citation, a
+  line number, a manifest row, a registration, a word count or a line allowlist reddens on any unrelated
+  commit, so its only repair is extending it: that is the re-pin treadmill. Delete it. Where a comment or a
+  citation must point at a doc, cite the **document and section heading** (`docs/ONTOLOGY.md`,
+  `docs/architecture/STORAGE-ARCHITECTURE.md`) — never a line number or row ordinal — and ⛔ do not write a
+  test that asserts a heading or a row exists: that is the same treadmill one grain coarser (#15350). A
+  manifest row or a registry entry counts here **only where it restates documentation**; the MCP/SDK surface
+  baseline (`config/surface-manifest.yml`, tool-registry membership) is a customer contract surface, so it is
+  **Keep**, not an artifact. Nothing on the **Keep** list becomes deletable because of this bullet: *delete
+  what measures the documentation, keep what measures the product.*
 - ⛔ **Never delete coverage to make CI green** — that is the opposite failure, and it ships bugs.
 - **Measure before deleting.** Report **per-file wall time**, not a test count; a 900 s file and a 0.2 s file
   are both "one file", and any stale cost figure must be re-measured rather than quoted.
@@ -148,6 +169,11 @@ of the design, and it fails whenever the design legitimately improves.
 
 Source of truth: agent-infra PR #4318 (the same rule is in `AGENTS.md` and `templates/AGENTS.base.md`).
 Tracking issue for the cleanup this enables: tortoise #14948.
+
+**Measured cost of getting this wrong:** in one 60-PR window, **17 merges were citation re-pins** — more than
+Dependabot (13) (the count is in tortoise #15323). `tests/test_docs_citation_refs.py` (806 lines) read every
+cited file at every cited line, so any inserted line reddened it and the only repair was re-pointing the
+numbers; it was deleted in **#15330** (`+0 −818`), with the doc-pin family following in **#15350**.
 
 ---
 

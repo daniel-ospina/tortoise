@@ -249,6 +249,9 @@ def compute_status(
     in_grace: bool,
     kill_switch_off: bool,
     eligible_orgs: set[str] | None = None,
+    census_certified: bool = False,
+    prior_census: set[str] | None = None,
+    carried_departed: set[str] | None = None,
 ) -> dict[str, Any]:
     """Pure staleness computation. Returns the watcher's decision surface.
 
@@ -266,7 +269,9 @@ def compute_status(
     guard). ``ok``, ``stamp_missing`` (archives exist but no state object),
     ``backup_set_missing`` (team state exists, the R2 prefix exists, and a
     CONFIRMED listing found no default manifest — an absence, never an age;
-    #2374/#9938), ``not_eligible`` (org the sweep will not back up — #3658).
+    #2374/#9938), ``not_eligible`` (org the sweep will not back up — #3658),
+    ``departed`` (the R2 prefix survives, but the org has NO row in a CERTIFIED
+    census — #15104; a COUNTED, DISCLOSED class that is never asserted stale).
     ``unknown`` when R2 is unreachable with no last-known-good (fresh boot —
     honest silence).
 
@@ -307,6 +312,9 @@ def compute_status(
     measured age <= threshold,  ``ok``                     ``ok``
       state PRESENT
     org the sweep skips         ``not_eligible``           (key omitted)
+    R2 prefix present, org      ``departed`` — counted     (key omitted: the
+      absent from a CERTIFIED     and disclosed, NEVER       org's row is
+      census (#15104)             asserted stale             gone)
     ==========================  =========================  ================
 
     ``eligible_orgs`` is the sweep's eligibility set
@@ -318,6 +326,129 @@ def compute_status(
     genuine missing backup is un-triageable (#3658). ``None`` means the
     gate is off (legacy all-org sweep, or an unconfirmed read) — the
     pre-#3658 behaviour, byte-for-byte.
+
+    ``census_certified`` says the ``orgs`` list is a CERTIFIED-COMPLETE census
+    (#14984: ``_certified_org_rows`` certifies or raises; ``_poll_inner`` passes
+    ``True`` only when the provider ANSWERED this poll). It gates the
+    ``departed`` class, and it ALSO re-scopes the ``not_eligible`` arm for ids the
+    census does not name (the ``not (census_certified and org not in orgs_set)``
+    clause below) — so a caller that opts in loses ``not_eligible`` for R2-only
+    ids and their ``eligible_orgs`` gate no longer scopes them. It defaults to
+    ``False`` so every caller that does not vouch for its census keeps the
+    pre-#15104 behaviour
+    byte-for-byte: an UNCERTIFIED census must never be able to declare an org
+    departed, because the one outcome #15104 forbids is a truncated census
+    silencing a live org's DR alarm (fail open toward ALERTING).
+
+    ``prior_census`` is the PREVIOUS certified census, and it is the second half
+    of that same guarantee: ``None`` (fresh boot — no certified read yet), an
+    EMPTY census, or a census that still CONTAINS the org means the absence is
+    ONE reading, so the org keeps today's asserted label and only a SECOND
+    consecutive certified absence produces ``departed``. ⚠️ Like
+    ``carried_departed`` this is CALLER-SUPPLIED: the function refuses an empty
+    register (``None`` and ``set()`` are treated identically) but it cannot know
+    whether a NON-EMPTY register was ever certified, so a second caller must pass
+    one it can vouch for. That is what preserves
+    ``test_watcher_universe_shrink_keeps_an_org_that_still_has_archives``: a
+    single short census read (the documented PostgREST ``db-max-rows``
+    fail-open class, i.e. exactly the residual #14984 does not certify away)
+    cannot resolve a real incident for an org whose data is present. Same
+    reasoning as `ALERT_RECOVERY_STREAKS=2`: one reading never closes a DR
+    alarm. The cost is one extra asserted poll after a departure, and it is paid
+    in the fail-OPEN direction.
+
+    ⚠️ THE RESTART COST, stated with its dependency rather than left to be
+    discovered: the memory (`_last_departed`) is IN-PROCESS, so a restart
+    re-asserts the cohort until two certified polls have run.
+
+    WHAT THE GRACE WINDOW DOES COVER — the WATCHER's own filings only.
+    `_drive_alerts` is skipped while the watcher is `in_grace`, and
+    `watcher_grace_min` (default 120) exceeds two `watcher_poll_seconds`
+    (default 600), so the watcher re-files nothing inside that window. That is a
+    CONFIGURATION invariant, not a guarantee — but ⚠️ the lever is NOT "two poll
+    intervals", and picking that number reproduces nothing. The class is CERTIFIED
+    on the SECOND poll, so on a healthy census only the FIRST poll (which lands
+    60 s after boot — `WatcherThread._loop`'s wait) ever publishes the cohort
+    `stale`. The comparison is `elapsed < grace_min * 60`, and `_start_time` is set
+    in `__init__` BEFORE that 60 s wait, so `elapsed` at the first poll is >= 60 s
+    and never below it: `0` and `1` both leave the poll outside the window and
+    `>= 2` covers it (measured: 0 files, 1 files, 2 does not). Keep the default
+    (120) well above that. During a census OUTAGE the cohort stays asserted for the
+    whole outage, so there any grace shorter than the outage files it once (the
+    sentinel is deleted on resolve, so the re-file is a new issue set).
+
+    ⛔ WHAT IT DOES NOT COVER (#15104 review P2): the DR DRIVER. `registry-cron.sh`
+    is a SEPARATE hourly process whose `POOL_STALE` leg is app-independent and
+    MEASURES every prefix's archive age itself — it consults the labels this
+    watcher PUBLISHES only as EXCLUSIONS (`org_departed` removes an org from the
+    stale count, `org_in_scope` from the eligible one), never as assertions, and
+    it does not read the watcher's grace state. And it could not consult
+    `in_grace` even if it tried: `compute_status`
+    keeps it in its return dict, but `hosted_api.backups_status` does not forward
+    it to `/v1/internal/backups/status` and the `ops/watcher-heartbeat.json` upload
+    omits it, so it never reaches a reader.
+
+    ⛔ THE GRACE WINDOW IS THEREFORE NEITHER THE CAUSE NOR THE BOUND. The label the
+    driver acts on is `departed`, which the two-reading hysteresis (`prior_census`
+    / `_prev_poll_census`) produces on the SECOND certified poll, independently of
+    `in_grace`. `_last_status` is assigned outside the grace gate, so the watcher
+    keeps publishing during grace — and for the first post-restart poll the label
+    it publishes is `stale`. THAT is the exposure: about one poll interval
+    (default 600 s) per restart, out of a 3600 s driver period. A driver run
+    landing in it asserts the whole departed cohort, files a `POOL_STALE` incident
+    and reds the job — the outcome this change exists to de-assert — and clears
+    only after `BACKUP_POOL_RESOLVE_STREAK` consecutive fresh runs. Raising the
+    grace window does NOT remove this arm: the `org_departed` EXCLUSION is ABSENT
+    until the hysteresis flips, and a missing label is indistinguishable from
+    "not departed" to a leg that measures ages rather than trusting labels.
+
+    ⚠️ THE EXACT RULE, stated once so no reader over-reads ``census_certified``:
+
+    * a degraded / unconfirmed / empty / foreign read never CREATES a departure —
+      ``departures_credible`` is false, so no new ``departed`` key appears and the
+      prefix is asserted;
+    * a degraded read DOES CARRY a departure forward — ``carried_departed`` is the
+      last set certified on a credible poll, and a member of it stays ``departed``.
+      That is the deliberate asymmetry: a departure is a CONTROL-PLANE fact, so an
+      unreadable read is not evidence that revokes it, while re-deriving an AGE
+      claim for the cohort would file a per-tenant STALE for each member and close
+      them again on the next certified poll (~63 filed issues and 63 closes per
+      blip in the production default configuration — exactly the churn #15104
+      exists to remove).
+      ⚠️ The window this buys: an org that RETURNS to the census during a long
+      census outage keeps ``departed`` (and is therefore not asserted) only until
+      a **certified census NAMES it** — a poll does NOT have to be fully credible
+      to revoke the carry (``not (census_certified and org in orgs_set)``), so a
+      returning org re-asserts on the first poll that reads AND certifies the
+      census, not on the first fully credible one — and the revocation is DURABLE:
+      ``_poll_inner`` subtracts it from ``_last_departed`` on that poll, so a later
+      blind read cannot re-depart it. An earlier version bound this to
+      ``prior_census`` instead, and that was measured to be ONE POLL too weak (the
+      register is overwritten by any answered census that merely omits the org).
+      Bounded by the outage, and disclosed — the class is counted on the driver's
+      verdict line and named in its own log line — so it is visible, not silent.
+
+    The carry covers BOTH degraded shapes, and that must stay true: an
+    unconfirmed CENSUS leaves an R2-only id in ``orgs`` (the last-known surface),
+    while an unreadable R2 READ substitutes the census for ``r2_orgs`` and would
+    drop an R2-only id from the walk entirely — so this function adds
+    ``carried_departed`` back into the walk on that shape (#15104 review F2). A
+    runbook that promised the carry without it was promising a label the code
+    could not render, on the routine fault (#8422) most likely to co-occur.
+
+    ``carried_departed`` is that carried set; ``None``/empty on a fresh boot, when
+    nothing has ever been certified. ``_poll_inner`` advances it ONLY from a poll
+    whose ``departed_credible`` came back true — so the memory cannot be advanced
+    by a read that could not support a claim — and SUBTRACTS any org a certified
+    census names, which is what makes the revocation durable rather than a
+    one-poll suppression of the label.
+
+    ⚠️ That durability is CALLER-SUPPLIED, not self-enforcing: this function
+    enforces only the in-poll yield, and it trusts the ``carried_departed`` it is
+    handed. A direct caller that passes a memory containing an org the same poll's
+    certified census names would publish that org ``departed``. There is exactly
+    one caller (``_poll_inner``, which prunes); a second one would have to prune
+    too, and must not read this docstring as a guarantee it gets for free.
     """
     result: dict[str, Any] = {
         "per_team": {},
@@ -333,11 +464,145 @@ def compute_status(
         result["unknown"] = True
         return result
     if not r2_ok:
-        # Degraded from known-good: evaluate from the cached surface.
-        r2_orgs = list(orgs)
+        # Degraded from known-good: evaluate from the cached surface. For an
+        # R2-ONLY id the only surface this process holds is the CERTIFIED departed
+        # memory, so the substitution carries it forward here (#15104 review F2).
+        # Without it the whole departed cohort is not WALKED at all, so the carry
+        # below can never render: `departed` reads empty, `departed_carried` reads
+        # False, and the driver re-asserts every departed prefix — the
+        # unsatisfiable alarm this class exists to remove — on each watcher-side
+        # R2 blip (#8422's routine fault), with no `CARRIED` line to explain it.
+        # ⚠️ This supplies the POPULATION only. `departures_credible` already
+        # requires `r2_ok`, so nothing here can CREATE a departure off a memory.
+        r2_orgs = list(orgs) + sorted(set(carried_departed or ()) - set(orgs))
 
+    # Materialised ONCE: the census is also the membership test for the #15104
+    # departed class below, and `orgs` arrives as a list.
+    orgs_set = set(orgs)
+    # #15104: a departure claim needs a census this poll can actually VOUCH for,
+    # and "certified" alone does not say that. Two shapes certify and still
+    # describe nothing this pool can be compared against, and BOTH must fall
+    # back to today's asserted labels (fail open toward ALERTING):
+    #   * an EMPTY census — a fresh deployment and a permission/filter fault that
+    #     returns no rows are INDISTINGUISHABLE, and treating it as "every org
+    #     departed" would resolve the whole DR surface off one broken read;
+    #   * a census sharing NO id with the pool — it describes some other
+    #     population (a foreign/wrong-dialect read), so "absent from it" is not
+    #     evidence about these prefixes.
+    # This is `_eligible_set`'s credibility test applied to the same decision.
+    # ⚠️ RESIDUAL it carries, stated as MEASURED rather than as the direction it
+    # points: a pool in which EVERY prefix belongs to a departed org (live orgs
+    # exist but own no prefix) has no census∩pool overlap, so no departure is ever
+    # CERTIFIED. On a COLD process that means no departure is declared at all and
+    # the pool reads permanently stale (red — the fail-open side the runbook
+    # names). On a WARM process that certified the cohort earlier the carry path
+    # keeps it `departed` — a non-comparable read is not evidence that revokes a
+    # control-plane fact, and re-deriving ages across one is the churn this memory
+    # exists to prevent — so an all-departed pool CAN read measured-fresh. What
+    # catches a fleet disappearing is `ENUM_DELTA`, still the mass-deletion alarm:
+    # a documented dependency, not a side note.
+    r2_orgs_set = set(r2_orgs)
+    # `r2_ok` is part of the certificate for a different reason than the census
+    # one: on a DEGRADED poll this function substitutes the census for `r2_orgs`
+    # (see the substitution above), so the pool is not the listing being read and
+    # an absence here is not evidence that anything departed. Without this clause
+    # a degraded poll would certify an EMPTY departed set and wipe the memory
+    # `_poll_inner` carries. (That substitution now also re-adds
+    # `carried_departed`, so an R2-only id IS walked on that poll — which is why
+    # the justification is "cannot certify a POPULATION", not "cannot be seen".)
+    # NOTE: the overlap test SUBSUMES the empty-census case for the CURRENT
+    # census (an empty census cannot intersect a pool), so there is deliberately
+    # no separate `orgs_set` conjunct — one guard, one thing to test, and a
+    # reviewer cannot mistake a dead clause for a second line of defence.
+    # ⛔ `prior_census` is the OTHER register and the overlap test does NOT cover
+    # it: this test is TESTED for truthiness, never for `is not None`. An empty
+    # previous census carries no id, so `org not in prior_census` below is true
+    # for EVERY org and a departure would be declared on the FIRST absence —
+    # exactly the one-reading resolution the two-absence rule at the top of this
+    # docstring forbids. `None` and `set()` must mean the same thing here, because
+    # an empty read is indistinguishable from a broken one (the same reason the
+    # current census is refused above).
+    departures_credible = bool(
+        census_certified and r2_ok and prior_census
+        and (orgs_set & r2_orgs_set)
+    )
+    departed_ids: set[str] = set()
     for org in sorted(set(orgs + r2_orgs)):
-        if eligible_orgs is not None and org not in eligible_orgs:
+        # #15104 (Decision 1B): the DEPARTED class. An id with an R2 prefix that
+        # no certified census row names is not a freshness reading at all: the
+        # sweep only ever archives orgs it enumerates, so nothing will write that
+        # prefix again and its age grows for ever BY CONSTRUCTION. Asserting it
+        # stale files an alarm that can never resolve (measured 2026-12-04: 63 of
+        # 94 prefixes — 82% of the 77 asserted-stale set).
+        #
+        # Checked BEFORE the eligibility gate on purpose: a departed org is
+        # absent from the eligible census too (a filtered read of the SAME rows),
+        # so the #3658 arm would otherwise claim it as ``not_eligible`` and hide
+        # the real cause. This is DISCLOSURE, not reclamation — the archives are
+        # still there, nothing is deleted, and the erasure obligation Decision
+        # 1(A) asks for stays visibly owed (``docs/retention-and-deletion.md``).
+        # ``census_certified`` is what makes "absent" mean ABSENT: on an
+        # unconfirmed read ``orgs`` is the last-known surface, not a census, and
+        # the label would be a fabricated departure (#14984). ``prior_census``
+        # adds the SECOND reading: a departure seen the very first time we look
+        # is a short read until proven otherwise, and resolving a live org's DR
+        # alarm off one reading is the single outcome #15104 forbids. So the
+        # class needs TWO consecutive certified absences — the same "one reading
+        # never closes a DR alarm" rule `ALERT_RECOVERY_STREAKS` enforces on the
+        # consumer side.
+        # #15104 review P1: NOT revoking a certified departure off an
+        # uncertifiable read. Without the carry, every census blip re-derives an
+        # AGE claim for the whole departed cohort (they are still `per_team`
+        # keys, so they arrive here as `orgs`), the watcher OPENS a per-tenant
+        # STALE for each of them, and a certified poll two later closes them
+        # again — with the production default (`BACKUP_TEAM_SWEEP_ENABLED=false`,
+        # no eligibility gate) one blip is ~63 filed issues plus 63 closes. That
+        # is the churn #15104 exists to remove, reintroduced by the fix itself.
+        # A departure is a CONTROL-PLANE fact: an unreadable read is not evidence
+        # that revokes it, so the last certified classification stands until a
+        # credible census contradicts it.
+        # ⛔ THE CARRY MUST YIELD TO A CERTIFIED CENSUS THAT NAMES THE ORG.
+        # On a degraded R2 poll this function substitutes the census for
+        # `r2_orgs`, so `org in r2_orgs_set` is true for EVERY census org and
+        # `departures_credible` is false (`r2_ok`) — without the last clause a
+        # LIVE org the census explicitly names would be labelled `departed` off a
+        # carried memory for as long as the R2 read kept failing, silently
+        # resolving its per-tenant kinds AND dropping its per-graph keys. That is
+        # the silencing direction #15104 forbids, and the revocation evidence was
+        # in hand: the census was read, certified, and says the org is alive.
+        # ⛔ AND THE REVOCATION MUST OUTLIVE THIS POLL. The naming clause above
+        # only yields the carry for THAT poll; if the memory kept the org, the
+        # next unreadable poll re-departs a live org off a blind read.
+        # `_poll_inner` therefore SUBTRACTS any org a certified census names — the
+        # memory owns the durable record, and it is the only thing that can: an
+        # earlier `prior_census` conjunct was measured to be insufficient, because
+        # that register is overwritten by ANY answered overlapping census
+        # (including a non-credible one), so a single later census that merely
+        # OMITS the org erases the naming evidence and the blip after it re-departs
+        # the org on less evidence than the poll before it. See the sequence in
+        # `_poll_inner`'s memory comment. One owner, tested by
+        # `test_watcher_a_certified_census_revokes_the_carry_permanently`.
+        is_departed = org in r2_orgs_set and (
+            (departures_credible
+             and org not in orgs_set and org not in prior_census)
+            or (not departures_credible
+                and carried_departed is not None
+                and org in carried_departed
+                and not (census_certified and org in orgs_set))
+        )
+        if is_departed:
+            result["per_team"][org] = "departed"
+            departed_ids.add(org)
+            continue
+        if (eligible_orgs is not None and org not in eligible_orgs
+                # #15104 review P1: with the #3658 gate WIRED, an org absent from
+                # the census is absent from the eligible set too (a filtered read
+                # of the SAME rows), so this arm would claim it as `not_eligible`
+                # and resolve its alarm on the FIRST absence — defeating the
+                # two-reading rule above. An R2-only id under a CERTIFIED census
+                # is not out of scope; it falls through to the age classification
+                # and stays asserted until the departure is certified.
+                and not (census_certified and org not in orgs_set)):
             # #3658: the sweep never archives a non-eligible org, so it can
             # never be a "never backed up" GAP. Classify it separately and
             # open no DR incident for it — otherwise `never` (and the whole
@@ -414,6 +679,18 @@ def compute_status(
 
     if not orgs and not r2_orgs:
         result["no_teams"] = True
+
+    # #15104: the departed population, published so the per-graph surface can
+    # skip it exactly as it skips `not_eligible` (no key ⇒ the universe-shrink
+    # resolves its custom-graph incidents, which for a deleted org is correct).
+    result["departed"] = sorted(departed_ids)
+    # Provenance, published rather than inferred: `departures_credible` says this
+    # poll CERTIFIED the population (so it may become the carried memory), and
+    # `departed_carried` says these keys were carried from an earlier certified
+    # poll because this read could not support a claim. A driver/operator can
+    # therefore tell "measured gone" from "known gone, this read was blind".
+    result["departed_credible"] = departures_credible
+    result["departed_carried"] = bool(departed_ids) and not departures_credible
 
     for org in state_orgs:
         if org not in r2_orgs:
@@ -504,6 +781,28 @@ class BackupWatcher:
         # poll recovered the shrink set would no longer contain that org —
         # stranding its incidents open forever.
         self._last_confirmed_per_team: set[str] = set()
+        # #15104: the PREVIOUS poll's certified census, the reference that makes
+        # ``departed`` a TWO-READING claim (see `compute_status`'s
+        # ``prior_census``). ``None`` until a certified census has actually been
+        # read — a fresh boot is not evidence that anything departed, so the
+        # class does not appear at all on the first poll and every prefix keeps
+        # today's asserted label for that one poll. Named for the POLL, not for
+        # `_last_confirmed_census` (same word, different poll — that one is THIS
+        # poll's census).
+        self._prev_poll_census: set[str] | None = None
+        # #15104: the DEPARTED population, held in its own field rather than
+        # round-tripped through `_last_status["per_team"]`. That surface is a
+        # PUBLICATION, not a memory: every poll rebuilds it, and a fresh-boot
+        # degraded read short-circuits it to `{"unknown": True}` BEFORE any class
+        # is computed — so a class keyed only there would be lost exactly when the
+        # carry is needed. Advanced ONLY by a poll that certified the population
+        # (`departed_credible`), and REVOKED by the pruning pass below on any
+        # certified census that names an org — the memory is the single owner of
+        # the durable revocation. (An earlier cut bound it to `prior_census`
+        # instead and had no pruning pass; that was measured ONE POLL too weak,
+        # because the register is overwritten by any answered census that merely
+        # omits the org. The sequence is in the pruning pass's comment.)
+        self._last_departed: set[str] = set()
         # #3658 review (cycle 8): the eligibility CREDIBILITY reference — the
         # last CONFIRMED PURE CENSUS. Not `per_team` (which is `census ∪
         # r2_orgs`): on an unconfirmed census the fallback `orgs` IS the previous
@@ -747,10 +1046,30 @@ class BackupWatcher:
             logger.warning("team enumeration failed (using last-known census): %s", exc)
             raw_orgs = None
         census_confirmed = raw_orgs is not None
+        # #15104: the reference for the DEPARTED class — the PREVIOUS certified
+        # census, captured BEFORE this poll's read replaces it. `None` means no
+        # certified census has been seen yet (fresh boot, or every read so far
+        # failed), which is NOT evidence that anything departed: the class then
+        # does not appear at all and every prefix keeps today's asserted label.
+        # Combined with `census_certified` this makes "departed" a TWO-READING
+        # claim, so one short census read can never resolve a live org's alarm.
+        prior_census = self._prev_poll_census
+        # #15104 review P1: the DEPARTED memory, so an uncertifiable read carries
+        # a certified departure forward instead of re-deriving an age claim for it
+        # (and re-filing a per-tenant STALE per org, per blip).
+        carried_departed = set(self._last_departed)
         if raw_orgs is None:
             orgs = list(self._last_status.get("per_team", {}).keys())
         else:
             orgs = list(raw_orgs)
+            # #15104 review P1: advance the hysteresis reference ONLY from a
+            # census that could support a departure claim at all — non-empty and
+            # sharing an id with the pool. Otherwise a single answered-but-empty
+            # (or foreign) read would become the reference, and the NEXT poll
+            # would read a normal census as "absent twice" and depart a live org
+            # on its first real absence.
+            if orgs and (set(orgs) & set(r2_orgs)):
+                self._prev_poll_census = set(orgs)
             # Derived from the MATERIALISED list the classifier uses, not from
             # `raw_orgs`: `str()`-coercing a separate view of it made the
             # reference and `compute_status` disagree (a stringified reference
@@ -847,15 +1166,55 @@ class BackupWatcher:
             in_grace=in_grace,
             kill_switch_off=self._kill_switch_off(),
             eligible_orgs=eligible_orgs,
+            # #15104: a CERTIFIED census is what lets an R2-only id mean
+            # "departed" instead of "stale". `census_confirmed` is False when
+            # the provider raised or returned None, in which case `orgs` is the
+            # last-known surface and every prefix keeps today's fail-open label.
+            census_certified=census_confirmed,
+            prior_census=prior_census,
+            carried_departed=carried_departed,
         )
+        # #15104: advance the DEPARTED memory ONLY from a poll that certified the
+        # population. A read that could not support a claim neither adds nor
+        # clears a member in that direction.
+        # ⛔ BUT THE REVOCATION MUST BE RECORDED, NOT JUST APPLIED TO ONE LABEL.
+        # #15104 review round 2, measured: `prior_census` is a SINGLE-POLL register
+        # — any answered census that overlaps the pool overwrites it, whatever its
+        # credibility — so it cannot express "a certified census has since NAMED
+        # this org". Sequence that broke it:
+        #   P2 census absence #2          -> departed, memory={team_a}
+        #   P3 census NAMES it, R2 down    -> asserted (yield), memory={team_a}
+        #   P3b census OMITS it, R2 down   -> asserted (ONE absence), and
+        #                                     `prior_census` is overwritten WITHOUT
+        #                                     team_a — the naming evidence is gone
+        #   P3c census blip, R2 restored   -> departed  ❌ a LIVE org, on less
+        #                                     evidence than the poll before it
+        # The memory CAN express it, so the memory owns it: a certified census that
+        # names an org SUBTRACTS it here. That is the yield clause's own test
+        # (`census_certified and org in orgs_set`), applied to the memory instead of
+        # to one poll's label.
+        if status.get("departed_credible"):
+            self._last_departed = set(status.get("departed") or ())
+        elif census_confirmed:
+            self._last_departed -= set(orgs)
         self._known_good = r2_ok or self._known_good
 
         # ── #2313 per-graph status table (custom graphs; the default rides
         # the org surface). Mirrors the per-org table's classes. ──
         per_graph: dict[str, str] = {}
+        departed_orgs_on_poll = set(status.get("departed") or ())
         for t in sorted(set(r2_orgs + orgs)):
             if eligible_orgs is not None and t not in eligible_orgs:
                 continue  # #3658: no backup is owed to a non-eligible org
+            if t in departed_orgs_on_poll:
+                # #15104: the org's control-plane row is gone, so there is no
+                # "active custom graph" of it to back up — the same shape as
+                # `not_eligible`, one class over. Skipping the read also keeps
+                # the docstring's table honest ("key omitted"): its graph rows
+                # are cascaded with the org, so it normally yields no keys anyway,
+                # and if a row lingers a per-graph STALE for a deleted org would
+                # be another alarm that can never resolve.
+                continue
             # Healthy poll → the cached enumeration from the surface scan (see the
             # gids_by_team comment: a second read could disagree with the gate).
             # Degraded poll → read now, and never classify "never" off it below.
@@ -1181,7 +1540,15 @@ class BackupWatcher:
             is not a freshness reading;
           * ``_drive_alerts`` ``not_eligible`` -> closes, opens NOTHING (the org
             left the DR surface);
-          * the ``departed`` universe-shrink leg -> the subject is gone;
+          * ``_drive_alerts`` ``departed`` -> closes, opens NOTHING (the org's
+            control-plane row is gone while its archive survives, #15104; like
+            ``not_eligible`` it needs no confirmed archive read — this arm is
+            SHIPPED, so it belongs in this list, or the list reads exhaustive and
+            a triager whose issue closed for it concludes the watcher lies
+            (#9940));
+          * the universe-shrink leg (``left_per_team``: an org that LEFT
+            ``per_team`` entirely — NOT the ``departed`` CLASS, which STAYS in
+            ``per_team``) -> the subject is gone;
           * the ``ok`` arm -> a measured-fresh reading.
         Every one goes through ``resolve_incident_state``, so each is held for
         the same recovery window — at the declared default (2) a single poll
@@ -1198,7 +1565,10 @@ class BackupWatcher:
             "closes this one only when the same poll MEASURED an archive fresh "
             "(#9938: that class overrides the age, so the class change alone is "
             "not a freshness reading); or the class changes to not_eligible "
-            "(the org left the DR surface: this closes and NOTHING is opened); "
+            "(the org left the DR surface: this closes and NOTHING is opened) or "
+            "to departed (the org's control-plane row is gone while its archive "
+            "survives, #15104: this closes and NOTHING is opened, and no "
+            "confirmed archive read is needed); "
             "or the org leaves the census and its archive listing entirely "
             "(universe-shrink: the subject is gone). Each is held for "
             f"{window} consecutive confirming poll(s) before it is applied"
@@ -1373,19 +1743,26 @@ class BackupWatcher:
                 "MANUAL close (the arm-(i) residual, `docs/ops/registry-backup-dr.md` "
                 "§How incidents CLOSE). ALSO: the class becomes `not_eligible` "
                 "(the org left the DR surface: this closes and "
-                "NOTHING is opened). ⛔ NOT a closer: the org leaving the "
+                "NOTHING is opened) or `departed` (#15104: the org's control-plane "
+                "row is gone while its archive survives — closes and opens "
+                "nothing, and needs no confirmed archive read). ⛔ NOT a closer: the org leaving the "
                 "`per_team` CENSUS while it remains ELIGIBLE and its state "
                 "lingers — `compute_status` re-lists every ELIGIBLE state-only "
                 "org from `state_orgs` regardless of census membership, and arm "
                 "(ii) becomes arm (i) once its prefix goes, so the subject stays "
                 "in this kind's set and the incident stays open. (Leaving the "
                 "ELIGIBLE set is the exception that does close it, by one "
-                "of two mechanisms: a subject still carried on EITHER surface "
-                "reads `not_eligible` — the census (`orgs`) or the R2 listing "
-                "(`r2_orgs`), because `compute_status` walks their UNION, so a "
-                "departed org whose prefix outlives it is still classified — and "
-                "that IS a `per_team` key, resolved by the `not_eligible` "
-                "branch, which is why the cross-poll diff excludes it; only a "
+                "of two mechanisms, and WHICH one depends on where the org went: "
+                "a subject the CENSUS still names but the eligible set does not "
+                "reads `not_eligible` and is resolved by that branch; a subject "
+                "with NO control-plane row whose R2 prefix survives reads "
+                "`departed` (#15104) and is resolved by the `departed` branch "
+                "(this change — an R2-only id under a CERTIFIED census no longer "
+                "falls into `not_eligible`, because that label would send a "
+                "triager to the tier filter for a deleted org). Both ARE "
+                "`per_team` keys — `compute_status` walks the UNION of the census "
+                "and the R2 listing — which is why the cross-poll diff excludes "
+                "both (`not_eligible_orgs` and `departed_orgs`); only a "
                 "subject absent from BOTH surfaces (the arm-(i) shape: state "
                 "present, no prefix, gone from the census) has no key at all, "
                 "and THAT is the one the cross-poll diff resolves — and only "
@@ -1553,6 +1930,30 @@ class BackupWatcher:
                     self._alert_leg("resolve_incident", KIND_NEVER_BACKED_UP, org)
                     self._alert_leg("resolve_incident", KIND_METADATA_LOST, org)
                     self._alert_leg("resolve_incident", KIND_BACKUP_SET_MISSING, org)
+                elif state == "departed":
+                    # #15104 (Decision 1B): the org's control-plane row is GONE
+                    # (absent from a CERTIFIED census) while its R2 prefix — and
+                    # possibly its archive AGE — survives. Nothing will ever
+                    # write that pool again, so every archive-derived kind for
+                    # this subject is unsatisfiable by construction: open
+                    # nothing and close what a previous (present) census opened.
+                    # This is the #14981/``not_eligible`` shape one step further
+                    # out, and for the same reason: an alert that cannot resolve
+                    # is not an alert, it is a permanently red surface.
+                    #
+                    # NOT gated on `r2_confirmed`, exactly like ``not_eligible``:
+                    # a departure is a CONTROL-PLANE fact, not an R2 measurement.
+                    # It is CREATED only by a certified census and CARRIED through
+                    # a blind one (see `compute_status`), and a certified census
+                    # that names the org revokes it either way.
+                    # The population stays COUNTED and DISCLOSED — the driver's
+                    # pool leg names it on its verdict line and in the pooled
+                    # incident body — so this closes the per-tenant noise without
+                    # silencing the fact that those archives exist.
+                    self._alert_leg("resolve_incident", KIND_STALE, org)
+                    self._alert_leg("resolve_incident", KIND_NEVER_BACKED_UP, org)
+                    self._alert_leg("resolve_incident", KIND_METADATA_LOST, org)
+                    self._alert_leg("resolve_incident", KIND_BACKUP_SET_MISSING, org)
                 else:
                     if r2_confirmed:
                         self._alert_leg("resolve_incident", KIND_STALE, org)
@@ -1561,8 +1962,10 @@ class BackupWatcher:
             # Universe shrink: an org that LEFT the census (partial or full —
             # `no_teams` is the degenerate case) keeps no DR incident. The
             # per-org loop above only maintains orgs in THIS poll's census, so
-            # without this a departed org's incidents stay open forever (and
-            # drop out of `_last_status`, making them un-closeable). Gated on a
+            # without this an org that LEFT `per_team` (``left_per_team`` — not
+            # the `departed` CLASS, which stays in `per_team` and is closed by its
+            # own arm) keeps its incidents open forever (and drops out of
+            # `_last_status`, making them un-closeable). Gated on a
             # CONFIRMED census AND a confirmed archive read: a control-plane
             # blip must never resolve a real incident, and on a degraded R2
             # poll `per_team` is the census, not a faithful archive surface
@@ -1596,8 +1999,12 @@ class BackupWatcher:
                 cur_per_team = set(status.get("per_team", {}))
                 pending = set(getattr(self, "_pending_team_resolves", set()))
                 pending -= cur_per_team  # reappeared → resolved, drop from pending
-                departed = (set(prev_per_team or set()) - cur_per_team) | pending
-                for org in sorted(departed):
+                # ⚠️ NOT the `departed` CLASS below: this set is orgs that LEFT
+                # `per_team` (no archive and no census row), while a `departed`
+                # org STAYS in `per_team` carrying that label. Opposite
+                # populations, so the locals must not share a word.
+                left_per_team = (set(prev_per_team or set()) - cur_per_team) | pending
+                for org in sorted(left_per_team):
                     ok = True
                     for kind in (KIND_STALE, KIND_NEVER_BACKED_UP, KIND_METADATA_LOST):
                         if not self._alert_leg("resolve_incident", kind, org):
@@ -1715,9 +2122,26 @@ class BackupWatcher:
                     org for org, state in status["per_team"].items()
                     if state == "not_eligible"
                 }
+                # #15104: same reason, one class over — the ``departed`` arm
+                # above owns this subject's BACKUP_SET_MISSING, and it is the
+                # only closer that runs on a DEGRADED poll (this block is gated
+                # on `r2_confirmed`). Leaving it in the union would spend a
+                # SECOND healthy observation on one subject in one poll, which is
+                # how a recovery window of 2 closes on the first healthy reading.
+                # ⚠️ DEFENSIVE, and honest about its evidence: the unit tests pin
+                # `ALERT_RECOVERY_STREAK=1` (the autouse `_pre_3146_window`
+                # fixture), where a double observation is a no-op, so NO test in
+                # this module can observe the difference. It is kept because the
+                # production default is 2, where it is exactly the self-defeat
+                # `not_eligible` is excluded for.
+                departed_orgs = {
+                    org for org, state in status["per_team"].items()
+                    if state == "departed"
+                }
                 to_resolve = (
                     (set(status["per_team"]) - cur_bsm)
-                    | (self._last_backup_set_missing - cur_bsm)) - not_eligible_orgs
+                    | (self._last_backup_set_missing - cur_bsm)
+                ) - not_eligible_orgs - departed_orgs
                 pending_bsm: set[str] = set()
                 for org in sorted(to_resolve):
                     if not self._alert_leg("resolve_incident", KIND_BACKUP_SET_MISSING, org):
