@@ -4262,6 +4262,11 @@ _EXPECTED_MESSAGE = {
     "a step-level `if: false` on the aggregate": "unconditional",
     "an aggregate stripped of the failure sweep": "no longer carry",
     "a silenced gate step hidden behind a decoy": "exactly ONE step",
+    # The VALUE half of the `env:` allow-list, not just its KEY half. `PIP_CONSTRAINT` is
+    # allow-listed at workflow scope, so a decoy path there is invisible to every key test:
+    # pip honours index options inside a constraints file, which pulls an arbitrary wheel into
+    # the very interpreter that later runs the gate.
+    "a decoy `PIP_CONSTRAINT` value": "not the one permitted value",
 }
 
 
@@ -4320,6 +4325,17 @@ def _mutations():
         # Same hook, other keys — the `PATH`-only test could not see any of them.
         "a workflow-level `BASH_ENV` hook": lambda w: w.setdefault("env", {}).__setitem__(
             "BASH_ENV", ".ci-hooks/env.sh"),
+        # ⛔ THE VALUE half, not only the key allow-list (`#15284`). Every case above puts a key
+        # OUTSIDE `_SAFE_WORKFLOW_ENV`, so each one is refused by the key sweep and none of them
+        # can reach `_SAFE_ENV_VALUES`' value arm. `PIP_CONSTRAINT` is allow-listed at workflow
+        # scope, so a decoy path here is the one shape the key sweep cannot object to — and pip
+        # honours `--extra-index-url` inside a constraints file, so it hijacks the interpreter
+        # that later runs the gate while every key check stays green.
+        # The JOB scope needs no separate case: `_SAFE_JOB_ENV` is empty, so the same edit there
+        # is already refused by the key sweep, and a case that reds on the key arm cannot
+        # falsify the value arm.
+        "a decoy `PIP_CONSTRAINT` value": lambda w: w.setdefault("env", {}).__setitem__(
+            "PIP_CONSTRAINT", "/tmp/decoy-constraints.txt"),
         "a workflow-level `PYTHONPATH` hook": lambda w: w.setdefault("env", {}).__setitem__(
             "PYTHONPATH", ".ci-hooks"),
         "a job-level `LD_PRELOAD` hook": lambda w: w["jobs"]["changes"].__setitem__(
