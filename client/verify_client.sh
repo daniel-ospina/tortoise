@@ -109,7 +109,7 @@ echo "== Gate 1b: the declared transport can DRIVE the driver (#15310) =="
 # Gate 1 above proves `import tortoise.mcp_client` works, and that import touches
 # NO part of the fastmcp client surface (mcp_client imports fastmcp lazily). So a
 # `fastmcp-slim[client]` bump could move the transport to another HTTPX generation
-# while every leg stayed green: 3.4.6 -> 4.2.6 did exactly that (the driver's auth
+# while every leg stayed green: a protocol-major bump did exactly that (the driver's auth
 # object was an `httpx` v0 `Auth`, the new transport builds `httpx2` clients, and
 # every MCP call raised `TypeError: Invalid "auth" argument`). This gate drives
 # the real transport — see client/verify_client_transport.py for what each arm

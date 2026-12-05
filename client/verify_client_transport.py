@@ -4,7 +4,7 @@
 ⛔ WHY THIS FILE EXISTS (#15310). The acceptance gate used to prove only that
 `import tortoise.mcp_client` works — and `tortoise/mcp_client.py` imports
 `fastmcp` LAZILY, so that import never touches the fastmcp client surface. The
-`fastmcp-slim[client]` pin was therefore bumped 3.4.6 -> 4.2.6 with this dist's
+`fastmcp-slim[client]` pin was therefore bumped a protocol major with this dist's
 transport silently incompatible and **every** leg green: the transport moved to
 `httpx2`, the driver's auth object was an `httpx` v0 `Auth`, and `httpx2`'s
 `_build_auth` accepted neither an `Auth` of the other generation nor a

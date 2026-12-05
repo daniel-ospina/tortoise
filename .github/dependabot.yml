@@ -12,10 +12,10 @@
 # cannot span package managers — see WHAT THIS ACHIEVES below).
 #
 # ⛔ THE VERSION LITERAL IS NOT RESTATED HERE (#15310). This comment used to quote that
-# file's old text, which named the client's previous protocol version; the 3.4.6 -> 4.2.6
-# bump deleted the comment it quoted, leaving this file the FOURTH stale copy of a pin it
-# claims to describe. The literal lives once per dist, in each `pyproject.toml`, where a
-# dependency tool updates it — a copy in a comment is a copy nothing updates.
+# file's old text, which named the client's previous protocol version; the bump deleted
+# the comment it quoted, leaving this file the FOURTH stale copy of a pin it claims to
+# describe. The literal lives once per dist, in each `pyproject.toml`, where a dependency
+# tool updates it — a copy in a comment is a copy nothing updates.
 #
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
 # combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to

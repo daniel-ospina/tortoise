@@ -54,10 +54,10 @@ classifiers = [
 # read this line as a guarantee that a bump arrives paired — read it as the rule
 # a reviewer applies to a lone bump.
 # The version literal lives ONCE, in the requirement below — do not restate it
-# here, where no dependency tool ever updates it (the comment used to name 3.4.6
-# and survived the 4.2.6 bump, #15310). `httpx` (v0) is declared directly for
-# the BRIDGE (`tortoise/mcp_bridge.py` builds `httpx.Client` for its
-# stdio→HTTP forwarding) — NOT as a transport floor: the transport library is
+# here, where no dependency tool ever updates it (this comment used to name the
+# previous pin and survived the bump that moved it, #15310). `httpx` (v0) is
+# declared directly for the BRIDGE (`tortoise/mcp_bridge.py` builds `httpx.Client`
+# for its stdio→HTTP forwarding) — NOT as a transport floor: the transport library is
 # whatever `fastmcp-slim[client]` ships (httpx v0 under 3.x, httpx2 under 4.x),
 # which is why `mcp_client.py`'s auth provider is a plain CALLABLE and imports
 # neither library (#15310).
