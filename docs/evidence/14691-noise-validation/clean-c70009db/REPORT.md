@@ -34,7 +34,7 @@ the extraction credential; nothing in this PR depends on obtaining it."*
 That conclusion was drawn from the wrong file. `~/.pi/agent/models.json` carries 9 provider entries, of
 which **5 hold an `$NAME` reference** (`zai`, `deepseek`, `qwen-tp`, `moonshot`, `venice`) — the other 4
 (`openrouter` and the three `qwen-token-plan*`) have **no `apiKey` field at all**, only `modelOverrides`,
-because pi's registry accepts a `$NAME` interpolation, a literal, or a `!command` (`docs/models.md:65`)
+because pi's registry accepts a `$NAME` interpolation, a literal, or a `!command` (pi's own `docs/models.md:65`, not this repo's)
 and nothing requires every entry to be a reference. The credential itself lives in
 `~/.pi/agent/auth.json`. `curl` on the value from `auth.json` returns **HTTP 200**. So the run was
 available the whole time, and this bundle is it.
@@ -71,7 +71,7 @@ provider rejected.
   numerator over five captures' 100 candidates, and the true denominator is larger than that (doc-06
   contributes candidates with zero unchecked) and is **not recoverable**, because the capture envelope
   never carries `result.identity` — the SDK builds it by hand (`tortoise/sdk.py:20615-20645`) and does not
-  copy the field the extractor sets (`extractor_v2.py:16984`), while the bundle stores `result` verbatim
+  copy the field the extractor sets (`extractor_v2.py:16985`), while the bundle stores `result` verbatim
   (`run_ingest.py:217`), so nothing here strips it — and **40.2 %** of pass 2's, where all six report. The two passes are NOT
   the same figure, which is why "around 40 % of the proposed set" was wrong. The same warning family is in
   every committed receipt: 86/246 (root), 67/214 (`before`), 59/172 (partial after, whose 172 covers 9
@@ -83,8 +83,10 @@ provider rejected.
   (`tortoise/failure_policy.py:58-64` and `:69-76`; `tortoise/extractor_v2.py:7323-7330`). Measured here:
   `stats.search_queries` is **15 in all 12 captures**.
   (b) A candidate the S4 gap reviewer **adds** has no derived query at all, so its identity was never
-  checked (`failure_policy.py:324-331`, `:362-371`). Measured here: `stats.s4_merge.added_by_s4` = **15**
-  in pass 1 and **13** in pass 2 — which bounds that component but has never been joined to the 37/43.
+  checked (`failure_policy.py:324-331`, `:362-371`). Measured here: `stats.s4_merge.added_by_s4` is
+  present on only two of each pass's six captures — **2 and 13** in pass 1, **2 and 11** in pass 2, the
+  rest `null` — so the per-pass SUM is **15** and **13**. That sizes the component; nobody has joined it
+  to the 37/43, and **no single capture's field reads 15 or 13 in both passes**.
 
   The consequence is stated at `tortoise/extractor_v2.py:17002-17005` — a candidate whose lookup was cut
   may still be folded by S5 (`found: true`) — and the "did not run" sentence itself is emitted at
@@ -271,7 +273,7 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 7. **The SPLIT between the two stated causes of the un-run identity lookup (§0).** Both are documented
    in code — the shared `max_queries` budget starving the point leg, and S4-added candidates having no
    derived query at all — and the receipt carries a figure for the second (`stats.s4_merge.added_by_s4`,
-   15 and 13). Nobody has joined them to the 37/43 counted here, or measured what restoring either would
+   present on 2 of 6 captures per pass: 2+13 and 2+11, i.e. sums of 15 and 13). Nobody has joined them to the 37/43 counted here, or measured what restoring either would
    do to T1. `remeasure-0187bd5791/REPORT.md:200-203` already proposed budgeting the point leg first —
    hedged ("may be") and priced ("it would starve object/event recall instead"), a trade that survives
    into this bundle's judgement: budgeting the point leg is not free. This bundle adds only the
