@@ -12466,29 +12466,40 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # moved into ANOTHER job, which this check does not look at.
     # Residual, deliberately out of scope: a deploy hidden inside one of the
     # allowlisted `uses:` actions is an action-pinning question, not this guard's.
-    _allowed_above = (
-        ("uses", "actions/checkout@v4"),
-        ("uses", "astral-sh/setup-uv@v7"),
-        ("name-prefix", "Bypass report"),
-    )
+    _allowed_above_uses = {"actions/checkout@v4", "astral-sh/setup-uv@v7"}
+    # ⛔ EXACT IDENTITY, never a PREFIX (#15312 review round 13). A prefix
+    # predicate is the SAME spelling game this check exists to replace: a new step
+    # above the gate named `Bypass report — deploy guard (#1929)` carries
+    # `FLY_API_TOKEN_DEPLOY` and `run: flyctl "deploy" …`, and a prefix match
+    # waves it through while the real `Deploy` step stays below the gate — the
+    # whole file reported 157 passed with a real deploy above the unguarded gate.
+    # Only the shipped step's EXACT name is admitted, and only one of them (a
+    # second copy is refused below).
+    _bypass_report_step = "Bypass report — pack smoke (#1929,"
 
     def _may_precede(candidate: dict) -> bool:
-        return any(
-            (kind == "uses" and candidate.get("uses") == value)
-            or (kind == "name-prefix" and str(candidate.get("name", "")).startswith(value))
-            for kind, value in _allowed_above
+        if candidate.get("uses") in _allowed_above_uses and "run" not in candidate:
+            return True
+        return (
+            candidate.get("name") == _bypass_report_step
+            and "flyctl" not in str(candidate.get("run", ""))
         )
 
-    above = [
-        index for index, candidate in enumerate(steps[:parity_at]) if not _may_precede(candidate)
-    ]
-    assert not above, (
-        f"step(s) {above} sit ABOVE the parity gate in {job_name!r} and are not "
-        "one of the steps allowed to (checkout, setup-uv, the pack-smoke bypass "
-        "report). A deploy placed above the gate ships an unguarded image, and it "
-        "cannot be excluded by matching `flyctl deploy` as text — shell quoting "
-        "hides any spelling. If a new step legitimately belongs above the gate, "
-        "add it here in the same commit and say why"
+    above = steps[:parity_at]
+    illegal = [index for index, candidate in enumerate(above) if not _may_precede(candidate)]
+    assert not illegal, (
+        f"step(s) {illegal} sit ABOVE the parity gate in {job_name!r} and are not "
+        "one of the steps allowed to (a `uses:` checkout/setup-uv, or the ONE "
+        "pack-smoke bypass report by its exact name). A deploy above the gate "
+        "ships an unguarded image, and it cannot be excluded by matching `flyctl "
+        "deploy` as text — shell quoting hides any spelling. If a new step "
+        "legitimately belongs above the gate, add it here in the same commit and "
+        "say why"
+    )
+    above_names = [candidate.get("name") for candidate in above if candidate.get("name")]
+    assert len(above_names) == len(set(above_names)), (
+        "two above-gate steps share a name — a second copy satisfies the exact-name "
+        "admission above, which is the prefix hole with a different spelling"
     )
 
 
