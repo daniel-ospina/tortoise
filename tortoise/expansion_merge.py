@@ -14,10 +14,10 @@ exists as its own module for two reasons:
 
 ⛔ It does NOT live in ``search_engine.py`` on purpose: that module carries the
 ``search_engine.py:<n>`` doc cites, and inserting above them re-stales them all
-— and NOTHING content-checks those addresses any more. The resolver that did
+— and no census content-checks them any more: ``hosted_api_cite_census`` counts
+only ``hosted_api.py:`` cites. The resolver that used to enumerate them
 (``tests/test_extractor_v4_citation_rot.py``) was a document-shape pin deleted
-by ``#14924``; ``hosted_api_cite_census`` counts only ``hosted_api.py:`` cites.
-Same rule the ``sdk.py`` cite pins impose (see ``47e28b549e76``).
+by ``#14924``; same rule the ``sdk.py`` cite pins impose (see ``47e28b549e76``).
 """
 from __future__ import annotations
 
