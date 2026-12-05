@@ -56,7 +56,7 @@ provider rejected.
 | # | test | verdict | the numbers |
 |---|---|---|---|
 | **T1** | duplicate multiplication | **FAIL** | `Point 150 → 283` (**+133**); `Object 13 → 14` (+1); `Subject 10 → 10` (+0); `Event 12 → 26` (+14); `Source 6 → 12`; **27 of 57** pass-2 receipt rows restate a pass-1 point (47.4 %). The second pass's own accounting: 53 points reported by the product, dedup `new` 40 / `content_hash_hit` 17. |
-| **T2** | same fact, two wordings | **FAIL** | doc-03 emits **1** goal point, doc-06 emits **2**, and the shared-id set is **empty** — the same fact is not one thing carrying two sources. `doc_06_ids_unresolved_in_doc_03` has 2 ids. The entity-delta leg also fails (`Object +2`, `Event +2` across doc-06's ingest). |
+| **T2** | same fact, two wordings | **FAIL** | doc-03 emits **1** goal point, doc-06 emits **2**, and the shared-id set is **empty** — the same fact is not one thing carrying two sources. `doc_06_ids_unresolved_in_doc_03` has 2 ids. The entity-delta leg also fails, on `Object +2` across doc-06's ingest — its axes are **Object and Subject only**, because `RULE_T2` excludes Event (`legs.entity_axes`, and the rule's own note that counting Event "would fail T2 on an axis this bundle declares clean"). Event did move (`+2`) and is not part of that leg. |
 | **T3** | orphan share | **FAIL** | orphan share **8 of 24 = 33.3 %** by the write receipt (the majority conjunct **passes**), `orphans_by_door` **0** — but the traceability conjunct **fails**, on exactly **2 names**: *"the ownership map"* (`core:standard`) and *"the chilled-goods operation"* (`core:workflow`). ⛔ Read §4 before quoting this as "invented": the verdict is band-dependent and the band is the scorer's. |
 | **T4** | type collapse | **PASS** | **11 kinds** across 24 entities, `core:decision` **minted** (`decision_leg.graded = true`, *"the delivery partner decision"*), role leg 3 subjects, document leg 12 sources over 6 ingested documents. |
 | **T5** | invented connections | **PASS** | **30 sampled, 30 supported, 0 unsupported.** Tier split: 20 verbatim, 10 paraphrase, 0 none. Predicate histogram `related` 15 / `ownedBy` 13 / `managedBy` 1 / `IMPL` 1. |
@@ -118,11 +118,13 @@ connections.**
 restating a pass-1 point.
 
 ⛔ **"Still FAIL", not "unchanged".** The four committed runs' T1 deltas are `+145`, `+109`, `+109`
-and `+133` — this one is none of those numbers, and a *no-difference* claim needs the same controlled
-comparison a *difference* claim does, which §2 says these runs cannot supply (§5.1: no difference here
-is attributable to any commit). The supported statement is verdict-level and it is the one that
-matters: **T1 fails in all four samples, and this run's +133 is the largest of the four on a clean
-side.**
+and `+133` — **this run's own figure is that last one**, and the word "unchanged" compares it to
+numbers it does not equal. A *no-difference* claim needs the same controlled comparison a *difference*
+claim does, which §2 says these runs cannot supply (§5.1: no difference here is attributable to any
+commit). Nor does any ranking survive that: `+145` is larger than this run's `+133`, and the
+`+145` sample is itself a clean run (all twelve of its captures are `ok:true` / `status:"ok"`) — so
+this run is **not** the largest, and no superlative is offered. The supported statement is
+verdict-level and it is the one that matters: **T1 fails in all four samples.**
 
 The previous bundle measured two distinct things about the 22 created claims its (partial) after run
 put above the NOOP band, and they are **not interchangeable**:
@@ -145,7 +147,9 @@ they are quoted as that, not as a clean one.
 What the clean run adds is the denominator, and it does not change the shape of the answer: 27 of 57
 pass-2 rows restate, and the boundary is still the largest single gate — D12/O4 (`#5080`, `#5006`),
 whose stated asymmetry is *"a wrong keep is noise, a wrong drop is memory loss"*, pinned by
-`tests/test_never_across_fold_5080.py:242`. T1 asks for the opposite trade. Nothing in `#15324` changed
+`tests/test_never_across_fold_5080.py:1406` (also `:1419`, `:1510`, `:2509`) — the `NEVER_ACROSS` case
+rows themselves start at `:116` and the asymmetry sentence is a docstring inside that file, not one of
+the pinned rows. T1 asks for the opposite trade. Nothing in `#15324` changed
 that, and nothing in this run changes it either.
 
 **The arithmetic on a `#5080` reopen stands, and the clean side makes it checkable:** repealing the
