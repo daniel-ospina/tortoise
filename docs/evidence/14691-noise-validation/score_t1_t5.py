@@ -116,6 +116,24 @@ def load(name: str) -> dict:
     return json.loads(path.read_text())
 
 
+def db_identity(uri: str | None) -> str:
+    """A container identity insensitive to how the URI is SPELLED (mirror of
+    `run_readback.py::db_identity`; keep the two in step).
+
+    `ingest-receipt.json` records `TORTOISE_DB_URI.split("@")[-1]`, which strips credentials
+    and, when userinfo is present, the scheme with them. The bundle carries both spellings —
+    `127.0.0.1:16420/tortoise_test_matrix` in the root receipt and
+    `redis://127.0.0.1:16400/tortoise_test_matrix` in the clean one — so a raw string
+    comparison refuses correct artifacts. Compare host, port and path; the scheme is not
+    identity and neither are credentials.
+    """
+    if uri is None:
+        return ""
+    text = uri.strip().split("@")[-1]
+    text = text.split("://", 1)[-1]
+    return text.rstrip("/")
+
+
 def rows(reply) -> list:
     """Any door's reply normalised to a row list (dict / list / JSON string)."""
     if isinstance(reply, str):
@@ -887,9 +905,13 @@ def build_result() -> dict:
             "rows would be graded against a different graph than the receipt")
     # Same reasoning for the SERVER: the name and the container are chosen together, and two
     # containers can hold the same graph name. A name-only check would grade door rows read
-    # from one database against a receipt describing another and return "ok".
-    readback_db = load("readback.json").get("db_uri")
-    if readback_db != receipt.get("db_uri"):
+    # from one database against a receipt describing another and return "ok". Compared
+    # through `db_identity`, because the recorded URI is spelling-sensitive, and failing
+    # CLOSED on an absent record — `None == None` silently disabled this guard in review
+    # cycle 3, which is the same hole the freshness guard refuses by design.
+    readback_db = db_identity(load("readback.json").get("db_uri"))
+    receipt_db = db_identity(receipt.get("db_uri"))
+    if not readback_db or not receipt_db or readback_db != receipt_db:
         raise SystemExit(
             f"REFUSING: readback.json describes db {readback_db!r} but ingest-receipt.json "
             f"describes {receipt.get('db_uri')!r} — the door-derived rows would be graded "

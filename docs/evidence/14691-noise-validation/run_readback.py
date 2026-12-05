@@ -185,6 +185,32 @@ def edge_endpoints(receipt: dict) -> list[str]:
     return ids
 
 
+def db_identity(uri: str | None) -> str:
+    """A container identity that is insensitive to how the URI is SPELLED.
+
+    `ingest-receipt.json` records `TORTOISE_DB_URI.split("@")[-1]`, which strips
+    credentials — and, when userinfo is present, the SCHEME with them
+    (`redis://:pw@h:p/d` -> `h:p/d`) while keeping it when they are absent
+    (`redis://h:p/d` -> `redis://h:p/d`). Two spellings of the SAME container therefore
+    record as different strings, and this bundle carries both: the root receipt records
+    `127.0.0.1:16420/tortoise_test_matrix` and the clean one records
+    `redis://127.0.0.1:16400/tortoise_test_matrix`. Comparing the raw strings REFUSES a
+    correct invocation — reproduced in review cycle 3 on both committed bundles — which is
+    the opposite failure from the one the refusal exists to prevent.
+
+    So compare what identifies a container and nothing else: host, port and path. The
+    scheme is not identity (`redis://` and `docker://` reach the same instance) and neither
+    are credentials, and a trailing slash is spelling. The literal record keeps its old form
+    on purpose: a receipt states what the environment held, and re-formatting it would make
+    every earlier artifact disagree with a re-run.
+    """
+    if uri is None:
+        return ""
+    text = uri.strip().split("@")[-1]      # credentials never identify a container
+    text = text.split("://", 1)[-1]        # nor does the scheme
+    return text.rstrip("/")
+
+
 def main() -> int:
     from tortoise.sdk import TortoiseSDK
 
@@ -203,10 +229,13 @@ def main() -> int:
     # (`TORTOISE_DB_URI` and `TORTOISE_GRAPH` are set together). Two containers can hold a
     # graph of the same name, so a name-only check passes while the door rows are read from
     # a different database than the receipt describes — fail-open on exactly the axis the
-    # recipe tells an operator to change. Both sides are normalised the same way the
-    # receipt records it (credentials stripped), so a password cannot cause a false refusal.
-    here_uri = os.environ.get("TORTOISE_DB_URI", "").split("@")[-1]
-    if receipt.get("db_uri") != here_uri:
+    # recipe tells an operator to change. Compared through `db_identity`, because the
+    # receipt's own record of the URI is spelling-sensitive (see that function).
+    here_uri = db_identity(os.environ.get("TORTOISE_DB_URI"))
+    receipt_uri = db_identity(receipt.get("db_uri"))
+    # Fail CLOSED on an absent record: `None == None` would pass a receipt that says nothing
+    # about its container, which is the same hole the freshness guard refuses by design.
+    if not here_uri or not receipt_uri or here_uri != receipt_uri:
         raise SystemExit(
             f"REFUSING: the receipt was written against db {receipt.get('db_uri')!r} but this "
             f"invocation targets {here_uri!r} — the container and the graph name are read "
@@ -215,8 +244,7 @@ def main() -> int:
                       event_log_path=str(OUT / "events-readback.jsonl"))
     report: dict = {
         "graph_name": GRAPH,
-        "db_uri": os.environ.get("TORTOISE_DB_URI", "").split("@")[-1],
-        "provenance": _provenance(),
+        "db_uri": os.environ.get("TORTOISE_DB_URI", "").split("@")[-1],        "provenance": _provenance(),
         "overview": elide_vectors(sdk.graph_overview()),
         "overview_sections": {},
     }

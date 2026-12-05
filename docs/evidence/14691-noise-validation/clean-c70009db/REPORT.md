@@ -230,16 +230,22 @@ is the owner's call, and §6 of the previous report puts it with numbers.
 ## 7. Reproducing
 
 The bundle harness is unchanged in shape except that two things are now overridable, so a
-re-measurement can target its own graph **and** its own output directory without a code edit:
+re-measurement can target its own graph **and** its own output directory without a code edit.
+⛔ `run.sh` `cd`s to the worktree root before exec'ing the script, so the script argument is
+**repo-relative** and the commands are run from the worktree root:
 
 ```bash
-export TORTOISE_DB_URI='redis://<private-lane-container>'      # never the shared instance, never live-v5
-export TORTOISE_GRAPH='xv14691_clean_<sha8>'                   # a NEW empty graph (default: xv14691_noise)
-export TORTOISE_OUT="$PWD/clean-<sha8>/out"                    # its own dir (default: out/ beside the scripts)
-export DEEPSEEK_API_KEY='…'                                    # extraction credential, ingest only
-./run.sh run_ingest.py                                         # 12 captures, 46 calls, $0.028
-./run.sh run_readback.py                                       # no model call
-./run.sh score_t1_t5.py                                        # no graph, no network
+export TORTOISE_DB_URI="$(uv run python tools/test_lane.py uri)"   # a private lane container
+                                                                  # (docker://:@host:port/db) — never
+                                                                  # the shared instance, never live-v5
+export TORTOISE_GRAPH='xv14691_clean_<sha8>'      # a NEW empty graph (default: xv14691_noise)
+export TORTOISE_OUT="$(git rev-parse --show-toplevel)/docs/evidence/14691-noise-validation/clean-<sha8>/out"
+export DEEPSEEK_API_KEY='…'                       # extraction credential, ingest only
+
+B=docs/evidence/14691-noise-validation
+./$B/run.sh "$B/run_ingest.py"      # 12 captures, 46 calls, $0.028
+./$B/run.sh "$B/run_readback.py"    # no model call
+./$B/run.sh "$B/score_t1_t5.py"     # no graph, no network
 ```
 
 Both overrides default to the previous behaviour, so every earlier recipe resolves to the same graph
@@ -250,7 +256,16 @@ container as well as the name** (two containers can hold a graph of the same nam
 varies both together, so a name-only check would fail open on exactly the axis an operator changes):
 `run_readback.py` refuses when the receipt it reads names a different graph **or db** than the one it
 is about to query, and `score_t1_t5.py` refuses when `readback.json` and `ingest-receipt.json`
-disagree about the graph or the db. Both verified as refusals on a deliberately mismatched invocation.
+disagree about the graph or the db. All four arms verified as refusals on a mismatched invocation, and
+the **accept** arm verified too — which is where the first version was wrong: it compared the recorded
+URI as a string, and the recording is spelling-sensitive (`TORTOISE_DB_URI.split("@")[-1]` strips the
+scheme along with credentials when userinfo is present, and keeps it otherwise). This bundle carries
+both spellings — `127.0.0.1:16420/tortoise_test_matrix` in the root receipt,
+`redis://127.0.0.1:16400/tortoise_test_matrix` in this one — so the raw comparison **refused a correct
+invocation**, including a correct `docker://:@host:port/db` from `tools/test_lane.py uri`. Comparison
+therefore goes through `db_identity()` (host, port, path; scheme, credentials and a trailing slash are
+spelling), and it **fails closed** when either record is absent, because `None == None` would silently
+disable it — measured, before the fix.
 
 The event logs a run writes (`out/events*.jsonl`) are ignored at any `out/` depth by this directory's
 `.gitignore`, so following the recipe above does not leave untracked logs in the evidence tree.
