@@ -7553,7 +7553,18 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
                  predicate, source_id, target_id)
 
 
-def tortoise_get_governance(subject_id: str) -> list:
+# ⛔ THE ANNOTATION IS PARAMETRIZED (`list[dict]`, not bare `list`) AND THAT IS THE
+# WIRE SHAPE, not style. This door is a pass-through whose rows are dicts
+# (`TortoiseSDK._get_owned_entities` returns `[{**dict(row), "direction": …}]`), and
+# FastMCP derives the `x-fastmcp-wrap-result` envelope from THIS annotation.
+# MEASURED: on fastmcp 3.4.6 a BARE `-> list` still got the envelope
+# (`{"result": {"type": "array", "items": {}}}`), and on fastmcp 4.2.6 — the pin this
+# tree carries since #15311 — it derives NO output schema at all, so the door shipped
+# a bare text block instead of `{"result": [...]}`: the #10085 shape, where a caller
+# has to parse JSON twice and the failure arms lose the envelope the seam repairs.
+# `tests/test_mcp_wrap_envelope_error_8482.py`'s class sweep is what caught it (typed
+# carriers 15 against the floor 16).
+def tortoise_get_governance(subject_id: str) -> list[dict]:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.
 
     Alias → get(id, type='governance') (epic #888 W3). Each row carries
