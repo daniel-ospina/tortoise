@@ -96,8 +96,8 @@ EXPECTED_DOCS_DRIFT_STEP = "\n".join(DOCS_DRIFT_STEP_COMMANDS)
 #: `TypeError` in every FastAPI-app test's SETUP and reded ~10 legs on trees that touch no Python
 #: (#15284/#15286, aggregate red seen as `python-ci-gate`, #12399). `PIP_CONSTRAINT` is how the
 #: prefix is pinned to the lock, and it has to sit at WORKFLOW scope: of `ci.yml`'s 22 jobs, 7 run
-#: `pip install -e ...` and 9 run some `pip install`, so a per-job export has to be right in nine
-#: places and silently absent in the tenth a later PR adds.
+#: `pip install -e ...` and 10 run some `pip install`, so a per-job export has to be right in ten
+#: places and silently absent in the eleventh a later PR adds.
 #:
 #: Why the VALUE is pinned. `pip` honours INDEX OPTIONS inside a constraints file
 #: (`req_file._handle_option_line`), so a free value is a way to pull an arbitrary wheel into the
