@@ -21,10 +21,11 @@
 #                        authlib 9, mcp 5, urllib3 3, …) — 11 and not 10 because `fastmcp`
 #                        and `fastmcp-slim` are two packages to this instrument, carrying the
 #                        same advisory. Every one of those alerts had reached `main` because
-#                        nothing looked. 40 were closed by the security updates enabled by
-#                        this PR; the last 2 (`fastmcp`/`fastmcp-slim`, one advisory) closed
-#                        when `main` took `fastmcp==4.2.6` (#15311) — the scope that was left
-#                        is recorded on #15288.
+#                        nothing looked. 40 were then closed by the Dependabot security-update
+#                        PRs, and the last 2 (`fastmcp`/`fastmcp-slim`, one advisory) when
+#                        `main` took `fastmcp==4.2.6` (#15311) — the scope that was left is
+#                        recorded on #15288. (Attribution note: the security-update path is a
+#                        repository setting, not something this workflow file turns on.)
 #   dependency-audit   — the same class, on a schedule: dependency-review only sees what
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the deployed requirements.txt
@@ -358,20 +359,23 @@ jobs:
       - name: Audit the deployed requirements
         # ⛔ A RED HERE IS THE SIGNAL, NOT A REGRESSION. This job is scheduled and is NOT
         # a required check, so it never blocks a merge; it exists to answer "is the
-        # deployed requirements.txt vulnerable TODAY", and the answer at THIS head is yes:
-        # pip-audit reports ONE advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in
-        # 3.4.10 / 4.1.2, a MAJOR bump of an exact pin. `main` has since taken
-        # `fastmcp==4.2.6` (#15311), so the first scheduled run after this merges should be
-        # GREEN — and that is the interesting outcome: if it reds, the bump was incomplete
-        # or a new advisory landed, and THIS job is the only thing in the repo that looks.
-        # The remedy is to bump the package its own output names, not to bypass.
+        # deployed requirements.txt vulnerable TODAY", and that answer CHANGES WITHOUT THIS
+        # FILE CHANGING — which is the whole reason the job exists. At this head it is GREEN:
+        # the deployed file pins `fastmcp==4.2.6`, and `pip-audit -r requirements.txt --no-deps`
+        # reports `No known vulnerabilities found`. Until `main` took that bump (#15311) the
+        # same command reported one advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in
+        # 3.4.10 / 4.1.2, a MAJOR bump of an exact pin — so the red this job was written
+        # against is real and was here, not hypothetical. The remedy is always to bump the
+        # package its own output names, not to bypass.
+        # ⛔ DO NOT PIN A VERDICT INTO THIS COMMENT. "Still red" or "still green" is a
+        # measurement with an expiry date; state what was measured and when, or say nothing.
         # Deliberately NOT `continue-on-error`: a permanently green audit of a vulnerable
-        # tree is worse than a red one. ⛔ Do not restate the 42-alert Dependabot census from
-        # the header here: that is a different instrument over a different question (alerts
-        # GitHub holds on the manifest, 11 packages because it counts `fastmcp` and
+        # tree is worse than a red one. ⛔ And do not restate the 42-alert Dependabot census
+        # from the header here: that is a different instrument over a different question
+        # (alerts GitHub holds on the manifest, 11 packages because it counts `fastmcp` and
         # `fastmcp-slim` separately), and mixing the two makes this comment describe an
         # answer this command never produces — it reported 19 rows / 3 packages on the
-        # 2026-12-04 file and 1 today.
+        # 2026-12-04 file.
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
