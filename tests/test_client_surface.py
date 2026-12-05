@@ -347,14 +347,16 @@ CLIENT_PROTOCOL_DIST = "fastmcp-slim"
 SERVER_PROTOCOL_DIST = "fastmcp"
 
 # The artifacts carrying a sentence about the ROLLOUT WINDOW itself, and the
-# exact STATE CLAUSE each uses for it — deliberately not the heading, and not the
-# generic phrase. A heading or a rule sentence ("in a staged rollout it may lead
-# by a patch", which stays true forever) must never be keyed: closing the window
-# correctly keeps the RULE and deletes the STATE, and a marker the rule also
-# carries would refuse that correct edit forever. These two clauses name the
-# window and nothing else, so they vanish exactly when it closes.
+# exact STATE CLAUSE each uses for it — deliberately not the heading, not the
+# generic phrase, and NOT DIRECTION-BEARING. A heading or a rule sentence ("in a
+# staged rollout it may lead by a patch", which stays true forever) must never be
+# keyed: closing the window correctly keeps the RULE and deletes the STATE. And a
+# clause that says which side leads would refuse the correct prose in a reverse
+# window (a root-side bump landing first, which is the likely next event: root
+# `uv` is grouped, `/client` `pip` is a separate ecosystem), so the clauses below
+# name the window WITHOUT naming a direction — the version literals state that.
 _WINDOW_WORDING: dict[Path, str] = {
-    CLIENT_PYPROJECT: "this commit the client is one patch AHEAD",
+    CLIENT_PYPROJECT: "they are one patch APART",
     DOCS_SPLIT: "the state this doc is written against",
 }
 
@@ -451,6 +453,35 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
     return defects
 
 
+def _stated_pair_defects(
+    client_version: str, server_version: str, texts: dict[Path, str]
+) -> list[str]:
+    """While the window is open, each keyed artifact must state the LIVE pair.
+
+    The pair lives in prose while it is open, so a bump that only appends the new
+    pair to `_DECLARED_DESYNCS` would otherwise leave both artifacts stating the
+    previous version, two lines from the pin, certified by the test added to
+    catch a stale pin. Direction is carried by the literals themselves, never by
+    a sentence, so a reverse window costs nothing but this check.
+    """
+    if client_version == server_version:
+        return []
+    defects = []
+    for path, text in texts.items():
+        for literal in (
+            f"{CLIENT_PROTOCOL_DIST}[client]=={client_version}",
+            f"{SERVER_PROTOCOL_DIST}=={server_version}",
+        ):
+            if literal not in text:
+                defects.append(
+                    f"WINDOW PAIR NOT STATED: the live pins are {client_version}/"
+                    f"{server_version}, but {path} carries no `{literal}`. The pair "
+                    "lives in prose while the window is open, so update the "
+                    "sentence with the bump."
+                )
+    return defects
+
+
 def _pin_defects(
     client_version: str,
     server_version: str,
@@ -482,7 +513,7 @@ def _pin_defects(
                 f"`{SERVER_PROTOCOL_DIST}` are BOTH {client_version}, so this staged "
                 f"rollout is closed and {sorted(table)} describes a window that no "
                 "longer exists. Delete the entry AND the 'staged rollout / one patch "
-                "ahead' STATE clause in this file and in "
+                "apart' STATE clause in client/pyproject.toml and in "
                 "docs/client-server-split.md §4 — `client/README.md` carries the RULE "
                 "only, so keep it — otherwise the doc keeps asserting a window that "
                 "has closed."
@@ -525,6 +556,7 @@ def _pin_defects(
                     "not a window."
                 )
     defects.extend(_window_wording_defects(client_version != server_version, rendered))
+    defects.extend(_stated_pair_defects(client_version, server_version, rendered))
     return defects
 
 
@@ -556,23 +588,7 @@ def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
     )
     client_pin = _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST)
     server_pin = _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST)
-    # While the window is OPEN the pair lives in prose, so the prose numbers must
-    # be the live ones: a bump that only appends the new pair to _DECLARED_DESYNCS
-    # would otherwise leave both artifacts stating the previous version, two lines
-    # from the pin, certified by the test added to catch a stale pin.
-    if client_pin != server_pin:
-        for path in _WINDOW_WORDING:
-            stated = path.read_text(encoding="utf-8")
-            for literal in (f"{CLIENT_PROTOCOL_DIST}[client]=={client_pin}", f"{SERVER_PROTOCOL_DIST}=={server_pin}"):
-                assert literal in stated, (
-                    f"{path} states the open window but not the live pair — it "
-                    f"carries no `{literal}`. The pins are {client_pin}/{server_pin}; "
-                    "update the sentence with the bump."
-                )
-    defects = _pin_defects(
-        client_pin,
-        server_pin,
-    )
+    defects = _pin_defects(client_pin, server_pin)
     assert not defects, "\n".join(defects)
 
 
@@ -586,11 +602,15 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     opened = {
         CLIENT_PYPROJECT: (
             "# ⚠️ STAGED ROLLOUT, not drift: ... and at\n"
-            "# this commit the client is one patch AHEAD of the server (3.4.10 vs 3.4.6)."
+            "# this commit they are one patch APART (this file 3.4.10, the root\n"
+            '# `fastmcp==3.4.6`).\n'
+            'dependencies = ["fastmcp-slim[client]==3.4.10", "httpx>=0.27"]'
         ),
         DOCS_SPLIT: (
             "- **Staged rollout — the state this doc is written against.** The two dists\n"
-            "  are bumped by SEPARATE dependabot PRs, so either can land a patch ahead."
+            "  are bumped by SEPARATE dependabot PRs. At this commit\n"
+            "  `client/pyproject.toml` pins `fastmcp-slim[client]==3.4.10` while root\n"
+            "  `pyproject.toml` still pins `fastmcp==3.4.6`."
         ),
     }
     live_entry = {("3.4.10", "3.4.6"): _DeclaredDesync("#15294", ("#15281", "#15283"))}
@@ -664,6 +684,23 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     assert _VERSION_LITERAL.search("Both dists pin the same `fastmcp==3.4.6` protocol version."), (
         "the client/README.md scanner no longer matches a protocol-pin literal"
     )
+
+    # While the window is open the pair lives in prose, so a stale pair is a
+    # finding — and this arm is injected like the others, or deleting it is free.
+    stale_pair = {**opened, CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT].replace("3.4.10", "3.4.9")}
+    assert any(
+        "WINDOW PAIR NOT STATED" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=stale_pair)
+    ), "a prose pair that is not the live pair was accepted"
+
+    # A duplicated declaration must red rather than grade its first line.
+    duplicated = tmp_path / "pyproject.toml"
+    duplicated.write_text(
+        '[project]\ndependencies = ["fastmcp==3.4.6", "fastmcp==3.4.10"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="declares 2"):
+        _exact_pin(duplicated, "fastmcp")
 
     # A reconciled pair leaves its entry dead, and the stale sentence goes with it.
     dead = _pin_defects("3.4.10", "3.4.10", declared=live_entry, texts=closed)
