@@ -63,7 +63,7 @@
 #   silently skipped. `_preserve_labels` drops both but reads NO flag.
 #   `ubuntu-latest` is in neither class (it carries no version) and is always kept.
 #   ⚠️ THE FLAG HAS TWO SIDES IN THIS TREE AND THEY READ THE SAME THREE VALUES. The WRITER is
-#   `resolve_os_label` (`:615`), reached from `resolve_labels` — i.e. from install, repair and
+#   `resolve_os_label` (`:621`), reached from `resolve_labels` — i.e. from install, repair and
 #   `--print-labels` — and called by `--status` to READ the intent (it registers nothing) — so
 #   a runner this script registers under `on|auto` carries `ubuntu-24.04`; the autoscaler's `runner_autoscale.py::_os_labels` mirrors the same rule for the ORPHANED
 #   re-registration path, and `tools/install-runner-autoscale-schedule.sh` renders the value into the
@@ -489,7 +489,13 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
     # `ProtectHome=yes` together and asserted they were compatible). Point it at a directory the
     # unit itself owns — covered by the instance `ReadWritePaths` below — and create it before
     # ExecStart. `/bin/mkdir` on a path under `$rdir` runs as the unit's `User=`, which owns it.
-    printf 'ExecStartPre=/bin/mkdir -p %s/home\n' "$rdir"
+    # ⛔ `HOME` AND `_work` MUST BE CREATED BEFORE THE `find` BELOW. A non-zero `ExecStartPre`
+    # means the unit NEVER STARTS, and `find <dir>/_work` exits 1 when the directory is absent
+    # (measured: `find: '…': No such file or directory`, exit 1) — which is exactly a FRESH box's
+    # state (a rebuilt box, or a cache-cleaned one), and `config.sh` does not create it. The
+    # `mkdir -p` is a no-op when it already exists, so it does not weaken the clear: the `find`
+    # still runs on a populated `_work`.
+    printf 'ExecStartPre=/bin/mkdir -p %s/home %s/_work\n' "$rdir" "$rdir"
     printf 'Environment=HOME=%s/home\n' "$rdir"
     printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +\n' "$rdir"
     # ── the sandbox (tortoise#15267 B2) ─────────────────────────────────────────────────────────
@@ -1886,10 +1892,27 @@ for i in $(seq 1 "$COUNT"); do
   # to the account that will serve jobs. The `_work` mode is the isolation half: the checkout
   # directory is writable by the service user and NOT by anyone else, so a job cannot plant a file
   # that another identity later reads.
-  sudo chown -R "$SERVICE_USER:$SERVICE_USER" "$d" \
-    || die "could not hand $d to the service user '$SERVICE_USER' (chown -R failed) — the unit would start as a user that does not own its own directory" 3
-  if [ -d "$d/_work" ]; then
-    sudo chmod 700 "$d/_work" || die "could not restrict $d/_work to '$SERVICE_USER' (chmod 700 failed)" 3
+  #
+  # ⛔ AND IT IS CONDITIONAL ON THE UNIT'S IDENTITY — NEVER UNCONDITIONAL. Every fleet box's unit
+  # ALREADY EXISTS and runs as the OLD login user, and `tools/runner_autoscale.py` re-runs this
+  # installer on a timer WITHOUT `--user` (so the default `ci-runner` applies). An unconditional
+  # `chown -R ci-runner` on that box would take the tree away from the account the unit STILL runs
+  # as: the serving listener could no longer write `_work`/`_diag` (jobs fail), and the next
+  # (re)start would run `ExecStartPre` as that old user against a `ci-runner`-owned tree — the
+  # `mkdir`/`find` above would fail and the unit would not start at all. So ownership moves only
+  # where the unit does not exist yet (it is installed as $SERVICE_USER just below) or already runs
+  # as $SERVICE_USER. A MISMATCHED box is reported and left fully untouched: the migration transfers
+  # ownership as its own step (runbook, "Staged rollout", step 3), which is what makes it a
+  # single, deliberate maintenance window instead of a scheduled-pass outage.
+  unit_name="$(unit_for "$name")"
+  unit_path="$UNIT_DIR/$unit_name"
+  cur_user="$(systemctl show -p User --value "$unit_name" 2>/dev/null || true)"
+  if [ ! -f "$unit_path" ] || [ "$cur_user" = "$SERVICE_USER" ]; then
+    sudo chown -R "$SERVICE_USER:$SERVICE_USER" "$d" \
+      || die "could not hand $d to the service user '$SERVICE_USER' (chown -R failed) — the unit would start as a user that does not own its own directory" 3
+    if [ -d "$d/_work" ]; then
+      sudo chmod 700 "$d/_work" || die "could not restrict $d/_work to '$SERVICE_USER' (chmod 700 failed)" 3
+    fi
   fi
 
   # systemd (system mode): this is what makes it survive a reboot. `svc.sh install <user>`
@@ -1906,12 +1929,11 @@ for i in $(seq 1 "$COUNT"); do
   # queue stalls. So a mismatched identity is REPORTED with the exact migration, and the runbook's
   # staged rollout (docs/ops/ci-runner-x64.md → "The pool's own identity") performs it box by box.
   # The `chown` above is not affected: it is what makes the eventual migration a one-liner.
-  if [ ! -f "$UNIT_DIR/$(unit_for "$name")" ]; then
+  if [ ! -f "$unit_path" ]; then
     ( cd "$d" && sudo ./svc.sh install "$SERVICE_USER" ) || die "svc.sh install failed for $name" 3
   else
-    cur_user="$(systemctl show -p User --value "$(unit_for "$name")" 2>/dev/null || true)"
     if [ -n "$cur_user" ] && [ "$cur_user" != "$SERVICE_USER" ]; then
-      say "WARNING: $(unit_for "$name") already exists and its unit runs as '$cur_user', not '$SERVICE_USER'. Nothing was re-pointed: this installer is also run on a schedule (runner_autoscale.py), and a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
+      say "WARNING: $unit_name already exists and its unit runs as '$cur_user', not '$SERVICE_USER'. Nothing was re-pointed AND the directory's ownership was left with '$cur_user': handing $d to '$SERVICE_USER' while the unit still runs as '$cur_user' would break the jobs it is serving and its next start. This installer is also run on a schedule (runner_autoscale.py), so a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo chown -R $SERVICE_USER:$SERVICE_USER $d && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
     fi
   fi
   # ⛔ THE DROP-IN IS WRITTEN HERE — AFTER the install guard's `fi` and BEFORE `svc.sh start`, so it
