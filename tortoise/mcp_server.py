@@ -10720,12 +10720,17 @@ def _tools_call_rejection(raw: Any, *,
     ``str | int``), and it admits ``meta`` only because that misspelling is an
     ignored extra. The claim is recorded here in its corrected form.
 
-    Gate 3 is also the producer of the arm this guard names (the receive loop is
-    the one exception SITE, and it has a second arm this guard cannot reach --
-    see the module comment above). The same SDK ``except`` answers a well-formed
-    request when ``_handle_incoming`` raises, and there is no member to name in
-    that arm -- the caller passes through and the SDK keeps the last word, which
-    is why this guard is a message fix and not a fix for #3656's transient.
+    Gate 3 is also the producer of the arm this guard names (one exception SITE
+    with a second arm this guard cannot reach -- see the module comment above).
+    On v2 that site is ``JSONRPCDispatcher._handle_request``'s ``except
+    Exception`` (``mcp/shared/jsonrpc_dispatcher.py``), which answers a
+    well-formed request out of the same mapping when a handler raises, and there
+    is no member to name in that arm -- the caller passes through and the SDK
+    keeps the last word, which is why this guard is a message fix and not a fix
+    for #3656's transient. ⛔ The v1 names for this site (``BaseSession`` /
+    ``_receive_loop`` / ``ServerSession._handle_incoming``) are DELETED in v2 and
+    are not used as if they existed: ``grep -rn _handle_incoming`` over mcp 2.3.0
+    and fastmcp 4.2.6 returns nothing.
 
     ``version`` is the request's ``mcp-protocol-version`` HEADER (the middleware
     passes it); absent means ``DEFAULT_NEGOTIATED_VERSION``, which is what the
