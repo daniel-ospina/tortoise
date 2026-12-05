@@ -1066,12 +1066,17 @@ measurement and which is code):
    ⛔ **Promote `live-v4` (Step 2) before touching `team_{org}`** — that namespace *is* the
    default row's namespace today; tombstoning the row while it still carries it is how a
    deleted graph comes back.
-4. `live-v4`'s own shrink (curation to under the 102 MB cap) is gated by **two** things, and
-   only one of them is `#13103`: (i) `#13103`'s arming decision, and (ii) **a restore door that
-   admits this graph's name** — at this head `rebuild_from_record` refuses it
-   (`_assert_test_graph`, §9.1), so the shrink is **not** reversible today. It is **not** part of
-   the retirement sequence, and it is not a delete — but "the record holds the nodes" is not by
-   itself a way back, and this item must not be read as one.
+4. `live-v4`'s own shrink (curation to under the 102 MB cap) is gated by **three** things, and
+   only one of them is `#13103`: (i) ⛔ **the 2026-11-07 owner ruling, which holds "anything
+   that would free its capacity" alongside the tombstone and purge (§6 row 3)** — curation
+   frees capacity, and §2 clause 4 and §5 item 5 both say evicting out of a graph whose record
+   coverage is unmeasured **is a deletion**, so this gate is the owner's (`#11469`) and no
+   arming clears it; (ii) `#13103`'s arming decision, once (i) lifts; and (iii) **a restore door
+   that admits this graph's name** — at this head `rebuild_from_record` refuses it
+   (`_assert_test_graph`, §9.1), so the shrink is **not** reversible today, and `#13103`'s
+   arming cannot make it so. It is **not** part of the retirement sequence, and it is not the
+   tombstone-and-purge path — but "the record holds the nodes" is not by itself a way back,
+   and this item must not be read as one.
 
 ### 9.5 Findings named here, not fixed here (no new issue; recorded as `#15138` asked)
 
