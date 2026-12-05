@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15322-1796438697-p956334-3e2f970c",
+  "_sha": "caf9ac4f66e3e5f64259787248db8b71ba5651f3",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15322.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15316-migration-target-gate"
+    },
+    {
+      "kind": "sha",
+      "value": "c70009dbbb71f4fc331dd568b01c2de0698a2911"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15322"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1711,
+  "ended_at": 1796440408,
+  "exit_code": 0,
+  "heartbeat_at": 1796440408,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15322-1796438697-p956334-3e2f970c",
+  "lease_until": 1796477008,
+  "pid": 956334,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796438697,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15322",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15322"
+}
