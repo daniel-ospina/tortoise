@@ -241,6 +241,41 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     assert check.returncode == 0, check.stdout
 
 
+def test_a_retired_suites_number_is_never_re_minted(wt: Path) -> None:
+    """A number that only a RETIRED row used still owns its log file.
+
+    `_suite_numbers` takes the max across `suites` AND `superseded_suites` for exactly
+    this shape: a state whose highest-numbered row was retired out of `suites` while its
+    log stayed on disk (a hand-repaired state, or one written by a writer that retired
+    last). Numbering from `suites` alone would re-mint that number and overwrite the
+    retired row's log — the #10474 clobber, one list over. The tool's own call order
+    (number first, then retire) already keeps the max above every retired row for states
+    it writes itself, so this case builds the shape directly, which is the one the code
+    claims to cover.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo one", "--name", "one").returncode == 0
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo two", "--name", "two").returncode == 0
+
+    state = state_of(wt)
+    retired = state["suites"].pop()  # the HIGHEST number, retired out of `suites`
+    retired_log = wt / retired["log"]
+    retired_bytes = retired_log.read_bytes()
+    state["superseded_suites"] = [retired]
+    put_state(wt, state)
+
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo three", "--name", "three").returncode == 0
+
+    suites = state_of(wt)["suites"]
+    numbers = [suite["n"] for suite in suites]
+    assert suites[-1]["n"] > retired["n"], (
+        "the new run re-minted a number a retired row still owns, so its log is "
+        f"overwritten: {numbers} vs retired {retired['n']}")
+    assert len(set(numbers)) == len(numbers), f"duplicate suite number(s): {numbers}"
+    assert retired_log.read_bytes() == retired_bytes, "a retired row's log was overwritten"
+    assert tool(wt, "check").returncode == 0
+
+
 def test_counts_edited_in_the_state_are_refused_by_re_derivation(wt: Path) -> None:
     """'wrote 37' vs 'ran 37': the numbers are re-derived from the log, so an edit is caught.
 
@@ -565,6 +600,39 @@ def test_a_rerun_supersedes_the_row_it_replaces_and_keeps_its_log(wt: Path) -> N
     report = (wt / REPORT_NAME).read_text(encoding="utf-8")
     assert "## Superseded re-runs" in report, report
     assert tool(wt, "check").returncode == 0
+
+
+def test_a_failing_suite_rerun_green_retires_the_red_row(wt: Path) -> None:
+    """The gate's OTHER non-converging remedy converges too (rc=3, RED).
+
+    `lane-report-gate.sh` refuses with `RED … reason=recorded-suites-did-not-pass` (rc=3)
+    when any row in `suites` records a non-zero exit, and its remedy is again a re-run of
+    the failing command. A red row left in `suites` therefore held the report INVALID after
+    an honest green re-run — the same category-A loop #4157 is about, one arm over — so a
+    re-run must retire a RED row exactly as it retires a killed one.
+
+    The key is still the byte-identical command, so this does not become "any green run
+    clears a red suite": the anti-laundering case above covers the opposite direction.
+    """
+    assert tool(wt, "init").returncode == 0
+    # A command whose exit depends on the TREE, exactly like a real suite: red until the
+    # lane fixes the code, then green — run twice with no edit to the command itself.
+    command = f"test -f {wt / 'fixed'} && {GREEN}"
+    assert tool(wt, "run", "--cmd", command).returncode == 1, "run reports the suite's failure"
+
+    red = tool(wt, "check")
+    assert red.returncode == 3, f"a recorded red suite is not red evidence: {red.stdout}"
+
+    (wt / "fixed").write_text("\n", encoding="utf-8")
+    assert tool(wt, "run", "--cmd", command).returncode == 0
+
+    state = state_of(wt)
+    assert [(suite["n"], suite["exit"]) for suite in state["suites"]] == [(2, 0)], (
+        "the green re-run must REPLACE the red row it re-ran — the gate refuses while any "
+        f"row in `suites` records a non-zero exit: {state['suites']}")
+    (old,) = state["superseded_suites"]
+    assert (old["n"], old["exit"], old["superseded_by"]) == (1, 1, 2), old
+    assert tool(wt, "check").returncode == 0, "the repaired report must now be VALID"
 
 
 def test_a_reused_label_over_a_different_command_does_not_supersede(wt: Path) -> None:
