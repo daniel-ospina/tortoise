@@ -4802,7 +4802,8 @@ operator who read the line above as "CI defends this" would never run it.
 > Residual, on both arms — named so it cannot be read as a stronger promise than the code makes: a line that
 > mentions the variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes
 > the needle; so does a shell print that is not at line start (`… && echo …`, `if …; then echo …; fi`,
-> `{ echo …; }`) or that is another command (`cat <<<`, `logger`); and on the Python arm a call inside a
+> `{ echo …; }`) or that is another command (`cat <<<`, `logger`), and a TRAILING comment on a line of code
+> (only whole-line comments are dropped); and on the Python arm a call inside a
 > LAMBDA BODY counts, a deciding-position call that only reports is not distinguishable, and an
 > aliased/`getattr` dispatch over-blocks (fail-closed).
 > The manifest used to carry a sibling copy and

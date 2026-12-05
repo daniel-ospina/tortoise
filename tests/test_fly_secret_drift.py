@@ -3076,6 +3076,11 @@ def _definition_time_names(tree: ast.AST) -> set[int]:
         elif isinstance(node, ast.ClassDef):
             keywords = [kw.value for kw in node.keywords]
             groups = [list(node.decorator_list), list(node.bases), keywords]
+        elif isinstance(node, ast.AnnAssign):
+            # An ANNOTATED ASSIGNMENT's annotation (`x: …()`) is evaluated at
+            # definition time exactly as a parameter annotation is; it was the one
+            # annotation form the category missed (#15344 review round 6).
+            groups = [[node.annotation]]
         elif isinstance(node, ast.Lambda):
             groups = [list(node.args.defaults), list(node.args.kw_defaults)]
         for group in groups:
@@ -3158,10 +3163,19 @@ def _print_verb_of(line: str) -> str | None:
             while i < len(words) and words[i].startswith("-"):
                 i += 1
                 nxt = words[i].rsplit("/", 1)[-1] if i < len(words) else ""
-                if nxt and not (
-                    _SHELL_ASSIGNMENT.match(words[i])
-                    or nxt in _SHELL_PRINT_WRAPPERS
-                    or nxt in _SHELL_PRINT_VERBS
+                # A wrapper may carry SEVERAL option groups (`sudo -n -u root echo`,
+                # `env -i -u FOO echo`): an option that is itself a flag is not an
+                # argument, and the next token may be another option. Reading `-u` as
+                # `-n`'s argument landed the scan on `root` and kept the line — the
+                # same false PASS one spelling deeper (#15344 review round 6).
+                if (
+                    nxt
+                    and not nxt.startswith("-")
+                    and not (
+                        _SHELL_ASSIGNMENT.match(words[i])
+                        or nxt in _SHELL_PRINT_WRAPPERS
+                        or nxt in _SHELL_PRINT_VERBS
+                    )
                 ):
                     i += 1  # the option's own argument (`nice -n 5`)
             continue
@@ -3184,7 +3198,10 @@ def _deciding_shell_lines(lines: list[str]) -> str:
     Residual, stated: a print that is not at line start (`… && echo …`,
     `if …; then echo …; fi`, `{ echo …; }`) or that is a different command
     (`cat <<< "$NAME"`, `logger "$NAME"`) still satisfies the needle — the arm has
-    no shell parser, and no cited line is one of those today.
+    no shell parser, and no cited line is one of those today. So does a TRAILING
+    comment on a line of code (`local _x=1  # NAME`): only whole-line comments are
+    dropped, because stripping a trailing `#` needs the quoting rules this arm does
+    not have.
     """
     return "\n".join(
         ln for ln in lines
@@ -3317,6 +3334,8 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines(
         "class C(metaclass=_embedder_warmup_enabled()):\n    pass\n"
     ) == set()
+    # An ANNOTATED ASSIGNMENT's annotation is definition-time too (#15344 round 6).
+    assert _reader_call_lines("x: _embedder_warmup_enabled() = 1\n") == set()
     assert _reader_call_lines("h = lambda: _embedder_warmup_enabled()\n") == {1}
     # (2) The shell rule: comments and print verbs decide nothing, the assignment
     # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature.
@@ -3341,15 +3360,19 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         '    nohup echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    exec echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    X="a b" echo "$TORTOISE_EMBEDDER_WARMUP"',
+        # …and with SEVERAL option groups, which is how these are actually spelled
+        # (`sudo -n -u root`, `env -i -u FOO`) — #15344 review round 6.
+        '    sudo -n -u root echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    env -i -u FOO echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    local _flag="${TORTOISE_EMBEDDER_WARMUP:-}"',
         '    case "${_flag,,}" in',
     ]
     deciding = _deciding_shell_lines(shell_span)
-    assert deciding.splitlines() == shell_span[18:]
+    assert deciding.splitlines() == shell_span[20:]
     assert "TORTOISE_EMBEDDER_WARMUP" in deciding
     # A span of comments and prints alone carries NO read: that is the hole the review
     # rounds measured, and it must stay shut.
-    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:18])
+    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:20])
     assert _deciding_shell_lines(shell_span[:1]) == ""
     # The RESIDUAL boundary, pinned so the published claim cannot drift from the code:
     # a print that is not at line start, or a different command, still counts, and so
@@ -3363,11 +3386,37 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         '    export TORTOISE_EMBEDDER_WARMUP',
         '    : "${TORTOISE_EMBEDDER_WARMUP}"',
         '    local _s="TORTOISE_EMBEDDER_WARMUP"',
+        # Only WHOLE-LINE comments are dropped; a trailing comment on a code line is
+        # the stated residual (`local _x=1  # NAME`) and must stay pinned as one.
+        '    local _x=1  # TORTOISE_EMBEDDER_WARMUP',
     ):
         assert "TORTOISE_EMBEDDER_WARMUP" in _deciding_shell_lines([residual]), (
             "the residual this arm states has changed: an in-line print now decides, so "
             "the runbook sentence and the docstring must be updated with it"
         )
+
+
+def test_the_arm_CONSULTS_both_cite_rules(monkeypatch):
+    """The two rules must be REACHED by the arm, not merely correct in isolation.
+
+    #15344 review round 6 measured the gap: deleting both rule bodies from
+    `_assert_every_citation_reads_the_flag` left the whole suite green, because the
+    unit test above pins the HELPERS and nothing pinned the arm's use of them. A
+    gate whose rules can be unhooked without a red is not a gate. Each arm below
+    replaces one helper with a stub that finds nothing and requires the checker to
+    fail — so a revert of either rule reds here.
+    """
+    module = sys.modules[__name__]
+    cites = _embedder_warmup_runbook_citations()
+
+    monkeypatch.setattr(module, "_deciding_shell_lines", lambda _lines: "")
+    with pytest.raises(AssertionError, match="do not read it"):
+        _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
+    monkeypatch.undo()
+
+    monkeypatch.setattr(module, "_reader_call_lines", lambda _src: set())
+    with pytest.raises(AssertionError, match="makes a DECIDING call"):
+        _assert_every_citation_reads_the_flag(cites, "docs/infra-runbook.md")
 
 
 def test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers():
