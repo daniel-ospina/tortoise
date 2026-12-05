@@ -144,11 +144,21 @@ pattern).** Both dists carry the same version number at release
 - The MCP tool surface is additive within a minor — the server never removes
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
-- The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency pins do
-  NOT (`fastmcp==4.2.6` server / `fastmcp-slim[client]==3.4.10` client, #15311).
-  That bullet used to claim both dists pinned the same one — the client half is
-  kept on the fastmcp 3.x line on purpose (§4), and the coupling that remains is
-  protocol-level, measured against `HANDSHAKE_PROTOCOL_VERSIONS`.
+- The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency
+  pins are NOT required to match. They matched at #15311's landing only because the
+  client half had not moved yet; #15310 moved it, so today both dists carry the same
+  one — that is the batch, not a rule, and "lockstep" is not the claim. Interop is a
+  PROTOCOL question and it was measured, not assumed: mcp 2.3's
+  `HANDSHAKE_PROTOCOL_VERSIONS` still carries the version mcp 1.30 speaks
+  (2025-11-25), so a 3.x client negotiates with a 4.x server. What keeps the two
+  honest is `mcp_client.py` — a module SHARED with the client dist — choosing its
+  `Auth` base and its `client_info` for the INSTALLED fastmcp and refusing a pairing
+  it cannot satisfy. The version literal lives once, in each dist's `pyproject.toml`.
+  `multi-ecosystem-groups` was evaluated as the way to make a cross-ecosystem bump
+  structural and **deliberately NOT adopted** (#15307, settled from dependabot-core
+  rather than from the docs): in a multi-ecosystem job every dependency outside the
+  `patterns` silently stops being updated at all, so a lone `/client` bump stays a
+  reviewer's decision rather than a gap in the config.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
   server). **No CI leg COMPARES the two pins** (measured for #15307; the file set
