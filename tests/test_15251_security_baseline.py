@@ -183,12 +183,40 @@ exec "$REAL_GIT" "$@"
 """
 
 _GITLEAKS_STUB = """#!/usr/bin/env bash
-# The canary probe asks the APPLIED policy to detect a planted key; a stub that cannot detect
-# anything would make every policy look blind, so `dir` (the probe) exits 1 = a finding, while the
-# range scan keeps whatever STUB_OUTPUT/STUB_RC the case asked for.
-if [ "${1:-}" = "dir" ]; then
-  if [ -n "${STUB_CANARY_BLIND:-}" ]; then printf 'no leaks found\n'; exit 0; fi
-  printf 'leaks found: 1\n' >&2; exit 1
+# Two modes. THE POLICY PROBE is `gitleaks git … --config <base config>` over a throwaway repo, and
+# it must be able to say "a finding at this path" or "no finding" or "could not even load the
+# config", because those three are what the step distinguishes. THE RANGE SCAN is the real run; it
+# keeps whatever STUB_OUTPUT/STUB_RC the case asked for.
+probe=0
+for a in "$@"; do [ "$a" = "--config" ] && probe=1; done
+if [ "$probe" = "1" ]; then
+  # WHERE and WHAT was probed, so a test can assert the probe covers the change's own paths.
+  if [ -n "${STUB_CANARY_TREE:-}" ]; then
+    { printf 'cwd=%s\\n' "$PWD"; find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort; } > "$STUB_CANARY_TREE"
+  fi
+  # gitleaks ALSO exits 1 when it cannot LOAD the config (FTL) — the case where rc=1 proves
+  # nothing, and only the `leaks found: [1-9]` half separates "fired" from "did not run".
+  if [ -n "${STUB_CANARY_FTL:-}" ]; then
+    printf 'FTL Failed to load config error="failed to load extended config"\\n' >&2
+    exit 1
+  fi
+  if [ -n "${STUB_CANARY_BLIND:-}" ]; then
+    printf 'no leaks found\\n'
+    exit 0
+  fi
+  # Fire at every probed path, the way a working policy does — except for the directories the case
+  # says the policy allowlists (STUB_CANARY_ALLOWLISTED), which is how a path-scoped policy behaves.
+  found=0
+  for f in $(find . -type f -not -path './.git/*' | sed 's|^\\./||' | sort); do
+    skip=0
+    for d in ${STUB_CANARY_ALLOWLISTED:-}; do case "$f" in "$d"/*) skip=1 ;; esac; done
+    [ "$skip" = 1 ] && continue
+    printf 'File:        %s\\n' "$f"
+    found=$((found + 1))
+  done
+  printf 'leaks found: %s\\n' "$found" >&2
+  [ "$found" -gt 0 ] && exit 1
+  exit 0
 fi
 printf '%s' "${STUB_OUTPUT}"
 printf '%s\\n' "$*" >> "${STUB_ARGV}"
@@ -443,7 +471,7 @@ _SCAN_CASES = [
 ]
 
 
-def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
+def _run_scan_with_config(tmp_path: Path, *, where: str, **stub_env: str) -> tuple[
     subprocess.CompletedProcess[str], str, Path, Path
 ]:
     """Run the scan step over a repo whose `.gitleaks.toml` sits at `where` ("base" or "head").
@@ -569,6 +597,7 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
             "PUSH_BEFORE": "",
             "SHA": head,
             **extra_env,
+            **stub_env,
         },
         policy_log=tmp_path / "gitleaks.policy",
     )
@@ -688,6 +717,7 @@ def _scan_once(
             "STUB_RC": "0",
             "STUB_ARGV": str(tmp_path / "gitleaks.argv"),
             "STUB_POLICY": str(policy_log),
+            "STUB_CANARY_TREE": str(tmp_path / "canary.tree"),
             "RUNNER_TEMP": str(runner_temp),
             "ALLOWLIST_NAME": ALLOWLIST_NAME,
             "IGNORE_NAME": IGNORE_NAME,
@@ -850,7 +880,7 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
         "a base config that defines no rules was applied verbatim, leaving the scan with zero "
         "rules — it reports 'no leaks found' over anything, forever"
     )
-    assert "cannot detect a planted AWS key" in proc.stdout, (
+    assert "cannot detect a secret at ANY directory" in proc.stdout, (
         f"the refusal did not say the policy could not fire:\n{proc.stdout}"
     )
     assert not (runner_temp / "gitleaks.argv").exists(), (
@@ -870,12 +900,48 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
             f"a '{where}' base policy was ACCEPTED — the guard is line-oriented, so this config "
             "reaches gitleaks and the scan runs blind (or with a rule set the change supplied)"
         )
-        assert "cannot detect a planted AWS key" in proc.stdout, (
+        assert "cannot detect a secret at ANY directory" in proc.stdout, (
             f"the refusal did not name the reason:\n{proc.stdout}"
         )
         assert not (runner_temp / "gitleaks.argv").exists(), (
             f"gitleaks ran with a '{where}' policy that cannot be trusted"
         )
+
+    # ⛔ THE PROBE MUST SIT AT THE PATHS THE SCAN READS. Planted beside them, a policy allowlisting
+    # `paths = ['^tortoise/']` leaves the real scan blind while the probe still fires — measured:
+    # `no leaks found`, rc=0 over a real key under `tortoise/`. So the probe tree mirrors the
+    # change's own paths and is scanned from inside itself, so no probe-dir name appears in the
+    # reported path (otherwise a rule scoped to `path = '<probe-name>'` is satisfied by the probe
+    # and only by the probe).
+    _proc, _policy, repo, _rt = _run_scan_with_config(tmp_path / "probe", where="base")
+    tree = (tmp_path / "probe" / "canary.tree").read_text(encoding="utf-8").splitlines()
+    probe_cwd = tree[0].removeprefix("cwd=")
+    probe_files = [line.removeprefix("./") for line in tree[1:]]
+    assert probe_cwd != str(repo), (
+        "the probe ran in the checkout, so an [extend] path in the base policy could resolve to a "
+        "file this change shipped"
+    )
+    # The probe is a file inside each DIRECTORY the change touches (not the changed files
+    # themselves, which may be binary — gitleaks skips those, and a probe that is skipped reads
+    # as a blind policy). The fixture's only changed file is `leak.txt` at the repo root, so the
+    # probe must be a TOP-LEVEL file: under a probe-specific directory a path-scoped allowlist
+    # covering the change would leave the real scan blind while the probe still fired.
+    assert probe_files == [p for p in probe_files if "/" not in p], (
+        "the probe is not at the change's own directory — a path-scoped allowlist covering that "
+        f"directory would blind the real scan while the probe fires. probed: {probe_files!r}"
+    )
+    assert any(f.startswith("policy-probe-") for f in probe_files), probe_files
+
+    # The half that makes `rc=1` mean "fired": a config-load FTL also exits 1, and accepting it
+    # reopens the `[extend] path` takeover (the probe cannot resolve the path, exits 1, and the
+    # real scan then takes the change's rule set).
+    _proc, _policy, _repo, _rt = _run_scan_with_config(
+        tmp_path / "ftl", where="base", STUB_CANARY_FTL="1"
+    )
+    assert _proc.returncode != 0, (
+        "a canary run that FAILED TO LOAD the policy (rc=1, no finding) was accepted as 'the "
+        "policy fires'"
+    )
 
 
 def test_a_git_too_old_for_the_merge_flag_refuses_instead_of_reporting_green(
