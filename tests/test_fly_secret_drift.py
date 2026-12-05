@@ -3035,6 +3035,36 @@ def _embedder_warmup_runbook_citations() -> list[tuple[str, int, int, str | None
     )
 
 
+_WARMUP_READER = "_embedder_warmup_enabled"
+
+
+def _called_name(func: ast.expr) -> str | None:
+    """The bare name a call expression targets (`f`, `mod.f`, `mod.a.f`)."""
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _reader_call_lines(source: str) -> set[int]:
+    """1-based lines on which *source* **CALLS** the warm-up flag reader.
+
+    AST, deliberately: the needle check below is a substring test, so an IMPORT
+    (`from tortoise.embeddings import _embedder_warmup_enabled`), a COMMENT that
+    spells `_embedder_warmup_enabled()` and a docstring all satisfy it while
+    reading nothing — measured, #15335, which is why this arm now requires the
+    CALL and not the NAME. `if not _embedder_warmup_enabled():` and
+    `elif _embedder_warmup_enabled():` are both `ast.Call`s, so the real reader
+    spans still pass.
+    """
+    return {
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and _called_name(node.func) == _WARMUP_READER
+    }
+
+
 def _assert_every_citation_reads_the_flag(
     cites: list[tuple[str, int, int, str | None]], artifact: str,
 ) -> None:
@@ -3047,9 +3077,17 @@ def _assert_every_citation_reads_the_flag(
     its `#13674` block (see SCOPE at the top of this section) — but the parameter
     stays, so re-pointing it at another artifact is a marker change rather than a
     second implementation.
+
+    TWO rules, because the needle alone was a false PASS (#15335): the cited span
+    must NAME the reader (the substring) **and**, when the cite names a reader
+    that is not the reader's own definition, the span must CALL it. The runbook
+    publishes exactly that guarantee to operators — "an import or a comment that
+    spells the identifier is not a flag read" — and it was not true until this
+    arm required the call: both shapes passed the needle.
     """
     # Non-vacuity: a parser that found nothing would clear every assertion below.
     assert len(cites) >= 8, f"{artifact}: the reader list's citations could not be read: {cites}"
+    call_lines_by_file: dict[str, set[int]] = {}
     for fname, lo, hi, symbol in cites:
         assert fname in _READER_NEEDLE, f"{artifact}: unattributed citation: {fname}:{lo}-{hi}"
         path = (REPO_ROOT / fname) if fname == "entrypoint.sh" else (REPO_ROOT / "tortoise" / fname)
@@ -3069,6 +3107,25 @@ def _assert_every_citation_reads_the_flag(
             # No function is named for this cite, so there is nothing to bind it
             # to (the resolver definition `:40-50`, and the range cites in prose).
             continue
+        # THE CALL, not just the NAME (#15335). A cite that names a reader other
+        # than the reader's own DEFINITION must span a call to it: the substring
+        # check above cannot tell `elif _embedder_warmup_enabled():` from an
+        # import, a comment or a docstring that spells the same identifier while
+        # this arm — and the runbook sentence it enforces — promises operators it
+        # can. Python only: `entrypoint.sh`'s read is a shell `[[ … ]]` on the
+        # env var (`_flag`), whose own needle (`TORTOISE_EMBEDDER_WARMUP`) is the
+        # right unit there and has no AST; that residual is stated, not hidden.
+        if fname.endswith(".py") and symbol != _READER_NEEDLE[fname]:
+            if fname not in call_lines_by_file:
+                call_lines_by_file[fname] = _reader_call_lines(path.read_text())
+            assert any(lo <= n <= hi for n in call_lines_by_file[fname]), (
+                f"{artifact}: {fname}:{lo}-{hi} is cited as {symbol}, and it MENTIONS "
+                f"{_READER_NEEDLE[fname]} — but no line in that span CALLS it. An "
+                f"import, a comment or a docstring that spells the identifier is "
+                f"not a flag read (#15335), so the cite points a reader of "
+                f"{artifact} at code that does not do what the sentence says. "
+                f"Cited lines: {span[:300]!r}"
+            )
         # NAME↔NUMBER: the cited line must sit inside the function named for it.
         # Without this, a swap between two byte-identical gate lines
         # (`if not _embedder_warmup_enabled():`) passes the needle check.
