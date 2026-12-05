@@ -175,8 +175,9 @@ went stale without going wrong.
 verdict/pack tests) are proposed on their **shape**, not on a recovered-seconds figure — **no measured split exists
 for either** (see the two rows above), so this paragraph states none, and **zero checks are deleted**. ⛔ **§4
 prices a named population, and its rows must not be re-summed against §0's family total.** The rows above are
-`21.5 + 19.2 + 10.0 + 20.9 + 4.1 + (0.2 + 3.9) + 12.4` = **92.2 s**; that set **adds** the two doc-guard files
-(`…_citation_rot`, `…_s4_stage_claims` — neither matches §0's family predicate) and **omits nine family files**:
+`21.5 + 19.2 + 10.0 + 20.9 + 4.1 + (0.2 + 3.9) + 5.4` = **85.2 s**; that set **adds** the
+doc-guard files (`…_s4_stage_claims` and its four 0.1 s companions — none matches §0's
+family predicate) and **omits nine family files**:
 `39.0 + 17.5 + 15.5 + 1.1 + 0.9 + 0.9 + 0.6 + 0.1 + 0.1` — the audited family rows sum to **79.8 s** and the
 unaudited ones to **75.7 s**, which is how 79.8 + 75.7 = **155.5 s** reconciles with §0's family row. Different
 populations, both stated; neither is a total for "the capstone".
