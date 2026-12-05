@@ -4992,6 +4992,214 @@ run_driver
 assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
   "133d. an ABSENT unknown is still trusted (a producer that predates the publish)"
 
+# ── 134. #15104 (Decision 1B): a DEPARTED org's prefix is disclosed, not
+# asserted stale. An R2 prefix whose org has NO row in a CERTIFIED control-plane
+# census is never written again (the sweep only archives orgs it enumerates), so
+# asserting its age filed an alarm that could never resolve — measured
+# 2026-12-04: 63 of 94 prefixes, 82% of the 77 asserted-stale set, which made
+# POOL_MEASURED_FRESH unreachable and the recovery window INERT. It is NOT the
+# #14981 class (an eligibility gate) and saying so would send a triager to the
+# tier filter for an org that was DELETED.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST_A="$TS_STALE"
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed","teamB":"ok"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_eq "$RC" 0 "134. a departed org's stale prefix does NOT red the run"
+assert_not_match "$(cat "$LOG")" '\[DR\] POOL_STALE' \
+  "134. … and files no POOL_STALE for a pool nobody can ever rewrite"
+assert_contains "$OUT" "team teamA: newest archive" \
+  "134. … the departed prefix is still MEASURED (its age stays in the log)"
+assert_contains "$OUT" "its organization no longer exists (departed org — no control-plane row), not counted" \
+  "134. … and the exclusion names the REAL cause, not the eligibility gate"
+assert_contains "$OUT" "departed orgs: CONFIRMED — 1 org(s) with NO row in the control-plane census" \
+  "134. … and the population is DISCLOSED on its own line"
+assert_contains "$OUT" "1 with no control-plane row (departed org, not asserted)" \
+  "134. … and counted separately on the verdict line"
+assert_contains "$OUT" "2 prefix(es) measured" "134. … every prefix is still measured"
+assert_contains "$OUT" "asserted stale (> 90m)" \
+  "134. … with the asserted-stale count still printed beside it"
+
+# ── 135. #15104: the class is not a blindfold — an IN-CENSUS stale org still
+# reds, and the pooled title counts ONLY it. This is the discriminating row: a
+# fix that merely stopped asserting everything would pass 134 and fail here.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed","teamB":"stale"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "135. an IN-CENSUS stale org still reds the run"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "135. … the pooled title counts ONLY the live org"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*teamB — newest archive' \
+  "135. … the body names the live org"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*teamA — newest archive' \
+  "135. … and NOT the departed one"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*1 team prefix\(es\) belong to org\(s\) with NO row in the control-plane census' \
+  "135. … while the body still DISCLOSES the departed population and its cause"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*are NOT erased' \
+  "135. … and keeps the 1(A) erasure obligation visibly owed, not silently dropped"
+
+# ── 135b. #15104 review 4: the CARRIED provenance MUST reach the incident body,
+# not just the log line. `DEPARTED_OUT_COUNT` is incremented from carried labels
+# too, so a body that unconditionally says "NO row in the control-plane census"
+# publishes a CONFIRMED-sounding claim about a classification this run never
+# read. Non-vacuity (measured by mutation): deleting the carried branch in
+# registry-cron.sh leaves the suite green without this case — the disclosure can
+# be removed silently, which is exactly what this row exists to prevent.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed","teamB":"stale"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"departed_carried":true}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "135b. a CARRIED departed population still reds on the live org"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*CARRIED population: this run.s census read could NOT certify these orgs' \
+  "135b. … and the filed body carries its PROVENANCE, not a confirmed claim"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*census \(`per_team: departed`, #15104\)\. The sweep only' \
+  "135b. … so the unqualified settled wording is not used for a carried population"
+
+# ── 135c. The same provenance rule on the SWEEP_OFF arm, whose population clause
+# asserted "have no control-plane row" from a count that also includes carried
+# labels. Rows 3b/135 cover the certified wording; this one is reachable only
+# with `enabled:false` AND a departed population, which no earlier case built.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed","teamB":"stale"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"departed_carried":true}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 1 "135c. off + a stale in-scope pool still reds"
+assert_filed "$(cat "$LOG")" SWEEP_OFF_STALE "135c. … and files SWEEP_OFF_STALE"
+assert_match "$(cat "$LOG")" 'are CARRIED as having no control-plane row \(this run.s census could not certify them\)' \
+  "135c. … with the carried population labelled as CARRIED, not measured"
+
+# ── 136. #15104 fail-open: NO `departed` label ⇒ the WHOLE pool is asserted,
+# exactly as before. The rule is CREATES-vs-CARRIES (stated in full in the
+# script header and in compute_status): a departure is only ever CREATED by a
+# certified census, so an app that publishes no label creates nothing here and
+# every prefix keeps its asserted label. A census-BLIND read can still CARRY a
+# departure certified earlier — that is case 140's subject, not this one — and
+# this case exists for the shape where the producer simply reports no such batch
+# at all. A truncated census silencing the pool is the one outcome #15104
+# forbids.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "136. no departed label ⇒ the stale pool still reds (fail-open)"
+assert_not_contains "$OUT" "departed orgs: CONFIRMED" \
+  "136. … and no departed population is published that was never measured"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "136. … so BOTH tenants are asserted"
+
+# ── 137. #15104: an ALL-REFUSED departed population is UNKNOWN, never a measured
+# zero — symmetric with the not_eligible arm. A payload whose only departed key
+# is malformed cannot report "0 org(s) have no control-plane row": that is a
+# VERIFIED claim about a classification this run did not read (the #14981
+# round-10 shape, one population over). The prefix is therefore asserted.
+reset_case
+export R2_TEAMS=$'backups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamB\\n":"departed"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "137. an all-refused departed population asserts the prefix"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (every departed key failed the id-shape filter" \
+  "137. … the scope is UNKNOWN, not a measured zero"
+assert_not_contains "$OUT" "departed orgs: CONFIRMED" \
+  "137. … and no departed population is published off a refused read"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "137. … so the prefix IS asserted (fail-open)"
+
+# ── 138. #15104: a DROPPED verdict excludes NOTHING. The all-refused arm makes
+# the scope UNKNOWN (SCOPE_TRUSTED=0) while the departed population was already
+# extracted from the same payload. THE LIVE PROTECTION IS THE LOOP GATE — the
+# exclusion is consulted only under `[ "$SCOPE_TRUSTED" = "1" ]` — and it is the
+# ONLY one: the arm deliberately does not clear `DEPARTED_IDS` as well (review
+# cycle 4 measured that two guards, each inert in isolation, made a case that
+# reddened only for their conjunction). This case therefore PINS THE GATE: remove
+# `[ "$SCOPE_TRUSTED" = "1" ]` and the stale prefix is silently excluded, the run
+# exits 0 and both assertions below fail. Verified by mutation.
+reset_case
+# ⛔ The R2 prefix MUST be the departed org (teamB), or the regression cannot be
+# observed: with an asserted prefix in the pool the run reds either way and the
+# case proves nothing. This shape — every not_eligible key refused, one departed
+# key measured — is the exact payload the P0 was reachable with.
+export R2_TEAMS=$'backups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA\\n":"not_eligible","teamB":"departed"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "138. a dropped scope verdict still asserts a stale prefix"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (every not_eligible key failed the id-shape filter" \
+  "138. … the verdict is UNKNOWN, as the refusal says"
+assert_not_contains "$OUT" "departed orgs: CONFIRMED" \
+  "138. … and no departed population is published off an untrusted read"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "138. … so the prefix IS asserted (the fail-open claim is true)"
+
+# ── 139. #15104 review P2: a refused `departed` key is DISCLOSED, not silently
+# dropped. With one departed key refused and one measured, the disclosure count
+# must not read as the whole population (the #14981 round-10 defect, one
+# population over) — and the refused prefix is asserted.
+reset_case
+# teamB is departed AND in the pool (so it is excluded); `teamC\n` is a second
+# departed key the shape filter must refuse and disclose.
+export R2_TEAMS=$'backups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamB":"departed","teamC\\n":"departed"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "1 departed key(s) failed the id-shape filter (asserted as in-scope, not counted)" \
+  "139. … a refused departed key is disclosed on the scope line"
+assert_contains "$OUT" "1 with no control-plane row (departed org, not asserted)" \
+  "139. … while the measured departed prefix is excluded"
+assert_eq "$RC" 0 "139. … so the run is not reddened by the departed pool"
+
+# ── 140. #15104: a CARRIED departed population is disclosed as CARRIED, not as
+# CONFIRMED. The class can be carried through a census read that could not certify
+# it, so the count may be stale by hours; the app publishes that provenance
+# (`/status` → `watcher.departed_carried`, the same seam as `eligible_degraded`)
+# and the driver must not upgrade it into a verified claim.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"departed_carried":true}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "departed orgs: CARRIED — 1 org(s)" \
+  "140. a carried population is published as CARRIED"
+assert_not_contains "$OUT" "departed orgs: CONFIRMED" \
+  "140. … and never as CONFIRMED"
+assert_eq "$RC" 0 "140. … while the exclusion itself still applies"
+
+# ── 140b. #15104: an ABSENT provenance field reads as NOT carried (an app that
+# predates the publish), and a MALFORMED one reads as CARRIED — a malformed flag
+# can only make the disclosure more cautious.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "departed orgs: CONFIRMED — 1 org(s)" \
+  "140b. an absent provenance field reads as certified (pre-#15104 producer)"
+for bad_carried in '1' '"true"' '"yes"'; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_STALE"
+  export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"departed"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"departed_carried":%s}}' "$TS_RECENT" "$bad_carried")"
+  export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+  run_driver
+  assert_contains "$OUT" "departed orgs: CARRIED — 1 org(s)" \
+    "140b. a malformed provenance flag ($bad_carried) is treated as CARRIED"
+done
+
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
