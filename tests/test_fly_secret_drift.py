@@ -21,6 +21,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -3051,20 +3052,30 @@ def _definition_time_names(tree: ast.AST) -> set[int]:
     """Ids of nodes evaluated while a DEFINITION is being built, not on a decision.
 
     A decorator argument (`@deco(_embedder_warmup_enabled())`), a parameter default
-    (`def g(x=_embedder_warmup_enabled())`) and a class base
-    (`class C(_embedder_warmup_enabled())`) all CALL the reader, and none of them
-    branches on it — the definition is constructed either way. Their nearest
+    (`def g(x=_embedder_warmup_enabled())`), an ANNOTATION or return type
+    (`def g(x: …()) -> …()`), a class base (`class C(_embedder_warmup_enabled())`)
+    and a class keyword (`class C(metaclass=…())`) all CALL the reader, and none of
+    them branches on it — the definition is constructed either way. Their nearest
     enclosing STATEMENT is the `def`/`class` itself, so the bare-expression rule in
-    `_reader_call_lines` does not see them (#15344 review round 4).
+    `_reader_call_lines` does not see them (#15344 review rounds 4-5): the category
+    is the definition's OWN evaluation, not three named syntax slots.
     """
     marked: set[int] = set()
     for node in ast.walk(tree):
         groups: list[list[ast.expr | None]] = []
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            annotations: list[ast.expr | None] = [node.returns]
+            args = node.args
+            for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
+                annotations.append(arg.annotation)
+            for arg in (args.vararg, args.kwarg):
+                if arg is not None:
+                    annotations.append(arg.annotation)
             groups = [list(node.decorator_list), list(node.args.defaults),
-                      list(node.args.kw_defaults)]
+                      list(node.args.kw_defaults), annotations]
         elif isinstance(node, ast.ClassDef):
-            groups = [list(node.decorator_list), list(node.bases)]
+            keywords = [kw.value for kw in node.keywords]
+            groups = [list(node.decorator_list), list(node.bases), keywords]
         elif isinstance(node, ast.Lambda):
             groups = [list(node.args.defaults), list(node.args.kw_defaults)]
         for group in groups:
@@ -3114,31 +3125,70 @@ def _reader_call_lines(source: str) -> set[int]:
     return lines
 
 
+_SHELL_PRINT_WRAPPERS = frozenset(
+    {"command", "builtin", "exec", "sudo", "env", "nohup", "nice", "time"}
+)
+_SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+_SHELL_PRINT_VERBS = frozenset({"echo", "printf"})
+
+
+def _print_verb_of(line: str) -> str | None:
+    """The print verb a shell line STARTS with, or None when it starts with none.
+
+    A TOKEN scan, not a prefix regex (#15344 review round 5): a wrapper is normally
+    invoked WITH OPTIONS (`nice -n 5 echo`, `sudo -u root echo`, `env -i echo`,
+    `command -p echo`) and each option may take an argument, so a regex over the line
+    prefix both missed those shapes and had to guess at them. Here the leading words
+    are consumed in the order a shell would: any number of `NAME=value` assignments
+    and wrapper names (also behind a path), each wrapper's own `-…` options with at
+    most one argument, then the verb.
+    """
+    try:
+        words = shlex.split(line, posix=True)
+    except ValueError:  # an unbalanced quote is not a shape this arm can read
+        return None
+    i = 0
+    while i < len(words):
+        base = words[i].rsplit("/", 1)[-1]
+        if _SHELL_ASSIGNMENT.match(words[i]):
+            i += 1
+            continue
+        if base in _SHELL_PRINT_WRAPPERS:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+                nxt = words[i].rsplit("/", 1)[-1] if i < len(words) else ""
+                if nxt and not (
+                    _SHELL_ASSIGNMENT.match(words[i])
+                    or nxt in _SHELL_PRINT_WRAPPERS
+                    or nxt in _SHELL_PRINT_VERBS
+                ):
+                    i += 1  # the option's own argument (`nice -n 5`)
+            continue
+        return base if base in _SHELL_PRINT_VERBS else None
+    return None
+
+
 def _deciding_shell_lines(lines: list[str]) -> str:
     """The lines of a shell span that can DECIDE — comments and prints dropped.
 
-    A comment that spells the variable and a diagnostic `echo`/`printf` that prints
-    it are the same shape #15335 is about: they NAME the flag without reading it to
-    decide anything. Measured (`#15344` review rounds 1-3): the comment line at
-    `entrypoint.sh:428`, the diagnostic `echo` at `:446` and print verbs behind
-    `command`/`builtin`/`exec`/a path each satisfied the needle while gating
-    nothing. Dropped here: comment lines, and a print at LINE START, optionally
-    behind leading `NAME=value` assignments, a wrapper (`command`, `builtin`,
-    `exec`, `sudo`, `env`, `nohup`, `nice`, `time`) and ANY path prefix.
+    A comment that spells the variable and a diagnostic print that spells it are the
+    same shape #15335 is about: they NAME the flag without reading it to decide
+    anything. Measured (`#15344` review rounds 1-5): the comment line at
+    `entrypoint.sh:428`, the diagnostic `echo` at `:446`, and prints behind
+    `command`/`builtin`/`exec`/`sudo`/`env`/`nohup`/`nice`/`time` — with or without
+    their own options — behind leading `NAME=value` assignments, and behind any path,
+    each satisfied the needle while gating nothing. Dropped here: comment lines, and
+    a print at LINE START in any of those spellings (`_print_verb_of`).
 
     Residual, stated: a print that is not at line start (`… && echo …`,
     `if …; then echo …; fi`, `{ echo …; }`) or that is a different command
     (`cat <<< "$NAME"`, `logger "$NAME"`) still satisfies the needle — the arm has
     no shell parser, and no cited line is one of those today.
     """
-    _print_verb = (
-        r"\s*(?:[A-Za-z_]\w*=\S*\s+)*"
-        r"(?:(?:command|builtin|exec|sudo|env|nohup|nice|time)\s+)*"
-        r"(?:/?[\w.-]+/)*(?:echo|printf)\b"
-    )
     return "\n".join(
         ln for ln in lines
-        if not ln.lstrip().startswith("#") and not re.match(_print_verb, ln)
+        if not ln.lstrip().startswith("#") and _print_verb_of(ln) is None
     )
 
 
@@ -3255,12 +3305,18 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     assert _reader_call_lines("from m import _embedder_warmup_enabled\n") == set()
     assert _reader_call_lines('_w = _embedder_warmup_enabled\n_w()\n') == set()
     assert _reader_call_lines("getattr(m, '_embedder_warmup_enabled')()\n") == set()
-    # …definition-time calls do not branch on it either (#15344 round 4): a decorator
-    # argument, a parameter default and a class base all run while the definition is
-    # BUILT. Residual the docstring states: a lambda BODY does count.
+    # …definition-time calls do not branch on it either (#15344 rounds 4-5): the
+    # category is the DEFINITION's own evaluation — a decorator argument, a parameter
+    # default, an annotation, a return type, a class base, a class keyword.
+    # Residual the docstring states: a lambda BODY does count.
     assert _reader_call_lines("@deco(_embedder_warmup_enabled())\ndef g():\n    pass\n") == set()
     assert _reader_call_lines("def g(x=_embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("def g(x: _embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines("def g() -> _embedder_warmup_enabled():\n    pass\n") == set()
     assert _reader_call_lines("class C(_embedder_warmup_enabled()):\n    pass\n") == set()
+    assert _reader_call_lines(
+        "class C(metaclass=_embedder_warmup_enabled()):\n    pass\n"
+    ) == set()
     assert _reader_call_lines("h = lambda: _embedder_warmup_enabled()\n") == {1}
     # (2) The shell rule: comments and print verbs decide nothing, the assignment
     # and the `case` dispatch do — `entrypoint.sh:432` / `:435` in miniature.
@@ -3273,25 +3329,42 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         '    sudo echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    FOO=1 echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    builtin echo "$TORTOISE_EMBEDDER_WARMUP"',
+        # …the same verbs WITH their own options (#15344 review round 5): every
+        # wrapper below is normally invoked with one, and a prefix regex missed them.
+        '    sudo -u root echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    env -i echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    env FOO=1 echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    nice -n 5 echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    time -p echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    command -p echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    /usr/bin/env echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    nohup echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    exec echo "$TORTOISE_EMBEDDER_WARMUP"',
+        '    X="a b" echo "$TORTOISE_EMBEDDER_WARMUP"',
         '    local _flag="${TORTOISE_EMBEDDER_WARMUP:-}"',
         '    case "${_flag,,}" in',
     ]
     deciding = _deciding_shell_lines(shell_span)
-    assert deciding.splitlines() == shell_span[8:]
+    assert deciding.splitlines() == shell_span[18:]
     assert "TORTOISE_EMBEDDER_WARMUP" in deciding
     # A span of comments and prints alone carries NO read: that is the hole the review
     # rounds measured, and it must stay shut.
-    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:8])
+    assert "TORTOISE_EMBEDDER_WARMUP" not in _deciding_shell_lines(shell_span[:18])
     assert _deciding_shell_lines(shell_span[:1]) == ""
     # The RESIDUAL boundary, pinned so the published claim cannot drift from the code:
-    # a print that is not at line start, or a different command, still counts.
-    for not_at_line_start in (
+    # a print that is not at line start, or a different command, still counts, and so
+    # do the needle-mentions the runbook paragraph names.
+    for residual in (
         '    [ -n "$X" ] && echo "TORTOISE_EMBEDDER_WARMUP"',
         '    if true; then echo "TORTOISE_EMBEDDER_WARMUP"; fi',
+        '    { echo "TORTOISE_EMBEDDER_WARMUP"; }',
         '    cat <<< "TORTOISE_EMBEDDER_WARMUP"',
         '    logger "TORTOISE_EMBEDDER_WARMUP"',
+        '    export TORTOISE_EMBEDDER_WARMUP',
+        '    : "${TORTOISE_EMBEDDER_WARMUP}"',
+        '    local _s="TORTOISE_EMBEDDER_WARMUP"',
     ):
-        assert "TORTOISE_EMBEDDER_WARMUP" in _deciding_shell_lines([not_at_line_start]), (
+        assert "TORTOISE_EMBEDDER_WARMUP" in _deciding_shell_lines([residual]), (
             "the residual this arm states has changed: an in-line print now decides, so "
             "the runbook sentence and the docstring must be updated with it"
         )
