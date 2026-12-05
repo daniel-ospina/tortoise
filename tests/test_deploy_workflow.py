@@ -11978,7 +11978,13 @@ _STRIP_GREP_RE = (
 # SECOND `uv lock --check` step is not the gate being retired (measured: an exact
 # count redded it with a message asserting the opposite).
 _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"^\s*uv\s+lock\s+--check\s*$", "uv lock --check"),
+    # ⛔ SEPARATORS ARE `[\\\s]+` (#15376 review round 7). A `\`-continuation inside
+    # a token (`uv lock \` + newline + `  --check`) is the SAME command to bash, and
+    # pinning `\s+` refused it — the false block this file's cycle-5 note promises
+    # never to create, with a diagnostic that blames the gate being RETIRED. A `\`
+    # is in the class, so the continuation's backslash and newline are swallowed
+    # with the whitespace.
+    (r"^\s*uv[\\\s]+lock[\\\s]+--check\s*$", "uv lock --check"),
     (
         r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
         "uv export --frozen --no-dev --no-editable",
@@ -11989,7 +11995,8 @@ _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
     # nothing and fails on nothing — a NO-OP GATE — while every parity row stays
     # green (measured: `21 passed`).
     (
-        r"^\s*diff\s+-u\s+/tmp/committed-reqs\.txt\s+/tmp/expected-reqs\.txt\s*$",
+        r"^\s*diff[\\\s]+-u[\\\s]+/tmp/committed-reqs\.txt"
+        r"[\\\s]+/tmp/expected-reqs\.txt\s*$",
         "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
     ),
     # Each SIDE of the normalisation, anchored to its OWN producer and redirect,
@@ -12478,27 +12485,72 @@ def _deploy_lines(run: object) -> list[str]:
     normalised = re.sub(r"\$(?=[\"'])", "", normalised)
     normalised = re.sub(r"[\"']", "", normalised)
     found: list[str] = []
-    for raw, line in zip(lines, normalised.split("\n"), strict=False):
-        named = re.search(r"\bflyctl\s+deploy", line) is not None
-        # ⛔ THE BARE `fly` ALIAS IS REAL (it is flyctl's own installer alias, so it
-        # releases the same image) — but matching it ANYWHERE counts ordinary prose.
-        # `echo "fly deploy is what CI runs"` in a docs step made `deploys` length 2
-        # and the guard REFUSED a correct workflow that deploys nothing. So the alias
-        # counts only in COMMAND POSITION — the first word, after a shell operator, or
-        # behind the wrappers this workflow uses — and never behind an `echo`/`printf`
-        # that is merely printing a recipe.
-        alias = (
-            re.search(
-                r"(?:^|[;&|()`{}\s]|\b(?:if|then|else|elif|do|!|time|timeout|exec|env|sudo)\b)"
-                r"[^\n]*?\bfly\s+deploy",
-                raw,
-            )
-            is not None
-            and not raw.lstrip().startswith(("echo", "printf"))
-        )
-        if named or alias:
-            found.append(line)
+    for raw in lines:
+        for segment in _command_segments(raw):
+            word = _resolved_word(segment)
+            # ⛔ THE EXEMPTION IS PER OCCURRENCE, NOT PER LINE (#15376 review round 7).
+            # Exempting a whole line that STARTS with `echo` missed `echo warm; fly
+            # deploy` — a real deploy — and matching the raw line missed every
+            # quoted spelling (`"fly" deploy`, `fly "deploy"`, `$"fly" deploy`), so
+            # the alias was simultaneously blind and noisy. Splitting into SIMPLE
+            # COMMANDS first, then resolving each one's words, fixes both directions
+            # with one rule and applies it to `flyctl` and the bare `fly` alias
+            # alike: an `echo`/`printf` that PRINTS a deploy is not a deploy, and
+            # anything else that resolves to `flyctl deploy` is.
+            printed = word in {"echo", "printf"}
+            if printed:
+                continue
+            if re.search(r"\bfly(?:ctl)?\s+deploy", segment_normalised(segment)):
+                found.append(segment_normalised(segment).strip())
+                break
     return found
+
+
+def _command_segments(raw: str) -> list[str]:
+    r"""Split a shell line into SIMPLE COMMANDS at UNQUOTED `;`, `&`, `|`, newline.
+
+    A line can carry several commands, and only one of them may be the deploy:
+    `echo warm; fly deploy` deploys, `echo "fly deploy"` does not. Splitting on an
+    UNQUOTED separator keeps a quoted `;` inside one segment, so prose cannot
+    manufacture a boundary.
+    """
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    for ch in raw:
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in ";&|\n":
+            segments.append("".join(buf))
+            buf.clear()
+            continue
+        buf.append(ch)
+    segments.append("".join(buf))
+    return [segment for segment in segments if segment.strip()]
+
+
+def _resolved_word(segment: str) -> str:
+    """The command word of a segment, as bash would resolve it."""
+    words = segment_normalised(segment).split()
+    return words[0] if words else ""
+
+
+def segment_normalised(segment: str) -> str:
+    """A segment with bash's word-resolution applied: escapes resolved, quotes gone."""
+    resolved = re.sub(r"\\(.)", r"\1", segment)
+    # `$"…"` / `$'…'` are bash's ANSI-C / locale string forms; the `$` introduces
+    # the quoting, so it must go BEFORE the quote characters or the residue reads
+    # `flyctl $deploy` and the deploy is invisible — measured, that spelling RAN the
+    # deploy while this scan matched nothing.
+    resolved = re.sub(r"\$(?=[\"'])", "", resolved)
+    return re.sub(r"[\"']", "", resolved)
 
 
 def _parity_step() -> tuple[dict, str, dict, dict]:
@@ -12848,6 +12900,22 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # quotes or the residue reads `flyctl $deploy` and the deploy is invisible.
         'flyctl $"deploy" --remote-only',
         "flyctl $'deploy' --remote-only",
+        # ⛔ THE BARE ALIAS NEEDED THE SAME RESOLUTION, and it did not have it: it was
+        # matched on the RAW line while `flyctl` was matched on the resolved one, and
+        # a per-LINE `echo` exemption also missed a real deploy after a separator.
+        # Each of these RUNS `fly deploy` (measured with stub `flyctl`/`fly`) and
+        # was invisible — a T3 fail-open in the scan whose only job is this.
+        '"fly" deploy --remote-only',
+        'fly "deploy" --remote-only',
+        'fl"y" deploy --remote-only',
+        "fly d'e'ploy --remote-only",
+        '$"fly" deploy --remote-only',
+        "fly $'deploy' --remote-only",
+        'f"ly" deploy --remote-only',
+        # ...and the exemption must be PER OCCURRENCE: an `echo` earlier on the
+        # line does not stop this deploy from running.
+        "echo warm; fly deploy --remote-only",
+        "printf x; fly deploy --remote-only",
         # `fly` is flyctl's own alias on Fly's installer, so this releases too.
         "fly deploy --remote-only",
     ]
@@ -12869,6 +12937,11 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # `\b` in the matcher keeps an ordinary word that merely CONTAINS the
         # binary name out — an unanchored `fly deploy` would match it.
         "butterfly deploy --remote-only",
+        # The prose exemption is SYMMETRIC: an `echo`/`printf` that prints the
+        # release command is not a deploy, for `flyctl` as much as for the alias.
+        # Exempting only the alias made a docs step red a correct workflow.
+        'echo "release: flyctl deploy --remote-only"',
+        'printf "run flyctl deploy after review\n"',
         # ⛔ The bare `fly` alias must not count PROSE. Matching it anywhere made a
         # docs step that merely prints the rollback recipe (`echo "fly deploy is
         # what CI runs"`) a second deploy job, so the guard refused a workflow that
@@ -12901,7 +12974,11 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
     """
     _, _, _, step = _parity_step()
     shipped = step.get("run") or ""
-    assert "diff -u" in shipped and "uv lock --check" in shipped, (
+    # The precondition is checked against the SPLICED view, not a literal
+    # substring: a `\`-continued gate line is still the gate, and a literal
+    # `"uv lock --check" in shipped` refused the corpus over it.
+    _spliced = "\n".join(_bash_body_lines(shipped)[0])
+    assert "diff -u" in _spliced and "uv lock --check" in _spliced.replace("  ", " "), (
         "the parity body no longer carries the gate, so this corpus is grading "
         "nothing (this is a refusal, not a pass)"
     )
