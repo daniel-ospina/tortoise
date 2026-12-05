@@ -11913,15 +11913,18 @@ _GATE_UV_PIN = re.compile(
 # start-of-action → start-of-value distance: it is a different quantity (242 on
 # this file), and quoting one is how this comment shipped four wrong numbers in
 # the cycle that added it.
-# The gate's own normalisation, restated so the premise assertion can GRADE it:
-# if this stops appearing in the workflow, the comparison below is no longer the
-# gate's comparison and must be re-pointed rather than left green.
-_GATE_STRIP = "grep -vE '^#|^\\.$'"
-# The gate's grep, matched TOKEN-WISE rather than as one literal spelling (#15312
-# review cycle 5). `grep -vE '…'`, `grep -Ev "…"` and a `\`-continued pipeline
-# are the SAME gate; a literal match redded all three as "the gate was retired",
-# which is the false block this file promises never to create — and the repo's
-# own `ci.yml` splits exactly this shape over a `\` and uses double quotes.
+# The gate's own normalisation, as ONE restatement that the premise grades. ⛔ Do
+# not add a second literal copy of this grep: `_GATE_STRIP` was one, survived the
+# switch to `_STRIP_GREP_RE` and became a DEAD constant whose comment still
+# claimed it was what grades the gate — a maintainer re-spelling the grep would
+# have edited the dead copy and met a false block on a correct reformat (cycle 6
+# review). There is exactly one authority, and it is the token-wise pattern.
+#
+# Matched TOKEN-WISE rather than as one literal spelling (#15312 review cycle 5):
+# `grep -vE '…'`, `grep -Ev "…"` and a `\`-continued pipeline are the SAME gate;
+# a literal match redded all three as "the gate was retired", which is the false
+# block this file promises never to create — and the repo's own `ci.yml` splits
+# exactly this shape over a `\` and uses double quotes.
 _STRIP_GREP_RE = r"grep\s+-[vE]{2}\s+['\"]\^#\|\^\\\.\$['\"]"
 # Every premise the deploy gate's parity STEP must still satisfy. These are
 # PRESENCE premises (`re.search`), never cardinality: a PR that adds a legitimate
