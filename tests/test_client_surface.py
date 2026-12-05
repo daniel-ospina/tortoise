@@ -637,7 +637,10 @@ def _pin_defects(
                     f"STALE PAIR IN {path}: the pins are BOTH {client_version}, so the "
                     f"window is closed, but it still restates {stale_pair}, which is not "
                     f"the reconciled {client_version}. Delete that number together with "
-                    "the staged-rollout paragraph."
+                    "the staged-rollout paragraph. This arm grades LIVE pins only — a "
+                    "HISTORICAL citation (a release that predates the coupling) is true "
+                    "and must be kept, restated without the `dist==version` form rather "
+                    "than deleted to clear this red."
                 )
     else:
         entry = table.get(pair)
