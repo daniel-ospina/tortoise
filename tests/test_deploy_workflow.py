@@ -11913,26 +11913,31 @@ _COMMENT_LINE = re.compile(r"(^|\s+)#")  # pip's own COMMENT_RE
 def _gate_strips(raw: str) -> bool:
     r"""Is this raw line DROPPED before comparing — and by WHOM?
 
-    Two of the arms are the gate's own anchored `grep -vE '^#|^\.$'`: a column-0
-    `#` and an exactly-`.` line. The BLANK arm is NOT the gate's — the gate keeps
-    and diffs blank lines (residual (2)) — it is this guard's deliberate
-    cosmetic tolerance, and it lives here because a blank line must still be
-    CONSUMED: it terminates the pip join, so skipping it without closing the
-    chain is how a `--hash=` line silently detaches.
+    Both arms are the gate's own anchored `grep -vE '^#|^\.$'`: a column-0 `#`
+    and an exactly-`.` line. A BLANK line is NOT dropped here — the gate keeps
+    and diffs it (residual (2)) — and whether a blank ENDS a chain is not this
+    function's question at all: `_logical_lines` closes the join on pip's own
+    rule, which a blank satisfies like any other line without a continuation.
+
+    ⛔ An earlier cut DID skip blanks here and credited this arm with closing the
+    chain. That branch was DEAD — deleting it reddened no test, because the join
+    was already closed one function away — so it is deleted rather than left
+    carrying a mechanism it never performed (#15312 review cycle 2, mutation
+    attribution).
     """
-    return not raw.strip() or raw.startswith("#") or raw == "."
+    return raw.startswith("#") or raw == "."
 
 
 def _logical_lines(text: str) -> list[str]:
     r"""The LOGICAL lines pip builds — the joining rules from `req_file.py`.
 
     A raw line CONTINUES while it ends with `\` on the RAW text (so a trailing
-    space after the `\` breaks the join) and is not a comment. Three shapes are
-    consumed here WITHOUT being compared, for two different reasons: a column-0
-    comment and a `^\.$` line are dropped by the gate too (its `^#`/`^\.$` grep),
-    while a BLANK line is dropped ONLY HERE — the gate keeps and diffs it (that
-    is residual (2) above). All three TERMINATE a chain in pip, so none of them
-    may be skipped without also closing the join.
+    space after the `\` breaks the join) and is not a comment. Two shapes are
+    dropped WITHOUT being compared, because the gate's anchored `^#`/`^\.$` grep
+    drops them too: a column-0 comment and a `^\.$` line. A BLANK line is NOT
+    dropped here — the gate keeps and diffs it (residual (2) above) — and it
+    simply contributes no token. In every one of these cases it is pip's own
+    rule that closes the chain (see `continues` below), never the skip.
 
     Modelling the join is what makes this guard's answer pip's answer: the `\`
     is how a `--hash=` (or `--config-settings`) line BINDS to its requirement,
@@ -11942,6 +11947,10 @@ def _logical_lines(text: str) -> list[str]:
     logical: list[str] = []
     parts: list[str] = []
     for raw in text.splitlines():
+        # pip's own join rule (`req_file.join_lines`): a line continues while the
+        # RAW text ends with `\` AND it is not a comment. A blank line, a column-0
+        # comment and a `^\.$` line therefore all END the chain HERE — which is
+        # what detaches, and so IGNORES, a `--hash=` after any of them.
         continues = raw.endswith("\\") and not _COMMENT_LINE.match(raw)
         if not _gate_strips(raw):
             parts.append(raw[:-1].strip() if raw.endswith("\\") else raw.strip())
@@ -12160,13 +12169,26 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
     # If the gate moved, grade the NEW gate — never keep grading a command the
     # deploy no longer runs (that would be a vacuous green).
     workflow = _WORKFLOW.read_text(encoding="utf-8")
-    for required in (
-        "uv lock --check",
-        "uv export --frozen --no-dev --no-editable",
-        _GATE_STRIP,
+    # ⛔ ANCHORED, not a bare substring (#15312 review cycle 2). `"uv lock
+    # --check" in workflow` is also satisfied by `uv lock --checkx` and by the
+    # command left behind in a COMMENT after the step was retired — so a
+    # re-spelled or commented-out gate stayed green, which is the vacuous green
+    # this premise exists to close. Each premise is therefore matched at a
+    # COMMAND position: line start (optionally after a pipe) and ending at a
+    # word/line boundary.
+    for pattern, required in (
+        (r"^\s*uv lock --check\s*$", "uv lock --check"),
+        (
+            r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
+            "uv export --frozen --no-dev --no-editable",
+        ),
+        (
+            r"(?:^|\|)\s*" + re.escape(_GATE_STRIP) + r"(?:\s|$)",
+            _GATE_STRIP,
+        ),
     ):
-        assert required in workflow, (
-            f"deploy-hosted.yml no longer contains {required!r} — its dependency "
+        assert re.search(pattern, workflow, re.M), (
+            f"deploy-hosted.yml no longer RUNS {required!r} — its dependency "
             "parity gate (#494) moved or was retired, so this test is grading a "
             "command (or a normalisation) the deploy does not run. Re-point it at "
             "the gate's current command (or delete it with the gate) rather than "
