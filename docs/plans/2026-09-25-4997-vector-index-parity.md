@@ -37,11 +37,11 @@
 
 | reader | what it reads | why this plan's differs |
 |---|---|---|
-| `tortoise/projection/__init__.py:22427-22445` (embedded composite repair) | `_row[0]` label + `_row[1]` properties, substring match | **cannot** tell VECTOR from FULLTEXT — it never looks at column 2 |
+| `tortoise/projection/__init__.py:22427-22445` (embedded composite repair) | `_row[0]` label + field names from the `_row[1]`/`_row[2]` keys, **exact** membership | **cannot** tell VECTOR from FULLTEXT — it reads column 2 only for field NAMES (via `index_catalogue_has_field`), never for its type values |
 | `tortoise/hosted_backup.py:2763` `_index_has_is_operator()` | `_row[1]`, **exact field name, never substring** (its docstring: substring *"would also match an unrelated property such as `is_operator_flag`"*) | needs no type discrimination |
 | `tests/test_indexes.py:95-101` `_range_indexes()` | normalizes **both** 3.x flat rows and 4.x dict rows to `{label: {field: [types]}}` | test-only; the 3.x path is unreachable here (see the gate below) |
 | `tests/test_divergence_conformance.py:133-146` | a second copy of the above | test-only |
-| **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | it is the only reader that must discriminate index TYPE, which is why it reads a column none of the others touch |
+| **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | it is the only reader that must discriminate index TYPE, which is why it needs column 2's *type values* — none of the others read those |
 
 **Verdict recorded: `unify-contract-keep-drivers`.** The five readers do not share a shape today and are not unified by this plan (that would touch `hosted_backup.py` plus two test helpers — outside this lane). The contract they *do* share — column 0 = label, column 1 = properties, **column 2 = types**, where the 3.x shape is flat — is written down in this table and in the implementation's docstring. ⚠️ **`#5407` does NOT cover this**: its scope is label *sets*, not the engine's row shape.
 

@@ -104,6 +104,8 @@ _LIVE = "tortoise/live.py"
 #: PRESENT tense ("the bullet is `entity_verdict.py:43`"), so the address is head-relative.
 _EV = "tortoise/entity_verdict.py"
 _HB = "tortoise/hosted_backup.py"
+_PROJ_INIT = "tortoise/projection/__init__.py"
+_TEST_INDEXES = "tests/test_indexes.py"
 #: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2763` for
 #: `_index_has_is_operator()`.
 _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
@@ -395,6 +397,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # 2763 (the only `def`; `:2826`/`:2851` are call sites). The document's row and this token
     # move TOGETHER, so a re-point of one alone reds the other arm.
     (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
+    # ⛔ The other two rows of that plan's reader table were re-pointed in the same correction
+    # (main's `#15352` series moved `projection/__init__.py` and `test_indexes.py` too). This
+    # file's rule — "every re-point carries a content pin" — applies to them as well, and the
+    # table above is exactly where they would rot silently otherwise.
+    (_PLAN_4997, "tortoise/projection/__init__.py:22427-22445", _PROJ_INIT, 22427,
+     "# ── Embedded repair: drop stale composite Point indexes (#522) ──"),
+    (_PLAN_4997, "tests/test_indexes.py:95-101", _TEST_INDEXES, 95,
+     "def _range_indexes(proj):"),
     # --- docs/evidence/13083-capability-census/README.md — the PROBE's two `file:line` cites.
     # ⛔ Added 2026-11-23: deleting the census document rewrote `probe_shape_bytes.py`'s docstring,
     # which was one line SHORTER than the rewrite, so both of the README's cites into that file
@@ -596,8 +606,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # line), and neither row was a duplicate of a pair that survived, so both were restored and the
     # count is `main`'s again. What MAY be dropped is a second row for a pair that is already graded;
     # what may not is a row only `main` carried.
-    assert len(_PINS) == 39, (
-        f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 41, (
+        f"_PINS carries {len(_PINS)} rows, not 41 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 

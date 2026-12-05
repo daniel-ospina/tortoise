@@ -203,6 +203,15 @@ Taken from the import graph, not from prose.
 | `assembly.py` · `subgraph.py` | `fanout` | traversal + assembly | #5010 |
 | `quota.py` | *leaf* | the capped resources — `documents` re-pointed at `:Source` | #5026 · #1726 |
 
+⛔ **The `:line` addresses in the table above are symbol-graded, not line-pinned.**
+`tools/substrate_map_check.py::check_interface_symbols` asserts that each named symbol's
+declaration still exists in the file the row names, and that the symbol is still named in
+this document — it compares neither the line number nor the surrounding text. So a line
+in this table can rot while the gate stays green; re-derive it by content
+(`grep -n 'def <symbol>' <file>`) when touching one, and do not read a green gate as a
+line-level guarantee. The `:Document`-retirement pins are the exception: those DO have
+line pins, in `tests/test_12184_shifted_cites.py` (`_SUBSTRATE`).
+
 **The "clean LEAF" claim, re-measured** (files under `tortoise/` importing
 each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
 `embeddings` **14** · `vet_gate` **1** — its one importer is
