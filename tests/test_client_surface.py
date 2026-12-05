@@ -345,16 +345,20 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
       `fastmcp-slim==3.4.6` while base pinned `==3.4.10`. Fixed by hand in `fc524ff`,
       and this is why the file is in the scan set — it was the highest-consequence
       home and the first cut of this guard could not see it;
-    * `client/README.md` §Version coupling — **true at base**: it quoted both live
-      pins, `fastmcp-slim[client]==3.4.10` and `fastmcp==4.2.6`, in a sentence saying
-      the two are "deliberately NOT identical";
+    * `client/README.md:185-190` §Version coupling — **true at base, and the one that
+      carries a CLAIM as well as a literal**: it quoted both live pins
+      (`fastmcp-slim[client]==3.4.10`, `fastmcp==4.2.6`) inside a sentence asserting the
+      two are "deliberately NOT identical". So it fails twice over — the literal goes
+      stale on a bump, and the sentence's assertion is falsified OUTRIGHT the moment the
+      client moves to `4.2.6`. A scan for the literal alone would leave that claim
+      unchecked, which is why this home had to change in this PR and not on a later one;
     * `docs/client-server-split.md` §4 — **true at base**, same shape: the dependency
       inventory's `fastmcp-slim[client]==3.4.10` row.
 
-    ⛔ The two that were TRUE at base are the point of this guard, not a lesser case.
-    A correct copy is exactly what goes stale on the next bump, and its failure is that
-    it then asserts a pin the dist no longer has. Do not read "already stale" as "the
-    real ones" — the still-correct copies are the ones a reader trusts.
+    ⛔ "Already stale" is not the same as "the real ones". A copy that is still correct
+    at base is exactly what a reader trusts, and the README case shows the harder half:
+    some of these passages assert a RELATION between the pins, not just a version, so a
+    literal scan finds them and still cannot tell you the relation stopped holding.
 
     ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
     stale *citation* — text that points at a comment which no longer says what was
