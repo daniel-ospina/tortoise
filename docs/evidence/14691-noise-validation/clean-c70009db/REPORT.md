@@ -14,16 +14,16 @@ containing the first 8 hex characters, not evidence.
 `stale.cutoff`/`stale.limit` (query parameters), `audit.summary.clean = true` and two `dream_health`
 reason strings. The guard does not hand-classify those: `occupancy()` (`run_ingest.py:107-113` — the list arm at :107-109, the bool skip and numeric arm at :110-113) reads
 only int/float/list content and skips a fixed `_NOT_CONTENT` tuple (`run_ingest.py:85` — `namespaces`,
-`status.connected`, `stale.limit`, `audit.exit_code`), so `occupancy(empty_before)` is `{}`. Two
-mechanisms cover the fields above, and they do not cover the same ones: `stale.cutoff`,
+`status.connected`, `stale.limit`, `audit.exit_code`), so `occupancy(empty_before)` is `{}`. Three
+exclusion paths cover the fields above, and they do not cover the same ones: `stale.cutoff`,
 `audit.summary.clean` and the two `dream_health` reasons are invisible **by type** (strings and a bool,
 `:110-113`), while `namespaces` (a list) and `stale.limit` (a number) have content types and are
 excluded only because the tuple **names** them — for those the list is load-bearing, not the type.
 `status.connected` is named too, though the bool arm (`:110`) would already skip it. `audit.exit_code`
-is the one that shows why the tuple has to name a NUMBER: it is an `int` (`tortoise/audit.py:162` —
-`0` = clean, `1` = issues) and the numeric arm (`:112-113`) collects any truthy one, so its `0` in this
-snapshot is skipped by VALUE, not by type — the name is what keeps a NONZERO audit exit code out of
-`occupancy()`. What the guard
+is the subtler case: it is an `int` (`tortoise/audit.py:162` — `0` = clean, `1` = issues) and the
+numeric arm (`:112-113`) collects any truthy one, so its `0` in this snapshot is skipped by its VALUE,
+and the name is what keeps a NONZERO exit code out of `occupancy()` — the third path, distinct from
+the other two. What the guard
 reads is zero: `taxonomy` all zero,
 `structure.total` 0, `operators` 0, `audit.node_count`/`edge_count` 0, `stale.count` 0.
 **Corpus:** the bundle's committed fixture `corpus/noise-corpus.json`, unchanged — 6 documents,
@@ -93,7 +93,8 @@ provider rejected.
   (b) A candidate the S4 gap reviewer **adds** has no derived query at all, so its identity was never
   checked (`failure_policy.py:324-331`, `:362-371`). Measured here: `stats.s4_merge.added_by_s4` is
   present on only two of each pass's six captures — **2 and 13** in pass 1, **2 and 11** in pass 2 — and
-  **present and EMPTY in the other four**. The label matters and is the same one everywhere below:
+  the BLOCK is **present and EMPTY in the other four** (`added_by_s4` is not there). The label matters
+  and is the same one everywhere below:
   the block is **present** (`s4_merge` is `{}` — `extractor_v2.py:17117` assigns it unconditionally, so
   the key is never missing), it is **empty** because the merge arm did not run, and what is **absent**
   is `added_by_s4` inside it. An empty block is therefore a measured ZERO of additions, not a missing
