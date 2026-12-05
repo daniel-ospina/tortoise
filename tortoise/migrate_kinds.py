@@ -128,7 +128,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # `objectKind: deployment` to. Such nodes are LEFT AS-IS — a row here could
     # only set `objectKind` to another Object kind, which would mislabel a
     # build/deploy event as an entity. Canonical form is `:Event
-    # {eventKind: 'deployment'}`; relocating it is #2786's cross-layer work.
+    # {eventKind: 'deployment'}`; relocating it is #15336's cross-layer work.
     # `indicator` is the #7860 promotion's other end: it is a CORE Object kind
     # (ONTOLOGY §5) and `dev` may no longer declare it — the pack keeps only the
     # subclass `doraMetric: indicator`. So `dev:indicator` is a spelling NO
@@ -179,7 +179,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # label from ENTITY_LABELS — it SETs a kind property, it cannot relocate a
     # node between labels. Legacy `:Point {pointKind:'requirement'}` nodes are
     # therefore not migrated; deciding point→object relocation is the same
-    # follow-up the `bug` note below carries (#2786).
+    # follow-up the `bug` note below carries (#15336).
     ("requirement",  "product-strategy:requirement",  "object"),
     # #15147 S11 promoted the four `product-strategy` option/state kinds to
     # objectKinds (`_POINT_KINDS_REMOVED` in `tortoise/domain_loader.py`), so
@@ -204,7 +204,11 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # through the BARE spelling (`read_filter_kinds('useCase')` ->
     # `['useCase', 'product-strategy:useCase']`), while the namespaced spelling
     # does not expand back (the #6146 asymmetry pinned in `pack_registry`).
-    # Whether point→object relocation is repaired is #2786's cross-layer work.
+    # Whether point→object relocation is repaired is #15336's cross-layer work.
+    # ⛔ #2786 used to be cited here and at the two notes above; it is CLOSED
+    # (COMPLETED 2026-10-21) and its scope is core kind-vocabulary divergence
+    # (CANONICAL_* vs runtime EVENT_KINDS), never node relocation — following it
+    # told a reader the deferred half was finished.
     ("useCase",          "product-strategy:useCase",          "object"),
     ("jobToBeDone",      "product-strategy:jobToBeDone",      "object"),
     ("userJourney",      "product-strategy:userJourney",      "object"),
