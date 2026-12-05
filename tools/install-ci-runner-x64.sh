@@ -63,7 +63,7 @@
 #   silently skipped. `_preserve_labels` drops both but reads NO flag.
 #   `ubuntu-latest` is in neither class (it carries no version) and is always kept.
 #   ⚠️ THE FLAG HAS TWO SIDES IN THIS TREE AND THEY READ THE SAME THREE VALUES. The WRITER is
-#   `resolve_os_label` (`:483`), reached from `resolve_labels` — i.e. from install, repair and
+#   `resolve_os_label` (`:630`), reached from `resolve_labels` — i.e. from install, repair and
 #   `--print-labels` — and called by `--status` to READ the intent (it registers nothing) — so
 #   a runner this script registers under `on|auto` carries `ubuntu-24.04`; the autoscaler's `runner_autoscale.py::_os_labels` mirrors the same rule for the ORPHANED
 #   re-registration path, and `tools/install-runner-autoscale-schedule.sh` renders the value into the
@@ -104,6 +104,18 @@
 #   tools/install-ci-runner-x64.sh --print-labels             # the label set config.sh would get
 #   tools/install-ci-runner-x64.sh --help
 #   --fallback auto|on|off   (default auto = follow the ARM64 pool's current state)
+#   --user NAME              (default ci-runner) the SERVICE identity jobs run as
+#   --allow-login-user       permit --user to be the invoking login user (off by default)
+#   --allow-docker           add the service user to the `docker` group (off by default — it
+#                            is ROOT-EQUIVALENT and makes the unit sandbox partial; see the
+#                            residuals in docs/ops/ci-runner-x64.md)
+#
+# ⛔ THE POOL RUNS AS ITS OWN IDENTITY (tortoise#15267 B). Jobs used to run as the login user
+#   that installed the runner — the same account that holds the fleet's checkouts, credentials
+#   and agent state. `svc.sh install "$SERVICE_USER"` plus the unit's sandbox keys fix that, and
+#   the drop-in's `ExecStartPre` clears `_work/*` so a restart cannot inherit a previous job's
+#   checkout. `--ephemeral` is deliberately NOT here: a runner that serves one job then
+#   deregisters drains the pool to zero capacity without a re-registration loop.
 #
 # REBOOT: the runner is a systemd service (`svc.sh install`), enabled at install time, so it
 #   comes back on boot with no human step. See docs/ops/ci-runner-x64.md.
@@ -111,12 +123,17 @@
 # EXIT — the one distinction a caller can key on: "retry with a smaller --count" must never be
 #   the same exit code as "the install broke".
 #     0  ok
-#     1  usage — bad flag, bad --count, bad sizing override. Nothing was attempted.
+#     1  usage — bad flag, bad --count, bad sizing override, an unusable `--user` name. Nothing
+#        was attempted.
 #     2  GUARD refused — headroom / arch / undecidable fallback / `--repair-labels --fallback off`
 #        (a repair only UNIONS, so it cannot DETACH the fallback label) / an `--uninstall` target
-#        that is not provably a runner install. Nothing was downloaded, registered or removed;
-#        re-run with a smaller --count, on an x86_64 host, with --fallback auto|on, or with the
-#        right CI_RUNNER_BASE.
+#        that is not provably a runner install / a `CI_RUNNER_BASE` the unit's `ProtectHome=yes`
+#        would make unreadable / a `--user` that IS the invoking login user (tortoise#15267 B1 —
+#        the pool must not run as the account that owns this box's checkouts and agent state).
+#        Nothing was downloaded, registered or removed;
+#        re-run with a smaller --count, on an x86_64 host, with --fallback auto|on, with a
+#        dedicated --user (or `--allow-login-user` to accept partial isolation deliberately), or
+#        with the right CI_RUNNER_BASE.
 #     3  OPERATION failed — download, sha256 verify, extract, token mint, config.sh, svc.sh (a
 #        failed systemd unit removal, or a failed `config.sh remove`, included — that target is then
 #        LEFT intact rather than deleted out from under an enabled unit or a live registration), a
@@ -228,6 +245,10 @@ RUNNER_TOOLS="gh curl tar sha256sum"
 SHA256_LINUX_X64="70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613"
 
 COUNT=""; DRY=0; MODE=install; FALLBACK=auto
+# The SERVICE identity jobs run as (tortoise#15267 B1) — not the login user that ran this.
+SERVICE_USER="${CI_RUNNER_SERVICE_USER:-ci-runner}"
+ALLOW_LOGIN_USER=0
+ALLOW_DOCKER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --count) COUNT="${2:-}"; shift 2 2>/dev/null || shift ;;
@@ -237,10 +258,14 @@ while [ $# -gt 0 ]; do
     --status) MODE=status; shift ;;
     --repair-labels) MODE=repair; shift ;;
     --print-labels) MODE=labels; shift ;;
+    --user) SERVICE_USER="${2:-}"; shift 2 2>/dev/null || shift ;;
+    --user=*) SERVICE_USER="${1#*=}"; shift ;;
+    --allow-login-user) ALLOW_LOGIN_USER=1; shift ;;
+    --allow-docker) ALLOW_DOCKER=1; shift ;;
     --fallback) FALLBACK="${2:-}"; shift 2 2>/dev/null || shift ;;
     --fallback=*) FALLBACK="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "usage: $0 [--count N] [--dry-run] [--uninstall] [--status] [--repair-labels] [--print-labels] [--fallback auto|on|off]" >&2; exit 1 ;;
+    *) echo "usage: $0 [--count N] [--dry-run] [--uninstall] [--status] [--repair-labels] [--print-labels] [--fallback auto|on|off] [--user NAME] [--allow-login-user] [--allow-docker]" >&2; exit 1 ;;
   esac
 done
 # ⛔ NOT `${COUNT:-2}` AT ASSIGNMENT TIME: a literal `COUNT=0` is "set", so a `:-` default would
@@ -356,6 +381,53 @@ if [ "$MEM_MAX_GB" -gt "$MEM_MAX_GB_MAX" ]; then
   die "MemoryMax would be $MEM_MAX_GB from MEM_PER_RUNNER_GB=$MEM_PER_RUNNER_GB x MEM_MAX_FACTOR=$MEM_MAX_FACTOR, beyond what systemd can parse (max ${MEM_MAX_GB_MAX}G) — refusing to write a bound systemd will IGNORE" 1
 fi
 
+# ── the service identity and the sandbox's path key (tortoise#15267 B1/B2) ─────────────────────
+# ⛔ VALIDATED HERE, ONCE, BEFORE THE MODE DISPATCH — the same rule as `--count` and the sizing
+# units above. A service user name reaches `useradd` and a systemd unit, so a typo must be a
+# refusal before anything else: `useradd` would otherwise fail LATE, inside the install loop,
+# after a download and a registration.
+# ⚠️ THE CHECKET IS PURE BASH UNDER `LC_ALL=C`, AND THAT IS NOT PEDANTRY — MEASURED: with this
+# box's `en_GB.UTF-8` collation, `case "R" in [a-z])` MATCHES (a bracket RANGE is collated, not
+# ASCII), so a pattern-based charset check accepted `--user Root` on a UK-locale box and would
+# refuse it on a C-locale one — green locally, red in CI, and wrong in the direction that matters
+# where it is permissive. `LC_ALL=C` in a SUBSHELL pins the range without touching the locale of
+# every `grep`/`sort` later in this file. No external tool is used: this runs BEFORE the mode
+# dispatch, so it must not depend on PATH (a missing `grep` would have reported a usage error for
+# `--status` with an empty PATH — the exit-3-for-a-missing-tool contract).
+LOGIN_USER="$(id -un 2>/dev/null || printf 'unknown')"
+case "$SERVICE_USER" in
+  ''|root) die "--user '$SERVICE_USER' is refused: it is the account jobs run as, and root would make every sandbox key below decorative" 1 ;;
+esac
+if ! ( LC_ALL=C
+       case "$SERVICE_USER" in [a-z]*) : ;; *) exit 1 ;; esac     # must START with a letter
+       case "${SERVICE_USER//[a-z0-9_-]/}" in '') exit 0 ;; *) exit 1 ;; esac ); then
+  die "--user must be a lower-case account name of [a-z0-9_-] starting with a letter (got '$SERVICE_USER') — a name useradd and systemd both accept" 1
+fi
+[ "${#SERVICE_USER}" -le 32 ] || die "--user must be at most 32 characters (got '${SERVICE_USER}', ${#SERVICE_USER}) — useradd's own limit" 1
+
+# ⛔ THE SANDBOX'S ONE KNOB-DERIVED VALUE IS `ReadWritePaths=<BASE> /tmp`. systemd DROPS a path it
+# cannot parse instead of failing the unit, so an unusable BASE would leave `ProtectSystem=strict`
+# with NOTHING writable and the runner dead at every start — the "bound that is silently ignored"
+# class this file's validator exists for, one key further out. ⛔ GATED ON `MODE = install`: their ONE
+# consumer is the drop-in's `ReadWritePaths`, which only an install writes. Unconditional they were a
+# FALSE BLOCK — a box already installed under a home dir could no longer be INSPECTED (`--status`),
+# RE-LABELLED (`--repair-labels`, `gh` only) or UNINSTALLED, the cleanup path for such a box.
+case "$BASE" in
+  /*) : ;;
+  *) if [ "$MODE" = install ]; then die "CI_RUNNER_BASE must be an ABSOLUTE path (got '$BASE') — systemd would ignore ReadWritePaths=" 1; fi ;;
+esac
+case "$BASE" in
+  *[[:space:]]*|*%*|*'"'*)
+    if [ "$MODE" = install ]; then die "CI_RUNNER_BASE must carry no whitespace, quote or %-specifier (got '$BASE') — systemd splits or expands ReadWritePaths=" 1; fi ;;
+esac
+# ⛔ AND IT MUST BE OUTSIDE A HOME DIRECTORY. `ProtectHome=yes` makes /home, /root and /run/user
+# unreadable to the unit, so a runner installed under one would start and immediately die — with
+# the cause one key away from the symptom. Refused as a GUARD (2: nothing was attempted).
+case "$BASE" in
+  /home/*|/root|/root/*|/run/user/*)
+    if [ "$MODE" = install ]; then die "CI_RUNNER_BASE=$BASE is under a home directory, which the unit's ProtectHome=yes makes unreadable — the runner would fail to start. Install outside /home, /root and /run/user." 2; fi ;;
+esac
+
 runner_dir() { # $1 = instance number: instance 1 keeps the base dir, the rest get -<n>
   if [ "$1" = 1 ]; then printf '%s' "$BASE"; else printf '%s-%s' "$BASE" "$1"; fi
 }
@@ -383,8 +455,8 @@ unit_for() { printf 'actions.runner.%s.%s.service' "$(printf '%s' "$REPO" | tr '
 # ignored, leaving the 10 s default window — 20 restarts in ten seconds looks like a configured
 # guard and is not one. Verify with `systemctl show -p StartLimitIntervalUSec`, never by reading
 # the file back.
-write_unit_dropin() { # $1 = instance name, e.g. pi-runner-x64-1
-  local name="$1" unit dir tmp mem_max_gb
+write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runner dir
+  local name="$1" rdir="$2" unit dir tmp mem_max_gb
   unit="$(unit_for "$name")"
   dir="$UNIT_DIR/$unit.d"
   mem_max_gb="$MEM_MAX_GB"   # validated and base-10-normalised once, at startup
@@ -406,6 +478,81 @@ write_unit_dropin() { # $1 = instance name, e.g. pi-runner-x64-1
     # chosen because a written `0G` reads as a bound to every later reader while the omission says
     # plainly that none is set.
     if [ "$mem_max_gb" -gt 0 ]; then printf 'MemoryMax=%sG\n' "$mem_max_gb"; fi
+    # ── no previous job's checkout survives a (re)start (tortoise#15267 B3) ────────────────────
+    # ExecStartPre runs as the unit's `User=`, before ExecStart, on EVERY start — so a service
+    # restart after a cancelled or killed job cannot resume on top of the previous job's files.
+    # ⛔ `_work` ONLY. `_actions` / `_tool` are caches the runner re-uses across jobs; wiping them
+    # makes every start pay a full re-download, which is a capacity cost with no isolation gain.
+    # The path is the INSTANCE's real dir, never a guess: `runner_dir` is the single derivation.
+    # ⛔ AND `HOME` MUST BE REDIRECTED, because `ProtectHome=yes` below makes /home empty and
+    # inaccessible INSIDE the unit — including the home `useradd --create-home` minted for the
+    # service account. Leaving `HOME` at `/home/<svc>` leaves every gh/uv cache write pointing at
+    # a directory the unit cannot see, which fails at the first tool that wants a cache (a
+    # reviewer-measured defect in the first cut of this change, which set `--create-home` and
+    # `ProtectHome=yes` together and asserted they were compatible). Point it at a directory the
+    # unit itself owns — covered by the instance `ReadWritePaths` below — and create it before
+    # ExecStart. `/bin/mkdir` on a path under `$rdir` runs as the unit's `User=`, which owns it.
+    # ⛔ `HOME` AND `_work` MUST BE CREATED BEFORE THE `find` BELOW. A non-zero `ExecStartPre`
+    # means the unit NEVER STARTS, and `find <dir>/_work` exits 1 when the directory is absent
+    # (measured: `find: '…': No such file or directory`, exit 1) — which is exactly a FRESH box's
+    # state (a rebuilt box, or a cache-cleaned one), and `config.sh` does not create it. The
+    # `mkdir -p` is a no-op when it already exists, so it does not weaken the clear: the `find`
+    # still runs on a populated `_work`.
+    # ⛔ `_work` IS CREATED AT 0700, not the unit's umask. The ownership half below (`chmod 700`) is
+    # gated on the dir EXISTING, and on a fresh box it does not — so without `-m 700` here the
+    # isolation this change promises would be absent on exactly the boxes it builds, while the
+    # runbook states `_work` is at 0700. `-m` applies when `-p` CREATES the dir; an existing dir
+    # keeps its mode, which the installer's `chmod` corrects on the next run.
+    printf 'ExecStartPre=/bin/mkdir -p %s/home\n' "$rdir"
+    printf 'ExecStartPre=/bin/mkdir -p -m 700 %s/_work\n' "$rdir"
+    printf 'Environment=HOME=%s/home\n' "$rdir"
+    printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +\n' "$rdir"
+    # ── the sandbox (tortoise#15267 B2) ─────────────────────────────────────────────────────────
+    # `svc.sh install` gives the unit a `User=` and nothing else, so a job could write anywhere
+    # that user can and read its home — which used to be the LOGIN user's, fleet checkouts and
+    # agent state included. Each key below buys one property; none of them is a substitute for
+    # the `docker` caveat that follows them.
+    #   NoNewPrivileges=yes      — no setuid/setgid escalation from an uploaded binary or a
+    #                              file capability in the checkout. Cheapest, highest value.
+    #   ProtectSystem=strict     — /usr, /boot, /etc read-only; ReadWritePaths= names the ONLY
+    #                              writable paths (the runner dir it must own, plus /tmp),
+    #                              INCLUDING A HOME REDIRECT (see the ExecStartPre above).
+    #   ProtectHome=yes          — /home, /root, /run/user invisible. THE key that keeps the
+    #                              fleet's checkouts and agent state out of a job's reach; it is
+    #                              also why CI_RUNNER_BASE under a home dir is refused above.
+    #   PrivateTmp=yes           — a per-unit /tmp and /var/tmp, so two jobs cannot meet in /tmp.
+    #   ProtectKernel{Tunables,Modules}=yes / ProtectControlGroups=yes — no sysctl, no module
+    #                              load/unload, no cgroup fiddling: the host stays the host.
+    #   RestrictSUIDSGID=yes     — a created file cannot carry the setuid/setgid bit.
+    #   RestrictRealtime=yes     — no RT scheduling: one job cannot starve the box.
+    #   RemoveIPC=yes            — SysV/POSIX IPC is dropped when the unit stops.
+    #   LockPersonality=yes      — no personality(2) switch (no 32-bit/other ABI tricks).
+    # ⛔ THE CAVEAT THAT MATTERS MORE THAN ALL OF THE ABOVE: membership of the `docker` group is
+    # ROOT-EQUIVALENT on the host (the daemon socket can mount / and run privileged containers), so
+    # for a runner that holds it, everything above is decorative. `JOB_TOOLS` expects `docker`, but
+    # this installer does NOT grant it implicitly — `--allow-docker` is required, is off by default,
+    # and says so loudly. Restoring real isolation for docker jobs (rootless docker, a per-job
+    # daemon, or keeping docker-requiring shards off the pool) is a SEPARATE decision, recorded as
+    # a residual in the runbook rather than taken here.
+    printf 'NoNewPrivileges=yes\n'
+    printf 'ProtectSystem=strict\n'
+    printf 'ProtectHome=yes\n'
+    # ⛔ `$rdir`, NOT `$BASE`. Under `--count N` instance n lives in `<base>-n`, so a drop-in
+    # naming `$BASE` makes every instance but the first OWN NOTHING under `ProtectSystem=strict`:
+    # its `_work`/`_diag` are read-only, the `rm -rf` in ExecStartPre above fails on a non-empty
+    # `_work`, and the unit trips StartLimit. `DEFAULT_COUNT` is 2 and the runbook runs
+    # `--count 2`, so `$BASE` was the BROKEN path on every box; the drop-in test only exercised
+    # `--count 1`, where `$BASE == $rdir`, so it could never red (reviewer-measured, reproduced
+    # hermetically at `--count 2` before this line changed).
+    printf 'ReadWritePaths=%s /tmp\n' "$rdir"
+    printf 'PrivateTmp=yes\n'
+    printf 'ProtectKernelTunables=yes\n'
+    printf 'ProtectKernelModules=yes\n'
+    printf 'ProtectControlGroups=yes\n'
+    printf 'RestrictSUIDSGID=yes\n'
+    printf 'RestrictRealtime=yes\n'
+    printf 'RemoveIPC=yes\n'
+    printf 'LockPersonality=yes\n'
   } >"$tmp" || { rm -f "$tmp"; die "cannot write the unit drop-in for $name" 3; }
   if [ -f "$dir/10-restart-and-memory.conf" ] && cmp -s "$tmp" "$dir/10-restart-and-memory.conf"; then
     rm -f "$tmp"
@@ -415,7 +562,7 @@ write_unit_dropin() { # $1 = instance name, e.g. pi-runner-x64-1
   sudo install -D -m 0644 "$tmp" "$dir/10-restart-and-memory.conf" || { rm -f "$tmp"; die "cannot install the unit drop-in for $name (is sudo available?)" 3; }
   rm -f "$tmp"
   sudo systemctl daemon-reload || die "wrote the drop-in for $name but could not reload systemd — run: sudo systemctl daemon-reload" 3
-  say "unit drop-in installed for $name: Restart=on-failure, RestartSec=$RESTART_SEC, StartLimit=${START_LIMIT_BURST}/${START_LIMIT_INTERVAL}$( [ "$mem_max_gb" -gt 0 ] && printf ', MemoryMax=%sG' "$mem_max_gb" )"
+  say "unit drop-in installed for $name: Restart=on-failure, RestartSec=$RESTART_SEC, StartLimit=${START_LIMIT_BURST}/${START_LIMIT_INTERVAL}$( [ "$mem_max_gb" -gt 0 ] && printf ', MemoryMax=%sG' "$mem_max_gb" ), sandboxed (ProtectSystem=strict, ProtectHome=yes, NoNewPrivileges=yes), ExecStartPre clears $rdir/_work"
 }
 
 # Remove OUR drop-in only. ⛔ NEVER `rm -rf` the `.d` directory: other drop-ins may live there and
@@ -617,7 +764,14 @@ if [ "$MODE" = status ]; then
     agent="$(sed -n 's/.*"agentName": "\([^"]*\)".*/\1/p' "$d/.runner")"
     unit="$(unit_for "$agent")"
     state="$(systemctl is-enabled "$unit" 2>/dev/null || echo missing)/$(systemctl is-active "$unit" 2>/dev/null || echo inactive)"
-    say "dir=$d unit=$unit enabled/active=$state"
+    # ⛔ THE UNIT'S ACTUAL `User=`, NOT THE ONE A RE-RUN WOULD REQUEST (tortoise#15267 B1). The
+    # runbook's rollout step 3 is "`--status` shows the new `User=`" — and the only source for
+    # what is SERVING is systemd's own record. Re-deriving it from `--user` would answer a
+    # different question (what the next install would set) and would stay green on a box where
+    # the migration never happened. `show -p User --value` prints EMPTY for a unit that sets none,
+    # so that case is NAMED rather than shown as a blank.
+    run_user="$(systemctl show -p User --value "$unit" 2>/dev/null || true)"
+    say "dir=$d unit=$unit enabled/active=$state user=${run_user:-<unset>}"
   done
   # ── label coverage: the contract this script exists to keep ──────────────────────────────────
   # A `runs-on:` label with NO self-hosted answer can only be served by GitHub-HOSTED, and hosted is
@@ -1643,7 +1797,53 @@ fi
 
 tarball="actions-runner-linux-x64-$RUNNER_VERSION.tar.gz"
 url="https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/$tarball"
-actor="${GITHUB_ACTOR:-cmux}"
+
+# ── the service identity (tortoise#15267 B1) ─────────────────────────────────────────────────────
+# ⛔ THE LOGIN USER IS REFUSED, NOT WARNED ABOUT. Jobs used to run as whichever account ran this
+# installer — the account that holds this box's fleet checkouts, credentials and agent state —
+# which is precisely the exposure #15267 B exists to end. Exit 2 is the honest code: the refusal
+# is a GUARD and it fires BEFORE any download, registration or unit write.
+# `--allow-login-user` exists for a throwaway box and says out loud what it costs.
+# ⛔ AN UNRESOLVABLE LOGIN USER IS A GUARD REFUSAL, not a pass: the whole check below is a
+# COMPARISON, and comparing against the literal string `unknown` either refuses a legitimate
+# `--user unknown` or (worse) silently approves the case it was meant to catch.
+if [ "$LOGIN_USER" = unknown ]; then
+  die "cannot resolve the invoking login user ('id' is not on PATH or failed) — refusing to install without being able to prove the service user is not it" 3
+fi
+if [ "$SERVICE_USER" = "$LOGIN_USER" ]; then
+  [ "$ALLOW_LOGIN_USER" = 1 ] || die "the service user is the invoking login user ('$LOGIN_USER'), so pool jobs would run as the account that holds this box's checkouts, credentials and agent state. Pass --user <dedicated account> (the default is ci-runner), or --allow-login-user to accept partial isolation deliberately." 2
+  say "WARNING: --allow-login-user — pool jobs will run as '$SERVICE_USER', the invoking login user. Isolation is PARTIAL: ProtectHome=yes still hides the home directory, but everything outside it that this account can write, a job can write."
+fi
+# ⛔ `docker` GROUP MEMBERSHIP IS ROOT-EQUIVALENT ON THE HOST (the daemon socket can mount `/` and
+# start a privileged container), so it is OFF unless asked for, and the warning names the whole
+# cost rather than the group name: with it, every sandbox key in the drop-in is decorative.
+if [ "$ALLOW_DOCKER" = 1 ]; then
+  say "WARNING: --allow-docker — '$SERVICE_USER' joins the 'docker' group, which is ROOT-EQUIVALENT on this host: a job that can reach the daemon can mount / and run a privileged container. Every sandbox key in the unit (NoNewPrivileges, ProtectSystem, ProtectHome, …) becomes DECORATIVE for such a job. Isolation is now PARTIAL. See the residuals in docs/ops/ci-runner-x64.md."
+fi
+
+# The identity, created if absent. Idempotent by design: a re-run on a box that already has the
+# account must not fail, and must change NOTHING about it (a re-run is a repair, not a reset).
+ensure_service_user() {
+  if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    say "service user '$SERVICE_USER' already exists — reusing it (the account is not modified)"
+  else
+    # `--system`: no ageing policy and not a login account. `--shell /usr/sbin/nologin`: nothing
+    # can log IN as it. `--create-home`: `useradd` wants a home to exist for the account, but the
+    # runner does NOT use it — the unit sets `ProtectHome=yes`, which makes /home empty and
+    # inaccessible inside the unit, so its own `Environment=HOME=` redirects HOME to a dir under
+    # the runner's `$rdir` (see `write_unit_dropin`). An earlier cut of this change claimed
+    # `ProtectHome=yes` "keeps every job inside" the created home; it does the opposite, and a
+    # reviewer measured it. The home here is for the ACCOUNT, not for the job.
+    sudo useradd --system --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
+      || die "could not create the service user '$SERVICE_USER' (useradd failed) — nothing was registered" 3
+    say "created service user '$SERVICE_USER' (system account, shell /usr/sbin/nologin)"
+  fi
+  if [ "$ALLOW_DOCKER" = 1 ]; then
+    sudo usermod -aG docker "$SERVICE_USER" \
+      || die "could not add '$SERVICE_USER' to the docker group (usermod failed)" 3
+    say "added '$SERVICE_USER' to the docker group — isolation is now PARTIAL (see the warning above)"
+  fi
+}
 
 # ⛔ `need gh` BEFORE the fallback read, on the non-dry path only. `resolve_labels`' `auto` branch
 # asks `fallback_engaged` first, and with `gh` absent its command-not-found text was captured as an
@@ -1651,15 +1851,27 @@ actor="${GITHUB_ACTOR:-cmux}"
 # while the EXIT contract above promises 3 for "a tool missing from PATH". A dry run keeps working
 # with no gh: its label path short-circuits before any read.
 if [ "$DRY" != 1 ]; then need gh; fi
+# The account is created ONCE, before the per-instance loop: every instance runs as it, so it must
+# exist before the first `chown`/`svc.sh install`. A dry run creates NOTHING (B1).
+if [ "$DRY" != 1 ]; then ensure_service_user; fi
 resolve_labels
 for t in $JOB_TOOLS $RUNNER_TOOLS; do
   command -v "$t" >/dev/null 2>&1 || say "WARNING: '$t' is not on PATH — jobs needing it will exit 2 (#9018)"
 done
 
+# ⛔ A DRY RUN NAMES THE RESOLVED IDENTITY. The question an operator is checking before a staged
+# rollout is "which account will serve jobs here", and a plan that prints only the download and the
+# unit path answers everything EXCEPT that. It also states what it will not do.
+if [ "$DRY" = 1 ]; then
+  say "service user: $SERVICE_USER (login user: $LOGIN_USER)$( [ "$SERVICE_USER" = "$LOGIN_USER" ] && printf ' — SAME ACCOUNT (--allow-login-user): isolation is PARTIAL' )$(
+    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system --create-home --shell /usr/sbin/nologin (nothing is created)'; fi )"
+  if [ "$ALLOW_DOCKER" = 1 ]; then say "docker group: would add $SERVICE_USER to 'docker' — ROOT-EQUIVALENT, isolation PARTIAL"; fi
+fi
+
 for i in $(seq 1 "$COUNT"); do
   d="$(runner_dir "$i")"; name="$NAME_PREFIX-$i"
-  say "── runner $i: name=$name dir=$d labels=$LABELS"
-  if [ "$DRY" = 1 ]; then say "dry-run: would download $url, verify sha256, then run config.sh --unattended --url https://github.com/$REPO --token <minted> --name $name --labels $LABELS --work _work --replace, then svc.sh install, then write $UNIT_DIR/$(unit_for "$name").d/10-restart-and-memory.conf (Restart=on-failure, RestartSec=$RESTART_SEC, StartLimitIntervalSec=$START_LIMIT_INTERVAL, StartLimitBurst=$START_LIMIT_BURST, OOMPolicy=stop$( [ "$MEM_MAX_GB" -gt 0 ] && printf ', MemoryMax=%sG' "$MEM_MAX_GB" )), then svc.sh start"; continue; fi
+  say "── runner $i: name=$name dir=$d labels=$LABELS user=$SERVICE_USER"
+  if [ "$DRY" = 1 ]; then say "dry-run: would download $url, verify sha256 (nothing is downloaded in a dry run), run config.sh --unattended --url https://github.com/$REPO --token <minted> --name $name --labels $LABELS --work _work --replace, then chown -R $SERVICE_USER:$SERVICE_USER $d and make its _work dir 0700, then svc.sh install $SERVICE_USER, then write $UNIT_DIR/$(unit_for "$name").d/10-restart-and-memory.conf (Restart=on-failure, RestartSec=$RESTART_SEC, StartLimitIntervalSec=$START_LIMIT_INTERVAL, StartLimitBurst=$START_LIMIT_BURST, OOMPolicy=stop$( [ "$MEM_MAX_GB" -gt 0 ] && printf ', MemoryMax=%sG' "$MEM_MAX_GB" ), ExecStartPre clears $d/_work, sandbox: NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes ReadWritePaths=$d /tmp Environment=HOME=$d/home (ExecStartPre mkdir -p $d/home) PrivateTmp=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes RestrictRealtime=yes RemoveIPC=yes LockPersonality=yes), then svc.sh start"; continue; fi
   need gh; need curl; need tar; need sha256sum
 
   if [ ! -f "$d/.runner" ]; then
@@ -1682,12 +1894,56 @@ for i in $(seq 1 "$COUNT"); do
     say "already configured ($d/.runner present) — reusing (use --repair-labels to re-sync labels)"
   fi
 
+  # ── the identity takes ownership of the instance (tortoise#15267 B1) ────────────────────────────
+  # ⛔ AFTER `config.sh` AND BEFORE `svc.sh install`. Before, because a fresh install downloads and
+  # registers as the LOGIN user (an unprivileged account cannot write a directory it does not own,
+  # and minting the registration as root is worse); after, because the run then hands the whole tree
+  # to the account that will serve jobs. The `_work` mode is the isolation half: the checkout
+  # directory is writable by the service user and NOT by anyone else, so a job cannot plant a file
+  # that another identity later reads.
+  #
+  # ⛔ AND IT IS CONDITIONAL ON THE UNIT'S IDENTITY — NEVER UNCONDITIONAL. Every fleet box's unit
+  # ALREADY EXISTS and runs as the OLD login user, and `tools/runner_autoscale.py` re-runs this
+  # installer on a timer WITHOUT `--user` (so the default `ci-runner` applies). An unconditional
+  # `chown -R ci-runner` on that box would take the tree away from the account the unit STILL runs
+  # as: the serving listener could no longer write `_work`/`_diag` (jobs fail), and the next
+  # (re)start would run `ExecStartPre` as that old user against a `ci-runner`-owned tree — the
+  # `mkdir`/`find` above would fail and the unit would not start at all. So ownership moves only
+  # where the unit does not exist yet (it is installed as $SERVICE_USER just below) or already runs
+  # as $SERVICE_USER. On a MISMATCHED box ownership, the `_work` mode and the unit's `User=` are
+  # reported and left alone (they migrate in runbook step 3) — but NOT the drop-in: see below.
+  # A scheduled pass MUST NOT cause an outage, while a rewritten drop-in is not an outage at all.
+  unit_name="$(unit_for "$name")"
+  unit_path="$UNIT_DIR/$unit_name"
+  cur_user="$(systemctl show -p User --value "$unit_name" 2>/dev/null || true)"
+  if [ ! -f "$unit_path" ] || [ "$cur_user" = "$SERVICE_USER" ]; then
+    sudo chown -R "$SERVICE_USER:$SERVICE_USER" "$d" \
+      || die "could not hand $d to the service user '$SERVICE_USER' (chown -R failed) — the unit would start as a user that does not own its own directory" 3
+    if [ -d "$d/_work" ]; then
+      sudo chmod 700 "$d/_work" || die "could not restrict $d/_work to '$SERVICE_USER' (chmod 700 failed)" 3
+    fi
+  fi
+
   # systemd (system mode): this is what makes it survive a reboot. `svc.sh install <user>`
   # writes /etc/systemd/system/<unit>.service; it runs only when the unit is ABSENT, and it is
   # NOT `systemctl enable` — a unit removed while its dir survives is re-installed here, but a
   # merely-STOPPED service is only started below (see the runbook's reboot section).
-  if [ ! -f "$UNIT_DIR/$(unit_for "$name")" ]; then
-    ( cd "$d" && sudo ./svc.sh install "$actor" ) || die "svc.sh install failed for $name" 3
+  # ⛔ THE ARGUMENT IS THE SERVICE USER, NOT `$GITHUB_ACTOR` (tortoise#15267 B1). It used to be
+  # `${GITHUB_ACTOR:-cmux}` — i.e. whatever account happened to run the installer, which on these
+  # boxes is the login user holding the fleet's checkouts and agent state.
+  # ⛔ AND AN EXISTING UNIT IS **NOT** RE-POINTED HERE, which is a decision with a measured reason:
+  # `tools/runner_autoscale.py` runs this installer ON A SCHEDULE (its fill path). A re-run that
+  # re-installed the unit and restarted the service would kill whatever job it is serving — a
+  # self-inflicted queue outage caused by the repair path, on a fleet that only notices when the
+  # queue stalls. So a mismatched identity is REPORTED with the exact migration, and the runbook's
+  # staged rollout (docs/ops/ci-runner-x64.md → "The pool's own identity") performs it box by box.
+  # The `chown` above is not affected: it is what makes the eventual migration a one-liner.
+  if [ ! -f "$unit_path" ]; then
+    ( cd "$d" && sudo ./svc.sh install "$SERVICE_USER" ) || die "svc.sh install failed for $name" 3
+  else
+    if [ -z "$cur_user" ] || [ "$cur_user" != "$SERVICE_USER" ]; then
+      say "WARNING: $unit_name already exists and its systemd User= is '${cur_user:-<none reported — unit not loaded>}', not '$SERVICE_USER'. Nothing was re-pointed AND the directory's ownership was left with '${cur_user:-whoever it is}': handing $d to '$SERVICE_USER' while the unit still runs as another account would break the jobs it is serving and its next start. This installer is also run on a schedule (runner_autoscale.py), so a restart from a repair would kill a serving job. Migrate it deliberately on that box, while it is idle: ( cd $d && sudo ./svc.sh stop && sudo ./svc.sh uninstall && sudo ./svc.sh install $SERVICE_USER && sudo chown -R $SERVICE_USER:$SERVICE_USER $d && sudo systemctl daemon-reload && sudo ./svc.sh start ) — see docs/ops/ci-runner-x64.md."
+    fi
   fi
   # ⛔ THE DROP-IN IS WRITTEN HERE — AFTER the install guard's `fi` and BEFORE `svc.sh start`, so it
   # applies to BOTH branches: a fresh unit starts WITH the keys, and an already-installed unit (the
@@ -1695,7 +1951,7 @@ for i in $(seq 1 "$COUNT"); do
   # `MemoryMax=` to a RUNNING unit without restarting it (measured; see `write_unit_dropin`). Putting
   # the call INSIDE the guard would leave every already-installed runner unbounded-and-unretried,
   # which is the very state this closes.
-  write_unit_dropin "$name"
+  write_unit_dropin "$name" "$d"
   ( cd "$d" && sudo ./svc.sh start ) || die "svc.sh start failed for $name" 3
   say "started $name"
 done
@@ -1703,5 +1959,6 @@ done
 say ""
 say "verify:"
 say "  gh api repos/$REPO/actions/runners --jq '.runners[]|select(.name|startswith(\"$NAME_PREFIX\"))|{name,status,busy,labels:[.labels[].name]}'"
-say "  tools/install-ci-runner-x64.sh --status"
+say "  tools/install-ci-runner-x64.sh --status    # must show user=$SERVICE_USER beside the unit"
+say "  systemctl show -p User --value $(unit_for "$NAME_PREFIX-1")   # the unit's ACTUAL identity"
 exit 0
