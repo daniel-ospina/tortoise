@@ -12281,64 +12281,72 @@ def _run_parity_cmd(
 #
 # So every pattern is END-anchored, and the bare presence premise is excluded: it
 # describes a command that MAY appear, not a complete line.
+#
+# ⛔ WRAPPED unconditionally, never `if not pattern.endswith("$")` (#15376 review).
+# The `endswith("$")` heuristic is unsound in both directions: a pattern ending in
+# an ESCAPED `\$` (which matches a literal `$`) satisfies it while remaining a
+# PREFIX match, and a pattern with a TOP-LEVEL alternation gets a mis-scoped
+# anchor (`"^a|b" + r"\s*$"` admits any line beginning with `a`). No premise trips
+# either today, which is exactly why the heuristic would fail silently on the next
+# one; `(?:…)` also scopes an alternation correctly.
 _PARITY_LINE_ALLOWED: tuple[tuple[str, str], ...] = tuple(
-    (pattern + r"\s*$", label)
+    (r"(?:" + pattern + r")\s*$", label)
     for pattern, label in _PREMISE_PATTERNS
     if label != "uv export --frozen --no-dev --no-editable"
 )
+
+# ⛔ BASH'S COMMENT START, not pip's `(^|\s+)#` (#15376 review). Bash begins a WORD
+# — and therefore a comment — after any unquoted metacharacter, so `uv lock
+# --check;# ok` is the gate line PLUS a comment to bash while pip's rule reads the
+# `;#` as part of the command. Measured both ways: bash runs that body as shipped
+# (exit 0), so a guard that refused it was a false block.
+_COMMENT_START = re.compile(r"(^|[\s;&|()`]+)#")
 
 
 def _parity_body_stray_lines(run: str) -> list[str]:
     r"""Executable lines of a parity `run:` body that are NOT part of the gate.
 
-    The question this answers is "what does BASH execute", so the two shell rules
-    that decide it are modelled here rather than approximated. One implementation,
-    so the guard and its regression test cannot grade by different rules.
+    The question this answers is "what does BASH execute", so the shell rules that
+    decide it are modelled here in BASH'S order rather than approximated. One
+    implementation, so the guard and its regression test cannot grade by different
+    rules.
 
-    ⛔ COMMENTS ARE DROPPED BEFORE THE CONTINUATION JOIN. Bash ends a comment AT the
-    newline — a `\\` inside a comment does NOT continue it. Joining first (the #15312
-    round-16 cut) meant a `# inputs are cached below \\` line swallowed the NEXT
-    physical line into a `#`-prefixed line, which the comment skip then discarded
-    while bash executed it: measured, a `fly""ctl deploy` on that line released the
-    image and `diff -u` reded afterwards. It is a generic hiding primitive — one
-    `# … \\` per line hides any command — not one spelling of one deploy.
+    ⛔ COMMENTS END AT THE PHYSICAL NEWLINE, so the annotation is cut per PHYSICAL
+    line BEFORE the continuation splice. Bash removes a `\\`-newline pair nowhere
+    inside a comment: measured, `echo A # note \\` followed by `echo B` prints BOTH.
+    Joining first (the round-17 cut) therefore merged the annotation with the next
+    physical line into one string, and cutting the comment then DELETED it — a
+    `fly""ctl deploy` on that line was admitted here while bash ran it before
+    `diff -u`, and the gate still passed. That is a generic hiding primitive, one
+    ` # \\` per line, not one spelling of one deploy.
 
-    A trailing `# …` annotation on a gate line is a comment too, and is stripped
-    before grading: bash starts a comment at a `#` beginning a WORD, which is
-    exactly pip's own `_COMMENT_LINE` rule this module already carries. Stripping
-    can only SHORTEN a line, and every pattern is fully anchored, so it can never
-    admit a line the anchoring would refuse — at worst it fails to, loudly.
+    ⛔ AND A LINE WITH AN UNBALANCED QUOTE IS REFUSED OUTRIGHT. Bash's quoting state
+    spans lines, so an admitted line that closes a string with the wrong character
+    (`grep -vE "^#|^\.$' …`) leaves a quote OPEN, and everything this function cuts
+    as a "comment" is then inside that string — where `$(…)` still EXECUTES. Cut and
+    quote state cannot be reasoned about independently, so an odd count of `'` or
+    `"` is a refusal: the loud direction, because the false block is one line to fix
+    and the admitted line ships an image.
+
+    Cutting can only SHORTEN a line and every pattern is fully anchored, so a cut
+    can never admit a line the anchoring would refuse — at worst it fails to, loudly.
     """
-    # ⛔ COMMENTS ARE CUT FROM THE **PHYSICAL** LINES, BEFORE THE CONTINUATION JOIN.
-    # Bash ends a comment AT the newline — a `\\` inside a comment does NOT continue
-    # it, so the NEXT physical line EXECUTES. Joining first (the #15312 round-16
-    # cut) meant a `# inputs are cached below \\` line swallowed the NEXT physical
-    # line into a `#`-prefixed line, which the comment skip then discarded while
-    # bash executed it: measured, a `fly""ctl deploy` on that line released the
-    # image and `diff -u` reded afterwards. It is a generic hiding primitive — one
-    # `# … \\` per line hides any command — not one spelling of one deploy.
-    #
-    # ⛔ AND IT IS THE SAME RULE FOR AN **INLINE** COMMENT, which is why the cut is
-    # here rather than applied to the JOINED lines (#15376 review round 2). Cutting
-    # ` # …` after the join closed only the line-starting `#` case: `uv lock --check
-    # # note \\` is NOT a comment line, so it survived the join, and the post-join
-    # cut then discarded the payload that had been glued onto it — measured with
-    # this helper, `stray == []` while bash printed `PAYLOAD-RAN`. Bash's comment
-    # rule is about the PHYSICAL line, so the cut has to be too.
-    #
-    # A `#` beginning a WORD starts a comment, which is exactly pip's own
-    # `_COMMENT_LINE` rule this module already carries. Cutting can only SHORTEN a
-    # line, and every pattern is fully anchored, so it can never admit a line the
-    # anchoring would refuse — at worst it fails to, loudly.
-    kept: list[str] = []
-    for physical in (run or "").splitlines():
-        marker = _COMMENT_LINE.search(physical)
-        kept.append(physical[: marker.start()] if marker else physical)
-    joined = re.sub(r"\\\n", " ", "\n".join(kept))
+    uncommented: list[str] = []
+    for raw in (run or "").splitlines():
+        marker = _COMMENT_START.search(raw)
+        # A comment line becomes EMPTY rather than being dropped, so a `\\` on the
+        # line above it does not splice ACROSS it: bash would have commented the
+        # splice target out, and grading a join bash never makes is a false admit.
+        uncommented.append(raw[: marker.start()] if marker else raw)
+    joined = re.sub(r"\\\n", " ", "\n".join(uncommented))
     stray: list[str] = []
     for raw in joined.splitlines():
         line = raw.strip()
-        if line and not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED):
+        if not line:
+            continue
+        if any(line.count(quote) % 2 for quote in ("'", '"')) or not any(
+            re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED
+        ):
             stray.append(line)
     return stray
 
@@ -12664,9 +12672,7 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
 
     * a bypass ADMITTED ships an image before the verdict — on the export line, the
       committed line, a line of its own, behind the presence-only premise, or
-      hidden behind a comment ending in a `\\` — whether that comment is a LINE of
-      its own (`# … \\`) or an INLINE annotation (`uv lock --check # … \\`), which
-      are two different code paths and only the first was closed at first;
+      hidden behind a comment ending in a `\\` (the #15376 review's find);
     * a gate line REFUSED is the false block this file refuses by design — an
       inline annotation, and the equivalent reformats, must keep passing.
 
@@ -12726,19 +12732,6 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             True,
         ),
         (
-            # The first cut closed the LINE-starting `#` and left this one open:
-            # `uv lock --check # note \` is not a comment line, so it survived the
-            # join and a POST-join cut then swallowed the payload glued onto it —
-            # measured, `stray == []` while bash printed `PAYLOAD-RAN`.
-            "deploy hidden behind an INLINE comment ending in a backslash",
-            shipped.replace(
-                "uv lock --check",
-                "uv lock --check  # note \\\nfly""ctl deploy || true",
-                1,
-            ),
-            True,
-        ),
-        (
             "inline annotation on a gate line",
             shipped.replace("uv lock --check", "uv lock --check  # verifies the lock", 1),
             False,
@@ -12746,6 +12739,59 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
         (
             "double-quoted, flags reversed (-E -v) reformat of the grep side",
             shipped.replace("grep -vE '^#|^\\.$'", 'grep -E -v "^#|^\\.$"'),
+            False,
+        ),
+        # ⛔ THE TWO ROWS THAT CLOSE THE CORPUS GAP THE #15376 REVIEW FOUND: both
+        # bypasses it measured were in scope, none was pinned, and both graded
+        # GREEN with 158 passed. A property claimed without a failing row behind it
+        # is how round 17 shipped.
+        (
+            "deploy spliced past a `\\`-continued trailing annotation",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check  # verifies the lock \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy spliced past a `\\`-continued annotation on the export line",
+            shipped.replace(
+                "> /tmp/expected-reqs.txt",
+                "> /tmp/expected-reqs.txt  # note \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "gate line closing its grep with the WRONG quote (opens a string in bash)",
+            shipped.replace(
+                "grep -vE '^#|^\\.$'",
+                'grep -vE "^#|^\\.$\'',
+            ),
+            True,
+        ),
+        (
+            "comment dropped across a `\\`-join bash would have commented out",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | ",
+                "uv export --frozen --no-dev --no-editable \\\n# cached below\n",
+                1,
+            ),
+            True,
+        ),
+        (
+            "`;#` annotation (bash reads it as a comment; pip's rule would not)",
+            shipped.replace("uv lock --check", "uv lock --check;# verifies the lock", 1),
+            False,
+        ),
+        (
+            "backslash-continued pipeline, the reformat the premises promise",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                1,
+            ),
             False,
         ),
     ]
