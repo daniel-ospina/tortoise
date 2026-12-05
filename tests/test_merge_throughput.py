@@ -4210,11 +4210,19 @@ def test_the_workflow_env_allowance_admits_exactly_the_pinned_pair():
     assert gate_env_violations(
         {"env": {"PIP_CONSTRAINT": pinned}}, "the docs job", {}
     ), "a scope passed an empty allowance must refuse the pinned pair too"
+    # …and that empty allowance is what `gate_scope_violations` actually PASSES for the docs job.
+    # Without this the wiring could be reversed (`(docs_job, "the docs job", GATE_ENV_ALLOWANCE)`)
+    # with every arm above still green, because they exercise the function, not the call.
+    assert gate_scope_violations({}, {"env": {"PIP_CONSTRAINT": pinned}}), (
+        "`gate_scope_violations` must hand the docs job an EMPTY allowance — with the workflow-scope "
+        "allowance it would silently admit a job-level copy of the pin (#15284)"
+    )
 
 
-#: The four scope-level knobs `gate_scope_violations` refuses, one mutant each. `if` and `container`
-#: are whole-job mutations and the two `defaults.run` keys swallow the exit code or relocate the
-#: step, so every one of them is proven against a real `docs` job rather than read off the code.
+#: The four scope-level knobs `gate_scope_violations` refuses, covered by FIVE mutants: `defaults.run`
+#: contributes two keys (`shell`, `working-directory`), and `if`/`env`/`container` one each. The
+#: `defaults.run` keys swallow the exit code or relocate the step (`if`/`container` are whole-job
+#: mutations), so every one is proven against a real `docs` job rather than read off the code.
 _SCOPE_MUTANTS = (
     ("defaults", {"defaults": {"run": {"shell": "bash -x"}}}, "defaults.run.shell"),
     ("defaults", {"defaults": {"run": {"working-directory": "/tmp/stub"}}},

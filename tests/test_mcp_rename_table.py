@@ -1299,9 +1299,9 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
         "make the check inherit the docs-PR skip it exists to close"
     )
     docs_job = ci["jobs"]["docs"]
-    assert "if" not in docs_job, (
-        "the docs job must be unconditional — a job-level `if` makes the guard skippable"
-    )
+    # The docs job's own `if:` refusal is part of the SHARED scope policy below
+    # (`gate_scope_violations`), so it is no longer restated here: a local copy is the one-edit-reds-
+    # one-shard drift `tests/_docs_drift_step.py` exists to end (#11412).
     required = json.loads((ROOT / "docs" / "ci" / "required-contexts.json").read_text())
     assert "docs" in required["required_contexts"], (
         "the docs job must be a REQUIRED context, or a skipped check blocks nothing"
