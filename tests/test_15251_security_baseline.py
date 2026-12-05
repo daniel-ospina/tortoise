@@ -144,6 +144,23 @@ ALLOWLIST_NAME = ".gitleaks.toml"
 IGNORE_NAME = ".gitleaksignore"
 #: A fingerprint that would silence the planted key if it were ever applied.
 IGNORE_ENTRY = "leak.txt:aws-access-token:1\n"
+
+#: A policy that keeps ONLY the two rule ids the canary probe exercises. Measured on the pinned
+#: binary: it fires both canaries at every probed path while a Stripe and a Slack key scan
+#: `no leaks found`, rc=0 — the probe cannot see a rule set narrowed by id.
+NARROWED_CONFIG = (
+    "[extend]\n"
+    "useDefault = true\n"
+    'disabledRules = ["stripe-access-token", "slack-bot-token"]\n'
+)
+#: Suppression aimed at the SECRET rather than at a path or a rule. Same blind spot: the probe
+#: canaries two secret kinds at the change's paths and never sees the value an allowlist names.
+VALUE_ALLOW_CONFIG = (
+    "[extend]\n"
+    "useDefault = true\n"
+    "[allowlist]\n"
+    "regexes = [\'\'\'AKIAZ7QX4LMN2PQR3STU\'\'\']\n"
+)
 #: A legitimate, pre-existing entry the repo landed earlier — never the same line.
 BASE_IGNORE = "fixtures/known-key.txt:aws-access-token:1\n"
 #: The repository's own policy, in the base commit. It is `[extend] useDefault = true` — the shape
@@ -628,6 +645,12 @@ def _run_scan_with_config(tmp_path: Path, *, where: str, **stub_env: str) -> tup
         _git(repo, "add", "a.txt")
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    # ⛔ THE REPO HAS TO LOOK LIKE A CHECKOUT OF A PROTECTED BRANCH. The step refuses a policy base
+    # that is not an ancestor of the default branch, because on a push event the candidate is a
+    # commit the PUSHER authored — so `origin/main` has to exist here or every case would take the
+    # "no policy base" path and none of them would grade a policy at all.
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
     # ⛔ THE LITERAL IS BUILT FROM TWO HALVES, and that is load-bearing: this fixture must look
     # like a secret to the STUB but must not MATCH a rule in the real `secrets (gitleaks)` job,
     # which scans this file on every PR. Nothing else works — an inline allow comment carries no
@@ -719,6 +742,7 @@ def _run_scan_with_suppression(tmp_path: Path, *, carrier: str) -> tuple[
     _git(repo, "add", "a.txt")
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
     leak = AWS_FIXTURE
     # The second commit is the change: it ships the secret AND the suppression for it.
     (repo / "leak.txt").write_text(f"{leak}\n", encoding="utf-8")
@@ -778,6 +802,7 @@ def _seeded_two_commit_repo(tmp_path: Path) -> tuple[Path, str, str]:
     _git(repo, "add", "a.txt")
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
     (repo / "leak.txt").write_text(AWS_FIXTURE + "\n", encoding="utf-8")
     _git(repo, "add", "leak.txt")
     _git(repo, "commit", "-qm", "two")
@@ -1252,7 +1277,10 @@ def test_the_probe_covers_every_path_the_scan_reads(tmp_path: Path) -> None:
             (repo / name).write_text("base\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "base: the repository's policy")
-        return repo, _git(repo, "rev-parse", "HEAD")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        # the step only trusts a policy base that is history on the default branch
+        _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+        return repo, base_sha
 
     # (a) A RENAME: the SOURCE directory must be probed, or a base allowlist covering it blinds
     #     the real scan exactly where the change lives. ⛔ THE SOURCE FILE IS IN THE BASE, so the
@@ -2104,6 +2132,7 @@ def _repo_with_added_files(
     _git(repo, "add", *staged)
     _git(repo, "commit", "-qm", "one")
     base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
     for rel in added:
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2247,6 +2276,62 @@ def test_a_base_ignore_entry_cannot_silence_a_path_this_change_touches(tmp_path:
         "a landed suppression for a file this change does not touch was dropped, so a known "
         "fixture would red every PR"
     )
+
+
+def test_a_policy_narrowed_by_mechanism_is_refused(tmp_path: Path) -> None:
+    """The probe proves TWO secret kinds fire; it cannot prove the rest of the rule set survived.
+
+    Measured on the pinned binary: a base policy of `[extend] useDefault = true` plus
+    `disabledRules` for everything but the two canary ids fires BOTH canaries at every probed path
+    while a Stripe and a Slack key scan `no leaks found`, rc=0 (the same commit under defaults
+    returns 2 findings). A `[allowlist] regexes` naming the value is the same blind spot from the
+    other side. Both are therefore refused MECHANICALLY — a probe cannot measure them, and the
+    workflow already prescribes this policy shape.
+    """
+    for name, policy, needle in (
+        ("narrowed", NARROWED_CONFIG, "disables rules by id"),
+        ("valueallow", VALUE_ALLOW_CONFIG, "value-targeted allowlist"),
+    ):
+        repo, base, head = _repo_with_added_files(
+            tmp_path, name, ["leak.txt"], base_policy=policy
+        )
+        proc, case = _pr_scan(tmp_path / name, repo, base, head)
+        assert proc.returncode != 0, (
+            f"a base policy that {needle} was ACCEPTED — the probe fires its two canaries on it, "
+            f"so the run would report a green over every secret kind or value it blinds:\n{proc.stdout}"
+        )
+        assert needle in proc.stdout, f"the refusal did not name the reason:\n{proc.stdout}"
+        assert not (case / "gitleaks.argv").exists(), (
+            f"the scan ran with a policy that {needle}"
+        )
+
+
+def test_a_padded_ignore_entry_is_still_dropped(tmp_path: Path) -> None:
+    """gitleaks trims an ignore entry; a raw comparison here would keep the change's suppressor.
+
+    Measured: ` evil/key.py:aws-access-token:1` (leading space) and a TAB-led spelling are both
+    HONOURED by the pinned binary — rc=0 over a real AWS key — while the filter compared the raw
+    line, saw no match, and handed the entry to the scan. The touched-path rule was one keystroke
+    wide.
+    """
+    for label, entry in (
+        ("space", " evil/key.py:aws-access-token:1\n"),
+        ("tab", "\tevil/key.py:aws-access-token:1\n"),
+    ):
+        name = f"padded-{label}"
+        repo, base, head = _repo_with_added_files(
+            tmp_path,
+            name,
+            ["evil/key.py"],
+            base_policy=BASE_CONFIG,
+            base_ignore=entry,
+        )
+        _proc, case = _pr_scan(tmp_path / name, repo, base, head)
+        kept = (case / "runner-temp" / ".gitleaksignore").read_text(encoding="utf-8")
+        assert "evil/key.py" not in kept, (
+            f"a {label}-padded base entry for a path THIS change introduces was honoured, so the "
+            "scan reports a green over the key that change adds"
+        )
 
 
 def test_the_scheduled_audit_job_cannot_be_deleted() -> None:
