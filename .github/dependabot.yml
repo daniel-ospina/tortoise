@@ -1,0 +1,71 @@
+# Dependabot — grouped updates.
+#
+# WHY THIS FILE EXISTS (#15305): without it Dependabot ran CONFIGLESS and opened one
+# PR per (ecosystem x directory x advisory), so a single bump family arrived as three
+# PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
+# all 3.4.6 -> 3.4.10. Three independent PRs meant a partially-merged batch could leave
+# `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
+# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.6 —
+# protocol/API lockstep between client and server").
+#
+# WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
+# combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to
+# 2 — root `uv` (fastmcp + fastmcp-slim together, atomically) and /client `pip`
+# (fastmcp-slim[client]). It does NOT make the two ecosystems share a PR, so the
+# root-vs-client lockstep is still a reviewer's job, not the config's. A single
+# cross-ecosystem PR needs `multi-ecosystem-groups`; that is deliberately NOT used here,
+# because the docs do not state whether dependencies that fall OUTSIDE an entry's
+# `patterns` still receive their own updates — and if they do not, every non-MCP
+# dependency in both ecosystems would silently stop being updated. Follow-up tracks
+# verifying that before adopting it (#15307).
+#
+# TWO ECOSYSTEMS IS CORRECT, NOT DUPLICATION:
+#   * root `/` — `uv`. The single dependency source is pyproject.toml -> uv.lock
+#     (requirements.txt is GENERATED from uv.lock by `uv export --frozen`, and its own
+#     header says never to hand-edit a pin). It is deliberately NOT listed as `pip`:
+#     a pip entry at `/` would open PRs against that generated file and duplicate the
+#     uv entry — the same class of noise this file removes.
+#   * `/client` — `pip`. A separate distribution (`tortoise-client`, own pyproject, own
+#     build via client/build_client.sh, published to PyPI, verified by
+#     `client/verify_client.sh`). It is not a uv workspace member and does not appear
+#     in the root uv.lock, so the root `uv` entry cannot update it.
+#
+# `groups.patterns` are matched per ecosystem, so each group catches `fastmcp`,
+# `fastmcp-slim`, and any `mcp`-prefixed sibling (e.g. `mcp`) the moment one is
+# declared directly. Dependencies that match NO rule still receive individual PRs
+# (groups only combine what they match) — this config does not suppress other updates.
+#
+# `applies-to` defaults to `version-updates`, so these groups cover version updates
+# only. THAT IS THE PATH THE THREE DUPLICATE PRS CAME THROUGH (their labels are
+# `dependencies,python:uv` / `dependencies,python`; the "Security" text in their bodies
+# is quoted upstream release notes, not Dependabot's security-update path). Grouping
+# the security-update path as well is a separate change (#15307).
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Per-entry ceiling on OPEN version-update PRs for this ecosystem (Dependabot's
+    # default is 5). It is not a per-group cap and it is not what stops duplicates —
+    # Dependabot never opens two PRs for one dependency+version. It bounds how much
+    # can sit open at once, so a stuck grouped PR cannot be joined by an unbounded
+    # queue behind it. Security updates have their own fixed limit of 10 and ignore
+    # this key.
+    open-pull-requests-limit: 3
+    groups:
+      mcp-server-stack:
+        patterns:
+          - "fastmcp*"
+          - "mcp*"
+
+  - package-ecosystem: "pip"
+    directory: "/client"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      mcp-server-stack:
+        patterns:
+          - "fastmcp*"
+          - "mcp*"
