@@ -512,7 +512,7 @@ def _pypi_literal_defects(text: str) -> list[str]:
     it. It is a predicate rather than an inline assert so the non-vacuity test can
     grade it: an arm a lane can delete to clear its own red certifies nothing.
     """
-    found = sorted(set(_VERSION_LITERAL.findall(text)))
+    found = sorted({match.group(0) for match in _VERSION_LITERAL.finditer(text)})
     if not found:
         return []
     return [
@@ -558,27 +558,30 @@ def _pin_defects(
                 "only, so keep it — otherwise the doc keeps asserting a window that "
                 "has closed."
             )
-        # The docs carry no dependency declaration of their own, so a pair literal
-        # there is PURE prose and can outlive the window: the marker sits in the
-        # bullet's heading while the numbers sit in the paragraph after it, so
-        # deleting the heading exactly as the red instructs leaves the numbers
-        # asserting a window that has closed. `_stated_pair_defects` cannot see it
-        # (that arm is scoped to the OPEN window), so it is graded here.
-        stale_pair = [
-            literal
-            for literal in _VERSION_LITERAL.findall(rendered.get(DOCS_SPLIT, ""))
-            if not literal.endswith(f"=={client_version}")
-        ]
-        if stale_pair:
-            defects.append(
-                f"STALE PAIR IN §4: the pins are BOTH {client_version}, so the window "
-                f"is closed, but {DOCS_SPLIT} still restates "
-                f"{sorted(set(stale_pair))}, which is not the reconciled "
-                f"{client_version}. That section declares no pin of its own, so a "
-                "number there can only outlive the window as prose — delete it with "
-                "the staged-rollout paragraph. (A literal AT the reconciled version "
-                "is correct and passes.)"
+        # A pair literal in a keyed artifact is PURE prose once the pins are equal:
+        # each declaration carries its own line, so a number left in the doc or in
+        # the comment can only outlive the window. Both keyed artifacts are graded,
+        # because in `client/pyproject.toml` the marker phrase and its numbers share
+        # a sentence — the minimal edit that clears the STALE-WORDING red (reword
+        # the phrase, keep the parenthetical) would otherwise leave a closed window
+        # asserted with nothing reding. `_stated_pair_defects` cannot see this (that
+        # arm is scoped to the OPEN window). A literal AT the reconciled version is
+        # correct and passes.
+        for path in _WINDOW_WORDING:
+            stale_pair = sorted(
+                {
+                    match.group(0)
+                    for match in _VERSION_LITERAL.finditer(rendered.get(path, ""))
+                    if match.group("version") != client_version
+                }
             )
+            if stale_pair:
+                defects.append(
+                    f"STALE PAIR IN {path}: the pins are BOTH {client_version}, so the "
+                    f"window is closed, but it still restates {stale_pair}, which is not "
+                    f"the reconciled {client_version}. Delete that number together with "
+                    "the staged-rollout paragraph."
+                )
     else:
         entry = table.get(pair)
         if entry is None:
@@ -622,7 +625,12 @@ def _pin_defects(
 
 
 # A protocol-pin literal, e.g. `fastmcp==3.4.6` or `fastmcp-slim[client]==3.4.10`.
-_VERSION_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[[^\]]*\])?==\d+(?:\.\d+)+")
+# PEP 508 permits whitespace around the operator, so spacing is part of the
+# match: a scanner that only saw the unspaced form would certify
+# `fastmcp == 3.4.6` clean.
+_VERSION_LITERAL = re.compile(
+    r"(?P<dist>fastmcp(?:-slim)?(?:\[[^\]]*\])?)\s*==\s*(?P<version>\d+(?:\.\d+)+)"
+)
 
 
 def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
@@ -736,6 +744,7 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "`fastmcp==3.4.6`",
         "`fastmcp-slim[client]==3.4.6`",
         "`fastmcp-slim[client,server]==3.4.6`",
+        "`fastmcp == 3.4.6`",
     ):
         assert _pypi_literal_defects(sample), (
             f"the PyPI-page scanner no longer matches {sample}, so narrowing it to "
@@ -761,9 +770,28 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     # outlived its window (the docs declare no pin of their own).
     stale_docs = {**closed, DOCS_SPLIT: "it still pins `fastmcp==3.4.6` here"}
     assert any(
-        "STALE PAIR IN §4" in d
+        "STALE PAIR IN" in d
         for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_docs)
     ), "a version literal left in the closed-window docs was accepted"
+    # ...and in the client file, whose marker and numbers share one sentence:
+    # clearing the STALE-WORDING red by rewording the phrase must not launder them.
+    stale_client = {
+        **closed,
+        CLIENT_PYPROJECT: (
+            "# client leads (this file 3.4.10, the root `fastmcp==3.4.6`)\n"
+            'dependencies = ["fastmcp-slim[client]==3.4.10"]'
+        ),
+    }
+    assert any(
+        "STALE PAIR IN" in d
+        for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_client)
+    ), "a version literal left in the client comment after the window closed was accepted"
+    # A whitespace-spaced pin is the same literal to PEP 508 and must be seen.
+    spaced = {**closed, DOCS_SPLIT: "the server pins `fastmcp == 3.4.6`"}
+    assert any(
+        "STALE PAIR IN" in d
+        for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=spaced)
+    ), "a whitespace-spaced pin literal was not seen"
     # An injected `texts` covering one artifact must red as UNGRADED, not raise.
     partial = {CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT]}
     assert any(
