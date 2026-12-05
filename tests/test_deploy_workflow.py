@@ -12359,12 +12359,27 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # `-v -E` vs `-Ev`, `\`-continuations) keep passing: every executable line must
     # be one `_PREMISE_PATTERNS` admits, so nothing can ride along with the gate.
     _joined_body = re.sub(r"\\\n", " ", step.get("run") or "")
+    # ⛔ FULLY ANCHORED, and the PRESENCE premise is excluded (#15312 review
+    # round 17). `_PREMISE_PATTERNS` answers "is this premise present somewhere in
+    # the body", so several of its members are prefix matches by design — and
+    # reusing them per line re-opened the class: `uv export …` is matched by
+    # `^\s*uv export …(?:\s|$)`, so appending `; [ -n "$FLY_API_TOKEN" ] &&
+    # fly""ctl deploy … || true` to the gate's OWN export line was admitted, the
+    # deploy released the image, and `diff -u` then reded afterwards.
+    # A line allowlist must END-anchor every pattern, and it must not include the
+    # bare presence check, which describes a command that may appear but not a
+    # complete line.
+    _line_allowed = tuple(
+        (pattern if pattern.rstrip().endswith("$") else pattern + r"\s*$", label)
+        for pattern, label in _PREMISE_PATTERNS
+        if label != "uv export --frozen --no-dev --no-editable"
+    )
     _stray = [
         line
         for line in _joined_body.splitlines()
         if line.strip()
         and not line.strip().startswith("#")
-        and not any(re.search(pattern, line) for pattern, _ in _PREMISE_PATTERNS)
+        and not any(re.search(pattern, line) for pattern, _ in _line_allowed)
     ]
     assert not _stray, (
         f"the `parity` step runs line(s) that are not part of the gate: {_stray} "
