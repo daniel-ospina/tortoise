@@ -11977,6 +11977,24 @@ _STRIP_GREP_RE = (
 # PRESENCE premises (`re.search`), never cardinality: a PR that adds a legitimate
 # SECOND `uv lock --check` step is not the gate being retired (measured: an exact
 # count redded it with a message asserting the opposite).
+# ⛔ A TRAILING BASH COMMENT IS NOT PART OF THE COMMAND (#15376 review round 8).
+# The BODY allowlist already abstracts comments away, so it admits `uv lock --check
+# # note` and `uv lock --check ;# note` — but the file-level premises below ended in
+# `\s*$`, so the SAME annotation red `test_requirements_txt_is_the_export_of_uv_lock`
+# with "the gate was RETIRED": two levels of one guard disagreeing about whether a
+# comment is part of the command. bash ends the command at the `;` and the `#`
+# starts a comment there (a `#` at a WORD start is a comment, which is why `;#` is
+# one and `a#b` is not). Grading the premise on the executable command, not on the
+# raw tail, is what makes the two levels agree.
+# A `#` is a comment only at a WORD START — a separator (space/tab/`;`) must
+# precede it. Requiring no separator admitted `uv lock --check#; flyctl deploy`,
+# where bash sees no comment at all: `\`+newline is deleted first, joining with
+# NOTHING, so the word becomes `--check#`, the `;` separates, and the deploy RUNS —
+# the very row this table is graded against (measured: `1 failed`). The separator
+# is load-bearing, not cosmetic.
+_END_OF_COMMAND = r"(?:[ \t]+#[^\n]*|[ \t]*;[ \t]*#[^\n]*|[ \t]*;)?[ \t]*$"
+
+
 _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
     # ⛔ SEPARATORS ARE `[\\\s]+` (#15376 review round 7). A `\`-continuation inside
     # a token (`uv lock \` + newline + `  --check`) is the SAME command to bash, and
@@ -11984,7 +12002,7 @@ _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
     # never to create, with a diagnostic that blames the gate being RETIRED. A `\`
     # is in the class, so the continuation's backslash and newline are swallowed
     # with the whitespace.
-    (r"^\s*uv[\\\s]+lock[\\\s]+--check\s*$", "uv lock --check"),
+    (r"^\s*uv[\\\s]+lock[\\\s]+--check" + _END_OF_COMMAND, "uv lock --check"),
     (
         r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
         "uv export --frozen --no-dev --no-editable",
@@ -11996,7 +12014,7 @@ _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
     # green (measured: `21 passed`).
     (
         r"^\s*diff[\\\s]+-u[\\\s]+/tmp/committed-reqs\.txt"
-        r"[\\\s]+/tmp/expected-reqs\.txt\s*$",
+        r"[\\\s]+/tmp/expected-reqs\.txt" + _END_OF_COMMAND,
         "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
     ),
     # Each SIDE of the normalisation, anchored to its OWN producer and redirect,
@@ -12497,8 +12515,7 @@ def _deploy_lines(run: object) -> list[str]:
             # with one rule and applies it to `flyctl` and the bare `fly` alias
             # alike: an `echo`/`printf` that PRINTS a deploy is not a deploy, and
             # anything else that resolves to `flyctl deploy` is.
-            printed = word in {"echo", "printf"}
-            if printed:
+            if _is_text_inspection(segment, word):
                 continue
             if re.search(r"\bfly(?:ctl)?\s+deploy", segment_normalised(segment)):
                 found.append(segment_normalised(segment).strip())
@@ -12517,11 +12534,34 @@ def _command_segments(raw: str) -> list[str]:
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
+    escaped = False
     for ch in raw:
-        if quote is not None:
+        # ⛔ ESCAPES ARE HONOURED (#15376 review round 8). Toggling quote state on
+        # every `'`/`"` treated an ESCAPED quote as a quote, so it opened a phantom
+        # string and a real `;` was never seen as a separator: `echo it\'s done; fly
+        # deploy` stayed ONE segment whose command word is `echo`, the exemption
+        # skipped it, and the deploy shipped from a job the gate does not precede —
+        # measured, bash ran it and the scan returned `[]`. An escaped apostrophe is
+        # ordinary shell, so this was a one-character bypass.
+        if escaped:
             buf.append(ch)
-            if ch == quote:
+            escaped = False
+            continue
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
                 quote = None
+            continue
+        if quote == '"':
+            buf.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = None
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
             continue
         if ch in "'\"":
             quote = ch
@@ -12534,6 +12574,34 @@ def _command_segments(raw: str) -> list[str]:
         buf.append(ch)
     segments.append("".join(buf))
     return [segment for segment in segments if segment.strip()]
+
+
+# Commands whose ARGUMENTS are text they print or inspect, not commands they run.
+_TEXT_INSPECTION = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "awk", "cat",
+                    "head", "tail", "test", "["}
+
+
+def _is_text_inspection(segment: str, word: str) -> bool:
+    r"""Does this segment merely PRINT/INSPECT the text a deploy is spelt in?
+
+    ⛔ NOT a blanket `echo`/`printf` exemption (#15376 review round 8), for two
+    measured reasons:
+
+      * `echo "$(flyctl deploy)"` and `` echo `flyctl deploy` `` EXECUTE the deploy,
+        and exempting the command word made them INVISIBLE — the pre-diff matcher
+        caught both, so the exemption was a regression that turned a detected deploy
+        into an undetected one.
+      * `grep -q "flyctl deploy" docs/DEPLOY.md` was COUNTED as a deploy, so a docs
+        step made `deploys` length 2 and the guard refused a correct workflow — a
+        false block that also misdirects the reader to a second deploy that does not
+        exist.
+
+    A segment only qualifies when its command word inspects text AND it carries no
+    command substitution, because the substitution is code whatever the wrapper.
+    """
+    if word not in _TEXT_INSPECTION:
+        return False
+    return re.search(r"\$\(|`", segment) is None
 
 
 def _resolved_word(segment: str) -> str:
@@ -12916,6 +12984,22 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # line does not stop this deploy from running.
         "echo warm; fly deploy --remote-only",
         "printf x; fly deploy --remote-only",
+        # ⛔ AN ESCAPED QUOTE IS NOT A QUOTE (#15376 review round 8). Splitting on
+        # `;` used to toggle quote state on every `'`/`"`, so an ESCAPED one opened
+        # a phantom string and the real separator was never seen: the whole line
+        # stayed one segment whose command word is `echo`, the exemption skipped it,
+        # and the deploy shipped (measured: bash ran it, the scan returned `[]`).
+        # `echo don\'t` is ordinary shell, so this was a one-character bypass.
+        "echo it\\'s done; fly deploy --remote-only",
+        'echo \\"x; fly deploy --remote-only',
+        "echo don\\'t; fly deploy --remote-only",
+        # ⛔ A COMMAND SUBSTITUTION RUNS, whatever the wrapper (#15376 review round
+        # 8). A blanket `echo`/`printf` exemption made these INVISIBLE, and the
+        # pre-diff matcher caught both — so the exemption turned a detected deploy
+        # into an undetected one, a fail-open introduced by the hardening itself.
+        'echo "$(flyctl deploy --remote-only)"',
+        'echo `flyctl deploy --remote-only`',
+        'printf %s "$(flyctl deploy)"',
         # `fly` is flyctl's own alias on Fly's installer, so this releases too.
         "fly deploy --remote-only",
     ]
@@ -12937,6 +13021,15 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # `\b` in the matcher keeps an ordinary word that merely CONTAINS the
         # binary name out — an unanchored `fly deploy` would match it.
         "butterfly deploy --remote-only",
+        # ⛔ AN INSPECTION OF THE TEXT IS NOT THE DEPLOY (#15376 review round 8).
+        # Matching `\bfly(?:ctl)?\s+deploy` anywhere in the segment counted a docs
+        # step as the deploy: `deploys` became length 2 and the guard REFUSED a
+        # correct workflow, with a message pointing at a second deploy that does not
+        # exist. The property is "this command RUNS the release", not "these bytes
+        # appear".
+        'grep -q "flyctl deploy" docs/DEPLOY.md',
+        'sed -n "/fly deploy/p" docs/DEPLOY.md',
+        'grep -c "fly deploy" docs/DEPLOY.md > /dev/null',
         # The prose exemption is SYMMETRIC: an `echo`/`printf` that prints the
         # release command is not a deploy, for `flyctl` as much as for the alias.
         # Exempting only the alias made a docs step red a correct workflow.
@@ -13203,6 +13296,26 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
         f"line allowlist graded {refused} wrong: a bypass it must refuse is "
         "admitted (the image ships before `diff -u`), or a gate line it must "
         "admit is refused (a false block on a correct workflow)"
+    )
+    # ⛔ A TOLERATED REFORMAT MUST KEEP EVERY PREMISE TRUE (#15376 review round 8).
+    # The rows above only exercise the BODY allowlist, and the body view is already
+    # spliced — so a `\`-continued token reads as plain whitespace there and the
+    # `[\\\s]+` separators in `_PREMISE_PATTERNS` were never graded by anything.
+    # Measured: reverting either premise to `\s+` left the whole suite at 159 passed
+    # while a `\`-continued `uv lock` / `diff -u` red `test_requirements_txt_is_the_
+    # export_of_uv_lock` with "the gate was RETIRED" — a false block reinstatable
+    # silently. Grading the premises against the accepted rows is what pins it.
+    premise_violations = [
+        f"{label}: premise {required!r}"
+        for label, body, must_refuse in corpus
+        if not must_refuse
+        for pattern, required in _PREMISE_PATTERNS
+        if not re.search(pattern, body, re.M)
+    ]
+    assert not premise_violations, (
+        "a tolerated reformat stops satisfying a declared premise, so the guard "
+        "reds on a correct workflow (the false-block class this file refuses to "
+        "create):\n  " + "\n  ".join(premise_violations)
     )
 
 
