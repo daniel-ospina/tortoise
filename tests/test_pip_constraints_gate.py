@@ -786,8 +786,8 @@ _SHADOW_BODIES = {
     "bash-verbose-wrapper": ("bash -verbose -c 'uv pip install -e .'", "runs a WRAPPER"),
     # ⛔ Round 21: an option that CARRIES AN ARGUMENT could not be skipped by the grammar, so the
     # wrapper regex did not match at all and `bash -o pipefail -c '<install>'` printed OK over a running
-    # install. This is a HAND-WRITTEN spelling (`set -euo pipefail` habits), not GitHub's default —
-    # `deploy-pages.yml` records that default as `bash -e {0}`, without `pipefail`.
+    # install. `-eo pipefail` IS a runner spelling: a `shell: bash` step runs
+    # `bash --noprofile --norc -eo pipefail {0}`; only a step with no `shell:` key gets `bash -e {0}`.
     "bash-o-pipefail-wrapper": ("bash -o pipefail -c 'uv pip install -e .'", "runs a WRAPPER"),
     "bash-euo-pipefail-wrapper": ("bash -euo pipefail -c 'uv pip install -e .'", "runs a WRAPPER"),
     # ⛔ Round 23: the argument-taking letter need not END the cluster (`-ox`, `-Ox`, `-eox` all run),

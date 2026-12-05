@@ -206,8 +206,8 @@ _PROGRAM_IN_QUOTES_RE = re.compile(
     # The grammar used to be `(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c[a-zA-Z]*`, which cannot skip `-o pipefail`,
     # `-init-file /dev/null` or `--posix` — so the regex did not match the wrapper AT ALL, and since the
     # uv arm blanks quoted text (round 13), nothing else read the program: `bash -o pipefail -c '<install>'`
-    # printed OK over a running install. The spelling is hand-written (`set -euo pipefail` habits), NOT
-    # GitHub's default: `deploy-pages.yml` records that default as `bash -e {0}`, without `pipefail`.
+    # printed OK over a running install. A `shell: bash` step runs exactly this spelling
+    # (`bash --noprofile --norc -eo pipefail {0}`); only a step with NO `shell:` key gets `bash -e {0}`.
     # ⛔ THE ARGUMENT MAY BE QUOTED (#15284 review round 22): `bash -o "pipefail" -c '<install>'` is the
     # same argv as the unquoted spelling (the shell strips the quotes before bash sees it), but
     # `[^\s'\"]+` could not span `"pipefail"`, so the wrapper regex did not match and — the uv arm
@@ -278,8 +278,10 @@ _BASH_LONG_OPTIONS_RUN = frozenset(
 _BASH_LONG_OPTIONS_SILENT = frozenset({"dump-po-strings", "dump-strings", "help", "version"})
 
 #: ⛔ SOME SHORT OPTIONS TAKE AN ARGUMENT (#15284 review round 21): `bash -o pipefail -c '<cmd>'` and
-#: `bash -euo pipefail -c '<cmd>'` RUN the command — a hand-written spelling (`set -euo pipefail`
-#: habits), NOT GitHub's default, which `deploy-pages.yml` records as `bash -e {0}`. `o` and `O` are
+#: `bash -euo pipefail -c '<cmd>'` RUN the command, and `-eo pipefail` IS a runner spelling: a step
+#: declaring `shell: bash` runs `bash --noprofile --norc -eo pipefail {0}` (`ai-review-gate.yml:913-914`,
+#: `post-merge-validation.yml:461-462`); only a step with NO `shell:` key gets `bash -e {0}`
+#: (`deploy-pages.yml:900-903`). `o` and `O` are
 #: the argument-taking ones, and WITHOUT a following argument bash rejects them outright
 #: (`bash -o -c 'echo RAN'` → `-c: invalid option name`), so the grammar's captured argument decides.
 _ARGUMENT_TAKING_SHORT = {
@@ -359,9 +361,10 @@ def _wrapper_cannot_run(shell: str, opts: str) -> bool:
             # An UNMEASURED shell (zsh, ksh): assume the token runs unless it is an UNMIXED noexec
             # cluster, which is the fail-closed direction — a false red is recoverable, a green is the
             # #15284 defect.
-            # ⛔ `letters and` MATTERS (#15284 review round 23): after an argument-taking letter is
-            # removed the cluster can be EMPTY, and an empty set is a subset of everything — so
-            # `zsh -o pipefail -c '<install>'` was read as an unmixed noexec cluster and went green.
+            # ⛔ `letters and` MATTERS ONCE zsh/ksh JOIN THE ARGUMENT-TAKING TABLE (#15284 review
+            # round 24): removing `o` from `-o` leaves an EMPTY cluster, and an empty set is a subset
+            # of every noexec set, so the wrapper would be blessed. (The green round 23 shipped for
+            # `zsh -o pipefail` came from the SCRIPT-WORD rule above, not from this line.)
             if letters and set(letters) <= noexec_letters:
                 return True
             continue
