@@ -3467,13 +3467,14 @@ def _assert_every_citation_reads_the_flag(
             # the code that decides what the flag is.
             resolver_lo, resolver_hi = _resolver_definition_span()
             # OVERLAP, not containment: a cite that STARTS inside the resolver must
-            # carry the read inside its own span. On strict containment,
-            # `embeddings.py:43-54` (one line past the `def`) failed `hi <= hi` and so
-            # skipped this rule -- and skipped the reader rule too, because `symbol`
-            # IS the resolver's name -- leaving only the needle and NAME-NUMBER, both
-            # of which pass on the `def` line. Measured GREEN on a rotted body
-            # (#15344 review round 3); the presence floor below masks it today, and a
-            # second resolver cite would unmask it.
+            # carry the read inside its own span. Under strict containment a cite one
+            # line past the `def` (`embeddings.py:43-54`) failed `hi <= resolver_hi`
+            # and skipped this rule. It no longer falls through to "needle only" --
+            # this PR deleted the `symbol`-keyed reader exemption, so such a cite now
+            # reaches the reader rule and reds there -- but relying on that
+            # fall-through would make the resolver rule's reach a side effect of
+            # another branch. The overlap form states the intent directly: a cite that
+            # starts on the definition is a resolver cite.
             if fname == "embeddings.py" and resolver_lo <= lo <= resolver_hi:
                 key = f"{fname}::resolver"
                 if key not in call_lines_by_file:
@@ -3895,12 +3896,19 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     # line's needle and the runbook went on promising the cite lands on the code that
     # decides what the flag is.
     real = real_source
-    mutant = real.replace(
-        'return env_flag("TORTOISE_EMBEDDER_WARMUP", True)',
-        "return True  # no longer reads the flag",
-        1,
+    # The rotted line is the one the CHECKER derives, not one this probe greps for: an
+    # exact-literal search reds when the resolver is legitimately reworded
+    # (`default=True`, a dotted spelling) -- a false red for a design improvement,
+    # which is what this file's own docstring promises cannot happen (#15344 review
+    # round 10, measured).
+    resolver_lo, resolver_hi = _resolver_definition_span()
+    read_lines = _flag_read_call_lines(real) & set(range(resolver_lo, resolver_hi + 1))
+    assert read_lines, (
+        "the shipped resolver has no deciding read inside its own definition — the "
+        "probe would be vacuous, and the runbook sentence must be re-derived"
     )
-    assert mutant != real, "the shipped resolver's read moved — the probe is stale"
+    read_ln = min(read_lines)
+    mutant = _with_lines(real, read_ln, read_ln, "    return True  # no longer reads the flag")
     assert len(mutant.splitlines()) == len(real.splitlines()), (
         "the mutant must not shift lines, or it would red the OTHER cites and prove "
         "nothing about the resolver rule"
