@@ -7,7 +7,7 @@ ids whose whole purpose is to fire the day the guarded construct reappears. Both
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-EIGHT behaviours, so eleven tests (the #15256 granularity rule: one test per functionality, at the
+NINE behaviours, so twelve tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
 Behaviours 5, 7 and 8 take two tests each, because their claims are graded by different mechanisms:
 behaviour 5 asserts both which asset/digest is chosen per architecture AND that a wrong digest makes
@@ -71,6 +71,11 @@ silently discard the repository's allowlist — the false-block half).
 8. **Neither the ignore file nor the diff can be read from the change.** The other two carriers:
    `.gitleaksignore` (fingerprints to skip, loaded from BOTH the cwd and the source) and
    `.gitattributes` (`binary`/`-diff` makes `git log -p` emit no hunk, so the file is never read).
+
+9. **A git too old for the merge flag refuses, instead of reporting a green.** gitleaks fails OPEN
+   when its own `git log` fails — no patches, `0 commits scanned`, exit 0 — so a git without
+   `--diff-merges` (pre-2.31) would report "no leaks found" over a range it never read. The step
+   preflights the flag and also refuses gitleaks' `stderr is not empty` marker.
 
 Hermetic: no network, no database, no lane — `git`, `bash` and `ruff`.
 """
@@ -165,7 +170,26 @@ BASE_CONFIG = """[extend]
 useDefault = true
 """
 
+#: A `git` that rejects `--diff-merges`, i.e. git < 2.31. gitleaks fails OPEN on such a git
+#: (`ERR error="stderr is not empty"` -> `0 commits scanned` -> exit 0), so the step must refuse
+#: rather than report a green over a range it never read.
+_OLD_GIT_STUB = """#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    *--diff-merges*) printf 'error: unknown option diff-merges\\n' >&2; exit 129 ;;
+  esac
+done
+exec "$REAL_GIT" "$@"
+"""
+
 _GITLEAKS_STUB = """#!/usr/bin/env bash
+# The canary probe asks the APPLIED policy to detect a planted key; a stub that cannot detect
+# anything would make every policy look blind, so `dir` (the probe) exits 1 = a finding, while the
+# range scan keeps whatever STUB_OUTPUT/STUB_RC the case asked for.
+if [ "${1:-}" = "dir" ]; then
+  if [ -n "${STUB_CANARY_BLIND:-}" ]; then printf 'no leaks found\n'; exit 0; fi
+  printf 'leaks found: 1\n' >&2; exit 1
+fi
 printf '%s' "${STUB_OUTPUT}"
 printf '%s\\n' "$*" >> "${STUB_ARGV}"
 # WHICH POLICY gitleaks resolved, recorded for the config-provenance case: with a
@@ -512,6 +536,15 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
     _git(repo, "commit", "-qm", "two")
     head = _git(repo, "rev-parse", "HEAD")
 
+    if where in {"rulesless", "tableblind", "extendpath"}:
+        # The base policy is measurably BLIND (or resolves its rules from the checkout): with the
+        # pinned binary it reports `no leaks found` over a planted AWS key (see the config
+        # constants). The stub is told that, because a stub cannot detect anything — the assertion
+        # is about what the STEP does with a policy it cannot trust.
+        extra_env = {"STUB_CANARY_BLIND": "1"}
+    else:
+        extra_env = {}
+
     if where == "unreachable":
         # A force-push: `before` is an object this clone does not have, so the step must fall back
         # to the pushed commit's parent — and it must clear `base_rev` to get there.
@@ -523,12 +556,20 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
                 "PR_HEAD": "",
                 "PUSH_BEFORE": "1" * 40,
                 "SHA": head,
+                **extra_env,
             },
             policy_log=tmp_path / "gitleaks.policy",
         )
     return _scan_once(
         tmp_path, repo,
-        env={"EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head, "PUSH_BEFORE": "", "SHA": head},
+        env={
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "PUSH_BEFORE": "",
+            "SHA": head,
+            **extra_env,
+        },
         policy_log=tmp_path / "gitleaks.policy",
     )
 
@@ -602,6 +643,21 @@ def _run_scan_with_suppression(tmp_path: Path, *, carrier: str) -> tuple[
     return proc, argv, repo
 
 
+def _seeded_two_commit_repo(tmp_path: Path) -> tuple[Path, str, str]:
+    """A repo with a base commit and a head commit that adds a (stubbed) secret."""
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-qm", "one")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "leak.txt").write_text(AWS_FIXTURE + "\n", encoding="utf-8")
+    _git(repo, "add", "leak.txt")
+    _git(repo, "commit", "-qm", "two")
+    return repo, base, _git(repo, "rev-parse", "HEAD")
+
+
 def _scan_once(
     tmp_path: Path, repo: Path, *, env: dict[str, str], policy_log: Path
 ) -> tuple[subprocess.CompletedProcess[str], list[str], Path, Path]:
@@ -611,6 +667,13 @@ def _scan_once(
     stub = bin_dir / "gitleaks"
     stub.write_text(_GITLEAKS_STUB, encoding="utf-8")
     stub.chmod(0o755)
+    if env.get("OLD_GIT") == "1":
+        fake_git = bin_dir / "git"
+        fake_git.write_text(_OLD_GIT_STUB, encoding="utf-8")
+        fake_git.chmod(0o755)
+        # ⛔ the wrapper must delegate to the REAL git, or `git` in bin_dir finds itself and
+        # recurses forever (measured: a 300 s timeout, which reads like a hung lane)
+        env = {**env, "REAL_GIT": shutil.which("git") or "/usr/bin/git"}
     runner_temp = tmp_path / "runner-temp"
     runner_temp.mkdir(exist_ok=True)
     proc = subprocess.run(
@@ -787,7 +850,7 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
         "a base config that defines no rules was applied verbatim, leaving the scan with zero "
         "rules — it reports 'no leaks found' over anything, forever"
     )
-    assert "ZERO rules" in proc.stdout, (
+    assert "cannot detect a planted AWS key" in proc.stdout, (
         f"the refusal did not say the policy could not fire:\n{proc.stdout}"
     )
     assert not (runner_temp / "gitleaks.argv").exists(), (
@@ -799,10 +862,7 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
     # nothing, and `[extend] path` names a file gitleaks resolves against the CHECKOUT — the
     # change under review would supply the policy. Both measured blind/hijacked on the pinned
     # binary, both accepted by a `grep` for the token.
-    for where, needle in (
-        ("tableblind", "ZERO rules"),
-        ("extendpath", "resolves against the CHECKOUT"),
-    ):
+    for where in ("tableblind", "extendpath"):
         proc, _policy, _repo, runner_temp = _run_scan_with_config(
             tmp_path / where, where=where
         )
@@ -810,10 +870,47 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
             f"a '{where}' base policy was ACCEPTED — the guard is line-oriented, so this config "
             "reaches gitleaks and the scan runs blind (or with a rule set the change supplied)"
         )
-        assert needle in proc.stdout, f"the refusal did not name the reason:\n{proc.stdout}"
+        assert "cannot detect a planted AWS key" in proc.stdout, (
+            f"the refusal did not name the reason:\n{proc.stdout}"
+        )
         assert not (runner_temp / "gitleaks.argv").exists(), (
             f"gitleaks ran with a '{where}' policy that cannot be trusted"
         )
+
+
+def test_a_git_too_old_for_the_merge_flag_refuses_instead_of_reporting_green(
+    tmp_path: Path,
+) -> None:
+    """gitleaks fails OPEN when its own `git log` fails: no patches, `0 commits scanned`, exit 0.
+
+    `--diff-merges=first-parent` needs git >= 2.31, and `runs-on` is a label served by images this
+    repo does not pin. Measured with a git that rejects the flag: `unknown option 'diff-merges'`,
+    `0 commits scanned`, `no leaks found`, rc=0 — over a range containing a real AWS key. The
+    liveness check cannot catch it on its own (a count line IS printed), so the step preflights the
+    flag and also refuses gitleaks' `stderr is not empty` marker.
+    """
+    repo, base, head = _seeded_two_commit_repo(tmp_path / "oldgit")
+    proc, argv, _repo, _rt = _scan_once(
+        tmp_path / "oldgit",
+        repo,
+        env={
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "PUSH_BEFORE": "",
+            "SHA": head,
+            "OLD_GIT": "1",
+        },
+        policy_log=tmp_path / "oldgit" / "gitleaks.policy",
+    )
+    assert proc.returncode != 0, (
+        "a git that cannot honour --diff-merges reported a GREEN scan — it read nothing, and "
+        "gitleaks calls that `no leaks found`"
+    )
+    assert "does not support --diff-merges" in proc.stdout, (
+        f"the refusal did not name the git version:\n{proc.stdout}"
+    )
+    assert not argv, f"the range scan ran on a git that cannot honour its flags. argv: {argv!r}"
 
 
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)
