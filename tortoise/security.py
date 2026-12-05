@@ -1667,17 +1667,21 @@ _PUBLICATION_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
     # ``status.storage_error`` — a field
     # ``.github/scripts/registry-cron.sh`` publishes into a PUBLIC issue body.
     #
-    # ⛔ Neither the path tier NOR ``redact_error`` is a control for this — measured:
-    # with ``redact_paths=False`` the account id survives byte-identical, and
-    # ``redact_error`` is incidental in BOTH directions rather than reliably
-    # stripping the path and leaving the host: its path rule starts at the scheme's
-    # ``//`` and is greedy, so when the URL path carries a ``/data/`` (or ``/tmp/``,
-    # ``/tortoise/``) segment — exactly ``backups/<org>/data/<graph>/dump.enc`` — it
-    # eats the HOST too (``https:/***``), and when it does not fire it leaves the
-    # whole URL untouched, host included. The bash driver's ``redact()`` does remove
-    # the account id, but only incidentally via its generic
-    # ``[A-Za-z0-9+/_.=-]{20,}`` rule — the very kind of incidental catch this
-    # boundary exists to replace. A HOST SHAPE is
+    # ⛔ Neither the path tier NOR ``redact_error`` is a control for this. Measured,
+    # and stated so it reproduces: the path tier does not fire on the host AT ALL —
+    # it either leaves the URL untouched (account id intact) or, when the path
+    # carries a ``/data/``/``/tmp/``/``/tortoise/`` segment, consumes the whole URL
+    # from the scheme's ``//`` onward, host included (``https:/***``). It is never a
+    # rule that removes the account id and keeps the URL usable.
+    #
+    #   https://<acct>.r2.cloudflarestorage.com                       -> untouched
+    #   https://<acct>.r2.cloudflarestorage.com/backups/…/dump.enc    -> untouched
+    #   https://<acct>.r2.cloudflarestorage.com/backups/…/data/…      -> https:/***
+    #
+    # ``redact_error`` is incidental in the same two directions, so it is not a
+    # control either. The bash driver's ``redact()`` DOES remove the account id, but
+    # only incidentally via its generic ``[A-Za-z0-9+/_.=-]{20,}`` rule — the very
+    # kind of incidental catch this boundary exists to replace. A HOST SHAPE is
     # deterministic, and being a shape (not a path) it still applies when
     # ``redact_paths=False``. The optional jurisdiction label is real in CF's
     # scheme (``<account>.eu.r2.cloudflarestorage.com``).
