@@ -334,18 +334,36 @@ jobs:
           if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaks.toml" 2>/dev/null; then
             git show "${config_base}:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml"
             # ⛔ A POLICY THAT CANNOT FIRE IS A PERMANENTLY BLIND GATE, and the base copy is
-            # applied VERBATIM: a supplied config REPLACES the embedded rule set unless it carries
-            # `[extend] useDefault = true` or defines its own rules, and gitleaks says nothing at
-            # this log level. Measured with the pinned binary: a base `.gitleaks.toml` holding only
-            # `title = "repo"` scanned a commit that adds a real AWS key as
-            # `no leaks found`, rc=0 — and because the PR that ADDS such a config is itself scanned
-            # with defaults (its own copy is moved aside), it lands green and every later PR is
-            # blind. So refuse a policy that cannot fire. `path =` counts: an `[extend] path`
-            # names another rule source.
-            if ! grep -qE '^[[:space:]]*(useDefault[[:space:]]*=[[:space:]]*true|\[\[rules\]\]|\[rules\]|path[[:space:]]*=)' "$RUNNER_TEMP/gitleaks.toml"; then
-              echo "::error::the base .gitleaks.toml at ${config_base} neither extends the default rule set nor defines any rules — applying it would run the scan with ZERO rules and report 'no leaks found' over anything. Add '[extend] useDefault = true' (or your own [[rules]]) to it in a separate PR."
+            # applied VERBATIM: a supplied config REPLACES the embedded rule set unless it extends
+            # the defaults or defines its own rules, and gitleaks says nothing at this log level.
+            # Measured with the pinned binary: a base config holding only `title = "repo"` scanned a
+            # commit adding a real AWS key as `no leaks found`, rc=0 — and the PR that ADDS such a
+            # config is itself scanned with defaults (its copy is moved aside), so it lands green
+            # and every later PR is blind.
+            # ⛔ THE CHECK MUST BE TOML-AWARE, NOT LINE-ORIENTED. A `grep` for `useDefault = true`
+            # accepts it under ANY table — `[allowlist]\nuseDefault = true` defines no rules and
+            # does not extend the defaults, so a line-oriented guard passes exactly the config it
+            # exists to refuse (measured: the scan then reports `no leaks found` over a real key).
+            # ⛔ AND `[extend] path` IS REFUSED OUTRIGHT: gitleaks resolves that path against the
+            # process CWD, which is the CHECKOUT, so a change that ships the extend target controls
+            # the rule set of a scan whose config is supposedly "the policy BEFORE this change" —
+            # the same takeover one file over (measured: an extend target carrying a rule plus an
+            # allowlist turned a range with a real key into `no leaks found`, rc=0). Fail closed:
+            # inline the rules or use `useDefault`.
+            if ! python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null; then
+              echo "::error::the base .gitleaks.toml at ${config_base} is not parseable TOML, so the scan cannot be trusted to have any rules — fix or remove it"
               exit 1
             fi
+            policy_verdict=$(python3 -c 'import sys, tomllib; cfg = tomllib.load(open(sys.argv[1], "rb")); ext = cfg.get("extend") or {}; print("extend-path" if ext.get("path") else "ok" if (ext.get("useDefault") is True or cfg.get("rules")) else "no-rules")' "$RUNNER_TEMP/gitleaks.toml")
+            case "$policy_verdict" in
+              ok) ;;
+              extend-path)
+                echo "::error::the base .gitleaks.toml at ${config_base} uses [extend] path, which gitleaks resolves against the CHECKOUT — the change under review would supply the policy. Inline those rules into the base config, or use '[extend] useDefault = true'."
+                exit 1 ;;
+              *)
+                echo "::error::the base .gitleaks.toml at ${config_base} neither extends the default rule set nor defines any rules (${policy_verdict}) — applying it would run the scan with ZERO rules and report 'no leaks found' over anything. Add '[extend] useDefault = true' (or your own [[rules]]) to it in a separate PR."
+                exit 1 ;;
+            esac
             export GITLEAKS_CONFIG="$RUNNER_TEMP/gitleaks.toml"
             echo "scanning with the .gitleaks.toml at ${config_base} (the policy BEFORE this change, never the checked-out copy)"
           else
@@ -394,8 +412,14 @@ jobs:
           # `--gitleaks-ignore-path` NAMES A DIRECTORY (gitleaks joins `.gitleaksignore` onto it);
           # pointing it at $RUNNER_TEMP means the only ignore file consulted is the one written
           # above from the BASE.
+          # ⛔ `--diff-merges=first-parent` IS LOAD-BEARING TOO. `git log -p` emits NO patch for a
+          # merge commit, so content introduced while resolving a conflict — the routine "merge
+          # main into the branch" — is never read, while `git rev-list --count` still counts the
+          # merge, so the emptiness test passes and the run is green. Measured on this very branch:
+          # `git log -p -U0 --text -1 95f5780f` emits the commit header only (6 lines, no `@@`),
+          # and the same commit with `--diff-merges=first-parent` emits 87,909 lines.
           gitleaks git --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$RUNNER_TEMP" \
-            --log-opts="--text ${range}" --verbose >"$log" 2>&1 || rc=$?
+            --log-opts="--text --diff-merges=first-parent ${range}" --verbose >"$log" 2>&1 || rc=$?
           cat "$log"
 
           # ⛔ NO COMMIT COUNT AT ALL = THE SCAN DID NOT RUN (missing binary, refused

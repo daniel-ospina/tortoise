@@ -7,10 +7,9 @@ ids whose whole purpose is to fire the day the guarded construct reappears. Both
 returned only the `UNFILTERED_PUSH_OK` exemption datum, so deleting the refusal block or
 neutralising a rule id left the suite fully green (#15287 review, finding F2).
 
-EIGHT behaviours, so ten tests (the #15256 granularity rule: one test per functionality, at the
+EIGHT behaviours, so eleven tests (the #15256 granularity rule: one test per functionality, at the
 largest sensible grain — the input table below is one behaviour's cases, not one test per case).
-Behaviour 7 takes two tests and behaviour 5 takes three, because their claims are graded by
-different mechanisms:
+Behaviours 5, 7 and 8 take two tests each, because their claims are graded by different mechanisms:
 behaviour 5 asserts both which asset/digest is chosen per architecture AND that a wrong digest makes
 the STEP fail (a recording stub cannot prove the second — it stays green when `sha256sum -c` is
 discarded), and behaviour 7 asserts both that the scan never takes its allowlist from the change it
@@ -150,6 +149,17 @@ AWS_FIXTURE = "AWS_ACCESS_KEY_ID=AKIA" + "Z7QX4LMN2PQR3STU"
 #: A config that defines NO rules and does not extend the defaults: applied verbatim it replaces
 #: gitleaks' embedded rule set with an empty one, so the scan runs blind and green forever.
 RULELESS_CONFIG = 'title = "repo policy"\n'
+#: `useDefault = true` under a NON-`[extend]` table: defines no rules, does not extend the defaults,
+#: and a line-oriented guard accepts it — so the scan runs blind. Measured on the pinned binary.
+TABLE_BLIND_CONFIG = (
+    "[allowlist]\n"
+    'description = "nope"\n'
+    "paths = ['''nothing.google''']\n"
+    "useDefault = true\n"
+)
+#: `[extend] path` is resolved against the process CWD, i.e. the CHECKOUT — so the change under
+#: review supplies the rule set of a scan whose config is "the policy BEFORE this change".
+EXTEND_PATH_CONFIG = '[extend]\npath = "extra.toml"\n'
 
 BASE_CONFIG = """[extend]
 useDefault = true
@@ -452,12 +462,18 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
         # The repo's OWN ignore policy, landed BEFORE this change.
         (repo / IGNORE_NAME).write_text(BASE_IGNORE, encoding="utf-8")
         _git(repo, "add", "a.txt", IGNORE_NAME)
-    elif where in {"unreachable", "rulesless"}:
-        # The parent of the pushed commit carries the policy (`before` will not resolve), or — for
-        # "rulesless" — the base carries a config that can detect NOTHING.
-        (repo / ALLOWLIST_NAME).write_text(
-            BASE_CONFIG if where == "unreachable" else RULELESS_CONFIG, encoding="utf-8"
-        )
+    elif where in {"unreachable", "rulesless", "tableblind", "extendpath"}:
+        # The parent of the pushed commit carries the policy (`before` will not resolve), or the
+        # base carries a config that can detect NOTHING — three shapes of that: no `[extend]` at
+        # all, `useDefault = true` under the WRONG table (a line-oriented guard accepts it), and an
+        # `[extend] path` that gitleaks resolves against the CHECKOUT.
+        _base_policy = {
+            "unreachable": BASE_CONFIG,
+            "rulesless": RULELESS_CONFIG,
+            "tableblind": TABLE_BLIND_CONFIG,
+            "extendpath": EXTEND_PATH_CONFIG,
+        }[where]
+        (repo / ALLOWLIST_NAME).write_text(_base_policy, encoding="utf-8")
         _git(repo, "add", "a.txt", ALLOWLIST_NAME)
     else:
         _git(repo, "add", "a.txt")
@@ -505,7 +521,7 @@ def _run_scan_with_config(tmp_path: Path, *, where: str) -> tuple[
                 "EVENT_NAME": "push",
                 "PR_BASE": "",
                 "PR_HEAD": "",
-                "PUSH_BEFORE": "0" * 40,
+                "PUSH_BEFORE": "1" * 40,
                 "SHA": head,
             },
             policy_log=tmp_path / "gitleaks.policy",
@@ -778,6 +794,27 @@ def test_a_base_policy_that_cannot_fire_is_refused(tmp_path: Path) -> None:
         "gitleaks still ran with a policy that cannot detect anything"
     )
 
+    # The TWO shapes a line-oriented guard lets through, so the check must be TOML-aware:
+    # `useDefault = true` under a table that is not `[extend]` defines no rules and extends
+    # nothing, and `[extend] path` names a file gitleaks resolves against the CHECKOUT — the
+    # change under review would supply the policy. Both measured blind/hijacked on the pinned
+    # binary, both accepted by a `grep` for the token.
+    for where, needle in (
+        ("tableblind", "ZERO rules"),
+        ("extendpath", "resolves against the CHECKOUT"),
+    ):
+        proc, _policy, _repo, runner_temp = _run_scan_with_config(
+            tmp_path / where, where=where
+        )
+        assert proc.returncode != 0, (
+            f"a '{where}' base policy was ACCEPTED — the guard is line-oriented, so this config "
+            "reaches gitleaks and the scan runs blind (or with a rule set the change supplied)"
+        )
+        assert needle in proc.stdout, f"the refusal did not name the reason:\n{proc.stdout}"
+        assert not (runner_temp / "gitleaks.argv").exists(), (
+            f"gitleaks ran with a '{where}' policy that cannot be trusted"
+        )
+
 
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)
 def test_the_scan_step_reports_only_what_it_actually_scanned(
@@ -797,12 +834,12 @@ def test_the_scan_step_reports_only_what_it_actually_scanned(
         assert " git " in f" {argv[0]} ", argv[0]
     if expect["range_"] == "change":
         # The CHANGE range, not a full history.
-        assert f"--log-opts=--text {first}..{second}" in argv[0], argv[0]
+        assert f"--log-opts=--text --diff-merges=first-parent {first}..{second}" in argv[0], argv[0]
     elif expect["range_"] == "tip":
-        assert f"--log-opts=--text -1 {second}" in argv[0], argv[0]
+        assert f"--log-opts=--text --diff-merges=first-parent -1 {second}" in argv[0], argv[0]
     elif expect["range_"] == "tip-first":
         # The REWIND form: the pushed commit is the ANCESTOR, so the tip scan must name it.
-        assert f"--log-opts=--text -1 {first}" in argv[0], argv[0]
+        assert f"--log-opts=--text --diff-merges=first-parent -1 {first}" in argv[0], argv[0]
 
 
 # ── the `S` band: every selected id exists, is live, and fires ────────────────────────────
