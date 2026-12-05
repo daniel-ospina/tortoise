@@ -264,7 +264,7 @@ two growing this module above the declaration, and before that
 `grep -nF` above, never the number beside it: this diff touches no line of that module,
 which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
 as nothing) and the graph migration
-`relabel_legacy_documents` (`migrate_kinds.py:285`).
+`relabel_legacy_documents` (`migrate_kinds.py:286`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's
 heading down to `### The one interface that must not be broken` — the

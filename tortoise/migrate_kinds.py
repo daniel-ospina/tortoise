@@ -236,7 +236,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # `{'workflow', 'core:workflow'}`, so the bare spelling stays readable, and
     # re-typing a POINT with a core OBJECT spelling is the mislabelling
     # `curation.py` refuses to type with an object kind. Point→object relocation
-    # for these bare-spelling points is #15336's fifth move; #2786 is CLOSED (see above).
+    # for both workflow spellings is #15336's fifth move; #2786 is CLOSED (see above).
     # ⚠️ RESIDUAL THAT A ROW CANNOT REACH: a graph that already ran a release with
     # this row holds `pointKind:'product-strategy:workflow'` points — and unlike
     # the `indicator` residual above, no `MIGRATIONS` row can re-type them. ⛔ It is
@@ -251,7 +251,8 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # and arm 3 refuses it again (every `$new` must be namespaced). The bare
     # spelling is therefore READABLE but UNREACHABLE from a row under those rules.
     # So the repair is a ONE-OFF statement over historical data (or the
-    # extraction-side re-type), tracked on #15319; measured, a row shaped
+    # extraction-side re-type), which #15319 owns; RELOCATING both workflow
+    # populations is #15336's fifth move. A row shaped
     # `('product-strategy:workflow', 'workflow', 'point')` reds arms 2 AND 3.
     # Retiring the row stops NEW damage; it does not undo that.
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
