@@ -384,6 +384,21 @@ jobs:
               }
           fi
           grep -v '^[[:space:]]*$' "$changed_files" | sort -u > "$RUNNER_TEMP/changed.uniq" || true
+          # ⛔ `core.quotePath=false` stops OCTAL-ESCAPING of non-ASCII only; git STILL C-quotes a
+          # path containing a double quote, a backslash or a control character
+          # (`evil"key.py` -> `"evil\\"key.py"`, `evil<TAB>key.py` -> `"evil\\tkey.py"`), while
+          # gitleaks reports the DECODED spelling. The two then never compare, so an entry naming
+          # the decoded path survives the filter and silences the finding — measured rc=0
+          # `no leaks found` over a real AWS key. When any path had to be quoted, no 3-part ignore
+          # entry can be matched reliably, so the ignore arm below DROPS THEM ALL. That is
+          # fail-closed: a dropped entry can only resurface a finding. 4-part commit-scoped entries
+          # cannot be forged for a future commit, but they go with the rest rather than guess a
+          # spelling — stated here rather than left to be discovered.
+          QUOTED_PATHS=0
+          if grep -q '^"' "$RUNNER_TEMP/changed.uniq" 2>/dev/null; then
+            QUOTED_PATHS=1
+            echo "::warning::a path this change touches had to be C-quoted by git, so its spelling cannot be compared to a .gitleaksignore fingerprint — every base suppression is dropped for this run (fail-closed)"
+          fi
 
           config_base="${base_rev:-}"
           if [ -z "$config_base" ] && git rev-parse --verify --quiet "${SHA}^" >/dev/null 2>&1; then
@@ -683,7 +698,11 @@ jobs:
             # NO `File:` lines — the SAME exit code as "found the canary", and identical to a
             # baseline that legitimately saw nothing. Read the log for the load failure and refuse;
             # otherwise every probe is excused as unprobeable and a blanket-blind policy passes.
-            if grep -qE 'FTL|unable to load|failed to load' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null; then
+            # ⛔ ANCHOR THE MATCH ON THE LEVEL TOKEN, NOT ON THE WORD ANYWHERE IN THE LOG: the log
+            # also carries `File:        <the changed path>`, so a harmless change adding
+            # `src/FTL_notes.py` matched an unanchored /FTL/ and was refused as "the baseline could
+            # not load a config" (measured) — a false block with a wrong diagnosis.
+            if grep -qE '^FTL |unable to load gitleaks config' "$RUNNER_TEMP/canary.defaults.log" 2>/dev/null; then
               cat "$RUNNER_TEMP/canary.defaults.log" || true
               echo "::error::the policy probe's DEFAULTS baseline could not load a config, so it measured nothing — refusing to excuse the base policy against a baseline that did not run"
               exit 1
@@ -716,6 +735,17 @@ jobs:
                 continue
               fi
               for rule in aws-access-token github-pat; do
+                # ⛔ PROBEABILITY IS PER (PATH, RULE), NOT PER PATH. The defaults carry RULE-LEVEL
+                # path allowlists too — `github-pat` alone carries a path allowlist for
+                # `@octokit/auth-token/README.md` at v8.30.1 (config/gitleaks.toml) — so at such a
+                # path the defaults see `aws-access-token` but never `github-pat`. Classifying
+                # probeability by PATH made that path "probeable" and then demanded a rule no
+                # `[extend] useDefault = true` policy can produce there: a FALSE BLOCK on a
+                # harmless change (measured), with no remedy available to its author.
+                if ! grep -qxF -- "${exact_path}$(printf '\t')${rule}" \
+                     "$RUNNER_TEMP/canary.defaults.pairs"; then
+                  continue
+                fi
                 grep -qxF -- "${exact_path}$(printf '\t')${rule}" "$RUNNER_TEMP/canary.pairs" \
                   || printf '%s\n' "${exact_path} (${rule} not detected)" >> "$RUNNER_TEMP/canary.missing"
               done
@@ -791,6 +821,10 @@ jobs:
               # The test is therefore: does any path THIS change touches appear in the entry as the
               # leading `path:` or as an interior `:path:`? Over-dropping is SAFE (a dropped entry
               # can only resurface a finding, i.e. fail closed); under-dropping is the bypass.
+              if [ "${QUOTED_PATHS:-0}" = "1" ]; then
+                printf '%s\n' "$entry" >> "$ignore_dropped"
+                continue
+              fi
               drop=0
               while IFS= read -r touched_path; do
                 [ -n "$touched_path" ] || continue

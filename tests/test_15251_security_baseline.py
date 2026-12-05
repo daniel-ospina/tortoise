@@ -230,9 +230,16 @@ if [ "$probe" = "1" ]; then
       skip=0
       for e in ${STUB_DEFAULTS_EXTS:-}; do case "$f" in *"$e") skip=1 ;; esac; done
       [ "$skip" = 1 ] && continue
-      printf 'RuleID:      canary\n'
-      printf 'File:        %s\\n' "$f"
-      found=$((found + 1))
+      # Same rule ids the config run emits, so a (path, RULE) probeability comparison is real.
+      for rule in aws-access-token github-pat; do
+        case "$f" in
+          *-aws*) [ "$rule" = "aws-access-token" ] || continue ;;
+          *-pat*) [ "$rule" = "github-pat" ] || continue ;;
+        esac
+        printf 'RuleID:      %s\\n' "$rule"
+        printf 'File:        %s\\n' "$f"
+        found=$((found + 1))
+      done
     done
     printf 'leaks found: %s\\n' "$found" >&2
     [ "$found" -gt 0 ] && exit 1
@@ -2307,7 +2314,7 @@ def test_the_probe_cannot_be_turned_into_its_own_config(tmp_path: Path) -> None:
         "useDefault = true\n"
         "[[allowlists]]\n"
         'description = "blanket"\n'
-        "paths = ['''.**''']\n"
+        "paths = ['''.*''']\n"
     )
     repo, base, head = _repo_with_added_files(
         tmp_path, "carrier", ["src/key.py"], base_policy=blanket
