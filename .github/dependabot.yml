@@ -5,8 +5,15 @@
 # PRs — #15281 (fastmcp), #15283 (fastmcp-slim) and #15294 (fastmcp-slim in /client),
 # all 3.4.6 -> 3.4.10. Three independent PRs meant a partially-merged batch could leave
 # `fastmcp` and `fastmcp-slim` on DIFFERENT versions, and the two are pinned in LOCKSTEP
-# on purpose (client/pyproject.toml: "pin matches tortoise-graph's fastmcp==3.4.10 —
-# protocol/API lockstep between client and server").
+# on purpose: `client/pyproject.toml`'s requirement comment states the rule (the client's
+# `fastmcp-slim[client]` pin MUST equal `tortoise-graph`'s `fastmcp` pin — protocol/API
+# lockstep, so the two move in one batch and never one alone).
+#
+# ⛔ THE VERSION LITERAL IS NOT RESTATED HERE (#15310). This comment used to quote that
+# file's old text, which named the client's previous protocol version; the 3.4.6 -> 4.2.6
+# bump deleted the comment it quoted, leaving this file the FOURTH stale copy of a pin it
+# claims to describe. The literal lives once per dist, in each `pyproject.toml`, where a
+# dependency tool updates it — a copy in a comment is a copy nothing updates.
 #
 # WHAT THIS ACHIEVES, STATED PRECISELY: one PR per ECOSYSTEM. A `groups` rule can only
 # combine dependencies of ONE package manager, so the fastmcp family goes from 3 PRs to
