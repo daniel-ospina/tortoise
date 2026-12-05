@@ -2147,11 +2147,12 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4667`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4668`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4559` is the `# prop named "error"` comment, the prose is at `:4667`;
+    re-measured: `mcp_server.py:4560` is the `# prop named "error"` comment, the prose is at `:4668`
+    (both moved `+1` at `#15311`'s merge, `f234aa32d3`, re-derived BY CONTENT rather than by adding a constant);
     the two `:Document` docstring lines are `:38632` / `:38674` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
