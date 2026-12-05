@@ -3157,7 +3157,7 @@ jobs:
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
       - name: Install package
-        run: pip install -e .
+        run: pip install -c .github/ci-constraints.txt -e .
       - name: Whole-registry compile (all packs, zero validation errors)
         run: |
           python - <<'EOF'
@@ -4266,7 +4266,7 @@ jobs:
       - name: Heal the pip prefix (pool-runner stash residue, #14407)
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph
       - name: Install
-        run: pip install -e .
+        run: pip install -c .github/ci-constraints.txt -e .
       # ── THE RECORDED CUT COMMIT MUST RESOLVE AND SURVIVE (#11057) ───────────────
       # ⛔ IT RUNS BEFORE THE PIN, and the reason is the STRICT ARM: this is the only
       # arm that fails CLOSED when the checkout cannot answer, so it runs while the clone

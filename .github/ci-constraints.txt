@@ -4,7 +4,7 @@
 # --------------------
 # Every python-ci leg installs with `pip install -e '.[test,embeddings]'` (and
 # three siblings), with no hashes and no constraint — while requirements.txt two
-# files away is hash-pinned (845 sha256 lines) and uv.lock is committed. The
+# files away is hash-pinned (850 sha256 lines) and uv.lock is committed. The
 # extras only carry `>=` floors, so ANY new PyPI release satisfying a floor is
 # selected at install time, and it executes import-time code inside the
 # merge-blocking gate. This file closes that: `-c` makes pip resolve every
