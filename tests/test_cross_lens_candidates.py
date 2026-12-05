@@ -351,8 +351,8 @@ def test_mcp_tool_registered_readonly():
     # candidates`, body unchanged); the binding moves with it, the read-only posture
     # does not change.
     assert td.sdk_method == "_get_cross_lens_candidates"
-    assert td.annotations.readOnlyHint is True
-    assert td.annotations.destructiveHint is False
+    assert td.annotations.read_only_hint is True
+    assert td.annotations.destructive_hint is False
     assert td.http_policy is True
     assert GROUP_BY_NAME[td.name] == "reasoning"
 

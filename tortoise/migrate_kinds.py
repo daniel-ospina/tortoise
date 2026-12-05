@@ -13,8 +13,13 @@ Two passes, in this order (the order is load-bearing):
    cannot relocate a node between labels. It is also what makes the pre-D10
    extraction backlog discoverable by ``tortoise ingest --upgrade-all``
    (#5140 finding 3's discovery half).
-2. the ``MIGRATIONS`` rows — the core→pack kind re-typing this tool is named
-   for.
+2. the ``MIGRATIONS`` rows — the core→namespaced kind re-typing this tool is
+   named for. "Namespaced" is either a pack (`dev:epic`) or ``core:``
+   (`core:indicator`): `core` is a reserved namespace, not a pack, so a row whose
+   canonical form is a CORE spelling retargets to it rather than inventing a pack
+   form no declaration produces (#15316). Most rows re-type a BARE core spelling;
+   a REPAIR row's `old` is instead a NAMESPACED phantom an earlier release of
+   this tool wrote (`dev:indicator`), which is the second shape the column holds.
 
 Usage:
     python3 tortoise/migrate_kinds.py
@@ -99,7 +104,11 @@ ENTITY_LABELS: dict[str, tuple[str, str]] = {
     "source":   ("Source",   "sourceKind"),
 }
 
-# Migration entries: old core kind → (new pack-prefixed kind, entity_type)
+# Migration entries: old spelling → (new NAMESPACED kind — pack or `core:` —, entity_type).
+# The `old` is a BARE core kind for an ordinary row and a NAMESPACED PHANTOM that an
+# EARLIER release of this tool wrote for a REPAIR row — see the `dev:indicator` row in
+# the repair block below (#15316). `_do_migrate` takes `$old` as a plain parameter, so
+# both shapes compile.
 MIGRATIONS: list[tuple[str, str, str]] = [
     # ── Object kinds ───────────────────────────────────────────────────
     ("product",      "product-strategy:product",      "object"),
@@ -120,7 +129,50 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # only set `objectKind` to another Object kind, which would mislabel a
     # build/deploy event as an entity. Canonical form is `:Event
     # {eventKind: 'deployment'}`; relocating it is #2786's cross-layer work.
-    ("indicator",    "dev:indicator",                 "object"),
+    # `indicator` is the #7860 promotion's other end: it is a CORE Object kind
+    # (ONTOLOGY §5) and `dev` may no longer declare it — the pack keeps only the
+    # subclass `doraMetric: indicator`. So `dev:indicator` is a spelling NO
+    # declaration produces, and `read_filter_kinds('indicator')` is the SET
+    # `{'indicator', 'core:indicator', 'dev:doraMetric'}` (membership is the
+    # contract; the list order is an artefact) — it does not carry it. The row
+    # this replaces therefore SET `objectKind` to a spelling no read path expands
+    # to, i.e. it made the row it re-typed UNREADABLE under the very kind it
+    # migrated (#15316; graded by `tests/test_15316_migration_targets_declared.py`
+    # and measured on a real graph, where the node went findable → not findable).
+    # `core:indicator` is the canonical core spelling the extractor writes
+    # (`CORE_OBJECT_KEYS`) and IS a read-filter member, so retargeting keeps the
+    # row's intent — retire the bare `objectKind` to its namespaced CORE form —
+    # and drops the phantom.
+    # ⚠️ RESIDUAL, stated rather than implied: a graph that ALREADY ran a release
+    # with the `dev:indicator` row AND IN WHICH THAT ROW MATCHED holds nodes on
+    # `objectKind:'dev:indicator'`, which the row above cannot reach (it matches only
+    # the bare `'indicator'`). The qualifier is not pedantry: `_do_migrate` compiles a
+    # `MATCH … SET … RETURN count(n)`, so a run in which the row matched NOTHING
+    # (a graph holding no bare `indicator` object) stores nothing and leaves nothing
+    # to repair. The
+    # REPAIR ROW directly below re-types them, and it is a `MIGRATIONS` row on
+    # purpose rather than a hand-written statement: `_do_migrate` matches
+    # `{kindProp: $old}` on ANY `$old`, so a NAMESPACED source spelling is
+    # expressible, and the target is a declared, read-filter-carried spelling —
+    # i.e. the repair passes the gate in
+    # `tests/test_15316_migration_targets_declared.py` like every other row. ⛔ That
+    # gate refuses on THREE separate arms, and "the `$new` is undeclared" is only the
+    # first of them: the target must be read-filter-carried (arm 1), declared on the
+    # axis the row WRITES exactly as spelled (arm 2 — a namespace that declares
+    # nothing there reds even when the bare kind is declared on that axis elsewhere,
+    # e.g. `dev:requirement`), and namespaced at all (arm 3). `core:indicator`
+    # satisfies all three. It matches NOTHING on a clean graph, so it is inert
+    # where there is no damage; #15319 keeps only the residual a row CANNOT reach
+    # (`workflow`, below, where the target-SHAPE rules bar every spelling those
+    # nodes could take).
+    ("indicator",    "core:indicator",                "object"),
+    # ── Repair rows: phantom spellings an EARLIER release of this tool wrote ──
+    # #15316: `dev:indicator` was `indicator`'s migration target before #7860
+    # promoted the kind to CORE, so a graph in which that row MATCHED stores
+    # it — and NO read filter expands to it (`read_filter_kinds('indicator')` is
+    # `{'indicator','core:indicator','dev:doraMetric'}`), so those nodes are
+    # invisible to their own kind. Idempotent: a second run matches 0.
+    ("dev:indicator", "core:indicator",               "object"),
     # #7848 owner ruling: `requirement` is an OBJECT kind declared once by
     # product-strategy (it used to be a dev pointKind). This row only matches
     # `:Object {objectKind:'requirement'}`, because `_do_migrate` derives the
@@ -159,9 +211,42 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("valueProposition", "product-strategy:valueProposition", "object"),
 
     # ── Point kinds ────────────────────────────────────────────────────
-    # `workflow` and `technicalDebt` stay on this arm: neither was promoted, and
-    # whether either is a point kind at all is not this file's decision.
-    ("workflow",     "product-strategy:workflow",     "point"),
+    # `technicalDebt` stays on this arm: it was not promoted, and whether it is a
+    # point kind at all is not this file's decision. `workflow` is DELIBERATELY
+    # ABSENT — see the note below, which is #15316's half of this block.
+    #
+    # ⛔ NO `workflow` ROW, and the absence is deliberate (#15316). `workflow` is
+    # a CORE Object kind (`pack_registry.CANONICAL_OBJECT_KINDS` /
+    # `extractor_v2.CORE_OBJECT_KEYS` → `core:workflow`) that NO pack declares on
+    # either axis: `packs/product-strategy/manifest.yaml` describes it in
+    # `kindDefs` and uses it as a `productDelivery` chain step, but that manifest
+    # has no `pointKinds:` key at all and its `objectKinds` never list `workflow`.
+    # The row this replaces wrote `product-strategy:workflow` — a spelling no
+    # declaration produces — and so HID its own population: a legacy
+    # `:Point {pointKind:'workflow'}` was found by `_query(kind='workflow')`
+    # BEFORE the run and not after it (#15316, measured on a real graph). Such
+    # points are LEFT AS-IS: `read_filter_kinds('workflow')` is the SET
+    # `{'workflow', 'core:workflow'}`, so the bare spelling stays readable, and
+    # re-typing a POINT with a core OBJECT spelling is the mislabelling
+    # `curation.py` refuses to type with an object kind. Point→object relocation
+    # is #2786's cross-layer work, exactly as for `bug`/`deployment` above.
+    # ⚠️ RESIDUAL THAT A ROW CANNOT REACH: a graph that already ran a release with
+    # this row holds `pointKind:'product-strategy:workflow'` points — and unlike
+    # the `indicator` residual above, no `MIGRATIONS` row can re-type them. ⛔ It is
+    # NOT that no readable target exists: the bare `workflow` IS readable
+    # (measured, `read_filter_kinds('workflow')` is `{'workflow','core:workflow'}`)
+    # and is what those nodes should keep once the spelling is restored, while
+    # `core:workflow` is a CORE OBJECT spelling whose use on the point arm would
+    # store a core object kind on a `:Point` (the mislabelling `curation.py`
+    # refuses). What bars the row is this tree's target-SHAPE rules: arm 2 of
+    # `tests/test_15316_migration_targets_declared.py` refuses a namespace-less
+    # spelling (`_declared_exactly_on` returns False on a spelling with no `:`),
+    # and arm 3 refuses it again (every `$new` must be namespaced). The bare
+    # spelling is therefore READABLE but UNREACHABLE from a row under those rules.
+    # So the repair is a ONE-OFF statement over historical data (or the
+    # extraction-side re-type), tracked on #15319; measured, a row shaped
+    # `('product-strategy:workflow', 'workflow', 'point')` reds arms 2 AND 3.
+    # Retiring the row stops NEW damage; it does not undo that.
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
     # landing) — a legacy bug POINT can no longer be re-typed dev:bug point
     # (commit-schema calibration). Legacy dev:bug points pre-date the re-
