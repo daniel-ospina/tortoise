@@ -59,9 +59,9 @@ try:
     # Only `manifest-integrity` runs this (it installs pyyaml for its other gates), but a
     # MISSING parser must be a loud failure, never a skipped check: the export arm is the
     # half that keeps the pins from applying to nothing (#15284).
-except ImportError:  # pragma: no cover - exercised by the declared absence, not a test
+except ImportError as _yaml_absent:  # pragma: no cover - exercised by the declared absence, not a test
     print("::error::pyyaml is not importable, so the workflows' `env:` export cannot be measured — refusing to pass it unrun (#15284)", file=sys.stderr)
-    raise SystemExit(1)
+    raise SystemExit(1) from _yaml_absent
 
 CONSTRAINTS = Path(".github/pip-constraints.txt")
 REQUIREMENTS = Path("requirements.txt")
@@ -485,7 +485,13 @@ _INSTALLER_ALTS = (
     # measured on uv 0.12.5: `uv --no-cache pip install` and `uv pip -q install` both install, and
     # both were GREEN because this arm required `uv pip <subcommand>` CONTIGUOUSLY; the catch-all
     # could not rescue them because the line names no `PIP_CONSTRAINT`).
-    r"uv\b(?:\s+--?[\w-]+(?:=\S+)?|\s+\S+=\S+)*\s+pip\s+(?:-\S+\s+)*(?:install|sync|compile)\b",
+    # ⛔ BOUNDED, because CodeQL flagged the unbounded form as `py/redos` (three high alerts on this
+    # very line, agent-infra-ci / CodeQL): `(?:...|\s+\S+=\S+)*` over two overlapping unlimited
+    # repetitions is the textbook catastrophic-backtracking shape, and this gate runs on every PR —
+    # a hostile `run:` body could make the required job hang instead of red. The option list is
+    # bounded to the handful uv actually accepts before its subcommand, which removes the ambiguity
+    # without narrowing a shape this arm was measured on (all three measured forms use ONE option).
+    r"uv\b(?:\s+(?:--?[\w-]+(?:=\S+)?|[A-Za-z_][\w.-]*=\S+)){0,6}\s+pip\s+(?:-\S+\s+)*(?:install|sync|compile)\b",
 )
 _INSTALLER = "(?:" + "|".join(_INSTALLER_ALTS) + ")"
 
@@ -496,7 +502,7 @@ _UV_PIP_INSTALL = _INSTALLER_ALTS[2]
 #: The WIPE is what is being refused, so this arm keeps the bare-`uv pip` coverage it had before the
 #: vocabulary was shared: `env -i uv pip list` installs nothing, but narrowing this branch is a
 #: fail-closed arm losing coverage without saying so (#15284 review round 11).
-_INSTALLER_OR_UV_PIP = "(?:" + "|".join(_INSTALLER_ALTS + (r"\buv\s+pip\b",)) + ")"
+_INSTALLER_OR_UV_PIP = "(?:" + "|".join((*_INSTALLER_ALTS, r"\buv\s+pip\b")) + ")"
 
 _ENV_WIPE_RE = re.compile(
     r"\benv\s+(?:-i\b|--ignore-environment\b)"
