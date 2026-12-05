@@ -41,7 +41,7 @@
 | `tortoise/hosted_backup.py:2763` `_index_has_is_operator()` | `_row[1]`, **exact field name, never substring** (its docstring: substring *"would also match an unrelated property such as `is_operator_flag`"*) | needs no type discrimination |
 | `tests/test_indexes.py:95-101` `_range_indexes()` | normalizes **both** 3.x flat rows and 4.x dict rows to `{label: {field: [types]}}` | test-only; the 3.x path is unreachable here (see the gate below) |
 | `tests/test_divergence_conformance.py:133-146` | a second copy of the above | test-only |
-| **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | it is the only reader that must **discriminate** index TYPE, which is why it reads column 2's type values as a *decision* — the two test helpers above pass `types` through into `{field: [types]}` and assert only *presence* (`"RANGE" in …`), never discriminating VECTOR from FULLTEXT |
+| **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | among the readers **in this table** it is the only one that decides VECTOR vs FULLTEXT on one field; the two test helpers above pass `types` through into `{field: [types]}` and ask only membership questions about a single kind |
 
 **Verdict recorded: `unify-contract-keep-drivers`.** The five readers do not share a shape today and are not unified by this plan (that would touch `hosted_backup.py` plus two test helpers — outside this lane). The contract they *do* share — column 0 = label, column 1 = properties, **column 2 = types**, where the 3.x shape is flat — is written down in this table and in the implementation's docstring. ⚠️ **`#5407` does NOT cover this**: its scope is label *sets*, not the engine's row shape.
 
