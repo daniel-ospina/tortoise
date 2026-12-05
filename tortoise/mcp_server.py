@@ -10647,10 +10647,10 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # reaching the session and being rejected there.
 #
 # WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception that is
-# neither an ``MCPError`` nor a ``ValidationError``, escaping a request handler
-# (``anyio.BrokenResourceError``, stream already broken) was ALSO answered
-# with this exact ``-32602`` / ``data: ""``, for a perfectly well-formed request --
-# the SDK's own defect, an internal failure reported as INVALID_PARAMS.
+# neither an ``MCPError`` nor a ``ValidationError``, escaping the SESSION'S HANDOFF
+# to the server loop (``_handle_incoming``'s responder write; ``BrokenResourceError``
+# once that stream was closed -- NOT a handler, which v1 answered ``code=0`` too) was
+# ALSO answered with this exact ``-32602`` / ``data: ""``: an internal failure as INVALID_PARAMS.
 #
 # ⛔ THAT ARM IS UNMEASURED ON MCP SDK v2, AND ITS WIRE FORM CHANGED, so #15318
 # must be re-derived by measuring the NEW one rather than by looking for this

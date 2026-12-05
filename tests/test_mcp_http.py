@@ -2557,18 +2557,22 @@ class TestToolCallAdmissionBoundary:
     only the first TWO can produce it on mcp 2.3: (a) a
     ``pydantic.ValidationError`` -- raised by the params validation OR from
     INSIDE a handler -- which ``handler_exception_to_error_data`` maps to the
-    opaque ``-32602`` / ``data: ""``; (b) an ``MCPError`` a handler raises,
-    which on v2 passes through with its OWN ``ErrorData``, so it produces that
-    signature with no params validator involved (on v1 the blanket ``except``
-    produced the same form by REPLACING the ``ErrorData``, not by passing it
-    through); and (c) any OTHER
-    exception escaping a request handler for a WELL-FORMED request, which on v1
-    WAS answered with this SAME ``-32602`` / ``data: ""`` (an
-    ``anyio.BrokenResourceError`` once the session's incoming stream was already
-    broken -- the SDK reporting an internal failure as INVALID_PARAMS) and on
-    2.3 is NOT: the mapping returns ``None`` for it, and the two request-agnostic
-    sites then answer differently from each other -- ``code=0`` from the legacy
-    dispatcher, ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``.
+    opaque ``-32602`` / ``data: ""``; (b) an ``MCPError`` a handler raises CARRYING
+    that signature, which ``handler_exception_to_error_data`` -- the v2 site --
+    passes through with its OWN ``ErrorData``, so it produces the form with no
+    params validator involved. v1 passed it through too, at a different site
+    (``mcp/server/lowlevel/server.py``'s ``except McpError as err: response =
+    err.error``): the SITE moved, not the pass-through. And (c) any OTHER
+    exception escaping the SESSION'S HANDOFF -- ``_handle_incoming``'s write of the
+    responder, ``anyio.BrokenResourceError`` once the incoming stream was already
+    closed, NOT a handler -- which on v1 the blanket ``except`` in
+    ``mcp/shared/session.py`` answered with this SAME ``-32602`` / ``data: ""`` (an
+    internal failure reported as INVALID_PARAMS) and on 2.3 is NOT: the mapping
+    returns ``None`` for it, and the two request-agnostic sites then answer
+    differently from each other -- ``code=0`` from the legacy dispatcher,
+    ``-32603`` ``INTERNAL_ERROR`` from ``mcp/server/runner.py``. A plain exception
+    escaping a HANDLER is NOT this arm on either major: v1 answered it ``code=0``
+    too (``lowlevel/server.py``'s ``except Exception``).
     Arms (b) and (c) are REPORTED rather than fixed (there is no member to name
     in either, and the fix is the SDK's). Arm (a)'s params leg is what these
     tests bound, end to end. ⛔ Arm (c) is UNMEASURED on mcp 2.3 **and its wire
@@ -2803,10 +2807,10 @@ class TestToolCallAdmissionBoundary:
 
         On v1, the same ``except Exception`` in ``BaseSession._receive_loop`` answered
         a WELL-FORMED request with the identical ``-32602`` / ``data: ""`` when
-        anything escaped ``_handle_incoming``. Here the session's incoming
-        consumer is gone (the stream is closed) while the session and its write
-        stream are alive, so the request is admitted and the failure is written
-        back to the client as "Invalid request parameters".
+        anything escaped ``_handle_incoming``. In that instrument the session's
+        incoming consumer was gone (the stream closed) while the session and its
+        write stream were alive, so the request was admitted and the failure was
+        written back to the client as "Invalid request parameters".
 
         This is why the fix is a MESSAGE fix and not a fix for the reported
         transient: there is no member to name in this arm, and no request-side
