@@ -176,8 +176,11 @@ version: 1
 # `manifest-integrity` drift the registration repairs) — the verb
 # packs eight shards at 795.0 s (a, b, c, d, e, f, g, j) and four at 794.9 s (h, i, k, l), so
 # `ceil(795.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs twelve shards at 794.8 s (a, b, c, d, e, f, g, h, i, j, k, l), so
+# `ceil(794.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 795.0 = 2.0377) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.8 = 2.0382) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -221,6 +224,20 @@ version: 1
 # sentence also corrected (two pointers out, `test_http_fixture_seam.py` in) is `main`'s own delta
 # against `c70009dbbb`, not this delta's; the record of it that survives is the
 # `test_http_fixture_seam.py` row in `durations`.
+# `origin/main` `2a96e3b5f6` the forward set difference is TWO pool members ADDED and none
+# removed — `tests/test_15251_security_baseline.py` (#15251 // #15287) joins on `core` at the
+# flat `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and
+# NOT a reading), and `tests/test_audit_doc_pins.py` (#4336 Part A) joins on `core` at the same
+# flat default; no existing weight is re-cut and nothing is retired. Those TWO rows move the
+# bins: `origin/main` packs `four at 794.4 / eight at 794.5` and this tree packs
+# `twelve at 794.8` — the second row is what COLLAPSES the split, because at this weight every
+# one of the twelve shards ends on the same 794.8 s, so the emission prints ONE group rather
+# than two. The worst shard stays on the same 27 m watchdog and the headroom ratio is unmoved
+# at 2.04. ⛔ The removal/addition pair a previous revision of this
+# clause stated (`tests/test_8920_harness_pointer.py` and
+# `tests/test_13634_9063_pointer_resolves.py` out, `tests/test_http_fixture_seam.py` in) is
+# `main`'s own delta against `c70009dbbb`, folded into this head by the merge — it is NOT this
+# delta's, and reading it as such credits moves this change did not make.
 # ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK THAT READS "the set difference is EMPTY" DESCRIBES
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
@@ -245,6 +262,12 @@ version: 1
 # delta; THIS delta's +0.4 s of net pool weight re-packs all twelve bins onto `eight at 795.0 /
 # four at 794.9` — so the +0.2 s figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
+# delta; the `#15198` landing named in the previous clause moved no bin of ITS OWN either — it
+# re-partitions members at the same worst shard — so the +0.2 s figure in the sentence above is
+# `#15198`'s and is stated there, and the `#15316`-era one is `main`'s record further down.
+# NEITHER is restated here. ⚠️ THIS HEAD, by contrast, DOES move a bin: its second added `core`
+# row collapses the twelve shards onto one 794.8 s group, and that re-pack is stated ONCE, in
+# the head-delta paragraph above.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
@@ -6023,6 +6046,19 @@ surfaces:
   # follows) — see the `api` entry.
   - test_capture_backlog_4197.py
   - test_audit_fallback_home_isolation.py
+  # #4336 Part A: the doc-pin census renderer. The tool is an analysis instrument,
+  # but its OUTPUT is `docs/evidence/4336-test-pin-audit/ROWS.md`, a committed
+  # document the REQUIRED `docs` check lints — and a bad `code_span` there reddened
+  # that check with 46 `MD038` findings. The suite pins the renderer's contract
+  # (one GFM cell per row, fence longer than any run inside, pipe escapes that
+  # leave an ODD backslash run) so the same class cannot re-red it silently.
+  # `tools/` is a flat `NON_PYTHON_PREFIXES` entry, so a tool-only diff takes the
+  # docs-only early return and selects no surface — `CORE_ALSO` in
+  # `tools/ci_selection.py` carries `tools/audit_doc_pins.py` so the diff that
+  # can break the renderer actually runs this suite. An unclassified
+  # `tests/**/test_*.py` also reds `--integrity`, a `needs:` leg of the REQUIRED
+  # `python-ci-gate`. Hermetic: stdlib only, no DB, no network.
+  - test_audit_doc_pins.py
   # #9675 Step 1: the write-pipeline eval instrument's scoring rules. Registered
   # here because `tools/ax_write_eval.py` matches no SOURCE_PATTERNS rule, so the
   # ONE thing a diff that edits the instrument must run is the file pinning its

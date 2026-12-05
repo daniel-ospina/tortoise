@@ -48,8 +48,9 @@ CONTENTS = [
 # (`re.search(r"a\|b", text)`) or a shell `grep -E "a\|b"`. These are the cases a
 # blanket `|` -> `\|` replace gets WRONG: it turns an already-ODD backslash run
 # into an even one, and an even run does not escape the pipe, so the row grows an
-# extra cell. Measured against the pinned linter: `a|b` and `a\\\\|b` split a
-# 5-column row into 6 (MD056), while `a\\|b` and `a\\\\\\|b` do not.
+# extra cell. Measured against the pinned linter, 5-column rows: `a|b` (0
+# backslashes) and `a\\|b` (2) split into 6 cells (MD056), while `a\|b` (1) and
+# `a\\\|b` (3) do not — the rule is ODD holds, EVEN splits.
 BACKSLASH_PIPE_CONTENTS = [
     'assert re.search(r"a\\|b", text)',
     'grep -E "a\\|b" docs/X.md',
