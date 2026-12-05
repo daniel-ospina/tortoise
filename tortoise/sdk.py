@@ -65894,7 +65894,10 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 # ABOVE the middle of a 63k-line module and re-stale 466 `tortoise/sdk.py:NNNNN`
 # citations across `docs/`/`tools/` (measured at this head). This repo USED to pin
 # them by CONTENT (`tests/test_12184_shifted_cites.py`, deleted in #2148/1), so as of
-# that cut they are UNGRADED — re-derive one by grepping its fragment. Wiring after the class changes no
+# that cut no gate re-points them AS A POPULATION; the few with their own anchored
+# row (e.g. `tests/test_7949_capstone_measure.py`'s `_INDEX_ROW_ANCHORS`) still red
+# when their line moves, and every other address must be re-derived by grepping its
+# fragment. Wiring after the class changes no
 # existing line at all. `functools.wraps` keeps the name, the signature and the
 # DOCSTRING, and `inspect.getsource`/`getdoc` unwrap, so every pin that reads the
 # door (`test_11609_door_retirement`'s dispatch-arm derivation,
