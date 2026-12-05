@@ -378,9 +378,18 @@ def compute_status(
       a **certified census NAMES it** — a poll does NOT have to be fully credible
       to revoke the carry (``not (census_certified and org in orgs_set)``), so a
       returning org re-asserts on the first poll that reads AND certifies the
-      census, not on the first fully credible one. Bounded by the outage, and
-      disclosed — the class is counted on the driver's verdict line and named in
-      its own log line — so it is visible, not silent.
+      census, not on the first fully credible one — and the revocation is DURABLE
+      (bound by ``prior_census``, so a later blind read cannot re-depart it).
+      Bounded by the outage, and disclosed — the class is counted on the driver's
+      verdict line and named in its own log line — so it is visible, not silent.
+
+    The carry covers BOTH degraded shapes, and that must stay true: an
+    unconfirmed CENSUS leaves an R2-only id in ``orgs`` (the last-known surface),
+    while an unreadable R2 READ substitutes the census for ``r2_orgs`` and would
+    drop an R2-only id from the walk entirely — so this function adds
+    ``carried_departed`` back into the walk on that shape (#15104 review F2). A
+    runbook that promised the carry without it was promising a label the code
+    could not render, on the routine fault (#8422) most likely to co-occur.
 
     ``carried_departed`` is that carried set; ``None``/empty on a fresh boot, when
     nothing has ever been certified. ``_poll_inner`` advances it ONLY from a poll
@@ -401,8 +410,17 @@ def compute_status(
         result["unknown"] = True
         return result
     if not r2_ok:
-        # Degraded from known-good: evaluate from the cached surface.
-        r2_orgs = list(orgs)
+        # Degraded from known-good: evaluate from the cached surface. For an
+        # R2-ONLY id the only surface this process holds is the CERTIFIED departed
+        # memory, so the substitution carries it forward here (#15104 review F2).
+        # Without it the whole departed cohort is not WALKED at all, so the carry
+        # below can never render: `departed` reads empty, `departed_carried` reads
+        # False, and the driver re-asserts every departed prefix — the
+        # unsatisfiable alarm this class exists to remove — on each watcher-side
+        # R2 blip (#8422's routine fault), with no `CARRIED` line to explain it.
+        # ⚠️ This supplies the POPULATION only. `departures_credible` already
+        # requires `r2_ok`, so nothing here can CREATE a departure off a memory.
+        r2_orgs = list(orgs) + sorted(set(carried_departed or ()) - set(orgs))
 
     # Materialised ONCE: the census is also the membership test for the #15104
     # departed class below, and `orgs` arrives as a list.
@@ -712,12 +730,13 @@ class BackupWatcher:
         self._prev_poll_census: set[str] | None = None
         # #15104: the DEPARTED population, held in its own field rather than
         # round-tripped through `_last_status["per_team"]`. That surface is a
-        # PUBLICATION, not a memory: on a degraded R2 poll `compute_status` sets
-        # `r2_orgs = orgs`, so a departed org — absent from the census and present
-        # only in R2 — is not iterated at all and its key is ERASED, which would
-        # leave the next census blip nothing to carry and re-file the whole
-        # cohort's per-tenant STALEs. Advanced only by a poll that certified the
-        # population (`departed_credible`).
+        # PUBLICATION, not a memory: every poll rebuilds it, and a fresh-boot
+        # degraded read short-circuits it to `{"unknown": True}` BEFORE any class
+        # is computed — so a class keyed only there would be lost exactly when the
+        # carry is needed. Advanced only by a poll that certified the population
+        # (`departed_credible`); revoked by the `prior_census` hysteresis in
+        # `compute_status` (see the note below on why there is no cleaning pass
+        # here).
         self._last_departed: set[str] = set()
         # #3658 review (cycle 8): the eligibility CREDIBILITY reference — the
         # last CONFIRMED PURE CENSUS. Not `per_team` (which is `census ∪

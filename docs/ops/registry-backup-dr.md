@@ -231,11 +231,14 @@ class as `per_team: departed`, and the direct leg:
   create the class.) A degraded
   read does **CARRY** a
   departure that was already certified (the watcher holds that memory in
-  `_last_departed`, not in the published `per_team`), so the exclusion can
-  outlive the read that established it: an unreadable census is not evidence that
-  REVOKES a control-plane fact, and re-deriving ages across a blip would file a
-  per-tenant STALE for the whole cohort and close it again on the next certified
-  poll. ⚠️ The window that buys, stated so nobody has to infer it: an org that
+  `_last_departed`, and re-supplies it to the classifier on a degraded R2 poll,
+  where the substitution would otherwise drop an R2-only id from the walk), so
+  the exclusion can outlive the read that established it: an unreadable census is
+  not evidence that REVOKES a control-plane fact, and re-deriving ages across a
+  blip would file a per-tenant STALE for the whole cohort and close it again on
+  the next certified poll. `CARRIED` therefore covers BOTH degraded shapes — an
+  unconfirmed census and an R2 read that failed — and in both the prefix stays
+  excluded and the log line says `CARRIED`, not `CONFIRMED`. ⚠️ The window that buys, stated so nobody has to infer it: an org that
   RETURNS to the census during a long outage keeps `departed` (and is therefore
   not asserted) only until a **certified census NAMES it** — a poll does NOT have
   to be fully credible to revoke the carry: a certified census that names the org

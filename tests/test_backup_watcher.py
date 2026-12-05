@@ -314,6 +314,34 @@ def test_status_a_credible_census_revokes_a_carried_departure():
     assert s["departed_carried"] is False
 
 
+def test_status_carried_departure_renders_on_an_r2_degraded_poll():
+    """#15104 review F2: the runbook promises a departure already certified is
+    CARRIED through a DEGRADED read, still excluded, logged `CARRIED` not
+    `CONFIRMED`. It was not, for the R2-degraded shape: `r2_orgs` is substituted
+    by the CENSUS, so a departed org (absent from the census, present only in R2)
+    was not walked at all — `departed` read empty and `departed_carried` read
+    False, so the driver re-asserted the whole cohort and POOL_STALE reddened with
+    the unsatisfiable population this class exists to remove, on every
+    watcher-side R2 blip, with nothing to explain it.
+
+    The certified memory is the only listing this process holds for an R2-only id,
+    so it supplies the population — and only for `departed`, because
+    `departures_credible` already requires `r2_ok`."""
+    s = _status(
+        orgs=["team_live"], r2_orgs=["team_live"], state_orgs=["team_live"],
+        newest_ts_by_org={"team_live": _ts(1)},
+        census_certified=False, prior_census={"team_live"},
+        carried_departed={"team_gone"},
+        r2_ok=False, known_good=True,           # the R2 read failed
+    )
+    assert s["per_team"]["team_gone"] == "departed", (
+        "a certified departure must survive an R2 outage — the runbook says it does")
+    assert s["departed_carried"] is True, (
+        "and it must be disclosed as CARRIED, never CONFIRMED, on a blind read")
+    assert s["departed_credible"] is False
+    assert s["per_team"]["team_live"] == "ok"     # the live org is untouched
+
+
 def test_status_census_gated_first_absence_stays_asserted():
     """#15104 review P1: with the #3658 eligibility gate WIRED, an org absent from
     the census is absent from the eligible set too — so a ONE-absence poll used to
@@ -1778,13 +1806,13 @@ def test_watcher_departed_org_has_no_per_graph_keys():
 
 
 def test_watcher_departed_memory_survives_a_degraded_r2_poll():
-    """#15104 review P2: the departed memory must NOT be round-tripped through
-    `_last_status["per_team"]`. On a degraded R2 poll `compute_status` substitutes
-    the census for `r2_orgs`, so a departed org (absent from the census, present
-    only in R2) is not iterated and its key is ERASED from that surface — which
-    would leave the next census blip nothing to carry and re-file a per-tenant
-    STALE for the whole cohort. Measured sequence: departed -> R2 read fails ->
-    census blip -> still departed, nothing filed."""
+    """#15104 review P2 + F2: the departed memory must NOT be round-tripped through
+    `_last_status["per_team"]` (a publication, rebuilt every poll), AND the carry
+    must actually RENDER on the outage poll — the runbook promises a certified
+    departure is still excluded and disclosed as `CARRIED` through a degraded read,
+    so a label that only appears on the poll AFTER the outage was a promise the
+    code did not keep. Measured sequence: departed -> R2 read fails -> still
+    departed/CARRIED -> census blip -> still departed, nothing filed."""
     ch = _Channels()
     storage = MemoryStorage()
     _seed_archive(storage, "team_a", 200)
@@ -1803,7 +1831,11 @@ def test_watcher_departed_memory_survives_a_degraded_r2_poll():
     broken = _R2Unreachable()
     broken._objects = dict(storage._objects)   # the cache survives the outage
     w._storage = broken
-    w.poll()  # per_team is rebuilt from the census here -> team_a is ERASED
+    status = w.poll()
+    assert status["per_team"]["team_a"] == "departed", (
+        "a certified departure must stay excluded THROUGH the outage — otherwise "
+        "the driver re-asserts the cohort on every watcher-side R2 blip")
+    assert status["departed_carried"] is True
 
     # …and now the census blips too. Only the dedicated memory can carry it.
     def _boom():
