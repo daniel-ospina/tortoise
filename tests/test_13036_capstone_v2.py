@@ -155,13 +155,19 @@ tests assert COUNTS and IDS rather than "no error":
   does, rather than as a claim about when it became true.
 * ``source_reliability`` used ``out.get("url", <seed>)``, whose default made a
   payload MISSING the field pass. It now has no default.
-* ``create_edge``, ``write_question`` and ``record_decision`` asserted only "no
-  error". ``ingest`` was in the same state — ``ingest({})`` returns a CONSTANT
-  batch id with all-zero counts, so an empty bundle proved nothing. The three now
-  assert counts and ids and read the write back. ``ingest`` does NOT, and cannot:
-  ``#14919`` ARCHIVED the door (`archive/mcp-tools/b13-last-door/`, retired at
-  `#11609`'s 2026-11-12 ruling — removes, not forwards), so its case pins the
-  REFUSAL instead
+* ``create_edge``, ``write_question``, ``record_decision`` and ``ingest`` asserted
+  only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
+  all-zero counts, so an empty bundle proved nothing. ``write_question`` and
+  ``record_decision`` now assert counts and ids and read the write back through
+  ``tortoise_get_entity``; ``create_edge`` asserts the written edge's relation and
+  both endpoint ids plus the writer's ``created`` verdict. ⛔ ``create_edge`` does
+  NOT read the edge back, and it does not count anything — the edge dict it asserts
+  is constructed from its own arguments (``tortoise/sdk.py``), so what it proves is
+  that the writer ACCEPTED a typed, correctly-directed edge, not that one landed
+  (inherited overstatement, tracked with the other pre-existing rot on `#15354`).
+  ``ingest`` does NOT and cannot assert a receipt: ``#14919`` ARCHIVED the door
+  (`archive/mcp-tools/b13-last-door/`, retired at `#11609`'s 2026-11-12 ruling —
+  removes, not forwards), so its case pins the REFUSAL instead
   (``test_the_archived_ingest_door_is_REFUSED_not_silently_answered``) — the door
   is not silently answered and returns no receipt. Its receipt coverage lives on
   the destination that replaced it, ``POST /v1/graphs/{graph_id}/ingest``
