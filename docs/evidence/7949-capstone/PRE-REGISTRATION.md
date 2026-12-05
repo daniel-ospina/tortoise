@@ -3738,9 +3738,11 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 
 - **Why it exists.** `#14691` (`#15324`, merged as `74cd504f68`, 2026-12-04T21:31:48-05:00) gives the
   claim-prior leg its own window (`_POINT_PRIOR_WINDOW = 40`) and, in the same PR, lands the
-  round-robin point render and the review cycles' disclosure comments. Twelve hunks, every one of
-  them an INSERTION between the carriers this record and its probes print — the first at old
-  `:2971`, the last at old `:9057`–`:9062` — so every live cite at or above them moved, and the
+  round-robin point render and the review cycles' disclosure comments. Twelve hunks. They are
+  **not** all pure insertions — four carry 5 incidental deletions between them (comment reflow) and
+  the hunk at old `:3771` is a 1-for-1 reword (net 0), which is exactly why numstat reads `193`/−`5`
+  — but none deletes a cite-bearing line, and the first sits at old `:2971`, the last at old
+  `:9057`–`:9062`, so every live cite at or above them moved by that hunk's cumulative net, and the
   bundle's live cites were left on §10.48's numbers. Same class as §10.44–§10.48: an insert moves a
   live-cited file and the cites are not re-derived in the same commit.
 - **The measured shift.** numstat `193`/−`5` (net `+188`). The last hunk is a 6→21 replacement at
@@ -3758,8 +3760,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   `:15417`→`:15605` (the vet flag), `:15874`→`:16062` and `:15875`→`:16063` (the classify call and
   the gate it feeds), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
   `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites),
-  and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes — the one live cite
-  the first cut of this entry wrongly called untouched).
+  and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes), plus the two
+  probe-docstring cites the same sweep missed and review caught: `:15420`→`:15608`
+  (`_edus_from_conversation`) and `:15386`→`:15574` (`classify_later`) in
+  `probes/capstone_measure.py`.
 - **Scope of this re-derivation.** LIVE cites only. §10's history is deliberately left on the head each
   entry names — `_without_change_history` strips §10 from every live-cite gate, and re-pointing an
   entry's own "original value" would make it describe a different revision than the one it recorded.

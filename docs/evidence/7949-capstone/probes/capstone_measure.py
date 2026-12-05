@@ -1882,7 +1882,7 @@ def _pass_ran(block: dict) -> bool | None:
     ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, which is the sharper half and the one
     this rule got wrong first. ``enabled`` is the FLAG value, computed BEFORE the
     pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:15605`` and
-    ``edus = _edus_from_conversation(...)`` follows at ``:15420``, whose
+    ``edus = _edus_from_conversation(...)`` follows at ``:15608``, whose
     ``if not edus:`` early return (``:15609``) emits literally ``"vet": {"enabled":
     vet_enabled, "s2": {}, "union": {}}`` (``:15640``) — with the flag ON. The
     passes themselves are gated on the LIST, not the flag: ``if vet_enabled and
@@ -1894,7 +1894,7 @@ def _pass_ran(block: dict) -> bool | None:
     proves the flag was read, never that the pass did anything.
 
     ⛔ The VET lines above are the VET pass's, not the rule's: the CLASSIFY pass
-    is different code (``classify_later`` at `:15386`, its own early-return
+    is different code (``classify_later`` at `:15574`, its own early-return
     block, its ``if classify_later and …`` gates around ``if items:``, its own
     fail-open ``except``), so the rule is stated pass-agnostically here and the
     CITES a reader gets are raised per surface from ``_IDLE_CITES`` — never one
