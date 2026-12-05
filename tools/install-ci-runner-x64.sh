@@ -765,7 +765,7 @@ if [ "$MODE" = status ]; then
     unit="$(unit_for "$agent")"
     state="$(systemctl is-enabled "$unit" 2>/dev/null || echo missing)/$(systemctl is-active "$unit" 2>/dev/null || echo inactive)"
     # ⛔ THE UNIT'S ACTUAL `User=`, NOT THE ONE A RE-RUN WOULD REQUEST (tortoise#15267 B1). The
-    # runbook's rollout step 3 is "`--status` shows the new `User=`" — and the only source for
+    # ISSUE's step 3 / runbook's step 4 is "`--status` shows the new `User=`" — only source for
     # what is SERVING is systemd's own record. Re-deriving it from `--user` would answer a
     # different question (what the next install would set) and would stay green on a box where
     # the migration never happened. `show -p User --value` prints EMPTY for a unit that sets none,
