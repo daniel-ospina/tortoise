@@ -195,12 +195,10 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree with the verb and
-# with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main`, which IS this branch's
-# merge base after the rebase (⛔ NO sha is typed in this seat on purpose): the
-# forward difference is ONE pool member beside its ONE `durations` key —
-# `tests/test_15251_security_baseline.py` (#15251 // #15287), `core` at the flat
-# `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and NOT a
-# reading), landed by `main` while this branch sat — and the
+# with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `ad4cedfb7476` — the
+# tree this branch has MERGED, so the forward direction is `[]` by construction and the delta is
+# read in the REVERSE direction: the
+# forward difference is `[]` — this delta ADDS no pool member and no `durations` key — and the
 # reverse difference is ELEVEN pool members beside the same ELEVEN `durations` keys: the
 # document-shape pins `#14924` deletes (`test_extractor_v4_citation_rot.py`,
 # `test_capstone_1976_report_claims.py`, `test_12184_shifted_cites.py`,
@@ -208,9 +206,12 @@ version: 1
 # `test_10191_record_move_doc_pin.py`, `test_11923_goal_measurement_doc_consistency.py`,
 # `test_memory_md_hygiene.py`, `test_blog_authoring_doc.py`,
 # `test_10000_cache_projection_cite_pin.py`, `test_evidence_8503_claims.py`). `14.4 s` of
-# committed weight leaves the map against `main`'s `+2.0 s` row arriving, ELEVEN members leave the
-# pool, and NO existing weight is re-cut (measured: 11 keys removed, 1 added, and the value-diff
-# set over the surviving keys `[]`). THAT is the only bin move at this delta: it takes
+# committed weight leaves the map, ELEVEN members leave the pool, and NO existing weight is
+# re-cut (measured: 11 keys removed, 0 added, and the value-diff set over the surviving keys
+# `[]`). `main`'s own later row — `tests/test_15251_security_baseline.py` (#15251 // #15287),
+# `core` at the flat `DEFAULT_FAST_WEIGHT`, so that `2.0` is the header default and NOT a
+# reading — sits in BOTH pools here and is therefore NOT this delta's. THAT is the only bin move
+# at this delta: it takes
 # `origin/main`'s `eight at 794.6 / four at 794.7` to this head's `eight at 793.4 / four at 793.5`
 # — the greedy packer re-cuts every bin from the smaller pool, so EVERY shard moves and none of it
 # is a measurement — with the worst shard staying on the same 27 m watchdog and the headroom
@@ -237,7 +238,7 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta moves EVERY bin and takes the worst shard 794.5 -> 793.3 (-1.2 s), with 14.4 s
+# delta; THIS delta moves EVERY bin and takes the worst shard 794.7 -> 793.5 (-1.2 s), with 14.4 s
 # of committed weight leaving the map (stated once, in the head-delta clause above) — so the +0.2 s
 # figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
