@@ -102,14 +102,18 @@ EXPECTED_DOCS_DRIFT_STEP = "\n".join(DOCS_DRIFT_STEP_COMMANDS)
 #: Why the VALUE is pinned. `pip` honours INDEX OPTIONS inside a constraints file
 #: (`req_file._handle_option_line`), so a free value is a way to pull an arbitrary wheel into the
 #: interpreter that later runs these `--check`s. The permitted value is the repo's own committed
-#: pin set (`.github/pip-constraints.txt`), which `.github/scripts/pip-constraints-check.py` grades
-#: against `uv.lock`/`requirements.txt` — so the key and the file are pinned together, and neither
-#: drifts on its own.
+#: pin set (`.github/pip-constraints.txt`).
 #:
-#: The same pair is pinned for `python-ci.yml`'s gate by
-#: `tests/test_capstone_preregistration_9075.py` (`_SAFE_WORKFLOW_ENV` + `_SAFE_ENV_VALUES`, #15284).
-#: That file's job is a different workflow, so the allow-list is stated per workflow rather than
-#: shared; the REASONING is the same one, and this is where the `ci.yml` half of it lives.
+#: ⛔ The value's OWNER is `.github/scripts/pip-constraints-check.py`, not this file: it decides the
+#: one accepted spelling (`_EXPORT_PREFIXES` + `_accepted_value`, exact match, never a substring) and
+#: already refuses a workflow that stops exporting the file, across all three exporters including
+#: `ci.yml`. The same value is therefore stated in three places by necessity — that gate, this
+#: guard, and `tests/test_capstone_preregistration_9075.py::_SAFE_ENV_VALUES` (which pins it for
+#: `python-ci.yml`'s gate) — so a spelling change must move all three together. That coupling is
+#: MECHANICAL here rather than documented:
+#: `tests/test_merge_throughput.py::test_the_allowance_value_is_the_spelling_the_pip_gate_accepts`
+#: feeds this constant to the gate's own `_accepted_value()` and reds if the gate would refuse it,
+#: which is the false-block a prose-only pointer cannot catch (#15284 review round 2).
 GATE_ENV_ALLOWANCE: dict[str, str] = {
     "PIP_CONSTRAINT": "${{ github.workspace }}/.github/pip-constraints.txt",
 }
@@ -146,5 +150,47 @@ def gate_env_violations(
                 "(`--extra-index-url` via `req_file._handle_option_line`), so the key with a free "
                 "value can pull a wheel whose top-level `sitecustomize.py` runs before the `--check` "
                 "(#15284)"
+            )
+    return violations
+
+
+def gate_scope_violations(workflow: dict, docs_job: dict) -> list[str]:
+    """Every scope-level way `ci.yml`'s `docs` job could stop its drift step from running.
+
+    Covers the two scopes that hang over the step — the WORKFLOW and the `docs` JOB — for the four
+    knobs that are not keys ON the step (so the step's own allow-list cannot see them):
+    `defaults.run.shell`/`working-directory` swallow the exit code or run it against a stub tree,
+    `if:` skips the job outright, `env:` shims the interpreter, and `container:` replaces the image
+    the `--check`s run in.
+
+    It lives here for the reason `EXPECTED_DOCS_DRIFT_STEP` does (#11412): the two guards,
+    `tests/test_merge_throughput.py` and `tests/test_mcp_rename_table.py`, each assert this policy,
+    and a policy stated twice is one edit away from reding two shards on a diff that is correct.
+    The `docs` job is passed an EMPTY env allowance on purpose: the workflow-scope allowance already
+    reaches it, so a job-level copy of the pin would be a second place for it to drift.
+    """
+    violations: list[str] = []
+    for scope, label, permitted in (
+        (workflow, "ci.yml", GATE_ENV_ALLOWANCE),
+        (docs_job, "the docs job", {}),
+    ):
+        run_defaults = (scope.get("defaults") or {}).get("run") or {}
+        for key in ("shell", "working-directory"):
+            if run_defaults.get(key):
+                violations.append(
+                    f"a `defaults.run.{key}` on {label} ({run_defaults[key]!r}) can swallow the "
+                    "drift check's exit code or run it against a stub tree (#2656)"
+                )
+        if "if" in scope:
+            violations.append(
+                f"an `if:` on {label} can skip the guard entirely — the `docs` job is a REQUIRED "
+                "context and a skipped job never runs the `--check`s (#2656)"
+            )
+        violations.extend(gate_env_violations(scope, label, permitted))
+        if "container" in scope:
+            violations.append(
+                f"a `container:` on {label} replaces the image the `--check`s run in; with a "
+                "doctored image they pass vacuously and the drift step's own shape stays clean "
+                "(#2656)"
             )
     return violations
