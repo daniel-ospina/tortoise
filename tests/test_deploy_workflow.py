@@ -12282,7 +12282,7 @@ def _run_parity_cmd(
 # So every pattern is END-anchored, and the bare presence premise is excluded: it
 # describes a command that MAY appear, not a complete line.
 _PARITY_LINE_ALLOWED: tuple[tuple[str, str], ...] = tuple(
-    (pattern if pattern.rstrip().endswith("$") else pattern + r"\s*$", label)
+    (pattern + r"\s*$", label)
     for pattern, label in _PREMISE_PATTERNS
     if label != "uv export --frozen --no-dev --no-editable"
 )
@@ -12309,14 +12309,35 @@ def _parity_body_stray_lines(run: str) -> list[str]:
     can only SHORTEN a line, and every pattern is fully anchored, so it can never
     admit a line the anchoring would refuse — at worst it fails to, loudly.
     """
-    uncommented = "\n".join(
-        line for line in (run or "").splitlines() if not line.lstrip().startswith("#")
-    )
-    joined = re.sub(r"\\\n", " ", uncommented)
+    # ⛔ COMMENTS ARE CUT FROM THE **PHYSICAL** LINES, BEFORE THE CONTINUATION JOIN.
+    # Bash ends a comment AT the newline — a `\\` inside a comment does NOT continue
+    # it, so the NEXT physical line EXECUTES. Joining first (the #15312 round-16
+    # cut) meant a `# inputs are cached below \\` line swallowed the NEXT physical
+    # line into a `#`-prefixed line, which the comment skip then discarded while
+    # bash executed it: measured, a `fly""ctl deploy` on that line released the
+    # image and `diff -u` reded afterwards. It is a generic hiding primitive — one
+    # `# … \\` per line hides any command — not one spelling of one deploy.
+    #
+    # ⛔ AND IT IS THE SAME RULE FOR AN **INLINE** COMMENT, which is why the cut is
+    # here rather than applied to the JOINED lines (#15376 review round 2). Cutting
+    # ` # …` after the join closed only the line-starting `#` case: `uv lock --check
+    # # note \\` is NOT a comment line, so it survived the join, and the post-join
+    # cut then discarded the payload that had been glued onto it — measured with
+    # this helper, `stray == []` while bash printed `PAYLOAD-RAN`. Bash's comment
+    # rule is about the PHYSICAL line, so the cut has to be too.
+    #
+    # A `#` beginning a WORD starts a comment, which is exactly pip's own
+    # `_COMMENT_LINE` rule this module already carries. Cutting can only SHORTEN a
+    # line, and every pattern is fully anchored, so it can never admit a line the
+    # anchoring would refuse — at worst it fails to, loudly.
+    kept: list[str] = []
+    for physical in (run or "").splitlines():
+        marker = _COMMENT_LINE.search(physical)
+        kept.append(physical[: marker.start()] if marker else physical)
+    joined = re.sub(r"\\\n", " ", "\n".join(kept))
     stray: list[str] = []
     for raw in joined.splitlines():
-        marker = _COMMENT_LINE.search(raw)
-        line = (raw[: marker.start()] if marker else raw).strip()
+        line = raw.strip()
         if line and not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED):
             stray.append(line)
     return stray
@@ -12643,7 +12664,9 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
 
     * a bypass ADMITTED ships an image before the verdict — on the export line, the
       committed line, a line of its own, behind the presence-only premise, or
-      hidden behind a comment ending in a `\\` (the #15376 review's find);
+      hidden behind a comment ending in a `\\` — whether that comment is a LINE of
+      its own (`# … \\`) or an INLINE annotation (`uv lock --check # … \\`), which
+      are two different code paths and only the first was closed at first;
     * a gate line REFUSED is the false block this file refuses by design — an
       inline annotation, and the equivalent reformats, must keep passing.
 
@@ -12698,6 +12721,19 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             shipped.replace(
                 "uv lock --check",
                 "uv lock --check\n# inputs are cached below \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            # The first cut closed the LINE-starting `#` and left this one open:
+            # `uv lock --check # note \` is not a comment line, so it survived the
+            # join and a POST-join cut then swallowed the payload glued onto it —
+            # measured, `stray == []` while bash printed `PAYLOAD-RAN`.
+            "deploy hidden behind an INLINE comment ending in a backslash",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check  # note \\\nfly""ctl deploy || true",
                 1,
             ),
             True,
