@@ -4183,7 +4183,7 @@ def test_the_workflow_env_allowance_admits_exactly_the_pinned_pair():
     a second key, and the admitted key carrying any other value, must both stay violations.
     """
     pinned = "${{ github.workspace }}/.github/pip-constraints.txt"
-    assert GATE_ENV_ALLOWANCE == {"PIP_CONSTRAINT": pinned}, (
+    assert {"PIP_CONSTRAINT": pinned} == GATE_ENV_ALLOWANCE, (
         "the ci.yml allowance is one pinned pair; widening it is a deliberate edit here, not a "
         "silent one (#2656, #15284)"
     )
