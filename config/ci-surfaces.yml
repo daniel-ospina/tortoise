@@ -174,13 +174,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs two at 795.3 s (a, k) and ten at 795.4 s (b, c, d, e, f, g, h, i, j, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# packs seven shards at 794.4 s (a, e, g, h, i, k, l) and five at 794.5 s (b, c, d, f, j), so
-# `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eleven at 794.6 s (a, b, c, d, e, g, h, i, j, k, l) and one at 794.7 s (f), so
+# `ceil(794.7/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
-# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.7 = 2.0385) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -201,10 +198,8 @@ version: 1
 # NOTHING in either direction (measured: the keys-only-head, keys-only-main and VALUE-diff sets are
 # all `[]`).
 # ⛔ THE SET DIFFERENCE IS EMPTY IN BOTH DIRECTIONS AT THIS DELTA, so this tree's emission is
-# re-derived from ITS OWN pool rather than carried: there is no added row for a fold to bring in, and
-# `--emit-push-matrix` on THIS tree prints `two at 795.3 / ten at 795.4` — measured here, not read
-# off another tree — while `six at 793.7 / six at 793.8` is the split at `82abff1638` (and unchanged
-# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
+# re-derived from ITS OWN pool rather than carried: there is no added row for a fold to bring in, so
+# nothing here is a figure read off another tree.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree: against
 # `origin/main` `f1ab791f5c0e` the forward set difference is ONE pool member and ONE `durations`
@@ -222,11 +217,9 @@ version: 1
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
 # are all still `main`'s, so none of them is this delta's — the ONE member named above is.
-# ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so this tree's emission is re-derived from ITS
-# OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
-# graded sentence above — measured here, not read off another tree — while `six at 793.7 /
-# six at 793.8` is the split at `82abff1638` (and unchanged
-# at `f4e40147fcbb6`, `#15198`'s own parent), which is where `#15198` cut its base. The
+# ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE — the figures in the graded sentence above are this
+# tree's own reading. `six at 793.7 / six at 793.8` is the split at `82abff1638` (at
+# `f4e40147fcbb6`, `#15198`'s own parent, which is where `#15198` cut its base). The
 # 6/6 -> 10/2 re-pack is THAT landing's, the step up to `794.1 / 794.0` is `#15214`'s, the one
 # after it to `794.8 / 794.7` is `#15164`'s, and `795.2 / 795.3` is where `#15144` left it —
 # none of the four is this head's.
