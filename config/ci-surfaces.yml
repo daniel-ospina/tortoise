@@ -178,9 +178,10 @@ version: 1
 # `ceil(794.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # packs six shards at 795.5 s (a, h, i, j, k, l) and six at 795.6 s (b, c, d, e, f, g), so
 # `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs nine shards at 794.8 s (a, b, c, d, f, i, j, k, l) and three at 794.7 s (e, g, h), so
+# `ceil(794.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.5 = 2.0390) on every one of the twelve shards, so the two agree by construction
-# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
+# (1620 / 794.8 = 2.0382) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -208,6 +209,22 @@ version: 1
 # headroom ratio is unmoved at 2.04. ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK states the head it
 # was measured at, and this clause supersedes them rather than restating them: the
 # `#15316`-era reading below is `main`'s record, not this delta's.
+# `origin/main` `c70009dbbb` the forward set difference is TWO pool members and TWO `durations`
+# keys, `tests/test_pip_constraints_gate.py` and
+# `tests/test_install_cpu_torch_constraint_15284.py` (both #15284: the pip-constraint drift gate's
+# own suite, and the `install-cpu-torch` merge block RUN rather than text-scraped — each registered
+# on `core` because each pins a file the `manifest-integrity` lane runs, each with a `durations`
+# row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has measured either, so each `2.0` is the header
+# default and NOT a reading); the reverse direction is `[]` — nothing is retired and no existing
+# weight is re-cut. THOSE TWO rows are the only bin move at this delta: they take `origin/main`'s
+# `seven at 794.4 / five at 794.5` to this head's `nine at 794.8 / three at 794.7`, +0.4 s at the
+# slowest bin — the +4.0 s of flat-default weight spread over twelve bins and re-packed, so EVERY
+# shard moves and none is a measurement — with the worst shard staying on the same 27 m watchdog
+# and the headroom ratio unmoved at 2.04. ⛔ `#15316`'S OWN LANDING IS THE STEP BEFORE IT AND IT IS
+# `main`'S: it added the ONE `core` row `tests/test_15316_migration_targets_declared.py` (the
+# `MIGRATIONS` target gate, registered because `tortoise/migrate_kinds.py` matches no
+# `SOURCE_PATTERN`) and took `794.3 / 794.2` to `794.4 / 794.5`, +0.2 s. That row sits in BOTH pools
+# here, so no set difference on this tree can name it — the TWO members above are the whole delta.
 # ⛔ EVERY EARLIER PASSAGE IN THIS BLOCK THAT READS "the set difference is EMPTY" DESCRIBES
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
@@ -217,23 +234,10 @@ version: 1
 # OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
 # graded sentence above — measured here, not read off another tree — while `six at 793.7 /
 # six at 793.8` is the split at `82abff1638` (and unchanged
-# `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
-# ⛔ AT `#15284`'S HEAD THIS DELTA IS TWO FILES: `tests/test_pip_constraints_gate.py` (the drift
-# gate's own suite) and `tests/test_install_cpu_torch_constraint_15284.py` (the action's merge block,
-# RUN rather than text-scraped), each registered on `core` and each carrying ONE `durations` row at
-# the flat `DEFAULT_FAST_WEIGHT` of `2.0` (`new in …`, because a file a PR ADDS cannot have a junit
-# reading yet — `#3400/#4348`), with nothing retired.
-# Measured: `set(fast_pool(head)) - set(fast_pool(main))` ->
-# `['test_install_cpu_torch_constraint_15284.py', 'test_pip_constraints_gate.py']` and the reverse
-# direction `[]`. That added weight is why the packer moves at this delta at all.
-# ⛔ THE EMISSION IS RE-DERIVED FROM THIS TREE'S OWN POOL rather than carried, and this delta makes
-# the ONE move: `--emit-push-matrix` on THIS tree prints `six at 795.5 / six at 795.6` — measured
-# here, not read off another tree — against `ten at 795.2 / two at 795.3` at `origin/main` at this
-# head. ⛔ BEFORE IT, `six at 793.7 / six at 793.8` is the split at `82abff1638` (and unchanged
 # at `f4e40147fcbb6`, `#15198`'s own parent), which is where `#15198` cut its base. The
 # 6/6 -> 10/2 re-pack is THAT landing's, the step up to `794.1 / 794.0` is `#15214`'s, the one
 # after it to `794.8 / 794.7` is `#15164`'s, and `795.2 / 795.3` is where `#15144` left it —
-# the four of those are not this head's; the +0.3 s step on from it is `#15284`'s.
+# none of the four is this head's.
 # The worst shard sits on the same 27 m
 # watchdog either way.
 # ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
@@ -368,13 +372,16 @@ version: 1
 # they read `ten at 795.4 / two at 795.3` here — ONE step past the `ten at 795.2 / two at 795.3`
 # partition `origin/main` emits at this head, both measured with the verb rather than one of them
 # restated from the other, the step being this lane's own added row (`#15284`) — and the
+# they read `nine at 794.8 / three at 794.7` here against `origin/main`'s `seven at 794.4 / five
+# at 794.5` — each measured with the verb rather than one of them restated from the other, and the
+# step between them is this delta's two added rows — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
 # `fast_shards:` IS `main`'S: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
-# BOTH sides, so IT is not the `durations` difference here (this delta's ONE new key is stated
+# BOTH sides, so IT is not the `durations` difference here (this delta's TWO new keys are stated
 # above); nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
@@ -694,15 +701,11 @@ version: 1
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
 # ⛔ THE CHAIN BEHIND THIS HEAD'S SPLIT, newest first, each step bound to the landing that took it:
-# `#15284` (this lane) registered `tests/test_pip_constraints_gate.py` on `core` with a `durations`
-# row at the flat default weight, and took the split from `ten at 795.2 / two at 795.3` to
-# `ten at 795.4 / two at 795.3`, which is what this block's graded clause states; before it
 # `#15144`'s landing (`4926b9f369f51`, `#15163`) registered the
 # `tests/test_15144_filing_discipline.py` row in `durations` (`sdk`, at the default weight) and
 # took the split from `ten at 794.8 / two at 794.7` to
 # `ten at 795.2 / two at 795.3` AT ITS OWN LANDING — a reading of that revision, not of this one,
 # and the graded clause above states this head's emission instead; before it
-# `ten at 795.2 / two at 795.3`; before it
 # `#15164` (`6524b41a38c0a`) registered the `tests/test_14919_rest_ingest.py` row in
 # `durations` (`api`) and took the split from `ten at 794.1 / two at 794.0` to
 # `ten at 794.8 / two at 794.7`; before it
@@ -735,9 +738,6 @@ version: 1
 # `main` to `nine at 794.3 / three at 794.2` — that `#15330` step did not re-emit this block, which
 # is why `main` carried the old figures until this delta restated both sides — and this delta then
 # takes it to the graded clause's split (the last six stated
-# `794.8 / 794.7` at `6524b41a38c0a`, `795.2 / 795.3` from `4926b9f369f51` through `origin/main` at
-# this head, and `795.4 / 795.3` at `#15284`'s head (this tree) (the last six
-# stated
 # once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
@@ -745,10 +745,7 @@ version: 1
 # what that tree emits (measured: SIX shards at `792.7`, SIX at `792.8`) — the same
 # bound-to-its-revision rule is why that pair is corrected rather than carried. The worst shard
 # stayed at 27 m across all of them, which is why the watchdog moved for none.
-# ⛔ ONE MOVE HAPPENS AT THIS DELTA, AND IT IS THIS LANE'S OWN ROW: from `795.2 / 795.3` at
-# `origin/main` at this head to `795.4 / 795.3` here, because the `#15284` gate test file adds a
-# `2.0` `durations` row on `core`. ⛔ Everything below is the history the block inherited, and NONE
-# of it happens at this delta: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
+# ⛔ NO MOVE HAPPENS AT THIS DELTA: the `793.7 / 793.8` -> `793.9 / 794.0` re-pack is `#15198`'s
 # landing (`ea5ba926f28a`, which added `tests/test_15170_record_tenant_count.py` on `core` with no
 # `durations` row); the `793.9 / 794.0` -> `794.1 / 794.0` step is `#15214`'s (`adab217981017`,
 # which added `tests/test_10893_shared_graph_connection.py` on `core`); `#15164`
@@ -758,8 +755,6 @@ version: 1
 # `origin/main` DO NOT emit the same partition — `#15330`'s deletion moved `main` off `795.2 / 795.3`
 # and this delta moves it again — so the two sides are stated ONCE each, in the head-delta clause
 # and the re-derived sentence above, rather than folded into one figure.
-# `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`, which is the partition
-# `origin/main` still emits at this head — the re-derived sentence above states that once.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED ROWS either: `_row_claims` does read them (the
 # files are named in the graded clause), but `_carry_row_claims` reads a weight only in its OWN
 # spelling — the `carry`-run form the `tests/test_14371_offline_embed_json.py` sentence below uses —
