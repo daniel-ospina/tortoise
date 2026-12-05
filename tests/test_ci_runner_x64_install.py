@@ -3014,8 +3014,10 @@ def test_every_runbook_installer_ref_lands_on_the_line_it_names():
     )
     installer = INSTALLER.read_text().splitlines()
 
-    # `install-ci-runner-x64.sh:888` AND the bare `:895` the section writes after the first one. The
-    # lookbehind keeps `config.sh:76-81` (a DIFFERENT file, cited in the `--uninstall` paragraph) out.
+    # The installer line refs in this runbook section, including the bare `:NNN` the section writes
+    # after naming the file once. The lookbehind keeps `config.sh:76-81` (a DIFFERENT file, cited in
+    # the `--uninstall` paragraph) out. The numbers themselves are re-derived by the ref pin below;
+    # they are deliberately NOT restated here, where the last hand-copied pair outlived its lines.
     # ⛔ THE END OF A RANGE IS CAPTURED AND CHECKED, not discarded. It used to be (`:448-\d+` matched,
     # end ignored), and that is exactly how a re-measurement that bumped STARTS left six ends stale —
     # three of them INVERTED (start > end) — while this pin stayed green and the sentences pointed at
@@ -7690,8 +7692,12 @@ def test_a_restart_cannot_inherit_the_previous_jobs_checkout(tmp_path: Path):
     assert f"{env['CI_RUNNER_BASE']}/_work" in joined, (
         f"ExecStartPre must clear THIS instance's `_work` dir:\n{joined}"
     )
-    assert "_actions" not in joined and "_tool" not in joined, (
-        f"ExecStartPre must not wipe the runner caches (every start would re-download):\n{joined}"
+    # ⛔ THE CACHE HALF IS ASSERTED OVER **EVERY** `ExecStartPre=` LINE, not just the clear. Scoping
+    # both halves to `clear` narrowed this to ONE line, so a second `ExecStartPre` that wiped
+    # `_actions`/`_tool` — the natural way to implement "also clean the caches" — passed green.
+    every = " ".join(clears)
+    assert "_actions" not in every and "_tool" not in every, (
+        f"ExecStartPre must not wipe the runner caches (every start would re-download):\n{every}"
     )
 
 

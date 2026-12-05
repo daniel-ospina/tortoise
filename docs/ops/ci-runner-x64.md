@@ -1124,7 +1124,7 @@ pins recorded in *Residual: the two #13596 housekeeping pins* below. A required 
 reddens the aggregate, which is why
 no required leg is pinned **by default**: the one exception is `pool-split`, which is OPT-IN, pins
 the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), and records its own cost
-under its `OVERRIDES:` block above (`:910-935`). It bypasses the label attachment
+under its `OVERRIDES:` block above (`:1039-1064`). It bypasses the label attachment
 `scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all — see the EOF record.
 
 ### Scope of the #10237 canary's proof — scheduling only; the ask's proof list is NOT discharged
