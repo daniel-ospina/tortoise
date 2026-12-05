@@ -500,7 +500,8 @@ below forbids, so it is named and not quoted here), merged green and only redden
 post-merge. Strictly the failure #8503's own attribution work exists to prevent — a green check
 over a claim nothing measured. ⛔ The two file-scan pins that used to live in
 `tests/test_evidence_8503_claims.py` — and the selector pin that proved the `tier1` entry closed
-the hole, `tests/test_ci_selection.py::test_the_8503_docs_pins_run_on_a_docs_only_diff` — were
+the hole, that being the `test_the_8503_docs_pins_run_on_a_docs_only_diff` case in
+`tests/test_ci_selection.py` — were
 document-shape tests deleted by `#14924`. The third pin stays in `test_extractor_v2.py` because
 it reads `tortoise/extractor_v2.py`'s source — correctly bound to a CODE diff — and that one
 still runs. This record is kept as the history of the attribution failure, not as a live gate.
