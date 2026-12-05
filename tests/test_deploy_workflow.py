@@ -12471,12 +12471,34 @@ def _deploy_lines(run: object) -> list[str]:
     # after both. Quotes alone still missed `flyctl depl\oy`, which bash runs as
     # `deploy` (measured with a stub `flyctl`) while this scan matched nothing.
     normalised = re.sub(r"\\(.)", r"\1", "\n".join(lines))
+    # `$"…"` / `$'…'` are bash's ANSI-C / locale string forms; the `$` introduces
+    # the quoting, so it must go BEFORE the quote characters or the residue reads
+    # `flyctl $deploy` and the deploy is invisible — measured, that spelling RAN
+    # the deploy while this scan matched nothing.
+    normalised = re.sub(r"\$(?=[\"'])", "", normalised)
     normalised = re.sub(r"[\"']", "", normalised)
-    return [
-        line
-        for line in normalised.split("\n")
-        if re.search(r"\bfly(?:ctl)?\s+deploy", line)
-    ]
+    found: list[str] = []
+    for raw, line in zip(lines, normalised.split("\n"), strict=False):
+        named = re.search(r"\bflyctl\s+deploy", line) is not None
+        # ⛔ THE BARE `fly` ALIAS IS REAL (it is flyctl's own installer alias, so it
+        # releases the same image) — but matching it ANYWHERE counts ordinary prose.
+        # `echo "fly deploy is what CI runs"` in a docs step made `deploys` length 2
+        # and the guard REFUSED a correct workflow that deploys nothing. So the alias
+        # counts only in COMMAND POSITION — the first word, after a shell operator, or
+        # behind the wrappers this workflow uses — and never behind an `echo`/`printf`
+        # that is merely printing a recipe.
+        alias = (
+            re.search(
+                r"(?:^|[;&|()`{}\s]|\b(?:if|then|else|elif|do|!|time|timeout|exec|env|sudo)\b)"
+                r"[^\n]*?\bfly\s+deploy",
+                raw,
+            )
+            is not None
+            and not raw.lstrip().startswith(("echo", "printf"))
+        )
+        if named or alias:
+            found.append(line)
+    return found
 
 
 def _parity_step() -> tuple[dict, str, dict, dict]:
@@ -12822,6 +12844,10 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # `depl\oy` to `deploy`, and stripping only quotes left it invisible.
         "flyctl depl\\oy --remote-only",
         "flyctl d'e'ploy --remote-only",
+        # `$"…"` / `$'…'` are bash's other quoting forms; the `$` must go with the
+        # quotes or the residue reads `flyctl $deploy` and the deploy is invisible.
+        'flyctl $"deploy" --remote-only',
+        "flyctl $'deploy' --remote-only",
         # `fly` is flyctl's own alias on Fly's installer, so this releases too.
         "fly deploy --remote-only",
     ]
@@ -12843,6 +12869,12 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # `\b` in the matcher keeps an ordinary word that merely CONTAINS the
         # binary name out — an unanchored `fly deploy` would match it.
         "butterfly deploy --remote-only",
+        # ⛔ The bare `fly` alias must not count PROSE. Matching it anywhere made a
+        # docs step that merely prints the rollback recipe (`echo "fly deploy is
+        # what CI runs"`) a second deploy job, so the guard refused a workflow that
+        # deploys nothing — measured, and new in this diff when the alias landed.
+        'echo "fly deploy is what CI runs; for a rollback use fly releases"',
+        "printf 'fly deploy\n'",
     ):
         assert not _deploy_lines(body), (
             f"the deploy scan counts a COMMENT in {body!r} as a deploy — a comment is "
@@ -13042,7 +13074,7 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             "even backslash run before a newline (`\\\\` is literal, not a splice)",
             shipped.replace(
                 "uv export --frozen --no-dev --no-editable | ",
-                "uv export --frozen --no-dev --no-editable \\\\\n",
+                "uv export --frozen --no-dev --no-editable \\\\\n| ",
                 1,
             ),
             True,
@@ -13052,9 +13084,15 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             # per line. This row is what makes that refusal discriminating — a body
             # that never closes its quote is the real "bash will not run this".
             "unterminated quote at the end of the body (the body does not parse)",
-            shipped.replace(
-                "uv lock --check", "uv lock --check\necho 'never closed", 1
-            ),
+            # The body is LITERAL, not derived from `shipped`, and the OPEN quote
+            # must be the SOLE reason to refuse: both lines match the allowlist
+            # (the grep side only because `"…'` is accepted as a quote pair), so
+            # with the terminal-state refusal disabled this body is ADMITTED.
+            # Deriving it from `shipped` did NOT discriminate: the open quote
+            # swallowed the rest of the body and the allowlist refused some other
+            # line, so the row passed with the refusal deleted.
+            "uv lock --check\n"
+            "grep -vE \"^#|^\\.$' requirements.txt > /tmp/committed-reqs.txt",
             True,
         ),
         (
