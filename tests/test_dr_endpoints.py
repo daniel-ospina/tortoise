@@ -504,6 +504,67 @@ class TestDrStatus:
             "a CONFIRMED read must report false, not a blanket true"
         )
 
+    def test_status_publishes_whether_the_departed_batch_was_carried(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#15104: /status must say whether its `departed` keys were CERTIFIED by
+        this poll or CARRIED from an earlier certified one.
+
+        The class can be carried through a census read that could not certify it
+        (a departure is a control-plane fact; an unreadable read does not revoke
+        it), so the population may be hours old. `eligible_degraded` sits on this
+        seam for exactly the same "an exclusion derived from a cached
+        classification" hazard — the DR driver cannot label the batch `CONFIRMED`
+        without it, and the shell cases that stub /status cannot pin the wire.
+
+        The paired `False` call is the anti-blindfold arm (an unconditional `true`
+        would pass the first assertion alone), and the absent-key call pins the
+        pre-#15104 producer, whose disclosure must fall back to `CONFIRMED`
+        exactly as before this change.
+        """
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+        class _Inner:
+            def __init__(self, carried):
+                self._last_status = {"per_team": {"teamA": "departed"}}
+                if carried is not None:
+                    self._last_status["departed_carried"] = carried
+
+        class _Outer:
+            _thread = _Alive()
+
+            def __init__(self, carried):
+                self._watcher = _Inner(carried)
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(True))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["departed_carried"] is True, (
+            "a carried departed population must be visible on the watcher block "
+            f"— otherwise the driver announces it as CONFIRMED: {body['watcher']}"
+        )
+        assert body["per_team"] == {"teamA": "departed"}, (
+            "this test must exercise the same payload the flag describes"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(False))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["departed_carried"] is False, (
+            "a CERTIFIED population must report false, not a blanket true"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(None))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["departed_carried"] is None, (
+            "an absent field is a producer that predates the publish; it must "
+            "surface as None (the driver then treats the batch as certified, "
+            "exactly as before this change), never as False-by-default"
+        )
+
     def test_status_reports_unknown_when_nothing_was_classified(
             self, client, dr_env, mem_storage, monkeypatch):
         """#14981 review P3 (round 11): an ABSENT classification is not `false`.
