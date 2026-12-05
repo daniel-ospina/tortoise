@@ -204,9 +204,17 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
         assert key in body, (key, sorted(body))
     assert body["granularity"] == "bulk"
     assert body["created"]["points"] == 1, body["created"]
-    # ⛔ NOT MERELY KEYS THAT EXIST: the capstone case for the ARCHIVED `tortoise_ingest` door
-    # asserted a real batch id and the ids it created (#15350 re-homed that case here when the
-    # door was archived in #14919/#15164). Key presence alone passes `{"batch_id": "", "ids": {}}`.
+    # ⛔ THE RECEIPT THE ARCHIVED DOOR'S CAPSTONE CASE ASSERTED: #15350 carried TWO of its
+    # assertion classes here when that case was deleted with the door (`tortoise_ingest`,
+    # ARCHIVED in #14919/#15164) — a TRUTHY `batch_id` and a NON-EMPTY `ids["points"]`. Key
+    # presence alone would pass `{"batch_id": "", "ids": {}}`, which is why these are
+    # separate from the loop above. The third thing that case asserted — a read-back of the
+    # created id — is graded one layer DOWN rather than here, because this route returns the
+    # SDK envelope VERBATIM (it spreads `write_knowledge_batch`'s result, which delegates to
+    # `_ingest`): `tests/test_ingest_bundle.py`'s
+    # `test_gated_draft_reingest_returns_duplicate_no_crash` reads a created id back through
+    # the SDK. The dedupe arms below are this test's OWN and are stronger than the deleted
+    # case's, which asserted no dedupe at all.
     assert body["batch_id"], body
     assert body["ids"]["points"], body["ids"]
     # The target echoes the REAL id — never the display sentinel.
