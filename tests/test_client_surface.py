@@ -366,18 +366,19 @@ _WINDOW_WORDING: dict[Path, re.Pattern[str]] = {
 }
 
 # A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
-# are bumped by SEPARATE dependabot PRs, so either can land a patch ahead of the
-# other and the set closes when the partner lands.
+# are bumped by SEPARATE dependabot PRs (one ecosystem each), so one can land a
+# patch or a minor ahead of the other and the set closes when the partner lands.
 #
-#   ("3.4.10", "3.4.6") — #15294 moves the CLIENT to
-#   `fastmcp-slim[client]==3.4.10` while the server's root pin stays
-#   `fastmcp==3.4.6`. The root-side members of the 3.4.10 set are #15281 and
-#   #15283, which each carry the coupled `fastmcp` / `fastmcp-slim` pair; the
-#   pair reconciles when one of them lands.
+# The table is EMPTY right now, and that is the state the guard must hold: the
+# 3.4.10 pair closed on both sides (#15281/#15283 landed), so the declaration
+# #15294 originally recorded here was deleted together with the staging wording
+# it described — which is exactly what the DEAD-entry red below demands, and the
+# reason the wording is machine-checked at all.
 #
-# An entry describes the live pair — it is NOT a standing permission. Once the
-# partner bump lands the pins are equal and the entry is dead, so deleting it is
-# required, and `_WINDOW_WORDING` reds until the sentence goes with it.
+# An entry describes the LIVE pair — it is NOT a standing permission. While a
+# window is open, the entry names the PR that opened it and the bumps that close
+# it, and the window's own wording must be present in `_WINDOW_WORDING`'s
+# artifacts (absent once the pins are equal).
 class _DeclaredDesync(NamedTuple):
     """The PR that OPENED a one-sided window, and the bumps that CLOSE it."""
 
@@ -385,12 +386,7 @@ class _DeclaredDesync(NamedTuple):
     closes: tuple[str, ...]
 
 
-_DECLARED_DESYNCS: dict[tuple[str, str], _DeclaredDesync] = {
-    ("3.4.10", "3.4.6"): _DeclaredDesync(
-        opened_by="#15294",
-        closes=("#15281", "#15283"),
-    ),
-}
+_DECLARED_DESYNCS: dict[tuple[str, str], _DeclaredDesync] = {}
 
 # `name[extras] op version` — the PEP 508 subset these two declarations use.
 _REQUIREMENT = re.compile(

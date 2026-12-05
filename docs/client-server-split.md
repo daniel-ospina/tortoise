@@ -108,7 +108,7 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 | Distribution | Dependencies |
 |---|---|
 | `tortoise-graph` (server) | fastapi, httpx, uvicorn, numpy, scipy, falkordb, falkordblite, pyyaml, fastmcp, prometheus-client, posthog (+ extras) |
-| `tortoise-client` (client) | `fastmcp-slim[client]` at the SAME version as the server's `fastmcp` pin (in a staged rollout it may lead by a patch until the partner bump lands — see below), `httpx>=0.27` |
+| `tortoise-client` (client) | `fastmcp-slim[client]` at the SAME version as the server's `fastmcp` pin (in a staged rollout it may lead by a patch or a minor until the partner bump lands), `httpx>=0.27` |
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
@@ -119,25 +119,15 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   protocol/API lockstep (§5), which is the vendor's own coupling: every
   `fastmcp` release requires `fastmcp-slim[client,server]==<its own version>`
   (read off PyPI's own JSON metadata for 3.4.6 and 3.4.10, 2026-12-04).
-- **Staged rollout — the state this doc is written against.** The two dists are
-  bumped by SEPARATE dependabot PRs, so either can land a patch ahead of the
-  other. At this commit `client/pyproject.toml` pins
-  `fastmcp-slim[client]==3.4.10` while root `pyproject.toml` still pins
-  `fastmcp==3.4.6` (and `requirements.txt` / `uv.lock` agree with the root pin).
-  The set closes when the root-side bump lands: #15281 and #15283 each carry
-  the coupled `fastmcp` / `fastmcp-slim` pair to 3.4.10 (the vendor coupling
-  makes them inseparable, so only one can land). Until then the two are one
-  patch apart — a **pending** lockstep, not a divergence sanctioned
-  for its own sake, and not a claim that the two are currently equal.
 - **The parity is checked, not asserted.** `tests/test_client_surface.py`
   (`test_client_and_server_protocol_pins_are_in_lockstep_or_declared`) reads
   both declarations and reds on any pair that is neither equal nor recorded
   there with the bump that closes it — and it pins its own discriminating
   power, so a neutered predicate reds rather than certifying nothing. The
   recorded pair is a description of the CURRENT window, not a standing
-  permission: when the partner bump lands, the entry is dead and reds until it
-  and the staged-rollout wording above are deleted together, so this section
-  cannot keep describing a window that has closed. It runs
+  permission: when the partner bump lands the entry is dead and reds until it
+  and the window's own wording are deleted together, so this section cannot
+  keep describing a window that has closed. It runs
   on any diff that moves either pin, because neither path matches a
   `SOURCE_PATTERNS` row in `tools/ci_selection.py` (an unknown path is a
   fail-closed FULL-matrix selection, not a no-op).

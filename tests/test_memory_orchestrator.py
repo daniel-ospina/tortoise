@@ -623,10 +623,13 @@ def test_domain_template_arms_cover_every_stored_spelling():
     empty" — the wrong-empty class #11679 closed for every other read filter.
 
     Two measured gaps, both silent before this test existed:
-      * `migrate_kinds` migrates `useCase`/`jobToBeDone`/`userJourney`/`workflow`/
-        `valueProposition` as **point** kinds, writing `pointKind:
-        'product-strategy:<k>'`. Those spellings were in the object arm only (or
-        nowhere), so **a migrated graph queried as empty**.
+      * `migrate_kinds` migrated `useCase`/`jobToBeDone`/`userJourney`/
+        `workflow`/`valueProposition` as **point** kinds, writing `pointKind:
+        'product-strategy:<k>'` — that is what every release up to #15157 wrote,
+        so a migrated graph still holds those spellings (#15157 moved the FOUR
+        S11 kinds to the object arm; `workflow` is the only one of the five the
+        command still writes as a point). Those spellings were in the object arm
+        only (or nowhere), so **a migrated graph queried as empty**.
       * `read_filter_kinds("workflow")` includes `core:workflow`, which the
         extractor writes as an `objectKind` (`extractor_v2.CORE_OBJECT_KEYS`),
         and the object arm did not carry it — the same wrong-empty, one kind over.

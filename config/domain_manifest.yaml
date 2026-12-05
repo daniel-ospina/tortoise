@@ -106,11 +106,19 @@ domains:
     #      the promotion, so still on disk in any graph never migrated.
     #   2. MIGRATED POINTS — `pointKind: 'product-strategy:<k>'` for `useCase`,
     #      `jobToBeDone`, `userJourney`, `workflow` and `valueProposition`. That is
-    #      what the SHIPPED `migrate_kinds` command writes (`MIGRATIONS`, entity
-    #      `point`; `_do_migrate` compiles to `SET n.pointKind = $new` and never
-    #      moves a node between labels). ⛔ These are the OUTPUT OF A COMMAND, not
-    #      an assertion that the shape should exist — a migrated graph queried
-    #      without them read EMPTY, which is why they are listed.
+    #      what the SHIPPED `migrate_kinds` command WROTE for every release up to
+    #      #15157 (`MIGRATIONS`, entity `point`; `_do_migrate` compiles to
+    #      `SET n.pointKind = $new` and never moves a node between labels), so any
+    #      graph migrated by one of those releases still carries them. ⛔ #15157
+    #      retargeted the FOUR S11 kinds to the object arm, because a point row
+    #      was writing a spelling the model had retired — `workflow` is the only
+    #      kind of this five that the command still writes as a point. The
+    #      spellings stay listed here regardless: they are the OUTPUT OF A COMMAND
+    #      THAT RAN, not an assertion that the shape should exist — a migrated
+    #      graph queried without them read EMPTY, which is why they are listed.
+    #      ⛔ Do NOT delete this row on the strength of #15157 having moved the
+    #      rows: that would reintroduce exactly that wrong-empty for every graph
+    #      migrated before it.
     #   3. POST-PROMOTION OBJECTS — `objectKind`, which is what the four S11 kinds
     #      are now (#15147 S11; `requirement` since #7848). The extractor renders
     #      the namespaced form (`core:workflow`, `product-strategy:<k>`) verbatim,

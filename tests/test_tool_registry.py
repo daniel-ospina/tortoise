@@ -10,7 +10,7 @@ from mcp.types import ToolAnnotations
 
 
 class TestFastMCPAddToolSpike:
-    """Gate 0: Validate FastMCP 3.4.6 add_tool(from_function(annotations=...))."""
+    """Gate 0: Validate FastMCP's add_tool(from_function(annotations=...))."""
 
     def test_from_function_with_annotations(self):
         """FunctionTool.from_function preserves annotations."""
