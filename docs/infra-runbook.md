@@ -4799,8 +4799,9 @@ operator who read the line above as "CI defends this" would never run it.
 > (optionally behind leading `NAME=value` assignments, a wrapper — `command`/`builtin`/`exec`/`sudo`/`env`/
 > `nohup`/`nice`/`time`, **with or without its own options** — or any path). The resolver's own cite (the
 > `def`) has no call site inside it, so it is held to the read the resolver performs — the flag's NAME
-> handed as the FIRST argument to a declared environment accessor (`env_flag`, `env_truthy`, `getenv`,
-> `os.environ.get`) — which is why a resolver that stopped reading the variable reds instead of
+> handed as the FIRST argument to a declared environment accessor (`env_flag`, `getenv`/`os.getenv`, and the
+> mapping form `environ.get`/`os.environ.get`), matched on the RECEIVER as well as the callee — which is
+> why a resolver that stopped reading the variable reds instead of
 > passing on its `def` line's name. (The CALLEE is checked, because a call that merely CARRIES the name
 > is not a resolution of it: `str(NAME)`, `_HELP.get(NAME)` and `raise E(NAME)` all received the literal
 > and read no environment, so an argument-only rule let a resolver with no env access in it stay green.)
