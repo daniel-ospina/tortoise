@@ -11867,8 +11867,11 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE AND
 # PER VARIANT (so two packages — or two variants of one package — swapping
 # dependents is caught: that is an edge change with identical versions and
-# hashes), and option lines such as `--index-url`, IN FILE ORDER (pip applies a
-# requirements file's options in order, so a later `--index-url` wins).
+# hashes), and option lines such as `--index-url`, IN FILE ORDER and ANCHORED
+# to the number of pins before them (pip applies a requirements file's options in
+# order, so a later `--index-url` wins — and only to the requirements parsed
+# AFTER it, so the same line above the pins, between them, or below them are
+# three different installs).
 #
 # A SKIP HERE IS NOT A PASS: no `uv` on PATH means the question cannot be ASKED.
 # Where it matters the tool is there — the `test` job pre-warms the uv env with
@@ -11960,17 +11963,20 @@ def _gate_facts(
       environment marker, and a name-keyed dict would be last-wins); the hashes
       are the BOUND ones, and per-requirement options ride with their requirement
       because that is the scope pip gives them;
-    * option lines with NO requirement, in FILE ORDER — pip applies a
-      requirements file's options in order (a later `--index-url` wins), and a
+    * option lines with NO requirement, in FILE ORDER and ANCHORED to the count
+      of pins preceding them — pip applies a requirements file's options in order
+      (a later `--index-url` wins) and ONLY to the requirements parsed after it,
+      so a move across a pin changes which installs the option governs; a
       DETACHED `--hash=` lands here because pip ignores it;
     * ``#`` comment lines per requirement text (``None`` = before any pin),
       sorted — prose carries no pip semantics, but uv's `    # via <dependents>`
       attribution belongs to a package (and a VARIANT), so it is compared.
     """
     requirements: dict[str, list[tuple[str, frozenset[str], tuple[str, ...]]]] = {}
-    global_options: list[str] = []
+    global_options: list[tuple[int, str]] = []
     comments: dict[str | None, list[str]] = {}
     current: str | None = None
+    pins_seen = 0
     for logical in _logical_lines(text):
         if logical.startswith("#"):
             comments.setdefault(current, []).append(logical)
@@ -11985,12 +11991,17 @@ def _gate_facts(
         if "==" not in requirement:
             # Not a pin: a global option (`--index-url …`), a `-e`/`-c`/`-r`
             # line, a `pkg @ url` reference, or a DETACHED `--hash=` (empty
-            # requirement — pip warns and ignores it). All are positional facts.
+            # requirement — pip warns and ignores it). All are positional facts,
+            # and the PIN COUNT before them is positional too: pip applies an
+            # option only to the requirements parsed AFTER it, so the same
+            # `--index-url` above the pins, between them, or below them are three
+            # different installs.
             if pieces:
-                global_options.append(" ".join(pieces))
+                global_options.append((pins_seen, " ".join(pieces)))
             continue
         name = requirement.partition("==")[0].strip()
         current = requirement
+        pins_seen += 1
         requirements.setdefault(name, []).append(
             (
                 requirement.partition("==")[2].strip(),
@@ -12061,9 +12072,13 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
         here = committed_options[position] if position < len(committed_options) else None
         there = expected_options[position] if position < len(expected_options) else None
         if here != there:
+            here_pins, here_text = here if here else (None, None)
+            there_pins, there_text = there if there else (None, None)
             detail.append(
-                f"option line #{position + 1} (pip applies these IN ORDER): "
-                f"requirements.txt={here!r} != uv.lock export={there!r}"
+                f"option line #{position + 1} (pip applies these IN ORDER, and only "
+                f"to the pins that FOLLOW; pins before it: {here_pins} vs "
+                f"{there_pins}): requirements.txt={here_text!r} "
+                f"!= uv.lock export={there_text!r}"
             )
     return detail
 
@@ -12402,6 +12417,19 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "--index-url",
             "an option line changes where pip installs FROM; the gate diffs it",
             id="option-line-added",
+        ),
+        pytest.param(
+            # pip scopes a requirements-file option to the requirements parsed
+            # AFTER it, so the SAME `--index-url` above the pins, between them, or
+            # below them is three different installs. The gate's `diff -u` reds on
+            # the move; a comparison that collected option lines in isolation (no
+            # pin anchor) reads all three as identical — a false green.
+            "aaa==1.0.0\n--index-url https://example.invalid/simple\nbbb==2.0.0\n",
+            "--index-url https://example.invalid/simple\naaa==1.0.0\nbbb==2.0.0\n",
+            "option line #1",
+            "an option line MOVED across pins changes WHICH requirements it applies "
+            "to (pip scopes it to what follows), so the gate reds on it",
+            id="option-line-position-relative-to-pins",
         ),
         pytest.param(
             "bbb==2.0.0\naaa==1.0.0 \\\n    --hash=sha256:11\n",
