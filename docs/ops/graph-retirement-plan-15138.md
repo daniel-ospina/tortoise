@@ -923,7 +923,10 @@ change the choice (a): retiring the record is still the only truly final move, w
 Consequence: the end state is `live-v4` **promoted to `kind='default'`** (so the meter,
 the sweep, the ACL and both write paths resolve it — plan §4 Step 2), its **projection
 brought under the 102 MB cap** by curation (`#13989`; ⛔ arming that is `#13103`'s
-measured decision, not a lane's — see §9.5 item 3), and the surplus namespaces retired.
+measured decision, not a lane's — and **independently, the 2026-11-07 owner ruling holds
+"anything that would free its capacity"** (§6 row 3), so `#13103`'s arming alone does not
+reach it: curation frees `live-v4`'s capacity, which §2 clause 4 and §5 item 5 both call a
+deletion. See §9.4 item 4 for the three gates and §9.5 item 3), and the surplus namespaces retired.
 ⛔ **"Retired" is not one path for all of them, and this section must not imply it is:**
 `live-v5` and `acl-verify-20261027` are active `custom` rows (tombstone → purge), and
 `team_{ORG}` becomes one at step 2 (tombstone → purge, bytes kept as `purged_residual`,
@@ -1116,7 +1119,10 @@ measurement and which is code):
    proof `#13829` requires — a scoped change, not a flag.
 3. **`#13989`'s make-room hook still has no production caller** (`allowance_gate._make_room`
    is inert unless a door passes `make_room=`), and §2 clause 4 / `#13103` hold it there
-   on purpose: arming it is a measured decision. Recorded so the next lane does not read
+   on purpose: arming it is a measured decision. ⛔ **And the 2026-11-07 owner ruling holds
+   it independently** (§6 row 3): curation frees `live-v4`'s capacity, which that ruling
+   covers until `#10175` step 5, so an arming decision is necessary but not sufficient.
+   Recorded so the next lane does not read
    "curate, don't refuse" as an invitation to arm it.
 4. **`graph_event` is 0 rows for this org** while `point` holds 214,817+
    (`#15170`/`#15176` corrected the earlier 0-row read as RLS, not emptiness). The
