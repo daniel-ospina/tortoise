@@ -12182,10 +12182,6 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
             "uv export --frozen --no-dev --no-editable",
         ),
-        (
-            r"(?:^|\|)\s*" + re.escape(_GATE_STRIP) + r"(?:\s|$)",
-            _GATE_STRIP,
-        ),
     ):
         assert re.search(pattern, workflow, re.M), (
             f"deploy-hosted.yml no longer RUNS {required!r} — its dependency "
@@ -12194,6 +12190,22 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "the gate's current command (or delete it with the gate) rather than "
             "leaving it green."
         )
+    # ⛔ BOTH sides, not "some occurrence" (#15312 review cycle 3). The gate
+    # strips the `uv export` output AND the committed file; a search for ONE
+    # occurrence is satisfied by either, so retiring just one side kept this
+    # test green — measured: replacing only the committed-side grep with `cat`
+    # left it green while the gate's own `diff -u` redded the file's whole
+    # header. One side is not the gate's comparison.
+    strip_sites = re.findall(
+        r"(?:^|\|)\s*" + re.escape(_GATE_STRIP) + r"(?:\s|$)", workflow, re.M
+    )
+    assert len(strip_sites) >= 2, (
+        f"deploy-hosted.yml normalises only ONE side of the parity diff with "
+        f"{_GATE_STRIP!r} ({len(strip_sites)} site(s) found): the gate strips both "
+        "the `uv export` output and the committed `requirements.txt`, so a "
+        "half-retired normalisation leaves this test grading a comparison the "
+        "deploy no longer makes. Re-point it at the gate's current commands."
+    )
     # `3.12` is the step's `python-version:` — reading it as the uv pin was a real
     # bug this file shipped and fixed, so the assertion names it.
     assert _gate_uv_pin(workflow) not in (None, "3.12"), (
