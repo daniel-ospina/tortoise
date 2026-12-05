@@ -53,8 +53,11 @@ def test_ruff_rule_surface_is_explicit(pyproject: dict) -> None:
     ruff bump that grows the category must not silently grow the gate. Nearly every id here
     is measured at ZERO findings in this tree — that is what makes it a guard rather than a
     backlog — and the rules that DO have findings (`S310`, `S314`, `S324`, `S506`, `S603`,
-    `S607`, `S608`) are deliberately absent; CodeQL default setup covers them with dataflow
-    instead of pattern matching.
+    `S607`, `S608` — among others: `S110` 157, `S101` 129, `S105` 27, `S112` 26, `S311` 6,
+    `S104` 5, `S108` 3, `S103` 1 in `tortoise/`) are deliberately absent; CodeQL default setup
+    covers them with dataflow instead of pattern matching. ⛔ The parenthetical list is NOT a
+    complete census of the ids that fire — it is the ones the argument names — because a
+    census here drifts with every added assert in a test file.
 
     `S602` is the ONE exception and it is the important one: it is the actual
     `subprocess(..., shell=True)` check (`S604` only fires on a NON-subprocess call), its 3

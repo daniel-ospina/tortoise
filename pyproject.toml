@@ -356,9 +356,12 @@ extend-exclude = ["archive"]
 # ── security rules (#15251) — IDS, NOT THE `S` CATEGORY ────────────────────────────
 # `select = [..., "S"]` was measured and REJECTED. SCOPES ARE STATED HERE because two
 # different numbers were mixed in an earlier draft: the `S` CATEGORY tree-wide raises
-# **183,145** findings (178,599 of them `S101` assert), and the PRODUCT alone (`tortoise/`)
+# **183,185** findings (178,638 of them `S101` assert), and the PRODUCT alone (`tortoise/`)
 # raises **511**: S110 157, S101 129, S310 59, S608 52, S105 27, S112 26, S603 21, S607 17,
-# S324 8, S311 6, S104 5, S108 3, S103 1. Enabling it would mean ~500 `# noqa` directives in
+# S324 8, S311 6, S104 5, S108 3, S103 1. ⛔ THE TREE-WIDE PAIR MOVES WITH EVERY ADDED
+# ASSERT (it was 183,145 / 178,599 when this paragraph was first written, and re-measured
+# here at `#15287`'s head), which is why the PRODUCT scope is the one that carries the
+# argument. Enabling it would mean ~500 `# noqa` directives in
 # product code or a blanket `S` ignore for `tests/**` — and the second one is refused by
 # design, because `test_the_declaration_module_exemption_is_declared_and_scoped` pins
 # `per-file-ignores` to exactly one entry so a rule cannot be switched off for a whole tree.

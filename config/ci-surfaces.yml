@@ -215,9 +215,11 @@ version: 1
 # re-pack this PR's rather than the base's.
 # The worst shard sits on the same 27 m
 # watchdog either way.
-# ⛔ AN EARLIER CUT OF THIS CLAUSE SAID THE OPPOSITE ON BOTH POINTS (its "delta is ONE added `core`
-# row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
-# `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
+# ⛔ THE CLAUSE THAT STOOD HERE SAID THE OPPOSITE ON BOTH POINTS (its "delta is EMPTY", its "the
+# bins are `origin/main`'s own") and was TRUE only while this lane registered no row; at THIS head
+# both points are the other way — the delta IS this lane's one added `core` row and the bins DO
+# differ, by its re-pack — and the flip is this PR's OWN registration rather than a landing. The
+# `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. THE bin move AT this delta is the one this lane's registration makes (above);
 # the +0.2 s re-pack is `#15198`'s landing
@@ -754,9 +756,10 @@ version: 1
 # (`tests/test_15144_filing_discipline.py`; the flat `2.0` keys this and
 # `tests/test_15170_record_tenant_count.py` carry, and the local `5.2` on
 # `tests/test_10893_last_used_not_in_the_path.py`) is `main`'s OWN landing and sits on BOTH sides, so
-# none of them is a delta at all. `durations` and `surfaces` compare EQUAL too (every per-surface set
-# is identical in both directions, and no shared `durations` key differs in VALUE),
-# while `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
+# none of them is a delta at all. `durations` compares EQUAL too (no shared `durations` key differs
+# in VALUE), while `surfaces` does NOT — `core` gains `tests/test_15251_security_baseline.py` in the
+# forward direction, as the head-delta paragraph above states — and
+# `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
 # which head a reading describes), and this reading is bound to the tip this fold takes — but NO sha
