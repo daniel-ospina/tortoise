@@ -46,7 +46,12 @@ here**: the failed run left no artifact in this bundle). The cause was diagnosed
    from an earlier revision of this bundle, which made §1's before column — whose T3/T4 legs are
    door-derived — unreproducible). Re-running `score_t1_t5.py` over the committed `before/` artifacts
    reproduces **identical verdicts**; only the `provenance` block differs, by run path.
-4. **Consequence:** the change in this PR is justified by **§3 only** — a *deterministic* measurement
+4. **The after run predates the round-robin render.** It was produced at `fb509ff8dd`, whose
+   `_render_search_results` still rendered `points[:40]`; the round-robin landed later. So the after
+   column's prompt composition — and therefore its `supersessions`/`noops` counts in §5.3, which are
+   stated as direction-only corroboration — reflects the **prefix** render, not the shipped one. No
+   after count is a reading of the shipped render.
+5. **Consequence:** the change in this PR is justified by **§3 only** — a *deterministic* measurement
    of the capture path's own query, re-derived from the committed receipt + graph. **No run-to-run
    count in §1 or §2 is attributable to this diff**, and none is claimed to be.
 
@@ -124,7 +129,7 @@ shows the prior was **not in the candidate set the classifier saw**:
    size of this second cause is unquantified here — but it is structural, from the ordering and the
    measured exhaustion, not a guess.
 
-This is a *deterministic* property: the same receipt text, the same graph, the same query builder and **the same call shape the leg issues** — `include_terminal=False`, `_record_reads=False`, the read-path valid-time selection off (`_valid_time_rerank=False`), and this capture's own session excluded so the echo drop happens before the cut (`_fts_rows`, `extractor_v2.py:2958-3031`) — with one parameter varied. It is the whole of the change's justification, and it does not depend on the partially-failed after run.
+This is a *deterministic* property: the same receipt text, the same graph, the same query builder and **the same call shape the leg issues** — `include_terminal=False`, `_record_reads=False`, the read-path valid-time selection off (`_valid_time_rerank=False`), and this capture's own session excluded so the echo drop happens before the cut (`_fts_rows` — the echo-exclusion kwarg it builds and the `[:limit]` cut whose ORDER it controls) — with one parameter varied. It is the whole of the change's justification, and it does not depend on the partially-failed after run.
 
 ⛔ The probe's call shape was CORRECTED after review cycle 3, which caught that it had been issuing a bare
 `_tortoise_fts_query(q, limit=w)` — no echo exclusion, selection not disabled — i.e. a *different
@@ -221,7 +226,10 @@ the graph.
    **Still disclosed, not fixed:** the 40-row cap itself — with more than ~13 point queries in a run,
    even a round-robin share is thinner than the per-claim neighbourhood, and the cap is unchanged by
    this PR. And as stated above, the fold path never read the render, so nothing here changes a
-   memory decision — the fix restores a prompt input, not a guard.
+   memory decision — the fix restores a prompt input, not a guard. ⛔ Scope: nothing here changes a **FOLD** decision — the
+   FOLD path never read the render. A **SUPERSESSION** is a different matter and IS render-dependent (that
+   is the `supersedes=<id>` sentence above), which is why that direction is disclosed as an exposure
+   rather than claimed harmless.
 4. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
    `classify_consolidation` scans the whole prior list per candidate claim with no
    `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document ack

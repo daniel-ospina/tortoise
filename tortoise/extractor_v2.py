@@ -3432,9 +3432,12 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # `query_coverage` / `query_results` are present on EVERY return path, zeroed
     # here: the documented shape is what a caller indexes, and these two paths are
     # exactly the unresolved ones — a KeyError on the unresolved shape would be the
-    # worst place to have one (#5095 review A5).
+    # worst place to have one (#5095 review A5).  ``point_query_groups`` (#14691)
+    # is the same contract for the same reason: it is in the documented Returns
+    # block, so it must exist here too, empty.
     empty = {"mode": mode, "degraded": True, "reason": None,
              "entities": [], "points": [], "events": [], "queries_run": 0,
+             "point_query_groups": [],
              "query_coverage": {"derived": {}, "ran": {}, "failed": {}},
              "query_results": {"ran": [], "failed": []}}
     if not _is_searchable_backend(mode, sdk):

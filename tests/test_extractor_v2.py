@@ -1570,6 +1570,39 @@ class TestS3:
         assert rendered.count("- a_") == 20, rendered.count("- a_")
         assert rendered.count("- b_") == 20, rendered.count("- b_")
 
+    def test_render_shows_rows_that_are_in_no_group(self):
+        """#14691 round 3 — the render never refuses to show rows it HAS.
+
+        ``_round_robin_points`` walks ``point_query_groups``, so a row that is in
+        ``points`` but in no group, or in an EMPTY group list, would be dropped by
+        the walk. That is reachable: ``_render_search_results`` is reached from
+        ``render_s4_prompt``, whose ``search`` is caller-supplied, not only from
+        ``search_graph``'s two-together construction. The remainder sweep is what
+        makes the docstring true for every shape.
+
+        FALSIFIER — value: whether the ungrouped ids appear in the rendered text.
+        Delete the sweep and both assertions fail; nothing else in the suite covers
+        it, because the no-metadata fallback returns before the walk and the
+        full-round-robin case has no ungrouped rows.
+        """
+        points = [{"id": f"p{i}", "content": f"claim {i}", "kind": "statement"}
+                  for i in range(4)]
+        # a PARTIAL grouping: p2/p3 are in no group at all
+        rendered = v2._render_search_results(
+            {"points": points, "entities": [], "events": [],
+             "point_query_groups": [["p0", "p1"], []]})
+        for pid in ("p0", "p1", "p2", "p3"):
+            assert f"- {pid} |" in rendered, (pid, rendered)
+        # an EMPTY group list is not "no metadata": the walk finds nothing and
+        # the sweep must still show every row
+        rendered = v2._render_search_results(
+            {"points": points, "entities": [], "events": [],
+             "point_query_groups": [[], []]})
+        for pid in ("p0", "p1", "p2", "p3"):
+            assert f"- {pid} |" in rendered, (pid, rendered)
+        # and a grouped row must not be repeated by the sweep
+        assert rendered.count("- p0 |") == 1, rendered
+
     def test_render_without_group_metadata_keeps_its_prefix(self):
         """A caller-built search dict (a tool call, a test, an older shape) has
         no ``point_query_groups``; the render must still show its rows rather
