@@ -3166,8 +3166,31 @@ def _reader_call_lines(source: str) -> set[int]:
     )
 
 
+#: The env-resolution accessors whose NAME argument IS a flag read. `env_flag(name,
+#: default)` is this flag's contract and the raw accessors are accepted because the
+#: arm cannot tell one resolution contract from another and does not try to. It is a
+#: CLOSED set on purpose: a resolver spelling OUTSIDE it over-blocks (fail-CLOSED),
+#: the same direction as `_reader_call_lines`'s aliased/`getattr` over-block.
+_FLAG_RESOLVER_CALLEES = frozenset({"env_flag", "env_truthy", "getenv", "getenvb"})
+
+
+def _is_environ_mapping_get(call: ast.Call) -> bool:
+    """True for `os.environ.get(name)` / `environ.get(name)` - the mapping form.
+
+    `.get` ALONE is not a resolver: `_HELP.get("TORTOISE_EMBEDDER_WARMUP")` reads a
+    dict this arm knows nothing about, so the receiver must be an `environ`.
+    """
+    func = call.func
+    if not isinstance(func, ast.Attribute) or func.attr != "get":
+        return False
+    base = func.value
+    return (isinstance(base, ast.Attribute) and base.attr == "environ") or (
+        isinstance(base, ast.Name) and base.id == "environ"
+    )
+
+
 def _passes_the_flag_name(call: ast.Call) -> bool:
-    """True when this call hands the flag's env-var NAME on as a string literal.
+    """True when this call RESOLVES the flag from the environment by its env-var NAME.
 
     `env_flag("TORTOISE_EMBEDDER_WARMUP", True)` is the resolver's read; any other
     resolver spelling (`os.getenv("TORTOISE_EMBEDDER_WARMUP")`) is accepted too,
@@ -3178,11 +3201,28 @@ def _passes_the_flag_name(call: ast.Call) -> bool:
     also maps the Python files to `_embedder_warmup_enabled`, and accepting that
     literal let a resolver pass while reading no variable at all:
     `audit("_embedder_warmup_enabled")` counted as the read.
+
+    ⏔ THE CALLEE IS CHECKED TOO, because a call that merely CARRIES the name is not a
+    RESOLUTION of it (#15344 review). A needle-set rule accepts any argument of any
+    call, and these were all measured GREEN on the rotted-body probe: `return
+    str("TORTOISE_EMBEDDER_WARMUP")`, `return _HELP.get("TORTOISE_EMBEDDER_WARMUP")`,
+    `raise RuntimeError("TORTOISE_EMBEDDER_WARMUP")` -- none reads the environment,
+    so a resolver body with no env access in it stayed green while the runbook
+    promised the cite lands on the code that decides what the flag is.
+
+    The name must also be the FIRST POSITIONAL argument, which is where every
+    accessor above takes it. Residual, stated: a resolver spelling OUTSIDE the closed
+    set over-blocks (fail-CLOSED), and a keyword-passed name is not read.
     """
-    return any(
-        isinstance(arg, ast.Constant) and arg.value == _ENV_FLAG_NAME
-        for arg in call.args
-    )
+    if not call.args:
+        return False
+    if (
+        _called_name(call.func) not in _FLAG_RESOLVER_CALLEES
+        and not _is_environ_mapping_get(call)
+    ):
+        return False
+    first = call.args[0]
+    return isinstance(first, ast.Constant) and first.value == _ENV_FLAG_NAME
 
 
 def _flag_read_call_lines(source: str) -> set[int]:
@@ -3203,8 +3243,12 @@ def _flag_read_call_lines(source: str) -> set[int]:
 
     Position rules are `_deciding_call_lines`': a call in a DECIDING position
     (`return …`, `if …`, an assignment) counts; a bare call statement and a
-    definition-time call do not. Residual, stated: a call in a deciding position
-    that still only reports is not distinguishable, exactly as on the reader arm.
+    definition-time call do not. The CALLEE is held to the resolution contract as
+    well (`_passes_the_flag_name` carries the closed accessor set), so `str(NAME)`,
+    `_HELP.get(NAME)` and `raise E(NAME)` do NOT count — a call that merely carries
+    the name does not resolve it. Residual, stated: a resolver spelling OUTSIDE that
+    closed set over-blocks (fail-CLOSED, the same direction as the reader arm's
+    aliased/`getattr` over-block), and a keyword-passed name is not read.
     """
     return _deciding_call_lines(source, _passes_the_flag_name)
 
@@ -3369,10 +3413,11 @@ def _assert_every_citation_reads_the_flag(
             # RESIDUALS, stated rather than implied — on BOTH arms the arm cannot tell
             # read-to-decide from read-to-report in every shape: a shell line that
             # mentions the variable for another purpose (`export NAME=…`, `: "${NAME}"`, a
-            # bare literal) still satisfies the needle, and a Python call in a deciding
-            # position that still only reports is not distinguishable. No cited line is
-            # any of those today; `_reader_call_lines` states the aliased/`getattr`
-            # over-block, which fails CLOSED.
+            # bare literal) still satisfies the needle, and on the Python arm a
+            # RESOLVER spelling outside the closed accessor set over-blocks
+            # (fail-CLOSED). No cited line is any of those today;
+            # `_reader_call_lines` states the aliased/`getattr` over-block, which
+            # fails CLOSED too.
             # TWO Python rules, one per KIND of cite, and the definition is not
             # exempt:
             #   * a cite lands on the RESOLVER — the definition itself — and must
@@ -3557,6 +3602,14 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
         _flag_read_call_lines("def g(x=env_flag('TORTOISE_EMBEDDER_WARMUP', True)):\n    pass\n")
         == set()
     )
+    # …and a call that merely CARRIES the name is not a RESOLUTION of it (#15344
+    # review). Before the callee check, all four of these counted as the resolver's
+    # read, so a resolver body with no environment access in it stayed green.
+    assert _flag_read_call_lines('return str("TORTOISE_EMBEDDER_WARMUP")\n') == set()
+    assert _flag_read_call_lines('return _HELP.get("TORTOISE_EMBEDDER_WARMUP")\n') == set()
+    assert _flag_read_call_lines('raise RuntimeError("TORTOISE_EMBEDDER_WARMUP")\n') == set()
+    # …while the other ACCESSOR spellings really are the read.
+    assert _flag_read_call_lines('return os.environ.get("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     # …and it is non-vacuous on the SHIPPED resolver: the read it does is found.
     real_resolver = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
     lo, hi = _resolver_definition_span()
@@ -3609,9 +3662,17 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
 
     # (1) THE READER RULE: entry 4's cite re-pointed at the IMPORT that sits above
     # the real `elif` (the shape #15335 was filed for), through the real resolver
-    # tree so the red can only come from the CALL rule.
+    # tree so the red can only come from the CALL rule. The span is found by
+    # CONTENT, never by a fixture line number: a legitimate insertion above the
+    # import would otherwise move the probe onto unrelated code, and it would then
+    # red for that edit rather than for a behaviour change (#15344 review).
+    hosted_lines = (REPO_ROOT / "tortoise" / "hosted_api.py").read_text().splitlines()
+    import_ln = next(
+        i for i, line in enumerate(hosted_lines, 1)
+        if "import _embedder_warmup_enabled" in line
+    )
     reader_cites = [
-        (fn, 3717, 3721, sym) if (fn, lo) == ("hosted_api.py", 3747) else (fn, lo, hi, sym)
+        (fn, import_ln, import_ln, sym) if fn == "hosted_api.py" else (fn, lo, hi, sym)
         for fn, lo, hi, sym in cites
     ]
     assert reader_cites != cites, (
@@ -3664,8 +3725,15 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
 
     # (3) THE SHELL RULE: the shell cite re-pointed at the diagnostic `echo` beneath
     # the real `case` dispatch — a line that MENTIONS the variable and reads nothing.
+    # ...and found by CONTENT for the same reason as (1): a hard-coded line number is
+    # a design assertion that reds on a legitimate insertion (#15344 review).
+    sh_lines = (REPO_ROOT / "entrypoint.sh").read_text().splitlines()
+    echo_ln = next(
+        i for i, line in enumerate(sh_lines, 1)
+        if "boot pre-warm SKIPPED" in line
+    )
     shell_cites = [
-        (fn, 446, 446, sym) if fn == "entrypoint.sh" else (fn, lo, hi, sym)
+        (fn, echo_ln, echo_ln, sym) if fn == "entrypoint.sh" else (fn, lo, hi, sym)
         for fn, lo, hi, sym in cites
     ]
     assert shell_cites != cites, (

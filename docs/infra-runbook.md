@@ -4798,9 +4798,13 @@ operator who read the line above as "CI defends this" would never run it.
 > on it), so it is held to the needle on lines that neither comment on it nor print it at line start
 > (optionally behind leading `NAME=value` assignments, a wrapper — `command`/`builtin`/`exec`/`sudo`/`env`/
 > `nohup`/`nice`/`time`, **with or without its own options** — or any path). The resolver's own cite (the
-> `def`) has no call site inside it, so it is held to the read the resolver performs — the flag's name passed
-> to a resolver as a literal — which is why a resolver that stopped reading the variable reds instead of
-> passing on its `def` line's name. A span that only spells the
+> `def`) has no call site inside it, so it is held to the read the resolver performs — the flag's NAME
+> handed as the FIRST argument to a declared environment accessor (`env_flag`, `env_truthy`, `getenv`,
+> `os.environ.get`) — which is why a resolver that stopped reading the variable reds instead of
+> passing on its `def` line's name. (The CALLEE is checked, because a call that merely CARRIES the name
+> is not a resolution of it: `str(NAME)`, `_HELP.get(NAME)` and `raise E(NAME)` all received the literal
+> and read no environment, so an argument-only rule let a resolver with no env access in it stay green.)
+> A span that only spells the
 > variable in a comment, an import, a log line or an `echo` no longer satisfies the arm (#15335).
 > Residual, on both arms — named so it cannot be read as a stronger promise than the code makes: a line that
 > mentions the variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes
@@ -4808,8 +4812,8 @@ operator who read the line above as "CI defends this" would never run it.
 > `{ echo …; }`) or that is another command (`cat <<<`, `logger`), one behind a wrapper **outside the closed
 > set above** (`timeout`, `setsid`, `bash -c`, a leading `!`), and a TRAILING comment on a line of code
 > (only whole-line comments are dropped); and on the Python arm a call inside a
-> LAMBDA BODY counts, a deciding-position call that only reports is not distinguishable, and an
-> aliased/`getattr` dispatch over-blocks (fail-closed).
+> LAMBDA BODY counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
+> same direction as an aliased/`getattr` dispatch), and a flag name passed by KEYWORD is not read.
 > The manifest used to carry a sibling copy and
 > its own pin; **this change** deletes the
 > `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that
