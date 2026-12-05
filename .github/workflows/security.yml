@@ -41,8 +41,9 @@
 # DELIBERATELY NOT HERE:
 #   Semgrep / Snyk / Trivy / ZAP. CodeQL (default setup, enabled at the repo level) does
 #   SAST with real dataflow for $0 on a public repo and needs no file; Dependabot alerts
-#   and security updates are enabled at the repo level — those open fix PRs WITHOUT a
-#   `.github/dependabot.yml`, which is only what configures scheduled VERSION updates;
+#   and security updates are enabled at the repo level and open fix PRs on their own —
+#   `.github/dependabot.yml` (added on `main`, #15305) configures only scheduled VERSION
+#   updates, grouped per ecosystem, and does not gate or reach the security-update path;
 #   container scanning and DAST are post-merge concerns with a stable staging target we
 #   do not have yet. Adding any of them buys a dashboard, not detection, and buys it
 #   with a second account and a rules file to maintain.
