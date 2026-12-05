@@ -43222,10 +43222,8 @@ class TortoiseSDK:
                 # ⛔ The correction is recorded HERE and deliberately NOT in the message: a tracker
                 # state is not something a shipped string can keep true (the issue may be filed
                 # tomorrow), and the archaeology of what an earlier wording said is not a fact a
-                # caller can act on. The message states the design fact only — and it stays
-                # pointer-free: `#9063` closed COMPLETED without deciding the question, so naming it
-                # in the shipped string routes the caller to a dead end. Pinned by
-                # `tests/test_calibration.py::test_the_declared_prior_refusal_names_no_closed_issue`.
+                # caller can act on. Pointer-free: `#9063` closed COMPLETED without deciding.
+                # Pinned by `tests/test_calibration.py::test_the_declared_prior_refusal_names_no_closed_issue`.
                 raise ValueError(
                     f"set_point_baseline: {claim_id!r} is a :{labels[0]}, not a "
                     f":Point — nothing was written. Baselines are writable on "
