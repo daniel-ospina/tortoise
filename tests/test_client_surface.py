@@ -527,8 +527,32 @@ def _pin_defects(
     return defects
 
 
+# A protocol-pin literal, e.g. `fastmcp==3.4.6` or `fastmcp-slim[client]==3.4.10`.
+_VERSION_LITERAL = re.compile(r"fastmcp(?:-slim)?(?:\[[^\]]*\])?==\d+(?:\.\d+)+")
+
+
 def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
     """The invariant the docs state, checked against the tree rather than prose."""
+    # The KEYED SET is part of the guard. Dropping a key silently un-keys an
+    # artifact, which is how a STALE red gets "fixed" by editing the guard
+    # instead of the sentence it is about.
+    assert set(_WINDOW_WORDING) == {CLIENT_PYPROJECT, DOCS_SPLIT}, (
+        "_WINDOW_WORDING no longer keys both artifacts that state the rollout "
+        "window; an un-keyed artifact's window wording can never red."
+    )
+    # The PyPI long description states the RULE and carries no version: a literal
+    # there is a stale number that cannot be corrected without a release, which is
+    # the whole reason #15294 removed it. Both partner bumps (#15281 / #15283)
+    # rewrite this section back to the literal form, so a conflict resolution can
+    # reintroduce one with CI green — this is the check that refuses it.
+    restated = _VERSION_LITERAL.findall(
+        (CLIENT_DIR / "README.md").read_text(encoding="utf-8")
+    )
+    assert not restated, (
+        f"client/README.md restates the protocol pin ({restated}); it ships as the "
+        "PyPI long description, so state the rule and let "
+        "docs/client-server-split.md §4 record the live pair."
+    )
     defects = _pin_defects(
         _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST),
         _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST),
