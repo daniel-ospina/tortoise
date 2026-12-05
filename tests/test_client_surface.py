@@ -698,13 +698,29 @@ def _pin_defects(
                     f"STALE PAIR IN {path}: the pins are BOTH {client_version}, so the "
                     f"window is closed, but it still restates {stale_pair}, which is not "
                     f"the reconciled {client_version}. Delete that number together with "
-                    "the staged-rollout paragraph. This arm grades LIVE pins only — a "
-                    "HISTORICAL citation (a release that predates the coupling) is true "
-                    "and must be kept, restated without the `dist==version` form rather "
-                    "than deleted to clear this red."
+                    "the staged-rollout paragraph. Two resolutions, decided by whether "
+                    "the number is LIVE: delete it with that paragraph if it describes "
+                    "this pin; or — for a HISTORICAL citation (a release that predates "
+                    "the coupling), which is true and must be KEPT — reword it "
+                    "NUMBER-FIRST (`since 3.3.0, when fastmcp became a meta-package`), "
+                    "which states the same fact without asserting a pin. This arm is "
+                    "fail-closed on the bare adjacency `fastmcp <version>` precisely "
+                    "because it cannot tell the two apart."
                 )
     else:
-        entry = table.get(pair)
+        # The RECORD is resolved the same way the state is: a declared window written
+        # in another PEP 440 spelling is the SAME window, so a raw-text lookup told a
+        # lane to record the pair it had already recorded.
+        matched = next(
+            (
+                (key, entry)
+                for key, entry in table.items()
+                if _same_version(key[0], client_version)
+                and _same_version(key[1], server_version)
+            ),
+            None,
+        )
+        entry = matched[1] if matched is not None else None
         if entry is None:
             defects.append(
                 f"UNDECLARED STAGED ROLLOUT: the live pins diverge — client "
@@ -714,7 +730,7 @@ def _pin_defects(
                 "or record the pair with the bumps that close it."
             )
         else:
-            extra = sorted(set(table) - {pair})
+            extra = sorted(set(table) - ({matched[0]} if matched is not None else set()))
             if extra:
                 defects.append(
                     f"STALE _DECLARED_DESYNCS ENTRY: the table keeps {extra} besides "
@@ -1106,6 +1122,36 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
     assert _pin_defects("3.4.10", "3.4.10", declared={}, texts=historical) == [], (
         "the widened scan reds on a historical citation, which is true prose"
     )
+    # ...but a historical citation in the BARE adjacency form (`fastmcp 3.3.0`) is
+    # indistinguishable from a stale restated pin, so it reds FAIL-CLOSED — and the
+    # remediation must offer the keep-and-move resolution rather than only "delete
+    # it", which would tell a reader to destroy a true sentence.
+    adjacency = {**closed, DOCS_SPLIT: "Since fastmcp 3.3.0 the meta-package split applies."}
+    adjacency_defects = _pin_defects("3.4.10", "3.4.10", declared={}, texts=adjacency)
+    assert any("STALE PAIR IN" in d for d in adjacency_defects), (
+        "a bare `fastmcp <version>` adjacency — the spelling a stale pin and a "
+        "historical citation share — was accepted"
+    )
+    assert any("KEPT" in d and "NUMBER-FIRST" in d for d in adjacency_defects), (
+        f"the fail-closed red offers no way to keep a true historical citation: {adjacency_defects}"
+    )
+    # The RECORD is resolved the same way the state is: a declared window spelled in
+    # another PEP 440 form is the SAME window, or a lane is told to record the pair it
+    # already recorded.
+    spelled_entry = {("3.4.10.post1", "3.4.6"): _DeclaredDesync("#15294", ("#15281", "#15283"))}
+    spelled_pair = {
+        **opened,
+        CLIENT_PYPROJECT: opened[CLIENT_PYPROJECT].replace("3.4.10", "3.4.10-1"),
+        DOCS_SPLIT: opened[DOCS_SPLIT].replace("3.4.10", "3.4.10-1"),
+    }
+    assert _pin_defects("3.4.10-1", "3.4.6", declared=spelled_entry, texts=spelled_pair) == [], (
+        "a declared window keyed `3.4.10.post1` was not matched by a live `3.4.10-1` — "
+        "one version, so one entry"
+    )
+    assert any(
+        "UNDECLARED" in d
+        for d in _pin_defects("3.4.9", "3.4.6", declared=spelled_entry, texts=spelled_pair)
+    ), "the spelling-tolerant lookup accepted a pair that is genuinely undeclared"
     # The STATE decision goes through the same comparison: two spellings of ONE
     # version is not a divergence, or a lane is sent for an entry the DEAD check
     # can never retire.
