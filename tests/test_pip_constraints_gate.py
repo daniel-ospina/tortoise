@@ -1,7 +1,7 @@
 """#15284 — the pip-constraint drift gate is an ENFORCEMENT, so it is TESTED.
 
 WHY THIS FILE EXISTS (review round 2, P2)
-    `.github/scripts/pip-constraints-check.py` is a 230-line fail-closed gate that
+    `.github/scripts/pip-constraints-check.py` is the fail-closed gate that
     runs in the REQUIRED `manifest-integrity` job, and until this file existed
     **nothing** in the suite mentioned it: `git grep -n 'pip-constraints' -- tests/`
     returned zero hits. The PR body claimed "the gate's negative paths, each
@@ -449,8 +449,15 @@ def test_the_constraint_file_header_names_every_exporting_workflow() -> None:
     header = (REPO_ROOT / ".github/pip-constraints.txt").read_text(encoding="utf-8")
     # Only the comment block: the pins themselves are the gate's business.
     prose = "\n".join(line for line in header.splitlines() if line.startswith("#"))
+    # ⛔ THE MATCH IS ANCHORED ON THE PATH, not the bare filename (#15284, round 25 review P3
+    # — measured): `"ci.yml" in prose` is TRUE whenever `python-ci.yml` is named, because the
+    # shorter name is a SUBSTRING of the longer one. So the one member this arm could not see
+    # was `ci.yml` — the exact "the header names fewer workflows than the gate requires" drift
+    # the docstring above cites as the round-2 finding, still undetectable after the arm was
+    # written for it. `workflows/<name>` cannot collide the same way: no exporting workflow's
+    # path is a suffix of another's.
     missing = [workflow.as_posix() for workflow in GATE.EXPORTING_WORKFLOWS
-               if workflow.name not in prose]
+               if f"workflows/{workflow.name}" not in prose]
     assert missing == [], (
         f"the constraint file's header does not name {missing} as an exporter — a "
         "maintainer reading it would wire the file into fewer workflows than the "
@@ -569,6 +576,68 @@ runs:
         },
     )
     _assert_red(root, capsys, "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`")
+
+
+def test_the_same_composite_action_reds_under_EITHER_metadata_filename(tmp_path, capsys) -> None:
+    """⛔ A ONE-CHARACTER RENAME USED TO SELECT A PASS (#15284, round 25 review P2 — measured).
+
+    GitHub accepts `action.yml` OR `action.yaml`, and this gate resolved only the first. Same
+    bytes, same tree, same shadow: `action.yaml` exited **0** while `action.yml` named the
+    divergence. That is a FALSE PASS, and it is worse than a missing arm — the guarantee is
+    stated in prose next to `_MERGING_ACTIONS` ("Any OTHER local action that writes the variable
+    is a shadow, and is refused"), so a maintainer reading the gate would take the coverage as
+    given while a rename switched it off.
+
+    BOTH sides are driven, in both spellings, because a fix that hard-coded `action.yaml` would
+    just move the hole: the POSITIVE half (an action that only READS the variable, under each
+    filename) must stay green, so the arm refuses a shadow and not a filename.
+    """
+    workflow = """\
+name: fixture
+on: [push]
+env:
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/decoy
+"""
+    for filename in ("action.yml", "action.yaml"):
+        stem = filename.replace(".", "_")
+        shadow = _tree(
+            tmp_path / f"shadow_{stem}",
+            workflow=workflow,
+            extra_files={
+                f".github/actions/decoy/{filename}": """\
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "PIP_CONSTRAINT=$RUNNER_TEMP/d.txt" >> "$GITHUB_ENV"
+"""
+            },
+        )
+        _assert_red(shadow, capsys, "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`")
+
+        reader = _tree(
+            tmp_path / f"reader_{stem}",
+            workflow=workflow,
+            extra_files={
+                f".github/actions/decoy/{filename}": """\
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "constraint in force: ${PIP_CONSTRAINT:-unset}"
+"""
+            },
+        )
+        rc, err = _verdict(reader, capsys)
+        assert rc == 0, (
+            f"an action that only READS the variable is legitimate under `{filename}` and must "
+            "pass — a fix that refuses the FILENAME rather than the shadow is the false-block "
+            f"twin of the gap this arm closes:\n{err}")
 
 
 def test_reading_the_variable_is_not_a_shadow(tmp_path, capsys) -> None:
