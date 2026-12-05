@@ -267,17 +267,17 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # §1 of the brief must move TOGETHER, and both name `2981`/`2823`/`5110`/`5029` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2981", _SE, 2981, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
-    # ⛔ THEN +128 AT #15311 (`#13911`): the dense leg's INDEX branch gained the
+    # ⛔ THEN +144 AT #15311 (`#13911`): the dense leg's INDEX branch gained the
     # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
     # `_window_size` and the widening loop) — +104 — and its review round 1 added the
-    # guard that keeps the window when a widened attempt fails — a further +24. All
-    # ABOVE `rrf_fusion`, so the two rows below rotate together — `5110`→`5238` and
-    # `5029`→`5157`. Re-derived by CONTENT at the FINAL head (each fragment grepped in
+    # guard that keeps the window when a widened attempt fails — a further +24, plus a further +16 for the review rounds that guarded the widened attempt and pinned the loop. All
+    # ABOVE `rrf_fusion`, so the two rows below rotate together — `5110`→`5254` and
+    # `5029`→`5173`. Re-derived by CONTENT at the FINAL head (each fragment grepped in
     # the file, the pin re-anchored on the line that carries it), never by adding a
     # constant — the first pass of this very round re-derived them EARLY, against a
     # file the guard then moved again, and the pin redded for it.
-    (_M3_BRIEF, "tortoise/search_engine.py:5238", _SE, 5238, "for rank, (pid, _score) in enumerate(ranked)"),
-    (_M3_BRIEF, "`search_engine.py:5157`", _SE, 5157, "def rrf_fusion("),
+    (_M3_BRIEF, "tortoise/search_engine.py:5254", _SE, 5254, "for rank, (pid, _score) in enumerate(ranked)"),
+    (_M3_BRIEF, "`search_engine.py:5173`", _SE, 5173, "def rrf_fusion("),
     # ⛔ AND THE ROW'S CYPHER RANGE WAS GRADED BY NOTHING (#15142 review round 3, P2). The `the leg`
     # row states TWO addresses — `run_fts_query` at `:2981` and "Cypher at `:3193-3202`" — and only
     # the first had a row above. `#15136`'s `search_engine.py` hunks moved both, so the range was
@@ -487,14 +487,14 @@ def test_the_resolver_reds_on_a_double_applied_offset() -> None:
     the note — the do-nothing control then failed for the wrong reason (the note check, not the
     content arm).
     """
-    loop_line = 5238
+    loop_line = 5254
     note_line = next(
         i + 1
         for i, line in enumerate((REPO / _SE).read_text(encoding="utf-8").splitlines())
         if "#7704 (MEASURED MECHANISM" in line
     )
     assert note_line > loop_line, "the `#7704` note must sit BELOW the loop it annotates"
-    row = (_M3_BRIEF, "tortoise/search_engine.py:5238", _SE, loop_line,
+    row = (_M3_BRIEF, "tortoise/search_engine.py:5254", _SE, loop_line,
            "for rank, (pid, _score) in enumerate(ranked)")
     doubled = (row[0], row[1], row[2], note_line, row[4])
     errors = _resolve((doubled,))

@@ -684,7 +684,9 @@ class TestRunVectorQuery:
         `_window <= _fetch` or `>=` (arms 1 and 2 stop telling a full window from a
         short one), and the widened attempt's failure left unguarded (arm 3
         unwinds into the branch's `except`, discards the proved window and pays a
-        full label scan).
+        full label scan), the `out[:limit]` truncation removed (arm 4 returns 20
+        rows for a caller who asked for 10), and an EMPTY widened answer assigned
+        over the proved window instead of keeping it (arm 5 returns 0 rows).
         """
         # ARM 1 — the window was FULL (10 of 10) and 8 survived the predicate: the
         # engine PROVED there are rows behind it, so widen to 20; stop once the
@@ -725,6 +727,35 @@ class TestRunVectorQuery:
         assert all("queryNodes" in c[0] for c in graph.query_calls), (
             "the failed widen fell through to the brute-force SCAN instead of "
             "returning the window in hand")
+
+        # ARM 4 — the widened window OVER-FILLS (`_window == $limit` with 20
+        # survivors for a caller who asked for 10): the sort below is by distance,
+        # so truncating after it keeps the NEAREST ones. `#6214`'s tie case cannot
+        # see this — it ties three rows at `limit=10`, so no window ever widens
+        # there (review round 3 measured the truncation as UNPINNED: deleting it
+        # red not one of 463 tests across nine files).
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (self._windowed(20, 20, prefix="v"), None),
+        ])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False)
+        assert [p for p, _s in out] == [f"v{i}" for i in range(10)], (
+            "a widened window that over-fills must be truncated to the caller's "
+            f"`k`, keeping the nearest rows (got {[p for p, _s in out]})")
+
+        # ARM 5 — the wider window answers NOTHING while the narrower one held
+        # rows. Survivors are monotone in the window, so that cannot happen on a
+        # healthy engine: it is an anomaly, never evidence the proved rows are
+        # wrong. Assigning it over them handed the read to the zero-row path and
+        # returned 0 where 8 answers were already in hand.
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (None, None),
+        ])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False)
+        assert len(out) == 8, (
+            "an EMPTY widened answer must keep the window already proved, not "
+            f"hand the read to the zero-row path (got {len(out)} rows)")
 
     def test_both_index_signatures_project_the_window_column(self):
         """#13911: the window measurement rides BOTH `_sig_cypher` forms.

@@ -4546,6 +4546,22 @@ def run_vector_query(
                             "vector index widening to %d failed (%s) — keeping "
                             "the %d rows already proved", _fetch, e, len(rows))
                         break
+                    # ⛔ AND AN EMPTY WIDER ANSWER IS THE SAME CASE AS A RAISING
+                    # ONE (verification round 3): the only difference between
+                    # the attempts is the `$limit` bind, and survivors are
+                    # monotone in the window — a wider window CANNOT answer
+                    # fewer rows than a narrower one, so an empty one is an
+                    # engine anomaly, never evidence that the proved 8 are
+                    # wrong. Unguarded, `rows = []` handed the read to the
+                    # zero-row path and returned NOTHING where the window in
+                    # hand held answers (measured: 8 in hand → 0 returned, 4
+                    # calls including the label scan).
+                    if not wider:
+                        logger.debug(
+                            "vector index widening to %d answered NOTHING while "
+                            "the %d-row window held rows — keeping that window",
+                            _fetch, len(rows))
+                        break
                     rows = wider
             elapsed = (time.monotonic() - start) * 1000
             if elapsed > timeout_ms:
