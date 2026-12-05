@@ -11978,7 +11978,7 @@ _STRIP_GREP_RE = (
 # SECOND `uv lock --check` step is not the gate being retired (measured: an exact
 # count redded it with a message asserting the opposite).
 _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"^\s*uv lock --check\s*$", "uv lock --check"),
+    (r"^\s*uv\s+lock\s+--check\s*$", "uv lock --check"),
     (
         r"^\s*uv export --frozen --no-dev --no-editable(?:\s|$)",
         "uv export --frozen --no-dev --no-editable",
@@ -11989,7 +11989,7 @@ _PREMISE_PATTERNS: tuple[tuple[str, str], ...] = (
     # nothing and fails on nothing — a NO-OP GATE — while every parity row stays
     # green (measured: `21 passed`).
     (
-        r"^\s*diff -u /tmp/committed-reqs\.txt /tmp/expected-reqs\.txt\s*$",
+        r"^\s*diff\s+-u\s+/tmp/committed-reqs\.txt\s+/tmp/expected-reqs\.txt\s*$",
         "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
     ),
     # Each SIDE of the normalisation, anchored to its OWN producer and redirect,
@@ -12432,15 +12432,22 @@ def _deploy_lines(run: object) -> list[str]:
     comment-hidden deploy is visible (a `# … \`-prefixed `flyctl deploy` in
     `packaging-smoke` used to return `[]` while bash ran it), and the splice joins
     with NOTHING (`fly\` + newline + `ctl deploy` is `flyctl deploy`, not
-    `fly ctl deploy`). `fly""ctl`/`fly''ctl` are normalised too: bash concatenates
-    the empty quoted fragment, and that is the spelling this module's own payloads
-    use.
+    `fly ctl deploy`).
+
+    ⛔ EVERY QUOTE CHARACTER IS REMOVED, not just the EMPTY pair (#15376 review
+    round 5). Quoting is bash's own spelling mechanism, so `"fly"ctl deploy`,
+    `flyctl "deploy"` and `f"ly"ctl deploy` are all the SAME command bash executes —
+    measured against a stub `flyctl`: each resolves to `argv=deploy`. Stripping only
+    `(""|'')` left all three invisible to this scan, so a deploy in a job the deploy
+    job merely `needs:` shipped before the gate ran and the guard stayed GREEN. `fly`
+    is flyctl's own alias on Fly's installer, so `fly deploy` releases too; `\b`
+    keeps `butterfly deploy` out.
     """
-    normalised = re.sub(r"(\"\"|'')", "", "\n".join(_bash_body_lines(str(run))))
+    normalised = re.sub(r"[\"']", "", "\n".join(_bash_body_lines(str(run))))
     return [
         line
         for line in normalised.split("\n")
-        if re.search(r"flyctl\s+deploy", line)
+        if re.search(r"\bfly(?:ctl)?\s+deploy", line)
     ]
 
 
@@ -12774,6 +12781,17 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # splicing with a SPACE made it `fly ctl deploy` and hid it (measured: bash
         # ran the deploy, the scan returned `[]`).
         "fly\\\nctl deploy --remote-only",
+        # ⛔ EVERY SPELLING BASH RESOLVES TO THE SAME COMMAND (#15376 review round 5).
+        # Quoting is bash's own spelling mechanism, so all four of these execute
+        # `flyctl deploy` — measured against a stub `flyctl`, each printed
+        # `argv=deploy`. The scan stripped only the EMPTY pair `(""|'')`, so every
+        # one returned `[]`: a deploy in a job the deploy job merely `needs:`
+        # shipped before the gate ran and the guard stayed GREEN.
+        '"fly"ctl deploy --remote-only',
+        'flyctl "deploy" --remote-only',
+        'f"ly"ctl deploy --remote-only',
+        # `fly` is flyctl's own alias on Fly's installer, so this releases too.
+        "fly deploy --remote-only",
     ]
     for body in assert_would:
         assert _deploy_lines(body), (
@@ -12790,6 +12808,9 @@ def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
         # got this one right; only full-line comments were dropped when this test
         # was first written, so the row asserted a property the code lacked.
         "echo 'smoke ok'  # the real flyctl deploy happens in deploy-api\n",
+        # `\b` in the matcher keeps an ordinary word that merely CONTAINS the
+        # binary name out — an unanchored `fly deploy` would match it.
+        "butterfly deploy --remote-only",
     ):
         assert not _deploy_lines(body), (
             f"the deploy scan counts a COMMENT in {body!r} as a deploy — a comment is "
@@ -12954,6 +12975,27 @@ def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
             shipped.replace(
                 "uv export --frozen --no-dev --no-editable | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
                 "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                1,
+            ),
+            False,
+        ),
+        # ⛔ A CONTINUATION **INSIDE** A TOKEN, which bash rejoins into the same
+        # command (#15376 review round 5). The premises hard-coded ONE literal space,
+        # so `uv lock \` + `--check` and the split `diff -u` form redded with "the
+        # step runs line(s) that are not part of the gate … a deploy can ship the
+        # image the gate is about to reject" while bash ran them identically (rc=0,
+        # same argv) — the false-block class this file repeatedly promises never to
+        # create, on the shape `ci.yml` uses for this very pipeline.
+        (
+            "backslash-continuation inside the `uv lock --check` token",
+            shipped.replace("uv lock --check", "uv lock \\\n  --check", 1),
+            False,
+        ),
+        (
+            "backslash-continuation inside the `diff -u` line",
+            shipped.replace(
+                "diff -u /tmp/committed-reqs.txt /tmp/expected-reqs.txt",
+                "diff -u /tmp/committed-reqs.txt \\\n  /tmp/expected-reqs.txt",
                 1,
             ),
             False,
