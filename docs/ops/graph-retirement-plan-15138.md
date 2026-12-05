@@ -25,10 +25,11 @@ leave a graph nothing writes to, which is exactly what a verifiable dump needs. 
 revocation are control-plane writes, and §9.3 **measured** `PATCH /v1/graphs/{id}` answering
 `403 dashboard_login_disabled` — **one payload**: `DELETE /v1/graphs/{id}` and
 `POST /v1/graphs/{id}/promote` take the same dependency with `gate_key_login=True` and are `403`
-**by code, not by a second probe** (`hosted_api.py:11852,11892`); the Step 3 revocation is
-`DELETE /v1/team/keys/{id}`, which §9.3 did **not** probe either (it probed the *mint*,
-`POST /v1/team/keys`) — it is `403` **by code, not by measurement** (`revoke_api_key` → the same gated
-`get_current_org_session`, `hosted_api.py:22615`). The **Step 0 insurance copy is a different
+**by code, not by a second probe** (`hosted_api.py:11852,11892`). The same holds for the other two
+verbs in this set — the Step 3 revocation, `DELETE /v1/team/keys/{id}` (`revoke_api_key` → the same
+gated `get_current_org_session`, `hosted_api.py:22615`), and the *mint*, `POST /v1/team/keys`: **no
+probe exercised either**, so both are `403` **by code** (bundle §4 records the one `PATCH` payload).
+The **Step 0 insurance copy is a different
 blocker entirely**: it is an in-app `run_backup_sweep(db=…, registry=…, storage=…, config=…)` call
 (§4 Step 0), not a bearer key and not a control-plane write, so no `dashboard_key_login` flip makes
 it runnable — it needs a box holding the data-plane handle. §9.4's switch gates the first group;
@@ -950,8 +951,11 @@ left standing rather than as work this plan performs.
 ### 9.3 The two blockers, both measured, neither of them the gate
 
 **Blocker 1 — the lifecycle verbs are closed to API-key auth on this tenant.**
-`PATCH /v1/graphs/{id}`, `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and
-`POST /v1/team/keys` all answer:
+`PATCH /v1/graphs/{id}` was **probed** and answered (§9.4's table and the bundle's §4 carry the same
+one payload; the bundle's rule is *“nothing is inferred from code alone”*, so one payload is one
+answer). `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `POST /v1/team/keys` take the
+same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`) and are therefore `403`
+**by code, not by a second probe** — stated as what they are:
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
@@ -991,7 +995,9 @@ and neither is reversed by the owner's 2026-12-04 position ("I don't care much f
 old data") — that position chooses *which* graph to keep (this section's job), it does
 not lift a hold on retiring one.
 
-**What the gate is doing meanwhile, per door** (measured, same tenant, same minute):
+**What the gate is doing meanwhile, per door** (same tenant, same minute; the 402/`-32006`/
+served/not-refused rows are measured answers, and the lifecycle rows say which of their cells is a
+measurement and which is code):
 
 | door | answer |
 |---|---|
@@ -999,15 +1005,17 @@ not lift a hold on retiring one.
 | MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: the 4 probe writes added **0** (`total` 28840 → 28842, on writers this lane did not observe) |
 | MCP `tortoise_mine_knowledge_from_session(items=…)` | **refused** `-32006`, the same payload |
 | MCP `tortoise_session_capture(conversation=[…])` | **not refused** — `graph_storage.resources` is `{"points","documents"}`, so this door is not gated by the storage dimension |
-| the four lifecycle verbs behind `get_current_org_session` — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys` | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (one payload); the other three **by code**, same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), not separately probed |
+| the four lifecycle verbs this plan needs — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys` (13 handlers take `get_current_org_session`; these are the four that matter here) | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (one payload); the other three **by code**, same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), not separately probed |
 | `POST /v1/organizations/{id}/graphs` (graph creation) | **not** behind this flag — `get_current_org_gated`, `hosted_api.py:33459-33460`; deleg/scope arms **not measured** |
 
 ### 9.4 The exact unblock (one switch, then §4 runs as written)
 
 1. **Flip `dashboard_key_login` for org `3326a01ea34ae595d84de5d8f9`** (`true`), or hand
    the lane an owner/admin **session** for it. That is the whole blocker for **Steps 1–4**: their
-   verbs are `PATCH`/`DELETE /v1/graphs/{id}` and `promote` (Step 1's freeze included), which §9.3
-   measures as `403 dashboard_login_disabled` exactly like the key verbs. **Step 0 is exempt and
+   verbs are `PATCH`/`DELETE /v1/graphs/{id}` and `promote` (Step 1's freeze included), all `403`
+   `dashboard_login_disabled` — the `PATCH` probe measured it, the other two follow from the same
+   dependency (`gate_key_login=True`, `hosted_api.py:11852,11892`) and are not separately probed.
+   **Step 0 is exempt and
    blocked separately** — its insurance copy is an in-app `run_backup_sweep`, not a bearer key, and
    what it needs is a box holding the data-plane handle.
 2. **Step 5 (purge) needs only the operator/internal key** (`_check_internal` on
