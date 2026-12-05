@@ -109,7 +109,9 @@ class _Result:
 
 @pytest.mark.parametrize(("payload", "expected"), [
     # FastMCP's x-fastmcp-wrap-result envelope — what a `-> list[dict]` tool
-    # actually returns through mcp.call_tool (measured against FastMCP 3.4.10).
+    # actually returns through mcp.call_tool (re-measured at the pinned FastMCP
+    # 3.4.10: a list return arrives as `{"result": [...]}`, while a `-> dict`
+    # return IS the structured payload and is not wrapped).
     ({"result": [{"a": 1}, {"a": 2}]}, 2),
     ({"result": []}, 0),
     # tortoise_recall's non-subgraph envelope, and its subgraph one.
