@@ -34,7 +34,7 @@ formatting.
 | `canonical: true` frontmatter | **NO** — zero files | `rg -l '^canonical:\s*true' --glob '*.md'` → no matches |
 | `CODEOWNERS` | **NO** | neither `.github/CODEOWNERS` nor `CODEOWNERS` exists |
 | a named manifest gating the tool roster | **YES** | `config/surface-manifest.yml` + `tools/surface-guard.py` + `tools/surface_manifest.py check` — but see the caveat below |
-| content pins over the canonical docs | **YES, fragmentarily** | the rows below show `docs/ONTOLOGY.md` (16 assertions), `STORAGE-ARCHITECTURE.md` (4) and the surface docs asserted by substring |
+| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md` and **10** over the MCP/SDK roster docs — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
 
 **So the owner's premise holds only in its weakest form.** The canonical set is protected today by
 *scattered content pins* — exactly the instrument `#4336` says is wrong: the pin freezes text, goes
@@ -133,8 +133,9 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 - `BY-FILE.md` — the same split per test file, for batching deletions.
 
 The deletion work batches well: **`tests/test_paired_expansion_ab_2518.py` alone carries 63 PIN rows**
-(pinning the prose of one research brief, 66 rows total), and `test_s3_prior_ablation.py` 29
-(`README.md` + an architecture doc). Ten files carry 199 of the 285 pins.
+(pinning the prose of one research brief — 63 rows in this document tier, and 67 rows the tool reports
+for the file in total, the other 4 being source-text rows over `tortoise/sdk.py`), and
+`test_s3_prior_ablation.py` 29 (`README.md` + an architecture doc). Ten files carry 188 of the 285 pins.
 
 ### `BEHAVIOUR` exists because the scanner cannot read intent
 
@@ -149,9 +150,9 @@ run, foreign text preserved). The document is the product's output, not its subj
 
 | canonical member | present? | protected by a test? | protected by a token gate? |
 |---|---|---|---|
-| `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 3 rows** (`test_2350_validity_precision.py` ×3) | **NO** |
-| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | only 1 behaviour-shaped row (`test_ci_selection.py`, a path input) | **NO** |
-| MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 30 rows across 4 files** | **NO** (the manifest is a *drift* control) |
+| `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 4 rows** (`test_2350_validity_precision.py` ×3 + the owner-gate sentence in `test_doc_affiliation_frontmatter.py`) | **NO** |
+| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold | **NO** |
+| MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 10 document rows across 2 test files** (`bridge-table.md` 7, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus 5 source-text rows over `config/surface-manifest.yml` | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
@@ -179,3 +180,12 @@ does not finish Part A — the token gate remains unbuilt.
 - **A pin the scanner cannot see**: a test that reads a document through a helper defined in another
   module, or through a shell function that `cat`s a tracked file. Spot-checks of the ten largest
   files found none, but the scanner was not validated against an independent enumeration.
+- **A path composed from a module-level constant** (`_STORAGE = "docs/…"; (ROOT / _STORAGE).read_text()`)
+  is resolved by neither the literal path nor the name-binding rule, so it produces **no row**. This is
+  not hypothetical and it is not counted above: `tests/test_10191_record_move_doc_pin.py` (46 asserts
+  over `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`, `docs/INGEST_CONTRACT.md` and
+  two epic docs) reports `0 rows`. Consequently `STORAGE-ARCHITECTURE.md` has **0 rows** in the census
+  even though a live pin on it exists, and this document's claim of fragmentary content-pin coverage
+  is a *floor*, not an inventory. The fix (constant folding in `resolve_document`) is a scanner change
+  that would add rows needing their own verdicts, so it is out of scope here and tracked on
+  #15400; until it lands the list must not be read as exhaustive.
