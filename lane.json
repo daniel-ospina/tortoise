@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15379-1796502741-p3994525-e9baa5f7",
+  "_sha": "48a8a1b5ba3a14d7150a571a55ba3d1a4731f47a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15379.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/ci-pool-isolation-15267"
+    },
+    {
+      "kind": "sha",
+      "value": "b757521a3c9517335f7d6f6a1ad7990f41db3a27"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15379"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4321,
+  "ended_at": 1796507062,
+  "exit_code": 0,
+  "heartbeat_at": 1796507062,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15379-1796502741-p3994525-e9baa5f7",
+  "lease_until": 1796543662,
+  "pid": 3994525,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796502741,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15379",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15379"
+}
