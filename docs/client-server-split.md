@@ -112,8 +112,9 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
-  by a per-request `Auth` provider of whichever HTTPX fork the INSTALLED fastmcp
-  validates against — `httpx2` on fastmcp 4, `httpx` on fastmcp 3 — never
+  by a per-request `Auth` provider of the fork the installed HTTPX library provides
+  (`httpx2` on fastmcp 4, `httpx` on fastmcp 3), VERIFIED against the fork the
+  installed fastmcp's transport binds and refused on a mismatch — never
   `BearerAuth`, which CAPTURES the string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:
@@ -125,9 +126,11 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) — not an attribute of the
   `mcp` package itself — still carries the version `mcp` 1.30 speaks, so a 3.x client
   negotiates with a 4.x server.
-  `mcp_client.py` is SHARED with this dist, so its `Auth` base and its
-  `client_info` are chosen for the INSTALLED fastmcp and `_client()` refuses a
-  pairing it cannot satisfy.
+  `mcp_client.py` is SHARED with this dist: its `Auth` base comes from the
+  INSTALLED `httpx2` (falling back to `httpx`), `_client()` VERIFIES it against the
+  fork the installed fastmcp's transport binds and refuses a pairing it cannot
+  satisfy, and `client_info` is an unconditional `Implementation` — NOT a choice
+  made for the installed fastmcp.
 - `httpx>=0.27` is declared directly for `mcp_bridge.py`'s own `httpx.Client`
   (its stdio→HTTP forwarding) — NOT as a transport floor: the transport library is
   whatever `fastmcp-slim[client]` ships (`httpx2` on fastmcp 4).
@@ -164,8 +167,11 @@ pattern).** Both dists carry the same version number at release
   (`src/mcp/shared/version.py`, `src/mcp/types.py`; read from the published sdist,
   since 1.30 is not installed in this tree), so a 3.x client negotiates with a 4.x
   server. What keeps the two honest is `mcp_client.py` — a module SHARED with the
-  client dist — choosing its `Auth` base and its `client_info` for the INSTALLED
-  fastmcp and refusing a pairing it cannot satisfy. The version is DECLARED once, in
+  client dist — deriving its `Auth` base from the installed `httpx2` (falling back
+  to `httpx`), VERIFYING that base against the fork the installed fastmcp's
+  transport binds, and refusing a pairing it cannot satisfy; `client_info` is an
+  unconditional `Implementation`, never a choice made for the installed fastmcp.
+  The version is DECLARED once, in
   each dist's `pyproject.toml`; the root's derived `uv.lock` / `requirements.txt`
   mirror it and are not a second declaration. `multi-ecosystem-groups` was evaluated as the way to
   make a cross-ecosystem bump structural and **deliberately NOT adopted** (#15307,
