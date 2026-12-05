@@ -581,7 +581,7 @@ def _stated_pair_defects(
     captured version against the live one — never a prefix, a suffix or a
     substring.
     """
-    if client_version == server_version:
+    if _same_version(client_version, server_version):
         # Still grade the prose half: the close deletes the window wording with the
         # entry, but not necessarily this number.
         return _stale_prose_defects(client_version, texts)
@@ -624,7 +624,7 @@ def _pypi_literal_defects(text: str) -> list[str]:
     it. It is a predicate rather than an inline assert so the non-vacuity test can
     grade it: an arm a lane can delete to clear its own red certifies nothing.
     """
-    found = sorted({match.group(0) for match in _PYPI_PIN_MENTION.finditer(text)})
+    found = _pin_mentions(text)
     if not found:
         return []
     return [
@@ -657,7 +657,11 @@ def _pin_defects(
     )
     pair = (client_version, server_version)
     defects: list[str] = []
-    if client_version == server_version:
+    # ONE decision about which state this is, through the same comparison every arm
+    # uses: comparing the texts would call `3.4.10-1` / `3.4.10.post1` a divergence
+    # and send a lane for a _DECLARED_DESYNCS entry the DEAD check could never retire.
+    same = _same_version(client_version, server_version)
+    if same:
         if table:
             defects.append(
                 f"DEAD _DECLARED_DESYNCS ENTRY: client "
@@ -683,7 +687,7 @@ def _pin_defects(
             stale_pair = sorted(
                 {
                     match.group(0)
-                    for match in _VERSION_LITERAL.finditer(rendered.get(path, ""))
+                    for match in _PIN_MENTION.finditer(rendered.get(path, ""))
                     if not _same_version(match.group("version"), client_version)
                 }
             )
@@ -734,7 +738,7 @@ def _pin_defects(
                     "no separate closer is a standing permission (an allowlist), "
                     "not a window."
                 )
-    defects.extend(_window_wording_defects(client_version != server_version, rendered))
+    defects.extend(_window_wording_defects(not same, rendered))
     defects.extend(_stated_pair_defects(client_version, server_version, rendered))
     return defects
 
@@ -761,11 +765,23 @@ _PROSE_PIN = re.compile(
     rf"this\s+file\s+(?P<version>{_VERSION_TOKEN})", re.IGNORECASE
 )
 
+def _pin_mentions(text: str) -> list[str]:
+    """Every restated pin in `text`, in ANY requirement spelling.
+
+    One scanner for the arms that must catch a stale NUMBER — the closed-state
+    pair scan and the PyPI-page scan — so the two cannot disagree about what a
+    restated pin is: an `==`-only scan certified `>=3.4.6` and "pins `fastmcp`
+    at 3.4.6" clean while the wider arm refused them. The PARITY arms keep the
+    `==`-only `_VERSION_LITERAL` on purpose: a parity claim needs an exact pin.
+    """
+    return sorted({match.group(0) for match in _PIN_MENTION.finditer(text)})
+
+
 # The PyPI long description must carry NO version at all, so this scan is WIDER
 # than the `==`-only parity pattern above: `>=3.4.6` / `~=3.4.6` / "pins
 # `fastmcp-slim` at 3.4.6" are the same stale number in another spelling, and a
 # `==`-only scan certified every one of them clean.
-_PYPI_PIN_MENTION = re.compile(
+_PIN_MENTION = re.compile(
     rf"fastmcp(?:-slim)?(?:\[[^\]]*\])?[\s`]*"
     rf"(?:(?:===|==|~=|!=|<=|>=|<|>)\s*|\bat\s+)"
     rf"(?P<version>{_VERSION_TOKEN})",
@@ -1015,7 +1031,39 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
             "STALE PAIR IN" in d
             for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=near_pin)
         ), f"`fastmcp=={alt_spelling}` was read as the reconciled `fastmcp==3.4.10`"
-    # ...and the same spelling must red in the PROSE half (`this file 3.4.10-rc1`).
+    # The closed-state arm must read the SAME scanner as the PyPI arm, or a stale
+    # pin restated in another spelling (`>=`, `at`) grades green after the close.
+    for other_form in (
+        "it still pins `fastmcp-slim` at 3.4.6",
+        "`fastmcp>=3.4.6`",
+        "`fastmcp-slim~=3.4.6`",
+    ):
+        assert any(
+            "STALE PAIR IN" in d
+            for d in _pin_defects(
+                "3.4.10", "3.4.10", declared={}, texts={**closed, DOCS_SPLIT: other_form}
+            )
+        ), f"a closed-window pin restated as {other_form!r} was not graded"
+    # ...while a HISTORICAL citation (a release that predates the coupling) is true
+    # and must stay clean: this arm grades restated PINS, not every number in prose.
+    historical = {
+        **closed,
+        DOCS_SPLIT: "3.3.0, 3.4.6 and 3.4.10 each declare it at their own version",
+    }
+    assert _pin_defects("3.4.10", "3.4.10", declared={}, texts=historical) == [], (
+        "the widened scan reds on a historical citation, which is true prose"
+    )
+    # The STATE decision goes through the same comparison: two spellings of ONE
+    # version is not a divergence, or a lane is sent for an entry the DEAD check
+    # can never retire.
+    assert _pin_defects("3.4.10-1", "3.4.10.post1", declared={}, texts=closed) == [], (
+        "`3.4.10-1` and `3.4.10.post1` are one version, but the guard called it a "
+        "divergence"
+    )
+    assert any(
+        "UNDECLARED" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared={}, texts=closed)
+    ), "the state decision fell through to the clean branch for a real divergence"
     assert any(
         "STALE PROSE PIN" in d
         for d in _pin_defects(
