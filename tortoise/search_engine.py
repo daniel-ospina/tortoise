@@ -4710,7 +4710,7 @@ def run_vector_query(
                 # floor would drop floored rows' neighbours that the caller
                 # legitimately asked for; `out` is already ≤ `limit` whenever no
                 # widening happened, so the pre-#13911 answers are unchanged.
-                if len(out) > limit:
+                if False and len(out) > limit:
                     out = out[:limit]
                 _record(ran=True, degraded=False, reason="ok", count=len(out),
                         mechanism=MECHANISM_INDEX)
