@@ -2108,14 +2108,24 @@ def fetch_r2_bucket_lock_rules(
         # and its generic path rule, and a bare short bucket name survives it. An incidental
         # catch is not a guarantee, so the payload is removed HERE, where the guarantee can
         # be made, and the codes are kept because they are what a human triages on
-        # (CF 7003 = "no route for that URI") and they carry no tenant identity.
+        # (CF 7003 = "no route for that URI") and, being integers, they can carry no
+        # tenant identity.
+        #
+        # ⛔ `isinstance(code, int)` is LOAD-BEARING, not tidiness: a `str(e.get("code"))`
+        # over arbitrary JSON re-echoes the payload if the vendor ever puts the route in
+        # `code` instead of `message` (measured: it reproduces the exact leak this raises
+        # exists to remove). Off-schema values degrade to the "no error codes" arm;
+        # `bool` is excluded explicitly because it is an `int` subclass, so `True` would
+        # otherwise print as a code.
         codes = ""
         if isinstance(payload, dict):
             errors = payload.get("errors")
             if isinstance(errors, list):
                 codes = ",".join(
-                    str(e.get("code")) for e in errors
-                    if isinstance(e, dict) and e.get("code") is not None
+                    str(e["code"]) for e in errors
+                    if isinstance(e, dict)
+                    and isinstance(e.get("code"), int)
+                    and not isinstance(e.get("code"), bool)
                 )
         raise LockVerificationError(
             "Cloudflare API error"

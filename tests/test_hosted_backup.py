@@ -2934,6 +2934,27 @@ def test_fetch_lock_rules_failure_modes(monkeypatch):
         f"the bucket name reached the exception text: {message!r}"
     )
 
+    # ⛔ An OFF-SCHEMA `code` must not become a new echo path. The extraction is
+    # deliberately `isinstance(..., int)`-only: a `str(code)` over arbitrary JSON
+    # re-echoes the payload if the vendor ever puts the route in `code` rather
+    # than `message` — which reproduces the exact leak this raise exists to
+    # remove. Measured: without the int guard this assertion fails.
+    monkeypatch.setattr(
+        hb, "_lock_rules_http_get",
+        lambda url, headers, timeout: {"success": False, "errors": [{
+            "code": f"Could not route to /accounts/{account_id}/r2/buckets/{bucket}/lock",
+            "message": "nested",
+        }]})
+    with pytest.raises(LockVerificationError) as excinfo:
+        fetch_r2_bucket_lock_rules(account_id, "tok", bucket)
+    off_schema = str(excinfo.value)
+    assert account_id not in off_schema and bucket not in off_schema, (
+        f"an off-schema `code` re-echoed the payload: {off_schema!r}"
+    )
+    assert "no error codes in the response" in off_schema, (
+        f"off-schema values must degrade to the stated arm, not vanish silently: {off_schema!r}"
+    )
+
     # unexpected payload shape (result without rules)
     monkeypatch.setattr(
         hb, "_lock_rules_http_get",

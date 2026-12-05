@@ -51407,8 +51407,16 @@ def _lock_status_block(cfg) -> dict | None:
         # #15352: the exception text used to carry the bucket name, the CF account id
         # and the failing route. THIS field's only sink is the internal-key-gated response
         # (the DR driver reads `.storage_error`/`.config_error`/`.last_sweep`, never this
-        # `detail`), so the scrub here is the second layer. The guarantee is upstream:
-        # `hosted_backup.py` no longer raises with Cloudflare's payload at all.
+        # `detail`), so this scrub is defence in depth, NOT the control.
+        #
+        # ⛔ Stated precisely, because the first version of this comment overclaimed it:
+        # `redact_error` is MEASURED to leave `/accounts/<32hex>/r2/buckets/<name>/lock`
+        # byte-identical (`_redact_message`'s three rules — URI userinfo, a closed
+        # file-extension list, `/<...>/{tortoise|data|tmp}` paths — match none of it). What
+        # it actually adds here is a 200-char cap plus the filesystem-path and URI-userinfo
+        # rules. The guarantee for the tenant identifiers is upstream and only upstream:
+        # `hosted_backup.fetch_r2_bucket_lock_rules` no longer raises with Cloudflare's
+        # payload at all.
         out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
@@ -52632,11 +52640,11 @@ async def backups_verify_lock(request: Request):
             str(account_id), cfg.cf_api_token, str(bucket))
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        # #15352: the exception text used to carry the bucket name, the CF account id
-        # and the failing route. THIS field's only sink is the internal-key-gated response
-        # (the DR driver reads `.storage_error`/`.config_error`/`.last_sweep`, never this
-        # `detail`), so the scrub here is the second layer. The guarantee is upstream:
-        # `hosted_backup.py` no longer raises with Cloudflare's payload at all.
+        # #15352: same shape and same reasoning as `_lock_status_block` above — this
+        # scrub is defence in depth (a 200-char cap, filesystem paths, URI userinfo), NOT
+        # a control for the account-id/bucket shape, which it is measured to pass through
+        # unchanged. The guarantee is upstream, in
+        # `hosted_backup.fetch_r2_bucket_lock_rules`.
         out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 

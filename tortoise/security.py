@@ -1658,6 +1658,28 @@ _PUBLICATION_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
     # the very channel an incident is pushed to. Mirrors the bash drivers'
     # ``[0-9]{6,12}:[A-Za-z0-9_-]{30,}`` so the two boundaries agree.
     (re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}"), "<redacted>"),
+    # The R2 endpoint HOST — the Cloudflare account id riding a URL HOST rather
+    # than a query parameter (#15352). This repo DERIVES that host from
+    # ``R2_ACCOUNT_ID`` (``hosted_backup._r2_endpoint_from_env``:
+    # ``https://<account>.r2.cloudflarestorage.com``) and hands it to botocore as
+    # ``endpoint_url``, whose own messages embed it verbatim (``Could not connect
+    # to the endpoint URL: "…"``) and whose wrappers re-raise it into
+    # ``status.storage_error`` — a field
+    # ``.github/scripts/registry-cron.sh`` publishes into a PUBLIC issue body.
+    #
+    # ⛔ Neither the path tier NOR ``redact_error`` covers this — measured: with
+    # ``redact_paths=False`` the account id survives byte-identical, and
+    # ``redact_error`` strips the ``/backups/…`` path around it but leaves the
+    # host. The bash driver's ``redact()`` does remove it, but only incidentally
+    # via its generic ``[A-Za-z0-9+/_.=-]{20,}`` rule — the very kind of
+    # incidental catch this boundary exists to replace. A HOST SHAPE is
+    # deterministic, and being a shape (not a path) it still applies when
+    # ``redact_paths=False``. The optional jurisdiction label is real in CF's
+    # scheme (``<account>.eu.r2.cloudflarestorage.com``).
+    (re.compile(
+        r"\b[0-9a-f]{32}(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com\b",
+        re.IGNORECASE),
+     "<redacted-r2-endpoint>"),
 )
 
 
@@ -1680,8 +1702,9 @@ def redact_for_publication(text: str, *, redact_paths: bool = True) -> str:
          (``backups/<team>/data/…/dump.enc``) and must survive to triage, so
          ``alert_store._body`` passes ``redact_paths=False``. Credential SHAPES
          (vendor tokens, URI userinfo, query params) are scrubbed either way.
-      3. ``_PUBLICATION_SHAPES`` — credential-bearing query parameters and the
-         Telegram bot-token shape (see the note above for what is NOT included).
+      3. ``_PUBLICATION_SHAPES`` — credential-bearing query parameters, the
+         Telegram bot-token shape, and the R2 endpoint host that carries the
+         Cloudflare account id (see the notes above for what is NOT included).
 
     Returns ``str`` always. Unlike ``redact_secrets`` no counts are returned:
     this is a last-line-of-defense scrub over text that is about to leave the

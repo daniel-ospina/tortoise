@@ -416,6 +416,47 @@ class TestDrStatus:
         assert "watcher" not in body
         assert body["telemetry"]["sites"]["degraded_site|subject"] == 1
 
+    def test_status_storage_error_is_published_without_tenant_identity(self, client,
+                                                                      monkeypatch):
+        """#15352: `storage_error` is published into a PUBLIC GitHub issue body.
+
+        One coarse case over the whole boundary, asserting the three things that
+        matter together — the tenant identifiers are gone, the credential is
+        gone, and the diagnostic key PATH survives (the field exists to say which
+        artifact failed, so collapsing it to `***` is the opposite failure).
+
+        The shapes are the REAL ones, not synthetic: this repo derives the R2
+        endpoint from `R2_ACCOUNT_ID` (`hosted_backup._r2_endpoint_from_env`) and
+        hands it to botocore, whose `EndpointConnectionError` embeds the URL, and
+        an R2 download failure can carry a presigned URL in its text.
+        """
+        account = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
+        host = f"https://{account}.r2.cloudflarestorage.com"
+
+        def _broken_storage():
+            raise RuntimeError(
+                "R2 download failed for backups/acme/data/g1/dump.enc: "
+                f'Could not connect to the endpoint URL: "{host}" (presigned: '
+                f'"{host}/backups/acme/data/g1/dump.enc?X-Amz-Signature=deadbeef")'
+            )
+
+        monkeypatch.setattr(ha_mod, "_backup_storage", _broken_storage)
+
+        r = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+
+        assert r.status_code == 200, r.text
+        published = r.json()["storage_error"]
+        assert published, "this test must exercise the degraded return"
+        assert account not in published, (
+            f"the CF account id reached a field published into a public issue: {published!r}"
+        )
+        assert "deadbeef" not in published, (
+            f"the signed-URL credential reached the public field: {published!r}"
+        )
+        assert "backups/acme/data/g1/dump.enc" in published, (
+            f"the artifact key is what a triager restores; it must survive: {published!r}"
+        )
+
     def test_status_surfaces_last_sweep_rollup(self, client, dr_env, mem_storage):
         """#2372: /status surfaces the sweep's per-graph roll-up (totals,
         failures, streaks) from ops/state.json — not just the watcher's
