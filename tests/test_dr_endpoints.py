@@ -517,10 +517,11 @@ class TestDrStatus:
         `.github/scripts/registry-cron.sh:2070` logs the first 600 chars of this
         whole body into a public Actions log
         (`log "raw status: $(redact_truncate "$STATUS" 600)"`), and `lock` is the
-        body's fifth key, so it precedes every large block (`per_team`,
-        `graph_totals`, analytics, telemetry). This asserts the two things the
-        substitution actually buys: the exception CLASS is named, and the message
-        is capped — so a reader can see the failure is a lock-verification one.
+        body's fifth key. This asserts what the substitution buys here: the
+        exception CLASS is named and the diagnostic message survives — so a reader
+        witnessing the log can tell a lock failure from an auth or storage one, and
+        can still see what failed. (The 200-char cap is `redact_error`'s own
+        contract, not this site's; it is not asserted here.)
 
         RED (mutation): revert `detail` to `str(e)` -> the prefix assertion fails.
         """

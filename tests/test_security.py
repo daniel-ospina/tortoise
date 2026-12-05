@@ -304,9 +304,11 @@ class TestRedactForPublication:
             f"https://h/x?X-Amz-Signature=deadbeefdeadbeef1234 key={_FAKE_TOKEN}"
         )
         assert redact_for_publication(once) == once
-        # The R2 endpoint-host shape is the one rule whose replacement could be
-        # re-matched if it ever carried hex back (>32 chars would re-satisfy
-        # `{32}`), so it is pinned here explicitly (#15352).
+        # The R2 endpoint-host shape gets its own explicit pin (#15352): its marker
+        # carries no `[0-9a-f]` run and no host suffix at all, so the rule cannot
+        # re-match its own output — which is exactly the property that makes a
+        # second pass over an already-scrubbed body safe. Pinned under
+        # `redact_paths=False` too, because that is the tier the DR boundary uses.
         host = redact_for_publication(
             "connect "
             f"https://{self._R2_ACCOUNT}.r2.cloudflarestorage.com/b/k failed",

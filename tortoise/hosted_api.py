@@ -51410,14 +51410,21 @@ def _lock_status_block(cfg) -> dict | None:
         #   (1) the internal-key-gated response itself, and
         #   (2) the DR driver's `log "raw status: $(redact_truncate "$STATUS" 600)"`
         #       (`.github/scripts/registry-cron.sh:2070`) — a PUBLIC Actions log on
-        #       this public repo. `lock` is the body's FIFTH key, so it precedes every
-        #       large block (`per_team`, `graph_totals`, analytics, telemetry) and
-        #       `lock.detail` cannot be pushed out of that window by body size.
-        #       Measured on the real endpoint with `config_error`/`storage_error`
-        #       null: body length 835, `"lock"` at char 103, `"detail"` at 188.
-        #       (The offset is body-state dependent — it moves with the length of a
-        #       non-null `storage_error` — so the invariant to rely on is the KEY
-        #       ORDER, not the literal number.)
+        #       this public repo.
+        #
+        # ⛔ HOW FAR (2) ACTUALLY REACHES — stated as measured, because the obvious
+        # version of this sentence was wrong. `lock` is the body's FIFTH key, so it
+        # precedes the large blocks (`per_team`, `graph_totals`, analytics,
+        # telemetry); but `config_error` and `storage_error` precede IT and are
+        # app-controlled and unbounded. Measured on the real endpoint with both null:
+        # body 835, `"lock"` at 103, `"detail"` at 188 — inside the 600-char window.
+        # Measured with a 700-char `storage_error` (the shape a real R2 outage makes,
+        # since the storage reads fail alongside the lock read): body 1569, `"lock"`
+        # at 837, `"detail"` at 922 — OUTSIDE the window entirely. So the field
+        # reaches the public log only when the body ahead of it is small, and the
+        # outage that produces this text is also what pushes it out. The scrub below
+        # is correct either way; the reachability, not the scrub, is what is
+        # conditional.
         #
         # ⛔ And `redact_error` is MEASURED to leave
         # `/accounts/<32hex>/r2/buckets/<name>/lock` byte-identical
