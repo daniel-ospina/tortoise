@@ -225,11 +225,12 @@ the graph.
    window change; the mechanism is §3's deterministic measurement, and this pair is context.
    **Still disclosed, not fixed:** the 40-row cap itself — with more than ~13 point queries in a run,
    even a round-robin share is thinner than the per-claim neighbourhood, and the cap is unchanged by
-   this PR. And as stated above, the fold path never read the render, so nothing here changes a
-   memory decision — the fix restores a prompt input, not a guard. ⛔ Scope: nothing here changes a **FOLD** decision — the
-   FOLD path never read the render. A **SUPERSESSION** is a different matter and IS render-dependent (that
-   is the `supersedes=<id>` sentence above), which is why that direction is disclosed as an exposure
-   rather than claimed harmless.
+   this PR. ⛔ **Scope of what the render fix leaves alone: FOLD and MERGE.** `classify_consolidation`
+   never reads `_render_search_results`, so both are render-independent — verified, not assumed. A
+   **SUPERSESSION** is the exception and IS render-dependent (it is the `supersedes=<id>` sentence
+   above, and the `supersessions` 10 → 4 direction is its evidence), which is why that direction is
+   disclosed as an exposure rather than claimed harmless. The fix restores a prompt input, not a
+   guard — but a prompt input that one memory outcome (retiring a prior point) depends on.
 4. **Cost is bounded per query, not globally.** 40 rows/query instead of 3, and
    `classify_consolidation` scans the whole prior list per candidate claim with no
    `_MAX_PARAPHRASE_CANDIDATES`-style bound on this path. On this ~250-Point graph the per-document ack

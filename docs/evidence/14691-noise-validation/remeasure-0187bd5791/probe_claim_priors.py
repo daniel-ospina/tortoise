@@ -102,8 +102,9 @@ def main() -> int:
             # cycle 3 caught one stage earlier (the kwargs); on this corpus it is
             # inert (byte-identical output) but it must still be the same string.
             q = _sanitise_query_text(_candidate_query_text("point", r["text"]))
-            # The capture leg's EXACT call shape (``_fts_rows``,
-            # extractor_v2.py:2958-3031): include_terminal=False for the point
+            # The capture leg's EXACT call shape (``extractor_v2._fts_rows`` —
+            # cited by symbol, not line: the range drifted twice):
+            # include_terminal=False for the point
             # leg, _record_reads=False, the read-path valid-time selection OFF
             # (#8487\u2192#12297), and this capture's session excluded so the
             # echo drop happens BEFORE the cut.  Any of these missing makes this
