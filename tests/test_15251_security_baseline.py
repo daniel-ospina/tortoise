@@ -784,9 +784,18 @@ done
 [ -n "$out" ] && : > "$out"
 exit 0
 """
+#: ⛔ ENFORCING, not recording. A stub that always exits 0 makes the step's integrity check
+#: unfalsifiable: `sha256sum -c - || true`, or a check line that loses the tarball path, would both
+#: stay green (measured — that is why this is not a `cat`-and-exit-0 stub). This one verifies like
+#: the real thing: the digest must equal `STUB_EXPECT_SHA` and the named file must exist.
 _SHA256SUM_STUB = """#!/usr/bin/env bash
 set -euo pipefail
-cat >> "$STUB_SHA_STDIN"
+line="$(cat)"
+printf '%s\\n' "$line" >> "$STUB_SHA_STDIN"
+sha="${line%% *}"
+path="${line#*  }"
+[ "$sha" = "${STUB_EXPECT_SHA:-}" ] || { echo "sha256sum: digest mismatch" >&2; exit 1; }
+[ -f "$path" ] || { echo "$path: FAILED open or read" >&2; exit 1; }
 exit 0
 """
 #: `tar -xzf <tb> -C <dir> gitleaks` is where the binary appears; emit a runnable stub there so the
@@ -816,7 +825,13 @@ def _install_run_body() -> str:
     return body
 
 
-def _run_install(tmp_path: Path, arch: str) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
+def _run_install(
+    tmp_path: Path,
+    arch: str,
+    *,
+    expect_sha: str = "",
+    env_override: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
     """Execute the install step's own body with `uname -m` stubbed to `arch`.
 
     Returns (process, curl argv, the `sha256sum` stdin line) so a case can assert WHICH asset was
@@ -854,6 +869,8 @@ def _run_install(tmp_path: Path, arch: str) -> tuple[subprocess.CompletedProcess
             "GITHUB_PATH": str(github_path),
             "STUB_CURL_ARGV": str(curl_argv),
             "STUB_SHA_STDIN": str(sha_stdin),
+            "STUB_EXPECT_SHA": expect_sha,
+            **(env_override or {}),
         },
     )
     argv = curl_argv.read_text(encoding="utf-8").splitlines() if curl_argv.exists() else []
@@ -903,7 +920,8 @@ def test_the_install_step_follows_the_runners_architecture(
       * swap the two digest variables                            → the wrong digest is verified
       * drop the `aarch64|arm64` arm                             → the step refuses (case removed)
     """
-    proc, argv, sha_stdin = _run_install(tmp_path, machine)
+    expected = _PUBLISHED_DIGESTS[digest_var]
+    proc, argv, sha_stdin = _run_install(tmp_path, machine, expect_sha=expected)
     combined = f"{proc.stdout}\n{proc.stderr}"
     assert proc.returncode == 0, combined
 
@@ -929,6 +947,34 @@ def test_the_install_step_follows_the_runners_architecture(
     assert expected_digest in sha_stdin, (
         f"on a {machine} runner the step verified against {sha_stdin!r}, not the digest pinned in "
         f"{digest_var} ({expected_digest!r}) — the wrong architecture's binary would be accepted"
+    )
+
+
+def test_the_install_step_fails_when_the_checksum_does_not_match(tmp_path: Path) -> None:
+    """A failed verification must FAIL THE STEP — the check cannot be swallowed.
+
+    ⛔ THIS IS THE HALF A RECORDING STUB CANNOT SEE. Grading which digest is *passed* says nothing
+    about whether the step acts on a mismatch: with a `cat`-and-exit-0 stub, `sha256sum -c - || true`
+    stayed green, i.e. the gate could be disarmed with the whole suite passing (measured). Here the
+    step is run with an env digest that does NOT match the published one, so a real `sha256sum`
+    fails; the assertion is on the STEP's exit code, which is what a `|| true` would hide.
+    """
+    published = _PUBLISHED_DIGESTS["GITLEAKS_SHA256_ARM64"]
+    wrong = "0" * 64
+    proc, _argv, sha_stdin = _run_install(
+        tmp_path,
+        "aarch64",
+        expect_sha=published,
+        env_override={"GITLEAKS_SHA256_ARM64": wrong},
+    )
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    assert proc.returncode != 0, (
+        "the install step exited 0 after verifying a digest that does not match the tarball — the "
+        "checksum result is being discarded, so an unverified binary would be installed as this "
+        f"gate.\n{combined}"
+    )
+    assert wrong in sha_stdin, (
+        f"the step did not verify the digest it was given ({wrong!r}); sha256sum stdin: {sha_stdin!r}"
     )
 
 

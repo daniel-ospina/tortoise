@@ -273,7 +273,8 @@ version: 1
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
 # delta over `origin/main` is ONE member — `set(fast_pool(head)) - set(fast_pool(main))` returns
-# `['tests/test_15251_security_baseline.py']`, this lane's own `core` registration — and the reverse
+# `['test_15251_security_baseline.py']` (bare names — that is what `fast_pool()` returns), this
+# lane's own `core` registration — and the reverse
 # is `[]`. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
 # `tests/test_15147_ep_scenario.py`, the `ep` row an earlier cut of this sentence named, is `main`'s
