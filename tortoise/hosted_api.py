@@ -51418,13 +51418,13 @@ def _lock_status_block(cfg) -> dict | None:
         # telemetry); but `config_error` and `storage_error` precede IT and are
         # app-controlled and unbounded. Measured on the real endpoint with both null:
         # body 835, `"lock"` at 103, `"detail"` at 188 — inside the 600-char window.
-        # Measured with a 700-char `storage_error` (the shape a real R2 outage makes,
-        # since the storage reads fail alongside the lock read): body 1569, `"lock"`
-        # at 837, `"detail"` at 922 — OUTSIDE the window entirely. So the field
-        # reaches the public log only when the body ahead of it is small, and the
-        # outage that produces this text is also what pushes it out. The scrub below
-        # is correct either way; the reachability, not the scrub, is what is
-        # conditional.
+        # Measured with `storage_error` set to exactly 700 chars (the shape a real R2
+        # outage makes, since the storage reads fail alongside the lock read): body
+        # 1533, `"lock"` at 801, `"detail"` at 886 — OUTSIDE the window entirely. So
+        # the field reaches the public log only when the body ahead of it is small,
+        # and the outage that produces this text is also what pushes it out. The
+        # scrub below is correct either way; the reachability, not the scrub, is what
+        # is conditional.
         #
         # ⛔ And `redact_error` is MEASURED to leave
         # `/accounts/<32hex>/r2/buckets/<name>/lock` byte-identical

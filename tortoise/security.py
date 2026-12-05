@@ -1667,12 +1667,17 @@ _PUBLICATION_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
     # ``status.storage_error`` — a field
     # ``.github/scripts/registry-cron.sh`` publishes into a PUBLIC issue body.
     #
-    # ⛔ Neither the path tier NOR ``redact_error`` covers this — measured: with
-    # ``redact_paths=False`` the account id survives byte-identical, and
-    # ``redact_error`` strips the ``/backups/…`` path around it but leaves the
-    # host. The bash driver's ``redact()`` does remove it, but only incidentally
-    # via its generic ``[A-Za-z0-9+/_.=-]{20,}`` rule — the very kind of
-    # incidental catch this boundary exists to replace. A HOST SHAPE is
+    # ⛔ Neither the path tier NOR ``redact_error`` is a control for this — measured:
+    # with ``redact_paths=False`` the account id survives byte-identical, and
+    # ``redact_error`` is incidental in BOTH directions rather than reliably
+    # stripping the path and leaving the host: its path rule starts at the scheme's
+    # ``//`` and is greedy, so when the URL path carries a ``/data/`` (or ``/tmp/``,
+    # ``/tortoise/``) segment — exactly ``backups/<org>/data/<graph>/dump.enc`` — it
+    # eats the HOST too (``https:/***``), and when it does not fire it leaves the
+    # whole URL untouched, host included. The bash driver's ``redact()`` does remove
+    # the account id, but only incidentally via its generic
+    # ``[A-Za-z0-9+/_.=-]{20,}`` rule — the very kind of incidental catch this
+    # boundary exists to replace. A HOST SHAPE is
     # deterministic, and being a shape (not a path) it still applies when
     # ``redact_paths=False``. The optional jurisdiction label is real in CF's
     # scheme (``<account>.eu.r2.cloudflarestorage.com``).

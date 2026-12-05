@@ -305,9 +305,11 @@ class TestRedactForPublication:
         )
         assert redact_for_publication(once) == once
         # The R2 endpoint-host shape gets its own explicit pin (#15352): its marker
-        # carries no `[0-9a-f]` run and no host suffix at all, so the rule cannot
-        # re-match its own output — which is exactly the property that makes a
-        # second pass over an already-scrubbed body safe. Pinned under
+        # carries no THIRTY-TWO-character hex run and no `.r2.cloudflarestorage.com`
+        # suffix, so the rule cannot re-match its own output — which is exactly the
+        # property that makes a second pass over an already-scrubbed body safe.
+        # (The marker does contain short hex-ish fragments — "edac", "ed", "2" — which
+        # is why the width matters and "carries no hex" would be false.) Pinned under
         # `redact_paths=False` too, because that is the tier the DR boundary uses.
         host = redact_for_publication(
             "connect "
