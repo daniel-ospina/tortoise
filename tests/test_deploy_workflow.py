@@ -12346,6 +12346,34 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
         "new key cannot silence the step, add it to the set in the same commit "
         "and say why in the message"
     )
+    # ⛔ AND THE BODY ITSELF (#15312 review round 16). Every dimension above
+    # constrains the step's SHAPE; none constrains what its `run` may execute. So a
+    # deploy placed INSIDE the parity step — above `uv lock --check`, guarded by
+    # `[ -n "$FLY_API_TOKEN" ] && { … }` so it no-ops locally — is neither "above"
+    # the gate (the positional allowlist excludes the gate step by construction)
+    # nor text-visible (the `flyctl deploy` scan only ORDERS steps, and `fly""ctl`
+    # splits the token exactly as rounds 13–15 proved). The image then ships and
+    # the red lands afterwards: the harm this whole guard exists to prevent.
+    #
+    # Per LINE, not whole-body equality, so the tolerated reformats (quoting,
+    # `-v -E` vs `-Ev`, `\`-continuations) keep passing: every executable line must
+    # be one `_PREMISE_PATTERNS` admits, so nothing can ride along with the gate.
+    _joined_body = re.sub(r"\\\n", " ", step.get("run") or "")
+    _stray = [
+        line
+        for line in _joined_body.splitlines()
+        if line.strip()
+        and not line.strip().startswith("#")
+        and not any(re.search(pattern, line) for pattern, _ in _PREMISE_PATTERNS)
+    ]
+    assert not _stray, (
+        f"the `parity` step runs line(s) that are not part of the gate: {_stray} "
+        "— the body is the only unpinned `run` in this job, and any line above "
+        "`diff -u` executes BEFORE the verdict, so a deploy can ship the image the "
+        "gate is about to reject. Every executable line must be one the premise "
+        "patterns admit; if the gate genuinely needs another line, add its pattern "
+        "in the same commit and say why"
+    )
     assert "continue-on-error" not in job, (
         f"the `parity` step's job ({job_name!r}) carries `continue-on-error` — "
         "that silences every step in it, including the parity gate, while all "
