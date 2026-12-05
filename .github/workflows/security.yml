@@ -353,23 +353,6 @@ jobs:
             mv .gitleaksignore "$RUNNER_TEMP/checked-out.gitleaksignore"
           fi
 
-          # ⛔ THE POLICY IS NOT ONLY `.gitleaks.toml`. `gitleaks git` ALSO reads a
-          # `.gitleaksignore` (fingerprints to skip) and, by default, honours an inline
-          # `# gitleaks:allow` comment. Both are policy carriers a change can edit in its own
-          # checkout, so the `.toml` half above closes only one of three doors.
-          # Measured on the pinned binary (8.30.1): a two-commit branch whose second commit adds
-          # `.gitleaksignore` holding the FIRST commit's fingerprint scans rc=0 `no leaks found`
-          # with `--all`-style defaults, and rc=1 on the same range once the file is removed.
-          # The ignore path defaults to `.` = this checkout, so point it somewhere the change
-          # cannot write: $RUNNER_TEMP, holding the BASE's ignore file when it has one.
-          if [ -n "$config_base" ] && git cat-file -e "${config_base}:.gitleaksignore" 2>/dev/null; then
-            git show "${config_base}:.gitleaksignore" > "$RUNNER_TEMP/.gitleaksignore"
-            echo "scanning with the .gitleaksignore at ${config_base} (the policy BEFORE this change)"
-          fi
-          if [ -e .gitleaksignore ]; then
-            mv .gitleaksignore "$RUNNER_TEMP/checked-out.gitleaksignore"
-          fi
-
           # ⛔ THE INLINE FORM NEEDS NO SEPARATE REFUSAL — `--ignore-gitleaks-allow` below already
           # makes it inert, which is the property that matters (the finding still fails the run).
           # A TEXTUAL rule over the added diff lines ("does this commit add a suppression
