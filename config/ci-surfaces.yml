@@ -202,7 +202,7 @@ version: 1
 # row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has measured either, so each `2.0` is the header
 # default and NOT a reading); the reverse direction is `[]` — nothing is retired and no existing
 # weight is re-cut. THOSE TWO rows are the only bin move at this delta: they take `origin/main`'s
-# `seven at 794.4 / five at 794.5` to this head's `nine at 794.8 / three at 794.7`, +0.4 s at the
+# `seven at 794.4 / five at 794.5` to this head's `nine at 794.8 / three at 794.7`, +0.3 s at the
 # slowest bin — the +4.0 s of flat-default weight spread over twelve bins and re-packed, so EVERY
 # shard moves and none is a measurement — with the worst shard staying on the same 27 m watchdog
 # and the headroom ratio unmoved at 2.04. ⛔ `#15316`'S OWN LANDING IS THE STEP BEFORE IT AND IT IS
@@ -214,7 +214,7 @@ version: 1
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
-# are all still `main`'s, so none of them is this delta's — the ONE member named above is.
+# are all still `main`'s, so none of them is this delta's — the TWO members named above are.
 # ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so this tree's emission is re-derived from ITS
 # OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
 # graded sentence above — measured here, not read off another tree — while `six at 793.7 /
@@ -231,12 +231,12 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta moves a bin by +0.2 s and that reading is stated ONCE above. ⛔ THIS CLAUSE IS GRADED BY
+# delta; THIS delta moves a bin by +0.3 s and that reading is stated ONCE above. ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
-# landing named is on both sides now, so none of THEM re-packs a bin here. The ONE member THIS
-# delta adds does, and its re-pack is stated ONCE above; `--emit-push-matrix` on both trees
+# landing named is on both sides now, so none of THEM re-packs a bin here. The TWO members THIS
+# delta adds do, and their re-pack is stated ONCE above; `--emit-push-matrix` on both trees
 # is where that is settled — not restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
@@ -408,7 +408,7 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
-# it is measured as the ONE member pair this delta adds, not as an empty set. (The "three added
+# it is measured as the member PAIR this delta adds, not as an empty set. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it

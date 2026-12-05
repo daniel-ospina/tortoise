@@ -629,7 +629,8 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: echo "constraint in force: ${PIP_CONSTRAINT:-unset}"
+      run: |
+        echo "constraint in force: ${PIP_CONSTRAINT:-unset}"
 """
             },
         )
@@ -1264,3 +1265,122 @@ def test_the_round_nine_false_blocks_stay_fixed(tmp_path, capsys) -> None:
         )
         rc, err = _verdict(root, capsys)
         assert rc == 0, f"legitimate wiring refused ({body!r}):\n{err}"
+
+
+def test_a_local_action_the_gate_cannot_READ_is_refused_not_passed(tmp_path, capsys) -> None:
+    """⛔ "COULD NOT LOOK" IS NOT "NOTHING IS THERE" (#15284, round-26 review P2 — all measured).
+
+    The runtime arm refuses a writer it can SEE. Three shapes made a writer invisible instead, and
+    each exited **0** on a tree whose `PIP_CONSTRAINT` was overridden for the rest of the job:
+
+    * a NESTED composite action — `decoy`'s only step is `- uses: ./.github/actions/inner`, and the
+      `$GITHUB_ENV` write lives in `inner`. GitHub permits an inner `uses:` "defined in the same
+      repository", so this runs in CI; the old walk read one level and stopped.
+    * a local action whose body is not composite (`using: node20` — a `dist/index.js`, or
+      `using: docker`). A static scan cannot read JS or a Dockerfile, and `_MERGING_ACTIONS`'
+      comment promises "Any OTHER local action that writes the variable is a shadow, and is
+      refused" — a body the gate cannot read cannot be cleared against that promise.
+    * a JOB-level `uses:` naming a LOCAL reusable workflow, whose own workflow-scope `env:` sets
+      the variable in a file the gate does not walk.
+
+    BOTH polarities, because the cheap "fix" — refuse any local action, or any job-level `uses:` —
+    would red the COMMITTED tree, which is the false-block twin: it carries seven composite actions
+    and three job-level `uses:` that are all REMOTE pinned workflows. The controls below are those
+    two legitimate shapes, plus a read-only nested composite.
+    """
+    base = """\
+name: fixture
+on: [push]
+env:
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+%s
+"""
+
+    def steps(lines: str) -> str:
+        return "".join(f"      - {line}\n" for line in lines.split("\n"))
+
+    # ---- refused: a nested composite whose INNER step writes the variable -------------------
+    nested_shadow = _tree(
+        tmp_path / "nested_shadow",
+        workflow=base % steps("uses: ./.github/actions/decoy"),
+        extra_files={
+            ".github/actions/decoy/action.yml": (
+                "runs:\n  using: composite\n  steps:\n"
+                "    - uses: ./.github/actions/inner\n"
+            ),
+            ".github/actions/inner/action.yml": (
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n"
+                '      run: echo "PIP_CONSTRAINT=$RUNNER_TEMP/d.txt" >> "$GITHUB_ENV"\n'
+            ),
+        },
+    )
+    _assert_red(nested_shadow, capsys, "writes `PIP_CONSTRAINT` to `$GITHUB_ENV`")
+
+    # ---- refused: a local action whose body is code the scan cannot read --------------------
+    for using, extra in (
+        ("node20", {"main": "dist/index.js"}),
+        ("docker", {"image": "Dockerfile"}),
+    ):
+        body_lines = "".join(f"  {k}: {v}\n" for k, v in extra.items())
+        unreadable = _tree(
+            tmp_path / f"unreadable_{using}",
+            workflow=base % steps("uses: ./.github/actions/opaque"),
+            extra_files={".github/actions/opaque/action.yml": f"runs:\n  using: {using}\n{body_lines}"},
+        )
+        _assert_red(unreadable, capsys, f"`using: {using}`, not `composite`", "unreadable writer")
+
+    # ⛔ `%` BINDS TIGHTER THAN `.replace`, so a `base % steps(...).replace(...)` one-liner edits
+    # the STEPS string (which carries no `jobs:`) and inserts nothing — the arm then measured its own
+    # untouched control. Both callers below build the workflow first, deliberately.
+    plain = base % steps("run: pip install -e .")
+
+    # ---- refused: a job-level LOCAL reusable workflow --------------------------------------
+    local_caller = _tree(
+        tmp_path / "local_caller",
+        workflow=plain.replace(
+            "jobs:\n", "jobs:\n  probe:\n    uses: ./.github/workflows/inner.yml\n"
+        ),
+        extra_files={
+            ".github/workflows/inner.yml": (
+                "on: workflow_call\nenv:\n  PIP_CONSTRAINT: /tmp/decoy.txt\n"
+                "jobs:\n  i:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+            )
+        },
+    )
+    _assert_red(local_caller, capsys, "calls the LOCAL reusable workflow", "the `probe` job")
+
+    # ---- CONTROLS: the same three shapes, in the legitimate form --------------------------
+    reading_inner = _tree(
+        tmp_path / "reading_inner",
+        workflow=base % steps("uses: ./.github/actions/decoy"),
+        extra_files={
+            ".github/actions/decoy/action.yml": (
+                "runs:\n  using: composite\n  steps:\n"
+                "    - uses: ./.github/actions/inner\n"
+            ),
+            ".github/actions/inner/action.yml": (
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n"
+                '      run: |\n        echo "constraint in force: ${PIP_CONSTRAINT:-unset}"\n'
+            ),
+        },
+    )
+    remote_caller = _tree(
+        tmp_path / "remote_caller",
+        workflow=plain.replace(
+            "jobs:\n",
+            "jobs:\n  probe:\n    uses: daniel-ospina/agent-infra/.github/workflows/x.yml@v0.1.3\n",
+        ),
+    )
+    for label, root in (("a read-only nested composite", reading_inner),
+                        ("a REMOTE job-level reusable workflow", remote_caller)):
+        rc, err = _verdict(root, capsys)
+        assert rc == 0, (
+            f"{label} is legitimate and must pass — refusing it is the false-block twin of the "
+            f"fail-open this arm closes (the committed tree carries seven composite actions and "
+            f"three REMOTE job-level `uses:`):\n{err}")
