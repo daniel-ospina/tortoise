@@ -375,7 +375,7 @@ tortoise/log.py:28:    new_events = log.read_after(cursor)
 tortoise/log.py:2555:    def read_after(self, cursor: str | None = None) -> list[dict]:
 tortoise/log.py:2579:        ``read_after(token)`` will return all future events).
 tortoise/change_feed.py:73:The fold sees ONE page — the rows ``read_after(..., limit=limit)`` returned —
-tortoise/webhook_delivery.py:1300:            events = read_after(proj, int(sub.get("cursor") or 0), types=types,
+tortoise/webhook_delivery.py:1319:            events = read_after(proj, int(sub.get("cursor") or 0), types=types,
 tortoise/why_snapshot.py:526:        events = read_after(proj, int(min_cursor), limit=max(1, int(limit)))
 tortoise/sdk.py:13587:        evs = read_after(proj, after_seq, types=types, limit=limit)
 tortoise/sdk.py:13832:                seq = next_seq(proj)
@@ -387,7 +387,7 @@ by a list (`sdk.py:4658-4660`, `#12458` gate 1's verified quote). `GraphEventMet
 `tortoise/` (`rg -n 'GraphEventMeta' tortoise/ | wc -l`; **50** of them spell it `` `:GraphEventMeta` ``), of
 which the allocator is `next_seq`'s `MERGE` at `event_store.py:491` and the carries are
 `capture_watermark:557` / `reestablish_watermark:657`,`:738` / `hosted_backup.py:842`,`:914` /
-`webhook_delivery.py:1052` / `sdk.py:13582` (`first_seq` for the 410).
+`webhook_delivery.py:1071` / `sdk.py:13582` (`first_seq` for the 410).
 
 ### A2.5 The reconciliation
 
@@ -401,7 +401,7 @@ which the allocator is `next_seq`'s `MERGE` at `event_store.py:491` and the carr
 | `journal_event` byte-meter readers | **2** (py) + 1 RPC + 1 migration fn | §A2.3 |
 | `_GRAPH_EVENT_TYPES` members | **11** | `sdk.py:4671` |
 | `event_store` allocator call sites | **1** (`sdk.py:13832`) | §A2.4 (command reproduced there) |
-| `event_store` feed read sites | **3** (`sdk.py:13587`, `webhook_delivery.py:1300`, `why_snapshot.py:526`) | same block |
+| `event_store` feed read sites | **3** (`sdk.py:13587`, `webhook_delivery.py:1319`, `why_snapshot.py:526`) | same block |
 | `GraphEventMeta` mentions in `tortoise/` | **61** (50 spell `` `:GraphEventMeta` ``) | `rg -n 'GraphEventMeta' tortoise/ \| wc -l`, §A2.4 |
 
 **The number that reconciles the shape: the journal has 1 write primitive and 5 replay engines; the record has
