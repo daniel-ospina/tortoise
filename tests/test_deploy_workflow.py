@@ -12268,6 +12268,60 @@ def _run_parity_cmd(
     return proc
 
 
+# ⛔ THE LINE ALLOWLIST FOR THE PARITY STEP'S OWN `run:` BODY (#15312 review
+# round 17, corrected by the #15376 review).
+#
+# `_PREMISE_PATTERNS` answers "is this premise present SOMEWHERE in the body", so
+# several of its members are prefix matches by design — `^\s*uv export …(?:\s|$)`
+# admits any line that merely STARTS with the command. Reusing them per line
+# (round 16) therefore re-opened the class it was meant to close: appending
+# `; [ -n "$FLY_API_TOKEN" ] && fly""ctl deploy … || true` to the gate's OWN export
+# line was admitted, the deploy released the image, and `diff -u` then reded
+# AFTERWARDS — the exact harm the guard exists to prevent.
+#
+# So every pattern is END-anchored, and the bare presence premise is excluded: it
+# describes a command that MAY appear, not a complete line.
+_PARITY_LINE_ALLOWED: tuple[tuple[str, str], ...] = tuple(
+    (pattern if pattern.rstrip().endswith("$") else pattern + r"\s*$", label)
+    for pattern, label in _PREMISE_PATTERNS
+    if label != "uv export --frozen --no-dev --no-editable"
+)
+
+
+def _parity_body_stray_lines(run: str) -> list[str]:
+    r"""Executable lines of a parity `run:` body that are NOT part of the gate.
+
+    The question this answers is "what does BASH execute", so the two shell rules
+    that decide it are modelled here rather than approximated. One implementation,
+    so the guard and its regression test cannot grade by different rules.
+
+    ⛔ COMMENTS ARE DROPPED BEFORE THE CONTINUATION JOIN. Bash ends a comment AT the
+    newline — a `\\` inside a comment does NOT continue it. Joining first (the #15312
+    round-16 cut) meant a `# inputs are cached below \\` line swallowed the NEXT
+    physical line into a `#`-prefixed line, which the comment skip then discarded
+    while bash executed it: measured, a `fly""ctl deploy` on that line released the
+    image and `diff -u` reded afterwards. It is a generic hiding primitive — one
+    `# … \\` per line hides any command — not one spelling of one deploy.
+
+    A trailing `# …` annotation on a gate line is a comment too, and is stripped
+    before grading: bash starts a comment at a `#` beginning a WORD, which is
+    exactly pip's own `_COMMENT_LINE` rule this module already carries. Stripping
+    can only SHORTEN a line, and every pattern is fully anchored, so it can never
+    admit a line the anchoring would refuse — at worst it fails to, loudly.
+    """
+    uncommented = "\n".join(
+        line for line in (run or "").splitlines() if not line.lstrip().startswith("#")
+    )
+    joined = re.sub(r"\\\n", " ", uncommented)
+    stray: list[str] = []
+    for raw in joined.splitlines():
+        marker = _COMMENT_LINE.search(raw)
+        line = (raw[: marker.start()] if marker else raw).strip()
+        if line and not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED):
+            stray.append(line)
+    return stray
+
+
 def _parity_step() -> tuple[dict, str, dict, dict]:
     """The parsed workflow, and the `id: parity` step with its job name and job.
 
@@ -12358,29 +12412,10 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # Per LINE, not whole-body equality, so the tolerated reformats (quoting,
     # `-v -E` vs `-Ev`, `\`-continuations) keep passing: every executable line must
     # be one `_PREMISE_PATTERNS` admits, so nothing can ride along with the gate.
-    _joined_body = re.sub(r"\\\n", " ", step.get("run") or "")
-    # ⛔ FULLY ANCHORED, and the PRESENCE premise is excluded (#15312 review
-    # round 17). `_PREMISE_PATTERNS` answers "is this premise present somewhere in
-    # the body", so several of its members are prefix matches by design — and
-    # reusing them per line re-opened the class: `uv export …` is matched by
-    # `^\s*uv export …(?:\s|$)`, so appending `; [ -n "$FLY_API_TOKEN" ] &&
-    # fly""ctl deploy … || true` to the gate's OWN export line was admitted, the
-    # deploy released the image, and `diff -u` then reded afterwards.
-    # A line allowlist must END-anchor every pattern, and it must not include the
-    # bare presence check, which describes a command that may appear but not a
-    # complete line.
-    _line_allowed = tuple(
-        (pattern if pattern.rstrip().endswith("$") else pattern + r"\s*$", label)
-        for pattern, label in _PREMISE_PATTERNS
-        if label != "uv export --frozen --no-dev --no-editable"
-    )
-    _stray = [
-        line
-        for line in _joined_body.splitlines()
-        if line.strip()
-        and not line.strip().startswith("#")
-        and not any(re.search(pattern, line) for pattern, _ in _line_allowed)
-    ]
+    # The anchoring, the comment rules and the continuation join live in ONE
+    # helper (`_parity_body_stray_lines`) so this assertion and its regression
+    # test cannot grade by different rules (#15376 review).
+    _stray = _parity_body_stray_lines(step.get("run") or "")
     assert not _stray, (
         f"the `parity` step runs line(s) that are not part of the gate: {_stray} "
         "— the body is the only unpinned `run` in this job, and any line above "
@@ -12598,6 +12633,96 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
                 f"step {index} above the parity gate sets {name!r}, which the shell "
                 "sources before the step body runs — a deploy can hide there"
             )
+
+
+def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
+    """The allowlist must answer BASH's question — refusing AND admitting right.
+
+    One test for one behaviour, in both directions, because either half alone is
+    the wrong answer:
+
+    * a bypass ADMITTED ships an image before the verdict — on the export line, the
+      committed line, a line of its own, behind the presence-only premise, or
+      hidden behind a comment ending in a `\\` (the #15376 review's find);
+    * a gate line REFUSED is the false block this file refuses by design — an
+      inline annotation, and the equivalent reformats, must keep passing.
+
+    Pinning this is not ceremony: round 17's bypass was found AFTER a merge, an
+    already-merged guard had no failing test behind the property it claimed, and
+    the shipped body alone grades GREEN under both the broken and the fixed
+    allowlist — so nothing but a mutated body can tell them apart.
+    """
+    _, _, _, step = _parity_step()
+    shipped = step.get("run") or ""
+    assert "diff -u" in shipped and "uv lock --check" in shipped, (
+        "the parity body no longer carries the gate, so this corpus is grading "
+        "nothing (this is a refusal, not a pass)"
+    )
+    deploy = '; fly""ctl deploy --remote-only || true'
+    corpus = [
+        ("shipped body", shipped, False),
+        (
+            "deploy appended to the export line (#15312's post-merge bypass)",
+            shipped.replace(
+                "> /tmp/expected-reqs.txt",
+                "> /tmp/expected-reqs.txt" + deploy,
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy appended to the committed line",
+            shipped.replace(
+                "> /tmp/committed-reqs.txt",
+                "> /tmp/committed-reqs.txt" + deploy,
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy on a line of its own",
+            shipped.replace("uv lock --check", "uv lock --check\nfly""ctl deploy || true", 1),
+            True,
+        ),
+        (
+            "bare presence-only export line (the excluded premise)",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\nuv export --frozen --no-dev --no-editable",
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy hidden behind a comment ending in a backslash",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\n# inputs are cached below \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "inline annotation on a gate line",
+            shipped.replace("uv lock --check", "uv lock --check  # verifies the lock", 1),
+            False,
+        ),
+        (
+            "double-quoted, flags reversed (-E -v) reformat of the grep side",
+            shipped.replace("grep -vE '^#|^\\.$'", 'grep -E -v "^#|^\\.$"'),
+            False,
+        ),
+    ]
+    refused = [
+        label
+        for label, body, must_refuse in corpus
+        if bool(_parity_body_stray_lines(body)) != must_refuse
+    ]
+    assert not refused, (
+        f"line allowlist graded {refused} wrong: a bypass it must refuse is "
+        "admitted (the image ships before `diff -u`), or a gate line it must "
+        "admit is refused (a false block on a correct workflow)"
+    )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:
