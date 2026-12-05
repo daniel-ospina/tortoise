@@ -123,7 +123,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | ⛔ **NOT CANONICAL — corrected 2026-12-05 (§9).** The record holds **0 rows** for it: it is **unbacked legacy**, and a fresh projection of it would be empty. Fate: **dump now; NO retirement path exists in this plan** (§5.4: no row means no tombstone, and a hand drop is forbidden — §9.1 records it as *left standing, not declared*). It must not be declared. |
-| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** No background writer targets it and no live key from this fleet is bound to it — ⚠️ **but one keyless, owner-session verb still replaces it wholesale**, so "not the write target" is true of *writers*, not of effects: `POST /v1/organizations/{org_id}/import` (`hosted_api.import_org`, owner-session only) resolves `organizations.graph_name` verbatim through `org_graph_name` (`backup_sweep.py:1245-1274`) — which §1.1 records as **this** namespace — and runs `_restore_into_temp_verify_swap`, whose flow **deletes the live graph** before copying (`live_g.delete()`, `hosted_backup.py:3738`; the site §3 censuses as "the disaster-recovery swap"). §5.4 states the consequence for the dump. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). ⛔ **AND THE OWNER HAS ALREADY DECIDED THIS ROW'S DISPOSITION — it is not waiting on one:** on **2026-11-02** (`#10175`, first comment) the owner directed that `g_0bcdb207ef7336c3` be **exported to a local file, verified by count, then removed**, and that ruling *"SUPERSEDES the earlier prohibition … for that one graph only"*. Its **export and count-verification are done and verified**; its **journalled delete did not run** — the amendment's own procedure numbers the delete as step 3 and the report as step 4, so naming "steps 1–3" would assert the delete — which is why nothing was deleted and the graph still answered `MATCH (n)` = 21,776 at that time, with the export's path, byte counts and sha256s recorded in `#10175`'s follow-up comment. So read this row as *"the decision exists; this document's tombstone path is not the verb that executes it"* — not as *"a decision is still needed"*. |
+| 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** No background writer targets it and no live key from this fleet is bound to it — ⚠️ **but one keyless, owner-session verb still replaces it wholesale**, so "not the write target" is true of *writers*, not of effects: `POST /v1/organizations/{org_id}/import` (`hosted_api.import_org`, owner-session only) resolves `organizations.graph_name` verbatim through `org_graph_name` (`backup_sweep.py:1245-1274`) — which §1.1 records as **this** namespace — and runs `_restore_into_temp_verify_swap`, whose flow **deletes the live graph** before copying (`live_g.delete()`, `hosted_backup.py:3769`; the site §3 censuses as "the disaster-recovery swap"). §5.4 states the consequence for the dump. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). ⛔ **AND THE OWNER HAS ALREADY DECIDED THIS ROW'S DISPOSITION — it is not waiting on one:** on **2026-11-02** (`#10175`, first comment) the owner directed that `g_0bcdb207ef7336c3` be **exported to a local file, verified by count, then removed**, and that ruling *"SUPERSEDES the earlier prohibition … for that one graph only"*. Its **export and count-verification are done and verified**; its **journalled delete did not run** — the amendment's own procedure numbers the delete as step 3 and the report as step 4, so naming "steps 1–3" would assert the delete — which is why nothing was deleted and the graph still answered `MATCH (n)` = 21,776 at that time, with the export's path, byte counts and sha256s recorded in `#10175`'s follow-up comment. So read this row as *"the decision exists; this document's tombstone path is not the verb that executes it"* — not as *"a decision is still needed"*. |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 non-operator Points / 2,608 operators** (14,182 Point-label total), and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 from `04:01Z` to the last reading, `04:07:52Z`, ≈7 min); the graph the MCP credential in use from this box is bound to (`tt_e7dbea6`; `tk_f397e3f` and `tt_a889230` are bound here too, and `tk_eb30094` is bound to `live-v5`, row 4) | **no** | ⛔ **HELD — not retired by this plan** (owner ruling 2026-11-07, `#11469`; §6's table is the gate): freeze → declare (promote) → revoke its keys may be **prepared**, but that graph's **tombstone and purge do not run** until `#10175` step 5 has — and its **verified dump** is deferred with them because it is the tombstone's *precondition*, **not** because the ruling's terms reach a read-only export (§6's row-3 cell and the Status paragraph say the same; §4 Step 3 gives the mechanism). The fleet's live memory: the only row **observed growing while measured**, which is why it is the noise sample the new architecture is justified against and the loss nobody can reconstruct — though the delete is not irreversible *only* here (row 1 holds data too, and `live-v5` is writable by a live key though its content is unmeasured). ⛔ **And this row's own figures do not reconcile with `#11469`'s reading of the SAME namespace — read §8's row-3 bullet before treating either as this row's content.** |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 **Points** / 1,627 operators from a `section="structure"` → `total` call reported in `#15138` comment `7395722046` (2026-12-03T23:34:17Z) as made from this box (its NODE count was not measured), ⛔ **but which graph that call read is NOT established**: phase 1 credited it to `tk_eb30094`, whose `last_used_at` is **2026-11-17**, 16 days earlier (`census.json` `declared_keys`; the bump is a best-effort write, so a lost one leaves an old stamp), and the same comment's own transcript shows its caller *refused* re-targeting to `live-v5` — while a second comment (`7400896004`) calls the same figures an **in-app** reading (§8). **This PR's probe could not re-read `live-v5` at all**: the credential the probe used is bound to `live-v4` and `#9340` refuses re-targeting (§8) | **no** | **Freeze → revoke its key → verified dump → tombstone → purge.** Test residue by name, but no reading recorded here establishes what it holds, so it cannot be called "empty" — the verified dump is what settles it. |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | `0` **in-app** (comment `7400896004`); the issue **body**'s table has no `acl-verify` row (its one `0.0 MB` is row 4's namespace), and the in-app census gives this namespace `0.0 MB` bytes too (§8). **not measurable from this box** | **not established** (its only datum is `0`) | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
@@ -270,8 +270,8 @@ Points are not a candidate and reaching `acl-verify-20261027` takes `--test-org`
 against this org. That named flag is the step no row would survive. ⛔ And the sharpest of
 these, because it targets a LIVE namespace rather than scratch and carries **no name guard**:
 the fork-free promotion and the disaster-recovery swap in `hosted_backup` call
-`live_g.delete()` (`hosted_backup.py:2993`, whose comment two lines above it (`:2991`) reads
-"Re-delete, then confirm emptiness by reading the graph"; `:3738`, comment at `:3731`: "delete
+`live_g.delete()` (`hosted_backup.py:3024`, whose comment two lines above it (`:3022`) reads
+"Re-delete, then confirm emptiness by reading the graph"; `:3769`, comment at `:3762`: "delete
 live graph then promote the verified temp graph").
 (`projection_eviction_shadow --execute` is the second-closest to this plan, which is why §5
 item 5 exists.)
@@ -310,8 +310,13 @@ retirement rests on.
 #         ⛔ AND THE LABEL PROVES NOTHING BY ITSELF: `manifest.graph_name` is the string the
 #            caller passed, so the discriminating leg is the SOURCE — compare the dump's
 #            counts against the same handle you passed as `proj.g`:
-#              manifest.node_count + manifest.excluded_node_count == db.select_graph("org_{ORG}")
-#                  .query("MATCH (n) RETURN count(n)")
+#              manifest.node_count + manifest.excluded_node_count
+#                  == g.query("MATCH (n) RETURN count(n)")      # `g` = the handle passed as `proj.g`
+#            ⛔ AND `g` IS THE NAMESPACE, NOT THE BARE ORG SPELLING: use the one this dump's
+#            moment names three lines up — `team_{ORG}` before step 2,
+#            `org_{ORG}_g_2b7e4c9d1a6f8035` after it. The bare `org_{ORG}` is §1 row 1's
+#            86 MB namespace with no control-plane row, which `run_backup_sweep` never
+#            targets, so comparing against it can only manufacture a mismatch.
 #            ⛔ BOTH halves — the export EXCLUDES runtime markers (GraphEventMeta/TeamMeta/
 #            EpMeta, and Meta{point_fts_v2,event_fts_v2}), so `node_count` alone is SHORT of
 #            `count(n)` on any graph that has ever taken a write; comparing it alone would
@@ -340,15 +345,15 @@ retirement rests on.
 #       (`backup_sweep.py:1648`) plus `graph_metadata` (`supabase_control.py:4445`, called at
 #       `backup_sweep.py:1302`), so a namespace with NO row has no entry at all.
 #       The by-name copy is `hosted_backup.create_backup(proj, registry, storage,
-#       org_id=ORG, graph_name="org_{ORG}")` (hosted_backup.py:2378) — the same function
+#       org_id=ORG, graph_name="org_{ORG}")` (hosted_backup.py:2409) — the same function
 #       the sweep itself calls (backup_sweep.py:2194). Omitting `graph_id` keeps the
-#       LEGACY FLAT key shape `backups/{ORG}/{ts}_{rnd}/…` (:2308-2318); it encrypts with
+#       LEGACY FLAT key shape `backups/{ORG}/{ts}_{rnd}/…` (:2339-2349); it encrypts with
 #       the configured backup key, writes `manifest.graph_name`, uploads, and reads the
-#       artifact back (`verify_ledger`, :2496). ⛔ NOT `dump_graph` (:549) — a pure export:
+#       artifact back (`verify_ledger`, :2527). ⛔ NOT `dump_graph` (:549) — a pure export:
 #       no upload, no manifest, no encryption, no read-back, and its own counts are
 #       "never the reference for whether the dump is complete" (:810).
 #    ⛔ **AND `graph_name=` IS ONLY A LABEL — `proj.g` IS WHAT GETS READ.** Every byte comes
-#       from `dump_graph(proj.g, graph_name=graph_name)` (:2402), and inside it `graph_name`
+#       from `dump_graph(proj.g, graph_name=graph_name)` (:2433), and inside it `graph_name`
 #       is used solely for error messages and the returned label (:701-803) — no query is
 #       scoped by it. The sweep is self-consistent by construction (`proj =
 #       SimpleNamespace(g=g)` where `g = db.select_graph(graph_name)`, backup_sweep.py:2189,
@@ -684,8 +689,10 @@ and a tombstone **is** available on it.
 ⛔ **What actually keeps the bytes is the purge's ownership guard, not a missing row.**
 `_purge_tombstone` accepts only `org_{tid}_{gid}` or `team_{tid}_{gid}`
 (`backup_sweep.py:4019-4026`), so a **bare org-level** namespace trips it: the namespace is
-RETAINED, the row is stamped `purged_residual`, and Step 5 calls that *"an operator question,
-not a retry"*. So the disposition for row 2 is **dump → step 2 → tombstone → purge, a defined
+RETAINED, the row is stamped `purged_residual`, and Step 5 calls that outcome **expected** —
+*"It is not an anomaly and not a retry"* — reserving *"that is an operator question, not a
+retry"* for a FOREIGN-namespace residual row. So the disposition for row 2 is **dump → step 2 →
+tombstone → purge, a defined
 path that knowingly keeps the bytes** — and it is the row whose **path** the pre-step-2 dump belongs
 to. ⛔ **That order is not interchangeable with §9.4's linear list, and the difference is the
 PREFIX:** taken *before* the promote, row 2's dump is the synthesized **default** entry
@@ -702,7 +709,7 @@ only the capture handler, §4 Step 1) — **but it is necessary, not sufficient*
 reaches the *current default* with **no key at all**: an owner-session
 `POST /v1/organizations/{org_id}/import` resolves `organizations.graph_name` and its
 verify-swap **deletes** the live graph before copying (`live_g.delete()`,
-`hosted_backup.py:3738`). That name is `team_{ORG}` until step 2 and **`live-v4`'s namespace
+`hosted_backup.py:3769`). That name is `team_{ORG}` until step 2 and **`live-v4`'s namespace
 after it** — so ⚠️ **the hazard does not outlive the step, it gets WORSE there: the verb would
 delete the CANONICAL graph.** So the declare and an import must never be interleaved, which is
 an operator-triggered hole in an otherwise keyless boundary, stated here rather than left to
@@ -988,7 +995,7 @@ the key credential, and a session JWT always passes). **No step of §4 below Ste
 is flipped** — not the freeze (Step 1), not the promote (Step 2), not the key revocation (Step 3, which
 needs `keys:manage`), and not a tombstone (Step 4). ⛔ **Step 5 is NOT in that list and this flag does
 not gate it:** `backups_purge` calls `_check_internal(request)` and never resolves
-`get_current_org_session` (`hosted_api.py:52523-52533`), so the purge runs on the operator key with the
+`get_current_org_session` (`hosted_api.py:52557-52567`), so the purge runs on the operator key with the
 switch still `false`.
 
 ⛔ **CORRECTED 2026-12-05 — graph creation is the fifth door and it is NOT behind this flag.** An
