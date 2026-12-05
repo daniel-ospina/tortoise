@@ -364,9 +364,9 @@ _WINDOW_WORDING: dict[Path, str] = {
 #
 #   ("3.4.10", "3.4.6") — #15294 moves the CLIENT to
 #   `fastmcp-slim[client]==3.4.10` while the server's root pin stays
-#   `fastmcp==3.4.6`. The server-side members of the 3.4.10 set are #15281 (root
-#   `fastmcp`) and #15283 (root `fastmcp-slim`); the pair reconciles when they
-#   land.
+#   `fastmcp==3.4.6`. The root-side members of the 3.4.10 set are #15281 and
+#   #15283, which each carry the coupled `fastmcp` / `fastmcp-slim` pair; the
+#   pair reconciles when one of them lands.
 #
 # An entry describes the live pair — it is NOT a standing permission. Once the
 # partner bump lands the pins are equal and the entry is dead, so deleting it is
@@ -482,9 +482,10 @@ def _pin_defects(
                 f"`{SERVER_PROTOCOL_DIST}` are BOTH {client_version}, so this staged "
                 f"rollout is closed and {sorted(table)} describes a window that no "
                 "longer exists. Delete the entry AND the 'staged rollout / one patch "
-                "ahead' wording it describes (this file, "
-                "docs/client-server-split.md §4/§5, client/README.md) in the same "
-                "commit — otherwise the doc keeps asserting a window that has closed."
+                "ahead' STATE clause in this file and in "
+                "docs/client-server-split.md §4 — `client/README.md` carries the RULE "
+                "only, so keep it — otherwise the doc keeps asserting a window that "
+                "has closed."
             )
     else:
         entry = table.get(pair)
@@ -553,9 +554,24 @@ def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
         "PyPI long description, so state the rule and let "
         "docs/client-server-split.md §4 record the live pair."
     )
+    client_pin = _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST)
+    server_pin = _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST)
+    # While the window is OPEN the pair lives in prose, so the prose numbers must
+    # be the live ones: a bump that only appends the new pair to _DECLARED_DESYNCS
+    # would otherwise leave both artifacts stating the previous version, two lines
+    # from the pin, certified by the test added to catch a stale pin.
+    if client_pin != server_pin:
+        for path in _WINDOW_WORDING:
+            stated = path.read_text(encoding="utf-8")
+            for literal in (f"{CLIENT_PROTOCOL_DIST}[client]=={client_pin}", f"{SERVER_PROTOCOL_DIST}=={server_pin}"):
+                assert literal in stated, (
+                    f"{path} states the open window but not the live pair — it "
+                    f"carries no `{literal}`. The pins are {client_pin}/{server_pin}; "
+                    "update the sentence with the bump."
+                )
     defects = _pin_defects(
-        _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST),
-        _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST),
+        client_pin,
+        server_pin,
     )
     assert not defects, "\n".join(defects)
 
