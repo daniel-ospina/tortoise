@@ -51404,7 +51404,14 @@ def _lock_status_block(cfg) -> dict | None:
             cfg.r2_account_id, cfg.cf_api_token, cfg.r2_bucket)
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        out.update({"status": "unverifiable", "detail": str(e)})
+        # #15352: the exception text used to carry the bucket name, the CF account id
+        # and the failing route, and `_check_internal` is NOT the last hop: the DR
+        # driver publishes this field into a PUBLIC GitHub issue
+        # (.github/scripts/registry-cron.sh:180). The account id and bucket are removed
+        # at the SOURCE now (hosted_backup.py raises with CF error codes only), because
+        # neither `redact_error` nor the bash `redact()` strips either one; this scrub
+        # is the second layer, not the fix.
+        out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
 
@@ -52627,7 +52634,14 @@ async def backups_verify_lock(request: Request):
             str(account_id), cfg.cf_api_token, str(bucket))
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        out.update({"status": "unverifiable", "detail": str(e)})
+        # #15352: the exception text used to carry the bucket name, the CF account id
+        # and the failing route, and `_check_internal` is NOT the last hop: the DR
+        # driver publishes this field into a PUBLIC GitHub issue
+        # (.github/scripts/registry-cron.sh:180). The account id and bucket are removed
+        # at the SOURCE now (hosted_backup.py raises with CF error codes only), because
+        # neither `redact_error` nor the bash `redact()` strips either one; this scrub
+        # is the second layer, not the fix.
+        out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
 
@@ -52643,12 +52657,20 @@ async def backups_status(request: Request):
         cfg = load_config()
     except ConfigError as e:
         cfg = None
-        config_error = str(e)
+        # #15352: a ConfigError names the env var it wanted, and often the value
+        # shape it found — and this field is NOT operator-only: the DR driver reads
+        # `/status.config_error` and files it into a PUBLIC GitHub issue
+        # (.github/scripts/registry-cron.sh:180,1874), where a repo-wide secret scan
+        # would then see it. So the boundary is public, and the text is scrubbed for a
+        # public sink. `redact_paths=False` keeps the one field an incident exists to
+        # carry (which key/file failed); the query-string credential rule still applies.
+        config_error = redact_for_publication(str(e), redact_paths=False)
     try:
         storage = _backup_storage()
     except RuntimeError as e:
         return {"enabled": False, "app_time": datetime.now(UTC).isoformat(),
-                "storage_error": str(e), "per_team": {}, "no_teams": False,
+                "storage_error": redact_for_publication(str(e), redact_paths=False),
+                "per_team": {}, "no_teams": False,
                 # #3944: the analytics heartbeat is in-process state and needs
                 # no storage, so it is reported on the DEGRADED path too. An
                 # R2 misconfig must not blind the sink-absence check (the
@@ -52671,7 +52693,7 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # not-yet-written heartbeat is benign, not an error
     except Exception as e:  # R2 hiccup must never 500 /status (live-E2E fix)
-        storage_error = f"heartbeat read: {e}"
+        storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
     # #2372: surface the SWEEP's own run roll-up (ops/state.json — written
     # every run) so an operator sees per-graph totals/failures/streaks, not
     # just the watcher's archive-age tri-state.
@@ -52683,7 +52705,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # sweep never ran yet — benign
     except Exception as e:
-        storage_error = f"{storage_error}; ops-state read: {e}" if storage_error else f"ops-state read: {e}"
+        _sub = f"ops-state read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
     last_sweep = {
         key: sweep_state.get(key)
         for key in ("last_sweep_at", "last_team_count", "graph_totals",
@@ -52717,7 +52740,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # not-yet-written driver heartbeat is benign
     except Exception as e:
-        storage_error = f"{storage_error}; driver-heartbeat read: {e}" if storage_error else f"driver-heartbeat read: {e}"
+        _sub = f"driver-heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
     # #2317: surface the last drill record (ops/drills/last.json — pass/fail
     # + measured restore time vs the committed RTO) so scheduled-restore-drill
     # outcomes are REPORTED, not just logged in the workflow.
@@ -52729,7 +52753,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # no drill ever ran — benign
     except Exception as e:
-        storage_error = f"{storage_error}; drill-record read: {e}" if storage_error else f"drill-record read: {e}"
+        _sub = f"drill-record read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
 
     watcher_age_min = None
     if hb.get("last_poll_at"):
@@ -53166,7 +53191,7 @@ def _drill_execute(
             _drill_record(
                 run=run, status="rejected", org_id=org_id, graph_id=graph_id,
                 backup_key=backup_key, duration_s=time.monotonic() - start,
-                detail={"error": str(e)},
+                detail={"error": redact_for_publication(str(e), redact_paths=False)},
             ),
         )
         raise
@@ -53176,7 +53201,7 @@ def _drill_execute(
             _drill_record(
                 run=run, status="failed", org_id=org_id, graph_id=graph_id,
                 backup_key=backup_key, duration_s=time.monotonic() - start,
-                detail={"error": str(e)},
+                detail={"error": redact_for_publication(str(e), redact_paths=False)},
             ),
         )
         raise

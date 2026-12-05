@@ -2097,8 +2097,26 @@ def fetch_r2_bucket_lock_rules(
         timeout,
     )
     if not isinstance(payload, dict) or not payload.get("success"):
+        # ⛔ NEVER ECHO CLOUDFLARE'S PAYLOAD (#15352). Its error text names the route it
+        # failed on — `/accounts/<account_id>/r2/buckets/<bucket>/lock` — so raising with
+        # it puts the account id and the bucket name into a string that travels to a caller
+        # and, via the DR driver (.github/scripts/registry-cron.sh:180), into a PUBLIC
+        # GitHub issue. Measured: neither `redact_error` nor the bash `redact()` strips a
+        # CF account id or a 16-char bucket name, so redaction downstream cannot be relied
+        # on for this shape. Removing it at the source is the only place it can be
+        # guaranteed. The error CODES are kept because they are what a human triages on
+        # (CF 7003 = "no route for that URI"), and they carry no tenant identity.
+        codes = ""
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            if isinstance(errors, list):
+                codes = ",".join(
+                    str(e.get("code")) for e in errors
+                    if isinstance(e, dict) and e.get("code") is not None
+                )
         raise LockVerificationError(
-            f"Cloudflare API error: {payload.get('errors') if isinstance(payload, dict) else payload}"
+            "Cloudflare API error"
+            + (f" (code(s) {codes})" if codes else " (no error codes in the response)")
         )
     result = payload.get("result") or {}
     rules = result.get("rules") if isinstance(result, dict) else None
