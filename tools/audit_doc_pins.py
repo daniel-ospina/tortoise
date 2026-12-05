@@ -116,8 +116,14 @@ def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[d
     rel = str(path.relative_to(REPO))
     rows: list[dict] = []
 
-    def bind(body: list[ast.stmt], into: dict[str, str]) -> None:
-        """name -> document, for both 'the text' and 'the path' bindings."""
+    # name -> (document, kind) where kind is 'text' when the name holds the document's
+    # CONTENT and 'path' when it merely holds an address the product is handed.
+    # The distinction is the whole difference between a doc pin and a behaviour test:
+    # `agents = AGENTS.read_text(); assert START in agents` grades the document's text,
+    # while `result = select(STORAGE_PATH); assert result["surfaces"] == [...]` hands
+    # the document to the product as INPUT and grades the product's answer. Only the
+    # first is a pin; the second is behaviour that happens to mention a path.
+    def bind(body: list[ast.stmt], into: dict[str, tuple[str, str]]) -> None:
         for stmt in body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
                 targets, value = [stmt.targets[0]], stmt.value
@@ -129,14 +135,16 @@ def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[d
             for sub in ast.walk(value):
                 if isinstance(sub, ast.Call):
                     read = read or _is_text_read(sub, tracked, tracked_set)
+            kind = "text"
             if read is None:
                 read = resolve_document(value, tracked, tracked_set)
+                kind = "path"
             if read:
                 for target in targets:
                     if isinstance(target, ast.Name):
-                        into[target.id] = read
+                        into[target.id] = (read, kind)
 
-    module_bindings: dict[str, str] = {}
+    module_bindings: dict[str, tuple[str, str]] = {}
     bind(tree.body, module_bindings)
 
     for node in ast.walk(tree):
@@ -155,7 +163,11 @@ def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[d
             kind = _constraint(stmt.test)
             if kind is None:
                 continue
-            document = bindings[sorted(referenced)[0]]
+            document, origin = bindings[sorted(referenced)[0]]
+            # A path-only binding is a pin only when the assertion grades the ADDRESS
+            # itself (exists / is_file). Everything else is the product consuming it.
+            if origin == "path" and not kind.startswith("path:"):
+                continue
             rows.append({
                 "file": rel,
                 "line": stmt.lineno,
