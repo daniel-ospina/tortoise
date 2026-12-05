@@ -215,8 +215,7 @@ version: 1
 # returns the verb to `origin/main`'s `seven at 794.4 / five at 794.5` — measured on both trees,
 # which is what makes
 # the re-pack this PR's rather than the base's (the figures are in the graded clause, once).
-# The worst shard sits on the same 27 m
-# watchdog either way.
+# The worst shard sits on the same 27 m watchdog either way.
 # ⛔ THE CLAUSE THAT STOOD HERE SAID THE OPPOSITE ON BOTH POINTS (its "delta is EMPTY", its "the
 # bins are `origin/main`'s own") and was TRUE only while this lane registered no row; at THIS head
 # both points are the other way — the delta IS this lane's one added `core` row and the bins DO
@@ -344,8 +343,7 @@ version: 1
 # tree with the verb rather than carried, which is why
 # they sit ONE STEP BEYOND the partition `origin/main` emits at this head (`seven at 794.4 / five
 # at 794.5`, measured there) — this head's own figures are the graded clause's, restated nowhere —
-# both measured with the verb rather than one of them
-# restated from the other — and the
+# and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's, while the
