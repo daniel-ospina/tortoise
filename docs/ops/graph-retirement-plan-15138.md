@@ -347,7 +347,7 @@ retirement rests on.
 #       The by-name copy is `hosted_backup.create_backup(proj, registry, storage,
 #       org_id=ORG, graph_name="org_{ORG}")` (hosted_backup.py:2409) — the same function
 #       the sweep itself calls (backup_sweep.py:2194). Omitting `graph_id` keeps the
-#       LEGACY FLAT key shape `backups/{ORG}/{ts}_{rnd}/…` (:2339-2349); it encrypts with
+#       LEGACY FLAT key shape `backups/{ORG}/{ts}_{rnd}/…` (:2355-2356); it encrypts with
 #       the configured backup key, writes `manifest.graph_name`, uploads, and reads the
 #       artifact back (`verify_ledger`, :2527). ⛔ NOT `dump_graph` (:549) — a pure export:
 #       no upload, no manifest, no encryption, no read-back, and its own counts are
