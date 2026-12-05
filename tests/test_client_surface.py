@@ -359,8 +359,10 @@ SERVER_PROTOCOL_DIST = "fastmcp"
 # `update-types`, so a 3.5.0 window is a MINOR one, and a marker hard-coded to
 # "patch" would refuse the only correct sentence.
 _WINDOW_WORDING: dict[Path, re.Pattern[str]] = {
-    CLIENT_PYPROJECT: re.compile(r"they are one (?:patch|minor|major) APART"),
-    DOCS_SPLIT: re.compile(r"the state this doc is written against"),
+    CLIENT_PYPROJECT: re.compile(
+        r"they are one (?:patch|minor|major) apart", re.IGNORECASE
+    ),
+    DOCS_SPLIT: re.compile(r"the state this doc is written against", re.IGNORECASE),
 }
 
 # A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
@@ -464,6 +466,15 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
     return defects
 
 
+def _pin_literal_re(literal: str) -> re.Pattern[str]:
+    """`literal`, tolerating PEP 508 whitespace around the operator.
+
+    `_VERSION_LITERAL` accepts `fastmcp == 3.4.6`, so this arm must too — a guard
+    that refuses a correctly-respaced paragraph forces its own typography.
+    """
+    return re.compile(re.escape(literal).replace("==", r"\s*==\s*"))
+
+
 def _stated_pair_defects(
     client_version: str, server_version: str, texts: dict[Path, str]
 ) -> list[str]:
@@ -492,7 +503,7 @@ def _stated_pair_defects(
     defects = []
     for path, text in texts.items():
         for literal in required.get(path, (client_literal, server_literal)):
-            if literal not in text:
+            if not _pin_literal_re(literal).search(text):
                 defects.append(
                     f"WINDOW PAIR NOT STATED: the live pins are {client_version}/"
                     f"{server_version}, but {path} carries no `{literal}`. The pair "
@@ -786,6 +797,22 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens(tmp_p
         "STALE PAIR IN" in d
         for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=stale_client)
     ), "a version literal left in the client comment after the window closed was accepted"
+    # A lowercase/uppercase variant of the clause is the same clause: prose casing
+    # is not fixed, and the reds themselves quote the lowercase form.
+    lower = {**closed, CLIENT_PYPROJECT: "# at this commit they are one patch apart"}
+    assert any(
+        "STALE STAGED-ROLLOUT WORDING" in d
+        for d in _pin_defects("3.4.10", "3.4.10", declared={}, texts=lower)
+    ), "a lowercased closed-window clause was accepted"
+    spaced_ok = {
+        **opened,
+        DOCS_SPLIT: opened[DOCS_SPLIT].replace(
+            "`fastmcp-slim[client]==3.4.10`", "`fastmcp-slim[client] == 3.4.10`"
+        ).replace("`fastmcp==3.4.6`", "`fastmcp == 3.4.6`"),
+    }
+    assert _pin_defects("3.4.10", "3.4.6", declared=live_entry, texts=spaced_ok) == [], (
+        "a correctly-respaced pair was refused while the matcher accepts that spacing"
+    )
     # A whitespace-spaced pin is the same literal to PEP 508 and must be seen.
     spaced = {**closed, DOCS_SPLIT: "the server pins `fastmcp == 3.4.6`"}
     assert any(
