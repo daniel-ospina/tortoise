@@ -148,7 +148,7 @@ NOTHING for the `object`-annotated form, whose `result` is `{}` (the `type: obje
 schema — which the table's compressed rendering omits — is the schema's own top level, not
 `result`'s), and (iv) a wrapped result stamps the `_meta` marker
 `{"fastmcp":{"wrap_result":true}}`, where the arms S1 would change stamp **no `_meta`**
-(`fastmcp/tools/base.py:368`; both arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
+(`fastmcp/tools/base.py:548`; both arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
 ⛔ Not a universal "the containers stamp none": `tortoise_graph_overview`'s row-section
 arms already stamp it by hand (`_row_section_envelope`, `mcp_server.py:7806`/`:7842`, #10085),
 so THIS fact's delta is its dict arms plus the other five containers — not the
@@ -414,7 +414,7 @@ Two findings, both load-bearing:
    annotation, so the failure-channel protection the array envelope was retained for is now
    provided independently of the annotation. What remains is the **success** shape: a `-> Any`
    container returning a list ships a bare text block with NO `structuredContent`
-   (fastmcp `base.py:357-369`, the `Any` row), where the door it replaces ships
+   (fastmcp `base.py:537-541`, the `Any` row), where the door it replaces ships
    `{"result": [...]}` — the #10085 defect, verbatim.
 
 ⛔ **Why the doors still do not retire in THIS batch.** §2.1's decision — the union
@@ -448,8 +448,8 @@ Why the alternatives lose:
   name the array arm) and identical cost. Rejected as strictly less precise.
 - **`-> dict`** — no wrap marker at all (so no `result` to declare), and FastMCP's own result
   validation then *refuses* the list arms (measured `ToolError: structured_content must be a
-  dict or None`, raised in `ToolResult.__init__` at `fastmcp/tools/base.py:148`, reached from
-  `convert_result`'s wrap selection at `:365-368`; it is FastMCP's refusal, not the Tortoise
+  dict or None`, raised in `ToolResult.__init__` at `fastmcp/tools/base.py:169`, the check itself
+  at `:201-205`, reached from `convert_result`'s wrap selection at `:543-548`; it is FastMCP's refusal, not the Tortoise
   SDK's). Invalid.
 - **Keep the doors live** — settles nothing; the status quo this lane exists to end.
 - **A second tool per shape** — forbidden by the brief and by #4282's one-container direction.

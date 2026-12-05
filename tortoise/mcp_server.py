@@ -2068,8 +2068,8 @@ async def _check_mcp_op_budget(name: str, org_id: str) -> None:
 #
 # A tool annotated `-> list[dict]` gets FastMCP's wrap envelope: the output
 # schema becomes `{result: <array schema>, required: [result],
-# x-fastmcp-wrap-result: true}` and `Tool._convert_result` writes
-# `structured_content = {"result": <value>}` (fastmcp/tools/base.py:363-369).
+# x-fastmcp-wrap-result: true}` and `Tool.convert_result` writes
+# `structured_content = {"result": <value>}` (fastmcp/tools/base.py:543-548).
 # The envelope is a promise about the SUCCESS shape, and every conforming
 # client enforces it: the TS SDK validates `structuredContent` against the
 # advertised `outputSchema` whenever that field is PRESENT and refuses the
@@ -2219,10 +2219,10 @@ def _violates_wrap_envelope(schema: dict, structured: Any) -> bool:
        which is why the check is driven by ``required`` and not by the
        declared type alone.
 
-    ``structured is None`` is NOT a violation: FastMCP omits the payload when
-    serialization fails (fastmcp/tools/base.py:352-354). Repairing that would
-    mark a possibly-successful call as an error on a shape this defect has no
-    producer for — a different root, deliberately left alone.
+    ``structured is None`` is NOT a violation: FastMCP omits the payload only for
+    a tool with NO output schema; under one, a serialization failure raises
+    `ToolError` (`fastmcp/tools/base.py:519-532`). Repairing that would mark a
+    possibly-successful call as an error on a shape it has no producer for.
     """
     if structured is None:
         return False
@@ -10638,9 +10638,9 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): on v1, a non-validation
-# exception escaping a request handler (demonstrated: ``anyio.BrokenResourceError``
-# when the session's incoming-message stream was already broken) was ALSO answered
+# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception that is
+# neither an ``MCPError`` nor a ``ValidationError``, escaping a request handler
+# (``anyio.BrokenResourceError``, stream already broken) was ALSO answered
 # with this exact ``-32602`` / ``data: ""``, for a perfectly well-formed request --
 # the SDK's own defect, an internal failure reported as INVALID_PARAMS.
 #

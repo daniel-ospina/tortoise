@@ -123,8 +123,10 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   holds: `mcp` 2.3.0's `HANDSHAKE_PROTOCOL_VERSIONS`
   (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) still carries the
   version `mcp` 1.30 speaks, so the two majors negotiate. `mcp_client.py` is
-  SHARED with this dist, so its `Auth` base and its `client_info` are chosen for
-  the INSTALLED fastmcp and `_client()` refuses a pairing it cannot satisfy.
+  SHARED with this dist: its `Auth` base comes from the installed `httpx2`
+  (falling back to `httpx`), `_client()` VERIFIES it against the fork the
+  installed fastmcp's transport binds and refuses a pairing it cannot satisfy,
+  and `client_info` is an unconditional `Implementation`.
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
