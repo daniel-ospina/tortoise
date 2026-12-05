@@ -3096,14 +3096,18 @@ def _assert_every_citation_reads_the_flag(
             f"{artifact}: {fname}:{lo}-{hi} is outside the file ({len(body)} lines)"
         )
         span = "\n".join(body[lo - 1:hi])
-        # The needle is read over NON-COMMENT lines for the shell cite: a comment
-        # that spells the variable is the same shape #15335 is about, and the shell
-        # has no AST to ask for the call — so the comment lines are dropped rather
-        # than the rule (`entrypoint.sh:432` assigns `_flag` from the variable,
-        # `:435` dispatches on it with `case "${_flag,,}"`; neither is a comment).
-        # Python cites take the exact AST answer below instead.
+        # The needle is read over lines that DECIDE something for the shell cite: a
+        # comment that spells the variable is the same shape #15335 is about, and a
+        # diagnostic `echo`/`printf` that prints it decides nothing (round 2 of the
+        # review measured the `echo` inside `_prewarm_embedder` satisfying the
+        # needle). The shell has no AST to ask for the call, so those line kinds are
+        # dropped rather than the rule (`entrypoint.sh:432` assigns `_flag` from the
+        # variable, `:435` dispatches on it with `case "${_flag,,}"`; neither is a
+        # comment or a print). Python cites take the exact AST answer below.
         haystack = span if fname.endswith(".py") else "\n".join(
-            ln for ln in body[lo - 1:hi] if not ln.lstrip().startswith("#")
+            ln for ln in body[lo - 1:hi]
+            if not ln.lstrip().startswith("#")
+            and not re.match(r"\s*(?:echo|printf)\b", ln)
         )
         assert _READER_NEEDLE[fname] in haystack, (
             f"{artifact}: {fname}:{lo}-{hi} is cited as a TORTOISE_EMBEDDER_WARMUP "
@@ -3124,7 +3128,13 @@ def _assert_every_citation_reads_the_flag(
         # can. Python only: `entrypoint.sh` reads the env var into `_flag` and
         # dispatches on it with `case`, so its needle
         # (`TORTOISE_EMBEDDER_WARMUP`) is the right unit there and has no AST; its
-        # comment lines are excluded above, and that is the whole residual.
+        # comment lines AND its `echo`/`printf` lines are excluded above, because a
+        # line that merely REPORTS the variable decides nothing (measured: the
+        # diagnostic `echo` inside `_prewarm_embedder` satisfied the needle,
+        # #15344 round 2). The residual is stated, not hidden: a shell line that
+        # tests the variable for some OTHER purpose still satisfies the needle —
+        # the arm cannot tell read-to-decide from read-to-report without a shell
+        # parser, and no such line is cited today.
         if fname.endswith(".py") and symbol != _READER_NEEDLE[fname]:
             if fname not in call_lines_by_file:
                 call_lines_by_file[fname] = _reader_call_lines(path.read_text())
