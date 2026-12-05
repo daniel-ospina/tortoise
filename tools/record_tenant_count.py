@@ -104,20 +104,19 @@ from __future__ import annotations
 
 import sys
 
-# #5128 (the repo's entry-point contract): refuse a <3.12 interpreter HERE,
-# before the rest of the imports, so a stale local `python3` fails LOUDLY with a
-# remedy instead of with whichever 3.12-only construct happens to trip first.
-# `tests/test_entry_point_python_guard.py` asserts structurally that this guard
-# precedes every other import and behaviourally that it names the floor, the
-# interpreter it got, and the invocation that works.
-if sys.version_info < (3, 12):  # noqa: UP036 -- intentional RUNTIME guard
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import would fail first (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     print(
         f"tools/record_tenant_count.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
         f"`uv run python tools/record_tenant_count.py`",
         file=sys.stderr,
     )
-    raise SystemExit(70)
+    # `EXIT_USAGE` (2), not `EXIT_ERROR` (1): 1 means "the record could not be
+    # read", and an old interpreter is not a read failure. Defined below, so
+    # the literal is spelled here rather than referenced before assignment.
+    raise SystemExit(2)
 
 import argparse
 import contextlib

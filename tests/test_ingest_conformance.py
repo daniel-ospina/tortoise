@@ -6,8 +6,9 @@ tortoise_ingest responses, the tool description must name the gated
 default, and the skill (J8) must carry the operational markers.
 
 Canonical key enumeration (plan §5.5/E2E-6.2, INGEST_CONTRACT §2.2/§3.2):
-  top-level  = {granularity, batch_id, created, deduped, ids, nudges,
-                warnings}  (+ results for granularity="granular")
+  top-level  = {granularity, batch_id, created, deduped, ids, connections,
+                nudges, warnings, relation_declarations}
+                (+ results for granularity="granular")
   created/deduped = {points, entities, sources, connections}
   ids        = {points, entities, sources, connections, refs}
   failure    = {error, code, violations}  (never a results key)
@@ -37,6 +38,11 @@ from tortoise.sdk import TortoiseSDK
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # ── canonical enumeration anchors (INGEST_CONTRACT §2.2/§2.3/§3.2) ────
+# #15163 (`#15144` S5) added the top-level `connections` report, and the SDK
+# was right to: S5 does TWO jobs that fail differently (wire this batch's own
+# story vs. compare it against the stored graph), so the reply carries them as
+# two keys rather than the flat `nudges` list. It is a SIBLING of
+# `created`/`deduped`, which keep the counts — the keys are the report.
 TOP_LEVEL = {"granularity", "batch_id", "created", "deduped", "ids",
              # #15163 ("resolve, connect, prove") added the served connection
              # rollup to BOTH routes and the contract was not amended with it,

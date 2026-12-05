@@ -51538,7 +51538,41 @@ def _lock_status_block(cfg) -> dict | None:
             cfg.r2_account_id, cfg.cf_api_token, cfg.r2_bucket)
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        out.update({"status": "unverifiable", "detail": str(e)})
+        # #15352: the exception text used to carry the bucket name, the CF account id
+        # and the failing route. ⛔ This field has TWO sinks, and the first version of
+        # this comment named only the wrong one:
+        #   (1) the internal-key-gated response itself, and
+        #   (2) the DR driver's `log "raw status: $(redact_truncate "$STATUS" 600)"`
+        #       (`.github/scripts/registry-cron.sh:2070`) — a PUBLIC Actions log on
+        #       this public repo.
+        #
+        # ⛔ HOW FAR (2) ACTUALLY REACHES — stated as measured, because the obvious
+        # version of this sentence was wrong. `lock` is the body's FIFTH key, so it
+        # precedes the large blocks (`per_team`, `graph_totals`, analytics,
+        # telemetry); but `config_error` and `storage_error` precede IT and are
+        # app-controlled and unbounded. Measured on the real endpoint with both null:
+        # body 835, `"lock"` at 103, `"detail"` at 188 — inside the 600-char window.
+        # Measured with `storage_error` set to exactly 700 chars (the shape a real R2
+        # outage makes, since the storage reads fail alongside the lock read): body
+        # 1533, `"lock"` at 801, `"detail"` at 886 — OUTSIDE the window entirely. So
+        # the field reaches the public log only when the body ahead of it is small,
+        # and the outage that produces this text is also what pushes it out. The
+        # scrub below is correct either way; the reachability, not the scrub, is what
+        # is conditional.
+        #
+        # ⛔ And `redact_error` is MEASURED to leave
+        # `/accounts/<32hex>/r2/buckets/<name>/lock` byte-identical
+        # (`_redact_message`'s three rules — URI userinfo, a closed file-extension
+        # list, `/<...>/{tortoise|data|tmp}` paths — match none of it). What it
+        # actually adds here is the exception-CLASS prefix (`"LockVerificationError: "`,
+        # which is what tells a reader witnessing a public log that this is a lock
+        # failure and not an auth or storage one), a 200-char cap, and the
+        # filesystem-path / URI-userinfo rules. The log's own scrub catches the account
+        # id only incidentally, via its generic 20+-char run rule — the very incidental
+        # catch this PR argues is not a guarantee. So this scrub is defence in depth,
+        # NOT the control: the guarantee is upstream and only upstream, in
+        # `hosted_backup.fetch_r2_bucket_lock_rules`.
+        out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
 
@@ -52761,7 +52795,12 @@ async def backups_verify_lock(request: Request):
             str(account_id), cfg.cf_api_token, str(bucket))
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        out.update({"status": "unverifiable", "detail": str(e)})
+        # #15352: same shape and same reasoning as `_lock_status_block` above — this
+        # scrub is defence in depth (a 200-char cap, filesystem paths, URI userinfo), NOT
+        # a control for the account-id/bucket shape, which it is measured to pass through
+        # unchanged. The guarantee is upstream, in
+        # `hosted_backup.fetch_r2_bucket_lock_rules`.
+        out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
 
@@ -52777,12 +52816,24 @@ async def backups_status(request: Request):
         cfg = load_config()
     except ConfigError as e:
         cfg = None
-        config_error = str(e)
+        # #15352: a ConfigError names the env var it wanted, and often the value shape it
+        # found. This field is NOT internal-only: the DR driver reads
+        # `/status.config_error`, scrubs it with its own `redact`, and puts it in the BODY of
+        # a public GitHub issue (`SWEEP_CONFIG_ERROR`, in `.github/scripts/registry-cron.sh`
+        # — its `file_alert`; the Telegram message for that alert carries only the alert
+        # kind and the issue number, not this text). `redact` strips a 32-hex account id only
+        # incidentally, through its generic 20+-character token rule, and leaves a bare short
+        # bucket name, so it is not a guarantee. Hence the scrub HERE, at the boundary the
+        # text is actually published from. `redact_paths=False` keeps the field an incident
+        # exists to carry (which key/file failed); the query-string credential rule and the
+        # vendor-token table still apply.
+        config_error = redact_for_publication(str(e), redact_paths=False)
     try:
         storage = _backup_storage()
     except RuntimeError as e:
         return {"enabled": False, "app_time": datetime.now(UTC).isoformat(),
-                "storage_error": str(e), "per_team": {}, "no_teams": False,
+                "storage_error": redact_for_publication(str(e), redact_paths=False),
+                "per_team": {}, "no_teams": False,
                 # #3944: the analytics heartbeat is in-process state and needs
                 # no storage, so it is reported on the DEGRADED path too. An
                 # R2 misconfig must not blind the sink-absence check (the
@@ -52805,7 +52856,7 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # not-yet-written heartbeat is benign, not an error
     except Exception as e:  # R2 hiccup must never 500 /status (live-E2E fix)
-        storage_error = f"heartbeat read: {e}"
+        storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
     # #2372: surface the SWEEP's own run roll-up (ops/state.json — written
     # every run) so an operator sees per-graph totals/failures/streaks, not
     # just the watcher's archive-age tri-state.
@@ -52817,7 +52868,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # sweep never ran yet — benign
     except Exception as e:
-        storage_error = f"{storage_error}; ops-state read: {e}" if storage_error else f"ops-state read: {e}"
+        _sub = f"ops-state read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
     last_sweep = {
         key: sweep_state.get(key)
         for key in ("last_sweep_at", "last_team_count", "graph_totals",
@@ -52851,7 +52903,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # not-yet-written driver heartbeat is benign
     except Exception as e:
-        storage_error = f"{storage_error}; driver-heartbeat read: {e}" if storage_error else f"driver-heartbeat read: {e}"
+        _sub = f"driver-heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
     # #2317: surface the last drill record (ops/drills/last.json — pass/fail
     # + measured restore time vs the committed RTO) so scheduled-restore-drill
     # outcomes are REPORTED, not just logged in the workflow.
@@ -52863,7 +52916,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # no drill ever ran — benign
     except Exception as e:
-        storage_error = f"{storage_error}; drill-record read: {e}" if storage_error else f"drill-record read: {e}"
+        _sub = f"drill-record read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
 
     watcher_age_min = None
     if hb.get("last_poll_at"):
@@ -52914,6 +52968,16 @@ async def backups_status(request: Request):
             # `last_poll_at` fresh. Published so the DR driver's scope gate can
             # require it instead of trusting a cached classification (#14981).
             "eligible_degraded": watcher_status.get("eligible_degraded"),
+            # #15104 (raised by this change's cycle-3 review): whether the
+            # `departed` keys in `per_team` were CERTIFIED by this poll or
+            # CARRIED from an earlier certified one because this poll's census
+            # could not support a claim. `eligible_degraded` exists for exactly
+            # this "an exclusion derived from a cached classification" hazard,
+            # and a carried population is the same shape — possibly hours old if
+            # the census has been unreadable for a while — so it is published on
+            # the same seam rather than left inferable. The DR driver labels the
+            # population `CONFIRMED` only when `departed_carried` is false.
+            "departed_carried": watcher_status.get("departed_carried"),
         },
         "driver": {"last_heartbeat_at": driver_hb.get("ran_at"), "age_minutes": driver_age_min},
         # #3944: the analytics heartbeat the external DR driver reads to detect
@@ -53290,7 +53354,7 @@ def _drill_execute(
             _drill_record(
                 run=run, status="rejected", org_id=org_id, graph_id=graph_id,
                 backup_key=backup_key, duration_s=time.monotonic() - start,
-                detail={"error": str(e)},
+                detail={"error": redact_for_publication(str(e), redact_paths=False)},
             ),
         )
         raise
@@ -53300,7 +53364,7 @@ def _drill_execute(
             _drill_record(
                 run=run, status="failed", org_id=org_id, graph_id=graph_id,
                 backup_key=backup_key, duration_s=time.monotonic() - start,
-                detail={"error": str(e)},
+                detail={"error": redact_for_publication(str(e), redact_paths=False)},
             ),
         )
         raise

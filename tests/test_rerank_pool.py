@@ -2708,8 +2708,8 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # ``k``, returning ids", and the call passes the same TWO lever flags the
         # capture leg passes (`_record_reads=False`, `_valid_time_rerank=False`)
         # while omitting `_rerank_candidates` — because `_fts_rows` omits it: the
-        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record at
-        # `tortoise/extractor_v2.py:2931`, which `tortoise/sdk.py` cites beside its
+        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record on
+        # `_fts_rows`' `_valid_time_rerank` keyword, which `tortoise/sdk.py` cites beside its
         # `_rerank_candidates` parameter, and #12297's measured recall@3 delta).
         # Opting the probe out would make
         # every M5 figure describe a reader `_fts_rows` does not run — the mirror
@@ -2776,6 +2776,29 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # Out-sinks (`read_status_out`, `_truncation_out`) are instruments, not levers: the
         # `/v1/search` door names them too.
         "tools/read_wave_latency.py": frozenset({"run"}),
+        # ⛔ A MIRROR of `extractor_v2._fts_rows`, on the probe's OWN stated contract:
+        # its docstring says it re-runs "the capture leg's EXACT call shape
+        # (``extractor_v2._fts_rows``)", and the call passes the same TWO lever flags
+        # the capture leg passes (`_record_reads=False`, `_valid_time_rerank=False`)
+        # while omitting `_rerank_candidates` — because `_fts_rows` omits it. The
+        # capture path KEEPS the rerank deliberately (the `OVERRIDES:` record on
+        # `_fts_rows`' own `_valid_time_rerank` keyword — cite it by symbol, as that
+        # record and the probe both do: `extractor_v2.py` drifts with every insertion
+        # above it, and an earlier version of THIS comment already named the wrong
+        # line), so opting this probe out would make its window-recall column a
+        # measurement of a reader the capture leg does not run.
+        # Same ground as `tools/miss_rate_m5.py` above — and, unlike that row and
+        # `tools/window_quality_m2.py`, ⚠️ the ground here is **UNPINNED**: nothing
+        # asserts this probe still passes those two flags and still omits
+        # `_rerank_candidates`, and this census structurally cannot (it passes on
+        # "opts out OR is granted", and adding `_rerank_candidates=False` to the probe
+        # would flip it to the opt-out arm and keep CI GREEN while it measured the
+        # wrong reader). Read this as a grant with its reason stated, not as coverage.
+        # Landed with #13911 only because the file arrived on `main` (c920fdd99e,
+        # #14691 cycle-8) with no grant, and `main`'s own lane had not run this census
+        # since — so the failure-only baseline could not exempt it on any PR.
+        "docs/evidence/14691-noise-validation/remeasure-0187bd5791/probe_claim_priors.py":
+            frozenset({"main"}),
     }
     seen_external: set[str] = set()
     # ⛔ ``docs/runbook`` holds the recorded-baseline diagnostics (gold-rank,

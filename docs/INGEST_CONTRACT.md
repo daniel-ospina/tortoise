@@ -186,13 +186,27 @@ Rules that hold regardless of granularity or policy:
     "sources": ["…"],
     "connections": [
       "01J8…",
-      {"relation": "extractedFrom", "from": "01J8…", "to": "…"}
+      {"relation": "extractedFrom", "from": "01J8…", "to": "…", "deduped": false}
     ],
     "refs": {"pA": "01J8…", "pB": "01J8…", "src1": "…"}
   },
-  "connections": [],
+  "connections": {
+    "stored": {
+      "supports": [],
+      "contradicts": [],
+      "supersedes": {"available": false, "reason": "…"},
+      "checked": {"rows_scanned": 1, "scan_cap": 400, "truncated": false,
+                  "method": "token-overlap over :Point name/content/label",
+                  "inputs": ["entities[0]", "entities[1]", "points[0]", "points[1]"]}
+    },
+    "batch": {"checked": true,
+              "wired": ["pA", "pB", "src1"],
+              "unwired": ["…", "…"], "reason": "…"}
+  },
   "nudges": [],
-  "warnings": [],
+  "warnings": [
+    "point_mediated_route:01J8…->01J8…:IMPL — a plain IMPL/NAND connection between :Point endpoints is operator-mediated (owner ruling 2026-10-13, #8499): an operator-less edge can be neither mitigated nor annotated, and cannot carry the epistemic weighting a Point's relations claim. Reified automatically; pass `reify: true` to make the intent explicit."
+  ],
   "relation_declarations": []
 }
 ```
@@ -226,6 +240,25 @@ Key points:
   ([§3.2](#32-warnings--the-thirteen-keys)).
 - `nudges` is advisory, never enforced; `warnings` names divergences the
   engine noticed (see [§3.2](#32-warnings--the-thirteen-keys)).
+- **`connections`** is S5's report (`#15144`, landed `#15163`), and it is a
+  SIBLING of `created`/`deduped` rather than a fourth section: those two carry
+  the connection COUNTS, this key carries what the connect step actually did.
+  It has exactly two keys because S5 does two jobs that fail differently —
+  `stored` (compare the batch against the stored graph: `supports` /
+  `contradicts` / `supersedes`, each with `checked` coverage so a bounded read
+  cannot read as a complete one) and `batch` (wire this batch's own story:
+  `wired` / `unwired` refs). ⚠️ `wired` / `unwired` name an item by its `ref`
+  when it has one and by its CREATED ID when it does not — §2.1's two entities
+  carry no `ref`, so they appear here as their ids. ⚠️ `checked.rows_scanned`
+  counts the `:Point` rows the scan READ, and the exclusion set covers the
+  batch's own points and entities but not a reified operator it just wrote — so
+  a batch carrying an `IMPL`/`NAND` connection scans its own operator node as
+  one row. The count is a coverage fact, not a claim that a foreign row was
+  compared. `supersedes` is an OBJECT while no detector
+  exists, never an empty list — an empty list would claim "nothing supersedes"
+  about a question nobody asked. ⛔ ADVISORY, NEVER A GATE: nothing in this
+  key refused, blocked or changed what was stored. `nudges` is derived FROM
+  it, so the two can never disagree.
 
 ### 2.3 Both granularities
 
@@ -239,7 +272,18 @@ with its primitive result and a `deduped` flag:
   "batch_id": "01J8…",
   "created": {"points": 1, "entities": 0, "sources": 0, "connections": 0},
   "deduped": {"points": 0, "entities": 0, "sources": 0, "connections": 0},
-  "ids": {"points": ["01J8…"], "entities": [], "sources": [], "connections": [], "refs": {}},
+  "ids": {"points": ["01J8…"], "entities": [], "sources": [], "connections": [],
+          "refs": {"pA": "01J8…"}},
+  "connections": {
+    "stored": {
+      "supports": [], "contradicts": [],
+      "supersedes": {"available": false, "reason": "…"},
+      "checked": {"rows_scanned": 0, "scan_cap": 400, "truncated": false,
+                  "method": "token-overlap over :Point name/content/label",
+                  "inputs": ["points[0]"]}
+    },
+    "batch": {"checked": true, "wired": [], "unwired": ["pA"], "reason": "…"}
+  },
   "nudges": [],
   "warnings": [],
   "relation_declarations": [],
@@ -305,7 +349,7 @@ policy):
 | `created` | `{points, entities, sources, connections}` | Count of newly created items per section. |
 | `deduped` | `{points, entities, sources, connections}` | Count of items that matched an existing node and were adopted instead. |
 | `ids` | `{points[], entities[], sources[], connections[], refs{}}` | The ids/urls the bundle produced or matched, plus the ref table. |
-| `connections` | `[{…}, …]` | The connection rollup this bundle resolved, **as served** (#15163, the "resolve, connect, prove" slice): each entry is the resolved connection with its outcome, so a caller can audit `ids["connections"]` against what the door actually wired without a second read. **Always present** (empty when the bundle carries no connection), so the key set is stable. |
+| `connections` | `{stored, batch}` | The connection rollup this bundle resolved, **as served** (#15163, the "resolve, connect, prove" slice): S5's TWO jobs under two keys — `stored` splits the candidates from the stored graph by the relation they suggest (`supports` / `contradicts` / `supersedes`, each with the `checked` coverage it was measured over) and `batch` carries the `wired` / `unwired` refs of this batch's own story — so a caller can audit `ids["connections"]` against what the door actually wired without a second read. **Always present** (an empty rollup, never an absent key), so the key set is stable. |
 | `nudges` | `[]` | Advisory only, never enforced. |
 | `warnings` | `["<key>:<ids>:<detail>", …]` | Divergences the engine noticed (never fatal). Each entry is a key-prefixed string — the key is the §3.2 closed-set token, then the affected ids, then any context (colon-delimited). A warning key outside the §3.2 table is a divergence. |
 | `relation_declarations` | `[{outcome, predicate, from, to, target, connection, fromId, toId, …}, …]` | **Always present** (empty when nothing was reported, so the key set is stable). The relation-PAIR leg's verdicts for this bundle's connections, rolled up from the connect doors — see [§3.3](#33-relation_declarations--the-relation-pair-legs-report-14263). It is deliberately NOT a §3.2 warning key: that key set is a CLOSED enumeration whose new members must land in the upstream-authored served skill mirror first, while this field is a report the caller branches on. |

@@ -700,15 +700,26 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
     # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
     # message below names, so the floor moves in the same change and the reason is here
-    # rather than inferred from a smaller number. The typed floor is UNMOVED at 16: the
-    # archive removed a union carrier, not a typed one, and a floor that drifts down with
+    # rather than inferred from a smaller number. The typed floor was UNMOVED at THAT
+    # change: it removed a union carrier, not a typed one, and a floor that drifts down with
     # the population it guards stops being a floor.
-    # ⛔ `floor_typed` 16 -> 15 (#15164): `tortoise_ingest` was the LAST typed-envelope MCP
-    # door outside the approved 27, and `#14919` gave it a REST destination, so the door left
-    # BOTH registries — it is archived, not shimmed (`RETIRED_USE_INSTEAD` never named it), and
-    # no retired name is left carrying its envelope. Shrinkage follows a DELIBERATE removal,
-    # which is what this line tracks: the floor sits on the measured value of the population it
-    # guards, and that population is now 15 typed + 1 union.
+    # ⛔ `floor_typed` 16 -> 15 (the `mcp-server-stack` bump, `fastmcp` 3.4.6 -> 4.2.6,
+    # #15311). This is a MEASUREMENT move, not a retirement — nothing left either registry.
+    # 3.4.6 wrapped the RETIRED `tortoise_get_governance` (`-> list`: a bare annotation whose
+    # item type is unknown) and this sweep counted it as a typed array envelope. 4.2.6 emits
+    # NO output schema at all for a bare `list` (`get_tool(...).output_schema is None`), so
+    # that door dropped out of the population while staying in the registry. Measured on ONE
+    # tree, only the library differing:
+    #     fastmcp 3.4.6 -> 16 typed + 1 union   (`tortoise_get_governance` IS the 16th)
+    #     fastmcp 4.2.6 -> 15 typed + 1 union   (its `output_schema` is `None`)
+    # So 15 is this head's real population and the guard still runs over the other fifteen
+    # doors; the one that left is not UNGUARDED — it advertises no schema, so no payload can
+    # violate one, which is why the floor follows rather than the #8482 repair being
+    # re-anchored to a door that has no envelope left to check.
+    # ⛔ Both causes reported for this red BEFORE the measurement above were false and must
+    # not be re-derived from #15384: `tortoise_ingest` was never a carrier (its handler is
+    # `-> dict`, so it never had a wrap envelope), and "16 was never a measurement on any
+    # tree" is falsified by the 3.4.6 row.
     floor_typed, floor_unions = 15, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "

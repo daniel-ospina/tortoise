@@ -405,10 +405,16 @@ reported once, on the full 7-session replay. It has no TUNE/HELD-OUT reading and
 **Arms.** Every criterion is scored on **one corpus, one commit, two arms**, and the arms' complete
 environments are recorded in the evidence log:
 
-- **CONTROL (before):** the selection flags unset — `TORTOISE_VET`, `TORTOISE_VALUE_GATE`,
-  `TORTOISE_CLASSIFY_LATER` and `TORTOISE_S2_DECISION_SEAM` all absent (their default is OFF,
-  `tortoise/extractor_v2.py:88-89`; the fourth is #5087's typed-decision seam, which arms S2.2
-  unconditionally because it IS the arbiter).
+- **CONTROL (before):** the selection flags off — `TORTOISE_VET` and `TORTOISE_CLASSIFY_LATER`
+  **absent**, `TORTOISE_VALUE_GATE` **pinned to `0`**, and `TORTOISE_S2_DECISION_SEAM` absent.
+  They do not share a default and the CONTROL must not pretend they do: `:1217` (`_vet_enabled`) and
+  `:1154` (`_classify_later_enabled`) treat unset as off, but `:1228` (`_value_gate_enabled`) routes
+  to `tortoise/value_gate.py`'s `resolve_enabled`, whose **absent ⇒ ON** default `#10996` requires
+  (`is_truthy("1" if raw is None else raw)`), and `:15605` ORs the result into `vet_enabled` — so
+  leaving `TORTOISE_VALUE_GATE` unset would ARM the S2.2 VET pass and make the CONTROL the
+  treatment (the ⚠️ note in §1.6 above says the same at this head). Absent
+  `TORTOISE_S2_DECISION_SEAM` is #5087's typed-decision seam; setting it arms S2.2 unconditionally
+  because it IS the arbiter.
 - **TREATMENT (after):** the selection arm as the capstone run configures it. Whatever seam the epic
   lands before the run, the two arms' environment dicts **may differ only in keys matching
   `TORTOISE_(VET|VALUE_GATE|CLASSIFY_LATER|S2_DECISION_SEAM|SALIENCE.*|DD_.*|SELECT.*)`**; a
@@ -3657,8 +3663,10 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 ### 10.48 — `#15118`'s core-kind insert in `extractor_v2.py` (`+6`, one hunk at `:703`–`:708`) moves every cite at or above it, and this bundle's `+69` derivation is re-cut `+6` against the tree it merges onto (2026-12-03, `#15118`)
 
 > ⛔ **Superseded for the merged tree by §10.49.** The numbers below are the head §10.48 names.
-> `#14691` (`#15324`) then inserted net `+188` into the SAME file, all of it above old `:9063`, so
-> the whole derivation this entry made moved once more. §10.49 carries the merged tree's numbers;
+> `#14691` (`#15324`) then inserted net `+188` into the SAME file across twelve hunks whose first
+> sits at old `:2971` and whose last ends at old `:9062`, so the whole derivation this entry made
+> moved once more (cumulative: `+1` from old `:2979` through `+188` from old `:9063`). §10.49
+> carries the merged tree's numbers;
 > do not read this entry's as live, and do not treat its `+6` band as a delta you can re-apply.
 
 - **Why it exists.** §10.47 re-derived every live cite against this BRANCH's tree, cut from
@@ -3738,34 +3746,57 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 
 - **Why it exists.** `#14691` (`#15324`, merged as `74cd504f68`, 2026-12-04T21:31:48-05:00) gives the
   claim-prior leg its own window (`_POINT_PRIOR_WINDOW = 40`) and, in the same PR, lands the
-  round-robin point render and the review cycles' disclosure comments. Twelve hunks, every one of
-  them an INSERTION between the carriers this record and its probes print — the first at old
-  `:2971`, the last at old `:9057`–`:9062` — so every live cite at or above them moved, and the
+  round-robin point render and the review cycles' disclosure comments. Twelve hunks. They are
+  **not** all pure insertions — four carry 5 deletions between them: three comment-reflow lines and
+  two code substitutions, each 1-for-1 — the hunk at old `:3466` (`limit=limit` → `limit=leg_limit`)
+  and the hunk at old `:3771` (`search["points"][:40]` → `_round_robin_points(search)`, the
+  round-robin render named above, defined at `:3779`) — which is exactly why numstat reads `193`/−`5`
+  — but none deletes a cite-bearing line, and the first sits at old `:2971`, the last at old
+  `:9057`–`:9062`, so every live cite at or above them moved by that hunk's cumulative net, and the
   bundle's live cites were left on §10.48's numbers. Same class as §10.44–§10.48: an insert moves a
   live-cited file and the cites are not re-derived in the same commit.
 - **The measured shift.** numstat `193`/−`5` (net `+188`). The last hunk is a 6→21 replacement at
   old `:9057`, so the offset is `+173` inside it and **`+188` for every cite at or above old
   `:9063`**. The offset is CUMULATIVE, not one step: the twelve net insertions sum downwards, so
-  **every** cite at or above old `:2971` moved — by `+1` above old `:2971`, `+10` above `:3389`,
-  `+14` above `:3402`, `+17` above `:3418`, `+26` above `:3453`, `+42` above `:3466`, `+43` above
-  `:3561`, `+44` above `:3574`, `+112` above `:3732`, `+173` above `:7194`, and `+188` above
-  `:9057`; nothing below old `:2971` moved. (An earlier cut of this entry said "anything at or
+  **every** cite at or above old `:2971` moved — `+1` from old `:2979`, `+10` from `:3395`, `+14`
+  from `:3408`, `+17` from `:3427`, `+26` from `:3459`, `+42` from `:3479`, `+43` from `:3567`,
+  `+44` from `:3580`, `+112` from `:3738`, `+173` from `:7200`, and `+188` from `:9063`. Each bound
+  is the first old line AFTER that hunk — a hunk's own leading context lines are not a band, which
+  is why this names `:9063` and not the last hunk's start `:9057`. Nothing below old `:2971` moved. (An earlier cut of this entry said "anything at or
   below old `:9056` is untouched", which is false — a cite at old `:6049` moved `+112` to `:6161`,
   and the same cut therefore missed a live cite: `docs/00_index.md`'s `#2684` row still published
   old `:6049-6050`, now two blank lines. Re-derivation caught it; that row is corrected in this
-  same commit.) Measured per cite against this tree:
+  same commit.) Measured per cite against this tree — the CARRIERS a re-deriver re-checks, not an
+  exhaustive pair list (§10.47 is this document's exhaustive form):
   `:11524`→`:11712` (the v2 write gate's statement repair), `:15292`→`:15480` (the entry point),
-  `:15417`→`:15605` (the vet flag), `:15874`→`:16062` and `:15875`→`:16063` (the classify call and
-  the gate it feeds), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
+  `:15417`→`:15605` (the vet flag), `:15874`→`:16062` (the classify call) and `:15875`→`:16063` (the
+  `_apply_classify_kinds` apply of the result — the GATE is `:16058`), `:16706`→`:16894` and `:16716`→`:16904` (the two result blocks),
   `:19194`→`:19382` (the S2 call), `:19247`→`:19435` and `:19248`→`:19436` (the two VET step cites),
-  and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes — the one live cite
-  the first cut of this entry wrongly called untouched).
+  `:16001`→`:16189` and `:16002`→`:16190` (the union VET gate and the `_run_vet_pass` call it wraps),
+  and `A4-PER-LAYER.md`'s two cites into the same file — `:11712` (the kind check) and `:12002` (the
+  `"pointKind": pkind` persist) — the one live carrier §10.48 lists that this sweep had left
+  un-re-derived,
+  and `:6049`→`:6161` (the `#2684` value-free gate `docs/00_index.md` publishes), plus the two
+  probe-docstring cites the same sweep missed and review caught: `:15420`→`:15608`
+  (`_edus_from_conversation`) and `:15386`→`:15574` (`classify_later`) in
+  `probes/capstone_measure.py`.
 - **Scope of this re-derivation.** LIVE cites only. §10's history is deliberately left on the head each
   entry names — `_without_change_history` strips §10 from every live-cite gate, and re-pointing an
   entry's own "original value" would make it describe a different revision than the one it recorded.
   Commit-pinned cites (`… at <sha>`) are likewise untouched: they describe the tree at THAT commit,
   not this one.
-- **What moved: cites and nothing that is a protocol value.** No metric, denominator, threshold,
-  class set, corpus pin, split or salience pin is touched — §1–§9's criterion values and the E4
-  denominator are the ones this record froze.
+- **One §3 correction, recorded rather than silent.** §3's CONTROL bullet claimed the four selection
+  flags are "all absent" because "their default is OFF", citing `extractor_v2.py:88-89`. Both halves
+  were wrong: `:88-89` is module-docstring prose (not a default site), and `TORTOISE_VALUE_GATE`'s
+  shipped default is **ON** since `#10996` — `value_gate.py`'s `resolve_enabled` is
+  `is_truthy("1" if raw is None else raw)` with `None ⇒ ON`, and `extractor_v2.py:15605` ORs it into
+  `vet_enabled`. So the CONTROL as written would have **ARMED the S2.2 VET pass** and been the
+  treatment, not the control. Corrected in place (a description of the arm, not a §3.1 machine-parsed
+  criterion cell, so striking through would only break the reader) to: `TORTOISE_VET` and
+  `TORTOISE_CLASSIFY_LATER` absent, **`TORTOISE_VALUE_GATE=0`**, `TORTOISE_S2_DECISION_SEAM` absent —
+  which is what §1.6's "What the acceptance run arms" already said. Reason: the registered control
+  condition must actually be the control.
+- **What moved: cites, plus that one §3 arm-description correction — and no criterion value.** No
+  metric, denominator, threshold, class set, corpus pin, split or salience pin is touched; §1–§9's
+  criterion values and the E4 denominator are the ones this record froze.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.

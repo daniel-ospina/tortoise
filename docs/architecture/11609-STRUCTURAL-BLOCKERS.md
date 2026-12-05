@@ -106,9 +106,17 @@ derives the wrap from the return annotation (a container may also build the same
 by hand — see the note under the probe table, `_row_section_envelope`).
 Two independent reads agree — the pinned FastMCP source and a live probe.
 
-`fastmcp` is a **pinned dependency**, not vendored (`pyproject.toml:70`, `fastmcp==3.4.10`), so
-this citation is version-scoped and will drift on a bump;
-`.venv/lib/python3.12/site-packages/fastmcp/tools/base.py:357-369`:
+`fastmcp` is a **pinned dependency**, not vendored — the requirement is declared once,
+in the root `pyproject.toml` (`uv.lock` and the generated `requirements.txt` are
+derived from it) — so a line-numbered citation drifts on every bump. Cite the METHOD,
+not the line: `fastmcp.tools.base.Tool.convert_result`. The wrap-selection BLOCK
+quoted below is the same CODE in the 3.x and 4.x sources — only its address moved
+(`:357-369` under fastmcp 3, `:537-549` under 4.2.6) — and the quote drops each
+source's two explanatory comments while adding `# <-` annotations of this note's
+own, so it is NOT byte-identical to either. That address drift is what this note
+exists to stop repeating — ⛔ the METHOD around it is NOT identical either (4.x adds
+the `is_content_result` computation and the prefab passthrough), so cite the method
+and quote the block, never claim the method is unchanged:
 
 ```python
 if self.output_schema is None:            # <- `-> Any` lands here
@@ -136,7 +144,7 @@ Probe (`FastMCP("p").add_tool` + `call_tool`, a fake arm returning a list and a 
 ⛔ The `typing.Any` row is the FastMCP **CONTRACT**, measured on a synthetic tool with an
 `Any` annotation — it is not a claim about each container's body. One of S1's six already
 ships the envelope AND the marker by hand: `tortoise_graph_overview`'s row-section arms go
-through `_row_section_envelope` (`mcp_server.py:7806`, marker at `:7842`, #10085) and
+through `_row_section_envelope` (its `meta={"fastmcp": {"wrap_result": true}}` marker, #10085) and
 return `{"result": […]}` with `_meta={"fastmcp": {"wrap_result": true}}` (measured at
 this head). So for that tool the marker is not a delta, and §1.2's "no envelope in the
 advertised schema" is about the ADVERTISED schema, not an unwrapped body.
@@ -148,9 +156,10 @@ NOTHING for the `object`-annotated form, whose `result` is `{}` (the `type: obje
 schema — which the table's compressed rendering omits — is the schema's own top level, not
 `result`'s), and (iv) a wrapped result stamps the `_meta` marker
 `{"fastmcp":{"wrap_result":true}}`, where the arms S1 would change stamp **no `_meta`**
-(`fastmcp/tools/base.py:368`; both arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
+(`Tool.convert_result`'s `meta=` argument — the same method cited above, not a line; both
+arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
 ⛔ Not a universal "the containers stamp none": `tortoise_graph_overview`'s row-section
-arms already stamp it by hand (`_row_section_envelope`, `mcp_server.py:7806`/`:7842`, #10085),
+arms already stamp it by hand (`_row_section_envelope`, #10085),
 so THIS fact's delta is its dict arms plus the other five containers — not the
 marker itself. (§1.2 qualifies the same way: advertised schema only.)
 A UNION declares `anyOf` and no `type` regardless of its
@@ -414,7 +423,7 @@ Two findings, both load-bearing:
    annotation, so the failure-channel protection the array envelope was retained for is now
    provided independently of the annotation. What remains is the **success** shape: a `-> Any`
    container returning a list ships a bare text block with NO `structuredContent`
-   (fastmcp `base.py:357-369`, the `Any` row), where the door it replaces ships
+   (fastmcp `Tool.convert_result`, the `Any` row), where the door it replaces ships
    `{"result": [...]}` — the #10085 defect, verbatim.
 
 ⛔ **Why the doors still do not retire in THIS batch.** §2.1's decision — the union
@@ -448,9 +457,9 @@ Why the alternatives lose:
   name the array arm) and identical cost. Rejected as strictly less precise.
 - **`-> dict`** — no wrap marker at all (so no `result` to declare), and FastMCP's own result
   validation then *refuses* the list arms (measured `ToolError: structured_content must be a
-  dict or None`, raised in `ToolResult.__init__` at `fastmcp/tools/base.py:148`, reached from
-  `convert_result`'s wrap selection at `:365-368`; it is FastMCP's refusal, not the Tortoise
-  SDK's). Invalid.
+  dict or None`, raised in `ToolResult.__init__` (method, not a line), reached from
+  `convert_result`'s wrap selection (the same method cited above, not a line); it is
+  FastMCP's refusal, not the Tortoise SDK's). Invalid.
 - **Keep the doors live** — settles nothing; the status quo this lane exists to end.
 - **A second tool per shape** — forbidden by the brief and by #4282's one-container direction.
 

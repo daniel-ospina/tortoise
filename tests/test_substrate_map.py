@@ -2147,11 +2147,11 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4667`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38716` and `_file_human_approval`'s `:38758`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4559` is the `# prop named "error"` comment, the prose is at `:4667`;
+    re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`;
     the two `:Document` docstring lines are `:38716` / `:38758` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
@@ -2428,6 +2428,24 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     ("tortoise/sdk.py", 38758, "``:Document`` node).", "`_file_human_approval`'s `:38758`"),
     ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
     ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
+    # ⛔ THE `mcp_server.py` PAIR, added by `#15326` (review round 3, P2). The two
+    # rows above grade this copy's `sdk.py`/`live.py` addresses; the `:Document`
+    # retirement pair beside them was UNGRADED, and that is not a hypothetical: it
+    # was stale at `#15109`, and stale AGAIN at `#15326` (the merges between that
+    # cut and its head moved both anchors by one line, so the pair is `:4560` /
+    # `:4668`). ⛔ #15348's `_violates_wrap_envelope` docstring then inserted 8 lines
+    # above BOTH anchors, moving the pair to `:4568` / `:4676` — re-derived BY
+    # CONTENT at that head, not by adding a constant. Measured, not assumed: reverting
+    # ONLY the docstring's `:4668` back
+    # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
+    # at 64 passed — the exact stale state this commit repairs, green, because
+    # `test_12184_shifted_cites` grades the DOCUMENT's copy and nothing graded
+    # this one. Both statements occur exactly once in this docstring.
+    ("tortoise/mcp_server.py", 4568,
+     '# prop named "error" must not suppress the onboarding observation.',
+     "`mcp_server.py:4568` is the"),
+    ("tortoise/mcp_server.py", 4676, "D10 retires :Document —",
+     "`tortoise/mcp_server.py:4676`"),
 )
 
 
