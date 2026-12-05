@@ -204,7 +204,9 @@ Rules that hold regardless of granularity or policy:
               "unwired": ["…", "…"], "reason": "…"}
   },
   "nudges": [],
-  "warnings": [],
+  "warnings": [
+    "point_mediated_route:01J8…->01J8…:IMPL — a plain IMPL/NAND connection between :Point endpoints is operator-mediated (owner ruling 2026-10-13, #8499): an operator-less edge can be neither mitigated nor annotated, and cannot carry the epistemic weighting a Point's relations claim. Reified automatically; pass `reify: true` to make the intent explicit."
+  ],
   "relation_declarations": []
 }
 ```
