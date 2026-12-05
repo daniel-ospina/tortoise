@@ -157,25 +157,13 @@ tests assert COUNTS and IDS rather than "no error":
   payload MISSING the field pass. It now has no default.
 * ``create_edge``, ``write_question``, ``record_decision`` and ``ingest`` asserted
   only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
-  all-zero counts, so an empty bundle proved nothing. ``write_question`` and
-  ``record_decision`` now assert counts and ids and read the write back through
-  ``tortoise_get_entity``; ``create_edge`` asserts the written edge's relation and
-  both endpoint ids plus the writer's ``created`` verdict. ⛔ ``create_edge`` does
-  NOT read the edge back, and it does not count anything — the edge dict it asserts
-  is constructed from its own arguments (``tortoise/sdk.py``), so what it proves is
-  that the writer ACCEPTED a typed, correctly-directed edge, not that one landed
-  (inherited overstatement, tracked with the other pre-existing rot on `#15354`).
-  ``ingest`` does NOT and cannot assert a receipt: ``#14919`` ARCHIVED the door
-  (`archive/mcp-tools/b13-last-door/`, retired at `#11609`'s 2026-11-12 ruling —
-  removes, not forwards), so its case pins the REFUSAL instead
-  (``test_the_archived_ingest_door_is_REFUSED_not_silently_answered``) — the door
-  is not silently answered and returns no receipt. Its receipt coverage lives on
-  the destination that replaced it, ``POST /v1/graphs/{graph_id}/ingest``
-  (``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``
-  for envelope keys, ``created["points"]`` and the re-send dedup;
-  ``tests/test_ingest_bundle.py::TestReingest::test_gated_draft_reingest_returns_duplicate_no_crash``
-  for ``ids["points"]`` and the read-back). ⛔ Reading "all four" here as current
-  would be the exact misreading this bullet now exists to prevent.
+  all-zero counts, so an empty bundle proved nothing. Three of the four now assert
+  counts and ids, and read the write back; the ``ingest`` case LEFT THIS FILE WITH
+  ITS DOOR — `#14919` / `#15164` ARCHIVED `tortoise_ingest` (removed, not retired
+  forward) once the REST route it needed existed, and what replaced it is measured
+  in ``tests/test_11609_door_retirement.py``
+  (``TestTheDroppedDoorsDestinationIsMeasured``) plus the receipt assertions in
+  ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``.
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
@@ -876,22 +864,6 @@ RETIRED_DRIVEN = (
     "tortoise_list_batches", "tortoise_list_namespaces", "tortoise_diary_read",
     "tortoise_expand_relationships", "tortoise_check_structure",
     "tortoise_calibrate_summary",
-    # ⛔ #15164 ("a REST ingest route for the structured bundle") retired the bare
-    # `tortoise_ingest` door, and this file still drives it. ⚠️ UNLIKE the nine above,
-    # this one is NOT shim-served: it was ARCHIVED outright
-    # (`archive/mcp-tools/b13-last-door/`, destination
-    # `POST /v1/graphs/{graph_id}/ingest`), so it is in neither `_ENTRY_DECLARATIONS`
-    # nor `RETIRED_USE_INSTEAD`, `RETIRED_TOOL_REGISTRY` does not carry it, and there
-    # is no #3883 shim spec to answer it. What a migrating caller actually receives is
-    # `Unknown tool: 'tortoise_ingest'` over the MCP transport — which is why it belongs
-    # here as a recorded REFUSAL, not as shim evidence, and why this file's case pins
-    # that refusal (`test_the_archived_ingest_door_is_REFUSED_not_silently_answered`).
-    # Subtracted BY NAME, exactly as the nine above are, rather than allowed through:
-    # a name that is neither live nor on this list still reds.
-    # Added at #15326 only because the retirement landed on `main` without this row
-    # and no completed `main` run followed it, so #9984's failure-only baseline could
-    # not exempt it on any tests-touching PR (#13768).
-    "tortoise_ingest",
 )
 
 _DRIVEN_BY_TEST = (
@@ -910,15 +882,12 @@ _DRIVEN_BY_TEST = (
     "tortoise_suggest_entry_points", "tortoise_write_question",
     "tortoise_record_decision", "tortoise_link_entities",
     "tortoise_adjust_relationship",
-    # ⛔ `tortoise_ingest` STAYS in this list and keeps its case, but the case no
-    # longer asks for a receipt — #14919 ARCHIVED the door, so it pins the REFUSAL
-    # instead (`test_the_archived_ingest_door_is_REFUSED_not_silently_answered`).
-    # The name is in `RETIRED_DRIVEN` above, whose row carries the mechanism: unlike
-    # the nine shim-served names it is in neither `_ENTRY_DECLARATIONS` nor
-    # `RETIRED_USE_INSTEAD`, so `Unknown tool` is what a caller migrating off it
-    # receives. Receipt coverage moved to the destination,
-    # `POST /v1/graphs/{graph_id}/ingest`.
-    "tortoise_approve_merge", "tortoise_ingest", "tortoise_update_knowledge",
+    # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164): the name was
+    # ARCHIVED, not retired forward, so no #3883 shim answers it and it is neither live
+    # nor in `RETIRED_DRIVEN` — driving it here reddened the accounting gate below on a
+    # name that has no door to drive. Its replacement (the REST ingest route) is measured
+    # in `tests/test_11609_door_retirement.py`.
+    "tortoise_approve_merge", "tortoise_update_knowledge",
     "tortoise_supersede_knowledge", "tortoise_delete_knowledge",
     "tortoise_get_historical_knowledge",
     "tortoise_graph_set_recording", "tortoise_manage_sources",
@@ -1602,39 +1571,6 @@ class TestWritesAreReadableBack:
                                 {"id": out["decision_point_id"],
                                  "type": "point"})
         assert got.get("id") == out["decision_point_id"], got
-
-    def test_the_archived_ingest_door_is_REFUSED_not_silently_answered(self, seeded):
-        """#14919 ARCHIVED `tortoise_ingest`; a caller gets a refusal, not a receipt.
-
-        ⛔ THIS CASE USED TO ASK FOR A RECEIPT (`batch_id`, `created["points"]`
-        and a read-back). It cannot: the door left the product surface
-        (`archive/mcp-tools/b13-last-door/`, #11609's 2026-11-12 ruling — removes,
-        not forwards) and its banner says it is "not served over MCP", so the
-        transport answers `Unknown tool` and the old assertions could never pass
-        again — a red row that only the introduced-failure predicate's exemption
-        kept off the merge rail.
-
-        So the case pins what the retirement means instead: the archived name is
-        NOT silently answered, and it returns no receipt. That is the property
-        worth holding — a resurrected door would put a bundle write back on a
-        surface #11609 removed it from.
-
-        The receipt it used to assert is pinned on the destination that replaced
-        the door: envelope keys + `created["points"]` + the re-send dedup by
-        `tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did`,
-        and `ids["points"]` presence + read-back by
-        `tests/test_ingest_bundle.py::TestReingest::test_gated_draft_reingest_returns_duplicate_no_crash`.
-        """
-        door, _s, _ = seeded
-        bundle = {"points": [{"content": "An ingested capstone point.",
-                               "kind": "statement"}]}
-        status, out = door.call("tortoise_ingest", {"bundle": bundle})
-        assert not (isinstance(out, dict) and out.get("batch_id")), (
-            "the archived door answered with an ingest RECEIPT — #14919 removed it "
-            f"from the surface and it must not be served: {out!r}")
-        assert "Unknown tool" in str(out), (
-            "the archived door must refuse as unknown rather than answer: "
-            f"status={status} out={out!r}")
 
     def test_mine_from_session_files_a_real_item(self, seeded):
         """The raw-TRANSCRIPT arm is stdio-only BY DESIGN; the `items=` arm is
