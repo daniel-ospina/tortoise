@@ -47,9 +47,12 @@ classifiers = [
 # pinned to a different protocol major than the server it talks to is the failure
 # this exact pin exists to prevent. That coupling is REVIEW-enforced, not
 # automated: `.github/dependabot.yml` opens one PR per ecosystem and a `groups`
-# rule cannot span package managers, so #15307 tracks making it structural
-# (`multi-ecosystem-groups`). Do not read this line as a guarantee that a bump
-# arrives paired — read it as the rule a reviewer applies to a lone bump.
+# rule cannot span package managers. `multi-ecosystem-groups` was evaluated for
+# exactly this and NOT adopted (#15307, settled from dependabot-core): in a
+# multi-ecosystem job every dependency OUTSIDE the `patterns` stops being
+# updated at all, which is a worse failure than one manual pairing step. Do not
+# read this line as a guarantee that a bump arrives paired — read it as the rule
+# a reviewer applies to a lone bump.
 # The version literal lives ONCE, in the requirement below — do not restate it
 # here, where no dependency tool ever updates it (the comment used to name 3.4.6
 # and survived the 4.2.6 bump, #15310). `httpx` (v0) is declared directly for

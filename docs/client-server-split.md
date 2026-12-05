@@ -152,8 +152,11 @@ pattern).** Both dists carry the same version number at release
   ecosystem and a lone bump can arrive on its own (this PR's own pair,
   #15310 + #15311, is that shape). Read the rule as the check a reviewer applies
   to a lone bump, not as a mechanical guarantee. The version literal lives once,
-  in each dist's `pyproject.toml`; #15307 tracks making the coupling structural
-  (`multi-ecosystem-groups`) instead of reviewer-enforced.
+  in each dist's `pyproject.toml`. `multi-ecosystem-groups` was evaluated as the
+  way to make the coupling structural and **deliberately NOT adopted** (#15307,
+  settled from dependabot-core rather than from the docs): in a multi-ecosystem
+  job every dependency outside the `patterns` silently stops being updated at
+  all, so the coupling stays reviewer-enforced on purpose.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
   server). **No CI leg COMPARES the two pins** (measured for #15307; the file set
