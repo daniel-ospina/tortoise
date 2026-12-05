@@ -195,7 +195,8 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree with the verb and
-# with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `59d7151a3c85`: the
+# with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main`, which IS this branch's
+# merge base after the rebase (⛔ NO sha is typed in this seat on purpose): the
 # forward difference is `[]` — this delta ADDS no pool member and no `durations` key — and the
 # reverse difference is ELEVEN pool members beside the same ELEVEN `durations` keys: the
 # document-shape pins `#14924` deletes (`test_extractor_v4_citation_rot.py`,
