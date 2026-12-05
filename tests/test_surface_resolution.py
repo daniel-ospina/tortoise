@@ -63,7 +63,7 @@ pending-decision record, not a suppression list.
 
 The reds below are of two KINDS and must not read alike. A GENUINE defect is an
 entry that used to resolve and stopped. The EXPECTED surface change of #4282 is
-the canonical redesign — 98 -> 25 MCP tools and 150 -> 40 SDK methods — which
+the canonical redesign — 98 -> 27 MCP tools and 150 -> 40 SDK methods — which
 rewrites the registry this instrument pins (27 entries today; the 99-entry
 figure below is `_BASELINE_ENTRY_COUNT`, the PRE-#4282 size the shrink is
 measured from, not the registry as it stands) and legitimately leaves entries
@@ -261,7 +261,7 @@ _TARGETS = [(entry, *_resolve(entry)) for entry in TOOL_REGISTRY]
 #    describes anything under it. Re-baselining is not a fix.
 # Investigate the diff; do not assume.
 _BASELINE_ENTRY_COUNT = 99       # the pre-#4282 registry this instrument pins
-_EXPECTED_MCP_TOOLS = 25         # #4282: 98 -> 25
+_EXPECTED_MCP_TOOLS = 27         # #4282: 98 -> 27 (the owner-approved target, docs/product/canonical-mcp-tools.md)
 _EXPECTED_SDK_METHODS = 40       # #4282: 150 -> 40
 _RESHAPE_MIN_ENTRIES = 25        # a defect does not remove a quarter of the surface
 _HOLLOWED_MIN_DEAD = 20          # a large absolute hole / a mass break
@@ -274,7 +274,7 @@ _RENDEZVOUS_NOTE = (
     "\n"
     "  \u26a0\ufe0f IF THIS DIFF LANDS THE #4282 SURFACE REDESIGN, THIS RED IS EXPECTED.\n"
     "  Otherwise it is a GENUINE DEFECT and this note does not excuse it.\n"
-    "  The #4282 redesign lands 25 MCP tools (from 98) and 40 SDK methods (from 150),\n"
+    "  The #4282 redesign lands 27 MCP tools (from 98) and 40 SDK methods (from 150),\n"
     f"  so the pre-#4282 registry of {_BASELINE_ENTRY_COUNT} entries is rewritten and\n"
     "  entries legitimately stop resolving — a RENDEZVOUS, not an instrument fault.\n"
     "    * RETARGET POINT: retarget this instrument at Phase 0.4, when\n"

@@ -182,7 +182,9 @@ A clean install of this package cannot import any engine module.
 version number**, and a client of minor version `X.Y` targets a server of
 the same minor `X.Y` (the MCP tool surface is additive within a minor — the
 server never removes or renames tools mid-minor). Both dists pin the same
-`fastmcp==3.4.10` protocol version. Policy details:
+protocol dependency at the same version — the server `fastmcp==3.4.10`, the
+client `fastmcp-slim[client]==3.4.10`, which is the slim package the `fastmcp`
+meta-package pins exactly. Policy details:
 [docs/client-server-split.md §Version coupling](https://github.com/daniel-ospina/tortoise/blob/main/docs/client-server-split.md).
 
 ## License
