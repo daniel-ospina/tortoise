@@ -1953,9 +1953,11 @@ class TestFastmcpHttpxPairingGuard:
             test fails as a clean DID-NOT-RAISE instead of an `AttributeError`. `sent` and
             `withheld` are read only on the CALL path — credential classification
             (`_classify_failure`'s `_raise_if_credential_was_missing(exc, provider.sent)`
-            and `_mismatch(provider.withheld, …)`), plus the SUCCESS path's `_url()`
-            (`provider.sent.url`) and `_announce_withheld` (`provider.withheld`) — none of
-            which this test reaches, because the guard raises before a client exists.
+            and `_mismatch(provider.withheld, …)`), plus `_url()` (`provider.sent.url`) and
+            `describe_failure` (`provider.sent.key`) on BOTH the success and the FAILURE
+            path (`status()`), plus `_announce_withheld` (`provider.withheld`) after a call
+            that succeeded — none of which this test reaches, because the guard raises
+            before a client exists.
             """
 
             url = "http://127.0.0.1:9/mcp"

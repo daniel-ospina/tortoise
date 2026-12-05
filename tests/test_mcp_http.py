@@ -2323,7 +2323,8 @@ class TestSC5IndexFilesSurface:
     """Epic #900 T7 (#1043) — SC5 structural gate for the new tool surface.
 
     Plan §8.4 S8 row + §6.3: tortoise_index_files joins _QUOTA_GATED
-    (mcp_server.py:329 convention — node/edge-creating tools are quota-gated),
+    (the status-vocabulary convention in ``tortoise.mcp_server`` — node/edge-creating
+    tools are quota-gated; cited by SYMBOL, per this repo's recorded anchor convention),
     http_policy=False enforced (#329 posture), DEPRECATED markers on the two
     legacy tools (MCP tool-description surface), tool count net +1.
     """
@@ -2810,8 +2811,9 @@ class TestToolCallAdmissionBoundary:
         transient: there is no member to name in this arm, and no request-side
         guard can reach it (the envelope IS valid -- the envelope is not what
         failed). Whether the hosted surface can enter this state is not
-        established here; what is established is that the signature has MORE than
-        one request-agnostic producer (arms (b) and (c)), so the module comment
+        established here; what is established is that the signature HAD a second
+        request-agnostic producer on v1 (arm (c)), which mcp 2.3 no longer maps to
+        it — arm (b) is the surviving request-agnostic one — so the module comment
         says so instead of claiming the parameter case is the only one.
 
         The wire form was the SDK's, not ours, and an upstream release that
