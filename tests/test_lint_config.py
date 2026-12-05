@@ -98,9 +98,11 @@ def test_ruff_rule_surface_is_explicit(pyproject: dict) -> None:
         "S303",
         "S304",
         "S305",
-        # web rendering (S201/S702 excluded: flask and mako are not in uv.lock, so
-        # those ids can never fire from this tree)
+        # web rendering — AST-pattern ids, so they fire on the construct with the library
+        # absent (S201/S702/S308 all measured at zero findings in this tree today)
         "S308",
+        "S201",
+        "S702",
         "S701",
         "S704",
     ]

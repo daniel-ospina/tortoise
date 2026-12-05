@@ -429,12 +429,18 @@ select = [
     "S303",  # insecure hash (MD5/SHA1 via a crypto library)
     "S304",  # insecure cipher (DES, ARC2, ARC4, Blowfish)
     "S305",  # insecure cipher mode (ECB)
-    # Web rendering: the hosted dashboard and the docs surfaces. `S701`/`S704` are live
-    # because jinja2 and markupsafe are locked; `S201` (flask) and `S702` (mako) are
-    # deliberately ABSENT — neither library is in `uv.lock`, so ruff can never raise them
-    # from this tree, and an id that cannot fire is the same dead-selection shape as
-    # `S403` above. Add them the day either library lands.
+    # Web rendering: the hosted dashboard and the docs surfaces. All four are AST-pattern
+    # ids, NOT import-resolved ones — ruff raises them on the CONSTRUCT even with the library
+    # absent (measured: `S201` fires on `app.run(debug=True)` with flask uninstalled, `S702`
+    # on a `mako` template string with mako uninstalled, `S308` on `mark_safe` with django
+    # uninstalled). So the operative test is not "is the library locked" but "could a change
+    # here write the construct" — it could, and each is at zero findings today, which is what
+    # makes them guards rather than backlog. They are selected on that basis alone; the
+    # membership does not wait for the dependency, because a guard added in the same change
+    # that introduces the risk is not a guard (`#10423`).
     "S308",  # mark_safe / SafeString on untrusted input
+    "S201",  # flask app run with debug=True — debug console / RCE exposure
+    "S702",  # mako template renders HTML/JS by default — XSS
     "S701",  # jinja2 with autoescape disabled
     "S704",  # unsafe markup use
 ]

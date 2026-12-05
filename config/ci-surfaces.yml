@@ -9147,7 +9147,7 @@ surfaces:
   # The `Scan the change range` step's own `run:` body is EXECUTED under bash with a stub
   # gitleaks, so the false-PASS refusal (an empty or unresolvable range must report a
   # FAILURE, not a green scan that looked at nothing) is graded rather than quoted; and each
-  # of the 22 `S` ids in `pyproject.toml` is probed for exists / not preview-gated / fires on
+  # of the 24 `S` ids in `pyproject.toml` is probed for exists / not preview-gated / fires on
   # a planted violation — the `#10423` dead-selection shape. Both were PR-body claims with no
   # assertion until #15287's review (F2). Hermetic: git + bash + ruff, no DB, no network.
   - test_15251_security_baseline.py
