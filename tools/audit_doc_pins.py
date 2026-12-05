@@ -29,12 +29,27 @@ Usage:
 
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter BEFORE the imports below — a module-level
+# 3.12+-only construct would otherwise fail first, and it would fail with a
+# traceback instead of this message. The gate that enforces this shape is
+# tests/test_entry_point_python_guard.py, not a style rule: the guard was missing
+# when this tool landed, and `tools/audit_doc_pins.py`-only changes are not
+# selected into that test file, so the red would have landed on the next lane
+# that touched `tools/`.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/audit_doc_pins.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/audit_doc_pins.py`"
+    )
+
 import argparse
 import ast
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -107,6 +122,20 @@ def _names_in(node: ast.AST) -> set[str]:
     return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
 
 
+# Names that make an expression a SCRATCH location rather than the repo. A test that
+# writes `tmp_path / "run-report.md"` and then asserts on that file is grading the
+# product's OUTPUT; the basename merely happens to match a tracked document, and
+# binding it to `docs/benchmarks/…/run-report.md` converts real coverage into a
+# deletable "doc pin" — the one failure this audit must never make.
+TEMP_ROOTS = {"tmp_path", "tmpdir", "tmp_path_factory", "tempfile", "mkdtemp"}
+
+
+def _is_temp_expr(node: ast.AST, temp_names: set[str]) -> bool:
+    """True when `node` is derived from a temp/scratch location."""
+    return any(isinstance(n, ast.Name) and (n.id in TEMP_ROOTS or n.id in temp_names)
+               for n in ast.walk(node))
+
+
 def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[dict]:
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
@@ -123,13 +152,22 @@ def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[d
     # while `result = select(STORAGE_PATH); assert result["surfaces"] == [...]` hands
     # the document to the product as INPUT and grades the product's answer. Only the
     # first is a pin; the second is behaviour that happens to mention a path.
-    def bind(body: list[ast.stmt], into: dict[str, tuple[str, str]]) -> None:
+    def bind(body: list[ast.stmt], into: dict[str, tuple[str, str]],
+             temp: set[str]) -> None:
         for stmt in body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
                 targets, value = [stmt.targets[0]], stmt.value
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                 targets, value = [stmt.target], stmt.value
             else:
+                continue
+            # A scratch artifact is not a document, whatever its basename says.
+            # Recorded BEFORE any resolution and transitively (`out3 = out1 / "x"`
+            # is scratch because `out1` is), so the leaf fallback cannot reach it.
+            if _is_temp_expr(value, temp):
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        temp.add(target.id)
                 continue
             read = None
             for sub in ast.walk(value):
@@ -145,13 +183,15 @@ def scan_python(path: Path, tracked: list[str], tracked_set: set[str]) -> list[d
                         into[target.id] = (read, kind)
 
     module_bindings: dict[str, tuple[str, str]] = {}
-    bind(tree.body, module_bindings)
+    module_temp: set[str] = set()
+    bind(tree.body, module_bindings, module_temp)
 
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         bindings = dict(module_bindings)
-        bind(node.body, bindings)
+        temp = set(module_temp)
+        bind(node.body, bindings, temp)
         if not bindings:
             continue
         for stmt in ast.walk(node):
