@@ -1346,10 +1346,14 @@ class TestWritesAreReadableBack:
         relation table (`relation_guards.canonical_predicate`) and never read from
         the graph — so all three assertions below hold of a write that landed
         reversed. They pin what the door REPORTS about the call it made, not the
-        edge on the graph; this arm catches a door that throws or renames, nothing
-        else. `tortoise_link_entities` has no get lane of its own, so a readback
-        would have to walk the edge from a point; that gap is recorded here rather
-        than claimed as coverage."""
+        edge on the graph. What the arm DOES catch: a door that throws or returns an
+        error envelope, one that renames the token or the ids in its reply, and one
+        that hands the writer an endpoint which resolves to nothing — that last one
+        is what the `created` assertion above reds on (`projection/edges.py` returns
+        `False` when either endpoint lookup is empty). What it cannot catch is
+        anything about the edge ON the graph. `tortoise_link_entities` has no get
+        lane of its own, so a readback would have to walk the edge from a point;
+        that gap is recorded here rather than claimed as coverage."""
         door, s, _ = seeded
         status, out = door.call("tortoise_link_entities",
                                 {"relation": "produces", "from_id": s["claim"],
