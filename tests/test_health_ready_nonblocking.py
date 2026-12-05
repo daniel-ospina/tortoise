@@ -980,8 +980,11 @@ def test_session_pinned_org_is_a_pure_predicate():
 # SYNC MCP TOOLS ARE DELIBERATELY OUT OF THIS SCAN — and that is a verified
 # fact, not an omission (the #4625 work order §4(b) claimed the opposite).
 # ``mcp_server`` registers every tool through ``FunctionTool.from_function``
-# with NO ``run_in_thread`` argument; the installed fastmcp 3.4.10 defaults it to
-# **True** and ``FunctionTool._execute`` dispatches a sync tool body via
+# with NO ``run_in_thread`` argument; the pinned fastmcp 3.4.10 resolves it to
+# **True** (``FunctionTool.from_function`` now SPELLS the parameter
+# ``bool | None = None``; ``fastmcp/tools/function_tool.py`` turns ``None`` into
+# ``True`` for a sync function, so the effective default is unchanged) and
+# ``FunctionTool._execute`` dispatches a sync tool body via
 # ``anyio.to_thread.run_sync`` (``fastmcp/tools/function_tool.py`` — the work
 # order instead read the *bundled* ``mcp/server/fastmcp`` copy, which is not the
 # package this repo imports). So the sync onboarding tools already run OFF the

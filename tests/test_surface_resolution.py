@@ -64,7 +64,7 @@ pending-decision record, not a suppression list.
 The reds below are of two KINDS and must not read alike. A GENUINE defect is an
 entry that used to resolve and stopped. The EXPECTED surface change of #4282 is
 the canonical redesign — 98 -> 25 MCP tools and 150 -> 40 SDK methods — which
-rewrites the registry this instrument pins (82 entries today; the 99-entry
+rewrites the registry this instrument pins (27 entries today; the 99-entry
 figure below is `_BASELINE_ENTRY_COUNT`, the PRE-#4282 size the shrink is
 measured from, not the registry as it stands) and legitimately leaves entries
 unresolved. The failure messages therefore append the #4282 rendezvous
@@ -118,11 +118,14 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    the instance's transforms and ``create_http_app()`` attaches ``_HTTPToolFilter``
    to the shared module-level ``mcp`` (``mcp_server.py``, registered once),
    executed at import by ``tortoise/hosted_api.py`` — which the test lane pulls
-   in. Measured under pytest: ``list_tools()`` and
-   ``list_tools(run_middleware=False)`` BOTH return 75 of 82 names, missing
-   exactly the 7 ``http_policy=False`` entries, while ``_list_tools()`` returns
-   82. In a BARE interpreter the filter is not yet attached and both calls return
-   82 — so the public swap would be green locally and red in the lane that runs
+   in. Re-measured under pytest at ``fastmcp`` 3.4.10 (the version ``uv.lock``
+   pins): ``list_tools()`` and ``list_tools(run_middleware=False)`` BOTH return
+   24 of 27 names, missing exactly the 3 ``http_policy=False`` entries
+   (``tortoise_index_sources_from_directory``,
+   ``tortoise_mine_knowledge_from_directory``, ``tortoise_refresh_confidence``),
+   while ``_list_tools()`` returns 27. In a BARE interpreter the filter is not yet
+   attached and both calls return 27 — so the public swap would be green locally
+   and red in the lane that runs
    it, the worst kind of coupling: a guard whose subject changes with the
    process. The issue's "no transform is attached to the global mcp" premise is
    stale for this tree.
@@ -143,7 +146,7 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    never a false GREEN. The skip vector is closed without a checked-in nodeid
    list: the skip-guard manifest is EMITTED from ``--collect-only`` over the same
    file list the run uses (``tools/skip-guard.py --emit-manifest``), so these
-   node-ids are expected automatically (verified: 86 expected — 82 parametrized +
+   node-ids are expected automatically (verified: 31 expected — 27 parametrized +
    4 plain — emitted for this file).
 """
 from __future__ import annotations
@@ -494,8 +497,9 @@ def test_live_surface_dependency_tripwire():
     in the comment above are what the live-surface assertions rest on, and a
     silent change to any of them would otherwise turn those assertions into
     no-ops. On a red here, re-verify the facts AND re-measure the public/private
-    split (``list_tools()`` vs ``_list_tools()``, 75 vs 82 expected on this
-    tree), then move ``_FASTMCP_VERIFIED_VERSION`` and this test together.
+    split (``list_tools()`` vs ``_list_tools()`` — the split is measured in the
+    comment above; 24 vs 27 on this tree at 3.4.10), then move
+    ``_FASTMCP_VERIFIED_VERSION`` and this test together.
     """
     import fastmcp
 
