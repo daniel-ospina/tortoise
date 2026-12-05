@@ -41,6 +41,7 @@ import os
 import socket
 import sys
 import tempfile
+import threading
 
 # ⛔ The script's OWN DIRECTORY is sys.path[0], and it contains `tortoise/` and
 # `tortoise_client/` (the client dist's own packages), so an unscrubbed run grades
@@ -194,6 +195,62 @@ def main() -> int:
         fail(
             f"a call to a CLOSED port ({url}) unexpectedly succeeded — the gate "
             "cannot grade the transport")
+
+    # 4. THE WIRE — grade the credential ATTACHED TO THE CLIENT, not only the
+    #    provider object. Arms 1-3 grade the provider and the transport path; none of
+    #    them observes the provider actually reaching a request, so a `_client()`
+    #    that dropped `auth=provider` passed all three while sending NO credential on
+    #    every real call (measured: that mutant was green through arm 3). Listen on a
+    #    socket, point the endpoint at it, and grade the bytes that arrive.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(60)
+        wire_port = listener.getsockname()[1]
+        os.environ["TORTOISE_MCP_URL"] = f"http://127.0.0.1:{wire_port}/mcp"
+        received = bytearray()
+
+        def _capture() -> None:
+            """Read the request HEAD off one accepted connection, then hang up."""
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(30)
+                try:
+                    while len(received) < 65536:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        received.extend(chunk)
+                        if b"\r\n\r\n" in received:
+                            break
+                except OSError:
+                    pass
+
+        watcher = threading.Thread(target=_capture, daemon=True)
+        watcher.start()
+        try:
+            mcp_client.list_tools()
+        except BaseException:  # the server hangs up; the captured bytes are the subject
+            pass
+        finally:
+            watcher.join(timeout=60)
+    finally:
+        listener.close()
+
+    wire = bytes(received).lower()
+    if b"authorization: bearer tt_client_gate" in wire:
+        print("OK  the credential reaches the WIRE — the client is wired to the provider",
+              flush=True)
+    else:
+        fail(
+            "the client sent no `Authorization: Bearer tt_client_gate` on the wire, so the "
+            "provider is not attached to the client `_client()` builds and every real call "
+            f"would be unauthenticated (captured {len(received)} bytes of the request head)")
 
     if failures:
         return 1

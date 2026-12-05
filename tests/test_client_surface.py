@@ -336,8 +336,10 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
 
     ⛔ WHAT THIS GUARD DOES NOT CATCH, stated so nobody reads its green as more: a
     stale *citation* — text that points at a comment which no longer says what was
-    quoted — and a restatement that omits `==` ("pins `fastmcp-slim[client]` 4.2.6").
-    Both were real in this change's history; neither matches `_PIN_LITERAL`.
+    quoted — a restatement that omits `==` ("pins `fastmcp-slim[client]` 4.2.6"), and
+    a restatement in any file outside `_PIN_PROSE_HOMES` (the root `README.md` is one;
+    it was green when measured). All three were real in this change's history, so the
+    scan set is what the rule covers, not proof the tree is free of copies.
 
     The rule those files must state instead is version-free and NOT an equality
     claim: each dist owns its pin in its own `pyproject.toml`, and the two are not

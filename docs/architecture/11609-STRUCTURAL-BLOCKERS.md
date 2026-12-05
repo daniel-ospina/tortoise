@@ -451,7 +451,7 @@ Why the alternatives lose:
   name the array arm) and identical cost. Rejected as strictly less precise.
 - **`-> dict`** — no wrap marker at all (so no `result` to declare), and FastMCP's own result
   validation then *refuses* the list arms (measured `ToolError: structured_content must be a
-  dict or None`, raised in `ToolResult.__init__` at `fastmcp/tools/base.py:148`, reached from
+  dict or None`, raised in `ToolResult.__init__` (method, not a line), reached from
   `convert_result`'s wrap selection (the same method cited above, not a line); it is
   FastMCP's refusal, not the Tortoise SDK's). Invalid.
 - **Keep the doors live** — settles nothing; the status quo this lane exists to end.
