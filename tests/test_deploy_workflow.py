@@ -11901,8 +11901,16 @@ _COMMENT_LINE = re.compile(r"(^|\s+)#")  # pip's own COMMENT_RE
 
 
 def _gate_strips(raw: str) -> bool:
-    r"""Does the gate's `grep -vE '^#|^\.$'` DROP this raw line? (Both ANCHORED.)"""
-    return not raw.strip() or raw.startswith("#") or raw.rstrip() == "."
+    r"""Is this raw line DROPPED before comparing — and by WHOM?
+
+    Two of the arms are the gate's own anchored `grep -vE '^#|^\.$'`: a column-0
+    `#` and an exactly-`.` line. The BLANK arm is NOT the gate's — the gate keeps
+    and diffs blank lines (residual (2)) — it is this guard's deliberate
+    cosmetic tolerance, and it lives here because a blank line must still be
+    CONSUMED: it terminates the pip join, so skipping it without closing the
+    chain is how a `--hash=` line silently detaches.
+    """
+    return not raw.strip() or raw.startswith("#") or raw == "."
 
 
 def _logical_lines(text: str) -> list[str]:
@@ -12314,6 +12322,18 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             "`^\\.$` and is a local-directory requirement to pip — a broader dot "
             "filter reads it as no change at all",
             id="dot-line-whitespace-variant",
+        ),
+        pytest.param(
+            # The dot arm is the gate's ANCHORED `^\.$`, so a dot line with
+            # TRAILING whitespace is one the gate keeps — and pip reads it as a
+            # local-directory requirement too.
+            "aaa==1.0.0\n. \n",
+            "aaa==1.0.0\n",
+            "requirements.txt='.'",
+            "a DOT line with TRAILING whitespace (`. `) is KEPT by the anchored "
+            "`^\\.$`, so dropping it in the guard would be a false green one "
+            "character from the leading-space case",
+            id="dot-line-trailing-space-is-drift",
         ),
         pytest.param(
             "--index-url https://a.invalid/simple\n"
