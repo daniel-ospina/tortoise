@@ -3829,9 +3829,11 @@ def test_the_arm_CONSULTS_every_cite_rule(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "REPO_ROOT", _cite_tree(tmp_path, decoy_source))
     with pytest.raises(AssertionError, match="makes a DECIDING call"):
         _assert_every_citation_reads_the_flag(decoy_cites, "docs/infra-runbook.md")
-    # The `match=` above is what makes this discriminating: the comment also fails
-    # the NEEDLE, so an unmutated tree would red with a different message. The red
-    # asserted here is the CALL rule's, on a span the needle is happy with.
+    # ⛔ THE `match=` IS WHAT MAKES THIS DISCRIMINATING, and the needle is HAPPY on
+    # this comment — it spells the identifier, which is the whole point — so the CALL
+    # rule is the only rule that can red here and `match=` pins that it did. (The
+    # earlier wording of this note claimed the opposite and contradicted itself three
+    # lines later; #15344 review round 4 measured the needle passing on the decoy.)
     monkeypatch.undo()
 
     # (2) THE RESOLVER RULE: the resolver's body stops reading the flag. The mutant is

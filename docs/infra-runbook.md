@@ -4815,7 +4815,8 @@ operator who read the line above as "CI defends this" would never run it.
 > set above** (`timeout`, `setsid`, `bash -c`, a leading `!`) or behind an option that CARRIES the command
 > (`env -S "echo …"`, `env --split-string=…`), and a TRAILING comment on a line of code
 > (only whole-line comments are dropped); and on the Python arm a call inside a
-> LAMBDA BODY counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
+> LAMBDA BODY counts, a call in a DECIDING position whose value is only reported (`if _logger.debug(…)`)
+> counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
 > same direction as an aliased/`getattr` dispatch), and a flag name passed by KEYWORD is not read.
 > The manifest used to carry a sibling copy and
 > its own pin; **this change** deletes the
