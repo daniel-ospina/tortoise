@@ -52664,7 +52664,6 @@ async def backups_status(request: Request):
         # text is actually published from. `redact_paths=False` keeps the field an incident
         # exists to carry (which key/file failed); the query-string credential rule and the
         # vendor-token table still apply.
-
         config_error = redact_for_publication(str(e), redact_paths=False)
     try:
         storage = _backup_storage()
