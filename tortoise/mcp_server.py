@@ -10646,11 +10646,11 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # the transport layer, the only way this signature appears is the request
 # reaching the session and being rejected there.
 #
-# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception that is
-# neither an ``MCPError`` nor a ``ValidationError``, escaping the SESSION'S HANDOFF
-# to the server loop (``_handle_incoming``'s responder write; ``BrokenResourceError``
-# once that stream was closed -- NOT a handler, which v1 answered ``code=0`` too) was
-# ALSO answered with this exact ``-32602`` / ``data: ""``: an internal failure as INVALID_PARAMS.
+# WHAT THIS CANNOT REACH (measured, not assumed): on v1, an exception of ANY TYPE
+# escaping the SESSION'S HANDOFF to the server loop (``_handle_incoming``'s responder
+# write; ``BrokenResourceError`` once that stream was closed -- NOT a handler, which
+# v1 answered ``code=0`` too) was ALSO answered with this exact ``-32602`` / ``data: ""``.
+# v1's ``except`` at that site has NO type test: an internal failure as INVALID_PARAMS.
 #
 # ⛔ THAT ARM'S REACHABILITY IS UNMEASURED ON MCP SDK v2, and its wire form is
 # NOT the v1 one -- read from the mapping's source on 2.3.0, not executed: an
