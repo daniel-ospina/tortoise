@@ -981,9 +981,10 @@ def _client(provider: _BearerProvider):
     # ⛔ IT REFUSES, IT DOES NOT ADAPT, and the reason is the provenance chain, not
     # laziness. Re-basing the provider onto the other fork's `Auth` would give the
     # TRANSPORT a provider the caller never sees: `sent`/`withheld` are recorded on
-    # the object handed to `Client(auth=…)`, and every credential refusal is
-    # classified from `provider.sent` (`_raise_if_credential_was_missing(exc,
-    # provider.sent)`). The rebased copy would carry that state and the caller's
+    # the object handed to `Client(auth=…)`, and credential refusals are
+    # classified from that provenance pair (`_raise_if_credential_was_missing(exc,
+    # provider.sent)`; the host-mismatch refusal from `provider.withheld`). The
+    # rebased copy would carry that state and the caller's
     # would not, so the named `MCP-KEY-EMPTY` / `MCP-CREDENTIAL-HOST-MISMATCH`
     # answers would silently degrade to the raw transport error — the #10605/#3656
     # class this module exists to remove (`MCP-CREDENTIAL-HOST-MISMATCH` is

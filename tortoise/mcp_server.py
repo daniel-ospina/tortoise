@@ -10604,19 +10604,25 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 # ── #3656: say WHY a `tools/call` is rejected ────────────────────
 # The producer of the observed signature -- HTTP 200 carrying
 # ``-32602 "Invalid request parameters"`` with ``data: ""`` -- is the SDK's
-# admission path, and on MCP SDK v2 that path is two steps, both of which land on
-# the same wire form. (The v1 framing named ``mcp/shared/session.py`` and
-# ``BaseSession._receive_loop``; v2 deleted that module and that class -- the
-# corrected v2 chain is stated here, and the stale names are not repeated.):
+# admission path, and on MCP SDK v2 that path is two steps; the SECOND lands on
+# that same wire form only when the escaping exception carries it (an
+# ``MCPError``), while every other exception maps differently -- see "WHAT THIS
+# CANNOT REACH" below, which is the measured half. (The v1 framing named
+# ``mcp/shared/session.py`` and ``BaseSession._receive_loop``; v2 deleted that
+# module and that class -- the corrected v2 chain is stated here, and the stale
+# names are not repeated.):
 #
 #   1. ``mcp/server/runner.py`` runs the method's params validation; a
 #      ``pydantic.ValidationError`` is turned into error data by
 #      ``mcp/shared/jsonrpc_dispatcher.py::handler_exception_to_error_data``,
-#      whose fall-through renders exactly ``-32602 "Invalid request
+#      whose ValidationError branch renders exactly ``-32602 "Invalid request
 #      parameters"`` with ``data: ""`` -- the wire form #3656 observed.
-#   2. The same mapping is reached by any other exception escaping a request
-#      handler on that path, for a perfectly well-formed request, with no
-#      validator involved.
+#   2. The same wire form can also arrive from a handler that RAISES an
+#      ``MCPError`` carrying it, on that path, for a perfectly well-formed
+#      request, with no validator involved. Every OTHER escaping exception maps
+#      elsewhere (``code=0`` legacy / ``-32603`` modern) -- that is the arm
+#      re-derivation #15318 owes, and "WHAT THIS CANNOT REACH" below is what was
+#      measured.
 #
 # Two consequences follow, and both are tortoise's to fix:
 #

@@ -2555,9 +2555,10 @@ class TestToolCallAdmissionBoundary:
     ``initialized`` there. The reported signature has TWO producers, both on that
     path: (a) params validation raising, mapped to the opaque
     ``-32602`` / ``data: ""`` by
-    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b)
-    anything else escaping a request handler, for a WELL-FORMED request, through
-    the same mapping. Arm (a) is what these tests bound, end to end; arm (b) is
+    ``mcp/shared/jsonrpc_dispatcher.handler_exception_to_error_data``, and (b) an
+    ``MCPError`` carrying that form out of a handler for a WELL-FORMED request --
+    which can arrive from any exception, and is why "no validator involved" does
+    not make the signature validator-owned. Arm (a) is what these tests bound, end to end; arm (b) is
     REPORTED rather than fixed (there is no member to name in it, and the fix
     for it is the SDK's). ⛔ Arm (b) is currently UNMEASURED **and its wire form
     CHANGED**, so ``tortoise#15318`` must re-derive the NEW one: measured on mcp
