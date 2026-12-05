@@ -202,7 +202,7 @@ version: 1
 # row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has measured either, so each `2.0` is the header
 # default and NOT a reading); the reverse direction is `[]` — nothing is retired and no existing
 # weight is re-cut. THOSE TWO rows are the only bin move at this delta: they take `origin/main`'s
-# `seven at 794.4 / five at 794.5` to this head's `twelve at 794.8`, +0.3 s at the
+# `four at 794.4 / eight at 794.5` to this head's `twelve at 794.8`, +0.3 s at the
 # slowest bin — the +4.0 s of flat-default weight spread over twelve bins and re-packed, so EVERY
 # shard moves and none is a measurement — with the worst shard staying on the same 27 m watchdog
 # and the headroom ratio unmoved at 2.04. ⛔ `#15316`'S OWN LANDING IS THE STEP BEFORE IT AND IT IS
@@ -348,7 +348,7 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `twelve at 794.8` here against `origin/main`'s `seven at 794.4 / five at 794.5` —
+# they read `twelve at 794.8` here against `origin/main`'s `four at 794.4 / eight at 794.5` —
 # each measured with the verb rather than one of them restated from the other, and the step
 # between them is this delta's two added rows — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
