@@ -347,13 +347,15 @@ CLIENT_PROTOCOL_DIST = "fastmcp-slim"
 SERVER_PROTOCOL_DIST = "fastmcp"
 
 # The artifacts carrying a sentence about the ROLLOUT WINDOW itself, and the
-# exact rendering each uses for it. Deliberately NOT the generic phrase: the
-# README and the §4 table row say "in a staged rollout it may lead by a patch",
-# which states the RULE, stays true after the window closes, and must never red.
-# Only these two renderings describe the live window, so only they are keyed.
+# exact STATE CLAUSE each uses for it — deliberately not the heading, and not the
+# generic phrase. A heading or a rule sentence ("in a staged rollout it may lead
+# by a patch", which stays true forever) must never be keyed: closing the window
+# correctly keeps the RULE and deletes the STATE, and a marker the rule also
+# carries would refuse that correct edit forever. These two clauses name the
+# window and nothing else, so they vanish exactly when it closes.
 _WINDOW_WORDING: dict[Path, str] = {
-    CLIENT_PYPROJECT: "STAGED ROLLOUT",
-    DOCS_SPLIT: "Staged rollout",
+    CLIENT_PYPROJECT: "this commit the client is one patch AHEAD",
+    DOCS_SPLIT: "the state this doc is written against",
 }
 
 # A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
@@ -436,8 +438,8 @@ def _window_wording_defects(open_window: bool, texts: dict[Path, str]) -> list[s
         if open_window and marker not in texts[path]:
             defects.append(
                 f"MISSING STAGED-ROLLOUT WORDING: the live pins differ, but {path} "
-                f"carries no `{marker}` sentence — the window is declared in "
-                "_DECLARED_DESYNCS, so it must also be stated where a reader looks."
+                f"carries no `{marker}` clause — and a declared window must also "
+                "be stated where a reader looks."
             )
         elif not open_window and marker in texts[path]:
             defects.append(
@@ -495,6 +497,13 @@ def _pin_defects(
                 "or record the pair with the bumps that close it."
             )
         else:
+            extra = sorted(set(table) - {pair})
+            if extra:
+                defects.append(
+                    f"STALE _DECLARED_DESYNCS ENTRY: the table keeps {extra} besides "
+                    f"the live pair {pair}. An entry describes the LIVE window only, "
+                    "so any other pair is a standing permission that no state reds."
+                )
             if not _ISSUE_REF.match(entry.opened_by):
                 defects.append(
                     f"DECLARATION NAMES NO OPENING PR: {pair} records "
@@ -535,8 +544,14 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens():
     """
     closed = {path: "the rule, stated without any window sentence" for path in _WINDOW_WORDING}
     opened = {
-        CLIENT_PYPROJECT: "# ⚠️ STAGED ROLLOUT, not drift: the two dists ...",
-        DOCS_SPLIT: "**Staged rollout — the state this doc is written against.**",
+        CLIENT_PYPROJECT: (
+            "# ⚠️ STAGED ROLLOUT, not drift: ... and at\n"
+            "# this commit the client is one patch AHEAD of the server (3.4.10 vs 3.4.6)."
+        ),
+        DOCS_SPLIT: (
+            "- **Staged rollout — the state this doc is written against.** The two dists\n"
+            "  are bumped by SEPARATE dependabot PRs, so either can land a patch ahead."
+        ),
     }
     live_entry = {("3.4.10", "3.4.6"): _DeclaredDesync("#15294", ("#15281", "#15283"))}
 
@@ -562,6 +577,25 @@ def test_the_pin_guard_rejects_every_state_it_must_and_permits_both_greens():
         "CLOSING BUMP" in d
         for d in _pin_defects("3.4.10", "3.4.6", declared=self_closing, texts=opened)
     ), "an entry whose only 'closer' is the PR that opened the window was accepted"
+
+    # The ref-syntax arms exist only to reject a malformed reference, so they are
+    # fed one: unpinned, a `_ISSUE_REF` that matched anything would certify the
+    # junk entries this arm was added to refuse.
+    bad_open = {("3.4.10", "3.4.6"): _DeclaredDesync("15294", ("#15281",))}
+    assert any(
+        "NO OPENING PR" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=bad_open, texts=opened)
+    ), "an `opened_by` that is not an `#N` ref was accepted"
+    bad_close = {("3.4.10", "3.4.6"): _DeclaredDesync("#15294", ("soon",))}
+    assert any(
+        "NO CLOSING BUMP" in d
+        for d in _pin_defects("3.4.10", "3.4.6", declared=bad_close, texts=opened)
+    ), "a `closes` entry that is not an `#N` ref was accepted"
+
+    # A second, stale pair is a permanent permission while the live window is open.
+    stale_extra = {**live_entry, ("3.4.9", "3.4.6"): _DeclaredDesync("#1", ("#2",))}
+    extra = _pin_defects("3.4.10", "3.4.6", declared=stale_extra, texts=opened)
+    assert any("STALE _DECLARED_DESYNCS ENTRY" in d for d in extra), extra
 
     # A reconciled pair leaves its entry dead, and the stale sentence goes with it.
     dead = _pin_defects("3.4.10", "3.4.10", declared=live_entry, texts=closed)

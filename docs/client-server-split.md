@@ -164,11 +164,10 @@ pattern).** Both dists carry the same version number at release
   client's pin equals the server's version, the coupling the vendor applies
   itself (`fastmcp` → `fastmcp-slim[client,server]==<its own version>`); that is
   the strongest mechanical coupling available. The versions themselves live in
-  the two dependency declarations, and §4 records the live pair (currently the
-  client one patch ahead, closing when #15281 / #15283 land), so a staged
-  rollout is visible instead of implicit. The pin-parity section of
-  `tests/test_client_surface.py` reds on any pairing that is neither equal nor
-  declared there.
+  the two dependency declarations, and §4 records the live pair and the bumps
+  that close it, so a staged rollout is visible instead of implicit. The
+  pin-parity section of `tests/test_client_surface.py` reds on any pairing that
+  is neither equal nor declared there.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
   server); that boundary is enforced by `client/verify_client.sh` (a clean venv
