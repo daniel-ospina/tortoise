@@ -859,6 +859,15 @@ RETIRED_DRIVEN = (
     "tortoise_list_batches", "tortoise_list_namespaces", "tortoise_diary_read",
     "tortoise_expand_relationships", "tortoise_check_structure",
     "tortoise_calibrate_summary",
+    # ⛔ #15164 ("a REST ingest route for the structured bundle") retired the bare
+    # `tortoise_ingest` door, and this file still drives it — the #3883 shim answers a
+    # retired name, so the case stays to record what a caller migrating off it
+    # receives. Subtracted BY NAME here, exactly as the nine above are, rather than
+    # allowed through: a name that is neither live nor on this list still reds.
+    # Added at #15326 only because the retirement landed on `main` without this row
+    # and no completed `main` run followed it, so #9984's failure-only baseline could
+    # not exempt it on any tests-touching PR (#13768).
+    "tortoise_ingest",
 )
 
 _DRIVEN_BY_TEST = (
