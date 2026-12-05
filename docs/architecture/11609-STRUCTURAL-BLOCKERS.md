@@ -136,7 +136,7 @@ Probe (`FastMCP("p").add_tool` + `call_tool`, a fake arm returning a list and a 
 ⛔ The `typing.Any` row is the FastMCP **CONTRACT**, measured on a synthetic tool with an
 `Any` annotation — it is not a claim about each container's body. One of S1's six already
 ships the envelope AND the marker by hand: `tortoise_graph_overview`'s row-section arms go
-through `_row_section_envelope` (`mcp_server.py:7806`, marker at `:7842`, #10085) and
+through `_row_section_envelope` (`mcp_server.py:7830`, marker at `:7886`, #10085) and
 return `{"result": […]}` with `_meta={"fastmcp": {"wrap_result": true}}` (measured at
 this head). So for that tool the marker is not a delta, and §1.2's "no envelope in the
 advertised schema" is about the ADVERTISED schema, not an unwrapped body.
@@ -150,7 +150,7 @@ schema — which the table's compressed rendering omits — is the schema's own 
 `{"fastmcp":{"wrap_result":true}}`, where the arms S1 would change stamp **no `_meta`**
 (`fastmcp/tools/base.py:548`; both arms probed, `test_a_wrapped_result_also_stamps_the_meta_marker`).
 ⛔ Not a universal "the containers stamp none": `tortoise_graph_overview`'s row-section
-arms already stamp it by hand (`_row_section_envelope`, `mcp_server.py:7806`/`:7842`, #10085),
+arms already stamp it by hand (`_row_section_envelope`, `mcp_server.py:7830`/`:7886`, #10085),
 so THIS fact's delta is its dict arms plus the other five containers — not the
 marker itself. (§1.2 qualifies the same way: advertised schema only.)
 A UNION declares `anyOf` and no `type` regardless of its

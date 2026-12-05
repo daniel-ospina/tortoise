@@ -1237,7 +1237,7 @@ def test_a_wrapped_result_also_stamps_the_meta_marker():
     annotation selects the wrap, and `None` otherwise (both measured here). An `Any`
     annotation stamps NO `_meta`; every annotation that carries the envelope stamps the
     marker. ⛔ One of the six containers already stamps it BY HAND (`tortoise_graph_overview`'s
-    row-section arms, `_row_section_envelope`, `mcp_server.py:7842`), so the four-fact set is
+    row-section arms, `_row_section_envelope`, `mcp_server.py:7886`), so the four-fact set is
     the contract — for that one tool the marker is not a delta. A client that inspects `_meta`
     — FastMCP's own record that a result was wrapped — therefore sees a FOURTH delta, which
     §1.1 originally listed as three. The count is pinned so a future lane cannot re-derive
@@ -1263,7 +1263,7 @@ def test_the_hand_built_row_envelope_stamps_the_same_marker():
 
     The four-wire-fact answer says the `_meta` marker IS a delta for every container S1 would
     annotate, and is NOT one for `tortoise_graph_overview`, whose row-section arms reach the
-    same envelope through `_row_section_envelope` (`mcp_server.py:7806`, marker at `:7842`,
+    same envelope through `_row_section_envelope` (`mcp_server.py:7830`, marker at `:7886`,
     #10085). That exception is the qualifier that keeps §1.1(iv) and §2.1 true, so it has to be
     ASSERTED rather than cited.
 
