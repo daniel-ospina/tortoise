@@ -267,7 +267,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # §1 of the brief must move TOGETHER, and both name `2981`/`2823`/`5110`/`5029` here.
     (_M3_BRIEF, "tortoise/search_engine.py:2981", _SE, 2981, "def run_fts_query"),
     (_M3_BRIEF, "search_engine.py:2823", _SE, 2823, "def recency_tie_clause"),
-    # ⛔ THEN +144 AT #15311 (`#13911`): the dense leg's INDEX branch gained the
+    # ⛔ THEN +144 AT #15326 (`#13911`): the dense leg's INDEX branch gained the
     # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
     # `_window_size` and the widening loop) — +104 — and its review round 1 added the
     # guard that keeps the window when a widened attempt fails — a further +24, plus a further +16 for the review rounds that guarded the widened attempt and pinned the loop. All
