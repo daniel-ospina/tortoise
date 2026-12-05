@@ -23637,7 +23637,7 @@ def test_integrity_prints_a_promoted_stamp_once_with_red_wording(
 # the second diff's flag, so a flagless `--name-status` read clean (#4378).
 _SHELL_SEPARATORS = re.compile(r"\|\||&&|;|\||&")
 
-# The spellings that make a `git diff` a changed-set computation. `--name-only` is
+# The spellings that make a `git diff`/`git log` a changed-set computation. `--name-only` is
 # the one `changed_set_git_diff_commands` parses; the other two are listed so the
 # raw-line cross-check (`unparsed_changed_set_diff_lines`) reports a future site
 # that uses them as UNPARSED — a loud failure — instead of letting it pass.
@@ -23843,7 +23843,7 @@ def _shell_tokens(command: str) -> list[str]:
 
 
 def changed_set_git_diff_commands(text: str) -> list[tuple[int, str]]:
-    """The changed-set diff invocations in `text`.
+    """The changed-set path-listing invocations in `text`.
 
     A command qualifies when its tokens contain `git` AND (`diff` or `log`) AND
     `--name-only`. Token-based, not `"git diff" in command`, so
@@ -23896,7 +23896,8 @@ def changed_set_git_diff_offenders(text: str) -> list[tuple[int, str]]:
     """Changed-set diff commands that do NOT actually disable rename detection.
 
     An offender is a parsed command where `--no-renames` is ABSENT, or present
-    only after the first `--` (where git ignores it).
+    only after the first `--` (where git ignores it). Applies to the `git log` spelling as
+    well — see `changed_set_git_diff_commands`.
     """
     return [
         (lineno, command)

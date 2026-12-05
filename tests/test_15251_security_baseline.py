@@ -75,7 +75,9 @@ silently discard the repository's allowlist — the false-block half).
 9. **A git too old for the merge flag refuses, instead of reporting a green.** gitleaks fails OPEN
    when its own `git log` fails — no patches, `0 commits scanned`, exit 0 — so a git without
    `--diff-merges` (pre-2.31) would report "no leaks found" over a range it never read. The step
-   preflights the flag and also refuses gitleaks' `stderr is not empty` marker.
+   preflights the flag, and separately refuses gitleaks' `stderr is not empty` marker (a git that
+   is new enough for the flag can still fail inside gitleaks, and the marker is the only channel
+   that says so — see `test_a_git_failure_inside_gitleaks_is_not_reported_as_a_clean_scan`).
 
 Hermetic: no network, no database, no lane — `git`, `bash` and `ruff`.
 """
@@ -257,6 +259,17 @@ if [ "$probe" = "1" ]; then
 fi
 printf '%s' "${STUB_OUTPUT}"
 printf '%s\\n' "$*" >> "${STUB_ARGV}"
+# ⛔ GITLEAKS' OWN FAIL-OPEN, reproduced: when its `git log` subprocess fails it logs
+# `ERR error="stderr is not empty"`, still reports `0 commits scanned` / `no leaks found`, and
+# exits 0. The count line is PRESENT, so the liveness check cannot catch this on its own — only
+# the marker check can, and until this mode existed no test asserted it (review F2: dropping the
+# refusal left the suite green).
+if [ -n "${STUB_STDERR_FAIL:-}" ]; then
+  printf '1:49PM INF 0 commits scanned.\\n'
+  printf 'ERR error="stderr is not empty"\\n' >&2
+  printf '1:49PM INF no leaks found\\n'
+  exit 0
+fi
 # WHICH POLICY gitleaks resolved, recorded for the config-provenance case: with a
 # GITLEAKS_CONFIG the real binary reads THAT file; without one it AUTO-LOADS
 # `($PWD)/.gitleaks.toml`, which is the checkout. `NONE` means "built-in defaults".
@@ -1088,7 +1101,10 @@ def test_a_git_too_old_for_the_merge_flag_refuses_instead_of_reporting_green(
     repo does not pin. Measured with a git that rejects the flag: `unknown option 'diff-merges'`,
     `0 commits scanned`, `no leaks found`, rc=0 — over a range containing a real AWS key. The
     liveness check cannot catch it on its own (a count line IS printed), so the step preflights the
-    flag and also refuses gitleaks' `stderr is not empty` marker.
+    flag. ⛔ THE OTHER FAIL-OPEN — a git new enough for the flag that still fails INSIDE gitleaks —
+    is a different mechanism with its own test
+    (`test_a_git_failure_inside_gitleaks_is_not_reported_as_a_clean_scan`); this test asserted
+    nothing about it while claiming to, which is why a mutant dropping that refusal survived.
     """
     repo, base, head = _seeded_two_commit_repo(tmp_path / "oldgit")
     proc, argv, _repo, _rt = _scan_once(
@@ -1112,6 +1128,159 @@ def test_a_git_too_old_for_the_merge_flag_refuses_instead_of_reporting_green(
         f"the refusal did not name the git version:\n{proc.stdout}"
     )
     assert not argv, f"the range scan ran on a git that cannot honour its flags. argv: {argv!r}"
+
+
+def test_a_git_failure_inside_gitleaks_is_not_reported_as_a_clean_scan(tmp_path: Path) -> None:
+    """The SECOND git-fails-open path: gitleaks' own subprocess fails and it exits 0 anyway.
+
+    gitleaks prints `ERR error="stderr is not empty"`, still prints `0 commits scanned` and
+    `no leaks found`, and exits 0. The count line is PRESENT, so the liveness check cannot
+    distinguish this from an honest empty range — the marker is the only channel that says the
+    scan did not happen. Measured mutant: `if grep -q 'stderr is not empty'` -> `if false` left
+    the whole suite green before this case existed (review F2), which is the class this PR exists
+    to remove: a guard in the workflow that nothing in the tree asserts.
+    """
+    repo, base, head = _seeded_two_commit_repo(tmp_path / "stderrfail")
+    proc, _argv, _repo, _rt = _scan_once(
+        tmp_path / "stderrfail",
+        repo,
+        env={
+            "EVENT_NAME": "pull_request",
+            "PR_BASE": base,
+            "PR_HEAD": head,
+            "PUSH_BEFORE": "",
+            "SHA": head,
+            "STUB_STDERR_FAIL": "1",
+        },
+        policy_log=tmp_path / "stderrfail" / "gitleaks.policy",
+    )
+    assert proc.returncode != 0, (
+        "gitleaks reported a failed `git log` ('stderr is not empty') and the step passed it off "
+        f"as a clean scan:\n{proc.stdout}"
+    )
+    assert "nothing was scanned" in proc.stdout, (
+        f"the refusal did not say the range was never read:\n{proc.stdout}"
+    )
+
+
+def test_the_probe_covers_every_path_the_scan_reads(tmp_path: Path) -> None:
+    """The canary probe is only worth what its PATH SET is worth — and it is graded on paths.
+
+    Three ways the set was not the scan's set, each measured:
+
+    * a `| head -50` prefix graded **4 of the 10** (directory, extension) shapes THIS PR touches
+      (`git log` lists newest-first, so every earlier shape fell off the end), and because
+      `pipefail` is set, once the `git log` stream outgrew the ~64 KB pipe buffer git died of
+      SIGPIPE and the bare assignment killed the step with **rc=141 and no output at all**;
+    * listing without `--no-renames` hides a rename's SOURCE directory. No other guard in the repo
+      covers this command — `tests/test_ci_selection.py`'s predicate matches `git` + `diff` +
+      `--name-only` only (measured: 0 commands matched, and deleting the flag left the suite green);
+    * a plain `git log --name-only` emits **no paths for a merge commit** (measured on this
+      branch's own `95f5780f`: 0 lines plain, 67 with `--diff-merges=first-parent`), so content
+      introduced while resolving a conflict was READ by the scan and never probed.
+
+    One behaviour, three inputs: the probe must reach every directory the SCAN reads. Drop any one
+    of the three properties and exactly one case below reds.
+    """
+
+    def probed_dirs(root: Path, repo: Path, base: str, head: str) -> tuple[int, set[str]]:
+        proc, _lines, _repo, _rt = _scan_once(
+            root,
+            repo,
+            env={
+                "EVENT_NAME": "pull_request",
+                "PR_BASE": base,
+                "PR_HEAD": head,
+                "PUSH_BEFORE": "",
+                "SHA": head,
+            },
+            policy_log=root / "gitleaks.policy",
+        )
+        tree = (root / "canary.tree").read_text(encoding="utf-8").splitlines()
+        return proc.returncode, {Path(line).parent.as_posix() for line in tree[1:]}
+
+    def seed(root: Path, *files: str) -> tuple[Path, str]:
+        repo = root / "repo"
+        repo.mkdir(parents=True)
+        _git(repo, "init", "-q", "-b", "main")
+        (repo / ALLOWLIST_NAME).write_text(BASE_CONFIG, encoding="utf-8")
+        for name in files:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text("base\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "base: the repository's policy")
+        return repo, _git(repo, "rev-parse", "HEAD")
+
+    # (a) A RENAME: the SOURCE directory must be probed, or a base allowlist covering it blinds
+    #     the real scan exactly where the change lives. ⛔ THE SOURCE FILE IS IN THE BASE, so the
+    #     rename is the range's ONLY change — if the range also created it, the source path would
+    #     be listed from the creating commit and the case would pass with the flag deleted.
+    root = tmp_path / "rename"
+    root.mkdir()
+    repo, base = seed(root, "olddir/key.py")
+    (repo / "newdir").mkdir()
+    _git(repo, "mv", "olddir/key.py", "newdir/key.py")
+    _git(repo, "commit", "-qm", "rename olddir -> newdir")
+    rc, dirs = probed_dirs(root, repo, base, _git(repo, "rev-parse", "HEAD"))
+    assert rc == 0, f"the scan refused a plain rename (rc={rc})"
+    assert {"olddir", "newdir"} <= dirs, (
+        "the probe skipped a directory a RENAME touches — without `--no-renames` only the "
+        f"destination is listed, so a policy allowlisting the source is never graded. probed: {sorted(dirs)}"
+    )
+
+    # (b) A LONG PATH LIST: a directory whose only mention is past any fixed prefix.
+    root = tmp_path / "long"
+    root.mkdir()
+    repo, base = seed(root)
+    (repo / "deep").mkdir()
+    (repo / "deep" / "key.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "deep/key.py")
+    _git(repo, "commit", "-qm", "oldest: touches deep/")
+    for index in range(60):
+        (repo / f"f{index}.txt").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "60 files at the root")
+    (repo / "leak.txt").write_text(AWS_FIXTURE + "\n", encoding="utf-8")
+    _git(repo, "add", "leak.txt")
+    _git(repo, "commit", "-qm", "head")
+    rc, dirs = probed_dirs(root, repo, base, _git(repo, "rev-parse", "HEAD"))
+    assert rc == 0, f"the scan refused a long but ordinary range (rc={rc})"
+    assert "deep" in dirs, (
+        "the probe skipped a directory the change touches because the path list was TRUNCATED "
+        f"— a policy allowlisting it would pass the probe and blind the scan. probed: {sorted(dirs)}"
+    )
+
+    # (c) A MERGE COMMIT: the file exists only in the conflict resolution, so only the
+    #     `--diff-merges=first-parent` form of the listing can see it — the same flag the scan uses.
+    root = tmp_path / "merge"
+    root.mkdir()
+    repo, base = seed(root, "shared.txt")
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "shared.txt").write_text("side\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "side edit")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "shared.txt").write_text("main\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "main edit")
+    # A REAL conflict, so the merge commit is the only place `mergeonly/` exists. rc=1 is expected.
+    subprocess.run(
+        ["git", "merge", "--no-ff", "-m", "merge side", "side"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **_GIT_ENV},
+    )
+    (repo / "shared.txt").write_text("merged\n", encoding="utf-8")
+    (repo / "mergeonly").mkdir()
+    (repo / "mergeonly" / "key.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "merge side (conflict resolved)")
+    rc, dirs = probed_dirs(root, repo, base, _git(repo, "rev-parse", "HEAD"))
+    assert rc == 0, f"the scan refused a merge range (rc={rc})"
+    assert "mergeonly" in dirs, (
+        "the probe skipped a directory introduced by a MERGE COMMIT's conflict resolution — "
+        "plain `git log --name-only` emits no paths for a merge, so the scan reads it and the "
+        f"probe does not. probed: {sorted(dirs)}"
+    )
 
 
 @pytest.mark.parametrize(("case", "expect"), _SCAN_CASES)

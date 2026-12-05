@@ -185,11 +185,11 @@ jobs:
       # RANGE-SCOPED ON PURPOSE. A full-history scan of this repo is ~8.4k commits and tens
       # of minutes, and the result is dominated by entropy heuristics on SQL/Python test
       # fixtures — a day-one red that would teach everyone to bypass the job. ⛔ No exact
-      # figures here on purpose: a commit count moves with every merge, and an earlier draft
-      # carried one (42,301) that no instrument reproduces — GitHub's own count for `main` is
-      # 8,403 today (`gh api "repos/<o>/<r>/commits?sha=main&per_page=1"` → the `rel="last"`
-      # page number) and a SHALLOW clone reports fewer still. The question this job answers is
-      # the one that matters and is cheap: "does THIS change introduce a secret?"
+      # figures here on purpose: a commit count moves with every merge, so any number written
+      # here is stale before it is read. The instrument is
+      # `gh api "repos/<o>/<r>/commits?sha=main&per_page=1"` → the `rel="last"` page number (a
+      # SHALLOW clone reports fewer still); the question this job answers is the one that
+      # matters and is cheap: "does THIS change introduce a secret?"
       #
       # FORK PRs: `pull_request.base.sha`/`head.sha` are present for forks, so the same
       # range works; only the token is read-limited, and gitleaks needs no token.
@@ -359,12 +359,23 @@ jobs:
           # `--no-renames` keeps a rename from hiding the SOURCE path (enforced by
           # tests/test_ci_selection.py, which caught this line when it used `git diff`).
           changed_files="$RUNNER_TEMP/changed.files"
+          # ⛔ A FAILED ENUMERATION IS A REFUSAL, NOT AN EMPTY LIST. `|| true` here turns a
+          # broken `git log` into zero shapes, and zero shapes is the FALLBACK single-shape
+          # probe (`/` with no extension) — which a policy scoped to any real directory passes,
+          # so the run reports green over the paths it never listed. The git preflight above
+          # already proves the flag is supported, so a failure here is a real fault.
           if [ "$revision_range" = 1 ]; then
             git log --name-only --no-renames --diff-merges=first-parent --pretty=format: \
-              "${range}" > "$changed_files" 2>/dev/null || true
+              "${range}" > "$changed_files" || {
+                echo "::error::could not list the paths this change touches (git log ${range} failed) — refusing to probe a policy against a set the scan does not read"
+                exit 1
+              }
           else
             git log --name-only --no-renames --diff-merges=first-parent -1 --pretty=format: \
-              "${SHA}" > "$changed_files" 2>/dev/null || true
+              "${SHA}" > "$changed_files" || {
+                echo "::error::could not list the paths this change touches (git log -1 ${SHA} failed) — refusing to probe a policy against a set the scan does not read"
+                exit 1
+              }
           fi
           grep -v '^[[:space:]]*$' "$changed_files" | sort -u > "$RUNNER_TEMP/changed.uniq" || true
 
@@ -384,7 +395,18 @@ jobs:
             # accepts it under ANY table — `[allowlist]\nuseDefault = true` defines no rules and
             # does not extend the defaults, so a line-oriented guard passes exactly the config it
             # exists to refuse (measured: the scan then reports `no leaks found` over a real key).
-            # ⛔ AND `[extend] path` IS REFUSED OUTRIGHT: gitleaks resolves that path against the
+            # ⛔ AND `[extend] path` IS REFUSED OUTRIGHT — MECHANICALLY, below, by the parse check
+            # and the extend refusal. That pair was once deleted as "a shape check the behavioural
+            # probe supersedes", and it cannot be: the probe asks whether a policy FIRES, never
+            # where its rules came from, so an ABSOLUTE extend path resolves to the change's own
+            # file in BOTH the probe and the real scan (both fire, while the loaded rules
+            # allowlist the line the real secret sits on — measured, `no leaks found`, rc=0).
+            # ⛔ WHAT IS *NOT* SUPPORTED, contrary to the "or defines its own rules" reading
+            # above: a base policy carrying only a CUSTOM rule set. It is refused by the probe,
+            # which plants two independent secret kinds and requires every probed shape to fire —
+            # a config that knows only the AWS shape cannot see the GitHub token. Use
+            # `[extend] useDefault = true` with no blanket allowlist and no disabled rules.
+            # gitleaks resolves an extend path against the
             # process CWD, which is the CHECKOUT, so a change that ships the extend target controls
             # the rule set of a scan whose config is supposedly "the policy BEFORE this change" —
             # the same takeover one file over (measured: an extend target carrying a rule plus an
