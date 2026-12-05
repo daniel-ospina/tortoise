@@ -624,6 +624,21 @@ def test_an_ingest_bundle_with_append_only_entities_is_not_repeatable():
         return {"retry_safe": ms._write_retry_safety(
             "tortoise_ingest", {"bundle": bundle})}
 
+    # ⛔ WHAT THESE CASES CAN AND CANNOT PROVE (#15164 review, P2 — measured VACUOUS).
+    # `#14919` ARCHIVED `tortoise_ingest`, so `get_tool_by_name()` resolves NO entry for
+    # it and `_write_retry_safety` returns at its `entry is None` fail-closed default
+    # (`mcp_server.py:1503-1505`) BEFORE it ever consults the arguments. Every case below
+    # is therefore true for the REGISTRY reason, not because a bundle was read: they would
+    # also hold with the argument arms deleted. The historical record above still explains
+    # why no bundle-reading predicate was ever viable, so the cases are kept — but the
+    # DISCRIMINATION is pinned where it now lives. If the name is ever re-registered, the
+    # question returns with the bundle arm that refused it, and this trips instead of the
+    # cases passing quietly.
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+    assert not any(e.name == "tortoise_ingest" for e in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)), (
+        "tortoise_ingest is resolvable again — the bundle cases below become LIVE, and the "
+        "argument arm that refused an open-ended bundle must be restored with the name")
+
     # ⛔ Even the innocent-looking points-only bundle reports UNSAFE, and that is
     # the RESOLUTION rather than an oversight: three review rounds each closed ONE
     # spelling of this hole (the append-only entities leg, the JSON-string bundle,
@@ -867,8 +882,7 @@ def slow_dispatch(monkeypatch):
     """
     finished: list = []
 
-    async def _slow(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _slow(name, arguments, *, version=None, run_middleware=True):
         await asyncio.sleep(0.3)
         finished.append(name)
         return ms.ToolResult(content="{}", structured_content={"ok": True})
@@ -896,7 +910,7 @@ async def test_the_seam_returns_the_write_contract_and_still_abandons(slow_dispa
     consequence, which is what this change does.
     """
     result = await ms._await_under_mcp_wait_bound(
-        "tortoise_create_point", {}, version=None, task_meta=None)
+        "tortoise_create_point", {}, version=None)
 
     err = _error(result)
     assert err["code"] == ERR_TIMEOUT

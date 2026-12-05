@@ -1603,7 +1603,21 @@ def _registry_rows() -> list[dict]:
             "sdk_method": declared,
             # The only resolution test that matters: is there a real method?
             "resolves": bool(declared) and hasattr(TortoiseSDK, declared),
-            "read_only": bool(getattr(entry.annotations, "readOnlyHint", False)),
+            # ⛔ READ THE v2 FIELD NAME, AND LET A RENAME RAISE (fastmcp 4.2.6 / mcp 2.3.0).
+            # MCP Python SDK v2 renamed the model field `readOnlyHint` → `read_only_hint`
+            # and kept camelCase only as the WIRE alias (`model_dump(by_alias=True)` still
+            # emits `readOnlyHint`, which is what clients see and what the prose above
+            # names). The previous `getattr(entry.annotations, "readOnlyHint", False)`
+            # therefore returned its DEFAULT `False` for every tool under v2 — because
+            # `fastmcp._compat` installs the camelCase property shims only when `fastmcp`
+            # has been IMPORTED, and this generator imports neither `fastmcp` nor
+            # `tortoise.mcp_server`, so the shim was absent here while present in the
+            # server (`tortoise/mcp_server.py` imports `FastMCP` at module load). The
+            # result was not a red generator: it was a doc that claimed all 109 tools are
+            # `Read-only: no` — a falsehood that only the `--check` digest noticed, as a
+            # stale-artifact drift red on `docs` (PR #15311). Fail LOUD on the next rename
+            # instead: an absent attribute must crash the generator, never default to `no`.
+            "read_only": bool(entry.annotations.read_only_hint),
             # The tool the retirement warning actually sends the caller to.
             "use_instead": (
                 m.group(1)

@@ -10,7 +10,7 @@ from mcp.types import ToolAnnotations
 
 
 class TestFastMCPAddToolSpike:
-    """Gate 0: Validate FastMCP 3.4.6 add_tool(from_function(annotations=...))."""
+    """Gate 0: Validate FastMCP's add_tool(from_function(annotations=...))."""
 
     def test_from_function_with_annotations(self):
         """FunctionTool.from_function preserves annotations."""
@@ -29,9 +29,9 @@ class TestFastMCPAddToolSpike:
             ),
         )
         assert tool.name == "my_tool"
-        assert tool.annotations.readOnlyHint is True
-        assert tool.annotations.idempotentHint is True
-        assert tool.annotations.destructiveHint is False
+        assert tool.annotations.read_only_hint is True
+        assert tool.annotations.idempotent_hint is True
+        assert tool.annotations.destructive_hint is False
 
     def test_add_tool_registers_in_list(self):
         """add_tool() makes the tool appear in _list_tools()."""
@@ -48,7 +48,7 @@ class TestFastMCPAddToolSpike:
             assert "spike_echo" in tool_names
             # Verify annotations survive the round-trip
             spike = next(t for t in tools if t.name == "spike_echo")
-            assert spike.annotations.readOnlyHint is True
+            assert spike.annotations.read_only_hint is True
 
         asyncio.run(_check())
 
@@ -564,7 +564,7 @@ class TestCurationGroups:
         assert entry.group == "sessions", f"got {entry.group}"
         assert entry.http_policy is True, "must be exposed on HTTP surfaces"
         assert entry.annotations is not None \
-            and entry.annotations.readOnlyHint is False, \
+            and entry.annotations.read_only_hint is False, \
             "override writes are mutations (write-classified)"
         assert any(t.name == "tortoise_graph_set_recording"
                    for t in tools_by_group("sessions"))
@@ -979,9 +979,9 @@ class TestFastMCPAdapter:
             tools = await mcp._list_tools()
             by_name = {t.name: t for t in tools}
             cp = by_name["tortoise_register_source"]
-            assert cp.annotations.readOnlyHint is False
-            assert cp.annotations.idempotentHint is True
-            assert cp.annotations.destructiveHint is False
+            assert cp.annotations.read_only_hint is False
+            assert cp.annotations.idempotent_hint is True
+            assert cp.annotations.destructive_hint is False
 
             # Spot-check: a pure READ is readOnly=True. ⛔ #11609 lane P12: the
             # archived `tortoise_query` was this row, and neither of its successors
@@ -990,7 +990,7 @@ class TestFastMCPAdapter:
             # `readOnlyHint` is DELIBERATELY False on them (#4122). The spot-check moves
             # to a tool that really is `read`, which is the property this arm is about.
             q = by_name["tortoise_get_entity"]
-            assert q.annotations.readOnlyHint is True
+            assert q.annotations.read_only_hint is True
 
         asyncio.run(_check())
 
@@ -1254,7 +1254,7 @@ def _probe(name: str, sdk_method: str, *, annotations, http_policy: bool,
     """
     from tortoise.tool_registry import ToolDefinition
     if risk is None:
-        risk = "read" if annotations.readOnlyHint is True else "write"
+        risk = "read" if annotations.read_only_hint is True else "write"
     return ToolDefinition(
         name=name, id=f"surface.probe.{name.removeprefix('tortoise_')}",
         description="probe", annotations_override=annotations, risk=risk,
@@ -2407,7 +2407,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
                     if e.name == "tortoise_paginated_query")
         maint = dataclasses.replace(real, risk="maintenance")
         # the premise: the hint does NOT say read, and the permission says read
-        assert maint.annotations.readOnlyHint is False
+        assert maint.annotations.read_only_hint is False
         assert maint.writes is False
         violations = tsc.write_classification_violations([maint])
         assert any("out-of-boundary mutation" in v
@@ -2570,7 +2570,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
 
         entry = next(e for e in served_registry() if e.name == "tortoise_events_poll")
         assert entry.annotations is not None
-        assert entry.annotations.readOnlyHint is True, (
+        assert entry.annotations.read_only_hint is True, (
             "tortoise_events_poll must keep the read hint (#9576 ruling) — a "
             "confirmation prompt per poll is the cost of dropping it")
         assert entry.writes is False
@@ -2810,7 +2810,7 @@ class TestToolIdentity:
 
         reads = sorted(
             e.name for e in TOOL_REGISTRY
-            if e.annotations is not None and e.annotations.readOnlyHint is True
+            if e.annotations is not None and e.annotations.read_only_hint is True
         )
         assert reads, "no read-annotated tool in the live registry"
 

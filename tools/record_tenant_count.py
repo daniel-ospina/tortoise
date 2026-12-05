@@ -102,10 +102,25 @@ fail closed (#15176 review P1).
 
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import would fail first (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    print(
+        f"tools/record_tenant_count.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/record_tenant_count.py`",
+        file=sys.stderr,
+    )
+    # `EXIT_USAGE` (2), not `EXIT_ERROR` (1): 1 means "the record could not be
+    # read", and an old interpreter is not a read failure. Defined below, so
+    # the literal is spelled here rather than referenced before assignment.
+    raise SystemExit(2)
+
 import argparse
 import contextlib
 import json
-import sys
 from collections.abc import Iterable
 from typing import Any
 
@@ -249,7 +264,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "projected as a `Source` row, so the RECORD counts it "
                         "while a count over those six labels does not — the "
                         "node carries `Document`, not `Source`, until "
-                        "`migrate_kinds.py:430` relabels it), and every such "
+                        "`migrate_kinds.py`'s `relabel_legacy_documents` "
+                        "relabels it), and every such "
                         "omission makes the count SMALLER, so `rows < resident` "
                         "falls silent. That is why the comparison is a FLOOR "
                         "and not a reconciliation. Supplying it turns the count "
@@ -485,8 +501,19 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
         # same leak class the pool's own `autocommit` normalisation exists for
         # (`record_writer.py:1675`). `tools/record_runner.py:434-439` is the
         # sibling idiom, and it is transaction-local for this reason. The
-        # connection is not autocommit (normalised False on borrow), so `true`
-        # covers every statement of this measurement.
+        # connection is not autocommit — psycopg2's default on a fresh handle,
+        # and `_park_connection` normalises it OFF on release
+        # (`record_writer.py:1714-1718`; the borrow path only rolls the parked
+        # transaction back) — so `true` covers every statement of this
+        # measurement. ⚠️ On an AUTOCOMMIT handle it bounds NOTHING — its own
+        # implicit transaction ends with the statement, so the setting is
+        # discarded with it: the twelve UNSCOPED counts below (the `raw = {...}`
+        # comprehension, run before the scope is installed) would run unbounded,
+        # and the scoped half
+        # would then be refused by `scope_connection()`'s GUC read-back
+        # (`record_projection._apply_tenant_scope`) rather than counted. That is
+        # why the suite pins the handle's mode at EVERY statement, and not only
+        # the SQL spelling or the flag at exit (#15196 review cycle 3).
         bound_ms = (DEFAULT_STATEMENT_TIMEOUT_MS if statement_timeout_ms is None
                     else statement_timeout_ms)
         if bound_ms:

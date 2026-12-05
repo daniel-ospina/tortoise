@@ -204,6 +204,11 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
         assert key in body, (key, sorted(body))
     assert body["granularity"] == "bulk"
     assert body["created"]["points"] == 1, body["created"]
+    # ⛔ NOT MERELY KEYS THAT EXIST: the capstone case for the ARCHIVED `tortoise_ingest` door
+    # asserted a real batch id and the ids it created (#15350 re-homed that case here when the
+    # door was archived in #14919/#15164). Key presence alone passes `{"batch_id": "", "ids": {}}`.
+    assert body["batch_id"], body
+    assert body["ids"]["points"], body["ids"]
     # The target echoes the REAL id — never the display sentinel.
     assert body["target_graph_id"] == CUSTOM_ID
     assert body["target_graph_id"] != "default"
