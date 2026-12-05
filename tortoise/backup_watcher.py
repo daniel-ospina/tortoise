@@ -330,8 +330,12 @@ def compute_status(
     ``census_certified`` says the ``orgs`` list is a CERTIFIED-COMPLETE census
     (#14984: ``_certified_org_rows`` certifies or raises; ``_poll_inner`` passes
     ``True`` only when the provider ANSWERED this poll). It gates the
-    ``departed`` class and nothing else, and it defaults to ``False`` so every
-    caller that does not vouch for its census keeps the pre-#15104 behaviour
+    ``departed`` class, and it ALSO re-scopes the ``not_eligible`` arm for ids the
+    census does not name (the ``not (census_certified and org not in orgs_set)``
+    clause below) — so a caller that opts in loses ``not_eligible`` for R2-only
+    ids and their ``eligible_orgs`` gate no longer scopes them. It defaults to
+    ``False`` so every caller that does not vouch for its census keeps the
+    pre-#15104 behaviour
     byte-for-byte: an UNCERTIFIED census must never be able to declare an org
     departed, because the one outcome #15104 forbids is a truncated census
     silencing a live org's DR alarm (fail open toward ALERTING).
@@ -351,14 +355,29 @@ def compute_status(
 
     ⚠️ THE RESTART COST, stated with its dependency rather than left to be
     discovered: the memory (`_last_departed`) is IN-PROCESS, so a restart
-    re-asserts the cohort until two certified polls have run. Nothing re-files it
-    in the shipped configuration — `_drive_alerts` is skipped while the watcher
-    is `in_grace`, and `watcher_grace_min` (default 120) exceeds two
-    `watcher_poll_seconds` (default 600) — but that is a CONFIGURATION invariant,
-    not a guarantee: set `BACKUP_WATCHER_GRACE_MIN` at or below two poll
-    intervals and a restart files the cohort once (the sentinel is deleted on
-    resolve, so the re-file is a new issue set). Keep the grace window above two
-    polls while this class is carrying a non-empty population.
+    re-asserts the cohort until two certified polls have run.
+
+    WHAT THE GRACE WINDOW DOES COVER — the WATCHER's own filings only.
+    `_drive_alerts` is skipped while the watcher is `in_grace`, and
+    `watcher_grace_min` (default 120) exceeds two `watcher_poll_seconds`
+    (default 600), so the watcher re-files nothing inside that window. That is a
+    CONFIGURATION invariant, not a guarantee: set `BACKUP_WATCHER_GRACE_MIN` at or
+    below two poll intervals and a restart files the cohort once (the sentinel is
+    deleted on resolve, so the re-file is a new issue set).
+
+    ⛔ WHAT IT DOES NOT COVER (#15104 review P2): the DR DRIVER. `registry-cron.sh`
+    is a SEPARATE hourly process whose `POOL_STALE` leg is LABEL-BASED and
+    app-independent — it reads the labels this watcher PUBLISHES, not its grace
+    state, and it never consults `in_grace` (it is present in the status payload,
+    but the driver has no reader for it). `_last_status` is assigned OUTSIDE the
+    grace gate, so while a restarted watcher is `in_grace` its status still
+    publishes the cohort as `stale`. A driver run landing in that window therefore
+    asserts the whole departed cohort, files a `POOL_STALE` incident and reds the
+    job — the outcome this change exists to de-assert — and clears only after
+    `BACKUP_POOL_RESOLVE_STREAK` consecutive fresh runs. The exposure is about one
+    poll interval per restart (default 600 s) out of a 3600 s driver period.
+    Raising the grace window does NOT remove this arm: "label absent" is
+    indistinguishable from "not departed" to the driver.
 
     ⚠️ THE EXACT RULE, stated once so no reader over-reads ``census_certified``:
 
