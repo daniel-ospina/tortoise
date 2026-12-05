@@ -3564,6 +3564,13 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     # These two are the discriminator — a call in a deciding position, not the reader.
     assert _reader_call_lines("x = other()\n") == set()
     assert _reader_call_lines("if other():\n    pass\n") == set()
+    # …and the match is EXACT, not a prefix or a substring: broadening equality to
+    # containment keeps every other test in this file green, and the arm then accepts a
+    # deciding call to a NEAR-MISS name as a read of the flag (#15344 review round 13,
+    # measured). This is the same "a substring is not the identifier" defect this PR
+    # deleted from the needle layer, one layer down.
+    assert _reader_call_lines("if _embedder_warmup_enabled_cached():\n    pass\n") == set()
+    assert _reader_call_lines("if runner_embedder_warmup_enabled():\n    pass\n") == set()
     # …definition-time calls do not branch on it either (#15344 rounds 4-5): the
     # category is the DEFINITION's own evaluation — a decorator argument, a parameter
     # default, an annotation, a return type, a class base, a class keyword.
