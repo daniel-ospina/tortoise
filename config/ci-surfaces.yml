@@ -10776,6 +10776,13 @@ surfaces:
   # binary and a locally built tarball, no network, no URI, nothing imported from the
   # package. `core` is what classifies the file at all (integrity rglobs `tests/test_*.py`).
   - test_runner_tool_contract.py
+  # #15267 A: THE FORK-PR POOL GUARD. Every job that names the self-hosted pool AND is reachable
+  # from `pull_request` must SKIP a fork's own code (the repo is public), and the guard's
+  # non-`pull_request` arm is what keeps those jobs alive on `push` / `schedule` / `workflow_call`.
+  # Pure YAML parsing with PyYAML — no subprocess, no graph, no URI, nothing imported from the
+  # package — so `core` is what classifies the file at all and `carve_out` (the row below) is its
+  # natural leg. No `durations` row for the same reason the two rows above need none.
+  - test_fork_pr_pool_guard.py
 
   # CLI-extraction lane (#9915): the lane's guard suite. `TestWriterContract`
   # executes the real static writer script against the real in-repo SDK on
@@ -14389,6 +14396,11 @@ carve_out:
 # natural home and `fast_pool()` drops it, which keeps this registration out of the durations
 # map's coverage ratio. The stem is mirrored in tests/_embedded.TEST_NO_REDIRECT_STEMS.
 - test_runner_tool_contract.py
+# #15267 A: the fork-PR pool guard — pure YAML parsing (PyYAML) over `.github/workflows`, with no
+# subprocess, no network and no graph, so the URI-unset leg is its natural home and `fast_pool()`
+# drops it. The stem is mirrored in tests/_embedded.TEST_NO_REDIRECT_STEMS (the pin is
+# tests/test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems).
+- test_fork_pr_pool_guard.py
 # CLI-extraction lane (#9915): `TestWriterContract` builds a per-test embedded
 # SDK from `TORTOISE_DB_PATH` in namespace `cliex-contract` — not guard-passing
 # (`test*`/`tortoise_test*`/`test-*`, tests/test_markers.py) — so under a URI
