@@ -178,6 +178,19 @@ class TestProductStrategyEnforcement:
         ps = registry.get_pack("product-strategy")
         assert ps.enforcement_for("userJourney") == "retry"
 
+    def test_the_retry_choice_is_declared_on_one_rung_only(self, registry):
+        """`useCase` / `userJourney` declare retry on their kindDefs — the
+        winning rung — so the `kinds` map must NOT restate it. Content v3
+        (#988) carried that second copy; it stayed dead config through the
+        point-kind era (FIX P kept them out of the index) and through
+        #15150's promotion to object kinds (kindDefs is read first), and it
+        is removed HERE — the promotion itself never touched it, which is why
+        the pin reddened before this change. The same shape `test_venture_pack`
+        pins for asset/condition: one home for the choice, so it cannot drift
+        between rungs. Re-adding the map reds here."""
+        ps = registry.get_pack("product-strategy")
+        assert ps.extraction["enforcement"]["kinds"] == {}
+
     def test_default_warn_for_other_kinds(self, registry):
         ps = registry.get_pack("product-strategy")
         assert ps.enforcement_for("product") == "warn"
