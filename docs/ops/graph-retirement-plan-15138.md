@@ -316,7 +316,7 @@ retirement rests on.
 #              manifest.node_count + manifest.excluded_node_count
 #                  == g.query("MATCH (n) RETURN count(n)")      # `g` = the handle passed as `proj.g`
 #            ⛔ AND `g` IS THE NAMESPACE, NOT THE BARE ORG SPELLING: use the one this dump's
-#            moment names in `organizations.graph_name` above (`:306-307`) — `team_{ORG}` before step 2,
+#            moment names in `organizations.graph_name` above (`:309-310`) — `team_{ORG}` before step 2,
 #            `org_{ORG}_g_2b7e4c9d1a6f8035` after it. The bare `org_{ORG}` is §1 row 1's
 #            86 MB namespace with no control-plane row, which `run_backup_sweep` never
 #            targets, so comparing against it can only manufacture a mismatch.
