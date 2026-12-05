@@ -3669,11 +3669,24 @@ def test_the_cite_rules_tell_a_DECISION_from_a_MENTION():
     # pinned: deleting one (or narrowing it) otherwise leaves the suite green and the
     # runbook promising a spelling the code silently refuses (#15344 review round 3).
     assert _flag_read_call_lines('return env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    # …TWO distinct receivers, because the published rule is "bare or on ANY
+    # receiver": a single non-`et` receiver left the narrowing to that one receiver
+    # green with the suite passing (#15344 review round 4).
     assert _flag_read_call_lines('return et.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines('return env_truthy.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
+    assert _flag_read_call_lines('return _HELP.env_flag("TORTOISE_EMBEDDER_WARMUP", True)\n') == {1}
     assert _flag_read_call_lines('return getenv("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     assert _flag_read_call_lines('return os.getenv("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     assert _flag_read_call_lines('return environ.get("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
     assert _flag_read_call_lines('return os.environ.get("TORTOISE_EMBEDDER_WARMUP")\n') == {1}
+    # …and the LITERAL must be THIS flag's env var, not merely some literal (#15344
+    # review round 4). Measured: without these, a resolver rewritten to read a
+    # NEIGHBOURING flag (`TORTOISE_EMBEDDING_MODEL_REQUIRED` is a real one in the same
+    # file) satisfied the arm, so the cite kept claiming this `def` decides THIS flag.
+    assert _flag_read_call_lines(
+        'return env_flag("TORTOISE_EMBEDDER_WARMUP_LEGACY", True)\n'
+    ) == set()
+    assert _flag_read_call_lines('return os.getenv("TORTOISE_EMBEDDING_MODEL_REQUIRED")\n') == set()
     # …and it is non-vacuous on the SHIPPED resolver: the read it does is found.
     real_resolver = (REPO_ROOT / "tortoise" / "embeddings.py").read_text()
     lo, hi = _resolver_definition_span()
