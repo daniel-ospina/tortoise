@@ -20,7 +20,7 @@ ingest receipt, the score, and `claim-priors.json` — the decomposition produce
 ## 0. ⛔ READ THIS FIRST — what these two runs can and cannot support
 
 1. **The after run is PARTIAL, and the report does not treat it as clean.** `after/ingest-receipt.json`,
-   `passes[1].documents[4]` (doc-04) has `result.ok:false`, `status:"partial"`, with **five**
+   `passes[1].documents[3]` (doc-04) has `result.ok:false`, `status:"partial"`, with **five**
    `WriteNotLandedError` entries (*"the Point … was not committed on graph 'xv14691_noise_fix'"* — a
    journal append failure at the write chokepoint) and **1 receipt row against `stats.points` = 6**.
    Five of that capture's six points were never recorded. The harness row for the same capture is
@@ -95,6 +95,22 @@ shows the prior was **not in the candidate set the classifier saw**:
 | **40 — what this PR uses for the POINT leg** | **19 of 30** | **14 of 22** (partial run, §0.1) |
 | 120 | 27 of 30 | 19 of 22 |
 
+⛔ **Two limits of this column, both measured, neither previously stated.**
+
+1. It is a **per-derived-query** measurement — one query per claim (`_candidate_query_text`, sanitised
+   as the leg sanitises it). The leg issues one point query per claim and the classifier then sees the
+   **union** of the point queries that ran, so the classifier-facing recall is **≥** this column on that
+   axis. Nobody measured the union; this column is not it.
+2. **The point leg is starved, and that is a second cause the window cannot reach.** The derived queries
+   are iterated `object → event → point` (iterated at `extractor_v2.py:3465`, dict order declared at `:2872`), the
+   budget is `max_queries` (15) and the loop `break`s on exhaustion (`:3467`) — so the point leg only
+   ever gets the *remainder* of the budget. Measured in the artifact: **`queries_run` is 15 in all
+   twelve captures**, i.e. the ceiling was hit every time. For any claim whose own prior query never
+   ran, no window width helps: 3 rows and 40 rows both return nothing. How many point queries actually
+   ran is **not recorded** in this bundle (the leg's `query_coverage` is not in the receipt), so the
+   size of this second cause is unquantified here — but it is structural, from the ordering and the
+   measured exhaustion, not a guess.
+
 This is a *deterministic* property: the same receipt text, the same graph, the same query builder and **the same call shape the leg issues** — `include_terminal=False`, `_record_reads=False`, the read-path valid-time selection off (`_valid_time_rerank=False`), and this capture's own session excluded so the echo drop happens before the cut (`_fts_rows`, `extractor_v2.py:2958-3031`) — with one parameter varied. It is the whole of the change's justification, and it does not depend on the partially-failed after run.
 
 ⛔ The probe's call shape was CORRECTED after review cycle 3, which caught that it had been issuing a bare
@@ -142,8 +158,8 @@ the graph.
 
 1. **Wider candidate net → memory-loss direction.** Per D12/O4 a wrong fold is worse than a wrong
    keep, and this change admits more pairs to the fold guards. **The criterion and both guards are
-   unchanged, but selection is max-overlap over the whole union** (`best_noop` / `best_update`,
-   `extractor_v2.py:9500`/`:9512`), so the change does more than admit *new* pairs: it can **re-target**
+   unchanged, but selection is max-overlap over the whole union** (`best_update`
+   `extractor_v2.py:9487`, `best_noop` `:9511`/`:9517`), so the change does more than admit *new* pairs: it can **re-target**
    a fold — and, in the UPDATE arm, the point that gets **superseded/retired** — for a claim that
    already had a qualifying candidate at 3 rows (the band prior sat outside the 3-row window for 16 of
    the 30 on the before side, so re-targeting is the ordinary case, not the corner). Both guards are
@@ -151,6 +167,10 @@ the graph.
    measured**. §3's band population says 2 of the 22 carry verdict `none`; how many of those two the
    40-row window actually returns is **not recorded** (the probe counts recall per window, not per
    claim), so the exposure is small but unquantified — and not zero.
+2. **A budget the change does not touch.** §3.2: point queries run last under a shared 15-query budget
+   that was exhausted in all twelve captures. Any measurement of this PR's effect is therefore bounded
+   by how many point queries ran at all, and the next lane's cheapest lever may be budgeting the point
+   leg first (a real trade — it would starve object/event recall instead) rather than reopening a band.
 2. **Prompt composition.** Rows accumulate query-major and are rendered as `search["points"][:40]`
    (`extractor_v2.py:3482`, `:3781`), so one query's 40 rows can fill the rendered section and starve
    later queries' priors out of the text the S4 gap reviewer sees. The fold decision reads the full

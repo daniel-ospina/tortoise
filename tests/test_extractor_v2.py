@@ -1489,11 +1489,12 @@ class TestS3:
         window the leg actually asks for, not a hardcoded 3.
 
         FALSIFIER — value: the mock deliberately IGNORES ``limit`` and offers
-        MORE rows than the window, so the extractor's OWN cut inside
+        MORE rows than the window (``2 × _POINT_PRIOR_WINDOW``, so the fixture is
+        never a CEILING on the constant), so the extractor's OWN cut inside
         ``_fts_rows`` (``if limit > 0 and len(out) >= limit: break``) is the
         binding constraint — not a cut the fixture already applied on the
         extractor's behalf. A caller-side over-fetch, or an implementation that
-        kept every row the SDK returned, now yields 96 and fails.
+        kept every row the SDK returned, yields ``2 ×`` the window and fails.
         """
         monkeypatch.setenv("TORTOISE_DB_URI", "docker://:pw@localhost:6379/g")
 
@@ -1513,10 +1514,9 @@ class TestS3:
                         for i in range(v2._POINT_PRIOR_WINDOW * 2)]
 
         res = v2.search_graph(MockSDK(), S2_FIXTURE, "STORY", session_id="s1")
-        # 96 offered by the callee, the declared window is the cut: exactly that
-        # many rows, and nothing the extractor added of its own.
+        # 2 × the window offered by the callee, the declared window is the cut:
+        # exactly that many rows, and nothing the extractor added of its own.
         assert len(res["points"]) == v2._POINT_PRIOR_WINDOW
-        assert len(res["points"]) < 96
 
     def test_single_slot_window_still_surfaces_the_prior(self, monkeypatch):
         """``limit=1``: with the exclusion applied BEFORE the cut, the single

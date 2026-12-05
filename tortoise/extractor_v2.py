@@ -7237,8 +7237,18 @@ NOOP_MIN_OVERLAP = 0.45        # Q2: paraphrase-NOOP band floor
 #: (there is no ``_MAX_PARAPHRASE_CANDIDATES``-style bound on this path) and picks
 #: the MAX-overlap winner — so the change can also re-target a fold, or the prior
 #: an UPDATE supersedes, for a claim that already had a candidate. Measured on a
-#: ~250-Point graph the per-document wall ack did not move materially (slowest
-#: document 17.80 s -> 20.05 s); a production-sized graph is UNTESTED.
+#: ~250-Point graph the per-document cost did not move materially, on BOTH clocks
+#: the receipts carry: wall ``ack_seconds`` 10.53-17.80 s -> 10.29-20.05 s, and
+#: extractor ``stats.elapsed_s`` 9.4-15.9 s -> 9.5-17.8 s. ⛔ The after sample did
+#: LESS work (one capture landed 1 of 6 points), so those numbers are optimistic.
+#: A production-sized graph is UNTESTED.
+#:
+#: ⛔ NOT BOUNDED BY THIS CONSTANT — the point leg runs LAST. The derived queries
+#: are iterated object -> event -> point (``_derive_queries``' dict order, above)
+#: and the shared ``max_queries`` budget ``break``s the loop on exhaustion, so a
+#: capture that spends the budget on object/event queries issues FEWER point
+#: queries — and `queries_run` was 15/15 in all twelve measured captures. For a
+#: claim whose own prior query never ran, no window width helps.
 #:
 #: The PROMPT does not grow past ``_render_search_results``'s existing 40-row cap
 #: for points — but rows accumulate query-major, so one query's wide window can
