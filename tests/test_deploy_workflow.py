@@ -11849,7 +11849,16 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # WHAT IS STILL LEFT TO THE GATE, explicitly — the complete list, so nobody
 # reads this enumeration as "everything else is byte-faithful": (1) the ORDER of
 # package blocks and of `--hash=` lines, and of the `# via` comments within a pin
-# line (prose: sorted, so their order does not matter); (2) blank lines;
+# line (prose: sorted, so their order does not matter), and the POSITION of an
+# option line among the pins — a global option line UPDATES the finder and the
+# resolver reads its FINAL state (`pip/_internal/req/req_file.py`
+# `handle_option_line` assigns one `finder.search_scope`; `handle_line`'s own
+# docstring says non-requirement lines "affect the finder"), so the same
+# `--index-url` above, between or below the pins installs identically — measured,
+# pip 26.2.1: a pin resolves from the bad index in all three positions and from
+# PyPI with no option line — so its position is cosmetic, and anchoring it would
+# red a pure block reorder, which is the false block this list exists to avoid;
+# (2) blank lines;
 # (3) RE-INDENTATION, and trailing whitespace on a line that does not carry the
 # continuation. The continuation itself is NOT tolerated: it binds a `--hash=`
 # line to its requirement, pip IGNORES a detached one (and aborts in
@@ -11867,11 +11876,9 @@ def test_every_citation_of_the_backup_key_pair_resolves():
 # substance is compared: version, hash set, `# via` ATTRIBUTION PER PACKAGE AND
 # PER VARIANT (so two packages — or two variants of one package — swapping
 # dependents is caught: that is an edge change with identical versions and
-# hashes), and option lines such as `--index-url`, IN FILE ORDER and ANCHORED
-# to the number of pins before them (pip applies a requirements file's options in
-# order, so a later `--index-url` wins — and only to the requirements parsed
-# AFTER it, so the same line above the pins, between them, or below them are
-# three different installs).
+# hashes), and option lines such as `--index-url`, IN FILE ORDER (pip applies a
+# requirements file's options in order, so a later `--index-url` wins; the finder
+# is GLOBAL state, so WHICH pins precede an option line is not an install fact).
 #
 # A SKIP HERE IS NOT A PASS: no `uv` on PATH means the question cannot be ASKED.
 # Where it matters the tool is there — the `test` job pre-warms the uv env with
@@ -11963,20 +11970,19 @@ def _gate_facts(
       environment marker, and a name-keyed dict would be last-wins); the hashes
       are the BOUND ones, and per-requirement options ride with their requirement
       because that is the scope pip gives them;
-    * option lines with NO requirement, in FILE ORDER and ANCHORED to the count
-      of pins preceding them — pip applies a requirements file's options in order
-      (a later `--index-url` wins) and ONLY to the requirements parsed after it,
-      so a move across a pin changes which installs the option governs; a
-      DETACHED `--hash=` lands here because pip ignores it;
+    * option lines with NO requirement, in FILE ORDER — pip applies a
+      requirements file's options in order (a later `--index-url` wins; a global
+      option line updates the finder and the resolver reads its FINAL state, so
+      which pins precede one is NOT an install fact), and a DETACHED `--hash=`
+      lands here because pip ignores it;
     * ``#`` comment lines per requirement text (``None`` = before any pin),
       sorted — prose carries no pip semantics, but uv's `    # via <dependents>`
       attribution belongs to a package (and a VARIANT), so it is compared.
     """
     requirements: dict[str, list[tuple[str, frozenset[str], tuple[str, ...]]]] = {}
-    global_options: list[tuple[int, str]] = []
+    global_options: list[str] = []
     comments: dict[str | None, list[str]] = {}
     current: str | None = None
-    pins_seen = 0
     for logical in _logical_lines(text):
         if logical.startswith("#"):
             comments.setdefault(current, []).append(logical)
@@ -11992,16 +11998,14 @@ def _gate_facts(
             # Not a pin: a global option (`--index-url …`), a `-e`/`-c`/`-r`
             # line, a `pkg @ url` reference, or a DETACHED `--hash=` (empty
             # requirement — pip warns and ignores it). All are positional facts,
-            # and the PIN COUNT before them is positional too: pip applies an
-            # option only to the requirements parsed AFTER it, so the same
-            # `--index-url` above the pins, between them, or below them are three
-            # different installs.
+            # and position AMONG THE PINS is deliberately not compared: pip's
+            # option state is global and last-assignment-wins, so that move is
+            # cosmetic while anchoring it would red a pure block reorder.
             if pieces:
-                global_options.append((pins_seen, " ".join(pieces)))
+                global_options.append(" ".join(pieces))
             continue
         name = requirement.partition("==")[0].strip()
         current = requirement
-        pins_seen += 1
         requirements.setdefault(name, []).append(
             (
                 requirement.partition("==")[2].strip(),
@@ -12072,13 +12076,9 @@ def _requirement_drift(committed: str, expected: str) -> list[str]:
         here = committed_options[position] if position < len(committed_options) else None
         there = expected_options[position] if position < len(expected_options) else None
         if here != there:
-            here_pins, here_text = here if here else (None, None)
-            there_pins, there_text = there if there else (None, None)
             detail.append(
-                f"option line #{position + 1} (pip applies these IN ORDER, and only "
-                f"to the pins that FOLLOW; pins before it: {here_pins} vs "
-                f"{there_pins}): requirements.txt={here_text!r} "
-                f"!= uv.lock export={there_text!r}"
+                f"option line #{position + 1} (pip applies these IN ORDER, so a later "
+                f"one wins): requirements.txt={here!r} != uv.lock export={there!r}"
             )
     return detail
 
@@ -12419,17 +12419,20 @@ def test_requirements_txt_is_the_export_of_uv_lock() -> None:
             id="option-line-added",
         ),
         pytest.param(
-            # pip scopes a requirements-file option to the requirements parsed
-            # AFTER it, so the SAME `--index-url` above the pins, between them, or
-            # below them is three different installs. The gate's `diff -u` reds on
-            # the move; a comparison that collected option lines in isolation (no
-            # pin anchor) reads all three as identical — a false green.
+            # pip's option state is GLOBAL — a non-requirement line updates the
+            # finder and the resolver reads its FINAL state — so the same
+            # `--index-url` above, between or below the pins installs identically
+            # (measured, pip 26.2.1: the pin resolves from the bad index in all
+            # three positions, and from PyPI with no option line). Position among
+            # pins is therefore cosmetic, and anchoring it would red a pure block
+            # reorder — the false block the residual list above exists to avoid.
             "aaa==1.0.0\n--index-url https://example.invalid/simple\nbbb==2.0.0\n",
-            "--index-url https://example.invalid/simple\naaa==1.0.0\nbbb==2.0.0\n",
-            "option line #1",
-            "an option line MOVED across pins changes WHICH requirements it applies "
-            "to (pip scopes it to what follows), so the gate reds on it",
-            id="option-line-position-relative-to-pins",
+            "bbb==2.0.0\n--index-url https://example.invalid/simple\naaa==1.0.0\n",
+            "",
+            "an option line's POSITION among the pins is cosmetic to pip (global "
+            "option state, last assignment wins), so anchoring it would red a pure "
+            "block reorder — a reorder must not red unrelated PRs",
+            id="option-line-position-among-pins-is-tolerated",
         ),
         pytest.param(
             "bbb==2.0.0\naaa==1.0.0 \\\n    --hash=sha256:11\n",
