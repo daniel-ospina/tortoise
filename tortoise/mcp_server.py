@@ -10715,18 +10715,28 @@ def _tools_call_rejection(raw: Any, *,
     passes it); absent means ``DEFAULT_NEGOTIATED_VERSION``, which is what the
     transport substitutes for era routing.
 
-    ⛔ THAT HEADER IS A PROXY FOR THE DATUM THE SERVER VALIDATES AGAINST, and the
-    two are not the same thing: the server's request path validates params with
-    ``self.connection.protocol_version`` — the version negotiated at ``initialize``
-    — not with the per-request header (measured on mcp 2.3.0: ``mcp/server/
-    runner.py`` binds ``version = self.connection.protocol_version``). They agree
-    today only because every version in ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves
-    ``tools/call`` to ONE surface class, so a stale or absent header cannot change
-    the verdict. If a future version carries a different ``tools/call`` surface,
-    a client that negotiated it and sent no header would be validated here against
-    2025-03-26 — the OVER-STRICT direction this guard forbids — and that is the
-    case where this function must be handed the negotiated version instead of the
-    header.
+    ⛔ AND ON THE TRANSPORT THIS APP SERVES, THAT HEADER *IS* THE DATUM THE SERVER
+    VALIDATES AGAINST -- the obvious reading of ``mcp/server/runner.py``
+    (``version = self.connection.protocol_version``) is only half the story, and
+    this paragraph previously got it backwards. ``create_http_app`` builds the app
+    with ``stateless_http=True`` (the ``mcp.http_app`` call in this module), and
+    the stateless handler SEEDS that connection from the header:
+    ``StreamableHTTPManager._handle_request`` reads ``pv`` from
+    ``mcp-protocol-version`` and hands it to ``_handle_stateless_request`` as
+    ``protocol_version_hint``, which reaches ``Connection.from_envelope(
+    protocol_version_hint if protocol_version_hint is not None else
+    DEFAULT_NEGOTIATED_VERSION, ...)`` -- the SDK's own words there: "The header
+    (or the spec's default-absent value) seeds ``ctx.protocol_version``". On the
+    STATEFUL transport the same field is seeded at ``initialize`` instead, so
+    there a stale or absent header would differ from the negotiated value.
+
+    Either way the verdict cannot change today, and that is the safety argument
+    worth keeping: every version in ``HANDSHAKE_PROTOCOL_VERSIONS`` resolves
+    ``tools/call`` to ONE surface class, so the version argument does not
+    discriminate (``tests/test_mcp_http.py`` states the same limit about its
+    oracle). If a future version carries a different ``tools/call`` surface, the
+    two seeding paths stop agreeing and this function must be handed the
+    connection's version on the stateful transport.
 
     Returns None when the envelope is one the SDK admits -- and ALSO whenever
     the reproduction cannot be made (funcs unavailable, a version whose surface
@@ -10850,11 +10860,21 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
       ``application/json`` part in the ``;``/``,``-split (its 415), so
       ``application/jsonx`` keeps the 415 that the prefix gate above let
       through.
-    * ``_check_accept_headers`` -- both media types, because this app is built
-      with ``json_response=False`` (SSE responses); otherwise the transport
-      answers 406.
-    * ``_validate_protocol_version`` -- absent means the negotiated default, an
-      unsupported value is the transport's 400 ``-32600``.
+    * ``check_accept_headers`` (wrapped by ``_validate_accept_header``) -- both
+      media types, because this app is built with ``json_response=False`` (SSE
+      responses); otherwise the transport answers 406.
+    * the VERSION gate is NOT in the legacy transport any more: its own source says
+      "the legacy version-gate is gone"
+      (``mcp/server/streamable_http.py::_validate_request_headers``). The gate moved
+      to the manager's ERA ROUTING
+      (``streamable_http_manager.py::_handle_request``): a value outside
+      ``HANDSHAKE_PROTOCOL_VERSIONS`` is routed to ``handle_modern_request``, whose
+      ladder refuses it as ``UNSUPPORTED_PROTOCOL_VERSION`` (``-32022``) — or, on
+      its first rung, ``INVALID_PARAMS`` for a missing ``params._meta`` envelope —
+      and ``ERROR_CODE_HTTP_STATUS`` maps both to 400. So a non-handshake version
+      is a PASS-THROUGH for this predicate: that request is not the legacy
+      transport's to dispatch, and its rejection is JSON-framed rather than the
+      SSE/200 framing this predicate's answer belongs to.
     * ``RequestBodyLimitMiddleware`` -- a DECLARED length within
       ``DEFAULT_MAX_REQUEST_BODY_SIZE``; without the bound this middleware would
       buffer an unbounded body and then replace that limit's 413. In THIS app
@@ -10951,7 +10971,10 @@ def _transport_would_dispatch_jsonrpc_post(path: str, endpoint: str,
     # `or`, or an empty header would be silently upgraded to the default.
     version = headers.get("mcp-protocol-version", DEFAULT_NEGOTIATED_VERSION)
     if version not in known_protocol_versions:
-        return False  # _validate_protocol_version: 400 -32600
+        # NOT a legacy-transport gate: v2 era-routes a non-handshake value to
+        # `handle_modern_request`, so this request is not ours to judge (and its
+        # rejection is JSON-framed, not SSE).
+        return False
     declared = headers.get("content-length")
     if declared is None:
         return False  # chunked: RequestBodyLimitMiddleware counts the bytes
