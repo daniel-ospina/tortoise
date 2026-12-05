@@ -78,11 +78,13 @@ tool: PR `#15141`.
 > declined** (`#13829` — verified as: the four probe writes added **0** to the projection, while
 > `total` moved `28840 → 28842` over five minutes on writers this lane did not observe); the
 > session-capture door is **not gated by `graph_storage` at all**; and the four lifecycle verbs this
-> plan needs (13 handlers take `get_current_org_session`; these four are the ones that matter here) —
-> `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, the key
-> **mint** — are closed to API-key auth on this org: `PATCH /v1/graphs/{id}` **measured** `403
-> dashboard_login_disabled`, the other three the same gate **by code, not by probe** (so is the Step 3
-> revocation; Step 0's copy is not a control-plane write at all). ⛔ **Graph creation, `POST /v1/organizations/{id}/graphs`, is NOT behind this flag** and an
+> plan needs (13 handlers take `get_current_org_session`; these are the ones that matter here) —
+> `PATCH /v1/graphs/{id}` (Step 1), `promote` (Step 2), `DELETE /v1/team/keys/{id}` (Step 3's
+> revocation), `DELETE /v1/graphs/{id}` (Step 4) — are closed to API-key auth on this org: `PATCH`
+> **measured** `403 dashboard_login_disabled`, the other three the same gate **by code, not by probe**.
+> The key **mint**, `POST /v1/team/keys`, is behind the same gate and is a fifth by-code verb — listed
+> because it is the obvious alternative Step 3 offers, not because this lane performs it (it does not:
+> §4 Step 3 says so). Step 0's copy is not a control-plane write at all. ⛔ **Graph creation, `POST /v1/organizations/{id}/graphs`, is NOT behind this flag** and an
 > earlier cut of this list wrongly included it — see §9.3. §9.4 names the single switch that unblocks
 > the rest.
 
@@ -954,9 +956,10 @@ left standing rather than as work this plan performs.
 **Blocker 1 — the lifecycle verbs are closed to API-key auth on this tenant.**
 `PATCH /v1/graphs/{id}` was **probed** and answered (this section's door table below and the bundle's
 §4 carry the same one payload; the bundle's rule is *“nothing is inferred from code alone”*, so one payload is one
-answer). `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `POST /v1/team/keys` take the
-same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`) and are therefore `403`
-**by code, not by a second probe** — stated as what they are:
+answer). `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `DELETE /v1/team/keys/{id}` and the
+mint `POST /v1/team/keys` take the same dependency with `gate_key_login=True`
+(`hosted_api.py:11852,11892,22615`) and are therefore `403` **by code, not by a second probe** — stated
+as what they are:
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
@@ -1006,7 +1009,8 @@ measurement and which is code):
 | MCP `tortoise_create_entity(type="point")` | **served**, derived-cache fold **declined** (`#13829`) — verified: the 4 probe writes added **0** (`total` 28840 → 28842, on writers this lane did not observe) |
 | MCP `tortoise_mine_knowledge_from_session(items=…)` | **refused** `-32006`, the same payload |
 | MCP `tortoise_session_capture(conversation=[…])` | **not refused** — `graph_storage.resources` is `{"points","documents"}`, so this door is not gated by the storage dimension |
-| the four lifecycle verbs this plan needs — `PATCH`/`DELETE /v1/graphs/{id}`, `promote`, `POST /v1/team/keys` (13 handlers take `get_current_org_session`; these are the four that matter here) | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (one payload); the other three **by code**, same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), not separately probed |
+| the four lifecycle verbs this plan needs — `PATCH /v1/graphs/{id}` (Step 1), `promote` (Step 2), `DELETE /v1/team/keys/{id}` (Step 3's revocation), `DELETE /v1/graphs/{id}` (Step 4); 13 handlers take `get_current_org_session` | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (one payload); the other three **by code**, same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), not separately probed |
+| the key **mint**, `POST /v1/team/keys` | **403** by the same gate **by code** — the fifth by-code verb, and the one §4 Step 3 explicitly does **not** perform |
 | `POST /v1/organizations/{id}/graphs` (graph creation) | **not** behind this flag — `get_current_org_gated`, `hosted_api.py:33459-33460`; deleg/scope arms **not measured** |
 
 ### 9.4 The exact unblock (one switch, then §4 runs as written)

@@ -101,7 +101,7 @@ not a sixth answer — it exists so the door that was wrongly listed in row 5 is
 | 2 | MCP `tortoise_create_entity(type="point")` | `points`, `truth_carried` | **SERVED**, and the **derived-cache fold is DECLINED** (§3.1) |
 | 3 | MCP `tortoise_mine_knowledge_from_session(items=…)` | `points` | **refused** — `{"code":-32006, "error":"Team graph_storage allowance reached … used 334 …"}` (verbatim the §2 payload) |
 | 4 | MCP `tortoise_session_capture(conversation=[…])` | `sessions` | **NOT refused** — `graph_storage.resources = {"points","documents"}`, so this door is not gated by the storage dimension at all; the call ran into extraction and returned `-32009` (wait-budget, *"the write may still complete"*) |
-| 5 | the four lifecycle doors this plan needs (13 handlers take `get_current_org_session`; these are the four that matter here — `PATCH`/`DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `POST /v1/team/keys`) | management | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (the payload in §4); the other three **403 by code**, not by a second probe: same `get_current_org_session` dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`) |
+| 5 | the four lifecycle doors this plan needs (13 handlers take `get_current_org_session`; these are the four that matter here — `PATCH`/`DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote`, `DELETE /v1/team/keys/{id}`) | management | **403** `dashboard_login_disabled` — `PATCH /v1/graphs/{id}` **measured** (the payload in §4); the other three **403 by code**, not by a second probe: same `get_current_org_session` dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`) |
 | 5b | `POST /v1/organizations/{id}/graphs` (graph creation) | management | **NOT probed as a 403** — ⛔ CORRECTED 2026-12-05: it takes `get_current_org_gated`, which never calls the gate (§4.1), so this row was wrong when it listed it with the four |
 
 Doors 1–3 are three different answers to *"may this tenant write?"* from three
@@ -136,12 +136,13 @@ measurement of "214,810" must be read against that.
 ## 4. The management set is closed to API keys on this tenant
 
 `PATCH /v1/graphs/{id}` — one of the four lifecycle verbs this plan needs (13 handlers take
-`get_current_org_session`; these four are the ones that matter), and the one this bundle probed —
-answered, verbatim. ⛔ **One payload, four
-verbs:** `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `POST /v1/team/keys` take the same
-dependency with `gate_key_login=True` (`hosted_api.py:11852,11892`), so they are **403 by code, not by a
-second probe** — presenting them as four measured answers would break this bundle's own rule (`:18-19`:
-"nothing is inferred from code alone").
+`get_current_org_session`; these are the four that matter — freeze, declare, revoke, tombstone),
+and the one this bundle probed — answered, verbatim. ⛔ **One payload, four
+verbs:** `DELETE /v1/graphs/{id}`, `POST /v1/graphs/{id}/promote` and `DELETE /v1/team/keys/{id}` take
+the same dependency with `gate_key_login=True` (`hosted_api.py:11852,11892,22615`), so they are **403 by
+code, not by a second probe** — presenting them as four measured answers would break this bundle's own rule (`:18-19`:
+"nothing is inferred from code alone"). The key **mint**, `POST /v1/team/keys`, is behind the same gate and is a fifth by-code
+verb — named because it is the alternative §4 Step 3 offers, not because this lane performs it.
 
 ```json
 {"detail":{"error_code":"dashboard_login_disabled",
