@@ -112,8 +112,9 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
-  by a per-request `Auth` provider of whichever HTTPX fork the INSTALLED fastmcp
-  validates against — `httpx2` on fastmcp 4, `httpx` on fastmcp 3 — never
+  by a per-request `Auth` provider of the fork the installed HTTPX library provides
+  (`httpx2` on fastmcp 4, `httpx` on fastmcp 3), VERIFIED against the fork the
+  installed fastmcp's transport binds and refused on a mismatch — never
   `BearerAuth`, which CAPTURES the string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:

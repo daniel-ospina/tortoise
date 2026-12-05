@@ -1951,9 +1951,11 @@ class TestFastmcpHttpxPairingGuard:
             still satisfies every assertion below. `url` matters only if the guard is
             ever DELETED: then `StreamableHttpTransport(url=provider.url)` builds and the
             test fails as a clean DID-NOT-RAISE instead of an `AttributeError`. `sent` and
-            `withheld` are read only during credential-failure classification
-            (`_raise_if_credential_was_missing`, `_mismatch`), which this test never
-            reaches — it never connects.
+            `withheld` are read only on the CALL path — credential classification
+            (`_classify_failure`'s `_raise_if_credential_was_missing(exc, provider.sent)`
+            and `_mismatch(provider.withheld, …)`), plus the SUCCESS path's `_url()`
+            (`provider.sent.url`) and `_announce_withheld` (`provider.withheld`) — none of
+            which this test reaches, because the guard raises before a client exists.
             """
 
             url = "http://127.0.0.1:9/mcp"
