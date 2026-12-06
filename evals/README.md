@@ -9,8 +9,15 @@ labelled by hand, and states where each label comes from. The rule is simple:
 
 The unit of record is **the labelled case**, not the script that scores it. A
 mechanism will be replaced — that is the point of measuring it — and when it is,
-the labels are what survive. So each eval file is self-describing and carries, at
-the top level:
+the labels are what survive. So each LABELLED eval file is self-describing and
+carries, at the top level:
+
+⛔ `mcp-surface/` is the exception, and it is stated here rather than left to its
+own README: it is a PASS/FAIL CONTRACT TABLE (one line per live tool, asserting the
+answer the tool's contract states), not a labelled judgement set, so it carries
+`CASES` and none of the keys below. It has no bands, no `arguable` cases and no
+failure-type split, because nothing in it is a judgement a careful reader could
+defend two ways — it either matches the tool's shipped answer or it does not.
 
 | key | what it must say |
 |---|---|

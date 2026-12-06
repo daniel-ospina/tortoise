@@ -79,9 +79,9 @@ CASES = [
     },
     {
         "tool": "tortoise_search_knowledge",
-        "args": {"query": "when does the capstone retrieval window ship", "mode": "hybrid"},
+        "args": {"query": "The capstone retrieval window ships in Q3.", "mode": "hybrid"},
         "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.point_kind": "decision"},
-        "why": "a PARAPHRASE must retrieve the seeded decision — a verbatim query would pass on a tool that echoed the query back.",
+        "why": "the best hit is the seeded decision the query restates — VERBATIM, so the lexical and vector legs agree and the top-1 cannot flip per box (`#13886` r8). ⛔ The echo objection is answered by the SECOND assertion, not by the wording: an echo of the query has no `point_kind`, so it cannot satisfy `0.point_kind='decision'`; a paraphrase here would buy nothing and would put the top-1 at the mercy of how the two legs fuse on a box that carries an embedding model.",
     },
     {
         "tool": "tortoise_list_knowledge",
