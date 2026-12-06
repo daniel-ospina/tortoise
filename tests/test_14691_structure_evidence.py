@@ -5722,6 +5722,23 @@ def _top_level_function(src: str, path: str, name: str) -> ast.AST:
     return fn
 
 
+_QUERY_CLAUSE = re.compile(r"\b(?:MATCH|RETURN|UNION|WHERE|OPTIONAL|CALL)\b")
+
+
+def _literal_text(value: ast.AST | None) -> list[str]:
+    """The LITERAL parts of a string expression — never the Python code inside it.
+
+    A `JoinedStr`'s `values` are `Constant` (literal text) or `FormattedValue`, whose
+    `.value` is an arbitrary EXPRESSION; only the former is query text (#15187 review).
+    """
+    if isinstance(value, ast.Constant):
+        return [value.value] if isinstance(value.value, str) else []
+    if isinstance(value, ast.JoinedStr):
+        return [node.value for node in value.values
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    return []
+
+
 def _query_literals(path: str, name: str) -> str:
     """The QUERY text of `def <name>` in `path`: the composed string it BUILDS.
 
@@ -5766,30 +5783,38 @@ def _query_literals(path: str, name: str) -> str:
     fn = _top_level_function(src, path, name)
     candidates = []
     for node in ast.walk(fn):
-        value = getattr(node, "value", None)
-        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return)) \
-                and isinstance(value, (ast.Constant, ast.JoinedStr)):
-            # ⛔ THE EXPRESSION'S OWN CHUNKS, NOT ITS ARGUMENTS (#15187 review, P2):
-            # `ast.walk(value)` descends into every `FormattedValue` subexpression, so a
-            # string ARGUMENT to an interpolated helper (`epistemic_disjunction('other')`,
-            # `_is_claim.format(a='other')`) was spliced into the graded text — the real
-            # output ended `...other\nother\nother\nother\nn`, and a diagnostic helper given
-            # `"type filters were [r:IMPL|NAND|hasPart]"` satisfied both arms while the
-            # query itself carried only `[r2:IMPL]` (measured). A helper's argument is not
-            # the query. Read only the literal chunks the expression itself contributes.
-            if isinstance(value, ast.Constant):
-                parts = [value.value] if isinstance(value.value, str) else []
-            else:                                   # ast.JoinedStr: its own chunks
-                parts = [node.value for node in value.values
-                         if isinstance(node, ast.Constant)
-                         and isinstance(node.value, str)]
-            if parts:
-                candidates.append(parts)
+        if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign,
+                                 ast.Return)):
+            continue
+        # ⛔ THE EXPRESSION'S OWN CHUNKS, NOT ITS ARGUMENTS (#15187 review, P2):
+        # `ast.walk(value)` descends into every `FormattedValue` subexpression, so a
+        # string ARGUMENT to an interpolated helper (`epistemic_disjunction('other')`,
+        # `_is_claim.format(a='other')`) was spliced into the graded text — the real
+        # output ended `...other\nother\nother\nother\nn`, and a diagnostic helper given
+        # `"type filters were [r:IMPL|NAND|hasPart]"` satisfied both arms while the
+        # query itself carried only `[r2:IMPL]` (measured). A helper's argument is not
+        # the query. Read only the literal chunks the expression itself contributes.
+        parts = _literal_text(getattr(node, "value", None))
+        if parts:
+            candidates.append(parts)
     assert candidates, (
         f"`def {name}` in {path} composes no string-valued assignment or return — "
         "the arm has nothing to read, so it is decoration")
-    parts = max(candidates, key=lambda p: sum(len(part) for part in p))
-    return _cypher_code("\n".join(parts))
+    # ⛔ EVERY QUERY-TEXT CANDIDATE IS GRADED, NOT THE WIDEST ONE (#15187 review, P2).
+    # Taking `max(...)` grades a SINGLE string, so a readability refactor that splits it
+    # puts the rest out of reach: splitting `template` into `_leg1`/`_leg2` and widening
+    # the second leg to `|dependsOn` left 105 passed as long as the first leg still
+    # carried the claimed set, and `template += "MATCH …|dependsOn"` was invisible too
+    # (measured) — `AugAssign` is its own statement node. A candidate is query text when
+    # it carries a Cypher clause; a decoy body string (`_predicate_names = "IMPL NAND
+    # hasPart"`) carries none and stays out, so this does not reopen the fallback hole.
+    queries = [parts for parts in candidates
+               if _QUERY_CLAUSE.search("\n".join(parts))]
+    assert queries, (
+        f"`def {name}` in {path} composes no string carrying a Cypher clause "
+        "(`MATCH`/`RETURN`/`WHERE`/`UNION`/`OPTIONAL`/`CALL`) — the arm has nothing "
+        "to read, so it is decoration")
+    return _cypher_code("\n".join("\n".join(parts) for parts in queries))
 
 
 _TYPE_FILTER = re.compile(
@@ -5851,8 +5876,7 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     while the ORDINALS are deliberately NOT: they belong to the frozen bundle from a
     measured head, and pinning a live test to them is the drift class behind #15187,
     #15411 and #15412. What each claim is ABOUT is graded against the SYMBOL
-    (`_query_literals`) and the free-figure guard's own derivation
-    (`_hop_query_range`), never against a committed ordinal and never against prose
+    (`_query_literals`), never against a committed ordinal and never against prose
     (#15187).
     """
     score = _score()
@@ -5874,11 +5898,12 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     assert seen <= structural, sorted(seen - structural)
     assert seen.isdisjoint(epistemic)
     # ⛔ THE QUERY IS DERIVED FROM THE SYMBOL, NOT READ OUT OF THE ARTIFACT'S ORDINAL
-    # (#15187). The free-figure guard still derives `_hop_query_range` for the
-    # artifact's own numbers, but the ARROW claim is about the statement
-    # `_hop_query` composes, so it reads that function's string constants: a frozen
-    # `272-297` window stayed GREEN here for 11 inserted lines, and the range's
-    # comments restate both arrow forms in prose.
+    # (#15187). The ARROW claim is about the statement `_hop_query` composes, so it
+    # reads that function's query text: a frozen `272-297` window stayed GREEN here for
+    # 11 inserted lines, and the range's comments restate both arrow forms in prose.
+    # (`_hop_query_range` is a SEPARATE derivation consumed by `_supported_numbers`; it
+    # is not consulted here and — measured — stubbing it out of that allow-list leaves
+    # the free-figure arm GREEN, so this arm does not rest on it.)
     union_lines = _query_literals("tortoise/navigation.py", "_hop_query")
     # ⛔ BOTH ARM DIRECTIONS, not the word UNION (#14691 review, round 13, P3-3): a
     # range holding the ROOT-branch union join passed, because it also says UNION.
