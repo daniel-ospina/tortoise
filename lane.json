@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1796577820,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15448-green-1796577820-p1787775-bf0036ba",
+  "lease_until": 1796614420,
+  "pid": 1787775,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796577820,
+  "state": "RUNNING",
+  "tag": "15448-green",
+  "worktree": "/home/cmux/tortoise/.worktrees/15448-green"
+}
