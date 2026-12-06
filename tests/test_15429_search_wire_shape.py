@@ -369,6 +369,17 @@ def test_a_filter_is_not_set_by_its_VALUE_but_by_its_KEY(monkeypatch):
         kwargs = {"mode": mode, "query": "q", **extra}
         sdk.search_knowledge(**kwargs)
 
+    # ⛔ The PSEUDO-KEY `filters=` is never a property name: a truthy mapping is
+    # refused on EVERY arm — `full_text` included, where property filters ARE
+    # forwarded — because `n.`filters` = $filters` matches nothing and answers an
+    # authoritative empty page (#6146). An EMPTY one is stripped and served.
+    for mode, extra in (("full_text", {"filters": {"status": "live"}}),
+                        ("hybrid", {"filters": {"status": "live"}})):
+        kwargs = {"mode": mode, "query": "q", **extra}
+        with pytest.raises(ValueError) as exc:
+            sdk.search_knowledge(**kwargs)
+        assert "filters" in str(exc.value), exc.value
+
     # A falsy value on any OTHER key is a CONSTRAINT: refused, never dropped.
     for mode, extra in (("hybrid", {"isClosed": False}),
                         ("tag", {"isClosed": False}),

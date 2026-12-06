@@ -13804,7 +13804,7 @@ _NOT_SET_WHEN_FALSY_FILTERS = frozenset({"ended_scope", "include_terminal"})
 #: The last FIVE are the JOURNAL-ONLY family, and `projection/entities.py` declares
 #: every one of them "never a node property" (the #5004 identity stamps
 #: `embedding_model`/`embedding_revision`/`embedding_text_hash`, then
-#: `embedding_preserved` in its own clause, and `embedding_width` described as
+#: `embedding_preserved` and `embedding_width` in their own entries, the latter
 #: deliberately own-clause-free) — so
 #: ``properties(n)`` cannot currently yield them, and the entries are DEFENSIVE
 #: rather than observed. They stay because one unused deny-list entry costs a
@@ -31683,6 +31683,18 @@ class TortoiseSDK:
             # point: served, it answers the whole population instead.
             if name not in applied and value != default and value
         ]
+        # The pseudo-key `filters=` is NEVER a property name either — it is the
+        # spelling the DEPRECATED door used for a filter MAPPING. Forwarded as a
+        # property it becomes `n.`filters` = $filters`, which no node value can
+        # equal, so the read answers an authoritative EMPTY page (#6146) — the
+        # failure this guard refuses `text=`/`page=` for. Refused here on EVERY
+        # arm, `full_text` included (where property filters ARE forwarded), and
+        # STRIPPED before those keywords are forwarded so an empty mapping cannot
+        # slip through as a filter named `filters`.
+        if "filters" in filters:
+            if filters["filters"]:
+                dropped.append("filters")
+            filters = {k: v for k, v in filters.items() if k != "filters"}
         # The archived door's `text=`/`page=` spellings are NEVER property names:
         # left to `**filters` they are applied as `n.`text` = $text` and match
         # nothing — an authoritative EMPTY page (#6146), which is worse than the
@@ -31709,21 +31721,19 @@ class TortoiseSDK:
         if filters and "filters" not in applied:
             unapplied_filters = sorted(
                 key for key, value in filters.items()
-                if (value or key not in _NOT_SET_WHEN_FALSY_FILTERS)
-                and not (key == "filters" and isinstance(value, dict)
-                         and not value))
+                if value or key not in _NOT_SET_WHEN_FALSY_FILTERS)
             if unapplied_filters:
                 dropped.append("filters")
         if dropped:
             raise ValueError(
                 f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
                 f"asked — this arm does not apply {'/'.join(dropped)}, so it would not honour "
-                f"it (#12500/#12372/#12455/#15429). The mode that applies each: text "
-                f"(`text=`/`query=`) and the ranking/filter knobs (`min_confidence=`/`order_by=`/"
-                f"`threshold=`/`relationship_filter=`/`traversal_path=`/`entity_type=`) -> "
-                f"`mode='hybrid'`; a property filter -> `mode='full_text'`, passed as the "
-                f"property's own keyword (`status=\"live\"`) and NOT as `filters=` "
-                f"(that spelling is a property NAMED `filters`, and it matches nothing); "
+                f"it (#12500/#12372/#12455/#15429). Where each one IS applied: `query=` and "
+                f"the ranking/filter knobs (`min_confidence=`/`order_by=`/`threshold=`/"
+                f"`relationship_filter=`/`traversal_path=`/`entity_type=`) -> `mode='hybrid'`; "
+                f"the archived door's `text=` spelling -> `query=` (it is never a property "
+                f"name); a property filter -> `mode='full_text'`, passed as the property's own "
+                f"keyword (`status=\"live\"`), never as `filters=`; "
                 f"`agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
                 f"`tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
