@@ -67,8 +67,24 @@ def test_the_declared_row_wins_over_the_derivation():
     assert graph_identity.namespace_for(ORG, None) == f"org_{ORG}"
 
 
+def test_both_arms_of_the_resolver_check_the_tenant_id():
+    """DISCRIMINATING: the two arms must not disagree about an id being checked.
+
+    #15138 review, P2 — measured before the fix: the `graph_id` arm RAISED and the
+    `graph_id=None` arm composed `org_bad id!!`. An id carrying a space, a quote or
+    a newline breaks the Cypher pattern the ACL writes and a line-oriented backup
+    object key, so the default arm — the one a new caller is likeliest to take with
+    an id it did not mint — may not be the unguarded one.
+    """
+    for graph_id in (GID, None):
+        with pytest.raises(GraphIdentityError):
+            graph_identity.namespace_for("bad id!!", graph_id)
+    # …and the guard is not so wide that a legitimate id stops resolving.
+    assert graph_identity.namespace_for(ORG, None) == f"org_{ORG}"
+
+
 def test_a_row_that_declares_its_own_id_is_refused_not_quietly_replaced():
-    # DISCriminating: falling back to the derived name here would hide the
+    # DISCRIMINATING: falling back to the derived name here would hide the
     # defect while the data stayed in the unmetered graph.
     with pytest.raises(GraphIdentityError):
         graph_identity.namespace_for(ORG, GID, GID)
@@ -109,8 +125,17 @@ def test_the_mint_gives_the_ACL_the_namespace_the_row_declares(monkeypatch):
     legacy = f"team_{ORG}_{GID}"
     captured: dict[str, object] = {}
 
-    def _fake_create(graph_id, org_id, **kw):
-        captured.update(graph_id=graph_id, org_id=org_id, **kw)
+    # ⛔ The double mirrors the REAL signature — `create_acl_user(graph_id, org_id, *,
+    # namespace=None)` (`acl_graph_users.py:532`) — rather than taking `**kw`: with
+    # `**kw` a MIS-NAMED keyword (a typo'd `namesapce=`) was absorbed here and failed
+    # only in production. A duplicate `graph_id`/`org_id` in the kwargs is refused by
+    # Python's own argument binding before this body runs, so there is nothing for the
+    # body to re-check (#15138 review cycle 2, P2: the former `clash` guard here was
+    # UNREACHABLE and asserted a discrimination the code could not perform).
+    def _fake_create(graph_id, org_id, *, namespace=None):
+        nonlocal captured
+        captured |= {"graph_id": graph_id, "org_id": org_id,
+                     "namespace": namespace}
         return type("R", (), {"status": type("S", (), {"value": "provisioned"})(),
                               "reason": "", "detail": ""})()
 
@@ -156,8 +181,17 @@ def test_the_reconcile_gives_the_ACL_the_rows_own_graph_name(monkeypatch):
     legacy = f"team_{ORG}_{GID}"
     captured: dict[str, object] = {}
 
-    def _fake_create(graph_id, org_id, **kw):
-        captured.update(graph_id=graph_id, org_id=org_id, **kw)
+    # ⛔ The double mirrors the REAL signature — `create_acl_user(graph_id, org_id, *,
+    # namespace=None)` (`acl_graph_users.py:532`) — rather than taking `**kw`: with
+    # `**kw` a MIS-NAMED keyword (a typo'd `namesapce=`) was absorbed here and failed
+    # only in production. A duplicate `graph_id`/`org_id` in the kwargs is refused by
+    # Python's own argument binding before this body runs, so there is nothing for the
+    # body to re-check (#15138 review cycle 2, P2: the former `clash` guard here was
+    # UNREACHABLE and asserted a discrimination the code could not perform).
+    def _fake_create(graph_id, org_id, *, namespace=None):
+        nonlocal captured
+        captured |= {"graph_id": graph_id, "org_id": org_id,
+                     "namespace": namespace}
         return type("R", (), {"status": type("S", (), {"value": "provisioned"})(),
                               "reason": "", "detail": ""})()
 
@@ -711,11 +745,13 @@ def test_the_census_opens_the_store_with_the_WRITE_FREE_flag_pair(monkeypatch):
     class _FakeProjection:
         @classmethod
         def from_uri(cls, uri, **kw):
-            seen.update(kw, via="uri")
+            nonlocal seen
+            seen |= {**kw, "via": "uri"}
             return object()
 
         def __init__(self, **kw):
-            seen.update(kw, via="path")
+            nonlocal seen
+            seen |= {**kw, "via": "path"}
 
     monkeypatch.setattr("tortoise.projection.FalkorProjection", _FakeProjection)
     monkeypatch.setenv("TORTOISE_DB_URI", "redis://localhost:6379/0")
