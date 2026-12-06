@@ -8125,7 +8125,7 @@ def get_relationships_bounded(
 #: DECLARED §5 Subject kind (`is_subject_kind` → `kind_layers.declares_subject`:
 #: organization/team/role/legalPerson/naturalPerson/other), and the capture
 #: spine routes SUBJECT-kind entities to `:Object` (#4934) — so a claim about a
-#: tool or a project attaches as `aboutObject` and this probe is correctly
+#: tool or a project is bound on its OBJECT side and this probe is correctly
 #: empty. A reader sent to two closed issues by a loud message chases a
 #: producer that is present and has already run.
 SUBJECT_BINDING_UNAVAILABLE = (
@@ -8135,7 +8135,7 @@ SUBJECT_BINDING_UNAVAILABLE = (
     "confidence-gated binder — but it binds only DECLARED §5 Subject kinds "
     "(organization, team, role, legalPerson, naturalPerson, other), and the "
     "capture entity spine routes SUBJECT-kind entities to :Object (#4934), "
-    "so claims attach their entities as aboutObject instead. A "
+    "so a claim's link to them is the OBJECT-side edge instead. A "
     "document-Source-sourced aboutSubject edge (#4938) cannot resolve a "
     "Point's subject and is not counted here."
 )
