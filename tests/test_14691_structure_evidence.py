@@ -6230,14 +6230,15 @@ def _first_py_path(citation: str) -> str | None:
 
 
 # ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
-# (#15187 review, P3): reverting `[\w.]` to `[\w]`, or dropping the `..`-segment test,
-# the absolute refusal or the `./` loop, were ALL silent over the whole file — the
-# over-block that made the arms' message false, and the traversal the contract refuses,
-# could each return without a red. One line per measured SPELLING, and each names the arm
-# that refuses it: a pin two arms can satisfy stays green with either one gone, which is
-# how this block started out. The two SUFFIX guards are pinned at the end, because they
-# carry the `.pyc` / `.py.orig` boundary the docstring above records as measured GREEN,
-# and dropping either was silent over the whole file.
+# (#15187 review, P3). WITH THIS BLOCK REMOVED, reverting `[\w.]` to `[\w]`, dropping the
+# `..`-segment test, replacing the `PurePosixPath` normalisation with a `./` strip, or
+# dropping `/`, `\`, `.` or `-` from the lookbehind are ALL silent over the whole file —
+# the over-block that made the arms' message false, and the traversal the contract
+# refuses, can each return without a red. One line per measured SPELLING, each pinned
+# with a shape only that arm refuses: a pin two arms can satisfy stays green with either
+# one gone, which is how this block started out. The two SUFFIX guards are pinned at the
+# end because they carry the `.pyc` / `.py.orig` boundary the docstring above records as
+# measured GREEN.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
@@ -6255,7 +6256,7 @@ assert _first_py_path("/abs/tortoise/a.py") is None, (
     "an ABSOLUTE path is not repo-relative — the lookbehind's `/` is what refuses it "
     "(a match can never start with `/`)")
 assert _first_py_path("/../tortoise/navigation.py") is None, (
-    "a `./`-prefixed traversal is refused by the lookbehind's `.` — without it the "
+    "this `/../`-prefixed traversal is refused by the lookbehind's `.` — without it the "
     "match starts at the second dot and normalises onto `tortoise/navigation.py`, the "
     "module this tree HAS (measured with `.` removed: that path)")
 assert _first_py_path("-tortoise/navigation.py") is None, (
