@@ -30,10 +30,12 @@ lane executes deletions from this list, because deleting a test is the one irrev
 - any document declaring itself canonical (a `canonical: true` frontmatter, a named manifest, an in-file
   "this is the canonical document" sentence, or a `related[].note` naming it the canonical
   source/authority). ⛔ Read this clause as a CLASS, not as a probe for the frontmatter key alone: no
-  markdown document carries `canonical: true` in its frontmatter (the row below measures zero; the
-  only other hits in the tree are per-tool flags inside `config/surface-manifest.yml`, which is
-  canonical by the named-manifest branch above), so a reader who requires
-  that key finds the set empty and judges the CANONICAL rows below unjustified — the two promise
+  markdown document carries `canonical: true` in its frontmatter (the row below measures zero). The
+  only **file** in the tree that SETS it is `config/surface-manifest.yml`, in two per-tool entries —
+  this document and its sibling pages quote the literal in prose, so a bare text grep hits those too,
+  and neither is a declaration — and that file is canonical by the named-manifest branch above. A
+  reader who requires
+  that key alone finds the set empty and judges the CANONICAL rows below unjustified — the two promise
   documents qualify by the sentence and the `note`, and a deletion lane that misses them deletes two
   owner-gated, customer-facing guards
 
@@ -74,7 +76,7 @@ it.
 
 ## How the population was enumerated (reproducible)
 
-The population is mechanical, not grep-shaped. `tools/audit_doc_pins.py` (added in this PR) parses each
+The population is mechanical, not grep-shaped. `tools/audit_doc_pins.py` (added by #15399) parses each
 test file with the `ast` module and reports a row only when **both** hold:
 
 1. a test **reads a file git tracks** as a document (`.md`/`.rst`/`.txt`) or as source text
@@ -93,7 +95,7 @@ That excludes the two shapes a text grep gets wrong, and both were observed and 
 
 ```bash
 # 1. the population primitives (how to see the candidate space)
-git ls-files '*test*.py' 'tests/**' | grep -c '\.py$'   # 1,721 at this head (1,720 before this PR's own test file)
+git ls-files '*test*.py' 'tests/**' | grep -c '\.py$'   # 1,710 at this head (1,718 at ad4cedfb74, the population head)
 git ls-files '*test*.sh'                                 # 20 files
 
 # 2. the report — the authoritative enumeration
@@ -211,7 +213,7 @@ absent from a table headed "The canonical set as found".
 
 A member is here only on a ground another member does not share. `docs/client-server-split.md` is
 **not** one: it ships nowhere and its only distinguishing property — being cited by
-`tools/ci_selection.py:1291` and `validation/check-license-surface.py` — is shared by 37 rows this
+`tools/ci_selection.py` (its guarded-surface entry) and `validation/check-license-surface.py` — is shared by 37 rows this
 audit calls PIN, so registration cannot ground CANONICAL without also grounding those. Its four rows
 are therefore **UNCERTAIN**, with that question named, rather than kept on a criterion their sibling
 rows refute.
@@ -300,7 +302,8 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
 - **The scanned population is the test tree minus five directories.** `repo_files()` globs
   `tests/test_*.py` / `tests/*_test.py`. The first is PREFIX-anchored at `tests/`, so it never reaches
   `tests/<subdir>/test_x.py`; the second does cross directories (git's wildmatch lets a `*` span `/` —
-  measured: `git ls-files 'tests/*e2e*'` returns 83 files from inside `tests/e2e/`), but no file in a
+  measured: `git ls-files 'tests/*e2e*'` returns 83 files, 67 of them inside `tests/e2e/` and the rest
+  at `tests/` level), but no file in a
   subdirectory is named `*_test.py`, so it contributes nothing there. That leaves `tests/bench/` (4),
   `tests/e2e/` (48), `tests/eval/` (28), `tests/longmem_eval/` (19) and `tests/mini_beir/` (1) never
   opened — **100 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
