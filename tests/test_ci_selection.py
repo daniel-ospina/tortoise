@@ -13275,6 +13275,25 @@ _DELTA_CLAIM_RE = re.compile(
 _QUALIFIED_NOUN = (r"(?:`?\w+`?\s+){0,4}?"
                    r"(?:keys?|rows?|entries?|values?|nodes?|lines?|registrations?)")
 
+#: The comparison complements that make `same` an IDENTITY claim rather than an attributive
+#: one. `row for row` / `value for value` is this file's own canonical spelling (see
+#: `identical\s+(?:row|value)\s+for\s+(?:row|value)` above), so it belongs here too —
+#: without it the narrowed branch LOST "the two maps are the same row for row" (#15141
+#: merge review, P1).
+_SAME_COMPLEMENT = (
+    r"(?:\s+(?:as|to|for|in|throughout)\b"
+    r"|\s+(?:row|value|key|one)\s+for\s+(?:row|value|key|one)\b"
+    r"|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))")
+
+#: The narrower set for `identical|equal|alike|unchanged|untouched|byte-identical`.
+#: `in`/`for` are DELIBERATELY absent: "equal in weight" is how an ATTRIBUTIVE claim is
+#: spelled. `from` is present because "untouched from `main`'s" is an identity claim this
+#: file already reads, and `row for row` because it is this file's own idiom.
+_IDENTITY_COMPLEMENT = (
+    r"(?:\s+(?:as|to|from)\b"
+    r"|\s+(?:row|value|key|one)\s+for\s+(?:row|value|key|one)\b"
+    r"|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))")
+
 #: The SUBJECTS a zero-delta sentence in THIS block can be about. Used to bind the bare-copula
 #: branch: `(is|are) the same` unqualified reads ordinary prose — the block's own neighbours say
 #: "That is the same rot in the other direction" and "is the same possessive ... exists to
@@ -13353,7 +13372,7 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # Measured: the six attributive probes above are now accepted, while
     # "the set is the same as `main`'s." and "the two `durations` maps are the same,
     # value by value." still read, and the live block is still accepted.
-    r"(?:\s+(?:as|to)\b|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))"
+    rf"(?:{_SAME_COMPLEMENT})"
     # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
     # single word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the
     # header assert exactly the retracted claim, and this arm stayed GREEN, because `identical` was
@@ -13503,21 +13522,28 @@ _BARE_COPULA_RE = re.compile(
     # are in `_NEGATION_TOKEN_RE`'s family and must keep negating from INSIDE the match.
     r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
     r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
-    r"(?:identical|equal|alike|unchanged|untouched|byte-identical)\b", re.IGNORECASE)
+    r"(?:identical|equal|alike|unchanged|untouched|byte-identical)\b"
+    rf"(?:{_IDENTITY_COMPLEMENT})", re.IGNORECASE)
 
 #: ⛔ `same` IS READ HERE, NOT IN `_BARE_COPULA_RE` (#15141 merge review, P2):
 #: `the same <NOUN>` is ATTRIBUTIVE prose that compares nothing — "the maps are the same
-#: size as last run" — and in the copula family it was refused beside the block's delta
-#: while `identical`/`equal` are not attributive-prone that way. It needs the same
-#: comparison complement the subject-bound branch uses: `same AS/TO X`, or `same` at a
-#: clause boundary. Measured: "the maps are the same size as last run" and "the two
-#: `durations` maps are the same shape as `main`'s" are now accepted, while "the maps
-#: are the same as before" and "the two `durations` maps are the same — value by value"
-#: are still read.
+#: size as last run" — and in the copula family it was refused beside the block's delta.
+#: It needs a comparison complement: `same AS/TO/FOR/IN/THROUGHOUT X`, this file's own
+#: `row for row` idiom, or a clause boundary. Measured: "the maps are the same size as
+#: last run" and "the two `durations` maps are the same shape as `main`'s" are now
+#: accepted, while "the maps are the same as before", "the two maps are the same row for
+#: row" and "the two `durations` maps are the same — value by value" are read.
+#: ⛔ THE SAME COMPLEMENT NOW GATES `identical|equal` TOO (#15141 merge review, P2): the
+#: claim that they were "not attributive-prone" was false — "the maps are the identical
+#: size as last run" and "equal in weight" are the same construal, and "identical APART
+#: FROM the two rows this lane adds" is TRUE prose that the ungated family refused.
+#: Their complement is narrower (`_IDENTITY_COMPLEMENT`: no `in`/`for`), which accepts
+#: "identical apart from" and "equal in weight" while still reading "identical to
+#: `main`'s", "identical row for row" and "untouched from `main`'s".
 _BARE_SAME_RE = re.compile(
     r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
     r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
-    r"same\b(?:\s+(?:as|to)\b|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))", re.IGNORECASE)
+    rf"same\b(?:{_SAME_COMPLEMENT})", re.IGNORECASE)
 #: ⛔ THE DELTA NOUN, gated on its SUBJECT (#15138 round 19, measured): "the `durations` delta
 #: against `main` is zero" is a zero-delta claim, but the live block also says "the delta against
 #: `main` is EMPTY" about ONE row's gift — TRUE prose — so this family is not in the flat regex; the
@@ -14112,6 +14138,17 @@ def test_the_copula_reader_reads_claims_and_accepts_attributive_prose():
         "the layouts are the same.",
         "the two `durations` maps are the same, value by value.",
         "the two `durations` maps are the same — value by value.",
+        "the two maps are the same row for row.",
+        "the two `durations` maps are the same value for value.",
+        "the two maps are the same in every respect.",
+        "the two maps are the same throughout.",
+        # carried only by `_SAME_SUBJECT_NOUN` (counts is not a `_GRAPH_SUBJECT_RE` noun),
+        # so it is the shape that pins the DASH in the subject-bound branch
+        "the counts are the same — ten each.",
+        # the identity family, now gated by `_IDENTITY_COMPLEMENT`
+        "the two maps are identical to `main`'s.",
+        "the two maps are identical row for row.",
+        "the `durations` map is untouched from `main`'s.",
         "fast_pool is the same as `main`'s.",
         "`fast_pool` is the same as `main`'s.",
         "every file in fast_pool is the same as `main`'s.",
@@ -14135,6 +14172,10 @@ def test_the_copula_reader_reads_claims_and_accepts_attributive_prose():
         "the maps are the same size as last run.",
         "the two `durations` maps are the same shape as `main`'s.",
         "the `durations` rows are the same width as `main`'s.",
+        # …and the identity family's attributive forms, which it refused ungated
+        "the maps are the identical size as last run.",
+        "the two `durations` maps are identical apart from the two rows this lane adds.",
+        "the maps are equal in weight.",
     )
     for sentence in reads:
         assert _zero_delta_contradiction(
