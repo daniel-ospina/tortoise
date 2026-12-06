@@ -960,10 +960,13 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 
 
 # ── the DOOR-LEVEL pin (#15431 review) ────────────────────────────────────
-# Every `graph_storage` assertion above exercises the gate DIRECTLY
-# (`enforce_allowances(...)`); none drove a REST write door into a STORAGE
-# refusal. Three guards do stand in front of this deletion already, and what
-# each of them actually observes is worth being exact about:
+# The `graph_storage` assertions above drive the gate directly
+# (`enforce_allowances(...)`), with ONE exception: `test_the_REST_door_serves_
+# where_it_used_to_answer_500` drives the REST seam `_check_org_limit` and
+# asserts that a configured allowance with NO usable reading SERVES. None of
+# them drove a REST write DOOR into a STORAGE refusal. Three guards do stand in
+# front of this deletion already, and what each of them actually observes is
+# worth being exact about:
 #   * `test_no_read_path_can_reach_the_allowance_gate` — a STATIC call-site
 #     census. It asserts no refusal at all; it notices a door whose gate call
 #     is gone, and would notice the gate call disappearing from
@@ -992,7 +995,7 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 #
 # The fixture is imported for its `client` (the authenticated TestClient over a
 # temp DB) — the same pattern `test_graph_write_loop_responsiveness.py` uses.
-from tests.test_hosted_api import client as client  # noqa: E402, F401
+from tests.test_hosted_api import client as client  # noqa: E402
 
 
 @pytest.mark.parametrize("path,payload", [
