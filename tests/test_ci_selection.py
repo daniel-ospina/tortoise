@@ -13457,6 +13457,15 @@ _DELTA_CLAIM_RE = re.compile(
 _QUALIFIED_NOUN = (r"(?:`?\w+`?\s+){0,4}?"
                    r"(?:keys?|rows?|entries?|values?|nodes?|lines?|registrations?)")
 
+#: The SUBJECTS a zero-delta sentence in THIS block can be about. Used to bind the bare-copula
+#: branch: `(is|are) the same` unqualified reads ordinary prose — the block's own neighbours say
+#: "That is the same rot in the other direction" and "is the same possessive ... exists to
+#: grade" — and refused the live block (#15141 merge review, measured on the shipped text). The
+#: claim SHAPE is `<graded subject> is/are [the] same`, so the subject is required here exactly as
+#: the identity-verb branches below require a `main` reference in the same clause.
+_SAME_SUBJECT_NOUN = (r"(?:`?\w+`?\s+){0,2}?"
+                      r"(?:maps|surfaces|pools|weights|partitions|shards|keys|entries|rows)")
+
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"identical\s+to\s+`?(?:origin/)?main`?'s"
     r"|identical\s+(?:row|value)\s+for\s+(?:row|value)"
@@ -13490,7 +13499,14 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     r"|\bno\s+changes?\s+(?:to|in|against)\b"
 
     r"|unchanged\s+from"
-    r"|\b(?:is|are)\s+(?:the\s+)?same\b"
+    # ⛔ THE BARE COPULA, SUBJECT-BOUND (#15138 round 15 added it unqualified; #15141's merge
+    # review measured the cost). The claim shape is a GRADED SUBJECT — the maps, the weights,
+    # the pool — followed by `is/are [the] same`; a bare copula also reads prose that asserts
+    # nothing about the compared maps ("That is the same rot in the other direction," "…is the
+    # same possessive `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to
+    # grade"), which refused the block the arm must PASS. A restatement of the retracted sentence
+    # ("the two `durations` maps are the same, value by value") is still read.
+    rf"|(?<![\w-])\b{_SAME_SUBJECT_NOUN}\b[^.;]{{0,40}}?\b(?:is|are)\s+(?:the\s+)?same\b"
     # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
     # single word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the
     # header assert exactly the retracted claim, and this arm stayed GREEN, because `identical` was

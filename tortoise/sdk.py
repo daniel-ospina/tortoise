@@ -15688,7 +15688,7 @@ class TortoiseSDK:
             # every path that reaches the projection THROUGH `_get_proj`,
             # without naming any of them. It does NOT reach a caller that
             # assigns `_proj` directly and never calls this method: the
-            # docker-URI MCP lane at `mcp_server.py:3528`
+            # docker-URI MCP lane at `mcp_server.py:3547`
             # (`_sdk._proj = _proj`) is journal-less by construction, so a bind
             # there is a provable no-op (its own comment records this), and the
             # `_projection_for(target)` assignments in `__main__.py` hand the

@@ -740,8 +740,8 @@ graph name. The decisive rows, so the next lane does not re-derive them:
   graph literally named `g_…` is always an id passed where a name was expected —
   and in-tree evidence that an operator DID pass one exists:
   `tools/graphevent_home.py:70` documents `--graph g_311d79c684de4d0e8953d189ed`.
-- **`sdk._get_proj`'s `graph_name` guard accepts an id** —
-  `re.match(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$')` (`tortoise/sdk.py:14376`).
+- **`sdk.TortoiseSDK.__init__`'s `graph_name` guard accepts an id** —
+  `re.match(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$')` (`tortoise/sdk.py:14404`).
   That is why the guard belongs at the CONTROL-PLANE seams (this PR) and not in
   the SDK, where a self-host deployment legitimately names graphs freely.
 - **A third opener exists for `tortoise_entity_profile` / `tortoise_traverse`**:

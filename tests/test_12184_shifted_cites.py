@@ -190,8 +190,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `test (a)` shard was red on `main` for exactly that) and #15142 has since re-derived it; the
     # merge added +4 more (`#15136`'s insert at `sdk.py:1230`); and `_whole_limit`, which an earlier
     # cut credited to this branch, is `main`'s — `:14315` in BOTH trees (measured). This branch's
-    # whole `sdk.py` change is two 1-for-1 replacements (`:15663`, `:64812`, `git diff --numstat
-    # origin/main -- tortoise/sdk.py` = `2 2`), so it moves NO `sdk.py` line and every offset below
+    # whole `sdk.py` change is ONE 1-for-1 replacement (at `:15691`, `git diff --numstat
+    # origin/main -- tortoise/sdk.py` = `1 1`), so it moves NO `sdk.py` line and every offset below
     # is `main`'s own. Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
     # 38306→38357, 37764→37815, 37795→37846, 38244→38295, 38263→38314, 38284→38335.
@@ -1056,7 +1056,7 @@ def _entity_reads_scopes(path: Path) -> list[tuple[int, int, str]]:
     The dotted name carries the enclosing scopes (`TortoiseSDK._get_point._cache_answer`), because
     ONE row's locus is a nested helper — the cache arm IS the locus, and grading it against its
     parent method alone would not distinguish it from that method's other reads. (Measured by
-    resolving all thirteen rows: `sdk.py:31162` is the only row whose table locus is a nested
+    resolving all thirteen rows: `sdk.py:31164` is the only row whose table locus is a nested
     helper; the other twelve resolve to a scope that IS their locus.)
 
     Classes are recorded too, so a line in a class BODY but outside every method reports the class
@@ -1176,11 +1176,11 @@ def test_the_entity_reads_comment_and_its_table_name_the_same_addresses() -> Non
 def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> None:
     """`#15229` arm 3: a role swap INSIDE one locus permutes the set, and arms 1-2 are both silent.
 
-    `the Subject arm at :38968 and the delegation rels at :39004` swapped is still thirteen
+    `the Subject arm at :38967 and the delegation rels at :39004` swapped is still thirteen
     addresses, still all inside `_provenance`, still the same set of `(file, line)` pairs — so arms 1
     and 2 stay green while the comment now describes the wrong statement for each number. A
     per-bullet ASCENDING check does not work here (`_provenance`'s bullet legitimately cites
-    38931, 38968, 39004, 38905, 38963 — not ascending), so the phrase->address binding is declared
+    38931, 38967, 39004, 38914, 38963 — not ascending), so the phrase->address binding is declared
     and graded on the NORMALISED prose, which contains no line number but the ones cited.
 
     ⛔ An earlier cut of this arm asserted only the TABLE's ordering, and stayed green on the swapped

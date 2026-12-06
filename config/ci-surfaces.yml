@@ -347,8 +347,9 @@ version: 1
 # `tests/test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR
 # sat — with an empty backward direction at that time. ⛔ THAT READING DOES NOT DESCRIBE THIS HEAD
 # and is not presented as one: measured on this tree against the same base, the forward difference
-# is EIGHT members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
-# `test_http_fixture_seam.py` and this delta's own suite — and the backward direction is THREE
+# is NINE members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
+# `test_http_fixture_seam.py`, `test_audit_doc_pins.py` and this delta's own suite — and the
+# backward direction is THREE
 # (`test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py`,
 # `test_docs_citation_refs.py`). The base alone does not identify a reading; the head does, so a
 # base-bound sentence that does not name its head is a fact about the past stated as one about now.
@@ -769,7 +770,7 @@ version: 1
 # it would rot on the next landing exactly as its predecessor did. ⛔ An earlier cut of this sentence
 # said `surfaces` was `main`'s
 # "row for row", which a `#15198`-era head's own registration falsified, and a cut after it said the
-# same for every map — a single-map equality is the same defect as the whole-map one, and is dropped
+# same for every map — a single-map equality fails the same way as the whole-map one, and is dropped
 # with it. What the block states is the set difference, once, in the head-delta paragraph above.
 # ⛔ THE POOL-DELTA PARAGRAPH ABOVE IS THE ONE PLACE THAT CLAIM IS STATED, and it is a MEASURED
 # READING of this tree with the head it was read against, not a blanket word. ⛔ WHAT IT CANNOT SAY
@@ -786,8 +787,8 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` carry, and the local `5.2` on
 # `tests/test_10893_last_used_not_in_the_path.py`) is `main`'s OWN landing and sits on BOTH sides, so
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
-# passage was measured at (every per-surface set identical in both directions, and no shared
-# `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
+# passage was measured at (every per-surface set identical in both directions, and every shared
+# `durations` key held the same VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
 # tree's delta is the ONE `core` member its own THIS HEAD'S DELTA clause names above and NO
 # `durations` key, so `surfaces` is NOT equal to `main`'s here while `durations` IS (measured: equal
 # key for key and value for value at this head);
