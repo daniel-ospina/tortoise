@@ -5438,6 +5438,17 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     assert not untyped, (
         f"`get_relationships` traverses {untyped} with no relationship TYPE, so the "
         f"read covers every predicate — D4's 'only IMPL|NAND|hasPart' is then false")
+    # ⛔ AND CYPHER HAS A BRACKET-LESS SPELLING (#15187 review, P2): `()-()-`,
+    # `()-->()`, `()<--()` traverse with NO type at all and carry no bracket for the
+    # scan above to inspect — measured: `MATCH (n)-[r:IMPL|NAND|hasPart]-(op)` →
+    # `MATCH (n)--(op:Point)` was GREEN here (it reds 14 tests in
+    # `test_expand_relationships_6976.py`, so the behaviour is covered there; the arm's
+    # own claim, “no traversed relationship is untyped”, was not). Typed relationships
+    # are `-[r:…]-` / `-[r:…]->` / `<-[r:…]-`, none of which contain a bare `--`.
+    bracketless = re.findall(r"(?:<-)?--(?:->)?", compact)
+    assert not bracketless, (
+        f"`get_relationships` traverses {bracketless} — a relationship with no bracket "
+        f"carries no TYPE, so the read covers every predicate: {code[:160]!r}")
     # ⛔ THE CITATION'S FILE IS GRADED — BUT NOT PINNED TO ONE OF THE TWO TRUTHFUL
     # HOMES (#15187 review, P2/P3). D4's sentence is about `expand_relationships`
     # being the leg `entity_reads` NAMES; the query this arm grades is composed in
@@ -5459,7 +5470,6 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # GREEN). Parsed FROM the citation, so it moves with it, and it is not dead
     # weight: deleting the named file reds it.
     cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
-    assert cited_file, f"D4's code_path names no file at all: {cited!r}"
     assert (REPO / cited_file.group(0)).is_file(), (
         f"D4's code_path names {cited_file.group(0)}, which this tree does not have")
 
@@ -5918,9 +5928,17 @@ def _query_literals(path: str, name: str) -> str:
     return _cypher_code("\n".join("\n".join(parts) for parts in queries))
 
 
+# ⛔ THE PREDICATE LIST STOPS AT THE SUFFIX, NOT AT `]` (#15187 review, P2). A
+# legitimate Cypher type filter may be followed by a property map or a
+# variable-length suffix — `[r:IMPL|NAND|hasPart {idx: 0}]`, `[r:…*1..2]` — and
+# D4's sentence is still TRUE of both (the read covers exactly those predicates).
+# Requiring `]` right after the list false-RED them on a claim that had not
+# changed, which is the over-block this repo treats as a defect rather than a
+# safety margin. The property map / suffix is matched but not graded.
 _TYPE_FILTER = re.compile(
     r"\[\s*(?:[A-Za-z_]\w*\s*)?:\s*"
-    r"([A-Za-z_]\w*(?:\s*\|\s*[A-Za-z_]\w*)*)\s*\]")
+    r"([A-Za-z_]\w*(?:\s*\|\s*[A-Za-z_]\w*)*)"
+    r"\s*(?:[*{][^\]]*)?\]")
 
 
 def _type_filters(text: str) -> set[frozenset[str]]:
@@ -6079,7 +6097,6 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # (#15187 review, P3): dropping the hard-coded `is_file()` left a citation naming
     # a deleted module GREEN (measured: `mv tortoise/entity_reads.py` away).
     cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
-    assert cited_file, f"D1's expand citation names no file at all: {cited!r}"
     assert (REPO / cited_file.group(0)).is_file(), (
         f"D1's expand citation names {cited_file.group(0)}, which this tree does not have")
 
