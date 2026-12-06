@@ -373,11 +373,15 @@ def test_a_traversed_prior_is_rendered_even_when_the_point_groups_fill_the_cap(
          "points": [{"content": "alpha claim"}, {"content": "beta claim"}]}, "")
 
     assert attached in _point_ids(search), "the attached prior is in the classifier's set"
-    assert len(search["point_query_groups"]) >= 3, (
-        "the traversal contributes its own render group: "
-        f"{search['point_query_groups']!r}")
     rendered = v2._render_search_results(search)
     assert f"- {attached} |" in rendered, (
         "a traversed prior must be VISIBLE to the S4 gap reviewer, not only to "
         "the classifier — otherwise the prompt omits a row the run considered "
         "and nothing says so.\n" + rendered)
+    # The mechanism, asserted second so the MUTANT reddens on the behaviour it
+    # changes rather than on the shape that carries it: the traversal's rows own
+    # a round-robin group (they no longer depend on the remainder sweep, which a
+    # full-cap render never reaches).
+    assert [str(g[-1]) for g in search["point_query_groups"] if g][-1] == attached, (
+        "the traversal contributes its own render group, ending with its rows: "
+        f"{search['point_query_groups']!r}")
