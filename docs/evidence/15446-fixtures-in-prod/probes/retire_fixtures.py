@@ -216,9 +216,13 @@ def main() -> int:
                         entity_stubs.setdefault(nid, f"{bucket}:{name}")
 
     report = {"api": API, "applied": bool(args.apply),
-              "sessions": [], "operators": [], "entity_stubs_removed": [],
+              "sessions": [], "operators": [], "operators_kept": [],
+              "entity_stubs_removed": [],
               "entity_stubs_kept": [], "record_absent": [],
               "gather_failures": gather_failures}
+    # Every Point id the fixture population owns, so an operator's OTHER end can be
+    # checked against it (see the operator loop's guard).
+    fixture_point_ids = {p for s in sessions for p in (s.get("points") or [])}
 
     # ── 1) sessions: the product's own retirement verb ────────────────────
     for s in sessions:
@@ -261,6 +265,32 @@ def main() -> int:
     for oid, touched in sorted(operators.items()):
         if not args.apply:
             report["operators"].append({"id": oid, "touched": sorted(set(touched))})
+            continue
+        # ⛔ AN OPERATOR IS DELETABLE ONLY WHEN EVERY END IS A FIXTURE POINT.
+        # The gather walks ONE hop from each fixture Point, so it reaches every
+        # operator adjacent to a fixture Point — including one that entity resolution
+        # minted against a REAL Point. The `ctrl-` arm is deliberately full of real
+        # product names (Kubernetes / Stripe / Sentry / Datadog / PostgreSQL), which is
+        # exactly the corpus where that happens, and deleting such an operator destroys
+        # real knowledge. The entity-stub loop below has always refused to delete while
+        # anything remains attached; this loop had no equivalent guard (#15446 review,
+        # P1). A non-fixture neighbour now KEEPS the operator and the report says so.
+        try:
+            conn = _explore(oid, key) or {}
+        except Exception as e:
+            report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
+                                             "error": f"{type(e).__name__}: {e}"})
+            continue
+        connected = conn.get("connected") or {}
+        foreign = set()
+        for bucket in ("points", "objects", "subjects", "documents"):
+            for n in connected.get(bucket) or []:
+                nid = n.get("id") if isinstance(n, dict) else n
+                if nid and nid not in fixture_point_ids and nid != oid:
+                    foreign.add(str(nid))
+        if foreign:
+            report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
+                                             "also_connected_to": sorted(foreign)[:5]})
             continue
         try:
             out = _mcp_delete(oid, key)

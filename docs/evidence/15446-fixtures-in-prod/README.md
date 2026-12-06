@@ -219,6 +219,17 @@ says `2 named`, not `2 deleted`. (An earlier version of this paragraph asserted 
 artifact does not support it, and the mitigation above is treated as unrecorded for exactly the
 same reason.)
 
+⛔ **The operator loop now refuses to delete an operator whose ends are not all fixture Points.**
+The gather walks one hop from each fixture Point, so it reaches every operator adjacent to a fixture
+Point — including one that entity resolution minted against a **real** Point. The `ctrl-` arm is
+deliberately full of real product names (Kubernetes / Stripe / Sentry / Datadog / PostgreSQL),
+which is exactly the corpus where a resolution could attach a real Point to an operator this driver
+would then delete. That is the same hazard the stub loop has always guarded ("delete only when
+nothing remained attached"); the operator loop had no equivalent guard, and a non-fixture neighbour
+now **keeps** the operator and is named in the report under `operators_kept`. The 8 operators above
+were retired before this guard existed — each is named in `retirement.json` with the fixture Points
+it touched, and none of the 8 ids resolves on a re-read.
+
 ⛔ **The scope of that re-read, exactly.** The controls are a live `:Session` and a live `:Point`
 (both resolved), so the door is proven to answer for those two kinds. It has **no live `:Object`
 control**, so "does not resolve" for the 8 stubs is consistent with removal and is the reading the
