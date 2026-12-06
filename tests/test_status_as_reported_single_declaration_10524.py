@@ -168,10 +168,11 @@ def test_an_absent_Object_status_still_reads_live(label):
 # pre-change `ObjectRegistered→live` cell, and does not find the Filter it was
 # told was there — the exact failure the preceding paragraph exists to prevent.
 #
-# Non-vacuity, against the pre-fix text (both legs red on it):
-#   * the section leg — pre-fix named `§4.3`, whose span is §4's (:385–:956),
-#     while the idiom is at :1149 inside §5 and that assertion reds;
-#   * the line leg — pre-fix carried no `ONTOLOGY.md:NNNN` citation at all.
+# Non-vacuity, against the pre-fix text (the section leg reds on it):
+#   * pre-fix it named `§4.3`; §4 prints no Point idiom, so `in_section` reds.
+#   * the LINE leg is deleted (#15187's class): it pinned `ONTOLOGY.md:NNNN`, and
+#     the doc growing is enough to red it with no product change — the section
+#     arm below grades the same consumer claim without an ordinal.
 
 _DOCS = Path(__file__).resolve().parent.parent / "docs"
 _CHANGELOG = _DOCS / "ONTOLOGY-CHANGELOG.md"
@@ -183,8 +184,7 @@ def _pointer_text() -> str:
     """The changelog passage that tells a consumer where the Point idiom lives.
 
     Taken as a window from the idiom forward, because the sentence wraps: the
-    section name and the `ONTOLOGY.md:NNNN` citation can sit on either side of
-    the line break.
+    section name can sit on either side of the line break.
     """
     text = _CHANGELOG.read_text(encoding="utf-8")
     start = text.index(_POINT_IDIOM)
