@@ -3230,6 +3230,13 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             continue
         cypher = (
             f"MATCH (e:{label}) WHERE e.id IN $ids "
+            # ⛔ The `WITH e` BARRIER is load-bearing, not decoration (#6976):
+            # a variable filtered in one clause and RE-BOUND by a following
+            # MATCH loses that predicate on FalkorDB 6.0.1 — measured there,
+            # the id anchor is dropped and the query returns OTHER entities'
+            # rows. The traversal is an id-scoped read; without the barrier it
+            # silently becomes a whole-label scan of every attachment.
+            "WITH e "
             f"MATCH (p:Point)-[:{rel}]->(e) "
             f"WHERE {live_pred} "
             # top-N per entity: the slice is taken inside the per-entity group,
@@ -3241,7 +3248,12 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             "collect(DISTINCT e.name)"
         )
         try:
-            rows = graph.query(
+            # `ro_query` (GRAPH.RO_QUERY): this leg is a READ, and `query` is
+            # GRAPH.QUERY — the verb that CREATES the named graph when it does
+            # not exist. The same rule `event_store.py` states at its own read
+            # boundary, and the one the privatisation ratchet holds on an untyped
+            # receiver: a reader must not mint the store it was asked to read.
+            rows = graph.ro_query(
                 cypher,
                 params={"ids": ids,
                         "per": _STRUCTURAL_PRIOR_PER_ENTITY}).result_set
