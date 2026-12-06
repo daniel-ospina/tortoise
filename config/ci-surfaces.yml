@@ -4036,7 +4036,7 @@ surfaces:
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
-  # own `tools/ci_selection.py:1620` `#2938` note, restated at `tests/test_ci_selection.py:1545`),
+  # own `tools/ci_selection.py:1629` `#2938` note, restated at `tests/test_ci_selection.py:1545`),
   # and a website-only
   # diff (`website/docs.html`, `website/faq.html`, `website/apps/dashboard/src/*`,
   # `website/functions/*`, the pasted `SKILL.md` copies) selects `onboarding`, NOT `core`. Measured
