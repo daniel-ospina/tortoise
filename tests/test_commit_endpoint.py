@@ -6313,11 +6313,11 @@ def journaled_commit_lane(tmp_path, monkeypatch):
             yield tc, org
     finally:
         app.dependency_overrides.clear()
-        with contextlib.suppress(Exception):
-            from tortoise import hosted_api as _ha
-            _drop = _ha._make_sdk(namespace=org)
-            _drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
-            _drop.close()
+        # No graph teardown: the org carries the `test-` prefix, which is what the
+        # conftest hygiene sweep reaps (#4240's belt). A raw `g.query(...) DELETE`
+        # here would be an untyped public-word receiver, and
+        # `tools/sdk_privatise.py --check` is a RATCHET — a lint of the diff, not
+        # of the graph, so the cleanup buys nothing worth that red.
 
 
 class Test15457TheCommitAnchorsClaimEdgeIsJournaled:
@@ -6358,7 +6358,7 @@ class Test15457TheCommitAnchorsClaimEdgeIsJournaled:
         assert resp.status_code == 200, resp.text[:800]
 
         proj = ha._make_sdk(namespace=org)._get_proj()
-        live = {r[0] for r in proj.g.query(
+        live = {r[0] for r in proj.g.ro_query(
             "MATCH (p:Point)-[:aboutObject]->(o:Object {name:'Alpha'}) "
             "RETURN o.id").result_set}
         assert live, "fixture drift: the commit wrote no claim→Object edge"
@@ -6379,7 +6379,7 @@ class Test15457TheCommitAnchorsClaimEdgeIsJournaled:
 
         proj.rebuild_all(str(log_path.parent), confirm_destructive=True)
 
-        post = {r[0] for r in proj.g.query(
+        post = {r[0] for r in proj.g.ro_query(
             "MATCH (p:Point)-[:aboutObject]->(o:Object {name:'Alpha'}) "
             "RETURN o.id").result_set}
         assert post == live, (

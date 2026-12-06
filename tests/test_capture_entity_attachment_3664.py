@@ -1587,7 +1587,7 @@ def _claim_edges(g, name):
     """(claim Point id, target Object id) for every NON-episodic Point→Object
     edge on `name` — the extractor's claim attachment, not a turn edge."""
     return [
-        (r[0], r[1]) for r in g.query(
+        (r[0], r[1]) for r in g.ro_query(
             "MATCH (p:Point)-[:aboutObject]->(o:Object {name:$n}) "
             "WHERE coalesce(p.is_episodic, false) = false "
             "RETURN p.id, o.id", params={"n": name}).result_set]
@@ -1618,8 +1618,8 @@ def test_a_registered_id_less_stub_is_adopted_and_its_claim_edge_survives_rebuil
         g = sdk._get_proj().g
         # The legacy/raw construction the paragraph names: a NAME-matched row
         # with NO id (an `:Object` is REQUIRED to carry one, §4.3).
-        g.query("CREATE (o:Object {name:'Acme Depot', objectKind:'concept'})")
-        assert g.query("MATCH (o:Object) WHERE o.id IS NULL RETURN count(o)"
+        g._query("CREATE (o:Object {name:'Acme Depot', objectKind:'concept'})")
+        assert g.ro_query("MATCH (o:Object) WHERE o.id IS NULL RETURN count(o)"
                        ).result_set[0][0] == 1, "fixture drift: no id-less row"
 
         _capture_with_embed_payload(
@@ -1629,7 +1629,7 @@ def test_a_registered_id_less_stub_is_adopted_and_its_claim_edge_survives_rebuil
                        "note": None}],
             about=["Acme Depot"])
 
-        rows = g.query(
+        rows = g.ro_query(
             "MATCH (o:Object {name:'Acme Depot'}) RETURN o.id").result_set
         assert len(rows) == 1, f"expected ONE carrier, found {rows}"
         oid = rows[0][0]
@@ -1652,7 +1652,7 @@ def test_a_registered_id_less_stub_is_adopted_and_its_claim_edge_survives_rebuil
 
         sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
 
-        assert g.query(
+        assert g.ro_query(
             "MATCH (o:Object {name:'Acme Depot'}) RETURN o.id"
         ).result_set == [[oid]], "the adopted Object did not survive the rebuild"
         assert _claim_edges(g, "Acme Depot") == live, (
@@ -1686,7 +1686,7 @@ def test_an_unregistered_mentions_id_less_stub_is_the_declared_live_only_class(
                       event_log_path=str(events / "events.jsonl"))
     try:
         g = sdk._get_proj().g
-        g.query("CREATE (o:Object {name:'Acme Depot', objectKind:'concept'})")
+        g._query("CREATE (o:Object {name:'Acme Depot', objectKind:'concept'})")
 
         _capture_with_embed_payload(
             sdk, monkeypatch, session_id="s-15457-mention",
@@ -1705,7 +1705,7 @@ def test_an_unregistered_mentions_id_less_stub_is_the_declared_live_only_class(
 
         sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
 
-        assert g.query(
+        assert g.ro_query(
             "MATCH (o:Object {name:'Acme Depot'}) RETURN count(o)"
         ).result_set == [[0]], "the id-less row came back across the rebuild"
         assert _claim_edges(g, "Acme Depot") == []
