@@ -25,7 +25,7 @@ import hashlib
 import importlib.util
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -6135,9 +6135,11 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 #: character before it (`-` included, which a citation uses as a range or a flag tail),
 #: and not a word or a further `.suffix` after it, so
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
-#: a `//`-led URL and an absolute path are not repo paths either, and a `..` SEGMENT is
-#: refused by `_first_py_path`'s post-check rather than by a lookahead here.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./-])(?!//)((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
+#: an absolute path is not a repo path either, and neither is a `//`-hosted URL whose
+#: host is followed directly by `/`; a host followed by `:` or preceded by userinfo
+#: truncates at that token (see the docstring's residual). A `..` SEGMENT is refused by
+#: `_first_py_path`'s post-check rather than by a lookahead here.
+_FIRST_PY_PATH = re.compile(r"(?<![\w./\\-])([\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
@@ -6156,26 +6158,37 @@ def _first_py_path(citation: str) -> str | None:
     `.py.orig` / `.py.bak` are the next ones (measured GREEN before this). `./tortoise/x.py`
     normalises to `tortoise/x.py` instead of being refused for its spelling.
 
-    ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): a `//`-led URL,
-    an absolute path and a `..`-led one are refused here, so the message that says the
-    citation "names no repo-relative `.py` path" is TRUE of what this returns. A `//`-hosted
-    URL is therefore refused rather than truncated at its HOST — deliberate: these arms
-    grade a cite a reader can follow in the tree. ⛔ A scheme WITHOUT slashes is a
-    DIFFERENT shape and is not defended here: `file:a.py` returns `a.py` and
-    `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme, not refused.
-    A truncation onto a REAL repo path is graded as that path (`file:tortoise/navigation.py`
-    -> `tortoise/navigation.py`, measured, so it names the file it names); anything else
-    fails closed downstream on membership / `is_file()`. A stated residual, not a promise.
-    ⛔ AND A HIDDEN DIRECTORY IS STILL
-    REPO-RELATIVE (#15187 review, P3): requiring a WORD as the first path character
-    refused `.github/scripts/x.py` and `.husky/x.py` — over-blocks that made the message
-    false for them — so a leading `.` is allowed. A `..` SEGMENT is refused wherever it
-    sits, and an ABSOLUTE result is refused after the `./` strip — both carried by the
-    post-check below, not by the regex. It is the SEGMENT, not the leading `.`, because a
-    segment is what a traversal IS: a first segment that merely BEGINS with `..`
-    (`..hidden/a.py`, `..x/a.py`) is repo-relative and is accepted, the same way
-    `tools/a..b.py` is (a `..` inside a segment is not a traversal). Refusing those is
-    the over-block `.github/scripts/x.py` was, one spelling over.
+    ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): an absolute path
+    is refused by the START BOUNDARY itself — the lookbehind refuses a match that begins
+    after `/` or `\`, so `/abs/a.py`, `//host/a.py` and `C:\Windows\a.py` yield no
+    candidate at all — and a path carrying a `..` SEGMENT is refused below, so the
+    message that says the citation "names no repo-relative `.py` path" is TRUE of what
+    this returns. A `//`-hosted URL is therefore refused rather than truncated at its
+    HOST — deliberate: these arms grade a cite a reader can follow in the tree.
+    ⛔ UNLESS a `:` follows the host or `@` precedes it (userinfo): `//host:8080/x/a.py`
+    truncates at the colon to `8080/x/a.py`, `//host:tortoise/navigation.py` to
+    `tortoise/navigation.py`, and `//user@tortoise/navigation.py` to
+    `tortoise/navigation.py` — which EXISTS, so those are GRADED (all measured). That is
+    the same truncation class as `file:` below, refused only where the fabricated path is
+    not a real repo path; it is a STATED residual and it has no pin, because the shape
+    the pin would need (`is None`) is false.
+
+    ⛔ A scheme WITHOUT slashes is a DIFFERENT shape and is NOT defended here: `file:a.py`
+    returns `a.py` and `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme,
+    not refused. A truncation onto a REAL repo path is graded as that path
+    (`file:tortoise/navigation.py` -> `tortoise/navigation.py`, measured, so it names the
+    file it names); anything else fails closed downstream on membership / `is_file()`. A
+    stated residual, not a promise.
+
+    ⛔ AND A HIDDEN DIRECTORY IS STILL REPO-RELATIVE (#15187 review, P3): requiring a WORD
+    as the first path character refused `.github/scripts/x.py` and `.husky/x.py` —
+    over-blocks that made the message false for them — so a leading `.` is allowed. A `..`
+    SEGMENT is refused wherever it sits, and separators are normalised before the refusal
+    — both are carried by the post-check below, not by the regex. It is the SEGMENT, not
+    the leading `.`, because a segment is what a traversal IS: a first segment that merely
+    BEGINS with `..` (`..hidden/a.py`, `..x/a.py`) is repo-relative and is accepted, the
+    same way `tools/a..b.py` is (a `..` inside a segment is not a traversal). Refusing
+    those is the over-block `.github/scripts/x.py` was, one spelling over.
     """
     match = _FIRST_PY_PATH.search(citation or "")
     # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
@@ -6191,19 +6204,25 @@ def _first_py_path(citation: str) -> str | None:
     # this post-check is the single statement of it: a repo-relative path carries no `..`
     # SEGMENT. A LEADING `..` is not the test, because it is not the traversal: `..x/a.py`
     # is a directory whose name begins with `..` and it resolves inside the tree, while
-    # `tortoise/../a.py` and `../a.py` do not — so a prefix test would refuse the first
-    # two spellings for their NAME, which is the over-block this file was reported for.
+    # `tortoise/../a.py` and `../a.py` do not — so a prefix test refuses `..x/a.py` and
+    # `../a.py` for their NAME (the over-block this file was reported for) AND lets the
+    # inner-segment `tortoise/../a.py` through (a hole): one wrong answer in each
+    # direction, which is why the test is per SEGMENT and not on the prefix.
     #
-    # ⛔ AND THE `./` STRIP IS A LOOP, NOT `removeprefix` (#15187 review, P3): one strip
-    # leaves `.//a.py` as `/a.py` — an ABSOLUTE path returned by a function whose
-    # contract says absolute paths are refused, and `REPO / '/a.py'` discards the repo
-    # root — and leaves `././x.py` as `./x.py`, a truthful citation refused because no
-    # membership test contains a `./`-prefixed path (both measured). Every `./` prefix is
-    # stripped, and an empty or absolute result is refused HERE rather than handed to a
-    # caller that joins it onto the repo.
-    path = re.sub(r"^(?:\./)+", "", match.group(0))
-    if not path or path.startswith("/"):
-        return None
+    # ⛔ AND THE SEPARATORS ARE NORMALISED, NOT STRIPPED (#15187 review, P3): a string
+    # transform got this wrong in both directions. `removeprefix("./")` strips ONE
+    # prefix, so `.//a.py` came back as `/a.py` (refused as absolute) and `././x.py` as
+    # `./x.py` (refused as a spelling no membership test contains) — while an internal
+    # `tortoise//navigation.py` or `tortoise/./navigation.py` came back UNCHANGED and was
+    # refused by the arms' equality test, a false red on a citation naming the right file
+    # (all three measured). POSIX normalisation is the rule the contract actually states,
+    # so `PurePosixPath` applies it: `.//a.py` and `././x.py` become `a.py` and `x.py`,
+    # `tortoise//navigation.py` becomes `tortoise/navigation.py`, and `../a.py` keeps its
+    # `..` segment for the refusal below. (No absolute-result check is needed here and
+    # none is written: a match can never START with `/` — the start class cannot consume
+    # one and the lookbehind refuses a start after it — so an absolute result is
+    # unreachable rather than merely unobserved. Pinned at the boundary instead.)
+    path = str(PurePosixPath(match.group(0)))
     # ⛔ AND A `..` IS A SEGMENT, NOT A PREFIX (#15187 review, P3): the refusal is stated
     # per segment because that is what a traversal is. `..x/a.py` and `tools/a..b.py` both
     # resolve inside the tree and are accepted; `../a.py` and `tortoise/../a.py` are not.
@@ -6211,23 +6230,48 @@ def _first_py_path(citation: str) -> str | None:
 
 
 # ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
-# (#15187 review, P3): reverting `[\w.]` to `[\w]`, or dropping the `..`-segment test,
-# the absolute refusal or the `./` loop, were ALL silent over the whole file — the
-# over-block that made the arms' message false, and the traversal the contract refuses,
-# could each return without a red. One line per measured SPELLING, and each names the arm
-# that refuses it: a pin two arms can satisfy stays green with either one gone, which is
-# how this block started out. The two SUFFIX guards are pinned at the end, because they
-# carry the `.pyc` / `.py.orig` boundary the docstring above records as measured GREEN,
-# and dropping either was silent over the whole file.
+# (#15187 review, P3). WITH THIS BLOCK REMOVED, reverting `[\w.]` to `[\w]`, dropping the
+# `..`-segment test, replacing the `PurePosixPath` normalisation with a `./` strip, or
+# dropping `/`, `\`, `.` or `-` from the lookbehind are ALL silent over the whole file —
+# the over-block that made the arms' message false, and the traversal the contract
+# refuses, can each return without a red. One line per measured SPELLING, each pinned
+# with a shape only that arm refuses: a pin two arms can satisfy stays green with either
+# one gone, which is how this block started out. The two SUFFIX guards are pinned at the
+# end because they carry the `.pyc` / `.py.orig` boundary the docstring above records as
+# measured GREEN.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
 assert _first_py_path("tortoise/../a.py") is None, (
     r"an INNER `..` segment is not repo-relative — and it starts with neither `..` nor "
     r"`/`, so ONLY the segment test refuses it")
-assert _first_py_path(".//a.py") is None, (
-    "an ABSOLUTE result is not repo-relative — the `./` strip must not hand `REPO / path` "
-    "something that discards the repo root (`.//a.py` returned `/a.py` before the loop)")
+assert _first_py_path(".//tortoise/navigation.py") == "tortoise/navigation.py", (
+    "redundant separators are a spelling, not a path — POSIX collapses `.//`, and a "
+    "string transform that strips one `./` leaves `/tortoise/navigation.py`, i.e. an "
+    "ABSOLUTE result that `REPO / path` turns into a filesystem-root lookup")
+assert _first_py_path("tortoise//navigation.py") == "tortoise/navigation.py", (
+    "an internal `//` is the same spelling — unnormalised it is refused by the arms' "
+    "equality test, a false red on a citation naming the right file")
+assert _first_py_path("/abs/tortoise/a.py") is None, (
+    "an ABSOLUTE path is not repo-relative — the lookbehind's `/` is what refuses it "
+    "(a match can never start with `/`)")
+assert _first_py_path("/../tortoise/navigation.py") is None, (
+    "this `/../`-prefixed traversal is refused by the lookbehind's `.` — without it the "
+    "match starts at the second dot and normalises onto `tortoise/navigation.py`, the "
+    "module this tree HAS (measured with `.` removed: that path)")
+assert _first_py_path("-tortoise/navigation.py") is None, (
+    "a flag / range tail is not a boundary a path may start after — the lookbehind's "
+    "`-` refuses it, or `-tortoise/navigation.py` is graded as the module (measured)")
+assert _first_py_path(r"C:\Windows\tortoise\a.py") is None, (
+    r"a `C:\`-led path is refused by the lookbehind's `\` — without it only the TAIL "
+    r"(`tortoise\a.py` truncated at `a.py`) is graded, i.e. the drive is silently dropped")
+assert _first_py_path("//host/tortoise/a.py") is None, (
+    "a `//`-HOSTED path is a URL, not a repo path — the lookbehind's `/` is what refuses "
+    "it (a match can never start with `/`); widening the start class alone does NOT, "
+    "measured")
+assert _first_py_path("https://host/tortoise/a.py") is None, (
+    "a scheme-qualified URL is not a repo path either — the arms grade a cite a reader "
+    "can follow in the tree, and this is the case the docstring promises is REFUSED")
 assert _first_py_path("tools/a..b.py") == "tools/a..b.py", (
     r"a `..` INSIDE a segment is not a traversal — the test must be per SEGMENT, or a "
     r"substring test (`..` matched anywhere) refuses `a..b.py` and the arms' message is "
@@ -6239,7 +6283,8 @@ assert _first_py_path("././x.py") == "x.py", (
 assert _first_py_path("..x/a.py") == "..x/a.py", (
     r"a first segment BEGINNING with `..` is a directory NAME, not a traversal — it "
     r"resolves inside the tree, and refusing it is the over-block `.github/scripts/x.py` "
-    r"was (measured: a prefix test reds exactly THIS pin and leaves the other six green)")
+    r"was (measured: a prefix test reds THIS pin AND the inner-`..` pin above, which "
+    r"fires first at import)")
 assert _first_py_path("../a.py and tortoise/b.py") is None, (
     r"a `..` candidate IS the citation's first path — with a `(?!\.\.)` lookahead the "
     r"match skipped it and graded the TRAILING `tortoise/b.py`, which is the substring "
