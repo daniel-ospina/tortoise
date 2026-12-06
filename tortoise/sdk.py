@@ -31524,7 +31524,9 @@ class TortoiseSDK:
               question returned ``total: 39360``. The refusal is the arm's own
               declared rule — ``min_confidence``/``order_by``/``entity_type``
               were already refused here for the same reason (#12500/#12372/
-              #12455); ``query`` was simply missing from it.
+              #12455); ``query`` was simply missing from it. ``None`` and ``""``
+              are the not-set spellings and stay served, so the paged walk is
+              never blocked.
           tag — the Points reachable through one Tag. Sliced from a full scan, so
               a walked tag page is approximate, not the complete set (#5346).
               Retracted Points are excluded unless ``include_retracted=True`` —
@@ -31577,7 +31579,14 @@ class TortoiseSDK:
             # page is the wrong-EMPTY class inverted, and neither is recoverable
             # by the caller because nothing says the question was discarded.
             # The `tag` arm drops text the same way, so it refuses too.
-            if query and str(query).strip():
+            #
+            # ANY non-empty text is refused, whitespace-only included: a caller
+            # who sends "  " sent something and would be served the whole
+            # population — the identical defect one character further away. The
+            # NOT-SET spellings (`None`, `""`) stay served, because an empty
+            # string carries no text at all and this arm is the paged walk the
+            # retired `tortoise_paginated_query` sends callers to.
+            if query is not None and str(query) != "":
                 dropped.append("query")
             if min_confidence:
                 dropped.append("min_confidence")

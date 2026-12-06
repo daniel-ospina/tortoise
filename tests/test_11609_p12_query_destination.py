@@ -339,6 +339,67 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         assert len(reads) == 1, (
             f"the '#12500 not set' spellings must stay served on mode={mode!r}: {reads!r}")
 
+    # ── #15429: a `query` on an ENUMERATION arm, never dropped ─────────
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("dropped_query",
+                             ["Fenwicklow deploys staging production", "   "])
+    def test_a_query_is_refused_on_the_enumeration_arms(
+            self, monkeypatch, mode, dropped_query):
+        """#15429: `full_text` used to ACCEPT `query` and never apply it.
+
+        The arm is a delegation to `list_knowledge` (its own docstring says so), so
+        the text was dropped and the call enumerated the kind's WHOLE population,
+        paging from the start. Measured 2026-12-06 on the hosted graph: a two-hit
+        question answered `total: 39360`, with `hasMore: true` as the only hint —
+        which reads as "more MATCHES", not "your query was never used". A
+        wrong-FULL page is the wrong-empty class inverted, and neither is
+        recoverable by the caller.
+
+        The refusal is the arm's OWN declared rule: `min_confidence`/`order_by`/
+        `entity_type` were already refused here for the same reason
+        (#12500/#12372/#12455). This case exists so `query` cannot slip back out
+        of that list.
+        """
+        probe, reads = self._probe(monkeypatch)
+        # ⛔ The HEAD clause, backtick-bounded, for the reason the `text=`/`page=`
+        # case above spells out: the remedy tail always contains `query=`
+        # (`` `text=` -> hybrid `query=` `` and `` `query=` -> `mode='hybrid'` ``),
+        # so a bare `\bquery\b` search is satisfied on every refusal this arm can
+        # raise — including the sibling `filters`-on-tag one, which would leave the
+        # axis ungraded.
+        with pytest.raises(ValueError, match=r"search_knowledge: [^`]*\bquery\b"):
+            probe.search_knowledge(query=dropped_query, mode=mode, tag="t")
+        assert reads == [], (
+            f"query={dropped_query!r} on mode={mode!r} must be REFUSED before the "
+            f"read — served, it answers the whole population as if the text had "
+            f"been applied (#15429): {reads!r}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    def test_the_query_refusal_names_the_mode_that_answers_text(self, monkeypatch, mode):
+        """A refusal must carry a fixable third part (docs/ax/ax-principles.md):
+        the caller recovers in ONE step, not by guessing."""
+        probe, _reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError) as exc:
+            probe.search_knowledge(query="anything", mode=mode, tag="t")
+        assert "mode='hybrid'" in str(exc.value), (
+            "the refusal did not name the mode that searches text, so the caller "
+            f"cannot recover from it: {exc.value}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("not_set", [None, ""])
+    def test_the_not_set_query_spellings_stay_served(self, monkeypatch, mode, not_set):
+        """The other half: the refusal must not widen into the ENUMERATION.
+
+        `full_text` is the paged walk the retired `tortoise_paginated_query` sends
+        callers to, so refusing a call that carries no text would break the walk.
+        """
+        probe, reads = self._probe(monkeypatch)
+        probe.search_knowledge(query=not_set, mode=mode, tag="t")
+        assert len(reads) == 1, (
+            f"query={not_set!r} is the not-set spelling and must stay served on "
+            f"mode={mode!r}: {reads!r}")
+
 
 # ── 3. one hop, and the aliases answer through it ────────────────────────────────────────
 
