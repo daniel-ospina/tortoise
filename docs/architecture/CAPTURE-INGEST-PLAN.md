@@ -29,11 +29,11 @@ parking lot is not a second store; **it is undelivered work**.
 ## 1. The map — every writer, queue, sink, drain and retry path
 
 **⚠️ Code citations — revision pin (#14707 review P3).** Every `file.py:NNNN` reference in this document was
-written against the tree this plan was drafted in, and it DRIFTED before the code landed (`:22793` is the
-route's `:23135` here, `:24112` is the tail's `:24112`-equivalent moved, and the intake door inserted ~370
-lines above them). Follow STORAGE-ARCHITECTURE's rule: **the symbol name is authoritative, the line number is
-a convenience.** Read `POST /v1/sessions` / `_reserve_capture_slot` / `_capture_session_impl` /
-`_capture_intake_*` by name, never by number.
+written against the tree this plan was drafted in, and it DRIFTED before the code landed. Re-pointed once more
+at the shipped head: `_CAPTURE_MAX_IN_FLIGHT` `:453`, `_reserve_capture_slot` `:1767` (refusal at `:1810`),
+`_CAPTURE_CAPACITY_CODE` `:539`, `POST /v1/sessions` `:24779`. Follow STORAGE-ARCHITECTURE's rule: **the symbol
+name is authoritative, the line number is a convenience.** Read `POST /v1/sessions` / `_reserve_capture_slot` /
+`_capture_session_impl` / `_capture_intake_*` by name, never by number.
 
 ### 1.1 The producers (two, and they are being reduced to one)
 
@@ -67,9 +67,9 @@ retry, and the retry is what fills the parking lot.
 
 | Surface | Code | What it does |
 |---|---|---|
-| capacity | `hosted_api.py:448` `_CAPTURE_MAX_IN_FLIGHT = max(1, min(env, 16))`, default 8 | bound on concurrent captures |
-| admission gate | `hosted_api.py:1706` `_reserve_capture_slot`, refusal at `:1730` | **refuses** at capacity, typed body (`_CAPTURE_CAPACITY_CODE:486`), counted for `/health` |
-| route | `hosted_api.py:22793` `POST /v1/sessions`; admission at `:22825` **before any state is written** | the door |
+| capacity | `hosted_api.py:453` `_CAPTURE_MAX_IN_FLIGHT = max(1, min(env, 16))`, default 8 | bound on concurrent captures |
+| admission gate | `hosted_api.py:1767` `_reserve_capture_slot`, refusal at `:1810` | **refuses** at capacity, typed body (`_CAPTURE_CAPACITY_CODE:539`); the count happens at the DOOR that answers it, not in the slot |
+| route | `hosted_api.py:24779` `POST /v1/sessions`; admission before any state is written | the door |
 | record phase | `:23914` — `_write_session_and_turns` (:Session MERGE + turn :Point nodes), sessionCaptured `:Event` mint, `:Source` materialization | **durable, and it completes before the ack** |
 | ack/complete split | #14261 — `:25816` phase `queued`, `:25870`+ returns `status: accepted`, `extraction.phase`, `status_url`, HTTP 200 | ack without waiting for the model call |
 | tail | `:24112` `_extract_capture` — a closure over the record-phase locals (`body.conversation`, `_turn_texts`) | the ~19 s model call |

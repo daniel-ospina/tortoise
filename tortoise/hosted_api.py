@@ -15758,7 +15758,19 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
     returned here (rather than re-resolving tenancy) and reads the count
     through ``_graph_offload``, so this wrapper's SDK is consumed by both legs.
     """
-    sdk = await _data_sdk_offloaded(org)
+    if org.get(_INTAKE_GRAPH_NAME_KEY):
+        # ⛔ A RECOVERED tenant — the dict the enrolment pass synthesised. There
+        # is no credential in a background drain to resolve tenancy against, so
+        # `_data_sdk` falls to `namespace=org_id`: a DIFFERENT graph from the one
+        # the intake row was claimed in (`_capture_intake_open_sdk`, which every
+        # drain-side STORE helper already uses). Opening the envelope's graph here
+        # keeps claim, capture and settle on ONE graph — a capture written into
+        # `org_{id}` while its row lives in `{graph}` is memory in the wrong
+        # tenant, and the row is then deleted from the graph that never saw it.
+        sdk = await _graph_offload(
+            lambda: _capture_intake_open_sdk(org), op="capture_intake.sdk")
+    else:
+        sdk = await _data_sdk_offloaded(org)
 
     def _probe():
         proj = sdk._get_proj()
@@ -24799,7 +24811,14 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     # drain, which nothing restarted. Recording the tenant here is a set insert
     # with no I/O; the periodic sweep (`_capture_intake_sweep`) turns it into a
     # drain, so this tenant's next ordinary capture re-drains its queue.
-    _capture_intake_note_tenant(org, _data_graph_name(org))
+    # ⛔ GATED ON THE ROLLBACK SEAM (#14707 round 7 P2): on `TORTOISE_CAPTURE_INTAKE=0`
+    # nothing drains and nothing evicts — the sweep is not armed (`_lifespan` arms it
+    # only when enabled) and `_capture_intake_forget_tenant` runs only from a drain —
+    # so an unconditional insert grew this dict (a full org dict per key) with every
+    # tenant the process had EVER served. That is the same defect the enabled path
+    # fixed; the rollback path must not reintroduce it.
+    if _capture_intake_enabled():
+        _capture_intake_note_tenant(org, _data_graph_name(org))
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
@@ -24821,7 +24840,19 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 # converted arm below is an ACCEPTANCE and must not move the
                 # counter — `/health.capture.refusing` is an operator's incident
                 # signal, and a service doing its job must not light it.
-                _count_capacity_refusal()
+                #
+                # ⛔ AND ONLY THE CAPACITY REFUSAL IS COUNTED (#14707 round 7
+                # P2): `_reserve_capture_slot` raises TWO typed refusals — the
+                # capacity 429 and the same-session `capture_session_in_flight`
+                # 409 (#3129/#14700) — and the 409 is a CONCURRENT WRITER, not
+                # saturation. Its own docstring says so: "It is NOT counted in
+                # ``_CAPTURE_CAPACITY_REFUSED_TOTAL``: a concurrent writer is a
+                # different class from saturation." Counting every non-converted
+                # HTTPException here lit `/health.capture.refusing` for a
+                # duplicate-session retry and made the two answering doors
+                # disagree — `mcp_server.py` counts only `_is_capture_capacity_refusal`.
+                if _is_capture_capacity_refusal(_capacity_exc):
+                    _count_capacity_refusal()
                 raise
             # ⛔ THE ENTRY GATES RUN BEFORE THE ACCEPTANCE (#14707 review P1).
             # `_reserve_capture_slot` is the FIRST thing this handler does, so

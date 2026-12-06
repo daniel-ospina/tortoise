@@ -709,6 +709,27 @@ def test_only_an_ANSWERED_capacity_refusal_is_counted(
         "#12992 exists for")
     assert ha._capture_health()["refusing"] is True
 
+    # ⛔ AND A CONCURRENT WRITER IS NOT SATURATION (#14707 round 7 P2).
+    # `_reserve_capture_slot` raises TWO typed refusals; the second is the
+    # same-session `capture_session_in_flight` 409 (#3129/#14700). It leaves the
+    # door through the SAME arm, so a count keyed on "any non-converted
+    # HTTPException" swept it in — lighting `refusing` for a duplicate retry, and
+    # making this door disagree with `mcp_server.py`, which counts only
+    # `_is_capture_capacity_refusal`. Its own docstring is the contract: "a
+    # concurrent writer is a different class from saturation".
+    monkeypatch.setattr(ha, "_CAPTURE_MAX_IN_FLIGHT", 8)
+    monkeypatch.setattr(ha, "_CAPTURE_IN_FLIGHT", 0)
+    monkeypatch.setattr(
+        ha, "_CAPTURE_SESSIONS", {ha._capture_session_key(_org(), "s3"): 1})
+    before = ha._CAPTURE_CAPACITY_REFUSED_TOTAL
+    with pytest.raises(ha.HTTPException) as _in_flight:
+        asyncio.run(ha.capture_session(_body(3), None, _org()))
+    assert _in_flight.value.status_code == 409
+    assert _in_flight.value.detail.get("code") == "capture_session_in_flight"
+    assert ha._CAPTURE_CAPACITY_REFUSED_TOTAL == before, (
+        "a same-session 409 was counted as a CAPACITY refusal — `/health."
+        "capture.refusing` then reports saturation for a duplicate retry")
+
 
 def test_the_drain_evicts_a_tenant_whose_queue_is_empty(
     monkeypatch: pytest.MonkeyPatch, intake,
@@ -741,3 +762,73 @@ def test_the_drain_evicts_a_tenant_whose_queue_is_empty(
     assert key2 in ha._CAPTURE_INTAKE_TENANTS, (
         "the eviction ignored a request that arrived during the drain — its row "
         "would strand until the tenant captured again")
+
+
+def test_the_rollback_seam_does_not_register_tenants(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """⛔ #14707 round 7 P2 — the rollback seam must not grow the sweep registry.
+
+    On `TORTOISE_CAPTURE_INTAKE=0` nothing drains and nothing evicts: `_lifespan`
+    arms the sweep only when the flag is on, and `_capture_intake_forget_tenant`
+    runs only from a drain. An unconditional `_capture_intake_note_tenant` on the
+    request path therefore grew `_CAPTURE_INTAKE_TENANTS` (a full org dict per
+    key) with every tenant the process had EVER served — the same defect the
+    enabled path already fixed.
+    """
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+    _saturated(monkeypatch)
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE", "0")
+    with pytest.raises(ha.HTTPException):
+        asyncio.run(ha.capture_session(_body(1), None, _org()))
+    assert ha._CAPTURE_INTAKE_TENANTS == {}, (
+        "the disabled intake registered a tenant — nothing will ever drain or "
+        "evict it, so the registry grows with every tenant ever served")
+
+
+def test_the_recovered_tenant_capture_opens_the_graph_its_row_lives_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """⛔ #14707 round 7 P1 — claim, capture and settle must address ONE graph.
+
+    The enrolment pass synthesises `{org_id, _intake_graph_name: graph}` because
+    a background drain has no credential to resolve tenancy against. Every
+    drain-side STORE helper opens that graph (`_capture_intake_open_sdk`), but
+    the CAPTURE went through `_data_sdk`, whose org-wide arm falls to
+    `namespace=org_id` — a DIFFERENT graph for any graph-bound key or promoted
+    default. The drain then claimed an item in `{graph}`, wrote the memory into
+    `org_{id}`, and deleted the row from the graph that never saw it.
+    """
+    opened: list[dict] = []
+
+    class _FakeSDK:
+        def _get_proj(self):  # noqa: ANN202 - probe stub
+            class _G:
+                @staticmethod
+                def query(*_a, **_k):  # noqa: ANN002, ANN003
+                    class _R:
+                        result_set = [(0, None, None, None)]
+                    return _R()
+
+            class _P:
+                g = _G()
+            return _P()
+
+    def _make(**kw):  # noqa: ANN003
+        opened.append(kw)
+        return _FakeSDK()
+
+    monkeypatch.setattr(ha, "_make_sdk", _make)
+
+    async def _passthru(fn, *, op=None, timeout=None):  # noqa: ANN001
+        return fn()
+
+    monkeypatch.setattr(ha, "_graph_offload", _passthru)
+
+    recovered = {"org_id": "org_1", ha._INTAKE_GRAPH_NAME_KEY: "org_1_g7"}
+    asyncio.run(ha._capture_session_probe_off_loop(recovered, "s1"))
+    assert opened and opened[-1] == {"graph_name": "org_1_g7"}, (
+        "the recovered tenant's capture opened %r — not the graph its intake row "
+        "lives in, so the turn is written to another tenant's memory and the row "
+        "is then deleted from the graph that never saw it" % (opened,))
