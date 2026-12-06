@@ -61,7 +61,13 @@ from typing import Any
 #:
 #: ⛔ THAT SENTENCE HOLDS FOR EVERY ROW EXCEPT A REDACTED ONE, and the exception is
 #: the point of the paragraph rather than a footnote. The name rides the response
-#: only through ``projection.entities.publishable_payload``'s OPEN arm; a node
+#: only through the OPEN arm of the shared predicate —
+#: ``projection.entities.label_set_publishable`` — which ``publishable_payload``
+#: composes for the REST doors while ``sdk._get_entity`` and ``mcp_server``'s
+#: ``_get_auto_detect`` compose it INLINE (⛔ grep the PREDICATE, not
+#: ``publishable_payload``: that name occurs ZERO times in ``sdk.py`` or
+#: ``mcp_server.py``, so searching for it reads as "these doors are unguarded" —
+#: the very premise #14659 was filed on). A node
 #: whose label set is not entirely publishable — ``(:Object:Source)``,
 #: ``(:Subject:Source)`` — takes the ``filter_source_props`` arm, whose allowlist
 #: (``_SOURCE_NODE_PROP_NAMES``) carries neither ``objectKind`` nor
