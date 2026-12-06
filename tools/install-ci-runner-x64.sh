@@ -481,8 +481,8 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
     # ── no previous job's checkout survives a (re)start (tortoise#15267 B3) ────────────────────
     # ExecStartPre runs as the unit's `User=`, before ExecStart, on EVERY start — so a service
     # restart after a cancelled or killed job cannot resume on top of the previous job's files.
-    # ⛔ `_work` ONLY. `_actions` / `_tool` are caches the runner re-uses across jobs; wiping them
-    # makes every start pay a full re-download, which is a capacity cost with no isolation gain.
+    # ⛔ `_work` ONLY — the `! -name _actions ! -name _tool` pairs in the command are the mechanism:
+    # a BARE clear wiped both caches at EVERY service start (every `Restart=on-failure` included), so the next job re-downloaded every action and toolchain, on a pool chosen for its wall clock.
     # The path is the INSTANCE's real dir, never a guess: `runner_dir` is the single derivation.
     # ⛔ AND `HOME` MUST BE REDIRECTED, because `ProtectHome=yes` below makes /home empty and
     # inaccessible INSIDE the unit — including the home `useradd --create-home` minted for the
@@ -506,7 +506,7 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
     printf 'ExecStartPre=/bin/mkdir -p %s/home\n' "$rdir"
     printf 'ExecStartPre=/bin/mkdir -p -m 700 %s/_work\n' "$rdir"
     printf 'Environment=HOME=%s/home\n' "$rdir"
-    printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +\n' "$rdir"
+    printf 'ExecStartPre=/usr/bin/find %s/_work -mindepth 1 -maxdepth 1 ! -name _actions ! -name _tool -exec /bin/rm -rf {} +\n' "$rdir"
     # ── the sandbox (tortoise#15267 B2) ─────────────────────────────────────────────────────────
     # `svc.sh install` gives the unit a `User=` and nothing else, so a job could write anywhere
     # that user can and read its home — which used to be the LOGIN user's, fleet checkouts and
@@ -562,7 +562,7 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
   sudo install -D -m 0644 "$tmp" "$dir/10-restart-and-memory.conf" || { rm -f "$tmp"; die "cannot install the unit drop-in for $name (is sudo available?)" 3; }
   rm -f "$tmp"
   sudo systemctl daemon-reload || die "wrote the drop-in for $name but could not reload systemd — run: sudo systemctl daemon-reload" 3
-  say "unit drop-in installed for $name: Restart=on-failure, RestartSec=$RESTART_SEC, StartLimit=${START_LIMIT_BURST}/${START_LIMIT_INTERVAL}$( [ "$mem_max_gb" -gt 0 ] && printf ', MemoryMax=%sG' "$mem_max_gb" ), sandboxed (ProtectSystem=strict, ProtectHome=yes, NoNewPrivileges=yes), ExecStartPre clears $rdir/_work"
+  say "unit drop-in installed for $name: Restart=on-failure, RestartSec=$RESTART_SEC, StartLimit=${START_LIMIT_BURST}/${START_LIMIT_INTERVAL}$( [ "$mem_max_gb" -gt 0 ] && printf ', MemoryMax=%sG' "$mem_max_gb" ), sandboxed (ProtectSystem=strict, ProtectHome=yes, NoNewPrivileges=yes), ExecStartPre clears $rdir/_work except the _actions/_tool caches"
 }
 
 # Remove OUR drop-in only. ⛔ NEVER `rm -rf` the `.d` directory: other drop-ins may live there and
@@ -1825,16 +1825,21 @@ fi
 # account must not fail, and must change NOTHING about it (a re-run is a repair, not a reset).
 ensure_service_user() {
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    # ⛔ THE PRECONDITION IS THE GROUP, NOT THE ACCOUNT'S PRIMARY GROUP: `chown svc:svc` needs a group
+    # of that name to EXIST (an account whose primary group is legitimately elsewhere is fine), and
+    # a refusal naming the wrong premise is a gate refusing a healthy box. GUARD (2): nothing attempted.
+    getent group "$SERVICE_USER" >/dev/null 2>&1 \
+      || die "service user '$SERVICE_USER' exists but the GROUP '$SERVICE_USER' does not — the later chown -R svc:svc would fail AFTER config.sh registered the runner (a registered runner with no unit). Repair it and re-run: sudo groupadd --system $SERVICE_USER"
     say "service user '$SERVICE_USER' already exists — reusing it (the account is not modified)"
   else
-    # `--system`: no ageing policy and not a login account. `--shell /usr/sbin/nologin`: nothing
-    # can log IN as it. `--create-home`: `useradd` wants a home to exist for the account, but the
-    # runner does NOT use it — the unit sets `ProtectHome=yes`, which makes /home empty and
-    # inaccessible inside the unit, so its own `Environment=HOME=` redirects HOME to a dir under
-    # the runner's `$rdir` (see `write_unit_dropin`). An earlier cut of this change claimed
-    # `ProtectHome=yes` "keeps every job inside" the created home; it does the opposite, and a
-    # reviewer measured it. The home here is for the ACCOUNT, not for the job.
-    sudo useradd --system --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
+    # `--system`: no ageing policy, not a login account. `--shell /usr/sbin/nologin`: nothing can log
+    # IN as it. `--create-home`: the home is for the ACCOUNT, not the job — `ProtectHome=yes` makes
+    # /home empty and inaccessible inside the unit, so the unit's own `Environment=HOME=` redirects
+    # HOME under the runner's `$rdir` (see `write_unit_dropin`).
+    # ⛔ `-g`, NOT `-U`: `-U` FAILS when a group of that name already exists ("group … exists - if you
+    # want to add this user to that group, use -g"), and the group is what `chown svc:svc` needs.
+    getent group "$SERVICE_USER" >/dev/null 2>&1 || sudo groupadd --system "$SERVICE_USER" || die "could not create the group '$SERVICE_USER' (groupadd failed) — nothing was registered" 3
+    sudo useradd --system -g "$SERVICE_USER" --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
       || die "could not create the service user '$SERVICE_USER' (useradd failed) — nothing was registered" 3
     say "created service user '$SERVICE_USER' (system account, shell /usr/sbin/nologin)"
   fi
@@ -1845,33 +1850,28 @@ ensure_service_user() {
   fi
 }
 
-# ⛔ `need gh` BEFORE the fallback read, on the non-dry path only. `resolve_labels`' `auto` branch
-# asks `fallback_engaged` first, and with `gh` absent its command-not-found text was captured as an
-# unreadable state — so a missing tool REFUSED with exit 2 ("GUARD refused, nothing attempted")
-# while the EXIT contract above promises 3 for "a tool missing from PATH". A dry run keeps working
-# with no gh: its label path short-circuits before any read.
-if [ "$DRY" != 1 ]; then need gh; fi
-# The account is created ONCE, before the per-instance loop: every instance runs as it, so it must
-# exist before the first `chown`/`svc.sh install`. A dry run creates NOTHING (B1).
+# ⛔ `need gh` BEFORE the fallback read, on the non-dry path only: `resolve_labels`' `auto` branch asks
+# `fallback_engaged` first, and `gh`'s absent command-not-found text was captured as an unreadable state — so a MISSING TOOL refused with exit 2 where the EXIT contract promises 3. A dry run keeps working with no gh (its label path short-circuits before any read). ⛔ `need getent` is here for the same class of reason: it is the service GROUP precondition's only reader, and when it is missing the reuse branch would read "group absent" and refuse a HEALTHY box with a false premise.
+if [ "$DRY" != 1 ]; then need gh; need getent; fi
+# The account is created ONCE, before the per-instance loop (every instance runs as it, so it must exist before the first `chown`/`svc.sh install`), and a dry run creates NOTHING (B1).
 if [ "$DRY" != 1 ]; then ensure_service_user; fi
 resolve_labels
 for t in $JOB_TOOLS $RUNNER_TOOLS; do
   command -v "$t" >/dev/null 2>&1 || say "WARNING: '$t' is not on PATH — jobs needing it will exit 2 (#9018)"
 done
 
-# ⛔ A DRY RUN NAMES THE RESOLVED IDENTITY. The question an operator is checking before a staged
-# rollout is "which account will serve jobs here", and a plan that prints only the download and the
-# unit path answers everything EXCEPT that. It also states what it will not do.
+# ⛔ A DRY RUN NAMES THE RESOLVED IDENTITY: "which account will serve jobs here" is the question an
+# operator checking a staged rollout asks, and a plan printing only the download + unit path answers everything EXCEPT that. It also states what it will not do.
 if [ "$DRY" = 1 ]; then
   say "service user: $SERVICE_USER (login user: $LOGIN_USER)$( [ "$SERVICE_USER" = "$LOGIN_USER" ] && printf ' — SAME ACCOUNT (--allow-login-user): isolation is PARTIAL' )$(
-    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system --create-home --shell /usr/sbin/nologin (nothing is created)'; fi )"
+    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system -g <the service user> --create-home --shell /usr/sbin/nologin, and groupadd --system for its group only if absent (nothing is created)'; fi )"
   if [ "$ALLOW_DOCKER" = 1 ]; then say "docker group: would add $SERVICE_USER to 'docker' — ROOT-EQUIVALENT, isolation PARTIAL"; fi
 fi
 
 for i in $(seq 1 "$COUNT"); do
   d="$(runner_dir "$i")"; name="$NAME_PREFIX-$i"
   say "── runner $i: name=$name dir=$d labels=$LABELS user=$SERVICE_USER"
-  if [ "$DRY" = 1 ]; then say "dry-run: would download $url, verify sha256 (nothing is downloaded in a dry run), run config.sh --unattended --url https://github.com/$REPO --token <minted> --name $name --labels $LABELS --work _work --replace, then chown -R $SERVICE_USER:$SERVICE_USER $d and make its _work dir 0700, then svc.sh install $SERVICE_USER, then write $UNIT_DIR/$(unit_for "$name").d/10-restart-and-memory.conf (Restart=on-failure, RestartSec=$RESTART_SEC, StartLimitIntervalSec=$START_LIMIT_INTERVAL, StartLimitBurst=$START_LIMIT_BURST, OOMPolicy=stop$( [ "$MEM_MAX_GB" -gt 0 ] && printf ', MemoryMax=%sG' "$MEM_MAX_GB" ), ExecStartPre clears $d/_work, sandbox: NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes ReadWritePaths=$d /tmp Environment=HOME=$d/home (ExecStartPre mkdir -p $d/home) PrivateTmp=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes RestrictRealtime=yes RemoveIPC=yes LockPersonality=yes), then svc.sh start"; continue; fi
+  if [ "$DRY" = 1 ]; then say "dry-run: would download $url, verify sha256 (nothing is downloaded in a dry run), run config.sh --unattended --url https://github.com/$REPO --token <minted> --name $name --labels $LABELS --work _work --replace, then chown -R $SERVICE_USER:$SERVICE_USER $d and make its _work dir 0700, then svc.sh install $SERVICE_USER, then write $UNIT_DIR/$(unit_for "$name").d/10-restart-and-memory.conf (Restart=on-failure, RestartSec=$RESTART_SEC, StartLimitIntervalSec=$START_LIMIT_INTERVAL, StartLimitBurst=$START_LIMIT_BURST, OOMPolicy=stop$( [ "$MEM_MAX_GB" -gt 0 ] && printf ', MemoryMax=%sG' "$MEM_MAX_GB" ), ExecStartPre clears $d/_work/* except the _actions/_tool caches, sandbox: NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes ReadWritePaths=$d /tmp Environment=HOME=$d/home (ExecStartPre mkdir -p $d/home) PrivateTmp=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes RestrictRealtime=yes RemoveIPC=yes LockPersonality=yes), then svc.sh start"; continue; fi
   need gh; need curl; need tar; need sha256sum
 
   if [ ! -f "$d/.runner" ]; then
