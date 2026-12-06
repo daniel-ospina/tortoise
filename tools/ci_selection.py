@@ -1854,6 +1854,19 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # Pinned by
              # tests/test_13989_eviction_arming.py::test_a_tool_only_diff_selects_this_pin.
              "tools/projection_eviction_shadow.py",
+             # #4336 Part A: the doc-pin census renderer, `tools/audit_doc_pins.py`.
+             # Same silent-drop class as the rows above, and MEASURED before this entry:
+             # `--changed-files tools/audit_doc_pins.py` -> `surfaces: []`, `full: false`,
+             # with `test_audit_doc_pins.py` ABSENT from the selected set. The tool is an
+             # analysis instrument, but its OUTPUT is a committed document the REQUIRED
+             # `docs` check lints (`docs/evidence/4336-test-pin-audit/ROWS.md`), and a bad
+             # `code_span` there reddened that check with 46 `MD038` findings — so the diff
+             # most able to break the required check is exactly the one whose pins never ran.
+             # `core`, not `docs` or `eval`: the pins live in
+             # `tests/test_audit_doc_pins.py`, registered `core` in `config/ci-surfaces.yml`,
+             # so another surface here would select a set in which they do not run.
+             # With the entry: `surfaces=['core']` and the suite is selected.
+             "tools/audit_doc_pins.py",
              # #9607: `tortoise/quadrature.py` is registered in `onboarding` (its
              # /docs formula guard lives there), and a SOURCE_PATTERNS match
              # REPLACES the `core` fallback (#2938) — so without this entry the
