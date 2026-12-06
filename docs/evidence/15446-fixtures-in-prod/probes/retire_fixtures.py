@@ -277,13 +277,16 @@ def main() -> int:
         # P1). A non-fixture neighbour now KEEPS the operator and the report says so.
         try:
             conn = _explore(oid, key) or {}
+            connected = conn.get("connected") or {}
         except Exception as e:
             report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
                                              "error": f"{type(e).__name__}: {e}"})
             continue
-        connected = conn.get("connected") or {}
         foreign = set()
-        for bucket in ("points", "objects", "subjects", "documents"):
+        # ⛔ EVERY bucket the server returned, not a hardcoded subset: an operator whose
+        # other end sits in `events`/`operators`/`other` must not read as "no foreign
+        # neighbour" (the stub loop's P0 rule, one loop up). WALK_BUCKETS is that list.
+        for bucket in WALK_BUCKETS:
             for n in connected.get(bucket) or []:
                 nid = n.get("id") if isinstance(n, dict) else n
                 if nid and nid not in fixture_point_ids and nid != oid:
@@ -362,11 +365,15 @@ def main() -> int:
           f"operators={len(report['operators'])} "
           f"stubs_removed={len(report['entity_stubs_removed'])} "
           f"stubs_kept={len(report['entity_stubs_kept'])} "
+          f"operators_kept={len(report['operators_kept'])} "
           f"(apply={args.apply})", file=sys.stderr)
     # `entity_stubs_kept` is scanned too: a stub kept because something is attached
     # carries no `error` (a correct outcome), while one kept because its attachment
-    # read FAILED does — retirement is then incomplete, not clean.
-    failed = [r for group in ("sessions", "operators", "entity_stubs_removed", "entity_stubs_kept")
+    # read FAILED does — retirement is then incomplete, not clean. `operators_kept` is
+    # scanned for the SAME reason: an operator kept because its own read failed was
+    # never examined and never deleted, and without this it exited 0 (#15446 review, P1).
+    failed = [r for group in ("sessions", "operators", "operators_kept",
+                              "entity_stubs_removed", "entity_stubs_kept")
               for r in report[group]
               if r.get("error") or r.get("unverified") or r.get("outcome") == "unconfirmed"]
     if gather_failures:

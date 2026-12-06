@@ -15,11 +15,11 @@ aboutObjects: "#15446, #15428, #3713, #8290, #15138, docs/evidence/15138-topolog
 written by an **ad-hoc capture probe run outside pytest**, from this box, with the box's
 production team credential — the `det-*`/`ctrl-*` corpus is the A/B from `#15428` ("invented
 subjects" vs "real subjects"), posted 33 minutes and 25 minutes after that issue's measurements.
-The pytest path was already isolated; the *probe* path was not. 20 sessions, 35 Points, 8
-operators and 8 synthetic entity stubs (6 report `deleted: true`; the last 2 were KEPT at
-retirement time — see §4 for what the artifact does and does not support) were retired; one session
-row was left unretired, and §4 records why that was a bad census datum rather than an impossible
-row.
+The pytest path was already isolated; the *probe* path was not. **19 of the 20 sessions** were
+retired (the 20th is the row §4 records, whose census datum was bad rather than whose row is
+impossible), together with 35 Points, 8 operators and 6 of the 8 synthetic entity stubs; the last
+2 stubs were KEPT at retirement time and no committed artifact records their later removal — see §4
+for what the artifact does and does not support.
 
 ## 1. The writer, with its call chain
 
@@ -227,8 +227,10 @@ which is exactly the corpus where a resolution could attach a real Point to an o
 would then delete. That is the same hazard the stub loop has always guarded ("delete only when
 nothing remained attached"); the operator loop had no equivalent guard, and a non-fixture neighbour
 now **keeps** the operator and is named in the report under `operators_kept`. The 8 operators above
-were retired before this guard existed — each is named in `retirement.json` with the fixture Points
-it touched, and none of the 8 ids resolves on a re-read.
+were retired before this guard existed — each is named in `retirement.json` by id with the server's
+own `deleted` receipt, and none of the 8 ids resolves on a re-read. (The committed report's operator
+rows carry `{id, deleted, result}`; `touched` — the fixture Points each was gathered from — is
+emitted only by the DRY RUN, so this file does not claim the report names it.)
 
 ⛔ **The scope of that re-read, exactly.** The controls are a live `:Session` and a live `:Point`
 (both resolved), so the door is proven to answer for those two kinds. It has **no live `:Object`
