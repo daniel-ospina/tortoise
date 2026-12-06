@@ -240,7 +240,8 @@ def validate_document_id(doc_id: str) -> str:
 
 # ── Path containment (base-dir confinement) ────────────────────────────────
 
-def resolve_under_base(candidate: str, base: str | None) -> Path | None:
+def resolve_under_base(candidate: str, base: str | None,
+                      *, allow_base: bool = False) -> Path | None:
     """Resolve ``candidate`` strictly under ``base`` (symlink-safe).
 
     Returns the resolved absolute Path ONLY if the realpath of the candidate is
@@ -253,12 +254,25 @@ def resolve_under_base(candidate: str, base: str | None) -> Path | None:
       is rejected. A lexical prefix check alone is bypassable.
     - ``..`` components, absolute-outside-base, and relative paths that escape
       the base when resolved against the caller's CWD are rejected.
+    - ``candidate == base`` itself is rejected (#15262): ``relative_to`` succeeds
+      for equality, so the base used to pass a function documented as
+      "strictly inside". Latent rather than live — ``batch_ingest``'s
+      ``_discard_staged`` is the one destructive consumer (it unlinks every
+      CHILD of the resolved directory, then ``rmdir``s it) and
+      ``BatchCoordinator.submit`` already rejects ``""``/``"."`` — but the guard
+      must match its contract, not depend on a caller's validation.
     - base=None (env unset) → fail-closed: returns None (nothing is provably
       under an unset base). Callers log a one-time hint to set the env var.
 
     Known residual: TOCTOU — the file could be swapped after realpath resolves.
     Accepted (operator/CLI context, documented); the read happens on the
     resolved path returned here.
+
+    ``allow_base=True`` admits ``candidate == base``. It exists for ONE caller —
+    ``ingest_dir_is_safe``, a READ-only guard where walking the base cannot
+    escape it — and a DESTRUCTIVE consumer must never pass it: the strict form
+    is the default precisely because that is the guarantee a delete/unlink
+    path needs.
     """
     if not isinstance(candidate, str) or not candidate:
         return None
@@ -271,6 +285,10 @@ def resolve_under_base(candidate: str, base: str | None) -> Path | None:
         return None
     try:
         # strict-under-base: candidate must be a proper descendant
+        if cand_path == base_path and not allow_base:
+            # ``relative_to`` succeeds for equality, so the base itself used to
+            # pass — the opposite of "strictly inside" (#15262).
+            return None
         cand_path.relative_to(base_path)
     except ValueError:
         return None
@@ -284,7 +302,13 @@ def ingest_dir_is_safe(directory: str, base: str | None) -> bool:
     - Must be a non-empty string.
     - Must be absolute (relative directories are rejected — CWD-dependent).
     - Must not contain ``..`` components.
-    - If base is set: must resolve strictly under base.
+    - If base is set: must resolve under base, and the base ITSELF is accepted
+      (#15262). This is a READ-only guard — walking the base directory cannot
+      escape it — and ``TORTOISE_INGEST_BASE_DIR/X`` + ``ingest_corpus(X)`` is
+      the most natural way to use the env var, so refusing equality here would
+      be a user-facing regression. The STRICT form (equality refused) is
+      ``resolve_under_base``'s own contract, and it is the one every
+      DESTRUCTIVE consumer reads.
     - If base is unset: absolute + no ``..`` is accepted (operator/CLI context;
       the caller is stdio/CLI-gated, not tenant-reachable).
     """
@@ -295,9 +319,13 @@ def ingest_dir_is_safe(directory: str, base: str | None) -> bool:
     parts = Path(directory).parts
     if ".." in parts:
         return False
-    if base is not None and resolve_under_base(directory, base) is None:  # noqa: SIM103
-        return False
-    return True
+    # #15262: `allow_base=True` — the base ITSELF is walkable here. It is the
+    # natural use of the env var (``TORTOISE_INGEST_BASE_DIR=X`` + ingest X) and
+    # this guard is READ-only. `resolve_under_base` is otherwise STRICT (equality
+    # refused) because the destructive consumers need that; the flag is the one
+    # seam between the two, not a second copy of the resolution rules.
+    return base is None or resolve_under_base(
+        directory, base, allow_base=True) is not None
 
 
 # ── Error redaction ────────────────────────────────────────────────────────

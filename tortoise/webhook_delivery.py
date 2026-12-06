@@ -93,6 +93,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import ssl
 import time
 from datetime import UTC, datetime, timedelta
@@ -407,7 +408,25 @@ def create_subscription(proj, *, url: str, types=None, description: str = "",
             f"subscriptions — delete one before adding another")
     from .crypto import encrypt_token
 
-    secret = "whsec_" + ulid().replace("-", "")[:32]
+    # #15262: the signing secret is an HMAC-SHA256 KEY, so its entropy is the
+    # whole guarantee — 256 bits of CSPRNG output (Stripe's shape: 32 random
+    # bytes). The previous `ulid().replace("-", "")[:32]` was a 48-bit secret
+    # wearing a 32-char label: `ulid()` is 11 hex chars of MILLISECOND
+    # TIMESTAMP + 12 hex chars (48 bits) of randomness = 23 chars, so the
+    # slice never truncated anything and an attacker holding one observed
+    # delivery could search 48 bits on a single GPU. Existing subscriptions
+    # keep verifying — the secret is STORED, never re-derived — so only newly
+    # minted ones gain entropy.
+    #
+    # ⛔ `token_hex`, NOT `token_urlsafe`: the capture redactor's rule is
+    # `whsec_[A-Za-z0-9]{16,}` (`tortoise/security.py::_SECRET_SHAPES`), and a
+    # url-safe body draws from `[A-Za-z0-9_-]` — so a `-`/`_` inside the body
+    # truncates the redaction at that character and leaves the tail in cleartext
+    # (a `token_urlsafe` first cut was measured at 40% NO match at all). Hex is
+    # the same 256 bits in an alphabet the existing rule covers completely, and
+    # this mint is registered in `_MINT_MODULES` so the next shape change cannot
+    # silently walk out from under it.
+    secret = "whsec_" + secrets.token_hex(32)
     sub_id = "sub_" + ulid()
     now_dt = now or _now()
     _run(proj,

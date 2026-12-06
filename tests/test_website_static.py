@@ -30997,7 +30997,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         rediscovered.
         (An earlier revision of this class ALSO claimed the bound "cannot end a park earlier" — false
         for the median shape; deleted, #15069 review round 6, second reviewer.)
-        This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
+        This repo's own measurement (`python-ci.yml:1160`) — "`actions/cache` saves in a POST step
         charged against this job's `timeout-minutes` … with no timeout of its own" — is the
         JOB-clock half, and its tail is true of a `uses:` step that declares none, which is what
         that line was describing. The sibling pin for that half is

@@ -191,7 +191,8 @@ def _capture_tenant(monkeypatch) -> list[dict]:
 # ── 1. The write contract ──────────────────────────────────────────────────
 
 def test_the_route_writes_the_same_bundle_the_door_did(sb):
-    """A bulk write lands, returns the SDK envelope, and dedups on a re-send."""
+    """A bulk write lands, returns the SDK envelope, dedups on a re-send, and the
+    ids it hands back NAME the point it filed."""
     tc, _fake = sb
     _as(_credential())
     first = tc.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
@@ -219,6 +220,25 @@ def test_the_route_writes_the_same_bundle_the_door_did(sb):
     assert again.status_code == 200, again.text
     assert again.json()["created"]["points"] == 0, again.json()["created"]
     assert again.json()["deduped"]["points"] == 1, again.json()["deduped"]
+
+    # ⛔ THE RECEIPT'S IDS MUST NAME THE POINT THAT WAS WRITTEN (#15367).
+    # The archived door's capstone case asserted a receipt AND read the filed point
+    # back by the id the receipt handed out — an identity check, not "something came
+    # back". That assertion moved here with the door instead of dying with it, because
+    # a receipt whose `ids` do not address the write it just reported is exactly the
+    # false PASS this route's envelope would otherwise be trusted for.
+    #
+    # The read is GRAPH-BOUND on purpose: the write landed in the CUSTOM graph
+    # (`org_{TEAM}_{CUSTOM_ID}`), and `_data_sdk` opens the DEFAULT graph for an
+    # org-wide credential — so reading back org-wide would 404 for a reason that has
+    # nothing to do with the receipt. Same graph in, same graph read.
+    filed = (body.get("ids") or {}).get("points") or []
+    assert filed, body.get("ids")
+    _as(_credential(graph_id=CUSTOM_ID,
+                    graph_namespace=f"org_{TEAM}_{CUSTOM_ID}"))
+    got = tc.get(f"/v1/points/{filed[0]}")
+    assert got.status_code == 200, got.text
+    assert got.json().get("id") == filed[0], got.json()
 
 
 def test_the_route_records_the_r1_point_create_the_door_did(sb, monkeypatch):
