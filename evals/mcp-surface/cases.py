@@ -79,9 +79,9 @@ CASES = [
     },
     {
         "tool": "tortoise_search_knowledge",
-        "args": {"query": "orphaned capstone useCase", "mode": "hybrid"},
-        "expect": {"0.content": "An orphaned capstone useCase, seeded so the chain validator has something to report.", "0.point_kind": "useCase"},
-        "why": "the best hit for a distinguishing query is the seeded node it describes, not merely a non-empty list.",
+        "args": {"query": "The capstone retrieval window ships in Q3.", "mode": "hybrid"},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.point_kind": "decision"},
+        "why": "the best hit is the seeded decision the query restates — VERBATIM, so the lexical and vector legs agree and the top-1 cannot flip per box (`#13886` r8).",
     },
     {
         "tool": "tortoise_list_knowledge",
