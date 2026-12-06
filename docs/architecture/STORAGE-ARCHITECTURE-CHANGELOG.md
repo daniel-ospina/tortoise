@@ -2837,3 +2837,34 @@ branch had already refuted, and it is corrected rather than carried.
 **Gates at the reconcile** (measured on the merged tree, not carried from either side):
 `tests/test_7948_about_object_read_sites.py tests/test_runner_tool_contract.py` — 116 passed;
 `tests/test_docs_citation_refs.py tests/test_12184_shifted_cites.py` — 23 passed.
+
+## §13 gains row 47 — `#15456`'s attachment traversal is a CALL-TIME reader (`#15470`, 2026-12-06)
+
+`tests/test_7948_about_object_read_sites.py::test_the_call_time_shape_is_derived_and_declared`
+reddened with `assert not ['extractor_v2.py::_structural_prior_rows']` — `15 derived, 8 registered,
+44 rows` — and was green on the base: the new leg builds the relationship type by interpolating a
+loop variable over `_STRUCTURAL_REL_BY_LABEL` (`for label, rel in …`, then
+`MATCH (p:Point)-[:{rel}]->(e)`), which is exactly the call-time class §13 keeps a *derived* register
+for, and it declared neither a row nor a `CALL_TIME_REL` entry. This was a false PASS in the
+direction the guard exists for: §13's enumeration would have read as complete while a new
+customer-path reader of the stored edge existed beside it.
+
+**A ROW (47), not a `CALL_TIME_REL` entry**, for rows 42 and 46's reason: the site READS
+`aboutObject`/`aboutSubject` for a referent — finding the live claims attached to the entities a
+capture resolved is the whole point of `#15456`, and the rows it returns ARE the prior set the
+classifier adjudicates — so the entry form (*"a code fact keeping the walk out of a referent
+read"*) would assert something untrue. Its reach is `write path`, the same reach as row 7, the
+sibling prior leg (`extractor_v2.py::_enrich_point_priors`) this leg extends inside `search_graph`.
+
+**Only the read-site total moves.** The row adds no customer-callable reader and no door, so
+`FORTY-FOUR` → `FORTY-FIVE` is the single figure that changes; the customer-callable count
+(`NINETEEN`), the distinct-door count (`SIXTEEN`) and the cell-occurrence count (`23`) are
+unaffected, which is what a `write path` row must do to them. Derived, not hand-counted:
+`_rows()` 45, `_customer_callable_doors()` 16.
+`EXTRACTOR-V4-ARCHITECTURE.md` §13.8 moves with it (it states the customer-callable figures only,
+which this row does not touch).
+
+**Gates at this head** (measured, not carried): `tests/test_7948_about_object_read_sites.py` —
+61 passed; `tests/test_15456_structural_prior_leg.py tests/test_extractor_v2.py` — 374 passed,
+1 skipped; `tools/cypher_inventory.py --check` — `25 pinned counts match` (the row adds no Cypher
+statement, so no pin moves).
