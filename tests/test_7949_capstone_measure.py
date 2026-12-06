@@ -11855,45 +11855,10 @@ def test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name():
 #   after:  Linting: 15 files / Summary:   0 issues in 0 files
 #
 # So the failure mode is asymmetric and worth a pin: an artifact row this long is ONE keystroke away from 178 findings, and NONE of the cite pins in this
-# file can see it — `_pin_row_failures` scopes to a markdown LINE, so a row of
+# file can see it — the cite pins in this file scope to a markdown LINE, so a row of
 # numbers stays satisfied however badly the row's own table structure breaks.
 # The pin is structural rather than numeric (no count, no line number): every
 # table row in the document must carry its own header's cell count.
-
-
-#: The TWO D5 clauses that state a PAIR of current addresses, each pair named by the
-#: sentence itself — and neither had a reader (#13956 review, MEASURED twice).
-#:
-#: ⛔ WHY THEY ARE NOT `_D5_CURRENT_CLAIMS` ENTRIES (that tuple was CUT in the B4 cut): it carried ONE named `n` per
-#: entry, and each of these clauses asserts TWO numbers in one sentence, so a per-entry row
-#: could grade at most half of it — and a half-graded pair is exactly the state that let both
-#: of these ship unread. Each entry WAS (label, a pattern naming `a` and `b`, a
-#: registered source key, the fragment `a`'s line must carry, the fragment `b`'s) — the
-#: pair-clause table those entries belonged to was CUT in the B4 cut and its registry went in
-#: #15439, so this shape is history rather than a live entry: the number and the anchor it
-#: denoted were read by the same regex, so a re-point that moved one number onto the other's
-#: slot reddened there instead of passing.
-#:
-#: ⛔ A NEEDLE IS ONE LINE'S TEXT, OR A TUPLE OF CONSECUTIVE LINES, AND THE TUPLE EXISTS
-#: BECAUSE OF A MEASURED FALSE PASS (#13956 review, round 6, P3 — MEASURED): the empty-gate
-#: return dict's `"provider": None, "route": None, "failover_used": False,` line is written
-#: FOUR times in `sdk.py`, and one of those copies sits inside `_extract_session_llm` itself,
-#: far from the docstring the row pairs it with — so a single-line needle accepted addresses
-#: the row does not name (that function's own copy, and the FIRST copy in the file, which is
-#: in unrelated code) and both stayed GREEN under the very arm that exists to stop that. The
-#: lines that FOLLOW the fragment are what make it unique (`"warnings": [], "mode": "empty",
-#: "stats": {},` occurs once in the file). ⚠️ NO ADDRESSES ARE TYPED HERE ON PURPOSE
-#: (#14003 review, cycle 2, P3 — MEASURED: nothing reads a number in a comment, and four of
-#: them plus the intra-function distance were exactly the unread quartet a re-derivation
-#: leaves stale). The COUNT is the durable fact; the arm reads the addresses.
-#:
-#: ⛔ AND UNIQUENESS IS ASSERTED, NOT ASSUMED (#14003 review, cycle 2, P2 — MEASURED): this
-#: arm originally asked only `number in hits`, so MEMBERSHIP passed while the needle occurred
-#: anywhere — measured by appending a second copy of the 3-line tuple and re-pointing the row
-#: at it, where all six D5 arms stayed GREEN over an address whose own sentence says "beside
-#: it". The needle's whole discriminating power IS uniqueness, so the arm requires the single
-#: hit it names and reports the extras when they appear.
-_D5Needle = str | tuple[str, ...]
 
 
 # ══ A NEGATIVE MEMBERSHIP CLAIM ABOUT THIS BUNDLE'S OWN FILES IS UNGRADED PROSE — AND IT HAS
