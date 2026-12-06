@@ -5425,7 +5425,7 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # respaced the three real legs red the "traverses no relationship" assert — a
     # false RED that would have read as thoroughness. Compact first, as the D1 arrow
     # arm already does.
-    compact = re.sub(r"\s+", "", code)
+    compact = re.sub(r"\s+", "", _cypher_values(code))
     traversed = re.findall(r"-\[([^\]]*)\]", compact)
     assert traversed, (
         f"`get_relationships` traverses no relationship at all: {code[:160]!r}")
@@ -5986,6 +5986,24 @@ _TYPE_FILTER = re.compile(
     r"\[\s*(?:[A-Za-z_]\w*\s*)?:\s*"
     r"([A-Za-z_]\w*(?:\s*\|\s*[A-Za-z_]\w*)*)"
     r"\s*(?:[*{][^\]]*)?\]")
+
+
+#: A Cypher STRING value: `'…'` or `"…"`, escapes included.
+_CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def _cypher_values(text: str) -> str:
+    """`text` with every Cypher STRING value blanked to `''`.
+
+    ⛔ A VALUE IS NOT A TRAVERSAL (#15187 review, P3). `_cypher_code` now keeps its
+    comment cut OUT of string values, which fixed the PROSE direction; the BRACKET
+    scans still read inside them, so a value spelling `'n-[x]'` invented a relationship
+    and red the "no untyped hop" claim on a query that had not changed (measured: 1
+    failed, `traverses ['x']`). Blanking the values is the general form, so the bracket
+    scan and the bracket-less hop scan are both literal-blind instead of each patching
+    its own regex.
+    """
+    return _CYPHER_STRING.sub("''", text)
 
 
 def _type_filters(text: str) -> set[frozenset[str]]:
