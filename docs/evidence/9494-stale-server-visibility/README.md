@@ -1,3 +1,14 @@
+---
+title: "#9494 / #8719 / #8483 — a long-lived MCP server serves the code it imported at start"
+type: evidence
+domain: platform
+doc_status: live
+created: 2026-12-06
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph, MCP server, code freshness
+aboutObjects: "#9494, #8719, #8483, #9538, tortoise/mcp_server.py, tortoise/mcp_selfcheck.py, tortoise/code_freshness.py"
+---
+
 # #9494 / #8719 / #8483 — one root, three tickets: a long-lived server serves the code it imported at start
 
 **Verdict (Step 0): ONE root cause, not three.** The three issues were filed by
