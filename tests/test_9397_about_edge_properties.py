@@ -1602,8 +1602,9 @@ def _provenance(label: str, home: str) -> str:
 
 def test_the_absolute_property_free_sentences_do_not_reappear():
     #: The LIVE design documents. A retracted absolute claim may not survive in
-    #: them — not even as a quotation, which is the prior art's rule in
-    #: `tests/test_extractor_v4_citation_rot.py` (the retracted text belongs in
+    #: them — not even as a quotation, which was the prior art's rule in
+    #: `tests/test_extractor_v4_citation_rot.py` (deleted by `#14924`; the retracted
+    #: text belongs in
     #: the TEST and in the CHANGELOG's correction entry, not in the design doc,
     #: where a reader would take it as current).
     live = {
