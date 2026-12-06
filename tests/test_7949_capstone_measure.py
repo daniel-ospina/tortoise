@@ -23,10 +23,11 @@ measures BOTH halves in a subprocess and requires this docstring to agree with t
 measurement, so the claim cannot re-stale silently. The files it reads are the shipped
 pre-registration, the landed E1/E2 log, the log the probe itself wrote, and —
 for the surviving per-surface cite leg — the documents whose numbers it derives
-(`README.md`, the `docs/00_index.md` row) and the sources they are derived from
-(`sdk.py`, `extractor_v2.py`), read as TEXT only. ⛔ `projection/edges.py` was read
-here until 2026-12-06, when the bundle's cite sweep was deleted with the rest of
-the `file:line` pins.
+(`README.md`, the `docs/00_index.md` row) and the source they are derived from
+(`extractor_v2.py`). It also reads `sdk.py` as TEXT, for the seam-cause pin
+(`SDK_SOURCE`) — a different leg from the per-surface one. ⛔ `projection/edges.py`
+was read here until 2026-12-06, when the bundle's cite sweep was deleted with the
+rest of the `file:line` pins.
 """
 from __future__ import annotations
 

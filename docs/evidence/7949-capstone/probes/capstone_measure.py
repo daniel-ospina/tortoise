@@ -77,8 +77,8 @@ run measured at a stamp BEFORE the seam still reports S2.2/S2.3 unobserved, and
 that is the run's own answer, not a workaround: reading a wrapper's state instead
 is the instrumentation E4's row forbids.
 
-⛔ THAT FOLD LINE IS TYPED HERE IN PROSE ONLY, never in a cause this probe PRINTS — and NOTHING
-re-resolves it now (the cite sweep was DELETED 2026-12-06, so the number may be stale; the SYMBOL is the claim). Every ``sdk.py`` number a cause
+⛔ THIS DOCSTRING NAMES THE FOLD BY SYMBOL, never by a line number, because nothing re-resolves a
+number typed here now (the cite sweep was DELETED 2026-12-06). Every ``sdk.py`` number a cause
 emits is read off the tree at import as ``META_FOLD_CITE`` / ``LINK_SOURCE_CITE`` /
 ``TURN_WRITE_CITE``, because a line cite is the one number no reader can keep true
 by hand: any commit that inserts a line above it moves it, and a stale one sends
