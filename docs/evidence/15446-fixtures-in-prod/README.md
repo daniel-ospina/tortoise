@@ -141,7 +141,7 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | fixture sessions in the graph (`session:<id>` Sources) | **20** | **0** |
 | fixture Points attached to those Sources | **35** | **0** (graph cell — see the Points row below) |
 | fixture session rows in the record | **20** (see below) | **1 present / 19 absent (404)** |
-| turns | 38 | **2** |
+| turns | 38 of the 19 rows the before-census could read (the 20th's 2 turns make **40**) | **2** |
 | extracted points (record detail) | 37 | **34 ids re-read: 0 resolve** |
 | operators minted between fixture Points | **8** | **8 named; re-read: 0 resolve** |
 | synthetic / fixture-invented entity stubs | **8** | **6 deleted + 2 named; re-read: 0 resolve** |
@@ -251,8 +251,11 @@ the collapsed error, and a re-read today returns the row.
 Every one of the 20 captures came back `extraction: {"status": "stored-and-processed",
 "extractor": "v2", "outcome_known": true}` — i.e. the extraction LLM pass **ran** on all of them
 (not merely stored), and each extracted Point carries an embedding. So both the extraction model
-calls and the embed meter were charged for fixture text. Units: **20 captures / 38 turns / 37
-extracted points / 8 operators**. The tenant key exposes no usage endpoint
+calls and the embed meter were charged for fixture text. Units: **20 captures / 40 turns / 37
+extracted points / 8 operators**. The `38` the before-census reports is a sum over the 19 rows it
+could READ — `ctrl-Kubernetes-a-…` came back as a collapsed `absent` with no `turns` field, and the
+after-census reads the same id with `turns: 2`. At the writer's stated 2 turns per capture, 20
+captures are 40 turns; the metering charge follows the population, not the readable subset. The tenant key exposes no usage endpoint
 (`/v1/usage` is not on the surface; only `/v1/billing/*`), so the token/dollar figure is not
 readable from this box — the count above is the charge's shape, and the graph quota is what the
 account reports (`points.used` 2,293 of 100,000,000 at the after-read).
