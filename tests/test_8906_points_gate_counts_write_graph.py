@@ -422,9 +422,10 @@ def test_demo_door_hands_the_gate_and_the_seeder_ONE_handle(env, monkeypatch):
 
     real_gate = ha_mod._check_org_limit
 
-    def _spy_gate(org, resource, *, slot_credit=0, sdk=None):
+    def _spy_gate(org, resource, *, slot_credit=0, sdk=None, truth_carried=False):
         seen["gate"] = sdk
-        return real_gate(org, resource, slot_credit=slot_credit, sdk=sdk)
+        return real_gate(org, resource, slot_credit=slot_credit, sdk=sdk,
+                         truth_carried=truth_carried)
 
     def _spy_seed(org_id, sdk=None):
         seen["seed"] = sdk
@@ -491,10 +492,14 @@ def test_capture_sessions_gate_is_handed_the_capture_handle(env, monkeypatch):
         seen["probe"] = out[0]
         return out
 
-    def _spy_gate(org, resource, *, slot_credit=0, sdk=None):
+    # `truth_carried` (#13134) is the capture door's own proof, and it is forwarded as
+    # well as accepted: the spy stands in for the REAL gate, so a keyword it swallowed
+    # without passing on would make this arm green over a gate that never received it.
+    def _spy_gate(org, resource, *, slot_credit=0, sdk=None, truth_carried=False):
         if resource == "sessions":
             seen["gate"] = sdk
-        return real_gate(org, resource, slot_credit=slot_credit, sdk=sdk)
+        return real_gate(org, resource, slot_credit=slot_credit, sdk=sdk,
+                         truth_carried=truth_carried)
 
     monkeypatch.setattr(ha_mod, "_capture_session_probe_off_loop", _spy_probe)
     monkeypatch.setattr(ha_mod, "_check_org_limit", _spy_gate)

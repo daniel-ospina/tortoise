@@ -323,20 +323,20 @@ names the retired label in order to explain a rule about it — and it is the fi
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
 retirement prose in `tortoise/mcp_server.py:4676`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38680` and `_file_human_approval`'s `:38722`, one line each in a file this population already
+`tortoise/sdk.py:38764` and `_file_human_approval`'s `:38806`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4568` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
 `:Document` retirement prose is at `:4676` (both moved `+1` at `#15311`'s landing,
 `f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
 `#15348` (`9b4e18787d153`, +12/−4); re-derived BY CONTENT at each move rather than by
-adding a constant); `sdk.py:38180` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38211`
+adding a constant); `sdk.py:38264` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38295`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38680` in `record_decision` (opening `:38660`;
-`:38679` is the `:Source` line immediately above it) and `:38722` in `_file_human_approval`
-(opening `:38700`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 40 higher in this tree —
+`:Document` docstring lines are `:38764` in `record_decision` (opening `:38744`;
+`:38763` is the `:Source` line immediately above it) and `:38806` in `_file_human_approval`
+(opening `:38784`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+259` in THIS tree — `+171` was the base this branch was cut from (`+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`), plus `+4` from `main`'s own advance and `+84` from this branch's inserts;
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
 `TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31466` here, the `+40`
 being this diff's own inserts at `:14259` and `:29580`) and ABOVE all seven `sdk.py` addresses in this

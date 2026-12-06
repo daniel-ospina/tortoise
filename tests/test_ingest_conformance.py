@@ -44,7 +44,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # two keys rather than the flat `nudges` list. It is a SIBLING of
 # `created`/`deduped`, which keep the counts — the keys are the report.
 TOP_LEVEL = {"granularity", "batch_id", "created", "deduped", "ids",
-             "connections", "nudges", "warnings", "relation_declarations"}
+             # #15163 ("resolve, connect, prove") added the served connection
+             # rollup to BOTH routes and the contract was not amended with it,
+             # so this pin redded on `main` for every tree after that merge.
+             # Amended here in the SAME change as `docs/INGEST_CONTRACT.md` §3.1
+             # — extending this set is a contract amendment, never a drive-by
+             # emission, and the doc table row plus the §2.2 example key land
+             # with it.
+             "connections",
+             "nudges", "warnings", "relation_declarations"}
 SECTION_COUNTS = {"points", "entities", "sources", "connections"}
 IDS_KEYS = {"points", "entities", "sources", "connections", "refs"}
 WARNING_KEYS = {

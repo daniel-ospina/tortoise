@@ -274,10 +274,19 @@ def test_only_the_derived_dimension_declares_it_and_no_door_set_moves():
     """#13829 may not quietly re-scope the gate (#13134 is a separate decision).
 
     ``derived_layer`` is what routes the cap to the fold, so the declaration is
-    the whole widening: exactly one dimension may carry it, the record's
-    dimension must not, and every ``resources`` door set stays as it was —
-    ``graph_storage`` on points+documents, ``capture_extraction`` on sessions
-    alone. Adding ``sessions`` anywhere would be #13134's reviewed change.
+    the whole widening: exactly one dimension may carry it, and the record's
+    dimension must not.
+
+    ⛔ THE DOOR-SET HALF WAS #13134's SEPARATE DECISION, AND IT HAS LANDED.
+    ``graph_storage`` now declares ``sessions`` too, because the capture lane
+    writes graph bytes and leaving that door out made the armed cap walkable
+    past (``enforce_allowances`` returns BEFORE the meter read for an undeclared
+    resource). The property this test was written to hold is therefore not "the
+    sets never move" — it is "a door-set change is a DECLARED, reviewed act, and
+    the DERIVED dimension is the only one that may carry ``sessions`` alongside
+    the storage doors": ``postgres_storage`` (the record) must NOT gain it, and
+    ``capture_extraction`` still gates ``sessions`` alone. Pinned as an exact set
+    so any further widening has to come here and say so.
     """
     assert _dim("graph_storage").derived_layer is True
     assert _dim("postgres_storage").derived_layer is False
@@ -286,8 +295,17 @@ def test_only_the_derived_dimension_declares_it_and_no_door_set_moves():
     assert [d.dimension for d in DIMENSIONS if d.derived_layer] == [
         "graph_storage"]
 
-    assert _dim("graph_storage").resources == frozenset({"points", "documents"})
-    assert _dim("postgres_storage").resources == frozenset({"points", "documents"})
+    # #13134: the derived dimension gates the capture door (so the cap is
+    # COMPARED there) — and because it is `derived_layer` + the door declares
+    # `truth_carried`, that comparison serves the write and declines the fold
+    # rather than refusing the capture.
+    assert _dim("graph_storage").resources == frozenset(
+        {"points", "documents", "sessions"})
+    # ⛔ THE RECORD'S DIMENSION DID NOT MOVE. Its refusal is about the layer the
+    # door writes, and the capture lane does not write Postgres bytes through
+    # this gate.
+    assert _dim("postgres_storage").resources == frozenset(
+        {"points", "documents"})
     assert _dim("capture_extraction").resources == frozenset({"sessions"})
 
 
