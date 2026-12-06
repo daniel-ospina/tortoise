@@ -45,7 +45,7 @@ formatting.
 | `canonical: true` frontmatter | **NO** — zero files | `rg -l '^canonical:\s*true' --glob '*.md'` → no matches |
 | `CODEOWNERS` | **NO** | neither `.github/CODEOWNERS` nor `CODEOWNERS` exists |
 | a named manifest gating the tool roster | **YES** | `config/surface-manifest.yml` + `tools/surface-guard.py` + `tools/surface_manifest.py check` — but see the caveat below |
-| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md` and **7** over the MCP/SDK roster docs — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
+| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md`, **7** over the MCP/SDK roster docs, **2** over the shipped client contract and **3** over the machine-consumed deploy contracts (`requirements.txt` + the two `.github/scripts/fly-*` ledgers) — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
 
 **So the owner's premise holds only in its weakest form.** The canonical set is protected today by
 *scattered content pins* — exactly the instrument `#4336` says is wrong: the pin freezes text, goes
@@ -180,7 +180,14 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
 | shipped client contract (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 2 rows** (`test_mcp_bridge.py`) | **NO** |
+| machine-consumed deploy contracts (`requirements.txt`, `.github/scripts/fly-managed-secrets.txt`, `.github/scripts/fly-secret-mitigations.txt`) | yes | **yes — 1 row each** (`test_deploy_workflow.py` ×3). CANONICAL because the document is not prose an agent may edit freely: `requirements.txt` is GENERATED from `uv.lock` and the assertion is the pre-merge parity gate for it; the `.github/scripts/fly-*` ledgers are read by `check-fly-secret-drift.py` (an UNDECLARED name blocks later deploys) and by `deploy-hosted.yml`, which filters `ARGS` by the mitigations list | **NO** (the assertions gate the FILE, not the permission to change the deployment) |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
+
+⚠️ The table is the WHOLE canonical set, not a sample: its rows sum to **34**, which is exactly the
+bundle's CANONICAL verdict count, and it covers all **10** artifacts `ROWS.md` marks CANONICAL. An
+earlier cut listed 7 members and summed to 31 — it omitted the three deploy contracts above, the one
+omission a deletion lane could act on wrongly, because they read as "not canonical" only by being
+absent from a table headed "The canonical set as found".
 
 **The `docs/ONTOLOGY.md` finding, stated plainly.** That file carries its own rule, in the file:
 

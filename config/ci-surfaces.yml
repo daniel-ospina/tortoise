@@ -234,6 +234,17 @@ version: 1
 # one of the twelve shards ends on the same 794.8 s, so the emission prints ONE group rather
 # than two. The worst shard stays on the same 27 m watchdog and the headroom ratio is unmoved
 # at 2.04. ⛔ The removal/addition pair a previous revision of this
+# `origin/main` the forward set difference is ONE pool member ADDED and none removed —
+# `tests/test_audit_doc_pins.py` (#4336 Part A) joins on `core` at the flat
+# `DEFAULT_FAST_WEIGHT` (no sweep has measured it, so that `2.0` is the header default and NOT a
+# reading); no existing weight is re-cut and nothing is retired. ⛔ `tests/test_15251_security_baseline.py`
+# is NOT this lane's: it is already registered on `origin/main`, and it reads as an addition only
+# against the older base `2a96e3b5f6`, which is what the passages below record. That ONE row moves
+# the bins — and it CLOSES them: `origin/main` packs `eight at 794.6 / four at 794.7` (and
+# `four at 794.4 / eight at 794.5` at the older base `2a96e3b5f6`), while this tree ends every one of
+# the twelve shards on the same 794.8 s, so the emission prints ONE group rather than two. The worst
+# shard stays on the same 27 m watchdog and the headroom ratio is unmoved at 2.04. ⛔ The
+# removal/addition pair a previous revision of this
 # clause stated (`tests/test_8920_harness_pointer.py` and
 # `tests/test_13634_9063_pointer_resolves.py` out, `tests/test_http_fixture_seam.py` in) is
 # `main`'s own delta against `c70009dbbb`, folded into this head by the merge — it is NOT this
@@ -265,15 +276,15 @@ version: 1
 # delta; the `#15198` landing named in the previous clause moved no bin of ITS OWN either — it
 # re-partitions members at the same worst shard — so the +0.2 s figure in the sentence above is
 # `#15198`'s and is stated there, and the `#15316`-era one is `main`'s record further down.
-# NEITHER is restated here. ⚠️ THIS HEAD, by contrast, DOES move a bin: its second added `core`
-# row collapses the twelve shards onto one 794.8 s group, and that re-pack is stated ONCE, in
+# NEITHER is restated here. ⚠️ THIS HEAD, by contrast, DOES move a bin: its ONE added `core`
+# row closes the twelve shards onto a single 794.8 s group, and that re-pack is stated ONCE, in
 # the head-delta paragraph above.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
-# landing named is on both sides now, so none of THEM re-packs a bin here. The TWO members THIS
-# delta adds do, and their re-pack is stated ONCE above; `--emit-push-matrix` on both trees
+# landing named is on both sides now, so none of THEM re-packs a bin here. The ONE member THIS
+# delta adds does, and its re-pack is stated ONCE above; `--emit-push-matrix` on both trees
 # is where that is settled — not restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
@@ -385,6 +396,9 @@ version: 1
 # they read `eight at 795.0 / four at 794.9` here against `origin/main`'s `eight at 794.6 /
 # four at 794.7` — each measured with the verb rather than one of them restated from the other, and
 # the +4.0 s of flat-default pool weight between them is this delta's two additions — and the
+# they read `twelve at 794.8` here against `origin/main`'s `eight at 794.6 /
+# four at 794.7` — each measured with the verb rather than one of them restated from the other, and the
+# +2.0 s of flat-default pool weight between them is this delta's ONE addition — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
