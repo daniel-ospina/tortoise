@@ -5680,9 +5680,13 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
       D1: `hasPart` → `ownedBy` in `structural_edges_seen`; `551-559` → `533-541`;
           `navigation.py:172-179` → `:166-173`
       D3: `bare_returned` `0/0` → `2/3`, which contradicts its own "EMPTY list"
-      D6: `sdk.py:62739-62758` → `:61000-61019`, unrelated code
-    A citation is a claim about a LINE RANGE, so each range is read out of the
-    file and asked whether it is about the thing it is cited for.
+
+    D6's citation arm (which caught `sdk.py:62739-62758` → `:61000-61019`,
+    unrelated code) is DELETED (#15411): it was a line-range pin on a committed
+    artifact, so it reddened `main` whenever an unrelated edit moved the quoted
+    read. See `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
+    A citation is a claim about a LINE RANGE, so each remaining range is read out
+    of the file and asked whether it is about the thing it is cited for.
     """
     score = _score()
     readback = _readback()
@@ -5765,9 +5769,9 @@ def test_a_door_finding_PROSE_claim_is_derived_not_merely_cited():
     read is unchanged and still in `sdk.py`, it simply moved to line 64865 when
     #15378 added 8 lines above it, so the arm reddened `main` in `test (k)` with
     no product change behind it. It is not re-pinned — re-deriving a citation's
-    line range is how #15344 → #15376 → #15391 spent three PRs on one test's
-    internal model. BOTH of this file's D6 citation pins are gone in this pass —
-    this arm, and the `"ownedBy" in owned_lines` arm in
+    line range is how #15344 → #15376 → #15391 spent three PRs on citation-pin
+    internals across two test files. BOTH of this file's D6 citation pins are gone
+    in this pass — this arm, and the `"ownedBy" in owned_lines` arm in
     `test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about`, which
     passed only because `ownedBy` survives in the cited method's DOCSTRING while
     the quoted read sits 6 lines outside the range. D6's real claims are the
