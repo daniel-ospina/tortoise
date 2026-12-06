@@ -1,0 +1,101 @@
+# pip constraints for the CI pip prefix — the packages whose FLOAT is measured to
+# break the suite (#15284). Exported to pip as `PIP_CONSTRAINT` at WORKFLOW scope by
+# `.github/workflows/python-ci.yml`, `.github/workflows/ci.yml` and
+# `.github/workflows/post-merge-validation.yml`, so it applies to EVERY `pip install`
+# in those workflows and no job can forget it. That list is the drift gate's
+# `EXPORTING_WORKFLOWS`, and `tests/test_pip_constraints_gate.py` pins this paragraph
+# to it — a workflow that starts exporting the file must be named here AND there. The gate
+# also refuses any job- or step-scoped override, and — fail-closed — any `run:` body that
+# MENTIONS the variable in a form it cannot prove is a READ: a runtime `$GITHUB_ENV` write
+# (however spelled, including through a `tee` or an `ENV_FILE` indirection), an `export`/
+# `declare`/`readonly`/`local`/`typeset`/`env` rescoping, an inline assignment (QUOTED too —
+# `export "X=…"` sets it), a WRAPPER whose quoted program assigns it (`bash -c '…'`,
+# `eval`, `env "X=…" cmd`, `sudo`), an `unset`/`env -u` — all of which shadow the workflow
+# value for the rest of the job with every YAML scope clean, which is a green gate over
+# unpinned legs. Reads pass: a pure `echo`/`printf` of the value, and
+# `test -n "${PIP_CONSTRAINT:-}"` — the step anyone adds to prove the pins reach pip. Three
+# arms are not about the variable at all: `pip --isolated` ignores it, `uv pip` reads
+# `UV_CONSTRAINT` instead (so an unfrozen, or unconstrained, `uv pip install` resolves fresh
+# from PyPI), and stripping the environment (`env -i`, `sudo` without `-E`) drops it without
+# naming it. Programs in arguments (`bash -c '…'`, `eval "…"`) are analysed by RECURSION, so a
+# wrapper's own words cannot decide the verdict; `$(…)`/backticks are executable even inside
+# DOUBLE quotes, which is why a pure `echo` requires no substitution at all. Residual this
+# gate CANNOT see, stated rather than implied: a shell construct it has never been taught (it
+# is a static scan, not a shell evaluator), and any install whose command is assembled at
+# runtime. It is a fail-closed lint over the shapes that have been measured, not a proof that
+# no shadow exists.
+#
+# WHY THIS FILE EXISTS
+#   The test legs install the project TWICE with two resolvers: a `pip install -e .`
+#   that resolves FRESH from PyPI, and a later `uv sync --frozen` that pins to
+#   `uv.lock`. The tests themselves run under `python -m pytest` on the pip prefix
+#   (see the install steps), so the pip leg's resolution is what the suite actually
+#   imports, and the `uv.lock` half is not the environment under test (#11606).
+#
+#   `pyproject.toml` carries FLOORS (`fastapi>=0.100.0`), so that fresh resolution
+#   floats. Measured 2026-12-04 (#15284): pip installed `fastapi 0.165.1` while the
+#   lock pins `0.141.1`, and `0.165.1`'s `telemetry/_asgi.py` calls
+#   `opentelemetry._logs.get_logger("fastapi", __version__, provider, schema_url=…)`
+#   — three POSITIONALS. `opentelemetry-api` resolved to `1.46.0` in the same
+#   install, whose `get_logger` takes ONE positional plus keyword-only arguments,
+#   so every FastAPI-app test died in setup:
+#     TypeError: get_logger() takes 1 positional argument but 3 positional
+#     arguments (and 1 keyword-only argument) were given
+#   20 failures in one shard, ~10 legs red, on diffs that touch no Python at all
+#   (a `package-lock.json`-only PR among them).
+#
+# WHAT THIS FILE DOES — AND DOES NOT — FIX
+#   It ALIGNS THE PIP PREFIX WITH THE LOCK for the two packages measured to
+#   interact here, so the prefix is SELF-CONSISTENT instead of mixing a floated
+#   `fastapi` with a floated OpenTelemetry. It does NOT align the prefix generally:
+#   every other floated dependency still differs from `uv.lock`, which is #11606's
+#   root (the suite should run in the locked environment, not a pip-resolved one).
+#   Do not read this file as evidence that the install path honours the lock.
+#
+# WHY BOTH PACKAGES, AND WHY THE LOCK'S EXACT PINS
+#   The primary reason is ALIGNMENT: both names are what `requirements.txt` and
+#   `uv.lock` carry, and a prefix that resolves them fresh is a prefix that can
+#   disagree with the lock. Pinning them exactly is what makes the two agree, and a
+#   lock bump that moves either pin is caught by the drift gate
+#   (`.github/scripts/pip-constraints-check.py`, run from `manifest-integrity`)
+#   rather than silently diverging. A RANGE would re-introduce exactly the drift
+#   this file exists to stop.
+#   ⛔ CORRECTED AGAIN (review round 31) — the round-30 correction here was itself wrong, and it
+#   was wrong in the way this repo treats as the worst kind: it marked a TRUE statement as refuted.
+#   Round 30 claimed "a future `fastapi` can raise its `opentelemetry-api` floor above ours" was
+#   "not reproducible", on the evidence that `fastapi==0.141.1` declares no opentelemetry
+#   requirement. That evidence answers what the PINNED fastapi declares and says nothing about a
+#   FUTURE one. Measured on the wheels: `fastapi==0.165.1` (the floated version from #15284)
+#   declares `Requires-Dist: opentelemetry-api>=1.44.0` as a HARD requirement and ships
+#   `fastapi/telemetry/_asgi.py`; `fastapi==0.141.1` declares none and ships no `telemetry` module.
+#   So both statements hold, and they are about different configurations:
+#     * WITH `fastapi` pinned at 0.141.1 the measured `TypeError` cannot recur — the module that
+#       made the three-positional call does not exist in that wheel. The `fastapi` pin alone does
+#       that, and that is the pin this file's first paragraph is about.
+#     * WITH ONLY `opentelemetry-api` pinned, `fastapi` floats and every release brings its own
+#       `opentelemetry-api>=<floor>`; when that floor passes ours the install stops resolving
+#       entirely. That is the case the ORIGINAL sentence was describing, and it is real.
+#   Pinning BOTH is what makes the two independent: neither side can move the other.
+#   ⛔ AND THE SECOND PIN HAS A COST THIS FILE ACCEPTS RATHER THAN HIDES: it holds a
+#   package that is a FLOOR of others. `fastmcp-slim 4.2.6` (an extra of this tree's
+#   `mcp` dependency) requires `opentelemetry-api>=1.45.2`, so the next `fastmcp-slim`
+#   that raises that floor makes `pip install -e '.[test]'` unsatisfiable in every leg
+#   at once — the exact "pip cannot resolve" failure, arriving from the direction this
+#   paragraph used to argue against. Mitigation is the file itself: the pin and the
+#   floor move together in a one-line change, and the drift gate reds the moment the
+#   lock disagrees, so the fix is discoverable rather than silent.
+#
+# HOW TO UPDATE
+#   Bump the pin HERE in the same commit that moves `uv.lock`/`requirements.txt`
+#   (dependabot's lock PRs included), then run the gate:
+#     python3 .github/scripts/pip-constraints-check.py
+#   It compares every pin below against `uv.lock` AND `requirements.txt` and fails
+#   closed on a mismatch — the lock is the single source (#494), this file is a
+#   consumer of it, never a second source.
+#
+# Provenance pattern: `.github/actions/install-cpu-torch/action.yml` already uses
+# `PIP_CONSTRAINT` for the same class of defect (a later pip install overriding a
+# pinned wheel); this file is that mechanism hoisted to workflow scope because the
+# packages here are needed by every job, not only the torch ones.
+fastapi==0.141.1
+opentelemetry-api==1.45.2

@@ -4358,18 +4358,18 @@ _REFUSAL_CITATION_SITES = (".github/workflows/ci.yml", ".github/actionlint.yaml"
 #: Every citation whose target sits AT OR BELOW the insert moved DOWN by 25; the ones above it did
 #: not. Re-derive each from the workflow, never offset the old number by the insert's size.
 _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("python-ci.yml:4838", ("pip install -e '.[test,postgres]'",)),
-    ("python-ci.yml:2957-2964", ("install-cpu-torch", "pip install -e '.[test,embeddings]'")),
-    ("python-ci.yml:4828-4830", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3242", ("cache: pip",)),
+    ("python-ci.yml:4847", ("pip install -e '.[test,postgres]'",)),
+    ("python-ci.yml:2966-2973", ("install-cpu-torch", "pip install -e '.[test,embeddings]'")),
+    ("python-ci.yml:4837-4839", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:3251", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
     # adding it here is what puts a new citation under the pin instead of beside it. Each span is
     # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
     # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2950-2954", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:2995-2997", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3563-3565", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:2959-2963", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
+    ("python-ci.yml:3004-3006", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:3572-3574", ("actions/cache@v4", "path: ~/.cache/huggingface")),
 )
 
 #: The citation shape the completeness arm below reads — a line number or a line RANGE.
@@ -4390,7 +4390,7 @@ _WALL_CLOCK_BARE_HANDLE_RE = r"`:\d"
 #: lines since — measured 4071 the week #6744 opened — so no count belongs in this note), which is why
 #: nothing read them. The pin catches drift from ANY insert above the cited step, not from this
 #: branch's.
-_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3635", "python-ci.yml:2268-2273", "python-ci.yml:3624-3631")
+_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3635", "python-ci.yml:2277-2282", "python-ci.yml:3624-3631")
 
 
 def _unregistered_wall_clock_citations(
@@ -5166,7 +5166,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         # the second pointer is registered nothing. Without this branch that shape is GREEN and the
         # completeness arm sees nothing (both pointers sit in a block that names the marker).
         _two_pointers = [
-            "# The required legs CANNOT be routed here: `python-ci.yml:2151` — refused.",
+            "# The required legs CANNOT be routed here: `python-ci.yml:2160` — refused.",
             "# `" + _declaration + "` is the same call; #9075 review r6 P1 made it too. The"
             " `python-ci.yml`'s own checkout step,",
             f"# and `python-ci.yml`'s own note, the one the {_marker} marker names.",
@@ -5244,7 +5244,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         # this control DISCRIMINATE: no single line carries the pointer, so a revert to the per-line
         # scan cannot leave this green.
         _wrapped_pointer = [
-            "# The required legs CANNOT be routed here: `python-ci.yml:2151` — refused.",
+            "# The required legs CANNOT be routed here: `python-ci.yml:2160` — refused.",
             "# See `python-ci.yml`'s own",
             "# checkout step for the same rule.",
         ]
@@ -6863,8 +6863,8 @@ def _dropin_env(
 
     `unit_user` is what `systemctl show -p User --value` ANSWERS (`None` = the historical silent stub,
     which the installer reads as "unit not loaded"). The installer gates its `chown`/`chmod` half on
-    the unit's ACTUAL `User=`, so without this an arm cannot express the "already runs as
-    `$SERVICE_USER`" branch at all and that half is pinned by nothing.
+    the unit's ACTUAL `User=`, so with the silent stub no arm expressed the "already runs as
+    `$SERVICE_USER`" branch and that half was pinned by nothing (an arm can also re-stub).
 
     ⛔ THIS FIXTURE MUST NOT DEPEND ON THE HOST, and the file's header requires it. `_env` pins the
     sizing knobs, `_NEUTRAL_HEADROOM` pins the three HEADROOM readings this fixture used to inherit
@@ -7054,8 +7054,8 @@ def test_the_work_dir_mode_is_set_on_the_branch_that_actually_sets_it(tmp_path: 
     """`_work` at 0700 ON AN ALREADY-INSTALLED BOX — the only path that ever sets it.
 
     The drop-in's `mkdir -p -m 700` is pinned by the source fragment test, but `-m` applies
-    only when `-p` CREATES the directory: for an existing `_work` — every live box — the mode
-    comes from this `chmod`, and 0700 is the property the runbook sells ("writable by the
+    only when `-p` CREATES the directory: for an existing `_work` the mode comes from this
+    `chmod` on a MATCHED box (MISMATCHED is left alone, WARNING says so), and 0700 is the property the runbook sells ("writable by the
     service user and nobody else"). With `chmod 700` mutated to `755` every arm used to stay
     green, because no `unit_present=True` fixture ever answered the unit's `User=` and so the
     whole `chown`/`chmod` block was skipped. Non-vacuity: mutate `700` -> `755` here and this
@@ -7082,7 +7082,7 @@ def test_the_work_dir_mode_is_set_on_the_branch_that_actually_sets_it(tmp_path: 
 def test_status_reports_the_units_actual_User_not_the_one_a_rerun_would_request(tmp_path: Path):
     """B1's ACCEPTANCE CRITERION: `--status` prints systemd's own `User=`, never `--user`'s.
 
-    The runbook's rollout step 3 is "`--status` shows the new `User=`", so this line is the
+    The ISSUE's step 3 is "`--status` shows the new `User=`" (the runbook's step 4 proves it), so this line is the
     PROOF the migration happened. Re-deriving it from the requested `--user` would answer a
     different question (what the next install would set) and would stay green on a box where
     the migration never ran — with several arms red-green on nothing. Non-vacuity: replace

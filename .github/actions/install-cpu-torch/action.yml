@@ -37,8 +37,9 @@ description: >
   PyPI — measured: with `--index-url` the branch job ended on `setuptools 78.1.0`
   where main ends on `84.0.0`. This command is linux-only because PyTorch
   publishes no `+cpu`-SUFFIXED macOS wheel (the index does carry macOS wheels,
-  under their plain version names), and two `workflow_dispatch` callers use
-  this action (`evals-on-demand.yml` and `perf-lane.yml`, #3992), which is fine
+  under their plain version names), and THREE `workflow_dispatch` callers use
+  this action (`eval-suite-manual.yml`, `perf-lane.yml` and `evals-on-demand.yml`
+  — corrected in review round 31, which had said "two"; #3992), which is fine
   on their `ubuntu-latest` runners; a future caller on macOS would fail loudly
   here rather than silently install CUDA.
 
@@ -104,7 +105,42 @@ runs:
         # rise there would install PyPI's CUDA wheel on top of this one and CI
         # would stay green. PIP_CONSTRAINT applies to every subsequent pip
         # invocation in the job, so the override cannot happen at all.
+        #
+        # ⛔ #15284: `PIP_CONSTRAINT` is a SINGLE value and the line below OVERWRITES it,
+        # so a constraint the WORKFLOW exported (`.github/pip-constraints.txt`) would be
+        # silently dropped — in the jobs that use this action (NINE on this tree, SIX of them in
+        # the exporting workflows: python-ci.yml's `test`, `test-slow`, `test-concurrency-falkor`,
+        # `test-carve-out`, `test-d14-hosted-api`, plus post-merge-validation.yml's `validate`, and
+        # three eval/perf jobs), i.e. the legs whose
+        # pip prefix must not float `fastapi`/`opentelemetry-api`. MERGE the inherited
+        # file in instead of replacing it, and refuse rather than drop it when the
+        # inherited path cannot be read: a constraint that vanishes without a red is
+        # how the float came back the first time.
+        #
+        # ⛔ AND IT MUST BE IDEMPOTENT: a SECOND invocation in the same job sees
+        # `PIP_CONSTRAINT` naming THIS file (the previous invocation appended it to
+        # `$GITHUB_ENV`), so truncating first and then reading `${PIP_CONSTRAINT}` would
+        # copy the file into itself after emptying it — the inherited pins would vanish
+        # with every check green. So the inherited content is captured into a sibling file
+        # BEFORE anything is truncated, and the merged file is only built from that copy.
         constraint="${RUNNER_TEMP:-/tmp}/torch-cpu-constraint.txt"
-        printf 'torch==%s+cpu\n' "$pin" > "$constraint"
+        inherited="${constraint}.inherited"
+        : > "$inherited"
+        if [ -n "${PIP_CONSTRAINT:-}" ]; then
+          if [ ! -r "${PIP_CONSTRAINT}" ]; then
+            echo "::error::PIP_CONSTRAINT is set to '${PIP_CONSTRAINT}' but is not readable - refusing to replace an inherited pip constraint silently (#15284)"
+            exit 1
+          fi
+          # `awk` rather than `cat` so a RE-INVOCATION's own torch pin is replaced instead of
+          # duplicated. A re-entry whose `PIP_CONSTRAINT` IS this action's own output is the
+          # normal second-call shape (`tests/test_install_cpu_torch_constraint_15284.py` drives
+          # it), and it works because the inherited content is copied into `${constraint}.inherited`
+          # BEFORE anything is truncated — the only truncation is `: > "$inherited"`, on the
+          # sibling, never on the file being read. The refusal below covers an inherited path that
+          # does NOT exist or cannot be read; it is not a refusal of reading the output.
+          awk '/^torch==/ { next } { print }' "${PIP_CONSTRAINT}" >> "$inherited"
+        fi
+        printf 'torch==%s+cpu\n' "$pin" >> "$inherited"
+        mv "$inherited" "$constraint"
         echo "PIP_CONSTRAINT=${constraint}" >> "${GITHUB_ENV:?GITHUB_ENV is unset - this action only runs inside GitHub Actions}"
-        echo "Pinned torch==${pin}+cpu for the rest of this job (PIP_CONSTRAINT=${constraint})"
+        echo "Pinned torch==${pin}+cpu for the rest of this job (PIP_CONSTRAINT=${constraint}; inherited constraints merged, idempotent on re-entry)"
