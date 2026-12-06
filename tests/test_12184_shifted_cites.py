@@ -366,13 +366,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
-    # this head's `:28804` reads `company to a topic's name appended its decisions to that topic's`
-    # (the id-less-stub comment sits at `:28856`), so what the reader lands in is not the filter either. Same file, a function the
+    # this head's `:28915` reads `company to a topic's name appended its decisions to that topic's`
+    # (the id-less-stub comment sits at `:28967`), so what the reader lands in is not the filter either. Same file, a function the
     # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
     # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
-    # survivor-rejection sentence cited `sdk.py:28759`, which at this head (`:28980`) is a line of
+    # survivor-rejection sentence cited `sdk.py:28759`, which at this head (`:29091`) is a line of
     # `_dedup_content_candidates`'s docstring about `fold_allowed` (the pre-merge base's `:28759`,
     # `f0753381ca09^`, was `# Tier 1: hash vs existing decisions`, `:28796` at `f0753381ca09` and `:29017` here — never `origin/main`'s).
     # The statement that HONOURS a named survivor is
@@ -814,7 +814,7 @@ def test_the_token_span_arm_reds_on_a_row_that_grades_another_line() -> None:
     `_rows_outside_their_token` reads only the token, target and line; the doc field is carried for
     the error message. The `:37534` row below is the REAL shipped one, from the surviving
     `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed that address — `:37877` at
-    `#14381`, `:37930` at `#14428`, `:38437` at this head — which
+    `#14381`, `:37930` at `#14428`, `:38785` at this head — which
     is why the control's token is synthetic and reads no document.
     """
     stale = (_SUBSTRATE, "`:31496`", _SDK, 31551, "MATCH (p:Point)-[:TAGGED]->(t:Tag {name:$tag})")

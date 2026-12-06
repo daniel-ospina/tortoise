@@ -2185,7 +2185,7 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
     still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
     grep -n 'sdk.py:3831'`), which is exactly how the two copies came to disagree; both read
-    `:38632`/`:38674` at this head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
+    `:38632`/`:38674` at the `#15163` head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
     re-measured rather than assumed — a `+80` that reached them would have been an artefact of assuming
     every cite moved.
 
