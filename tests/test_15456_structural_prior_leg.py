@@ -302,7 +302,40 @@ def test_a_client_without_a_projection_is_inert(monkeypatch, live_backend):
     assert search["structural_prior"]["error"], (
         "a client with no graph did not traverse anything, so the report must say "
         "so — `rows: 0` with no error is the 'ran and found nothing' shape")
-    assert "no projection" in search["structural_prior"]["error"]
+
+
+def test_a_projection_without_a_graph_also_reports_that_it_did_not_run(
+        monkeypatch, live_backend):
+    """The OTHER inert arm: a projection is present but holds no graph.
+
+    `_structural_prior_rows` has two arms that cannot traverse — no
+    `sdk._get_proj`, and `_get_proj().g` falsy — and only the first was covered.
+    The second is the easier one to lose to a refactor (it is a bare `if graph is
+    None: return`), and losing it would restore the "ran and found nothing" report
+    silently.
+
+    FALSIFIER — value: whether `error` is set. Delete the
+    `report["error"] = "the projection holds no graph …"` line and this reds while
+    the no-projection arm above stays green.
+    """
+    class _BareProjection:
+        g = None
+
+    class _SDKWithEmptyProjection:
+        def _get_proj(self):
+            return _BareProjection()
+
+    _install_fts(monkeypatch,
+                 entities=[{"id": "e1", "name": "Acme", "kind": "company"}],
+                 points=[])
+
+    search = v2.search_graph(
+        _SDKWithEmptyProjection(), {"entities": [{"name": "Acme"}]}, "")
+
+    assert search["structural_prior"]["rows"] == 0
+    assert search["structural_prior"]["error"], (
+        "a projection holding no graph traversed nothing — `rows: 0` with no "
+        "error would report a measured absence where there was no measurement")
 
 
 # ── 5b. and the failure reaches the prompt the gap reviewer reads ──────────
@@ -349,6 +382,49 @@ def test_a_failed_traversal_is_stated_in_the_s4_prompt(monkeypatch, live_backend
         "the clause must not appear when the traversal succeeded")
 
 
+def test_a_partial_traversal_says_partial_not_did_not_run():
+    """The leg has TWO failure shapes interior to `_structural_prior_rows`, and the
+    absolute wording was wrong for one of them.
+
+    A per-LABEL failure sets ``error`` and CONTINUES, so the other label's rows are
+    real — and they are rendered in the SAME prompt. Saying "did not run" directly
+    above rows the leg did return is a claim the prompt itself falsifies, and it
+    tells the gap reviewer to distrust attachment evidence it holds. The split is
+    the report's own ``rows``: 0 is documented as "did not run", >0 is PARTIAL.
+
+    Asserted on `_render_search_results` directly because the partial shape needs a
+    graph that raises on one label only, which the suite's fixtures do not build —
+    the render is where the wrong wording would reach a consumer.
+
+    FALSIFIER — value: whether the prompt says "did not COMPLETE" (partial, rows
+    real) or "did not run". Force the `rows > 0` branch to the absolute wording and
+    this reds; the all-raising arm of the test above stays green.
+    """
+    partial = {
+        "mode": "real", "degraded": False, "reason": None,
+        "entities": [{"id": "e1", "name": "Acme", "kind": "company"}],
+        "entities_unresolved": [],
+        "points": [{"id": "p1", "content": "Acme deploy takes 10 minutes.",
+                    "kind": "statement"}],
+        "point_query_groups": [["p1"]],
+        "events": [], "queries_run": 1,
+        "query_coverage": {"derived": {"object": 1, "point": 1},
+                           "ran": {"object": 1, "point": 1},
+                           "failed": {}},
+        "query_results": {"ran": ["object:Acme", "point:Acme"], "failed": []},
+        "structural_prior": {"entities": 2, "rows": 1,
+                             "error": "RuntimeError: subject label timeout"},
+    }
+    rendered = v2._render_search_results(partial)
+    assert "did not COMPLETE" in rendered, (
+        "a per-label failure is PARTIAL, not absent — the rows below it are real\n"
+        + rendered)
+    assert "did not run" not in rendered, (
+        "the absolute wording contradicts the rows this same prompt shows\n"
+        + rendered)
+    assert "ARE real" in rendered, "and it must say so, rather than leaving it implied"
+
+
 # ── 5. the documented shape is indexable on EVERY return path ──────────────
 
 
@@ -385,9 +461,18 @@ def test_the_early_exits_still_carry_the_structural_prior_record(
 
     assert search["degraded"] is True, "both of these are early exits"
     assert search["reason"], "the early exit states why it did not search"
-    assert search["structural_prior"] == {"entities": 0, "rows": 0, "error": None}, (
-        "an early exit ran no traversal: it reports zero seeds, zero rows and NO "
-        "error — but the key must be there to be read")
+    # ⛔ `error` is SET here too: these two paths skipped the whole lookup, which
+    # is the most complete "did not run" case in the function. `rows: 0` with
+    # `error: None` is the documented "the leg RAN and found nothing" shape, and
+    # a consumer reading `error` on the path where nothing was even attempted
+    # must not learn "nothing is attached".
+    assert search["structural_prior"]["entities"] == 0
+    assert search["structural_prior"]["rows"] == 0
+    assert search["structural_prior"]["error"], (
+        "the early exit says why the SEARCH did not run; the traversal's own "
+        "report must say the same, not report a clean run")
+    assert search["structural_prior"]["error"] == search["reason"], (
+        "one fact, one statement — the mirror keeps them from diverging")
     # and the render must not choke on the shape either.
     assert v2._render_search_results(search)
 

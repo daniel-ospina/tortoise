@@ -3650,8 +3650,11 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # documented shape has to be indexable on the two EARLY exits (an
     # unsearchable backend, a missing client), because those are exactly the
     # paths where the traversal could not run and where a consumer reads
-    # ``["error"]`` to find out why. Zeroed is the honest value: the leg issued
-    # no query, so it found nothing and failed at nothing.
+    # ``["error"]`` to find out why. ⛔ ``error`` is SET on both, mirroring
+    # ``reason``: the documented contract reads ``rows: 0`` + ``error: None`` as
+    # *"the leg ran and found nothing"*, and nothing ran here at all. Reporting
+    # the zeroed shape would state a measured absence on the two paths where the
+    # measurement was most completely skipped — the inversion §4.4 I1 is about.
     empty = {"mode": mode, "degraded": True, "reason": None,
              "entities": [], "points": [], "events": [], "queries_run": 0,
              "point_query_groups": [],
@@ -3664,9 +3667,11 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         empty["reason"] = (f"S3 skipped: active backend is {store} — the real "
                            "graph (FalkorDB via docker/redis URI or hosted API) "
                            "is required, not FalkorDBLite")
+        empty["structural_prior"]["error"] = empty["reason"]
         return empty
     if sdk is None:
         empty["reason"] = "S3 skipped: no graph client (sdk) provided"
+        empty["structural_prior"]["error"] = empty["reason"]
         return empty
 
     queries = _derive_queries(embed_list, story)
@@ -4145,11 +4150,30 @@ def _render_search_results(search: dict) -> str:
     # it forbids the identity claim that rests on it.
     _structural = search.get("structural_prior") or {}
     if _structural.get("error"):
+        # ⛔ TWO shapes, because the leg has two failure modes and the absolute
+        # wording was wrong for one of them: a per-LABEL failure sets `error` and
+        # CONTINUES, so the other label's rows are real and are rendered in this
+        # same prompt. Telling the reviewer "did not run" directly above rows the
+        # leg did return is a claim the prompt itself falsifies. `rows == 0` is
+        # the documented "did not run" signal; `rows > 0` is PARTIAL, and it says
+        # the rows are real — the same split `failure_policy.lookup_note` draws.
+        if _structural.get("rows"):
+            _sp_what = (
+                "the ATTACHMENT TRAVERSAL did not COMPLETE — "
+                f"{_structural['error']}; the prior rows below ARE real, but "
+                "claims attached to an entity whose label did not answer are "
+                "missing from the set")
+            _sp_infer = (
+                "so a candidate whose only attachment is on the unread label is "
+                "UNRESOLVED — not absent")
+        else:
+            _sp_what = ("the ATTACHMENT TRAVERSAL did not run — "
+                        f"{_structural['error']}")
+            _sp_infer = (
+                "so whether a candidate already exists ON AN ATTACHMENT EDGE "
+                "is UNRESOLVED — not absent")
         _sp_note = (
-            "(the ATTACHMENT TRAVERSAL did not run — "
-            f"{_structural['error']}; claims attached to the entities this "
-            "capture resolved were not in the prior set, so whether a candidate "
-            "already exists ON AN ATTACHMENT EDGE is UNRESOLVED — not absent. "
+            f"({_sp_what}; {_sp_infer}. "
             "Emit EVERY candidate you would have emitted anyway and complete the "
             "list as usual; do NOT record a link_before_create entry for a "
             "candidate resting on an attachment you could not check.)")
