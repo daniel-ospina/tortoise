@@ -35,10 +35,16 @@ import sys
 # 3.12+-only construct would otherwise fail first, and it would fail with a
 # traceback instead of this message. The gate that enforces this shape is
 # tests/test_entry_point_python_guard.py, not a style rule: the guard was missing
-# when this tool landed, and `tools/`-only changes WERE not selected into that test
+# when this tool landed, and THIS FILE's diffs were not selected into that test
 # file until the `CORE_ALSO` entry added with this tool (`tools/ci_selection.py`,
 # #4336 Part A) — so the red would otherwise have landed on the next lane that
-# touched `tools/`.
+# touched it. ⛔ The entry is per-file and does NOT close the class: of the 242
+# tracked `tools/**.py` paths, 127 still select the guard test nowhere (57 select
+# no surface at all, 52 `eval`, 7 `api`, 6 `sdk`, 5 `onboarding`; the other 22
+# take the full matrix and do run it) — measured with
+# `ci_selection.select([path], 'pull_request', manifest)`. `tools/ask_spotcheck.py`
+# is one, and it carries its own guard. That residual is the documented
+# #3261/#3362/#4115 silent-drop class, named in the guard test's own docstring.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/audit_doc_pins.py requires Python >= 3.12 (got "

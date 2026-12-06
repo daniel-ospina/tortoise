@@ -6028,10 +6028,11 @@ surfaces:
   # that check with 46 `MD038` findings. The suite pins the renderer's contract
   # (one GFM cell per row, fence longer than any run inside, pipe escapes that
   # leave an ODD backslash run) so the same class cannot re-red it silently.
-  # `tools/` is a flat `NON_PYTHON_PREFIXES` entry, so a tool-only diff takes the
-  # docs-only early return and selects no surface — `CORE_ALSO` in
-  # `tools/ci_selection.py` carries `tools/audit_doc_pins.py` so the diff that
-  # can break the renderer actually runs this suite. An unclassified
+  # An UNLISTED `tools/` diff is a flat `NON_PYTHON_PREFIXES` entry, so it takes
+  # the docs-only early return and selects no surface (others select `sdk`/`api`/
+  # `eval`, or the full matrix) — `CORE_ALSO` in `tools/ci_selection.py` carries
+  # `tools/audit_doc_pins.py` so the diff that can break the renderer actually
+  # runs this suite. An unclassified
   # `tests/**/test_*.py` also reds `--integrity`, a `needs:` leg of the REQUIRED
   # `python-ci-gate`. Hermetic: stdlib only, no DB, no network.
   - test_audit_doc_pins.py
