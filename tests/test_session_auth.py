@@ -11,6 +11,17 @@ docs/plans/2026-08-18-es256-session-auth.md for the full reviewed matrix.
 Plan-review note: exact-tick boundary pins (exp == now-30, iat/nbf == now+30)
 are UPSTREAM-SEMANTICS regression pins for pyjwt 2.13.0 — annotate with a
 version note on any pyjwt bump.
+
+Version note — pyjwt 2.15.0 (dependabot bump, PR #15280): both exact-tick pins
+re-verified on 2.15.0 (77/77 pass, `uv run python tools/test_lane.py run --
+tests/test_session_auth.py -q`). 2.15.0 changes claim-shape error TYPES
+(non-numeric exp/nbf/iat and deeply-nested payloads now raise `PyJWTError`
+subclasses instead of leaking `TypeError`/`RecursionError`) and caches a parsed
+`PyJWKSet` in `JWKSetCache`. Neither reaches this boundary: `session_auth.py`
+uses `PyJWK.from_dict` (not `PyJWKClient`/`PyJWKSet`) and its fail-closed
+except chain maps both the old and the new exception types to 401, so the
+external contract is unchanged. `max_length` is still absent from `jwt.decode`
+in 2.15.0, so the in-repo 16KB guard remains load-bearing.
 """
 from __future__ import annotations
 

@@ -47,9 +47,73 @@ def test_ruff_rule_surface_is_explicit(pyproject: dict) -> None:
     """Explicit select — ruff 0.16 changed its default surface to 413 rules.
 
     Relying on the default would drift the baseline with every ruff bump.
+
+    The trailing `S` ids are the security regression guard (#15251). They are spelled as
+    IDS rather than the `S` category for the same reason `E`/`F`/`B` are spelled out: a
+    ruff bump that grows the category must not silently grow the gate. Nearly every id here
+    is measured at ZERO findings in this tree — that is what makes it a guard rather than a
+    backlog — and the rules that DO have findings (`S310`, `S314`, `S324`, `S506`, `S603`,
+    `S607`, `S608` — among others: `S110` 157, `S101` 129, `S105` 27, `S112` 26, `S311` 6,
+    `S104` 5, `S108` 3, `S103` 1 in `tortoise/`) are deliberately absent; CodeQL default setup
+    covers them with dataflow instead of pattern matching. ⛔ The parenthetical list is NOT a
+    complete census of the ids that fire — it is the ones the argument names — because a
+    census here drifts with every added assert in a test file.
+
+    `S602` is the ONE exception and it is the important one: it is the actual
+    `subprocess(..., shell=True)` check (`S604` only fires on a NON-subprocess call), its 3
+    findings are all in dev tooling with none in `tortoise/`, and each carries a per-line
+    noqa with its reason. An earlier draft selected `S604` while the comment claimed it
+    covered shell injection — which would have shipped a gate that says it gates
+    shell-injection and does not.
     """
     lint = pyproject["tool"]["ruff"]["lint"]
-    assert lint["select"] == ["E", "F", "B", "UP", "I", "SIM", "RUF"]
+    # ⛔ THE ORDER IS NOT THE CONTRACT, THE SET IS. A previous revision asserted the exact ordered
+    # list, which reds when two ids are swapped or when an id is added TOGETHER with the probe that
+    # grades it — a change that cannot make the gate weaker or stronger. What this test must catch
+    # is a rule that stops being selected (a silently narrowed gate), so it grades membership and
+    # leaves the ordering to the reader.
+    assert set(lint["select"]) >= {
+        "E",
+        "F",
+        "B",
+        "UP",
+        "I",
+        "SIM",
+        "RUF",
+        # RCE / unsafe deserialisation
+        "S301",
+        "S302",
+        # archive extraction + shell execution
+        "S202",
+        "S602",
+        "S604",
+        "S605",
+        "S606",
+        "S609",
+        "S601",
+        # TLS / transport "we turned verification off"
+        "S113",
+        "S323",
+        "S501",
+        "S502",
+        "S504",
+        "S505",
+        "S507",
+        # cryptography choices that are wrong by construction
+        "S303",
+        "S304",
+        "S305",
+        # web rendering — binding-resolved ids: they fire when the file writes the qualifying
+        # import line even with the package uninstalled (all five at zero findings today)
+        "S308",
+        "S201",
+        "S702",
+        "S701",
+        "S704",
+    }, (
+        "a band rule stopped being selected — the bandit band is narrower than this test (and the "
+        f"docstring above) says: {sorted(set(lint['select']))}"
+    )
 
 
 def test_ruff_deferred_style_rules_declared(pyproject: dict) -> None:

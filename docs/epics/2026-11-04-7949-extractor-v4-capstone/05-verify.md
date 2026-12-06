@@ -18,6 +18,10 @@ stage: epic-verify
 
 ---
 
+> ⛔ **RE-SCOPE OF THIS BRANCH — read before anything below.** After `main`'s `#15285` (`6839c49923`) landed the same `sdk.py` re-pointing this branch was carrying, this branch was reset onto that `main` and reduced to the claims still false there. Every
+> provenance sentence below that says "this PR", "this branch" or "this diff" describes the branch **as it stood before that reset** — those rows record history, not this head's contribution. ⛔ **Exception:** where such a sentence states a present-tense fact AND carries the command that prints it, run that command — it is current, not history. Take the current answer — which paths this diff carries, and whether it touches
+> any `tortoise/` line — from `git diff --name-only origin/main...HEAD` at the head you merge, never from a sentence below.
+
 ## Step 1 — Artifact completeness
 
 | artifact | present | note |

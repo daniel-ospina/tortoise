@@ -71,8 +71,11 @@ KNOWN_STALE_TOOL_NAMES = {
         # authored HERE and only three are mirrors — which is why the pair's references
         # were RE-POINTED in this batch rather than ratcheted: there is no upstream copy
         # to re-cut, so a ratchet row for them could never shrink. The remaining names
-        # still RESOLVE through the #3883 warning shim and each warning names the
-        # container, so an agent following a MIRROR is redirected rather than broken.
+        # mostly still RESOLVE through the #3883 warning shim and each warning names the
+        # container, so an agent following a MIRROR is redirected rather than broken —
+        # EXCEPT the archived doors (`tortoise_query`, `tortoise_ingest`) and
+        # `tortoise_fts_query`, which resolve nowhere and are BROKEN (their rows below say
+        # so, and each names the destination it needs).
         # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
         # never grow for any other reason.
         "tortoise_audit",           # #4282 → tortoise_graph_overview(section="audit")
@@ -154,7 +157,9 @@ KNOWN_STALE_TOOL_NAMES = {
         # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
         # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
         # shim), so the mirror's FOUR uses of it (SKILL.md:338, 348, 379, 690) are BROKEN
-        # rather than redirected — unlike every other row in this map. RATCHETED anyway, and
+        # rather than redirected — unlike the redirect rows in this map (the `tortoise_ingest`
+        # row below is the SECOND archive of this shape — also shim-less, so also BROKEN).
+        # RATCHETED anyway, and
         # for the reason the map exists: `how-to-use-tortoise` is sha-pinned in
         # `config/served-skills-upstream.yml`, so re-pointing it HERE drifts the mirror
         # (`tools/served_skills_parity.py --check-local` -> DRIFT) and the next `--sync`
@@ -167,6 +172,43 @@ KNOWN_STALE_TOOL_NAMES = {
         # upstream in `daniel-ospina/tortoise-skills-and-integrations#10` (this skill) and
         # `#9` (the sibling), measured 2026-12-02.
         "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
+        # #15164 (issue #14919) ARCHIVED `tortoise_ingest` — the last off-target MCP door,
+        # replaced by the REST ingest route — and the mirror's "Ingest Workflow" block
+        # still opens with "`tortoise_ingest` / `sdk.ingest` takes ONE heterogeneous
+        # bundle…", at line 581 of BOTH copies: the in-repo mirror
+        # `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` and its
+        # upstream source `skills/how-to-use-tortoise/SKILL.md` in the authoring repo
+        # (`upstream_path` in `config/served-skills-upstream.yml`, repo-relative to
+        # `daniel-ospina/tortoise-skills-and-integrations`; the repo-root `skills` entry is
+        # a TRACKED symlink — mode 120000 — to a machine path under `agent-infra/`, so
+        # resolving the upstream spelling there names a DIFFERENT repo's copy of the same
+        # skill name, never this pin's file, whether or not it happens to resolve).
+        # BOTH names are dead, aged 14 days apart: `sdk.ingest` went on 2026-11-20 with
+        # `127294cc` (#12901, the 105 → 39 SDK retirement) and `tortoise_ingest` on
+        # 2026-12-04 with `6524b41a` (#15164, issue #14919, the archive of the last
+        # off-target MCP door). One section carries both because upstream authored it
+        # before either retirement and has not re-cut it since — NOT because of where the
+        # pin lands: `36a06bc` (2026-12-04T01:22Z) is upstream's `main` HEAD as measured
+        # 2026-12-04, so a pin taken now would take the identical bytes and still name both.
+        # Measured at this head: `tortoise_ingest` is in NEITHER
+        # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
+        # `tortoise_query` rows above — the reference is BROKEN rather than redirected
+        # (no `RETIRED_USE_INSTEAD` pointer, no #3883 shim), and `sdk.ingest` is not a
+        # public `TortoiseSDK` member (`grep -nE '^\s*def ingest' tortoise/sdk.py` → none).
+        # RATCHETED rather than re-pointed for the reason
+        # stated at the top of this map: the file is a sha-pinned MIRROR
+        # (`config/served-skills-upstream.yml`), so an edit here DRIFTS it
+        # (`tools/served_skills_parity.py --check-local` → DRIFT) and the next `--sync`
+        # reverts the fix. The destinations its two dead names need are
+        # `POST /v1/graphs/{graph_id}/ingest` (`tortoise/hosted_api.py:35453`, the door's
+        # named destination) and `sdk.write_knowledge_batch(bundle, granularity=...)`
+        # (`tortoise/sdk.py:36210`); re-cutting the mirror upstream SHRINKS this row out.
+        # Tracked upstream in `daniel-ospina/tortoise-skills-and-integrations#12`,
+        # measured 2026-12-04 — the sibling of the `#10` block, a different section.
+        # The tortoise-side root is #15268 (the post-merge review of #15164), which
+        # already carries this class for `mcp_server.py` and the vacuous
+        # `test_wait_bound_write_ack` cases; the served mirror is the third site.
+        "tortoise_ingest",             # → POST /v1/graphs/{graph_id}/ingest · sdk.write_knowledge_batch
     },
     "research-domain": {
         # #4282 → tortoise_graph_overview(section=...) — see the note above.

@@ -1413,9 +1413,15 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
      "`:3193-3202`"),
     ("tortoise/search_engine.py", 2823, "def recency_tie_clause(",
      "`search_engine.py:2823`"),
-    ("tortoise/search_engine.py", 5110,
+    # ⛔ AND +144 AT #15326 (`#13911`): the dense leg's INDEX branch gained the
+    # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
+    # `_window_size` and the widening loop) ABOVE `rrf_fusion`, and its review round 1
+    # added the guard that keeps the window when a widened attempt fails — so this row
+    # — and §1 of the brief — moved to 5254 together, at the FINAL head. Re-derived
+    # with `sed -n "5254p"` on the live file, never nudged by a constant.
+    ("tortoise/search_engine.py", 5254,
      "for rank, (pid, _score) in enumerate(ranked):",
-     "`tortoise/search_engine.py:5110`"),
+     "`tortoise/search_engine.py:5254`"),
     # The three `projection/__init__.py` rows were stale on `main` too (both the
     # brief and this pin still named the pre-#13290 lines), and this branch's own
     # seam work moves them a further +23. Re-derived against the live file, so
@@ -1500,20 +1506,27 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # lines ABOVE all three rows (a further +9 lands BELOW them, in `close()`), so the
     # rows moved +293 while the file total moved +302 (24149 -> 24451 — measured with
     # `git diff --numstat origin/main..HEAD -- tortoise/projection/__init__.py` -> `310 8`);
+    # ⛔ AND AN EIGHTH, from the follow-up single-read + fork-safety fix: resolving the
+    # socket bounds ONCE replaced the 10-line "spread the call" comment with a longer one, the
+    # `after_in_child` hook added its own block, and a reviewer then forced that hook's
+    # justification to be REPLACED rather than merely extended (its "closing would close the
+    # parent's" sentence was measured false) — a net **+62** above all three rows
+    # (measured: `git diff --numstat origin/main -- tortoise/projection/__init__.py` -> `74 12`,
+    # and `wc -l` 24451 -> 24513), so they currently read `21647`/`22090`/`22532`.
     # `21292`/`21735`/`22177` are
-    # `21585`/`22028`/`22470` here. Re-derived per row on the live file with `grep -nF`,
+    # `21647`/`22090`/`22532` here. Re-derived per row on the live file with `grep -nF`,
     # never by adding 293 to a previous number — the SYMBOLS are unchanged, only the
     # lines. The fourth fragment — the `# Ensure pointKind is present` comment the
-    # capstone probe cites — moved 14820 -> 15113 by the same insertion, re-derived by
+    # capstone probe cites — moved 14820 -> 15175 by the same insertion, re-derived by
     # CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`. The rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE fact in
     # TWO carriers and moved TOGETHER, which is the rule the hops above state.
-    ("tortoise/projection/__init__.py", 21585, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21585`"),
-    ("tortoise/projection/__init__.py", 22028, "def _create_fulltext_index(",
-     "`:22028`"),
-    ("tortoise/projection/__init__.py", 22470,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22470`"),
+    ("tortoise/projection/__init__.py", 21647, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21647`"),
+    ("tortoise/projection/__init__.py", 22090, "def _create_fulltext_index(",
+     "`:22090`"),
+    ("tortoise/projection/__init__.py", 22532,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22532`"),
 )
 
 

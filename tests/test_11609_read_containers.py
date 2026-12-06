@@ -973,7 +973,7 @@ class TestProvenanceDoorIsNotAReadTier:
             f"tortoise_provenance is tiered {row.risk!r}: its claim arm reaches "
             "get_confidence, whose lazy dream WRITES n.confidence (#4122)")
         assert row.annotations is not None
-        assert row.annotations.readOnlyHint is False, (
+        assert row.annotations.read_only_hint is False, (
             "readOnlyHint is what a client auto-approves on — a maintenance-tier "
             "door must not claim it (#4122)")
 

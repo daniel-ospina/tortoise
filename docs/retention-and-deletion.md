@@ -54,7 +54,7 @@ The horizon is **path-dependent**, and the difference matters:
 | **Graph** deletion — the graph's own backup pool | erased **at the 7-day purge, best-effort per artifact family** — a residual is **not retried** (see *Accepted gaps the promise carries*) | `tortoise/backup_sweep.py` `_purge_graph_storage` |
 | **User-account** deletion — the account's own backup copies | **not actively erased** — they **age out on the ≈28-day cycle** (**owner ruling 2B**, 2026-09-30; no account-backup purge exists) | `tortoise/backup_config.py` `retention_hourly/daily/weekly`; the age-out prune is `prune_backups` (`tortoise/hosted_backup.py:2956`) |
 | **Live**-data snapshots (a backup horizon, **not** an undo) | ≈ **28 days** (24 hourly + 7 daily + 4 weekly) | `tortoise/backup_config.py` `retention_hourly/daily/weekly` |
-| **Team-account** deletion — backup artifacts | **not yet erased** — see *Open gaps* below | `tortoise/hosted_api.py` `_purge_deleted_orgs` |
+| **Team-account** deletion — backup artifacts | **not yet erased** — the pool is now CLASSIFIED and DISCLOSED (`per_team: departed`, #15104 Decision 1B) but **still not deleted**; erasing it is #15104 Decision 1A, which is destructive and owner-gated — see *Open gaps* below | `tortoise/hosted_api.py` `_purge_deleted_orgs` |
 | **Session recording** — the recording itself | **no expiry** — retained until deleted by a member of the organization (**owner ruling 2026-10-08**); a snapshot taken before the deletion retains it until it ages out on the ≈28-day cycle, so deletion is complete in the live service immediately and in backups within four weeks | `tortoise/hosted_api.py` `delete_session` |
 | **Product-usage record** — the per-capture / per-team `capture_cost` rows in `analytics_events` (#3843) | **no default window** — the record is kept; on an account/team erasure the **identity layer is hard-deleted and the row is retained decoupled** (the table has **no FK** to `organizations`, so no cascade reaches it, and the `organizations` row carrying the name is deleted) | `tortoise/supabase_control.py` `purge_org_control_plane` — it deletes `api_keys` / `org_memberships` / `invitations` and then the `organizations` row via `purge_org_record`, and deliberately **never touches `analytics_events`** |
 | **Second-region mirror** (shipped; `BACKUP_MIRROR_ENABLED` default **off**) | deletion **not propagated** (append-only) | `docs/ops/registry-backup-dr.md` |
@@ -382,6 +382,17 @@ window**:
   "should delete everything inside"; that widening is a separate, destructive
   change filed as **#4190** — which the end-destination ruling below makes
   **promise-blocking**, not merely a gap.
+- **Departed orgs' pools are now disclosed, still not erased (#15104).** A
+  deleted org's `backups/<org>/` prefix is never written again and is never
+  listed or erased by the org-purge path, so it aged for ever while the DR
+  driver asserted it stale — an alarm that could not resolve. Decision **1(B)**
+  (shipped) classes those prefixes `departed` in the watcher's `per_team`
+  surface: counted and disclosed on the driver's verdict line and in the pooled
+  incident body, and asserted by no counter. ⚠️ **That is a disclosure layer,
+  not this row's promise.** The archives are still present, so the team-account
+  row above stays "not yet erased"; erasing them is Decision **1(A)** —
+  destructive, needing a dry-run/cap/audit guard and **owner sign-off** — and it
+  is **still owed**. Do not cite 1(B) as evidence that deletion completes.
 - **Backups on a delete request (D6 — DECIDED 2026-09-30).** The owner ruled
   **2B**: on a user-account deletion, live deletion does **not** actively purge
   backup snapshots — they **age out on the 24/7/4 (≈28-day) cycle** (see *Owner

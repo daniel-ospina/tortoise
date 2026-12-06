@@ -1563,7 +1563,36 @@ def test_refusal_never_claims_a_point_is_not_a_point(sdk):
         sdk._set_point_baseline("https://example.org/9063-refuse", 2.0, 1.0)
 
 
+def test_the_declared_prior_refusal_names_no_closed_issue(sdk):
+    """#13634: the refusal a caller receives must not route them to a CLOSED issue.
 
+    Driven through the real ``_set_point_baseline`` refusal, so this reddens if the shipped
+    message reverts — to the #13634 wording (*"…are the open belief-model decision in #9063"*)
+    or to any other pointer at #9063. `#9063` RAISED "which node kinds must carry a prior?",
+    reserved it to the owner, and closed COMPLETED on 2026-10-20 WITHOUT deciding it, so a
+    message naming it is a dangling pointer aimed at a caller — the #5063 class, on the one
+    artifact a reader cannot edit. The assertion is on the POINTER, never on the phrasing: a
+    future message may legitimately say "no open belief-model decision tracks one".
+
+    ⛔ WHY IT LIVES HERE, not in the file that first pinned it: that file's other arms graded
+    a changelog paragraph and its own regex (DOCUMENTS) and were removed with the
+    documentation-measuring pins, while THIS arm asserts the shipped output of a product door.
+    Rescued rather than deleted for that reason — see the same reasoning in
+    ``tests/test_http_fixture_seam.py``'s docstring.
+    """
+    sdk.register_source("https://example.org/13634-declared-prior", "web", tier="T1")
+
+    with pytest.raises(ValueError) as excinfo:
+        sdk._set_point_baseline("https://example.org/13634-declared-prior", 2.0, 1.0)
+    msg = str(excinfo.value)
+
+    # The sibling pin's half (#9063): name the label that was FOUND, never ":Point".
+    assert ":Source, not a :Point" in msg
+
+    assert "#9063" not in msg, (
+        "the refusal routes the caller to #9063, which closed COMPLETED on 2026-10-20 without "
+        f"deciding the question. Message: {msg!r}"
+    )
 
 
 def test_out_of_contract_kind_shapes_do_not_abort_the_gate(sdk):
