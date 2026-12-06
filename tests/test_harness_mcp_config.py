@@ -2119,11 +2119,17 @@ class TestCommittedRepoMcpJson:
         comment naming one of them tells an operator whose box exports the other
         that their key is unsupported.
 
-        Equality, not containment: a name documented but not read sends the user
-        to set a variable nothing resolves (the original #5200 shape), and a name
-        read but not documented is the same trap from the other side. Both arms
-        are checked because the committed file and the installer's template can
-        drift apart independently.
+        CONTAINMENT, in the direction that prevents #5200: every accepted name
+        must be named by the entry. The reverse arm (a documented name the client
+        does not read) is deliberately NOT asserted here: the scan matches any
+        mention in prose, so a comment explaining a RETIRED name — "`…` is no
+        longer read" — would red for a true sentence and the only repair would be
+        prose surgery. It also cannot red at the right owner: the list that has to
+        change is `mcp_client._ENV_KEY_NAMES`, and `mcp_selfcheck` DERIVES from it
+        rather than keeping a second copy.
+
+        Both artifacts are checked because the committed file and the installer's
+        template can drift apart independently.
         """
         from tortoise.harness_onboard import bridge_entry
         from tortoise.mcp_client import _ENV_KEY_NAMES
@@ -2135,12 +2141,11 @@ class TestCommittedRepoMcpJson:
                 ("the entry `tortoise onboard` writes",
                  bridge_entry(harness="pi"))):
             documented = set(pattern.findall(str(entry.get("_comment", ""))))
-            assert documented == accepted, (
-                f"{label}: the entry's `_comment` names {sorted(documented)}, but "
-                f"the client resolves {sorted(accepted)} -- a reader whose box "
-                f"exports a name the comment omits is told their valid key is "
-                f"unsupported (#5200), and a name the comment adds is one nothing "
-                f"reads"
+            missing = accepted - documented
+            assert not missing, (
+                f"{label}: the entry's `_comment` names {sorted(documented)} but not "
+                f"{sorted(missing)} — a reader whose box exports one of those is "
+                f"told their valid key is unsupported (#5200)"
             )
 
     def test_no_literal_api_key_in_committed_config(self):

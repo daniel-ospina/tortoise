@@ -104,38 +104,59 @@ def test_env_unset_entry_is_the_capture_class(project, monkeypatch):
     assert verdict.source.endswith(".mcp.json")
 
 
-def test_env_unset_names_the_alias_that_holds_the_same_key(project, monkeypatch):
-    """#5200: the key IS present — under the other name the client accepts.
-
-    The shipped failure shape: an entry interpolates `${TORTOISE_API_KEY}`, the
-    box exports the fleet's `TORTOISE_MCP_API_KEY` instead, and the verdict said
-    only "the environment does not set $TORTOISE_API_KEY". That sentence is true
-    and useless — it reads as "no credential here" to an operator holding a valid
-    `tt_` key, which is how this issue stayed open while every reader was told
-    the server had rejected their credential. The third part is the fix: name the
-    alias that holds the SAME key, so the missing reference is the only fault.
-
-    The one behaviour: a mismatched-name config must resolve to an ACTION, and
-    the action must name both variables.
-    """
-    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
-    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
-    _write_config(project, {
+@pytest.mark.parametrize("config", [
+    # The shipped failure shape: one unset name, and it IS the credential.
+    {
         "type": "http",
         "url": "https://api.example.invalid/mcp/",
         "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
-    })
+    },
+    # Two unset names, the CREDENTIAL not first in the expansion's walk order.
+    # Measured: `cwd` survives the merge on stdio and is DROPPED on http, so this
+    # arm must be stdio — an http spelling of it collapses to the case above and
+    # the assertions below then pass on pre-#5200-fix code (a false PASS for the
+    # very defect the "name the credential, not a sibling" arm exists to catch).
+    {
+        "type": "stdio",
+        "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "cwd": "${TORTOISE_TEST_ABSENT_DIR}",
+        "env": {"TORTOISE_API_KEY": "${TORTOISE_API_KEY}"},
+    },
+], ids=["credential-only", "credential-after-a-sibling"])
+def test_env_unset_names_the_alias_that_holds_the_key(project, monkeypatch, config):
+    """#5200: the key IS present — under the other name the client accepts.
+
+    The shipped failure: an entry interpolates `${TORTOISE_API_KEY}`, the box
+    exports the fleet's `TORTOISE_MCP_API_KEY` instead, and the verdict said only
+    "the environment does not set $TORTOISE_API_KEY". True and useless — it reads
+    as "no credential here" to an operator holding a valid `tt_` key, which is how
+    this issue stayed open while every reader was told the server had rejected
+    their credential.
+
+    One behaviour under two shapes: a mismatched-name config must resolve to an
+    ACTION that names both variables, and the action it prescribes must be the
+    CREDENTIAL's — never an unrelated unset name that happened to expand first.
+    """
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_TEST_ABSENT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
+    _write_config(project, config)
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.ENV_UNSET
     line = verdict.line()
     assert "$TORTOISE_API_KEY" in line, line
     assert "$TORTOISE_MCP_API_KEY" in line, (
-        f"the verdict must name the alias that IS set — otherwise a reader with a "
-        f"valid key is told only what they lack: {line}")
+        f"the verdict must name the accepted name that IS set — otherwise a reader "
+        f"with a valid key is told only what they lack: {line}")
     assert "TORTOISE_MCP_API_KEY" in verdict.fix, (
-        f"a refusal owes a fixable third part, and here it is a one-liner: name "
-        f"the alias that holds the same key — got fix={verdict.fix!r}")
-    # The value never leaks into prose, and a name is all the message may carry.
+        f"a refusal owes a fixable third part, and here it is one line: name the "
+        f"key that exists — got fix={verdict.fix!r}")
+    assert "export TORTOISE_API_KEY=" in verdict.fix, verdict.fix
+    assert "TORTOISE_TEST_ABSENT_DIR=" not in verdict.fix, (
+        f"the one-liner must prescribe the CREDENTIAL it can satisfy, never an "
+        f"unrelated unset name: {verdict.fix}")
+    # The value never leaks into prose; a name is all the message may carry.
     assert "tt_alias_present" not in line and "tt_alias_present" not in verdict.fix
 
 
@@ -152,34 +173,9 @@ def test_an_ordinary_unset_variable_is_not_told_a_credential_is_present(
     })
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.ENV_UNSET
-    assert "$TORTOISE_API_KEY" not in verdict.line(), (
+    assert "the key is already present" not in verdict.line(), (
         "an unset working directory must not be answered with 'your credential "
         f"is present under another name': {verdict.line()}")
-
-
-def test_the_alias_fix_names_the_credential_not_an_unrelated_unset_name(
-        project, monkeypatch):
-    """Two unset names, one of them a credential: the one-liner must use the credential.
-
-    `unset` is the expansion's full payload in WALK order, so `unset[0]` can be a
-    working directory. Prescribing `export <dir>="$TORTOISE_MCP_API_KEY"` would be
-    a new false instruction inside the fix for a false-cause bug.
-    """
-    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
-    monkeypatch.delenv("TORTOISE_TEST_ABSENT_DIR", raising=False)
-    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
-    _write_config(project, {
-        "type": "http",
-        "url": "https://api.example.invalid/mcp/",
-        "cwd": "${TORTOISE_TEST_ABSENT_DIR}",
-        "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
-    })
-    verdict = mcp_selfcheck.classify("pi", project_dir=project)
-    assert verdict.status == mcp_selfcheck.ENV_UNSET
-    assert "export TORTOISE_API_KEY=" in verdict.fix, verdict.fix
-    assert "TORTOISE_TEST_ABSENT_DIR=\"" not in verdict.fix, (
-        f"the fix must name the CREDENTIAL it can satisfy, never an unrelated "
-        f"unset variable: {verdict.fix}")
 
 
 def test_entry_absent_names_every_file_it_read(project):

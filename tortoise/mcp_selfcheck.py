@@ -52,6 +52,11 @@ from collections import namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
 
+#: The credential env names are ASKED OF THE CLIENT, never re-listed here — see
+#: `CREDENTIAL_ENV_NAMES` below for why a second copy is the #5200 fail-open.
+#: `mcp_client`'s own module scope is stdlib-only, so this costs no heavy import.
+from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_ENV_KEY_NAMES
+
 #: The server name the harness must declare. One name, everywhere.
 SERVER_NAME = "tortoise"
 
@@ -1496,7 +1501,15 @@ def inactive_layers(harness: str, project_dir: Path | None = None) -> tuple[str,
                  if rel not in active)
 
 #: The credential stores, in the product's own documented order (#1708 D5).
-CREDENTIAL_ENV_NAMES = ("TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY")
+#:
+#: ⛔ THE ENV NAMES ARE DERIVED, never re-listed. This module used to carry its
+#: own copy of the pair, and that is the fail-open #5200 grew once already: a
+#: third name added to `mcp_client._ENV_KEY_NAMES` would be accepted by the wire
+#: path while this verdict — the only thing that tells the user what to fix — kept
+#: naming two, so the reader with a valid key under the new name is told what they
+#: LACK and nothing else. Importing the tuple makes the drift impossible rather
+#: than asserted.
+CREDENTIAL_ENV_NAMES: tuple[str, ...] = tuple(_CLIENT_ENV_KEY_NAMES)
 CREDENTIAL_FILES = ("./.tortoise", "~/.tortoise/credentials.json")
 
 
@@ -3654,16 +3667,31 @@ def _classify(harness: str, *, project_dir: Path | None = None
         missing_cred = [n for n in unset if n in CREDENTIAL_ENV_NAMES]
         if alias and missing_cred:
             named = ", ".join(f"${n}" for n in alias)
-            detail += (f"; the credential IS set as {named} — the SAME key under "
-                       f"the other name the client accepts (#5200) — so the "
-                       f"entry's own ${missing_cred[0]} reference is the only "
-                       f"thing missing")
+            # ⛔ NO COMPARISON-THE-CODE-DID-NOT-MAKE, AND NO COMPLETENESS CLAIM.
+            # "the SAME key" asserts the two names hold equal VALUES, which nothing
+            # here checked (the sibling is merely non-blank) — and this module's own
+            # doctrine forbids sentences about the credential's value. "is the only
+            # thing missing" is false the moment the entry interpolates a second
+            # unset name (a stdio entry's `cwd` survives the merge, an http entry's
+            # does not): the clause above then lists two missing names and this one
+            # calls the credential "the only" — measured on
+            # `{"cwd": "${TORTOISE_HOME}", "env": {"VAR": "${TORTOISE_API_KEY}"}}`.
+            detail += (f"; the key is already present under {named} — the other "
+                       f"name the client accepts (#5200) — so the credential's own "
+                       f"${missing_cred[0]} reference is what to fix")
         return Verdict(
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
             fix=(
+                # The export is a SHELL fact, not a config fix: this module's own
+                # capture-at-spawn rule (harness_onboard) says an env value is read
+                # when the harness starts, so an agent that runs the snippet in a
+                # fresh shell and re-runs the verifier changes nothing. The
+                # durable remedy — the credential-free bridge — is named too, and
+                # the one-liner says what it does and does not do.
                 (f"name the credential the entry reads, from the one that exists: "
-                 f"`export {missing_cred[0]}=\"${{{alias[0]}}}\"` — or "
+                 f"`export {missing_cred[0]}=\"${{{alias[0]}}}\"`, then start the "
+                 f"harness from that shell (env is read at spawn) — or "
                  if alias and missing_cred else "")
                 + "replace the entry with the credential-free bridge — no "
                   "`${VAR}` in the config at all: "
