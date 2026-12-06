@@ -268,10 +268,15 @@ cause attributed to any commit — §10.1 explains why no such attribution is av
 Hold integrity is otherwise sound in this run: **0 S4 errors**, and `held_entity_operators_dropped` is **0 on
 every capture** — the hold removed references and never silently deleted an operator. ⛔ **That counter is not
 a count of all operator loss, and this run did lose operators by a different route:** the same receipt warns
-**10** `operator dropped: src/dst did not resolve to an emitted point/event` lines under the `#10999` rule
-(pass 1 doc-05 **6**, pass 2 doc-05 **4**) — an endpoint that never became a Point or Event. They are warned,
-never silent, so the hold's own integrity claim above stands; they are recorded here because a bare "0 operator
-drops" would read as no operator loss at all. This report does not measure their effect on the five tests.
+**10** `operator dropped: src/dst did not resolve to an emitted point/event` lines (pass 1 doc-05 **6**, pass 2
+doc-05 **4**) — an endpoint that never became a Point or Event. They are warned, never silent, so the hold's
+own integrity claim above stands; they are recorded here because a bare "0 operator drops" would read as no
+operator loss at all. ⛔ **That template is not `#10999`'s channel:** it is emitted on the operator path
+(`tortoise/extractor_v2.py`, the operator-emission drop fall-through, whose neighbouring machinery is `#2552`
+mint-before-wire and `#10997` S3 HOLD), and `#10999` is the *entity↔entity relation* channel, which warns with
+its own template and is counted separately by `stats.relations_dropped` — **31** here. A fixer sent to
+`#10999` would find those 31 relation drops, not these 10 operators. This report does not measure their
+effect on the five tests.
 
 ## 9. Door findings and gaps (recorded, never worked around)
 
@@ -288,10 +293,13 @@ drops" would read as no operator loss at all. This report does not measure their
   event re-mint: the graph's `pointkinds` count is visible, the event-kind Points themselves are not (§3.3).
 - **D9 — T3 grades ENTITIES, so the orphan share of POINTS is unmeasured.** 299 Points end up in a graph whose
   typed full scan resolves **24** entities, and T3's population is the 24 (`t1-t5-score.json →
-  tests.T3.population.note`). ⛔ That note cross-references "REPORT §8" for this gap, and §8 is the hold/veto
-  mechanism — the gap list is here, §9 — so the pointer is stale, recorded rather than silently patched in the
-  artifact. The Point layer is where T1 fails worst, so this is the largest unmeasured axis in the bundle, not
-  a footnote.
+  tests.T3.population.note`). ⛔ That note reads "recorded as a gap (REPORT §8)", which is **the bundle root's
+  numbering** — `docs/evidence/14691-noise-validation/REPORT.md` §8 is "Gaps — what this bundle does NOT
+  measure", and its item 2 is exactly this gap — so the string is correct, not stale: it is the same shared
+  string in all five committed `t1-t5-score.json` files (`score_t1_t5.py` emits it), and in *this* report the
+  gap list is §9. Do not re-point it: patching it to say §9 would break the root bundle, whose §9 is "What a
+  fix has to act on". The Point layer is where T1 fails worst, so this is the largest unmeasured axis in the
+  bundle, not a footnote.
 - **NEW · the decision has no door.** Nothing in `graph_overview` / `search_knowledge` / `get_entity` /
   `explore_connections` answers *"what was decided, and why"* for a decision that is not a `core:decision`
   entity — which is every decision this run found. The decision sentences are findable as text and carry no
