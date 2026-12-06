@@ -490,24 +490,40 @@ def _guard_position(condition: str) -> tuple[str, str]:
     # and must classify the same way.
     if re.search(r"!\s*[(\s]*" + pattern, text):
         return "negated", ""
-    for joined in (r"\|\|\s*[\(\s]*" + pattern, pattern + r"\s*\)*\s*\|\|"):
-        if re.search(joined, text):
+    # `||` is honoured only when the guard is a TOP-LEVEL operand of it. A bare regex search
+    # also matched a guard nested in a group under a push-only conjunct
+    # (`event_name == 'push' && ((guard) || needs.x)`), calling that predicate producible — a
+    # false GREEN in the direction this file must never fail in, and the mirror of the bug the
+    # depth-aware unwrap above fixed.
+    # The `||` OPERATOR's depth is what matters, not the guard's: the guard may sit in its own
+    # harmless wrapper (`(guard) || x`), while a `||` one level down is a different predicate
+    # (`push && ((guard) || x)` must stay push-only).
+    for joined, operator_at in (
+        (r"\|\|\s*[\(\s]*" + pattern, lambda m: m.start()),
+        (pattern + r"[\s)]*\|\|", lambda m: m.end() - 2),
+    ):
+        match = re.search(joined, text)
+        if match and _depth_at(text, operator_at(match)) == 0:
             return "or", ""
     # `&&`: strip the guard AND the conjunction it was ANDed with, then hand the rest back.
     # REPEATED, not once: a predicate carrying the guard twice (`(G) && (G) && X`) leaves a
     # second copy behind after one strip, and the caller's "the remainder cannot still carry the
     # guard" guard would then fall through to PRODUCIBLE — the fail-open direction.
-    stripped = text
-    for _ in range(8):
-        for joined in (r"&&\s*\(*\s*" + pattern + r"\s*\)*", r"\(*\s*" + pattern + r"\s*\)*\s*&&",
-                       r"&&\s*" + pattern, pattern + r"\s*&&"):
-            candidate = re.sub(joined, "", stripped, count=1).strip()
-            if candidate != stripped:
-                stripped = candidate
-                break
-        else:
-            break
-    return "and", stripped
+    # Any other position: substitute a NEUTRAL operand for the guard and let the ordinary
+    # classifiers grade what is left. `true` is the honest substitution — the guard only
+    # subtracts fork PRs, so the remainder is the gate a MEMBER PR still has to meet, and the
+    # caller's `event_name` classifiers decide. Stripping the guard instead left the surrounding
+    # `||`/parens behind (`push && (x || <guard>)` -> a fragment that still matched the guard),
+    # and the caller then fell through to PRODUCIBLE — a false GREEN.
+    return "and", re.sub(r"\(*\s*" + pattern + r"\s*\)*", "true", text)
+
+
+def _depth_at(text: str, index: int) -> int:
+    """Paren depth at `index` (0 = top level)."""
+    depth = 0
+    for char in text[:index]:
+        depth += (char == "(") - (char == ")")
+    return depth
 
 
 def _unwrap_parens(text: str) -> str:

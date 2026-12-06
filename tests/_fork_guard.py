@@ -49,8 +49,15 @@ _NEGATED_GUARD = re.compile(r"!\s*[(\s]*" + re.escape(GUARD_ARMS[0]))
 
 
 def normalise(predicate: object) -> str:
-    """Whitespace-fold an `if:` value so a folded scalar and a one-liner compare equal."""
-    return re.sub(r"\s+", " ", str(predicate or "")).strip()
+    """Whitespace-fold an `if:` value so a folded scalar and a one-liner compare equal.
+
+    Double quotes are folded to single ones. GitHub treats the two spellings identically, and
+    the OTHER two readers of this guard (`.github/scripts/check-required-set.py`,
+    `tools/mergify_config_guard.py`) both already accept `['\"]` — so without this, a guard
+    written with double quotes is a guard to them and an UNGUARDED job to this file, which reds
+    the scan and tells the author to add a guard they already have.
+    """
+    return re.sub(r"\s+", " ", str(predicate or "").replace('"', "'")).strip()
 
 
 def is_guard(predicate: object) -> bool:
@@ -61,18 +68,12 @@ def is_guard(predicate: object) -> bool:
     exposure is the inverse of the one this file measures (`test_a_guard_with_a_swapped_operator
     _does_not_count` shows the same class was already meant to be refused).
     """
-    text = normalise(predicate)
-    if _NEGATED_GUARD.search(text):
-        return False
-    if not all(arm in text for arm in GUARD_ARMS):
-        return False
-    # …and it must be a CONJUNCT, not a disjunct: `if: needs.x == 'true' || (<guard>)`
-    # still runs the job on a fork PR whose left arm holds, so it is not a guard. Graded
-    # with the parentheses INTACT, because `(A || B) && guard` is a conjunction of a
-    # parenthesised disjunction and IS safe; `without_fork_guard` unwraps the parens,
-    # which would erase exactly the depth this check needs. The pins grade position;
-    # this refuses the shape at the detector, so a future caller cannot inherit it.
-    return not has_top_level_or(_strip_guard(text))
+    # …and it must be a top-level CONJUNCT, not a disjunct (and not nested inside one):
+    # `if: needs.x == 'true' || (<guard>)` still runs the job on a fork PR whose left arm
+    # holds, so it is not a guard. `guard_is_a_conjunct` is the ONE implementation; the
+    # position pin in `tests/test_fork_pr_pool_guard.py` calls the same function, so this
+    # detector and the pin cannot drift apart.
+    return guard_is_a_conjunct(predicate)
 
 
 def gates_a_mergeable_pr(job: dict) -> bool:
@@ -115,6 +116,48 @@ def has_top_level_or(text: str) -> bool:
         elif char == "|" and depth == 0 and text[index : index + 2] == "||":
             return True
     return False
+
+
+def _depth_at(text: str, index: int) -> int:
+    """Paren depth at `index` (0 = top level)."""
+    depth = 0
+    for char in text[:index]:
+        depth += (char == "(") - (char == ")")
+    return depth
+
+
+def guard_is_a_conjunct(predicate: object) -> bool:
+    """Is the guard present AND in a position where it can actually subtract fork PRs?
+
+    THE ONE IMPLEMENTATION of that rule — `is_guard` and
+    `tests/test_fork_pr_pool_guard.py`'s position pin both call it, because a second copy is how
+    one edit becomes two stale expectations. `has_top_level_or` alone is not enough: it walks
+    depth, so a guard INSIDE a nested disjunction (`needs.x && (needs.y || (guard))`) is invisible
+    to it while a fork PR whose `needs.y` holds still runs the job. So the guard's own SPAN is
+    graded: everything after it must be empty (or closing parens), the separator before it must
+    be a top-level `&&`, and the operand it is ANDed to must not itself be a bare disjunction.
+    """
+    text = normalise(predicate)
+    if _NEGATED_GUARD.search(text):
+        return False
+    if not all(arm in text for arm in GUARD_ARMS):
+        return False
+    pattern = FORK_GUARD if FORK_GUARD in text else FORK_GUARD_CORE
+    at = text.find(pattern)
+    if at == -1:  # pragma: no cover — the arms imply a spelling
+        return False
+    before = text[:at].rstrip()
+    after = text[at + len(pattern):].strip().rstrip(")").strip()
+    if after:
+        return False  # the guard must END the predicate
+    if not before:
+        return True  # guard-only
+    if not before.endswith("&&"):
+        return False  # a disjunct (`||`) or a negated group
+    operand = before[:-2].strip()
+    if _depth_at(text, at) != _depth_at(text, len(before) - 2):
+        return False  # the `&&` is inside a group: the guard is nested, not top level
+    return not has_top_level_or(operand)
 
 
 def _unwrap_parens(text: str) -> str:
@@ -178,8 +221,9 @@ def _excludes_pull_request(text: str) -> bool:
     `github.event_name == 'push' || needs.x == 'true'` is not.
     """
     return any(
-        operator == "==" and literal != "pull_request"
-        for operator, literal in _EVENT_ARM.findall(text)
+        operator == "==" and literal != "pull_request" and _depth_at(text, match.start()) == 0
+        for match in _EVENT_ARM.finditer(text)
+        for operator, literal in [match.groups()]
     )
 
 

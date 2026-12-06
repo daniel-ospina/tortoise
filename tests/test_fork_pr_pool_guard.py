@@ -66,9 +66,9 @@ REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
 
 from tests._fork_guard import (  # noqa: E402
-    FORK_GUARD,
     FORK_GUARD_CORE,
     admits_pull_request,
+    guard_is_a_conjunct,
     is_guard,
     normalise,
     without_fork_guard,
@@ -484,69 +484,31 @@ def test_an_existing_if_is_and_ed_into_rather_than_replaced():
         )
 
 
-def _has_top_level_disjunct(text: str) -> bool:
-    """Does `text` contain a `||` that is NOT inside a parenthesised group?
-
-    The distinction the conjunct pin turns on. `(A || B) && (guard)` is a conjunct — the `||`
-    is one closed operand. `A || B && (guard)` is `A || (B && guard)`, so the guard is outranked
-    and a fork PR whose `A` holds still runs the job. A depth walk, because both spellings are
-    the same length and both end in `)`.
-    """
-    depth = 0
-    for index, char in enumerate(text):
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-        elif char == "|" and depth == 0 and text[index + 1:index + 2] == "|":
-            return True
-    return False
-
-
 def test_the_guard_is_a_top_level_conjunct_of_every_guarded_job():
-    """`is_guard` proves the arms are PRESENT; this proves they are not OUTRANKED.
+    """`is_guard` proves the arms are PRESENT and POSITIONED; this proves it for the whole tree.
 
     GitHub binds `&&` tighter than `||`, so the guard only subtracts fork PRs when it is a
     top-level CONJUNCT. Written as a disjunct it is defeated by the other operand:
     `A || (guard)` runs the job for a fork PR whose `A` holds, and `(guard) || A` likewise —
-    both pass `is_guard`, and both are the defect this change exists to close, dressed as a
-    guard. Reproduced while landing #15408: `ci.yml:schema-drill`'s
-    `migrations == 'true' || pglite == 'true'` needed the extra parentheses.
+    both are the defect this change exists to close, dressed as a guard. Reproduced while
+    landing #15408: `ci.yml:schema-drill`'s `migrations == 'true' || pglite == 'true'` needed the
+    extra parentheses.
 
-    Checked positionally rather than by searching for `" && <guard>"`, which found nothing for
-    the parenthesised spelling the tree actually uses and made an earlier revision of this pin
-    inert; the old shape also `continue`d on every disjunctive placement, which is exactly the
-    class it was written to catch.
+    The RULE lives in `tests/_fork_guard.guard_is_a_conjunct`, and this pin is the sweep that
+    runs it over every guarded job — deliberately not a second copy of the logic, because a copy
+    is how one edit becomes two stale expectations and this pin's earlier revisions were inert
+    twice for exactly that reason (it searched for a spelling the tree does not use, then
+    `continue`d on every disjunctive placement).
     """
-    offenders: list[str] = []
-    for key, predicate in _guarded_jobs().items():
-        text = normalise(predicate)
-        for spelling in (FORK_GUARD, FORK_GUARD_CORE):
-            at = text.find(spelling)
-            if at != -1:
-                break
-        else:  # pragma: no cover — `is_guard` already requires an arm pair
-            offenders.append(f"{key}: no guard spelling found")
-            continue
-        before = text[:at].strip()
-        after = text[at + len(spelling):].strip()
-        if after:  # the guard must END the predicate: `A || (guard) || B` is not a conjunct
-            offenders.append(f"{key}: if: {predicate!r} (guard is not last)")
-            continue
-        if not before:
-            continue  # guard-only
-        # The guard must be ANDed to something that is ONE operand: `(A || B) && (guard)` is a
-        # conjunct, `A || B && (guard)` is `A || (B && guard)` and is NOT. Checking only
-        # `before.endswith("&&")` cannot tell them apart — the difference is whether the
-        # remainder is a single balanced group.
-        rest = before.removesuffix("&&").strip()
-        conjunct = not _has_top_level_disjunct(rest)
-        if not conjunct:
-            offenders.append(f"{key}: if: {predicate!r}")
+    offenders = [
+        f"{key}: if: {predicate!r}"
+        for key, predicate in _guarded_jobs().items()
+        if not guard_is_a_conjunct(predicate)
+    ]
     assert not offenders, (
-        "the guard is not a top-level conjunct of the `if:`, so `||` can outrank it and a fork "
-        "PR whose other operand holds still runs the job. Parenthesise the existing predicate "
-        "and AND the guard in:\n  " + "\n  ".join(offenders)
+        "the guard is not a top-level conjunct of the `if:`, so `||` (or a nested group) can "
+        "outrank it and a fork PR whose other operand holds still runs the job. Parenthesise the "
+        "existing predicate and AND the guard in:\n  " + "\n  ".join(offenders)
     )
 
 
