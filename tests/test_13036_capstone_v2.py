@@ -155,15 +155,21 @@ tests assert COUNTS and IDS rather than "no error":
   does, rather than as a claim about when it became true.
 * ``source_reliability`` used ``out.get("url", <seed>)``, whose default made a
   payload MISSING the field pass. It now has no default.
-* ``create_edge``, ``write_question``, ``record_decision`` and ``ingest`` asserted
-  only "no error". ``ingest({})`` in particular returns a CONSTANT batch id with
-  all-zero counts, so an empty bundle proved nothing. Three of the four now assert
-  counts and ids, and read the write back; the ``ingest`` case LEFT THIS FILE WITH
-  ITS DOOR — `#14919` / `#15164` ARCHIVED `tortoise_ingest` (removed, not retired
-  forward) once the REST route it needed existed, and what replaced it is measured
-  in ``tests/test_11609_door_retirement.py``
-  (``TestTheDroppedDoorsDestinationIsMeasured``) plus the receipt assertions in
-  ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``.
+* ``create_edge``, ``write_question`` and ``record_decision`` asserted only "no
+  error". ``ingest({})`` in particular returned a CONSTANT batch id with all-zero
+  counts, so an empty bundle proved nothing. ``write_question`` and
+  ``record_decision`` now assert counts and ids AND read the write back through the
+  get lane; ``create_edge`` asserts the relation and both endpoints out of the
+  tool's own reply plus the ``created`` flag, which is NOT a readback and whose
+  flag reports RESOLUTION, not a new row (see its docstring). ⛔ NOT
+  four any more: `ingest`'s case left with its door when `#14919` archived
+  `tortoise_ingest` — it is not live, so it is outside this file's population — and
+  what it asserted lives on in TWO places, because the deleted case claimed two
+  different things: ``tests/test_11609_door_retirement.py``
+  (``TestTheDroppedDoorsDestinationIsMeasured`` — the REST route EXISTS, calls the
+  approved ``write_knowledge_batch``, and resolves the tenant from the target), and
+  ``tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did``
+  (the receipt counted the bundle AND the created id is readable back) — #15367.
 * The ``graph_overview`` section table used ``isinstance(out, dict)``, which
   ``{"error": …}`` also satisfies — for ``taxonomy``, ``tags``, ``stale``,
   ``graphs`` and ``namespaces`` that was the ONLY assertion. Error envelopes are
@@ -882,11 +888,24 @@ _DRIVEN_BY_TEST = (
     "tortoise_suggest_entry_points", "tortoise_write_question",
     "tortoise_record_decision", "tortoise_link_entities",
     "tortoise_adjust_relationship",
-    # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164): the name was
-    # ARCHIVED, not retired forward, so no #3883 shim answers it and it is neither live
-    # nor in `RETIRED_DRIVEN` — driving it here reddened the accounting gate below on a
-    # name that has no door to drive. Its replacement (the REST ingest route) is measured
-    # in `tests/test_11609_door_retirement.py`.
+    # ⛔ `tortoise_ingest` LEFT THIS TUPLE WITH ITS DOOR (#14919 / #15164 / #15367): the
+    # name was ARCHIVED, not retired forward, so no #3883 shim answers it and it is
+    # neither live nor in `RETIRED_DRIVEN` — driving it here reddened the accounting
+    # gate below on a name that has no door to drive. It is NOT an `UNDRIVEN` entry
+    # either: `UNDRIVEN` is for a tool the registry STILL DECLARES and tenant HTTP
+    # still EXCLUDES — the gate asserts `set(UNDRIVEN) <= declared_excluded` and then
+    # PROBES each entry for the tenant door's refusal — so an archived name would fail
+    # both (no registry row to exclude, no door to refuse). (`RETIRED_DRIVEN` is the
+    # third list, for names the #3883 shim still ANSWERS; this door answers a plain-text
+    # refusal, so it is in neither.)
+    #
+    # The replacement is measured in TWO places, because the deleted case asserted two
+    # different things: `tests/test_11609_door_retirement.py`
+    # (`TestTheDroppedDoorsDestinationIsMeasured` — the REST route exists, calls the
+    # approved `write_knowledge_batch`, resolves the tenant from the target), and
+    # `tests/test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did`
+    # — which now also reads the created point back by the id the receipt named, the
+    # write→readback identity this file cannot assert without the door.
     "tortoise_approve_merge", "tortoise_update_knowledge",
     "tortoise_supersede_knowledge", "tortoise_delete_knowledge",
     "tortoise_get_historical_knowledge",
@@ -1314,8 +1333,53 @@ class TestWritesAreReadableBack:
         assert got.get("op_type") == "NAND", got
 
     def test_create_edge_writes_a_typed_relation(self, seeded):
-        """Asserts the EDGE ITSELF, not merely the absence of an error — a
-        no-op or a wrongly-directed edge must fail."""
+        """Asserts the edge the tool's REPLY carries, plus the `created` flag.
+
+        ⛔ `created` is NOT a creation flag for the writer THIS ARM HITS: on a SCALAR
+        `to_id`, `produces` routes to the structural plain-edge writer `create_edge`,
+        whose `created` comes from `MERGE … RETURN count(*) > 0` and is TRUE on an
+        idempotent re-MERGE of an already-linked pair (`projection/edges.py`; pinned by
+        `tests/test_9553_class4_structural_edge_carrier.py`, which asserts the
+        second identical call is `created is True` while the edge count stays
+        one). So a NO-OP passes here — this arm does not catch it, and a
+        docstring saying it did was measured false in #15367's review cycle 3.
+        ⚠️ Do NOT widen that to the whole tool. The door picks its writer from the
+        relation AND the target shape, and only two of those writers hand back a
+        `created` key AT ALL:
+        (1) a scalar `to_id` + `produces` → the structural plain-edge writer
+        `create_edge`, above — whose `created` reports RESOLUTION, not creation;
+        (2) a scalar `IMPL`/`NAND` → `_create_direct_edge` ("OPERATOR-LESS direct
+        IMPL/NAND **epistemic** edge"), the only one here whose
+        `created = (pre[0][0] == 0)` IS a genuine CREATION flag and whose re-link
+        answers `created=False`, `deduped=True`;
+        (3) anything that mints a CARRYING OPERATOR → `sdk._create_operator`, whose
+        reply has no `created` key at all: a LIST target (`target_ids=`, or a list
+        `to_id`) at ANY count, a scalar EPISTEMIC MEANING (`supports`, `refutes`, … —
+        `sdk.link_entities`'s `_EPISTEMIC_RELATION_MEANINGS`), or an explicit
+        `operator=true`.
+        ⛔ The operator reply is the operator's own point, not an envelope —
+        `{id, is_operator, op_type, direction, direction_basis, status}` — which is why
+        the NAND arm above reads `out.get("node") or out`. And this test never reaches
+        the SDK's other writers (`wasDerivedFrom` → the derivation writer;
+        `references` + `entity_label` → the provenance writer); neither returns
+        `created` either. So `produces` alone does not name a writer, and `created` is a
+        CREATION flag on (2) alone — on (1) it reports resolution, which is the whole
+        reason this docstring warns instead of asserting.
+
+        ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is a
+        function of the tokens THIS CALL passed — the ids as given, and the door's
+        resolved spelling of the caller's token, resolved against the DECLARED
+        relation table (`relation_guards.canonical_predicate`) and never read from
+        the graph — so all three assertions below hold of a write that landed
+        reversed. They pin what the door REPORTS about the call it made, not the
+        edge on the graph. What the arm DOES catch: a door that throws or returns an
+        error envelope, one that renames the token or the ids in its reply, and one
+        that hands the writer an endpoint which resolves to nothing — that last one
+        is what the `created` assertion above reds on (`projection/edges.py` returns
+        `False` when either endpoint lookup is empty). What it cannot catch is
+        anything about the edge ON the graph. `tortoise_link_entities` has no get
+        lane of its own, so a readback would have to walk the edge from a point;
+        that gap is recorded here rather than claimed as coverage."""
         door, s, _ = seeded
         status, out = door.call("tortoise_link_entities",
                                 {"relation": "produces", "from_id": s["claim"],
@@ -1352,7 +1416,8 @@ class TestWritesAreReadableBack:
         assert out.get("corrected_by") == new_id, out
 
     def test_supersede_object_arm_reports_the_family_supersede(self, seeded):
-        """`old_id` dispatches on the OLD node's label (`mcp_server.py:6111`):
+        """`old_id` dispatches on the OLD node's label (the `transfer_edges` contract
+        on `tortoise_supersede_knowledge` states it; the SDK performs it):
         a Point gets the CORRECTS arm, an Object/Subject gets the FAMILY arm,
         whose payload is a different one
         (``{superseded, id, label, superseded_by, superseded_at}``). The Point
@@ -1572,6 +1637,14 @@ class TestWritesAreReadableBack:
                                  "type": "point"})
         assert got.get("id") == out["decision_point_id"], got
 
+    # ⛔ THE `tortoise_ingest` CASE WAS REMOVED HERE (#15367). #14919 archived the
+    # door — `POST /v1/graphs/{graph_id}/ingest` is its destination (#15164) — so
+    # this file cannot drive it: the door answers a `_PlainText` refusal and
+    # `out.get("batch_id")` raised `AttributeError`, red on main since #15164.
+    # The assertion it carried (a real bundle's receipt counted it AND its id is
+    # readable back) did not die with it: it lives on the route's own suite,
+    # `test_14919_rest_ingest.py::test_the_route_writes_the_same_bundle_the_door_did`,
+    # which now reads the created point back by id. #15367 option 2, not option 1.
     def test_mine_from_session_files_a_real_item(self, seeded):
         """The raw-TRANSCRIPT arm is stdio-only BY DESIGN; the `items=` arm is
         the one served over HTTP.
