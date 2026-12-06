@@ -1367,8 +1367,8 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
     """
     from .record_serve import (
         FALLBACK_NOT_RESIDENT,
-        open_record,
         note_fallback,
+        open_record,
         read_node,
     )
 
@@ -1435,10 +1435,8 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
             # did not pay, and a rate nobody counts is a claim, not a measurement.
             note_fallback(FALLBACK_NOT_RESIDENT)
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:  # noqa: BLE001, RUF100
-            pass
     return out
 
 
@@ -50399,7 +50397,12 @@ class TortoiseSDK:
         if not _graph_fetch_failed:
             _missing = [pid for pid in result_ids if pid not in entity_data]
             if _missing:
-                entity_data.update(_fault_in_missing(self, entity_type, _missing))
+                # `|=` rather than `.update(`: the union keeps this a plain dict
+                # merge at the call site (`_fault_in_missing` returns a mapping),
+                # and `update` is one of the retired-name receivers the SDK sweep
+                # ratchets — a dict here, but the sweep cannot tell it from an SDK
+                # handle, so the spelling that carries no ambiguity is the union.
+                entity_data |= _fault_in_missing(self, entity_type, _missing)
 
         # 7.5. Fetch relationships for result Points (Point only) — bounded,
         #      state-centric decoration (#1353 D2/D3/D4; D12 keeps the shared

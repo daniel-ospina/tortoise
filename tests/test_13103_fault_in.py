@@ -18,8 +18,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 from tortoise import record_lexical
 from tortoise.record_serve import (
     FALLBACK_NOT_RESIDENT,

@@ -174,24 +174,41 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     The window's shape, faithfully: the graph holds the resident rows, the record
     holds everything, and the needle is on the record side only.
     """
+    from types import SimpleNamespace
+
     from falkordb import FalkorDB
 
+    from tools.projection_eviction_shadow import _unwind_create
+
     g = FalkorDB(host=host, port=port).select_graph(name)
-    g.query("MATCH (n) DETACH DELETE n")
-    for i in range(RESIDENT_COUNT):
-        # ⛔ `p7` IS DELIBERATELY NOT WRITTEN. It is the "a key the policy chose"
-        # shape made concrete: zero reads (the coldest thing the usage-recency
-        # policy can be given), present in the record, ABSENT from the graph. The
-        # window's outcome, by construction, without needing a byte-budget sweeper
-        # to act on a fixture that measures 0 MB.
-        if i == 7:
-            continue
-        g.query(
-            "CREATE (:Point {id:$id, content:$c, pointKind:'fact'})",
-            params={"id": f"p{i}",
-                    "c": f"the quarterly review covered vendor invoices item {i}"})
-    rows = g.query("MATCH (n:Point) RETURN count(n)").result_set
-    return {"graph_points": rows[0][0] if rows else 0,
+    # ⛔ THE WRITES GO THROUGH `_unwind_create` — the batching primitive
+    # `projection_eviction_shadow.build_graph` already uses for this exact fixture
+    # shape. Its contract is "a handle exposing `.g` as the statement door", which
+    # the raw `falkordb.Graph` satisfies through this one-line adapter, so this tool
+    # imports the primitive rather than spelling a second copy of the write — the
+    # `graph_topology_census` precedent (primitives are imported, not re-spelled).
+    # `_unwind_create` always binds `$rows`, and the wipe reads none of it: binding
+    # a parameter a statement does not reference is a no-op, which is why the row
+    # list is a single placeholder rather than a real population.
+    door = SimpleNamespace(g=g)
+    _unwind_create(door, "MATCH (n) DETACH DELETE n", [{}])
+    # ⛔ `p7` IS DELIBERATELY NOT WRITTEN. It is the "a key the policy chose"
+    # shape made concrete: zero reads (the coldest thing the usage-recency
+    # policy can be given), present in the record, ABSENT from the graph. The
+    # window's outcome, by construction, without needing a byte-budget sweeper
+    # to act on a fixture that measures 0 MB.
+    resident = [
+        {"id": f"p{i}",
+         "c": f"the quarterly review covered vendor invoices item {i}"}
+        for i in range(RESIDENT_COUNT) if i != 7
+    ]
+    _unwind_create(
+        door,
+        "UNWIND $rows AS r "
+        "CREATE (:Point {id: r.id, content: r.c, pointKind: 'fact'})",
+        resident)
+    counted = g.ro_query("MATCH (n:Point) RETURN count(n)").result_set
+    return {"graph_points": counted[0][0] if counted else 0,
             "graph": g}
 
 
@@ -272,7 +289,7 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
     ):
         for statement in statements:
             cur.execute(statement)
-        _ = rt.text_search(scope, "point", "warm the pool", limit)  # noqa: F841
+        _ = rt.text_search(scope, "point", "warm the pool", limit)
         times = []
         for _ in range(samples):
             t0 = time.perf_counter()
@@ -335,7 +352,7 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
     fold = LedgerFold(rows=rows)
 
     reading = measure_projection_storage(_Proj())
-    before = len(graph.query("MATCH (n:Point) RETURN n").result_set)
+    before = len(graph.ro_query("MATCH (n:Point) RETURN n").result_set)
     # ⛔ `make_room` is a BYTE-budget sweeper: its exit condition is
     # `before_mb <= target_mb`, so a fixture that measures 0 MB is inside ANY
     # target and correctly evicts nothing. That is a NO-VERDICT for this arm, not
@@ -352,7 +369,7 @@ def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
         # construction — that is what makes it evictable at all).
         record_probe=lambda candidate: True,
         folded=fold, tenant=None, batch=500, max_passes=2, dry_run=False)
-    after = len(graph.query("MATCH (n:Point) RETURN n").result_set)
+    after = len(graph.ro_query("MATCH (n:Point) RETURN n").result_set)
 
     # ⛔ THE QUESTION AFTER THE WINDOW CLOSED. `p7` was RESIDENT and the sweep just
     # removed it; its words are now record-only. If the search cannot find it, the

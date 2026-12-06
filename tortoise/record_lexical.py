@@ -97,9 +97,10 @@ this leg at all.
 """
 from __future__ import annotations
 
-import logging
+import contextlib
 import os
-from typing import Any, Callable, Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .env_truthy import is_truthy
 
@@ -361,10 +362,9 @@ def text_search(
                 f"the record's lexical statement failed "
                 f"({type(e).__name__}) — the fault-in leg did not answer") from e
     finally:
-        try:
+        # a failed close is not a read failure
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:  # noqa: BLE001, RUF100 — a failed close is not a read failure
-            pass
     out: list[tuple[str, float]] = []
     for row in rows:
         try:
