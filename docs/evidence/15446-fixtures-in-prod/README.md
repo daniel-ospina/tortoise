@@ -266,7 +266,13 @@ own `deleted` receipt, and none of the 8 ids resolves on a re-read. (The committ
 rows carry `{id, deleted, result}`; `touched` — the fixture Points each was gathered from — is
 emitted by the DRY RUN's plan rows and by `operators_kept`, so this file does not claim the report
 names it. ⛔ The dry run writes NOTHING: it emits no session `DELETE`, no operator delete and no
-stub delete — a merge once dropped that gate for operators, and the dry-run tests now cover it.)
+stub delete — a merge once dropped that gate for operators. ⛔ **That gate is NOT covered by a
+committed test.** This PR adds only these six evidence files, and nothing under `tests/` references
+either probe, so a future merge can drop the gate again and CI will stay green. What protects it is
+the guard ordering the code states (each mutating call site sits behind its own `if not
+args.apply`, with the operator and stub guards evaluated *before* the gate so the plan stays
+complete) and this lane's hand-run verifying zero delete attempts in dry-run mode — not a red
+check.)
 
 ⛔ **The scope of that re-read, exactly.** The controls are a live `:Session` and a live `:Point`
 (both resolved), so the door is proven to answer for those two kinds. It has **no live `:Object`
