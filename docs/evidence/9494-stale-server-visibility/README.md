@@ -110,8 +110,9 @@ green says the endpoint answers, not that it serves the repo's code
 
 **Cost of the stamp.** `check()` itself = **0.55 ms** for 80 tracked modules on a
 laptop, five consecutive runs, and it *stats* those files rather than reading them
-(digests are computed only for a mismatched stat). That is what the PULL doors pay
-(health, `mcp-status`), once per probe.
+(digests are computed only for a mismatched stat, or once for a module whose
+baseline digest was never established). That is what `tortoise_health`'s payload
+pays, once per probe.
 
 The per-reply door does **not** pay it: `check()` on every successful reply was
 measured at **1.695 ms** against `test_mcp_telemetry.py`'s 0.5 ms wrapper budget
@@ -231,5 +232,7 @@ mistaken for coverage of the fix.
    what is being reported (a module changes when a human or git touches the tree,
    not between adjacent calls) and it is what keeps a file-stat sweep off the
    per-call path — but it IS a bound, and it is the price of the two guards
-   above. The pull doors stay exact: `tortoise_health` and `mcp-status` call
-   `check()`.
+   above. Which doors that bound reaches: `tortoise_health`'s PAYLOAD is an exact
+   `check()`, but **`mcp-status` reads `_meta.tortoise.server_code` first**, so it
+   reports the same ≤1 s stamp; it falls back to the payload — which would be
+   exact — only on a server that predates the stamp.
