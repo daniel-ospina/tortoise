@@ -174,10 +174,10 @@ version: 1
 # `tests/test_15170_record_tenant_count.py` (`core`, `main`'s row since `#15198` (`ea5ba926f28a`) —
 # the `#15170` tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) — the verb
-# packs eight shards at 795.0 s (a, b, c, d, e, f, g, j) and four at 794.9 s (h, i, k, l), so
-# `ceil(795.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs eight shards at 795.1 s (a, c, d, e, g, h, i, l) and four at 795.2 s (b, f, j, k), so
+# `ceil(795.2/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.0 = 2.0377) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.2 = 2.0372) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -194,22 +194,21 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree: against
-# `origin/main` the forward set difference is TWO pool members and TWO `durations`
-# keys, `tests/test_pip_constraints_gate.py` and
-# `tests/test_install_cpu_torch_constraint_15284.py` (both #15284: the pip-constraint drift gate's
-# own suite, and the `install-cpu-torch` merge block RUN rather than text-scraped — each registered
-# on `core` because each pins a file the `manifest-integrity` lane runs, each with a `durations`
-# row at the flat `DEFAULT_FAST_WEIGHT` — no sweep has measured either, so each `2.0` is the header
-# default and NOT a reading); the reverse direction is `[]` — nothing is retired and no existing
-# weight is re-cut. THOSE TWO rows are the only bin move at this delta: they take `origin/main`'s
-# `eight at 794.6 / four at 794.7` to this head's `eight at 795.0 / four at 794.9`, +0.4 s at the
-# slowest bin — the +4.0 s of flat-default weight spread over twelve bins and re-packed, so EVERY
-# shard moves and none is a measurement — with the worst shard staying on the same 27 m watchdog
-# and the headroom ratio unmoved at 2.04. ⛔ `#15316`'S OWN LANDING IS THE STEP BEFORE IT AND IT IS
-# `main`'S: it added the ONE `core` row `tests/test_15316_migration_targets_declared.py` (the
-# `MIGRATIONS` target gate, registered because `tortoise/migrate_kinds.py` matches no
-# `SOURCE_PATTERN`) and took `794.3 / 794.2` to `794.4 / 794.5`, +0.2 s. That row sits in BOTH pools
-# here, so no set difference on this tree can name it — the TWO members above are the whole delta.
+# `origin/main` the forward set difference is ONE pool member ADDED and NO `durations` key —
+# `tests/test_audit_doc_pins.py` (#4336 Part A, the doc-pin census renderer's own property
+# suite) joins `core` carrying no row of its own, so its weight is the header's
+# `DEFAULT_FAST_WEIGHT` value and NOT a reading; the reverse direction is `[]` — nothing is
+# retired and no existing weight is re-cut. THAT member is the only bin move at this delta: it
+# takes `origin/main`'s `eight at 795.0 / four at 794.9` to this head's `eight at 795.1 / four at
+# 795.2`, +0.2 s at the slowest bin — the 2.0 s of flat-default weight spread over twelve bins
+# and re-packed, so EVERY shard moves and none is a measurement — with the worst shard staying on
+# the same 27 m watchdog and the headroom ratio unmoved at 2.04. ⛔ `#15284`'S LANDING IS THE STEP
+# BEFORE IT AND IT IS `main`'S: it added the TWO `core` rows
+# `tests/test_pip_constraints_gate.py` and
+# `tests/test_install_cpu_torch_constraint_15284.py` (the pip-constraint drift gate's own suite,
+# and the `install-cpu-torch` merge block RUN rather than text-scraped) and took
+# `794.6 / 794.7` to `795.0 / 794.9`, +0.4 s. Both of those sit in BOTH pools here, so no set
+# difference on this tree can name either — the member above is the whole delta.
 # ⛔ `#15251`'s landing (`tests/test_15251_security_baseline.py`, added on `core`) is `main`'s own
 # delta, folded into this head by the merge — it sits in BOTH pools here, so it is in neither
 # direction above and it moves no bin. ⛔ A previous revision of this clause carried that landing's
@@ -225,7 +224,7 @@ version: 1
 # THE HEAD IT WAS MEASURED AT, and this clause supersedes it rather than restating it: those
 # readings (`tests/test_15170_record_tenant_count.py` being `main`'s since `#15198`, the
 # `#15125` trio, `#10893`'s pair, `#14916`'s one added `api` row and its four retirements)
-# are all still `main`'s, so none of them is this delta's — the TWO members named above are.
+# are all still `main`'s, so none of them is this delta's — the member named above is.
 # ⛔ THE SET DIFFERENCE IS STATED ONCE, ABOVE, so this tree's emission is re-derived from ITS
 # OWN pool rather than carried: `--emit-push-matrix` on this tree prints the figures in the
 # graded sentence above — measured here, not read off another tree — while `six at 793.7 /
@@ -242,15 +241,15 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta's +0.4 s of net pool weight re-packs all twelve bins onto `eight at 795.0 /
-# four at 794.9` — so the +0.2 s figure in the sentence above is `#15198`'s and is stated
+# delta; THIS delta's own re-pack is stated ONCE, in the head-delta clause above — so the +0.2 s
+# figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
 # ⛔ THIS CLAUSE IS GRADED BY
 # `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
 # paragraph below, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
-# landing named is on both sides now, so none of THEM re-packs a bin here. The TWO members THIS
-# delta adds do, and their re-pack is stated ONCE above; `--emit-push-matrix` on both trees
+# landing named is on both sides now, so none of THEM re-packs a bin here. The ONE member THIS
+# delta adds does, and its re-pack is stated ONCE above; `--emit-push-matrix` on both trees
 # is where that is settled — not restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
@@ -310,7 +309,7 @@ version: 1
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the only
-# pool difference this delta creates is the member pair stated above, and THAT fold retired
+# pool difference this delta creates is the single member stated above, and THAT fold retired
 # nothing (the reverse direction — empty — is stated in the head-delta clause ABOVE; the
 # convention there is written upward-only, which is why this passage says so as well). (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
@@ -326,7 +325,7 @@ version: 1
 # advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
-# at THIS head the SET DIFFERENCE against `origin/main` is the member pair the head-delta clause
+# at THIS head the SET DIFFERENCE against `origin/main` is the single member the head-delta clause
 # states, and no OTHER `durations` row moved — the `core` registration of `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
@@ -336,13 +335,18 @@ version: 1
 # resolution was taken against, whose data region below `fast_shards:` is NOT the one carried here
 # (that is `f1ab791f5c0e`'s, and the effect of the `#15330` step between them is stated in the
 # revision ledger below) — BOTH directions were `[]` when that
-# resolution was taken; the member pair this delta adds is stated in the head-delta clause above,
+# resolution was taken; the single member this delta adds is stated in the head-delta clause above,
 # not here. Against `adab217981017`, the
-# `origin/main` tip this lane started from, the forward difference is TWO members —
-# `tests/test_14919_rest_ingest.py` (`#15164`) and `tests/test_15144_filing_discipline.py`
-# (`#15144`), both of which `main` landed while this PR sat — and the backward direction is `[]`
-# there too. Neither reading is carried: each
-# names its base, and neither is a blanket word about a ref that advances under it.
+# `origin/main` tip this lane started from, the reading TAKEN WHEN THE LANE STARTED THERE was TWO
+# forward members — `tests/test_14919_rest_ingest.py` (`#15164`) and
+# `tests/test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR
+# sat — with an empty backward direction at that time. ⛔ THAT READING DOES NOT DESCRIBE THIS HEAD
+# and is not presented as one: measured on this tree against the same base, the forward difference
+# is EIGHT members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
+# `test_http_fixture_seam.py` and this delta's own suite — and the backward direction is THREE
+# (`test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py`,
+# `test_docs_citation_refs.py`). The base alone does not identify a reading; the head does, so a
+# base-bound sentence that does not name its head is a fact about the past stated as one about now.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
 # base `5ab9f09aece` it gained THREE `core` registrations —
 # `tests/test_14984_certified_census.py`, plus `tests/test_15097_one_walk.py` and
@@ -358,18 +362,17 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
-# tree with the verb rather than carried, which is why
-# they read `eight at 795.0 / four at 794.9` here against `origin/main`'s `eight at 794.6 /
-# four at 794.7` — each measured with the verb rather than one of them restated from the other, and
-# the +4.0 s of flat-default pool weight between them is this delta's two additions — and the
+# tree with the verb rather than carried — so the figures are the ones the head-delta clause above
+# states, measured here rather than restated from the other tree — and the +2.0 s of flat-default
+# pool weight between the two pools is this delta's ONE addition — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
 # `fast_shards:` IS `main`'S: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
-# BOTH sides, so IT is not the `durations` difference here (this delta's TWO new keys are stated
-# above); nothing is
+# BOTH sides, so IT is not the `durations` difference here (this delta adds no `durations` key —
+# the head-delta clause above states the empty difference in both directions); nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -424,7 +427,7 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
-# it is measured as the member PAIR this delta adds, not as an empty set. (The "three added
+# it is measured as the single member this delta adds, not as an empty set. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -440,8 +443,8 @@ version: 1
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and TRUE HERE AGAIN for a third reason: `#15198` (`ea5ba926f28a`) took the ONE `core` registration this
 # lane then carried (`test_15170_record_tenant_count.py`), so that head's both set differences
-# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds its own `core` members and its own
-# `durations` keys, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
+# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds ONE `core` member and NO
+# `durations` key, and it states that once, in THIS HEAD'S DELTA clause above. That is the same rot in the
 # other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -780,8 +783,9 @@ version: 1
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and no shared
 # `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
-# tree's delta is the members and `durations` keys its own THIS HEAD'S DELTA clause names above,
-# so neither map is equal to `main`'s here;
+# tree's delta is the ONE `core` member its own THIS HEAD'S DELTA clause names above and NO
+# `durations` key, so `surfaces` is NOT equal to `main`'s here while `durations` IS (measured: equal
+# key for key and value for value at this head);
 # while `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
@@ -6023,6 +6027,20 @@ surfaces:
   # follows) — see the `api` entry.
   - test_capture_backlog_4197.py
   - test_audit_fallback_home_isolation.py
+  # #4336 Part A: the doc-pin census renderer. The tool is an analysis instrument,
+  # but its OUTPUT is `docs/evidence/4336-test-pin-audit/ROWS.md`, a committed
+  # document the REQUIRED `docs` check lints — and a bad `code_span` there reddened
+  # that check with 46 `MD038` findings. The suite pins the renderer's contract
+  # (one GFM cell per row, fence longer than any run inside, pipe escapes that
+  # leave an ODD backslash run) so the same class cannot re-red it silently.
+  # An UNLISTED `tools/` diff is a flat `NON_PYTHON_PREFIXES` entry, so it takes
+  # the docs-only early return and selects no surface (others select `sdk`/`api`/
+  # `eval`, or the full matrix) — `CORE_ALSO` in `tools/ci_selection.py` carries
+  # `tools/audit_doc_pins.py` so the diff that can break the renderer actually
+  # runs this suite. An unclassified
+  # `tests/**/test_*.py` also reds `--integrity`, a `needs:` leg of the REQUIRED
+  # `python-ci-gate`. Hermetic: stdlib only, no DB, no network.
+  - test_audit_doc_pins.py
   # #9675 Step 1: the write-pipeline eval instrument's scoring rules. Registered
   # here because `tools/ax_write_eval.py` matches no SOURCE_PATTERNS rule, so the
   # ONE thing a diff that edits the instrument must run is the file pinning its
