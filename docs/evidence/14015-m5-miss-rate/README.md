@@ -27,13 +27,14 @@ over a 150 MB tenant evicts nothing at all.
 | `:Object` | 152 MB | 1210 MB |
 | `:Point` | 172 MB | 1371 MB |
 
-⇒ **solo ≈150–170 MB of tenant graph, team ≈1.2–1.4 GB.** Past that the miss rate climbs steeply on
+⇒ **solo ≈150–175 MB of tenant graph, team ≈1.2–1.4 GB.** Past that the miss rate climbs steeply on
 both labels (`:Object` 9.9 % → 21.0 % at 300 MB; `:Point` 6.3 % → 28.7 %), so that is where a customer
 starts being nudged to pay more.
 
 ⛔ **There is no knee to find, and that is the finding rather than a gap in it.** Neither label's curve
-flattens under "a doubling removes < 2 pp": `:Object` gives a near-constant **10.2 – 13.8 pp per
-doubling** (log-linear), and `:Point` decays faster — from its steepest doubling (**27.2 pp** at
+flattens under "a doubling removes < 2 pp": `:Object` gives a near-constant **10.2 – 12.2 pp per
+doubling after the first** (its first step, `0.05→0.10`, removes 13.8 pp and is excluded for that
+reason), and `:Point` decays faster — from its steepest doubling (**27.2 pp** at
 `0.15→0.30`) down to **6.8 pp** at `0.50→1.00` — without ever reaching the bar. **So "good enough"
 must be a declared bar, not a discovered knee** — which is why §5 publishes the answer at five bars
 instead of one.
@@ -218,7 +219,7 @@ the "not nudged in week two" number, because it is a tenant **size**, not a rate
 
 **⇒ The flattening point, stated plainly:**
 
-- **solo (77 MB): ≈150–170 MB of tenant graph** — `:Object` 152 MB, `:Point` 172 MB at the 10 % bar,
+- **solo (77 MB): ≈150–175 MB of tenant graph** — `:Object` 152 MB, `:Point` 172 MB at the 10 % bar,
   i.e. within 13 % of each other. Above it the miss rate climbs steeply on both labels
   (`:Object` 9.9 % → 21.0 % at 300 MB; `:Point` 6.3 % → 28.7 %), so a solo tenant past ~150 MB of
   graph is the shape that gets nudged.
@@ -511,8 +512,9 @@ between two published quantities: the **measured** covered tenant (§5) and the 
 | team | 149 | 615 | 0.2423 | 1210 MB | 8.12 | 1371 MB | 9.20 |
 
 **pp of miss rate removed per USD of allowance, at the margin** (each tier read at the coverage its own
-window actually uses — `F` = 0.51 for solo and pro at a 150 MB tenant, 0.51 for team at 1200 MB, so
-`S` = 150 MB for solo and pro and 1200 MB for team, because 615 MB covers every smaller tenant outright):
+window actually uses — `F` = 0.51 for solo at a 150 MB tenant, 0.68 for pro at 150 MB, 0.51 for team
+at 1200 MB, so `S` = 150 MB for solo and pro and 1200 MB for team, because 615 MB covers every
+smaller tenant outright):
 
 | pp removed per USD of allowance | **solo** (77 MB) | **pro** (102 MB) | **team** (615 MB) |
 |---|---|---|---|
@@ -526,7 +528,7 @@ window actually uses — `F` = 0.51 for solo and pro at a 150 MB tenant, 0.51 fo
    30 %-of-price rule against the same vendor rate (§8). So **no tier is a cheaper way to buy a
    megabyte.**
 2. **The miss rate is concave in MB, so pp per dollar FALLS as the tier grows** — 0.77 → 0.63 → 0.10
-   (`:Object`), 1.03 → 0.51 → 0.13 (`:Point`). **A dollar spent at team buys ~8–10× less miss-rate
+   (`:Object`), 1.03 → 0.51 → 0.13 (`:Point`). **A dollar spent at team buys ~7.9× less miss-rate
    reduction than a dollar spent at solo**, for the reason §11 gives: the marginal MB is worth less
    because the window is bigger.
 3. **But covered-tenant-per-dollar is flat to within 2 %** — 7.97 / 8.03 / 8.12 MB of `:Object` tenant

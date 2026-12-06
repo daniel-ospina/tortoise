@@ -896,8 +896,8 @@ more and more and more"*. ⛔ It sets no price: the price is `product/pricing.js
 asserted equal to it.
 
 ⛔ **Neither label's curve has a knee, and that is the finding rather than a gap in it.** Under "a
-doubling of the window removes < 2 pp", `:Object` gives a near-constant **10.2 – 13.8 pp per doubling**
-(log-linear) and `:Point` decays
+doubling of the window removes < 2 pp", `:Object` gives a near-constant **10.2 – 12.2 pp per doubling
+after the first** (its first step, `0.05→0.10`, removes 13.8 pp and is excluded for that reason) and `:Point` decays
 faster — from its peak doubling (**27.2 pp** at
 `0.15→0.30`; **25.8 pp** at `0.20→0.40`) down to **6.8 pp** at `0.50→1.00` — without ever reaching the
 bar. So **"good enough" has to be a DECLARED bar, not a discovered knee** —
