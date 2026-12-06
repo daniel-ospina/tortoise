@@ -7672,18 +7672,87 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     # ⛔ `-U` IS PART OF THE ARGV, NOT DECORATION: without it the account's GROUP comes from
     # `USERGROUPS_ENAB`, and on a host that sets `no` the later `chown -R svc:svc` fails AFTER
     # `config.sh` registered the runner — a registered runner with no unit, reported as exit 3.
-    useradd_flags = "useradd --system -U --create-home --shell /usr/sbin/nologin"
-    assert f"{useradd_flags} ci-runner" in log, (
-        f"the account must be created as a system account with no login shell AND its own group (-U):\n{log}"
+    # The check is a token SET, not the flag ORDER: a reordered equivalent argv is the same
+    # behaviour, and pinning the order would red a harmless reflow (a shape pin).
+    useradd_flags = {"--system", "-U", "--create-home", "/usr/sbin/nologin"}
+    argv = next(ln.split() for ln in log.splitlines() if ln.startswith("useradd "))
+    assert useradd_flags <= set(argv) and argv[-1] == "ci-runner", (
+        f"the account must be created as a system account with its own group (-U) and no login "
+        f"shell, named last: {argv}\n{log}"
     )
     # …and the `--dry-run` narration must name the SAME command, or an operator planning a staged
     # rollout is told about an argv the install does not run (the account name is separately printed
-    # on the same line, so the comparison is the flags).
+    # on the same line, so the comparison is the flags), AND must say the restart clear keeps the
+    # caches — the belief that it wiped them entirely is what let the #15407 P2 defect ship.
     planned = _run("--count", "1", "--dry-run", "--fallback", "off", env=env)
     assert planned.returncode == 0, planned.stderr
-    assert useradd_flags in planned.stderr, (
-        f"the dry-run narration must name the command the install actually runs ({useradd_flags}):\n"
+    echoed = planned.stderr[planned.stderr.index("useradd "):].splitlines()[0].split()
+    assert useradd_flags <= set(echoed), (
+        f"the dry-run narration must name the command the install actually runs ({sorted(useradd_flags)}):\n"
         f"{planned.stderr}"
+    )
+    assert "except the _actions/_tool caches" in planned.stderr, (
+        "the dry-run plan must say the restart clear KEEPS the action cache and the toolcache:\n"
+        f"{planned.stderr}"
+    )
+
+
+def test_a_reused_account_must_own_its_own_group_before_anything_is_downloaded(tmp_path: Path):
+    """⛔ `-U` ONLY FIXES THE CREATE PATH, so the REUSE branch is checked too (#15407 P3).
+
+    An account minted by the PRE-FIX installer on a `USERGROUPS_ENAB no` host has a FOREIGN primary
+    group. The reuse branch said "reusing it (the account is not modified)" and carried on, so
+    `chown -R svc:svc` failed AFTER `config.sh` registered the runner — a registered runner with no
+    unit, reported as exit 3, and re-running the fixed installer on a box #15379 already damaged
+    did not repair it. The mismatch must be refused BEFORE the download and must name the repair;
+    the matching case must still run, or a healthy box's repair would be refused.
+    """
+    env = _dropin_env(tmp_path, unit_present=False)
+    bin_dir = Path(env["PATH"].split(":")[0])
+    real_id = shutil.which("id") or "/usr/bin/id"
+
+    def _existing_account_with_group(group: str) -> None:
+        """`id -u` says the account EXISTS; `id -gn` is the primary group this arm names."""
+        _stub_tool(
+            bin_dir,
+            "id",
+            f'REAL_ID="{real_id}"\n'
+            'case "$1" in\n'
+            '  -un) exec "$REAL_ID" -un ;;\n'
+            f'  -gn) printf "%s\\n" {shlex.quote(group)} ;;\n'
+            '  -u) printf "%s\\n" 4242 ;;\n'
+            '  *) exec "$REAL_ID" "$@" ;;\n'
+            'esac',
+        )
+
+    _existing_account_with_group("docker")               # the pre-fix shape: a foreign primary group
+    refused = _run("--count", "1", "--fallback", "off", env=env)
+    assert refused.returncode == 3, (
+        f"a reused account whose primary group is not its own name must be an OPERATION failure "
+        f"(3), got {refused.returncode}: {refused.stderr}"
+    )
+    assert "primary group" in refused.stderr and "groupadd" in refused.stderr, (
+        f"the refusal must name the misconfiguration AND the repair:\n{refused.stderr}"
+    )
+    sudo_log = tmp_path / "sudo.log"
+    ran = sudo_log.read_text() if sudo_log.exists() else ""
+    assert "config.sh" not in ran and "chown" not in ran and "svc.sh" not in ran, (
+        f"the refusal must come BEFORE the download/registration/chown — sudo was asked to:\n{ran}"
+    )
+    assert not (Path(env["CI_RUNNER_BASE"]) / "_work").exists(), (
+        "nothing may be created under the runner dir when the identity is refused"
+    )
+
+    _existing_account_with_group("ci-runner")            # the healthy shape: reuse must proceed
+    _svc_stub(
+        Path(env["CI_RUNNER_BASE"]),
+        Path(env["CI_RUNNER_UNIT_DIR"]),
+        _unit_for(),
+        log=tmp_path / "sudo.log",
+    )
+    ok = _run("--count", "1", "--fallback", "off", env=env)
+    assert ok.returncode == 0, (
+        f"an existing account that owns its group must still install, got {ok.returncode}: {ok.stderr}"
     )
 
 

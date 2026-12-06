@@ -562,7 +562,7 @@ write_unit_dropin() { # $1 = instance name (e.g. pi-runner-x64-1), $2 = its runn
   sudo install -D -m 0644 "$tmp" "$dir/10-restart-and-memory.conf" || { rm -f "$tmp"; die "cannot install the unit drop-in for $name (is sudo available?)" 3; }
   rm -f "$tmp"
   sudo systemctl daemon-reload || die "wrote the drop-in for $name but could not reload systemd — run: sudo systemctl daemon-reload" 3
-  say "unit drop-in installed for $name: Restart=on-failure, RestartSec=$RESTART_SEC, StartLimit=${START_LIMIT_BURST}/${START_LIMIT_INTERVAL}$( [ "$mem_max_gb" -gt 0 ] && printf ', MemoryMax=%sG' "$mem_max_gb" ), sandboxed (ProtectSystem=strict, ProtectHome=yes, NoNewPrivileges=yes), ExecStartPre clears $rdir/_work"
+  say "unit drop-in installed for $name: Restart=on-failure, RestartSec=$RESTART_SEC, StartLimit=${START_LIMIT_BURST}/${START_LIMIT_INTERVAL}$( [ "$mem_max_gb" -gt 0 ] && printf ', MemoryMax=%sG' "$mem_max_gb" ), sandboxed (ProtectSystem=strict, ProtectHome=yes, NoNewPrivileges=yes), ExecStartPre clears $rdir/_work except the _actions/_tool caches"
 }
 
 # Remove OUR drop-in only. ⛔ NEVER `rm -rf` the `.d` directory: other drop-ins may live there and
@@ -1825,6 +1825,10 @@ fi
 # account must not fail, and must change NOTHING about it (a re-run is a repair, not a reset).
 ensure_service_user() {
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    # ⛔ `-U` ONLY FIXES THE CREATE PATH. An account minted by the PRE-FIX installer on a
+    # `USERGROUPS_ENAB no` host has a FOREIGN primary group: the later `chown svc:svc` fails with the runner already REGISTERED, so refuse before the download.
+    [ "$(id -gn "$SERVICE_USER" 2>/dev/null)" = "$SERVICE_USER" ] \
+      || die "service user '$SERVICE_USER' exists with primary group '$(id -gn "$SERVICE_USER" 2>/dev/null)', not '$SERVICE_USER' — the later chown -R svc:svc would fail AFTER config.sh registered the runner (a registered runner with no unit). Repair it and re-run: sudo groupadd $SERVICE_USER && sudo usermod -g $SERVICE_USER $SERVICE_USER" 3
     say "service user '$SERVICE_USER' already exists — reusing it (the account is not modified)"
   else
     # `--system`: no ageing policy and not a login account. `--shell /usr/sbin/nologin`: nothing can log IN as it. `--create-home`: `useradd` wants a home to exist for the account, but the
@@ -1845,23 +1849,19 @@ ensure_service_user() {
   fi
 }
 
-# ⛔ `need gh` BEFORE the fallback read, on the non-dry path only. `resolve_labels`' `auto` branch
-# asks `fallback_engaged` first, and with `gh` absent its command-not-found text was captured as an
-# unreadable state — so a missing tool REFUSED with exit 2 ("GUARD refused, nothing attempted")
-# while the EXIT contract above promises 3 for "a tool missing from PATH". A dry run keeps working
-# with no gh: its label path short-circuits before any read.
+# ⛔ `need gh` BEFORE the fallback read, on the non-dry path only: `resolve_labels`' `auto` branch asks
+# `fallback_engaged` first, and with `gh` absent its command-not-found text was captured as an
+# unreadable state — so a MISSING TOOL refused with exit 2 where the EXIT contract promises 3. A dry run keeps working with no gh (its label path short-circuits before any read).
 if [ "$DRY" != 1 ]; then need gh; fi
-# The account is created ONCE, before the per-instance loop: every instance runs as it, so it must
-# exist before the first `chown`/`svc.sh install`. A dry run creates NOTHING (B1).
+# The account is created ONCE, before the per-instance loop (every instance runs as it, so it must exist before the first `chown`/`svc.sh install`), and a dry run creates NOTHING (B1).
 if [ "$DRY" != 1 ]; then ensure_service_user; fi
 resolve_labels
 for t in $JOB_TOOLS $RUNNER_TOOLS; do
   command -v "$t" >/dev/null 2>&1 || say "WARNING: '$t' is not on PATH — jobs needing it will exit 2 (#9018)"
 done
 
-# ⛔ A DRY RUN NAMES THE RESOLVED IDENTITY. The question an operator is checking before a staged
-# rollout is "which account will serve jobs here", and a plan that prints only the download and the
-# unit path answers everything EXCEPT that. It also states what it will not do.
+# ⛔ A DRY RUN NAMES THE RESOLVED IDENTITY: "which account will serve jobs here" is the question an
+# operator checking a staged rollout asks, and a plan printing only the download + unit path answers everything EXCEPT that. It also states what it will not do.
 if [ "$DRY" = 1 ]; then
   say "service user: $SERVICE_USER (login user: $LOGIN_USER)$( [ "$SERVICE_USER" = "$LOGIN_USER" ] && printf ' — SAME ACCOUNT (--allow-login-user): isolation is PARTIAL' )$(
     if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system -U --create-home --shell /usr/sbin/nologin (nothing is created)'; fi )"
