@@ -1,6 +1,6 @@
 {
  "api": "https://api.premiselabs.co",
- "measured_at_utc": "2026-12-06T20:54:00.058525+00:00",
+ "measured_at_utc": "2026-12-06T21:01:50.021346+00:00",
  "prefixes_checked": [
   "det-",
   "ctrl-",
@@ -471,5 +471,21 @@
     "resolves": false
    }
   ]
- }
+ },
+ "residual_cache_reads": [
+  {
+   "id": "ctrl-Kubernetes-a-1796573569",
+   "cache_resolves": true,
+   "connected": {
+    "points": 0,
+    "operators": 0,
+    "documents": 0,
+    "events": 0,
+    "subjects": 0,
+    "objects": 0,
+    "sessions": 0,
+    "other": 0
+   }
+  }
+ ]
 }

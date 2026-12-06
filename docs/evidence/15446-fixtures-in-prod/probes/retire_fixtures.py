@@ -185,7 +185,7 @@ def main() -> int:
     for s in sessions:
         for pid in s["points"]:
             try:
-                conn = _explore(pid, key).get("connected") or {}
+                conn = _explore(pid, key) or {}
             except Exception as e:
                 # ⛔ Not just a log line: an unread Point is an operator we cannot
                 # ENUMERATE, so it would be silently left behind and the run would
@@ -193,12 +193,24 @@ def main() -> int:
                 gather_failures.append({"point": pid, "error": f"{type(e).__name__}: {e}"})
                 print(f"retire_fixtures: explore {pid} failed: {e}", file=sys.stderr)
                 continue
-            for op in conn.get("operators") or []:
+            if not conn.get("entity"):
+                # The walk returned no entity for a Point the census just read: the
+                # read degraded (`entityProfile` answers an empty shape when the walk
+                # found nothing, including after a swallowed branch failure). Its
+                # neighbourhood is therefore UNKNOWN, not empty.
+                gather_failures.append({"point": pid,
+                                        "error": "explore returned no entity — "
+                                                 "neighbourhood not enumerable"})
+                continue
+            for op in ((conn.get("connected") or {}).get("operators")) or []:
                 oid = op.get("id") or op.get("operator_id")
                 if oid:
                     operators.setdefault(oid, []).append(pid)
             for bucket in ("objects", "subjects"):
-                for n in conn.get(bucket) or []:
+                # `conn` is the whole explore payload here (it carries `entity`
+                # too, which the presence check needs), so the buckets live one
+                # level down under `connected`.
+                for n in ((conn.get("connected") or {}).get(bucket)) or []:
                     nid, name = n.get("id"), n.get("name") or n.get("content")
                     if nid:
                         entity_stubs.setdefault(nid, f"{bucket}:{name}")
@@ -262,24 +274,34 @@ def main() -> int:
 
     # ── 3) entity stubs: only the ones nothing is attached to any more ────
     for nid, label in sorted(entity_stubs.items()):
-        attachments_verified = True
         try:
-            conn = _explore(nid, key).get("connected") or {}
+            conn = _explore(nid, key) or {}
         except Exception as e:
             # ⛔ FAIL CLOSED (#15446 review, P0). An unreadable attachment is NOT
             # "nothing attached": this candidate set contains REAL-product stubs
             # (`objects:Stripe`, Kubernetes, Postgres, Datadog, Sentry), so reading
-            # a timeout as `still = 0` deletes knowledge instead of fixtures.
-            attachments_verified = False
-            unreadable_reason = f"{type(e).__name__}: {e}"
-            conn = {}
-        if not attachments_verified:
+            # an error as `still = 0` deletes knowledge instead of fixtures.
             report["entity_stubs_kept"].append({"id": nid, "label": label,
                                                 "unverified": True,
                                                 "reason": "attachment read failed — NOT deleted",
-                                                "error": unreadable_reason})
+                                                "error": f"{type(e).__name__}: {e}"})
             continue
-        still = sum(len(conn.get(b) or []) for b in WALK_BUCKETS)
+        if not conn.get("entity"):
+            # ⛔ AN EMPTY ENTITY IS NOT "NOTHING ATTACHED" (#15446 review, P0).
+            # `navigation.entityProfile` returns `{"entity": {}, "connected": {...all
+            # empty}}` whenever its walk found nothing — which it also does after
+            # `_resolve_root` swallows a failed per-branch query. So "gone" and "a
+            # degraded read" are the SAME payload, and every candidate here was put
+            # in the set by a walk that SUCCEEDED earlier, so presence cannot be
+            # confirmed. Nothing is deleted on an unconfirmed presence.
+            report["entity_stubs_kept"].append({"id": nid, "label": label,
+                                                "unverified": True,
+                                                "reason": "read returned no entity (gone, or a "
+                                                          "degraded read) — NOT deleted"})
+            continue
+        # Every bucket the server returned, NOT a hardcoded subset: a ninth bucket
+        # product-side must never silently read as "zero attachments".
+        still = sum(len(v or []) for v in (conn.get("connected") or {}).values())
         if still:
             report["entity_stubs_kept"].append({"id": nid, "label": label,
                                                "attached": still})
@@ -316,11 +338,15 @@ def main() -> int:
     # read FAILED does — retirement is then incomplete, not clean.
     failed = [r for group in ("sessions", "operators", "entity_stubs_removed", "entity_stubs_kept")
               for r in report[group]
-              if r.get("error") or r.get("outcome") == "unconfirmed"]
+              if r.get("error") or r.get("unverified") or r.get("outcome") == "unconfirmed"]
     if gather_failures:
         failed.append({"error": f"{len(gather_failures)} Point(s) could not be read, so "
                                 f"their operators could not be enumerated"})
-    return 0 if (not args.apply or not failed) else 1
+    # ⛔ A DRY RUN IS THE MODE AN OPERATOR IS TOLD TO RUN FIRST: a plan built on an
+    # unenumerable set (or on a stub whose presence could not be confirmed) is not a
+    # clean plan, so `--apply` is not what decides whether it passes (#15446 review,
+    # P2 — this read `not args.apply or not failed`, so a dry run always exited 0).
+    return 0 if not failed else 1
 
 
 if __name__ == "__main__":

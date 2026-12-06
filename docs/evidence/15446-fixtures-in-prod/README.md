@@ -16,9 +16,10 @@ written by an **ad-hoc capture probe run outside pytest**, from this box, with t
 production team credential — the `det-*`/`ctrl-*` corpus is the A/B from `#15428` ("invented
 subjects" vs "real subjects"), posted 33 minutes and 25 minutes after that issue's measurements.
 The pytest path was already isolated; the *probe* path was not. 20 sessions, 35 Points, 8
-operators and 8 synthetic entity stubs (6 confirmed deleted; the last 2 were KEPT at retirement
-time — see §4 for what the artifact does and does not support) were retired; one session row was
-left unretired, and §4 records why that was a bad census datum rather than an impossible row.
+operators and 8 synthetic entity stubs (6 report `deleted: true`; the last 2 were KEPT at
+retirement time — see §4 for what the artifact does and does not support) were retired; one session
+row was left unretired, and §4 records why that was a bad census datum rather than an impossible
+row.
 
 ## 1. The writer, with its call chain
 
@@ -144,8 +145,12 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | turns | 38 | **2** |
 | extracted points (record detail) | 37 | **34 ids re-read: 0 resolve** |
 | operators minted between fixture Points | **8** | **8 named; re-read: 0 resolve** |
-| synthetic / fixture-invented entity stubs | **8** | **6 deleted + 2 named; re-read: 0 resolve** |
+| synthetic / fixture-invented entity stubs | **8** | **6 report `deleted` + 2 kept; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
+
+⛔ The operator and stub `before` counts are the **report's** population, gathered from the 19
+readable record rows (the `record_absent` row contributes no Points to walk, so no neighbourhood),
+and a ninth removal — the Zenworth mitigation — happened outside the report and is not in them.
 
 ⛔ **Every `after` cell above is a READING, and the first version of this table was not.** The
 before-population is enumerated from the graph, and retirement is what empties that graph — so an
@@ -157,18 +162,23 @@ record about all 20 ids whether or not their Sources still exist. Two more colum
 defect and are named here rather than quietly fixed:
 
 * **Points.** `graph.fixture_points` still sums over the structure retirement empties, so its `0`
-  is arithmetic. The **34 Point ids** the before-census committed are re-read one by one
-  (`points_recheck` in `population-after.json`): **0 resolve**. (The server's own `extracted`
-  counter said 37; the id lists only ever carried 34, and this file reports the ids it can name.)
+  is arithmetic. The **34 distinct Point ids** the before-census committed are re-read one by one
+  (`points_recheck` in `population-after.json`): **0 resolve**. (Its `points` lists hold **37
+  entries over 34 distinct ids** — three ids appear under two sessions — so the gap from the
+  server's `extracted: 37` counter is duplication, not three Points the census could not name.)
 * **Operators and stubs.** `--verify-retirement retirement.json` re-reads every id the report
-  names: **8 operators, 6 deleted stubs and 2 kept stubs named — 0 of 16 resolve.**
+  names: **8 operators, 6 deleted stubs and 2 kept stubs named — 0 of 16 resolve.** ⛔ Those 8 and 8
+  are the report's population, gathered from the **19 readable** rows: a row the census could not
+  read contributes nothing to the gather, so this is the readable subset, not a proof that no
+  fixture neighbourhood existed elsewhere. A ninth removal (the Zenworth mitigation) is documented
+  below as having happened outside the report; it is **not** in these counts.
 
 **Both controls are drawn from OUTSIDE the fixture population** — a `session:` Source the census did
 not classify as a fixture, and a Point attached to it — so a fully-retired population does not
 starve them. (An earlier version took the control from a surviving fixture row, which made a
-*clean* result report `verifiable: false` and exit 2 while an incomplete one passed.) A control that
-is available and does not resolve makes the run exit 2 as **unverifiable**; `verifiable: false`
-because no control could be drawn is reported as such and is not a failure.
+*clean* result report `verifiable: false` while an incomplete one passed.) A control is **required**
+wherever a leg claims to verify: if none resolves, the run exits 2 as **unverifiable** — an absent
+control is a failed gate, never a pass.
 
 Re-measured read-only (no `--apply`); the timestamp and every count are in
 `population-after.json:measured_at_utc`:
@@ -198,13 +208,16 @@ recorded `deleted: true` at delete time and none of the 8 ids resolves on a re-r
 mitigation (`1a24bfb78dc-…`, "[MITIGATION] … Zenworth production deployment") was removed through
 the same door **after** the points were gone, and is therefore **not in `retirement.json`'s operator
 list** — this file records it as a removal that happened outside the committed report, not as one
-the report supports. Entity stubs were deleted only when nothing remained attached: **6 were
-deleted in the first pass and the two `Stripe*` stubs were KEPT with `attached: 1`** — that is the
-committed report's own verdict, and **no committed artifact records their later removal.** They do
-not resolve on the re-read, but per the caveat below that is not evidence of absence, so the table
-says `2 named` and not `2 deleted`. (An earlier version of this paragraph asserted a second pass;
-the artifact does not support it, and the mitigation above is treated as unrecorded for exactly
-the same reason.)
+the report supports. Entity stubs were deleted only when nothing remained attached: **6 carry `deleted: true`
+and the two `Stripe*` stubs were KEPT with `attached: 1`** — that is what `retirement.json` records,
+but ⛔ **it is not a server confirmation**: the file was produced by the driver this PR supersedes,
+whose stub rows wrote `deleted: true` as a **literal** after issuing the calls (the fixed driver
+reads the server's own `deleted`/`found` instead). So for those 6 the report is a claim, not
+proof — the only counter-evidence is the re-read, which per the caveat below has no `:Object`
+control. **No committed artifact records a later removal of the two `Stripe*` stubs**, so the table
+says `2 named`, not `2 deleted`. (An earlier version of this paragraph asserted a second pass; the
+artifact does not support it, and the mitigation above is treated as unrecorded for exactly the
+same reason.)
 
 ⛔ **The scope of that re-read, exactly.** The controls are a live `:Session` and a live `:Point`
 (both resolved), so the door is proven to answer for those two kinds. It has **no live `:Object`
@@ -228,17 +241,25 @@ What the artifacts show:
   pre-fix `_get` collapsed every non-404 error into `absent`. A collapse is not a 404, so
   "the row is gone" was never a reading.
 * A fresh read disagrees with it: the same id answers **`200`, 2 turns** (`population-after.json`).
-* `explore_connections` — a graph-only walk (`sdk.explore_connections` → `navigation.entityProfile`)
-  — **resolves this id** (it is this run's control), so a `:Session` node with this id is in the
-  graph as well. "The cache does not hold them" does not hold; the §4 table's graph cell counts
-  `session:<id>` **Sources**, which is why the surviving node is invisible to it.
+* The same file walks that id through `explore_connections` explicitly
+  (`residual_cache_reads`): **`cache_resolves: true`** — a `:Session` node with this id is still in
+  the graph. "The cache does not hold them" does not hold; the §4 table's graph cell counts
+  `session:<id>` **Sources**, which is why a surviving node is invisible to it. That walk is a
+  *measurement of this row*, not an inference from the run's control: the controls are drawn from
+  outside the fixture population, so this id is deliberately **not** one — an earlier draft of this
+  paragraph cited it as the control and was wrong.
 
-So the state is: its **extracted Point** and its **Source stub** were retired by the
-Points-by-id branch, and the **row and its two turn Points remain** — in the record *and* in the
-cache. Nothing was forced in this lane either: retiring it means a destructive `DELETE` against the
-production tenant, and this evidence lane does not perform production writes to a row whose
-classification it cannot re-derive independently. The cause is recorded here so the next lane can
-retire it deliberately instead of concluding it is impossible: the driver now (a) records
+So the state is: the **row and its two turn Points remain** — in the record *and* in the cache,
+with no connections left (`residual_cache_reads` shows every bucket at 0). **What happened to its
+`pt_e8ecc85a…` Point and its `:Source` stub is not in any committed artifact:** the before-census
+row for this id carries no `points` key (it was written by the collapsed-`absent` path), so the
+Points-by-id branch iterated an empty list, and `retirement.json` contains no `deleted_point` for
+it. An earlier draft asserted those two "were retired successfully"; the artifact does not support
+that, so it is retracted rather than repeated — the same class as the two other unrecorded
+removals below. Nothing was forced in this lane either: retiring it means a destructive `DELETE`
+against the production tenant, and this evidence lane does not perform production writes to a row
+whose classification it cannot re-derive independently. The cause is recorded here so the next lane
+can retire it deliberately instead of concluding it is impossible: the driver now (a) records
 `unreadable` separately from `absent`, and (b) fails closed, so a row can no longer be skipped
 because its census read failed.
 
@@ -250,12 +271,19 @@ the collapsed error, and a re-read today returns the row.
 
 Every one of the 20 captures came back `extraction: {"status": "stored-and-processed",
 "extractor": "v2", "outcome_known": true}` — i.e. the extraction LLM pass **ran** on all of them
-(not merely stored), and each extracted Point carries an embedding. So both the extraction model
-calls and the embed meter were charged for fixture text. Units: **20 captures / 38 turns / 37
-extracted points / 8 operators**. The tenant key exposes no usage endpoint
-(`/v1/usage` is not on the surface; only `/v1/billing/*`), so the token/dollar figure is not
-readable from this box — the count above is the charge's shape, and the graph quota is what the
-account reports (`points.used` 2,293 of 100,000,000 at the after-read).
+(not merely stored), so the extraction model calls were charged for fixture text. Units: **20
+captures / 38 turns / 37 extracted-point ids / 8 operators**.
+
+⛔ **Two claims the committed artifacts do not carry, stated so they are not read as measured:**
+
+* **Embeddings.** This file cannot show that each extracted Point was embedded — the census records
+  `extraction.{status, extractor, outcome_known}` and nothing else. Whether the embed meter was hit
+  is therefore **not established here**.
+* **The quota figure.** An earlier draft quoted `points.used` 2,293 of 100,000,000 "at the
+  after-read"; that number appears in **none** of the committed JSON files and the census records
+  no quota field, so it is withdrawn. What is supported is that the captures were billed for
+  extraction (above) and that the tenant key exposes no usage endpoint (`/v1/usage` is not on the
+  surface; only `/v1/billing/*`), so a token/dollar figure is not readable from this box.
 
 ## 6. What this evidence does not claim
 

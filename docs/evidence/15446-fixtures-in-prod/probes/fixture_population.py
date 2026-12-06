@@ -176,7 +176,13 @@ def _ids_from_census(path: str) -> list[str]:
 
 
 def _classify(session: dict) -> list[str]:
-    """Which legs matched — printed, so the classification is auditable."""
+    """Which legs matched — printed, so the classification is auditable.
+
+    ⛔ EXACTLY the two legs this file defines (module docstring). `machine_id` is
+    client-claimed (#2599), so a third "any non-sha256 machine_id" leg counted a
+    legitimate producer that sends a hostname as a fixture row — notably in the
+    `GET /v1/sessions` window cell, which is built from this (#15446 review, P2).
+    """
     legs = []
     if session.get("machine_id") in SYNTHETIC_MACHINE_IDS:
         legs.append(f"machine_id={session['machine_id']}")
@@ -185,9 +191,6 @@ def _classify(session: dict) -> list[str]:
         if sid.startswith(p):
             legs.append(f"id-prefix={p}")
             break
-    if session.get("machine_id") and not _HEX64.match(str(session["machine_id"])) \
-            and session["machine_id"] not in SYNTHETIC_MACHINE_IDS:
-        legs.append(f"machine_id-nonhash={session['machine_id']}")
     return legs
 
 
@@ -281,8 +284,9 @@ def main() -> int:
             for p in ((conn or {}).get("connected") or {}).get("points") or []:
                 if p.get("id"):
                     return sid, p["id"], None
-            return sid, None, None
-        return None, None, "no non-fixture Source resolved, so no control could be drawn"
+            # Keep looking: the FIRST live Source having no Points does not mean no
+            # candidate later has one (#15446 review, P1 — this used to `return`).
+        return None, None, "no non-fixture Source with an attached Point resolved"
 
     control_session, control_point, control_error = _control_ids()
     control_session_resolved = bool(control_session)
@@ -392,6 +396,23 @@ def main() -> int:
     census["in_record_not_in_graph"] = sorted(present_ids - graph_ids_now)
     census["in_graph_not_in_record"] = sorted(graph_ids_now - present_ids)
 
+    # ── the RESIDUAL rows, read through the CACHE door ─────────────────────
+    # The one row this evidence file is about is the one the record has and the
+    # graph's `session:` Source census does not. Saying "its `:Session` node is still
+    # in the graph" needs a measurement, not an inference from a control that (by
+    # design, now) comes from elsewhere. Each residual id is walked directly.
+    residual_cache_reads = []
+    for sid in sorted({r["id"] for r in record_rows if r.get("record") == "present"}
+                      - {r["session_id"] for r in graph_rows}):
+        try:
+            conn = _rpc("tortoise_explore_connections", {"node_id": sid, "hops": 1}, key) or {}
+            residual_cache_reads.append({"id": sid, "cache_resolves": bool(conn.get("entity")),
+                                         "connected": {k: len(v or []) for k, v in
+                                                       (conn.get("connected") or {}).items()}})
+        except SystemExit as e:
+            residual_cache_reads.append({"id": sid, "cache_resolves": None, "error": str(e)})
+
+
     # ── the RETIREMENT's own claims, re-read ──────────────────────────────
     # ⛔ `retirement.json` records what each delete RETURNED, which is not the
     # same as what survives (#15446 review, P1): the table's "operators 8 -> 0"
@@ -445,11 +466,14 @@ def main() -> int:
 
     census["retirement_verification"] = verification
     census["points_recheck"] = points_recheck
-    # The door is UNPROVEN only when a control was available and failed to resolve;
-    # "no control could be drawn" is reported as unverified, not as a failure, so a
-    # clean retirement cannot be blocked by the absence of a surviving row.
-    control_broken = (control_session and not control_session_resolved) or \
-                     (control_point is not None and not control_point_resolved)
+    census["residual_cache_reads"] = residual_cache_reads
+    # ⛔ A control is REQUIRED wherever a leg claims to verify something, and an
+    # absent control is a failed gate — not a pass. This used to exit 0 whenever
+    # `control_session` was None, so a broken MCP read as a clean retirement
+    # (#15446 review, P1). A control is now drawn from OUTSIDE the fixture
+    # population, so a clean run is not starved of one.
+    control_broken = ((bool(args.verify_retirement) and not control_session_resolved)
+                      or (bool(ids_from) and not control_point_resolved))
     points_unreadable = bool(points_recheck and points_recheck["unreadable"])
 
     text = json.dumps(census, indent=1, sort_keys=False)
