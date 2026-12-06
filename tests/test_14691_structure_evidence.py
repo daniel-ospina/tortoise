@@ -5404,8 +5404,9 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # regex accepts `\s*(?:[*{][^\]]*)?\]` — so they are graded by `covered == tokens`
     # below, not by this count; a spelling THE PARSER does not know still REDS here
     # (#15187 review P3: this comment said "NOT a property map or a length suffix" for
-    # three commits after the regex learned both, which reads as a protection this line
-    # does not give).
+    # several commits after the regex learned both — a count no reader should re-derive,
+    # because what matters is the stale claim, which read as a protection this line does
+    # not give).
     assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", values_blanked)) \
         == len(_TYPE_FILTER.findall(values_blanked)), (
             f"a type filter in `get_relationships`' query is spelled in a form "
