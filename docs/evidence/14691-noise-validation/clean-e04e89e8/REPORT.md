@@ -1,0 +1,278 @@
+---
+title: "#14691 T1–T5 — clean run on a fresh graph at e04e89e8"
+type: log
+domain: platform
+doc_status: live
+created: 2026-12-06
+subjects.team: epistemic-team
+aboutSubjects: Tortoise extraction graph, claim/Point dedup admission test
+aboutObjects: "#14691, #14592, #14606, noise-corpus.json, xv14691_e04e89e8"
+---
+
+# #14691 T1–T5 — clean run on a fresh graph at `e04e89e8`
+
+**Head measured:** `e04e89e8dcc8eb2449778b454cc53093f96490d8` (`origin/main` at run time). ⛔ This head is
+**inside the artifact** — `ingest-receipt.json` → `git_head`, written by `run_ingest.py::_git_head()`. It is
+not a prose claim corroborated by a graph label, which is the defect `clean-c70009db/REPORT.md` §6.1 recorded
+about itself.
+**Graph:** `xv14691_e04e89e8` on **this lane's own** FalkorDB (`fdb-lane-7c0096c605`, `db_uri`
+`127.0.0.1:16393/tortoise_test_matrix`, `graphs=0` at creation) — never the shared 6379 instance, never the
+dogfood/production tenant. **Disposable:** the container is released with `tools/test_lane.py down`; nothing
+in this run writes to a graph or a record the product uses.
+**Corpus:** the bundle's committed fixture `../corpus/noise-corpus.json`, unchanged — 6 documents,
+**5,280 chars**, ingested twice (pass 1, then pass 2 with a distinct `-replay` session id).
+**Model:** `deepseek-v4-flash` (the extraction default), one run per side.
+**Completeness:** **12 of 12 captures landed** — `passes[*].documents[*].ok` is `true` and
+`result.status` is `"ok"` on every row, 0 `WriteNotLandedError`, 0 retries, 0 truncated. Every count below has
+its own denominator; none is a lower bound.
+**Cost:** 46 LLM calls, **329,093 prompt + 46,071 completion tokens** (375,164 total), **$0.0325**, and
+`calls_without_cost` is **0 on all 46 calls** — the product priced its own extraction on this run (the
+`31a320e392` run recorded `cost_usd: 0.0` on all 47). ≈71× token amplification over the 5.3k-char corpus.
+**Wall clock:** first capture `2026-12-06T20:24:29Z`, last capture of pass 2 `2026-12-06T20:27:33Z` (3m04s).
+
+## 0. What this run is
+
+A repeat of the bundle's own procedure at a head **1 day 16 h newer** than `clean-c70009db/` (`c70009dbbb`,
+2026-12-04 22:08 -0500), on a graph created empty for it, so the acceptance bar this issue states — *five
+numbers on a fresh graph* — has a measurement at the head that includes `#15452`/`#15453` (the NAND write-door
+fix) and the tenant consolidation.
+
+`refuse_if_not_fresh` accepted the graph and would have refused a populated one; the receipt's own
+`empty_before` is `taxonomy {"Point": 0, "Event": 0, "Subject": 0, "Object": 0, "Source": 0}`,
+`structure.total 0`, `operators 0`.
+
+## 1. The answer in one sentence
+
+**No — a second reading of the same six documents still builds a second model of their claims: the entity
+layer holds (Subject +0, Object +1, no duplicate names) and the relation layer does not grow at all
+(15 → 10 edges), but the Point layer grows 162 → 299 (+137, +85%), 31 of the 63 pass-2 receipt rows re-state a
+pass-1 Point, every event-kind Point is minted twice (40 → 80), no decision is minted as a decision-kind
+entity, and two of the six orphans and the single unsupported relation are names the extractor coined rather
+than words the business used.**
+
+## 2. The five, as numbers
+
+| # | test | target (from the issue) | measured | verdict |
+|---|---|---|---|---|
+| **T1** | duplicate multiplication | second ingestion adds ~**0** entities, ~**0** relations | `Point 162 → 299` (**+137**, +84.6 %) · `Event 13 → 25` (+12) · `Subject 10 → 10` (**+0**) · `Object 14 → 15` (**+1**) · `Source 6 → 12` (+6, one per re-upload) · `structure 132 → 247` (+115) · `operators 30 → 52` (+22) · **relations 15 → 10 (−5)**. **31 of 63** pass-2 receipt rows restate a pass-1 Point (49.2 %); pass-2 dedup verdicts `new` **54**, `content_hash_hit` **9**, `merges` **0**. Event-kind Points **40 → 80** — exactly double. | **FAIL** |
+| **T2** | same fact, two wordings | **+0 entities, +1 source link** | entity delta across the doc-06 ingest = `Object 0 + Subject 0` = **0** ✅ · source rows `5 → 6` = **+1** (⛔ the point→Source *link* itself is ungraded — D7) · **goal resolution: `shared` ids = `[]`** — doc-03 emits **1** goal point, doc-06 emits **4** candidates, none reuses a doc-03 id ❌. doc-06's own ingest added `Point +26`, `Event +2`. | **FAIL** |
+| **T3** | orphan share | low, **every orphan explainable** as standalone | orphan share **6 of 24 = 25 %** — the *majority* conjunct **passes** (75 % carry a written entity→entity edge) · traceability conjunct **fails on 2 of 6**: `cold-chain below 4 degrees rule` (best **0.75**, doc-02) and `chilled-goods operation` (**0.667**, doc-02). The other four clear the 0.8 band exactly or near-exactly (`temperature log`, `cold chain`, `food safety auditor`, `the ColdPath cold-chain audit`). | **FAIL** |
+| **T4** | type collapse | decisions as the decision/event type, roles as Subjects, documents as Sources | flat distribution **non-degenerate** (`Point 299 · Event 25 · Subject 10 · Object 15 · Source 12`) ✅ · documents leg **6/6** ingested documents carry a Source, `sources_with_points` 12 ✅ · roles leg **4** Subject-layer role entities (`Sales Lead`, `Finance Director`, `Operations Lead`, `food safety auditor`) ✅ · **decision leg: `decision_entities: []`** — **3** decisions are *stated* ("Decision: we choose ColdPath…", "Decision: we revert to NordicFreight…") and all land as `statement` Points; **no `core:decision` entity is minted**. **8** distinct kinds used. | **FAIL** |
+| **T5** | invented connections | every sampled relation stated or directly implied | **25 relations sampled** (all 15 pass-1 + all 10 pass-2), **24 supported** — **14 verbatim, 10 paraphrase**, **1 `none`**: `renegotiation with NordicFreight --ownedBy--> Marta Reyes` (source name best overlap **0.50**). ⛔ **The edge itself is stated verbatim in doc-05**: *"Marta Reyes owns renegotiating with NordicFreight."* — see §7. Predicate histogram `ownedBy` 13 · `related` 7 · `dependsOn` 3 · `managedBy` 1 · `IMPL` 1. | **FAIL** |
+
+**Five FAIL. The capstone's closing condition is not met.** Two of the five (T3, T5) fail on the measurement's
+own band while the relation/referent **is** in the text — §5 and §7 say exactly which, and neither is
+reported as an invented edge.
+
+## 3. T1 — the noise test, and the three mechanisms behind it
+
+`RULE_T1` = 0 new Objects, 0 new Subjects, 0 same-name entities, and no pass-2 Point re-stating a pass-1
+Point. **Two conjuncts fail**: Object **+1** and **31 restatements**.
+
+What grew, and what did not:
+
+| axis | pass 1 | pass 2 | delta |
+|---|---|---|---|
+| `Point` | 162 | 299 | **+137** |
+| `Event` | 13 | 25 | +12 |
+| `Subject` | 10 | 10 | **0** |
+| `Object` | 14 | 15 | **+1** |
+| `Source` | 6 | 12 | +6 (one per re-uploaded document — expected) |
+| `structure.total` | 132 | 247 | +115 |
+| `operators` | 30 | 52 | +22 |
+| relations written | 15 | 10 | **−5** |
+
+The two layers behave differently, and the difference is the finding: **entity identity holds; the claim layer
+does not.** The `+1` Object is **one genuinely new entity**, `renegotiation with NordicFreight`
+(`core:workItem`, created `20:27:31` — pass 2) — not a second copy of an existing one. ⚠️ The graph also holds
+**two** `core:goal` entities, and **both were created in pass 1** (`restaurant account growth goal` by doc-03
+at `20:25:10`, `the 40 restaurant accounts by December growth goal` by **doc-05** at `20:25:44`, which restates
+the goal in words — *"The goal of 40 restaurant accounts by December stands"*). That is why T2's doc-06-window
+entity delta is 0: the duplication is a T2-class defect **inside pass 1**, not T1's +1.
+
+Three mechanisms, each measured in this run:
+
+1. **The dedup path runs and then writes anyway.** Of pass-2's 63 receipt rows, **54 carry `dedup: "new"`** (not
+   recognised at all) and **9 carry `content_hash_hit`** — recognised as a duplicate **and created
+   regardless**. `merges: 0`, `deletions: 0` for every document in both passes. This is an **admission-test
+   failure**, not a missing producer: the identity that would merge exists and is bypassed.
+2. **The lookup that would find the prior did not run.** All **12** captures carry an `S3 identity partial`
+   warning; **11 report a non-zero unchecked count** (pass-2 doc-06 carries the sibling sentence — *"part of the
+   lookup did not run … but every candidate's own query ran"*, i.e. zero unchecked there). Counted per capture:
+   **37 of 115** pass-1 candidates went unchecked, **37 of 98** pass-2 (doc-06's denominator is not
+   recoverable — the envelope does not carry `result.identity`). The stated cause is unchanged since
+   `remeasure-0187bd5791/`: `stats.search_queries` is **exactly 15 in all 12 captures** — the `max_queries`
+   ceiling — and the legs are iterated `object → event → point`, so the dedup leg only ever gets the
+   remainder.
+3. **Event-kind Points re-mint in lockstep.** `points_by_kind.event` **40 → 80**, exactly double. A re-reading
+   of the same sentence mints the same event again; that is the cleanest single witness of the defect.
+
+⛔ **D8 still stands, unreconciled:** the receipt's `stats.points` sums to **65** (pass 1) and **58** (pass 2),
+the receipt's `points[]` rows number **63** (pass 2), and the graph's taxonomy delta is **137** with
+`pointkinds` `statement +75 / event +40`. Four quantities, one window. The restatement share is computed over
+the population `RULE_T1` names (the receipt's rows) and is stated with its denominator for that reason.
+
+## 4. T2 — the goal resolves to nothing, and the entity leg is clean
+
+The two wordings are byte-identical to the fixture's `wording_a`/`wording_b` (overlap **1.0** each against
+doc-03/doc-06; **0.24** against each other). doc-06 restates the fact as **words** — *"forty restaurant
+accounts … eighteen today … twenty-two are outstanding"* — against doc-03's **numerals** — *"40 … 18 … 22"*.
+
+- The **entity leg passes**: doc-06's ingest added `Object 0` and `Subject 0` (Event excluded by the rule).
+- The **resolution leg fails**: doc-03 produced **1** goal point, doc-06 produced **4** candidates, and the
+  shared-id set is **empty**. Every one of doc-06's four ids is unresolved in doc-03.
+- The retrieval probe returns the **pass-2 duplicate above the original**: *"What is the goal of restaurant
+  accounts?"* ranks `doc-06` first and `doc-03-replay` fourth; *"How many restaurant accounts…"* ranks
+  `doc-03-replay` first.
+
+**Classification: admission-test failure at the retrieval layer.** There is no shared content token for the
+numbers (`40` vs `forty`), so the near-duplicate leg is never handed a candidate to fold. The merge machinery
+itself exists (mechanism 1 above shows it firing). Named gap — the rule's "carrying two sources" leg is **not
+graded** (D7: the `sources` door answers per-Source point counts, not point→Source links).
+
+## 5. T3 — the share passes; the naming band does not
+
+Population: the **24** entities the typed full scan resolves (of a graph holding **15 Objects + 10 Subjects**,
+25 entities; `coverage.unresolved` is `object 1, subject 0, event 25`). Orphan = no entity→entity edge in
+either pass's `relation_write`.
+
+| orphan | kind | name traceability | why it is standalone |
+|---|---|---|---|
+| `temperature log` | `core:standard` | **exact** (doc-02/03/04) | a rule object with no declared containment parent |
+| `cold chain` | `core:standard` | **exact** (doc-02/03/06) | idem |
+| `food safety auditor` | `core:role` | **exact** (doc-02) | a role with no team/holder edge minted |
+| `the ColdPath cold-chain audit` | `core:review` | **1.0 near-match** (doc-05; no exact span) | an event-like review with no `hasPart` |
+| `cold-chain below 4 degrees rule` | `core:standard` | **0.75** (doc-02: *"The cold chain must stay below 4 degrees Celsius"*) | re-wording; the words are in the text, `rule` is the extractor's |
+| `chilled-goods operation` | `core:workflow` | **0.667** (doc-02: *"…on chilled goods?"*) | generalised into a workflow noun the corpus never uses |
+
+⛔ **Read this as a NAME finding, not as invention.** At T5's 0.6 naming band both rows clear it (0.75 and
+0.667); at T1's 0.80 restatement band — the band `RULE_T3` borrows — they do not. The same asymmetry the two
+earlier clean runs recorded, on different names.
+
+**The substantive defect T3 exposes is the missing producer, not the band:** 5 of the 6 orphans are
+description-like kinds (`core:standard` ×3, `core:workflow`, `core:review`) for which the extractor emits
+*claims about* the entity and never an entity→entity edge. They are mentioned (their door `points` count is
+1–14) and structurally isolated (`operators/documents/events/subjects/objects/sessions` all **0**). The
+`orphans_by_door` answer is **0 of 24**, and it does not refute this: it counts a Point *mention* as a
+connection, which is the instrument defect the previous report retired (§4 there).
+
+## 6. T4 — the structure is used; the decision is not structured
+
+Three of four legs pass (flat distribution non-degenerate, documents 6/6, roles 4 Subject-layer entities).
+The **decision leg fails**: `decisions_stated: 3`, `decision_point_kinds: ["statement"]`,
+`decision_entities: []`. The corpus says *"Decision: we choose ColdPath Logistics as our delivery partner"* and *"Decision: we revert to
+NordicFreight as our delivery partner and we stop using ColdPath Logistics"* — both land as `statement`
+Points, and no `core:decision` node exists anywhere in the graph. `entity_kinds_seen` is 8 kinds and
+`core:decision` is not one of them.
+
+**Classification: wrong kind / missing producer for the decision entity** — the decision is narrated, not
+structured. This is not a regression of one commit: across the **five** committed samples T4 reads
+**PASS, PASS, FAIL, PASS, FAIL**, and the three passes each rest on a *single* `core:decision` mint that the
+next run did not repeat. T4 is **unstable**, not trending — one model proposal either appears or does not.
+
+## 7. T5 — 24 supported, 1 flagged, and that one is stated in the text
+
+Sampling rule: every relation either pass's write receipt says it wrote — 15 + 10. Tiers: **14 verbatim**
+(both endpoint names in one document), **10 paraphrase** (an endpoint is the extractor's own re-wording at
+≥ 0.6), **1 `none`**.
+
+That one row is `renegotiation with NordicFreight --ownedBy--> Marta Reyes` (pass 2, `structural`,
+`src_kind core:workItem`). doc-05 states it: **"Marta Reyes owns renegotiating with NordicFreight."**
+The band scores it 0.50 only because it has **no stemming**: `renegotiation` and `renegotiating` are
+different tokens, so `{renegotiation, nordicfreight} ∩ {renegotiating, nordicfreight, …}` = 1 of 2.
+
+**Classification: instrument band (morphological), NOT an invented connection.** ⛔ Stated plainly because
+the opposite reading is available and wrong: on this sample the extractor invented **0** edges. What the row
+*does* expose is the naming defect T3 also finds — the extractor coins a noun (`renegotiation`, `… rule`,
+`… operation`) where the business used a verb or a phrase, and a token band cannot see the inflection. The
+practical consequence is the one T6 measured: **a renamed entity is not addressable by the name the business
+uses**.
+
+## 8. A cross-cutting mechanism this run measures: the wrong-kind resolution, vetoed, then held
+
+**57 hold/veto warning lines across 12 captures**, in **four** shapes (the report counts lines, and the
+`NAND refused by the cross-arm veto (#14983)` family is excluded from that total): **14**
+`resolution … VETOED (kind_conflict)` · **21** `entity … identity UNRESOLVED` · **15**
+`operator endpoint HELD not minted (#10997 S3 HOLD)` · **7** `S3 HOLD (#11653)`. The table's
+"held-entity warnings" column is the second class;
+
+- `resolution '<name>' → <id> VETOED (kind_conflict)` — the identity door proposes an id of the **wrong
+  kind**. Measured: pass-2 doc-05 resolves the **organization** names `ColdPath Logistics` → `1a24d08b065`
+  and `NordicFreight` → `1a24d08b073`, both of which are **`core:agreement`** nodes (`the ColdPath delivery
+  partnership`, `the NordicFreight delivery partnership`). Same shape in pass 2 for `cold chain temperature
+  rule` → a **`core:standard`** id (`cold-chain below 4 degrees rule`) and `temperature log requirement` →
+  also a `core:standard` id (`temperature log`).
+- `entity '<name>' — identity UNRESOLVED (vetoed): HELD, not created` — the consequence. The veto is
+  **correct** (merging an organization into an agreement would corrupt the graph), and the cost is the link:
+  the restated claim can no longer attach to the entity that already exists, and its carriers have the
+  reference stripped (`stats.held_entity_refs_stripped`).
+
+Magnitude, per run, same corpus | `kind_conflict` vetoes | held-entity warnings | `stats.held` | `held_entities` | refs stripped |
+|---|---|---|---|---|---|
+| `31a320e392` (bundle root) | 8 | 14 | 11 | 8 | 20 |
+| `c70009dbbb` (clean) | 9 | 16 | 11 | 10 | 39 |
+| **`e04e89e8` (this run)** | **14** | **21** | **18** | **14** | **44** |
+
+So the mechanism is **not new at this head** — it is present, and larger, in every committed run. It is a
+**contributor** to T1's Point growth (a restatement that cannot attach still becomes a new Point) and to T3's
+orphans (the hold strips the structural references). It is reported here as a measured mechanism, not as a
+cause attributed to any commit — §10.1 explains why no such attribution is available.
+
+Hold integrity is otherwise sound in this run: **0 S4 errors, 0 operator drops** (`held_entity_operators_dropped`
+is 0 on every capture), so the hold removed references and never silently deleted an operator.
+
+## 9. Door findings and gaps (recorded, never worked around)
+
+- **D1 — no supported door carries an edge's direction.** Unchanged; not needed for these five (T5 grades
+  endpoints, the predicate axis is D6).
+- **D2 — the typed full scan does not enumerate Events** (`coverage.unresolved.event = 25` of 25). T1's Event
+  counts therefore come from the graph's own taxonomy, and no Event can be an orphan under T3's population.
+- **D3 — the bare kind still zeroes.** Unchanged from the earlier bundles.
+- **D6 — the predicate axis is not graded** (prose vs ontology names). Reported: 0 of 25 sampled rows carry
+  their predicate's wording in a co-stated document.
+- **D7 — "one thing, two sources" cannot be asked.** The `sources` door answers per-Source point counts, not
+  point→Source links. T2's second target is therefore ungraded, not passed.
+- **D8 — four Point totals for one window** (§3). Unreconciled.
+- **NEW · the decision has no door.** Nothing in `graph_overview` / `search_knowledge` / `get_entity` /
+  `explore_connections` answers *"what was decided, and why"* for a decision that is not a `core:decision`
+  entity — which is every decision in this graph. The 3 decision sentences are findable as text and carry no
+  structure. Recorded as a gap; ⛔ not filed as a new issue (this issue's own instruction).
+
+## 10. What this does NOT establish
+
+1. **Anything attributable to a commit.** One run per side, and the same six documents produce
+   `Point 134 / 125 / 140 / 150 / 162` on a *first* ingestion across the five committed samples. Extraction
+   variance is large, T4 flips on a single mint, and T5 flips on a single sampled row. **No difference in this
+   report is attributed to `#15452`/`#15453`, the consolidation, or any other change** — the run measures the
+   head, it does not compare heads.
+2. **That T5's 0-invented result generalises.** 25 rows, one graph, one run.
+3. **Behaviour or cost on a production-sized graph.** This graph holds 299 Points at the end.
+4. **The point-leg budget alternative.** `queries_run` hits the ceiling (15) in all 12 captures; budgeting the
+   point leg first is a product trade (it starves object/event recall) and is not measured here.
+5. **The split between the two stated causes of the un-run identity lookup** (§3.2): the shared budget and
+   S4-added candidates having no derived query. This run sizes the first (15 in every capture) and does not
+   join either to the 37/37.
+
+## 11. Reproducing
+
+Same recipe as the bundle root, `clean-c70009db/REPORT.md` §7, with both overrides:
+
+```bash
+uri="$(uv run python tools/test_lane.py uri)" || exit 1
+eval "$uri"                                       # sets TORTOISE_DB_URI
+export TORTOISE_GRAPH='xv14691_e04e89e8'          # a NEW empty graph
+export TORTOISE_OUT="$(git rev-parse --show-toplevel)/docs/evidence/14691-noise-validation/clean-e04e89e8/out"
+export DEEPSEEK_API_KEY='…'                       # ingest only
+B=docs/evidence/14691-noise-validation
+./$B/run.sh "$B/run_ingest.py"      # 12 captures, 46 calls, $0.0325
+./$B/run.sh "$B/run_readback.py"    # no model call
+./$B/run.sh "$B/score_t1_t5.py"     # no graph, no network
+```
+
+`run_readback.py` refuses when the receipt names a different graph **or db**, and `score_t1_t5.py` refuses when
+`readback.json` and `ingest-receipt.json` disagree — both arms verified in `clean-c70009db/REPORT.md` §7.
+⛔ `readback.json` carries `probe_sha256`; if `run_readback.py` is edited, regenerate it in the same commit.
+
+⚠️ `tests/test_14691_noise_evidence.py` pins the **bundle root's** artifacts and report (the `31a320e392` run).
+It does not read this directory, so its green is evidence about that run and **not** about any number above.
+Every figure here is checked against the artifacts in §2 and nowhere else.
