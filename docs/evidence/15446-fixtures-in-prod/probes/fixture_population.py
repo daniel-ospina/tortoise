@@ -502,9 +502,19 @@ def main() -> int:
                 conn = _rpc("tortoise_explore_connections", {"node_id": nid, "hops": 1}, key)
                 entity = (conn or {}).get("entity") or {}
                 connected = (conn or {}).get("connected") or {}
+                # ⛔ THIRD LEG, SAME ROOT (rounds 9, 10, 11). `explore_connections` is
+                # `_safe`-wrapped, so a failed read arrives as the PAYLOAD
+                # `{"error": ...}` — no `entity`, hence indistinguishable from a
+                # genuine absence, and §4 cites these very rows as the retirement's
+                # after-cells ("8 named; re-read: 0 resolve"). The door giving NO
+                # reading must not read as the door giving a zero (§7952).
+                _kind = None if entity else ("error" if (conn or {}).get("error")
+                                             else "not-hot" if (conn or {}).get("residency")
+                                             else "absent")
                 rows.append({
                     "id": nid, "label": label,
                     "resolves": bool(entity),
+                    "empty_kind": _kind,
                     # ⛔ An EMPTY `entity` is also what a degraded walk returns —
                     # `entityProfile` answers an empty shape when its walk found
                     # nothing, including after a swallowed branch failure (#15446
@@ -564,6 +574,15 @@ def main() -> int:
     residual_unreadable = any(
         r.get("cache_resolves") is None or r.get("empty_kind") not in (None, "absent")
         for r in residual_cache_reads)
+    # ⛔ ...and the SAME test on the retirement-verification rows. Three legs read the
+    # same `_safe` surface; a discriminator on two of them is not a fix, it is a
+    # pattern with a hole in it (#15446 review, rounds 9/10/11).
+    _reread_rows = []
+    if verification:
+        _reread_rows = ((verification.get("operators") or [])
+                        + (verification.get("entity_stubs_removed") or [])
+                        + (verification.get("entity_stubs_kept") or []))
+    reread_unreadable = any(r.get("empty_kind") not in (None, "absent") for r in _reread_rows)
 
     text = json.dumps(census, indent=1, sort_keys=False)
     if args.out:
@@ -582,7 +601,8 @@ def main() -> int:
     # An `unreadable` id is a door that did not answer, never a zero: it must not
     # be able to exit 0 and read as a clean census (#7952).
     return 0 if (g_["read_ok"] and not r_["unreadable_in_record"] and not control_broken
-                 and not points_unreadable and not residual_unreadable) else 2
+                 and not points_unreadable and not residual_unreadable
+                 and not reread_unreadable) else 2
 
 
 if __name__ == "__main__":
