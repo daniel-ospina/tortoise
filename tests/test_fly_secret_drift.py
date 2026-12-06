@@ -5390,8 +5390,10 @@ def test_the_route_b_landing_precondition_lives_where_the_operator_reads_it():
     ⛔ The requirement is NOT "do not land this before the unset", which is what this
     docstring and the sentence it pinned said until review round 3 — that reading is
     inverted. `main`'s duplicate pair is exit **2**, which NO bypass reaches
-    (`deploy-hosted.yml:743` gates RC=1 only), so the transition's own step 2 (a
-    release carrying `[env]`) cannot run until the duplicate is gone (#13923:
+    (`deploy-hosted.yml` gates RC=1 only — no ordinal is cited, because a line
+    number here drifts on any insertion above it, #15411), so the transition's
+    own step 2 (a release carrying `[env]`) cannot run until the duplicate is
+    gone (#13923:
     *"Steps 2-4 are blocked until the duplicate is removed"*). The landing is the
     precondition OF the transition; what must not be read as done is the exit-1
     state it lands in.
