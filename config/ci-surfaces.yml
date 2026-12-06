@@ -212,7 +212,7 @@ version: 1
 # `tests/test_install_cpu_torch_constraint_15284.py` (the pip-constraint drift gate's own suite,
 # and the `install-cpu-torch` merge block RUN rather than text-scraped) and took
 # `794.6 / 794.7` to `795.0 / 794.9`, +0.4 s. Both of those sit in BOTH pools here, so no set
-# difference on this tree can name either — the member above is the whole delta.
+# difference on this tree can name either — the two members above are the whole delta.
 # ⛔ `#15251`'s landing (`tests/test_15251_security_baseline.py`, added on `core`) is `main`'s own
 # delta, folded into this head by the merge — it sits in BOTH pools here, so it is in neither
 # direction above and it moves no bin. ⛔ A previous revision of this clause carried that landing's
