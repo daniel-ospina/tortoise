@@ -789,8 +789,8 @@ def _same_turn_route(acc: dict, a: dict, b: dict, edus: list[dict]) -> None:
     """``retrieval._same_fact``'s SAME-SOURCE-TURN route, applied to one PAIR.
 
     ⛔ Both quotes are the ones production COMMITS (``_stamp_quote``), not the
-    receipt's raw strings: ``_same_fact`` compares the committed hit
-    (``_same_fact``'s quote comparison), which the write path already rewrote to
+    receipt's raw strings: ``_same_fact`` compares the committed hit, which the
+    write path already rewrote to
     ``[:_MAX_QUOTE]``. On the sealed corpus the published counts are
     clamp-invariant (3 points carry a longer quote, none of them moves a
     counter), so a corpus-shaped pin cannot tell the two readings apart — this
