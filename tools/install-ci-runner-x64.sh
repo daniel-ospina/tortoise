@@ -1825,20 +1825,21 @@ fi
 # account must not fail, and must change NOTHING about it (a re-run is a repair, not a reset).
 ensure_service_user() {
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
-    # ⛔ `-U` ONLY FIXES THE CREATE PATH. An account minted by the PRE-FIX installer on a
-    # `USERGROUPS_ENAB no` host has a FOREIGN primary group: the later `chown svc:svc` fails with the runner already REGISTERED, so refuse before the download.
-    [ "$(id -gn "$SERVICE_USER" 2>/dev/null)" = "$SERVICE_USER" ] \
-      || die "service user '$SERVICE_USER' exists with primary group '$(id -gn "$SERVICE_USER" 2>/dev/null)', not '$SERVICE_USER' — the later chown -R svc:svc would fail AFTER config.sh registered the runner (a registered runner with no unit). Repair it and re-run: sudo groupadd $SERVICE_USER && sudo usermod -g $SERVICE_USER $SERVICE_USER" 3
+    # ⛔ THE PRECONDITION IS THE GROUP, NOT THE ACCOUNT'S PRIMARY GROUP: `chown svc:svc` needs a group
+    # of that name to EXIST (an account whose primary group is legitimately elsewhere is fine), and
+    # a refusal naming the wrong premise is a gate refusing a healthy box. GUARD (2): nothing attempted.
+    getent group "$SERVICE_USER" >/dev/null 2>&1 \
+      || die "service user '$SERVICE_USER' exists but the GROUP '$SERVICE_USER' does not — the later chown -R svc:svc would fail AFTER config.sh registered the runner (a registered runner with no unit). Repair it and re-run: sudo groupadd --system $SERVICE_USER"
     say "service user '$SERVICE_USER' already exists — reusing it (the account is not modified)"
   else
-    # `--system`: no ageing policy and not a login account. `--shell /usr/sbin/nologin`: nothing can log IN as it. `--create-home`: `useradd` wants a home to exist for the account, but the
-    # runner does NOT use it — the unit sets `ProtectHome=yes`, which makes /home empty and
-    # inaccessible inside the unit, so its own `Environment=HOME=` redirects HOME to a dir under
-    # the runner's `$rdir` (see `write_unit_dropin`). An earlier cut of this change claimed
-    # `ProtectHome=yes` "keeps every job inside" the created home; it does the opposite, and a
-    # reviewer measured it. The home here is for the ACCOUNT, not for the job.
-    # ⛔ `-U`: without it the account's GROUP comes from USERGROUPS_ENAB, so on a host that sets `no` the later `chown svc:svc` fails AFTER config.sh registered the runner — a registered runner with no unit, reported as exit 3.
-    sudo useradd --system -U --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
+    # `--system`: no ageing policy, not a login account. `--shell /usr/sbin/nologin`: nothing can log
+    # IN as it. `--create-home`: the home is for the ACCOUNT, not the job — `ProtectHome=yes` makes
+    # /home empty and inaccessible inside the unit, so the unit's own `Environment=HOME=` redirects
+    # HOME under the runner's `$rdir` (see `write_unit_dropin`).
+    # ⛔ `-g`, NOT `-U`: `-U` FAILS when a group of that name already exists ("group … exists - if you
+    # want to add this user to that group, use -g"), and the group is what `chown svc:svc` needs.
+    getent group "$SERVICE_USER" >/dev/null 2>&1 || sudo groupadd --system "$SERVICE_USER" || die "could not create the group '$SERVICE_USER' (groupadd failed) — nothing was registered" 3
+    sudo useradd --system -g "$SERVICE_USER" --create-home --shell /usr/sbin/nologin "$SERVICE_USER" \
       || die "could not create the service user '$SERVICE_USER' (useradd failed) — nothing was registered" 3
     say "created service user '$SERVICE_USER' (system account, shell /usr/sbin/nologin)"
   fi
@@ -1850,8 +1851,7 @@ ensure_service_user() {
 }
 
 # ⛔ `need gh` BEFORE the fallback read, on the non-dry path only: `resolve_labels`' `auto` branch asks
-# `fallback_engaged` first, and with `gh` absent its command-not-found text was captured as an
-# unreadable state — so a MISSING TOOL refused with exit 2 where the EXIT contract promises 3. A dry run keeps working with no gh (its label path short-circuits before any read).
+# `fallback_engaged` first, and `gh`'s absent command-not-found text was captured as an unreadable state — so a MISSING TOOL refused with exit 2 where the EXIT contract promises 3. A dry run keeps working with no gh (its label path short-circuits before any read).
 if [ "$DRY" != 1 ]; then need gh; fi
 # The account is created ONCE, before the per-instance loop (every instance runs as it, so it must exist before the first `chown`/`svc.sh install`), and a dry run creates NOTHING (B1).
 if [ "$DRY" != 1 ]; then ensure_service_user; fi
@@ -1864,7 +1864,7 @@ done
 # operator checking a staged rollout asks, and a plan printing only the download + unit path answers everything EXCEPT that. It also states what it will not do.
 if [ "$DRY" = 1 ]; then
   say "service user: $SERVICE_USER (login user: $LOGIN_USER)$( [ "$SERVICE_USER" = "$LOGIN_USER" ] && printf ' — SAME ACCOUNT (--allow-login-user): isolation is PARTIAL' )$(
-    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system -U --create-home --shell /usr/sbin/nologin (nothing is created)'; fi )"
+    if id -u "$SERVICE_USER" >/dev/null 2>&1; then printf ' — exists'; else printf ' — dry-run: would create it with useradd --system -g <the service user> --create-home --shell /usr/sbin/nologin, and groupadd --system for its group only if absent (nothing is created)'; fi )"
   if [ "$ALLOW_DOCKER" = 1 ]; then say "docker group: would add $SERVICE_USER to 'docker' — ROOT-EQUIVALENT, isolation PARTIAL"; fi
 fi
 

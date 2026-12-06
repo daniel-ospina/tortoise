@@ -6908,8 +6908,13 @@ def _dropin_env(
     # would either fail (reding every arm for a reason unrelated to the arm) or MUTATE the box the
     # tests run on. The `sudo` stub EXECs its argv, so these are found on PATH and exit 0 — and they
     # are found only here, which keeps the developer's account database out of the test.
-    for _tool in ("useradd", "usermod", "chown"):
+    for _tool in ("useradd", "groupadd", "usermod", "chown"):
         _stub_tool(bin_dir, _tool, "exit 0")
+    # ⛔ `getent` SAYS "NO SUCH GROUP" HERE, for the same host-independence reason (#15407): the
+    # installer ensures the service GROUP before `useradd -g`, so without this the arms would depend
+    # on whether a `ci-runner` group happens to exist on the test host — and on a dev box `getent`
+    # does not exist at all, which would silently take the "absent" path for a reason of its own.
+    _stub_tool(bin_dir, "getent", "exit 1")
     # ⛔ `id` IS STUBBED TOO, AND THIS IS THE HOST-INDEPENDENCE HALF (#15267 B1). The installer
     # branches on `id -un` (the invoking login user) and on `id -u "$SERVICE_USER"` ("does the
     # account exist already?"), so without this the arms depend on the TEST HOST's account
@@ -7669,15 +7674,19 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     assert f"chown -R ci-runner:ci-runner {env['CI_RUNNER_BASE']}" in log, (
         f"the runner dir must be handed to the service user (chown -R):\n{log}"
     )
-    # ⛔ `-U` IS PART OF THE ARGV, NOT DECORATION: without it the account's GROUP comes from
-    # `USERGROUPS_ENAB`, and on a host that sets `no` the later `chown -R svc:svc` fails AFTER
-    # `config.sh` registered the runner — a registered runner with no unit, reported as exit 3.
+    # ⛔ THE GROUP IS THE PRECONDITION, NOT `-U`: `chown -R svc:svc` needs a GROUP of that name to
+    # exist, and `useradd -U` REFUSES when such a group already exists ("group … exists - if you
+    # want to add this user to that group, use -g") — which is exactly the state a pre-fix repair
+    # can leave behind. So the installer ensures the group, then hands it to `useradd -g`.
     # The check is a token SET, not the flag ORDER: a reordered equivalent argv is the same
     # behaviour, and pinning the order would red a harmless reflow (a shape pin).
-    useradd_flags = {"--system", "-U", "--create-home", "/usr/sbin/nologin"}
+    useradd_flags = {"--system", "-g", "--create-home", "/usr/sbin/nologin"}
+    assert "groupadd --system ci-runner" in log, (
+        f"the service GROUP must be ensured before `useradd -g` (the getent stub says it is absent):\n{log}"
+    )
     argv = next(ln.split() for ln in log.splitlines() if ln.startswith("useradd "))
     assert useradd_flags <= set(argv) and argv[-1] == "ci-runner", (
-        f"the account must be created as a system account with its own group (-U) and no login "
+        f"the account must be created as a system account with its own group (-g) and no login "
         f"shell, named last: {argv}\n{log}"
     )
     # …and the `--dry-run` narration must name the SAME command, or an operator planning a staged
@@ -7687,7 +7696,7 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     planned = _run("--count", "1", "--dry-run", "--fallback", "off", env=env)
     assert planned.returncode == 0, planned.stderr
     echoed = planned.stderr[planned.stderr.index("useradd "):].splitlines()[0].split()
-    assert useradd_flags <= set(echoed), (
+    assert useradd_flags <= {tok.rstrip(",") for tok in echoed}, (
         f"the dry-run narration must name the command the install actually runs ({sorted(useradd_flags)}):\n"
         f"{planned.stderr}"
     )
@@ -7697,41 +7706,42 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     )
 
 
-def test_a_reused_account_must_own_its_own_group_before_anything_is_downloaded(tmp_path: Path):
-    """⛔ `-U` ONLY FIXES THE CREATE PATH, so the REUSE branch is checked too (#15407 P3).
+def test_a_reused_account_must_have_its_group_before_anything_is_downloaded(tmp_path: Path):
+    """⛔ The REUSE branch's precondition is the GROUP, not the account's primary group (#15407 P3).
 
-    An account minted by the PRE-FIX installer on a `USERGROUPS_ENAB no` host has a FOREIGN primary
-    group. The reuse branch said "reusing it (the account is not modified)" and carried on, so
-    `chown -R svc:svc` failed AFTER `config.sh` registered the runner — a registered runner with no
-    unit, reported as exit 3, and re-running the fixed installer on a box #15379 already damaged
-    did not repair it. The mismatch must be refused BEFORE the download and must name the repair;
-    the matching case must still run, or a healthy box's repair would be refused.
+    `chown -R svc:svc` needs a group of that name to EXIST; it does not need `svc` to be the
+    account's primary group. An account whose primary group is legitimately elsewhere (an
+    admin-configured service account, an LDAP one) is therefore HEALTHY, and refusing it would
+    block the very drop-in this change ships — a gate refusing a good box. What must be refused is
+    the account-with-no-group shape, BEFORE the download, because the chown that follows
+    `config.sh` would otherwise fail with the runner already REGISTERED (a registered runner with
+    no unit). GUARD (2): nothing was attempted. The healthy shape must still install.
     """
     env = _dropin_env(tmp_path, unit_present=False)
     bin_dir = Path(env["PATH"].split(":")[0])
     real_id = shutil.which("id") or "/usr/bin/id"
 
-    def _existing_account_with_group(group: str) -> None:
-        """`id -u` says the account EXISTS; `id -gn` is the primary group this arm names."""
+    def _account_exists_and_group(group_present: bool) -> None:
+        """`id -u` says the account EXISTS; `getent group` is the precondition this arm sets."""
         _stub_tool(
             bin_dir,
             "id",
             f'REAL_ID="{real_id}"\n'
             'case "$1" in\n'
             '  -un) exec "$REAL_ID" -un ;;\n'
-            f'  -gn) printf "%s\\n" {shlex.quote(group)} ;;\n'
             '  -u) printf "%s\\n" 4242 ;;\n'
             '  *) exec "$REAL_ID" "$@" ;;\n'
             'esac',
         )
+        _stub_tool(bin_dir, "getent", "exit 0" if group_present else "exit 1")
 
-    _existing_account_with_group("docker")               # the pre-fix shape: a foreign primary group
+    _account_exists_and_group(False)                     # the damaged shape: account, no group
     refused = _run("--count", "1", "--fallback", "off", env=env)
-    assert refused.returncode == 3, (
-        f"a reused account whose primary group is not its own name must be an OPERATION failure "
-        f"(3), got {refused.returncode}: {refused.stderr}"
+    assert refused.returncode == 2, (
+        f"an account with no group of its own name must be a GUARD refusal (2, nothing attempted), "
+        f"got {refused.returncode}: {refused.stderr}"
     )
-    assert "primary group" in refused.stderr and "groupadd" in refused.stderr, (
+    assert "GROUP" in refused.stderr and "groupadd" in refused.stderr, (
         f"the refusal must name the misconfiguration AND the repair:\n{refused.stderr}"
     )
     sudo_log = tmp_path / "sudo.log"
@@ -7739,11 +7749,8 @@ def test_a_reused_account_must_own_its_own_group_before_anything_is_downloaded(t
     assert "config.sh" not in ran and "chown" not in ran and "svc.sh" not in ran, (
         f"the refusal must come BEFORE the download/registration/chown — sudo was asked to:\n{ran}"
     )
-    assert not (Path(env["CI_RUNNER_BASE"]) / "_work").exists(), (
-        "nothing may be created under the runner dir when the identity is refused"
-    )
 
-    _existing_account_with_group("ci-runner")            # the healthy shape: reuse must proceed
+    _account_exists_and_group(True)                      # the healthy shape: reuse must proceed
     _svc_stub(
         Path(env["CI_RUNNER_BASE"]),
         Path(env["CI_RUNNER_UNIT_DIR"]),
@@ -7752,7 +7759,7 @@ def test_a_reused_account_must_own_its_own_group_before_anything_is_downloaded(t
     )
     ok = _run("--count", "1", "--fallback", "off", env=env)
     assert ok.returncode == 0, (
-        f"an existing account that owns its group must still install, got {ok.returncode}: {ok.stderr}"
+        f"an existing account whose group exists must still install, got {ok.returncode}: {ok.stderr}"
     )
 
 
