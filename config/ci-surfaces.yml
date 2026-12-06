@@ -336,13 +336,13 @@ version: 1
 # `tests/test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR
 # sat — with an empty backward direction at that time. ⛔ THAT READING DOES NOT DESCRIBE THIS HEAD
 # and is not presented as one: measured on this tree against the same base, the forward difference
-# is FOURTEEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
+# is FIFTEEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
 # `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `main`'s two `#15147` rows
-# (`#15179`), `main`'s `test_15147_participation_predicate.py`, the fold's `test_15138_graph_topology.py`
-# and this delta's own TWO rows —
+# (`#15179`), `main`'s `test_15147_participation_predicate.py`, the fold's `test_15138_graph_topology.py`,
+# `main`'s `test_mcp_surface_eval.py` (`#15434`, which the fold brought in) and this delta's own TWO rows —
 # and the backward direction is FOURTEEN (the eleven document-shape pins `#14924` deletes, plus
 # `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
-# `test_docs_citation_refs.py`). Against the older base `189d8831` those read TWELVE forward and
+# `test_docs_citation_refs.py`). Against the older base `189d8831` those read THIRTEEN forward and
 # FOURTEEN back on this tree, not the empty pair an earlier cut of this paragraph claimed. The base
 # alone does not identify a reading; the head does, so a base-bound sentence that does not name its
 # head is a fact about the past stated as one about now.
