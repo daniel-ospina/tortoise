@@ -11544,7 +11544,8 @@ def test_the_sync_step_honours_the_mitigation_ledger():
     # must anchor on the leading AND trailing space: the `case` matches by the
     # ARG's name, so without the delimiters an ENTRY for the LONGER name also
     # matches the SHORTER arg. This payload really carries `TORTOISE_BACKUP_KEY`
-    # next to `TORTOISE_BACKUP_KEY_PREVIOUS` (deploy-hosted.yml:1270 / :1275, pinned
+    # next to `TORTOISE_BACKUP_KEY_PREVIOUS` (the pair's two `ARGS+=(TORTOISE_BACKUP_KEY…`
+    # lines in deploy-hosted.yml, pinned
     # by `test_every_citation_of_the_backup_key_pair_resolves`), and
     # `TORTOISE_BACKUP_KEY_PREVIOUS` is the entry an operator is most likely to
     # write after a rotation — so the LIVE key would silently stop syncing on every
@@ -11711,22 +11712,23 @@ def _test_function_names_in_the_tracked_tree() -> set[str]:
 
 
 def test_every_citation_of_the_backup_key_pair_resolves():
-    """EVERY citation of the pair, not just the pin's own numbers (#11332 round 5, P2).
+    """Every TEST-NAME citation of the pair resolves; line-number citations are GONE.
 
-    Three rounds in a row a `deploy-hosted.yml:<n>` citation in these comments went
-    stale as the payload above it grew. A pin that iterates a hardcoded tuple proves
-    only that the tuple matches — it cannot see a citation in some OTHER comment, and
-    exactly that survived one round of "fixed". So this walks every citation in BOTH
-    test files whose surrounding text names a backup-key variable, and requires the
-    cited line to actually be the assignment of a backup-key name.
+    ⛔ THE LINE-NUMBER WALK IS DELETED (#15411). It required every
+    `deploy-hosted.yml:<n>` citation in these two test files to point at the exact
+    line of a backup-key assignment. That is a LINE PIN on a file that grows: a
+    5-line block above the pair moved it to 1275/1280, the comments still said
+    1270/1275, and `main`'s `test (l)` went red with no product change behind it —
+    the same defect as #14691's D6 pin. It is not RE-PINNED: the numbers are gone
+    from both comments, so there is nothing left to drift. Re-pinning this class
+    is how #11332 spent six review rounds on citation offsets.
 
-    (#11332 review r6, P3) The paragraph that makes the delimiter pattern look pinned
-    cited its companion by **test name**, and this walk was blind to that form: it sat
-    in a backup-key window, so it counted as a citation of the pair while the
-    line-number regex walked past it and the name resolved to nothing. A pointer to a
-    test nobody wrote reads exactly like a pin. So the walk resolves test-name
-    citations too, in the same windows and by the same rule: if it is cited as the
-    thing that pins the pair, it has to exist.
+    What remains is drift-IMMUNE and stays: (1) the pair is DERIVED from the
+    workflow, so this test still reds if either `ARGS+=(TORTOISE_BACKUP_KEY…` line
+    disappears; (2) every **test-name** citation in a backup-key window must name
+    a `def` that exists — (#11332 review r6, P3) a pointer to a test nobody wrote
+    reads exactly like a pin, and that arm cannot drift because it carries no line
+    number.
     """
     # ⛔ DERIVED, not a hardcoded tuple (#11332 review r8). The map was
     # `{1197: …, 1202: …}` and it was a SECOND owner of the same two numbers: any
@@ -11749,10 +11751,8 @@ def test_every_citation_of_the_backup_key_pair_resolves():
         "derivation that finds nothing resolves every citation as wrong."
     )
     pair = tuple(expected.values())
-    citation = re.compile(r"deploy-hosted\.yml:(\d+)(?:\s*/\s*:(\d+))?")
     name_citation = re.compile(r"`(?:[\w/]+\.py::)?(test_[A-Za-z0-9_]+)`")
     defined = _test_function_names_in_the_tracked_tree()
-    seen: set[int] = set()
     named: dict[str, str] = {}
     for path in (
         ROOT / "tests" / "test_deploy_workflow.py",
@@ -11760,24 +11760,6 @@ def test_every_citation_of_the_backup_key_pair_resolves():
     ):
         text = path.read_text()
 
-        for match in citation.finditer(text):
-            if not any(name in _citation_window(text, match) for name in pair):
-                continue
-            for number in (int(n) for n in match.groups() if n):
-                seen.add(number)
-                assert 0 < number <= len(lines), (
-                    f"{path.name} cites deploy-hosted.yml:{number}, past the end of "
-                    f"the workflow ({len(lines)} lines)"
-                )
-                assert number in expected, (
-                    f"{path.name} cites deploy-hosted.yml:{number} for a backup-key "
-                    f"variable, but that line is {lines[number - 1].strip()!r} — the "
-                    f"pair is at {sorted(expected)}"
-                )
-                assert f"ARGS+=({expected[number]}=" in lines[number - 1], (
-                    f"{path.name} cites deploy-hosted.yml:{number} for "
-                    f"{expected[number]}, but that line is {lines[number - 1].strip()!r}"
-                )
         for match in name_citation.finditer(text):
             if not any(name in _citation_window(text, match) for name in pair):
                 continue
@@ -11792,10 +11774,6 @@ def test_every_citation_of_the_backup_key_pair_resolves():
             "test nobody wrote reads as a pin and proves nothing (#11332 review r6, "
             "P3). Point it at the test that does the pinning, or drop the claim."
         )
-    assert seen == set(expected), (
-        f"the citation walk found {sorted(seen)} — it must see both halves of the "
-        "pair, or this guard passes vacuously"
-    )
     assert named, (
         "the test-name walk resolved no citation at all — the delimiter paragraph "
         "cites its companion pin by name, so an empty walk means this leg is not "
