@@ -52,6 +52,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._fork_guard import without_fork_guard  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 CI = REPO / ".github" / "workflows" / "ci.yml"
 CONFIG = REPO / ".markdownlint-cli2.jsonc"
@@ -210,9 +212,12 @@ def test_docs_job_keeps_the_required_check_shape():
         "`docs` is a required check — a `needs:` can skip the job, and a skipped "
         "required job reports Success (#2386/#2149)"
     )
-    assert "if" not in job, (
+    # #15408: the fork guard is the ONE accepted `if:` — it skips FORK PRs only, and a member
+    # PR (the path this pin protects) still always runs the job. Any other gate is the defect.
+    assert not without_fork_guard(job.get("if")), (
         "`docs` is a required check — an `if:` can skip the job, and a skipped "
-        "required job reports Success (#2386/#2149)"
+        "required job reports Success (#2386/#2149); the only accepted `if:` is "
+        "#15408's fork-PR guard"
     )
 
 

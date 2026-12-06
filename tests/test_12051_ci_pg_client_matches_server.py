@@ -310,6 +310,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+#: #15408: the fork-PR skip guard, stripped before this file reads a job's `if:`. The contracts
+#: below ("this job can actually run, and its precondition can actually fire") are graded on
+#: the gate UNDER the guard: the guard skips FORK PRs only, and a member PR satisfies its first
+#: arm, so the predicate underneath alone decides whether the job — and its precondition — runs.
+from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_CI = ROOT / ".github" / "workflows" / "python-ci.yml"
 JOB = "test-record-postgres"
@@ -2250,6 +2256,14 @@ def _normalise_if(value: object) -> str:
 
     text = re.sub(r"\s+", " ", str(value)).strip()
     text = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", text).strip()
+    # #15408: strip the fork-PR skip guard BEFORE every comparison below. It is ORTHOGONAL to
+    # whether the job can skip on the healthy path — a member PR satisfies its first arm, so
+    # the predicate under it alone decides — and a guard-only `if:` normalises to `always()`
+    # (ungated on every event the job can run). Stripping here rather than at the call sites
+    # keeps every row of this file's population graded the same way.
+    text = _without_fork_guard(text)
+    if not text:
+        return "always()"
     # PARENTHESES FIRST: tightening them afterwards would re-close the space the
     # `||` rule opens (`success() || failure()` -> `success()|| failure()`), which
     # is how the first cut of this fix still missed the set (measured).

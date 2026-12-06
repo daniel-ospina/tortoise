@@ -58,12 +58,23 @@ jobs:
   # as Success and would silently pass a required check (the trap #2055 named).
   # Fail-closed on detection: an empty/erroneous diff emits ALL
   # surfaces true so every gated job runs — never a silent coverage loss.
+  #   ⚠️ #15408 is the ONE recorded exception: a FORK PR
+  #   (`head.repo.full_name != repository`) skips these five too, because outsider
+  #   code must not run on the self-hosted pool. Member PRs are unchanged — 184 of
+  #   the last 186 landings are member branches, so nothing on the normal path moves.
   #
   # `ops-harnesses` and `repo-harnesses` are CONSOLIDATED: they replace nine
   # single-purpose shell-harness jobs (one checkout + one or two bash scripts
   # each) with two, because the merge ceiling is concurrent JOBS, not runs.
   # See the block comment above them before splitting one back out.
   changes:
+    # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
+    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
+    # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     outputs:
       migrations: ${{ steps.gate.outputs.migrations }}
@@ -633,7 +644,7 @@ jobs:
   # SHA to be available to `git diff` (default checkout is depth 1).
   migration-unique-prefix:
     needs: changes
-    if: needs.changes.outputs.migrations == 'true'  # #2149: migrations surface only
+    if: (needs.changes.outputs.migrations == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: migrations surface only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -650,7 +661,7 @@ jobs:
   # projection-only PR left this guard unrunnable in CI).
   schema-drill:
     needs: changes
-    if: needs.changes.outputs.migrations == 'true' || needs.changes.outputs.pglite == 'true'
+    if: (needs.changes.outputs.migrations == 'true' || needs.changes.outputs.pglite == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -664,7 +675,7 @@ jobs:
           npm run validate
   migration-append-only:
     needs: changes
-    if: needs.changes.outputs.migrations == 'true'  # #2149: migrations surface only
+    if: (needs.changes.outputs.migrations == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: migrations surface only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -690,6 +701,13 @@ jobs:
   pricing-artifact:
     # #682: canonical pricing must exist on main and stay in sync with the
     # tier_limits() table — a missing/renamed product/pricing.json fails CI.
+    # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
+    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
+    # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # REQUIRED context (branch protection + .mergify.yml queue_conditions) that
     # carried NO cap, so a wedged install held it pending for GitHub's 360m
@@ -876,6 +894,13 @@ jobs:
           EOF
 
   docs:
+    # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
+    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
+    # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # REQUIRED context (branch protection + queue_conditions `check-success=docs`)
     # with no cap of any kind — job-level or step-level — so a hung markdownlint/
@@ -1555,7 +1580,7 @@ jobs:
 
   uv-lock-check:
     needs: changes
-    if: needs.changes.outputs.uv_lock == 'true'  # #2149: pyproject.toml / uv.lock only
+    if: (needs.changes.outputs.uv_lock == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: pyproject.toml / uv.lock only
     # #493: the committed uv.lock is the dev-environment source of truth —
     # gate on lockfile/pyproject drift. The suite itself runs in the
     # dedicated python-ci.yml workflow (pip); this job enforces the uv lock
@@ -1586,6 +1611,13 @@ jobs:
         run: uv run pytest tests/ --collect-only -q --ignore=tests/e2e
 
   test-isolation:
+    # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
+    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
+    # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # REQUIRED context, no cap → the 360m default. Measured 2026-10-27 (60
     # newest completed ci.yml runs): p50 0.13m, p95 0.15m, max 0.33m (n=27); the
@@ -1643,7 +1675,7 @@ jobs:
 
   ops-harnesses:
     needs: changes
-    if: needs.changes.outputs.watchdog_scripts == 'true'  # #2149/#2850/#3810/#4545/#4759: the monitor + deploy-gate surface
+    if: (needs.changes.outputs.watchdog_scripts == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149/#2850/#3810/#4545/#4759: the monitor + deploy-gate surface
     # The four monitor/deploy-gate harnesses that shared this gate and this
     # shape (#2850 #3810 #4545 #4759). All self-contained: stubs
     # curl/gh/flyctl/aws/date, no network, no secrets. Each one's own note is
@@ -2032,6 +2064,13 @@ jobs:
         run: bash .ci-checks/check-entrypoint-guards.sh
 
   license-surface:
+    # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
+    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
+    # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # REQUIRED context, no cap → the 360m default. Measured 2026-10-27 (60
     # newest completed ci.yml runs): p50 0.13m, p95 0.15m, max 0.15m (n=24); 15m
@@ -2051,7 +2090,7 @@ jobs:
 
   client-build:
     needs: changes
-    if: needs.changes.outputs.client == 'true'  # #2149: client/ + the shared modules the build script stages into the wheel (derived — client/shared_modules.sh)
+    if: (needs.changes.outputs.client == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: client/ + the shared modules the build script stages into the wheel (derived — client/shared_modules.sh)
     # #526: the thin-client boundary must hold on EVERY PR — build the
     # tortoise-client wheel, run the acceptance gate in a clean venv (driver
     # imports, engine modules raise ImportError, no engine deps installed),
@@ -2117,7 +2156,7 @@ jobs:
 
   packaging-smoke:
     needs: changes
-    if: needs.changes.outputs.packaging == 'true'  # #2149: packaging / pack-catalog / pack-docs surfaces
+    if: (needs.changes.outputs.packaging == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: packaging / pack-catalog / pack-docs surfaces
     # #1929 (epic #1891 slice 1): per-PR G1 regression guard — the built
     # wheel must ship the pack catalog (surface 1) and a clean-venv install
     # must load the full starter set from the installed location. The
@@ -2228,7 +2267,7 @@ jobs:
   # in config/ (tests/test_pages_bindings.py pins that).
   website-functions-typecheck:
     needs: changes
-    if: needs.changes.outputs.website == 'true'  # #4311: website/functions/** + tools/ts/ (the tsc project)
+    if: (needs.changes.outputs.website == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #4311: website/functions/** + tools/ts/ (the tsc project)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -2254,7 +2293,7 @@ jobs:
 
   welcome-e2e:
     needs: changes
-    if: needs.changes.outputs.website == 'true'  # #2149: website/ (minus dashboard app) + welcome/edge-fn tests
+    if: (needs.changes.outputs.website == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: website/ (minus dashboard app) + welcome/edge-fn tests
     runs-on: ubuntu-latest
     # #8379 (finding 2): the `website` gate above also names
     # `docs/blog-authoring.md`. The doc is an INPUT to the
@@ -2777,7 +2816,7 @@ jobs:
 
   dashboard-e2e:
     needs: changes
-    if: needs.changes.outputs.dashboard_e2e == 'true'  # #2149: keys-table suite + harness + dashboard build inputs
+    if: (needs.changes.outputs.dashboard_e2e == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: keys-table suite + harness + dashboard build inputs
     runs-on: ubuntu-latest
     # #2166/#2178: the mixed-fixture API Keys table suite — durable-only
     # render regression (bootstrap/session rows never render; truthful
@@ -3026,7 +3065,7 @@ jobs:
 
   hosted-e2e:
     needs: changes
-    if: needs.changes.outputs.hosted == 'true'  # #2149: tests/e2e/hosted/ + the hosted api-surface modules
+    if: (needs.changes.outputs.hosted == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: tests/e2e/hosted/ + the hosted api-surface modules
     # #303: the 12-case hosted-platform E2E suite (tests/e2e/hosted/). Boots
     # the REAL deployment artifact (uvicorn tortoise.hosted_api:app) on
     # embedded FalkorDBLite inside the test session — zero secrets, no
@@ -3097,7 +3136,7 @@ jobs:
 
   flip-gate:
     needs: changes
-    if: needs.changes.outputs.flip == 'true'  # #2149: supabase/ + verify-cutover* + its pytest legs
+    if: (needs.changes.outputs.flip == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)  # #2149: supabase/ + verify-cutover* + its pytest legs
     # #669 pre-deploy cutover gate (plan Task 10.1, issue #771) — the gate
     # that MUST PASS before the single-deploy flip. Runs the local/CI
     # equivalence of the operator's live gate: FalkorDBLite + the seam fakes

@@ -28,6 +28,12 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+#: #15408: the fork-PR skip guard, stripped before a GATING pin reads a job's `if:`. The pins
+#: below grade whether a leg is DIFF-GATED (`slow_run`), unconditional, or free of an event
+#: filter; the guard is orthogonal to all three (it skips FORK PRs only, so a member PR's gate
+#: is untouched), and a pin comparing the raw string would red a correct change.
+from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: E402
+
 from tools.ci_selection import (  # noqa: I001
     SOURCE_PATTERNS, SHARED_MODULES, load_manifest, select, integrity, slow_file_issues,
     unlisted_tests, register_tests, register, classify_test_file,  # noqa: F401
@@ -19161,10 +19167,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # omitting `test-d14-hosted-api` and `test-record-postgres` (#11065 cycle 4).
     # (`test-carve-out` is not in the population at all: its pip step is
     # restore-only by `test_the_carve_out_job_restores_the_pip_cache_without_saving_it`.)
-    test_gate = str(job.get("if") or "").strip()
+    test_gate = _without_fork_guard(job.get("if"))
 
     def _gate_of(job_id: str) -> str:
-        return str((wf["jobs"].get(job_id) or {}).get("if") or "").strip()
+        return _without_fork_guard((wf["jobs"].get(job_id) or {}).get("if"))
 
     # ⛔ EXACT gate strings, never a prefix. `always() && needs.changes.result ==
     # 'success' && needs.changes.outputs.carve_out_run == 'true'` STARTS WITH
@@ -20917,7 +20923,7 @@ def test_diff_gated_jobs_consume_changes_outputs():
     carve-out minus the non-gating lane since #10194)."""
     wf = _load_python_ci()
     # job-level gates
-    assert wf["jobs"]["test-slow"]["if"] == \
+    assert _without_fork_guard(wf["jobs"]["test-slow"]["if"]) == \
         "needs.changes.outputs.slow_run == 'true'", \
         "test-slow must diff-gate on slow_run (#2148)"
     cj_if = wf["jobs"]["test-carve-out"]["if"]
@@ -21755,9 +21761,11 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         "would skip the check itself")
     assert runs_integrity("manifest-integrity"), \
         "the drift job must actually run the integrity check"
-    assert drift.get("if", "always()") in _always, (
+    assert (_without_fork_guard(drift.get("if")) or "always()") in _always, (
         "the drift job must be unconditional (push/PR) — an `if:` "
-        "would silently drop drift enforcement on the events it excludes")
+        "would silently drop drift enforcement on the events it excludes. The #15408 fork "
+        "guard is stripped first: it skips FORK PRs only, so the drift job still runs on "
+        "every event that can reach main)")
     assert not drift.get("continue-on-error"), (
         "the drift job must not be continue-on-error: a failed check would "
         "report success and the required aggregate would go green (#2656)")
@@ -22417,7 +22425,9 @@ def test_required_gate_covers_the_long_legs():
         # per-leg `github.event_name` filter is the exact regression to refuse.
         # And job-level `continue-on-error` is not enough — a silenced STEP
         # inside the job produces the same missing signal.
-        assert "github.event_name" not in str(spec.get("if") or ""), (
+        # (#15408's fork guard is stripped first — it is not a push-only filter: it skips
+        # FORK PRs and runs on every member PR, which is what this arm protects.)
+        assert "github.event_name" not in _without_fork_guard(spec.get("if")), (
             f"{leg} must not carry an event filter (e.g. push-only): a "
             "`skipped` shard is not coverage, and the `--admin` rail's lane "
             "parity (`ADMIN_MERGE_LANE_PARITY=require`) refuses a merge when "
