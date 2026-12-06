@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-14691-cap-1796588621-p212318-1f1b1139",
+  "_sha": "f238ef05f0d8b52ea90f3f8f81a71830b3a9aeaf",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/14691-cap.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14691-extraction-capstone"
+    },
+    {
+      "kind": "sha",
+      "value": "c57d04118b05cc6571b98dfd0c682bd51c76dc5c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/14691-cap"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3672,
+  "ended_at": 1796592293,
+  "exit_code": 0,
+  "heartbeat_at": 1796592293,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-14691-cap-1796588621-p212318-1f1b1139",
+  "lease_until": 1796628893,
+  "pid": 212318,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796588621,
+  "state": "DONE",
+  "tag": "14691-cap",
+  "worktree": "/home/cmux/tortoise/.worktrees/14691-cap"
+}
