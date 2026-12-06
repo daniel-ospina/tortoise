@@ -15,10 +15,13 @@ aboutObjects: "#14691, #14592, #14606, noise-corpus.json, xv14691_e04e89e8"
 **inside the artifact** — `ingest-receipt.json` → `git_head`, written by `run_ingest.py::_git_head()`. It is
 not a prose claim corroborated by a graph label, which is the defect `clean-c70009db/REPORT.md` §6.1 recorded
 about itself.
-**Graph:** `xv14691_e04e89e8` on **this lane's own** FalkorDB (`fdb-lane-7c0096c605`, `db_uri`
-`127.0.0.1:16393/tortoise_test_matrix`, `graphs=0` at creation) — never the shared 6379 instance, never the
-dogfood/production tenant. **Disposable:** the container is released with `tools/test_lane.py down`; nothing
-in this run writes to a graph or a record the product uses.
+**Graph:** `xv14691_e04e89e8` on **this lane's own** FalkorDB — the identity is `ingest-receipt.json` →
+`graph_name` + `db_uri` `127.0.0.1:16393/tortoise_test_matrix`, an **ephemeral lane port**, never the shared
+6379 instance, never the dogfood/production tenant. **Fresh at creation** is the receipt's own `empty_before`
+(taxonomy all zero, `structure.total 0`, `operators 0`) — an artifact field, not a prose claim; the
+container's own id is carried by no artifact in this bundle, so it is not asserted here.
+**Disposable:** the container is released with `tools/test_lane.py down`; nothing in this run writes to a
+graph or a record the product uses.
 **Corpus:** the bundle's committed fixture `../corpus/noise-corpus.json`, unchanged — 6 documents,
 **5,280 chars**, ingested twice (pass 1, then pass 2 with a distinct `-replay` session id).
 **Model:** `deepseek-v4-flash` (the extraction default), one run per side.
