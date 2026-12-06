@@ -423,10 +423,19 @@ def main() -> int:
         with open(args.verify_retirement) as f:
             rep = json.load(f)
         control_id = control_session
-        # ⛔ ONE control read — the same one the exit gate reads. This block used to
-        # re-read the control and publish THAT verdict while the gate tested the
-        # discovery read, so a degraded second read printed `verifiable: false`
-        # with exit 0 (#15446 review, round 4 P1).
+        # ⛔ ONE control variable, or the file and the exit code disagree: this block
+        # used to re-read the control into `control_resolved` while the exit gate read
+        # `control_session_resolved`, so a control that answered once and then returned
+        # an empty entity produced `"verifiable": false` on a run that exited 0 — the
+        # state README §4 says cannot occur (#15446 review, P2). The re-read is the
+        # more recent, stricter reading, so it is written back to the shared variable.
+        if control_id:
+            try:
+                ctrl = _rpc("tortoise_explore_connections",
+                            {"node_id": control_id, "hops": 1}, key)
+                control_session_resolved = bool((ctrl or {}).get("entity"))
+            except Exception:
+                control_session_resolved = False
         control_resolved = control_session_resolved
 
         def _reread(ids: list[tuple[str, str]]) -> list[dict]:

@@ -216,9 +216,13 @@ def main() -> int:
                         entity_stubs.setdefault(nid, f"{bucket}:{name}")
 
     report = {"api": API, "applied": bool(args.apply),
-              "sessions": [], "operators": [], "entity_stubs_removed": [],
+              "sessions": [], "operators": [], "operators_kept": [],
+              "entity_stubs_removed": [],
               "entity_stubs_kept": [], "record_absent": [],
               "gather_failures": gather_failures}
+    # Every Point id the fixture population owns, so an operator's OTHER end can be
+    # checked against it (see the operator loop's guard).
+    fixture_point_ids = {p for s in sessions for p in (s.get("points") or [])}
 
     # ── 1) sessions: the product's own retirement verb ────────────────────
     for s in sessions:
@@ -258,37 +262,35 @@ def main() -> int:
         report["sessions"].append(_retire_session(s["id"], key))
 
     # ── 2) operators minted between fixture Points ────────────────────────
-    # ⛔ An operator is shared state: it has TWO endpoints, and the gather only saw
-    # the fixture side. An operator whose other endpoint is a real Point must not be
-    # deleted — that destroys the edge to non-fixture knowledge, exactly the harm the
-    # stub leg guards against (#15446 review, round 4 P2). Eligibility is therefore
-    # re-read per operator, and an unread operator is not deleted.
-    fixture_point_ids = {pid for s in sessions for pid in s["points"]}
     for oid, touched in sorted(operators.items()):
+        # ⛔ AN OPERATOR IS DELETABLE ONLY WHEN EVERY END IS A FIXTURE POINT.
+        # The gather walks ONE hop from each fixture Point, so it reaches every
+        # operator adjacent to a fixture Point — including one that entity resolution
+        # minted against a REAL Point. The `ctrl-` arm is deliberately full of real
+        # product names (Kubernetes / Stripe / Sentry / Datadog / PostgreSQL), which is
+        # exactly the corpus where that happens, and deleting such an operator destroys
+        # real knowledge. The entity-stub loop below has always refused to delete while
+        # anything remains attached; this loop had no equivalent guard (#15446 review,
+        # P1). A non-fixture neighbour now KEEPS the operator and the report says so.
         try:
             conn = _explore(oid, key) or {}
+            connected = conn.get("connected") or {}
         except Exception as e:
-            report["operators"].append({"id": oid, "unverified": True,
-                                        "reason": "neighbour read failed — NOT deleted",
-                                        "error": f"{type(e).__name__}: {e}"})
+            report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
+                                             "error": f"{type(e).__name__}: {e}"})
             continue
-        if not conn.get("entity"):
-            report["operators"].append({"id": oid, "unverified": True,
-                                        "reason": "read returned no entity (gone, or a "
-                                                  "degraded read) — NOT deleted"})
-            continue
-        neighbours = {p.get("id") for p in
-                      ((conn.get("connected") or {}).get("points") or []) if p.get("id")}
-        foreign = sorted(neighbours - fixture_point_ids)
+        foreign = set()
+        # ⛔ EVERY bucket the server returned, not a hardcoded subset: an operator whose
+        # other end sits in `events`/`operators`/`other` must not read as "no foreign
+        # neighbour" (the stub loop's P0 rule, one loop up). WALK_BUCKETS is that list.
+        for bucket in WALK_BUCKETS:
+            for n in connected.get(bucket) or []:
+                nid = n.get("id") if isinstance(n, dict) else n
+                if nid and nid not in fixture_point_ids and nid != oid:
+                    foreign.add(str(nid))
         if foreign:
-            report["operators"].append({"id": oid, "kept": True,
-                                        "reason": "names a Point outside the fixture "
-                                                  "population — NOT deleted",
-                                        "foreign_points": foreign})
-            continue
-        if not args.apply:
-            report["operators"].append({"id": oid, "touched": sorted(set(touched)),
-                                        "would_delete": True})
+            report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
+                                             "also_connected_to": sorted(foreign)[:5]})
             continue
         try:
             out = _mcp_delete(oid, key)
@@ -360,11 +362,15 @@ def main() -> int:
           f"operators={len(report['operators'])} "
           f"stubs_removed={len(report['entity_stubs_removed'])} "
           f"stubs_kept={len(report['entity_stubs_kept'])} "
+          f"operators_kept={len(report['operators_kept'])} "
           f"(apply={args.apply})", file=sys.stderr)
     # `entity_stubs_kept` is scanned too: a stub kept because something is attached
     # carries no `error` (a correct outcome), while one kept because its attachment
-    # read FAILED does — retirement is then incomplete, not clean.
-    failed = [r for group in ("sessions", "operators", "entity_stubs_removed", "entity_stubs_kept")
+    # read FAILED does — retirement is then incomplete, not clean. `operators_kept` is
+    # scanned for the SAME reason: an operator kept because its own read failed was
+    # never examined and never deleted, and without this it exited 0 (#15446 review, P1).
+    failed = [r for group in ("sessions", "operators", "operators_kept",
+                              "entity_stubs_removed", "entity_stubs_kept")
               for r in report[group]
               if r.get("error") or r.get("unverified") or r.get("outcome") == "unconfirmed"]
     if gather_failures:
