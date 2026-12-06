@@ -11721,7 +11721,7 @@ def test_every_citation_of_the_backup_key_pair_resolves():
     1270/1275, and `main`'s `test (l)` went red with no product change behind it —
     the same defect as #14691's D6 pin. It is not RE-PINNED: the numbers are gone
     from both comments, so there is nothing left to drift. Re-pinning this class
-    is how #11332 spent six review rounds on citation offsets.
+    is how #11332 spent several review rounds on citation offsets.
 
     What remains is drift-IMMUNE and stays: (1) the pair is DERIVED from the
     workflow, so this test still reds if either `ARGS+=(TORTOISE_BACKUP_KEY…` line
