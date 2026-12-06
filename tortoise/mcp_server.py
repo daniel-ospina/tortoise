@@ -4262,18 +4262,25 @@ def _detail_envelope(status: int, detail: object) -> dict:
     out: dict = {"error": _render_detail(detail), "status": status}
     if not isinstance(detail, Mapping):
         return out
-    code = detail.get("code")
-    if not (isinstance(code, str) and code):
-        code = detail.get("error_code")
-    if isinstance(code, str) and code:
-        out["error_code"] = code
-    for key, value in detail.items():
-        if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
-            # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
-            # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
-            # REFUSAL reaches the client classified as a crash. Both halves of one
-            # envelope must be renderable.
-            out[key] = _jsonable(value)
+    # ⛔ THE TYPED BLOCK IS GUARDED TOO (review P2). `_render_detail` is total, but this
+    # body reads the SAME mapping with `.get`/`.items` — and a refusal handler that
+    # raises replaces the refusal with a crash. A payload that defeats the reader loses
+    # its typed block; the sentence survives, which is the whole point of `error`.
+    try:
+        code = detail.get("code")
+        if not (isinstance(code, str) and code):
+            code = detail.get("error_code")
+        if isinstance(code, str) and code:
+            out["error_code"] = code
+        for key, value in detail.items():
+            if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
+                # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
+                # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
+                # REFUSAL reaches the client classified as a crash. Both halves of one
+                # envelope must be renderable.
+                out[key] = _jsonable(value)
+    except Exception:  # the second place a broad catch is the point
+        return out
     return out
 
 
