@@ -5797,10 +5797,12 @@ def _query_literals(path: str, name: str) -> str:
     split (`_leg1`/`_leg2`, `template += …`) visible instead of leaving half ungraded.
 
     ⛔ THE RESIDUALS, stated rather than claimed away (#15187 review, P3). The
-    candidate rule is TEXTUAL: a non-query string that writes a Cypher clause AND a
-    plausible `[var:PRED|…]` filter would be graded as query text, so that shape must
-    re-derive this read. A query hoisted out of the function is not read at all, which
-    reds loudly at `assert queries` (fail-closed, and the message says so). The
+    candidate rule is TEXTUAL: a non-query string that writes a Cypher clause is graded
+    as query text (D1's arms need the CLAUSE alone; D4's "only" half additionally needs
+    a plausible `[var:PRED|…]` filter to move the union), so that shape must re-derive
+    this read. A query hoisted out of the function is not read at all, which reds
+    loudly at `assert candidates` (nothing to read) or `assert queries` (nothing
+    carrying a clause) — both messages say the arm is decoration. The
     alternatives (trust a variable name, or grade only the widest string) are the false
     PASSes measured above; a decoy that carries no clause, and a body-wide token sweep,
     are still excluded.
