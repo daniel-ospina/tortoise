@@ -324,11 +324,19 @@ def main() -> int:
         # `points`. Without these two fields a reader of the JSON alone reads
         # `34 named / 0 resolve` as a complete zero (#15446 review, P2).
         _extracted = int((prior.get("record") or {}).get("fixture_extracted_points") or 0)
+        _graph_points = int((prior.get("graph") or {}).get("fixture_points") or 0)
         points_recheck = {
             "source": args.ids_from,
             "named": len(rows),
+            # ⛔ `_extracted - named` is NOT a count of unread Points: 37 is 37 ENTRIES
+            # over 34 distinct ids (three ids sit under two sessions), so 37-34 = 3 is
+            # duplication, not silence. The genuinely unseen id is measured against the
+            # GRAPH's own count — the record-absent row carries `points: 1` in
+            # `graph.fixture_sources` while its record row has no `points` key at all.
             "source_fixture_extracted_points": _extracted,
-            "unread_by_this_recheck": max(0, _extracted - len(rows)),
+            "source_graph_fixture_points": _graph_points,
+            "duplicate_entries": max(0, _extracted - len(rows)),
+            "unread_by_this_recheck": max(0, _graph_points - len(rows)),
             "resolving": sum(1 for r in rows if r.get("resolves") is True),
             "unreadable": unreadable,
             "control": {"id": control_point, "resolved": control_point_resolved,

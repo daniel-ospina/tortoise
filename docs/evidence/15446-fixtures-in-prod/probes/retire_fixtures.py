@@ -307,9 +307,12 @@ def main() -> int:
                 if nid and nid not in fixture_point_ids and nid != oid:
                     foreign.add(str(nid))
         if foreign:
+            # ⛔ NO `would_delete` on a KEPT operator: the flag used to be
+            # `bool(not args.apply)`, so a dry run stamped a guarded operator `true` —
+            # the row says the guard refused it and simultaneously that it would be
+            # deleted, reinstating in the flag the plan finding 1 was raised for.
             report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
-                                             "also_connected_to": sorted(foreign)[:5],
-                                             "would_delete": bool(not args.apply)})
+                                             "also_connected_to": sorted(foreign)[:5]})
             continue
         if not args.apply:
             report["operators"].append({"id": oid, "touched": sorted(set(touched)),

@@ -31,7 +31,7 @@ Measured from the record (`GET /v1/sessions/{id}`), not inferred from the graph:
 | `machine_id` | **`det-box`** (run 1), **`ctrl-box`** (run 2) | client-claimed (#2599) — a real producer sends `sha256(hostname\0username)`; these are experiment labels |
 | `capture_lane` | `hook` | client-claimed — no hook produced these |
 | `model` | `null` | a real pi capture carries the model that ran |
-| turns | exactly 2, and the recorded text is `"<Token> deploys to staging."` / `"Noted."` for the `…-a` arm and `"<Token> deploys to **production**."` / `"Noted."` for the `…-b` arm (`population-before.json` → `turns_detail`) | a hand-built conversation, not a captured one — and the staging/production pair is the contradiction the fixture exists to create |
+| turns | exactly 2 per session, and the recorded text is the contradiction: the `det-` arm says `"<Token> deploys to staging."` (`…-a`) vs `"<Token> deploys to production."` (`…-b`), and each `ctrl-` pair carries a numeric contradiction about a real product (Datadog retention 15 vs 30 days, Stripe retry 3 vs 7 days, likewise Kubernetes/PostgreSQL/Sentry) — `population-before.json` → `turns_detail` | a hand-built conversation, not a captured one, and every pair is designed to contradict itself |
 | `session_id` | `det-<Name>-<a\|b>-1796570902`, `ctrl-<Tool>-<a\|b>-1796573569` | client-supplied idempotency key; the suffix is the epoch second of the run |
 
 The call chain is therefore one hop, with no product code inventing it:
@@ -164,6 +164,17 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | operators adjacent to fixture Points | **8** | **8 named; re-read: 0 resolve** |
 | synthetic / fixture-invented entity stubs | **8** | **6 report `deleted` + 2 kept; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
+
+⛔ **The re-read's own shortfall, and why the committed `points_recheck` does not carry it.** The
+re-read population is derived from `per_id[*].points`, so it sees **34 distinct** ids: `37` is 37
+*entries* over those 34 (three ids sit under two sessions), while `graph.fixture_points` is **35** —
+the extra one is the graph-attached Point of the record-absent row, whose record row has no
+`points` key and which therefore appears in no re-read. The probe now records that distinction
+(`duplicate_entries` / `unread_by_this_recheck`, the latter measured against the GRAPH's count),
+but `population-after.json` was produced **before** those fields existed, so its `points_recheck`
+carries `34 named / 0 resolving` and nothing that states the shortfall. It is read here as 34 of the
+35 graph Points; the missing one is the same row §4 records below, and it is **not** claimed
+retired.
 
 ⛔ The operator and stub `before` counts are the **report's** population, gathered from the 19
 readable record rows (the `record_absent` row contributes no Points to walk, so no neighbourhood),
