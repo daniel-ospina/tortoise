@@ -263,13 +263,11 @@ def main() -> int:
 
     # ── 2) operators minted between fixture Points ────────────────────────
     for oid, touched in sorted(operators.items()):
-        # ⛔ THE DRY-RUN GATE COMES FIRST (#15446 review, round 5 P0). A merge dropped
-        # this line while adopting the guard below, so `--population …` with no
-        # `--apply` issued REAL MCP deletes for every gathered operator — and in a dry
-        # run the fixture Points are still attached, so the guard passed trivially.
-        if not args.apply:
-            report["operators"].append({"id": oid, "touched": sorted(set(touched))})
-            continue
+        # ⛔ THE DRY RUN IS A PLAN, SO IT RUNS THE SAME GUARD AND STOPS BEFORE THE
+        # DELETE (#15446 review, round 5 P0). A merge once dropped the gate entirely:
+        # `--population …` with no `--apply` issued REAL MCP deletes for every gathered
+        # operator, and passed the fixture-only check trivially because in a dry run the
+        # fixture Points are still attached. The gate below is the ONLY one on this path.
         # ⛔ AN OPERATOR IS DELETABLE ONLY WHEN EVERY END IS A FIXTURE POINT.
         # The gather walks ONE hop from each fixture Point, so it reaches every
         # operator adjacent to a fixture Point — including one that entity resolution
@@ -310,7 +308,12 @@ def main() -> int:
                     foreign.add(str(nid))
         if foreign:
             report["operators_kept"].append({"id": oid, "touched": sorted(set(touched)),
-                                             "also_connected_to": sorted(foreign)[:5]})
+                                             "also_connected_to": sorted(foreign)[:5],
+                                             "would_delete": bool(not args.apply)})
+            continue
+        if not args.apply:
+            report["operators"].append({"id": oid, "touched": sorted(set(touched)),
+                                        "would_delete": True})
             continue
         try:
             out = _mcp_delete(oid, key)

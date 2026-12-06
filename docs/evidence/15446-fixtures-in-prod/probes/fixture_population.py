@@ -317,9 +317,18 @@ def main() -> int:
             except SystemExit as e:
                 rows.append({"id": pid, "resolves": None, "error": str(e)})
         unreadable = sum(1 for r in rows if r.get("resolves") is None)
+        # ⛔ THE RECHECK STATES ITS OWN SHORTFALL. `pids` is derived from
+        # `per_id[*].points` only, so a row WITHOUT that key drops its ids with nothing
+        # to notice: the committed pair already shows 37 extracted points against 34
+        # distinct ids, and one graph-attached Point id appears in no record row's
+        # `points`. Without these two fields a reader of the JSON alone reads
+        # `34 named / 0 resolve` as a complete zero (#15446 review, P2).
+        _extracted = int((prior.get("record") or {}).get("fixture_extracted_points") or 0)
         points_recheck = {
             "source": args.ids_from,
             "named": len(rows),
+            "source_fixture_extracted_points": _extracted,
+            "unread_by_this_recheck": max(0, _extracted - len(rows)),
             "resolving": sum(1 for r in rows if r.get("resolves") is True),
             "unreadable": unreadable,
             "control": {"id": control_point, "resolved": control_point_resolved,

@@ -1,6 +1,6 @@
 {
  "api": "https://api.premiselabs.co",
- "measured_at_utc": "2026-12-06T21:23:45.718028+00:00",
+ "measured_at_utc": "2026-12-06T21:26:06.341113+00:00",
  "prefixes_checked": [
   "det-",
   "ctrl-",
@@ -348,6 +348,8 @@
  "points_recheck": {
   "source": "docs/evidence/15446-fixtures-in-prod/population-before.json",
   "named": 34,
+  "source_fixture_extracted_points": 37,
+  "unread_by_this_recheck": 3,
   "resolving": 0,
   "unreadable": 0,
   "control": {

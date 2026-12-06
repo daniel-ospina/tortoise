@@ -31,7 +31,7 @@ Measured from the record (`GET /v1/sessions/{id}`), not inferred from the graph:
 | `machine_id` | **`det-box`** (run 1), **`ctrl-box`** (run 2) | client-claimed (#2599) — a real producer sends `sha256(hostname\0username)`; these are experiment labels |
 | `capture_lane` | `hook` | client-claimed — no hook produced these |
 | `model` | `null` | a real pi capture carries the model that ran |
-| turns | exactly 2: `user: "<Token> deploys to staging."` / `assistant: "Noted."` | a hand-built conversation, not a captured one |
+| turns | exactly 2, and the recorded text is `"<Token> deploys to staging."` / `"Noted."` for the `…-a` arm and `"<Token> deploys to **production**."` / `"Noted."` for the `…-b` arm (`population-before.json` → `turns_detail`) | a hand-built conversation, not a captured one — and the staging/production pair is the contradiction the fixture exists to create |
 | `session_id` | `det-<Name>-<a\|b>-1796570902`, `ctrl-<Tool>-<a\|b>-1796573569` | client-supplied idempotency key; the suffix is the epoch second of the run |
 
 The call chain is therefore one hop, with no product code inventing it:
@@ -75,9 +75,15 @@ for var in AMBIENT_ENV_GLOBALS:          # ("TORTOISE_API_URL", "TORTOISE_API_KE
     monkeypatch.delenv(var, raising=False)
 ```
 
-It runs before every test (`tests/_verdict.py::AMBIENT_ENV_GLOBALS`). So *inside pytest* a client
-cannot resolve either the hosted key or the hosted URL. The leak was anything running **outside**
-pytest, which inherits the shell.
+It runs before every test (`tests/_verdict.py::AMBIENT_ENV_GLOBALS` = `("TORTOISE_API_URL", "TORTOISE_API_KEY")`).
+⚠️ **That is narrower than "inside pytest a client cannot resolve either the hosted key or the
+hosted URL", which is what this paragraph said.** The shipped bridge reads
+`TORTOISE_API_KEY` **and** `TORTOISE_MCP_API_KEY` (`tortoise/mcp_client.py` → `_ENV_KEY_NAMES`, the
+fleet alias first), and neither `TORTOISE_MCP_API_KEY` nor `TORTOISE_MCP_URL` is on the deletion
+list. So inside pytest the *key* is still resolvable through the standard name — it is the same
+secret this file says remains exported box-wide — and the URL falls back to the non-production
+default only because nothing sets it. The leak was anything running **outside** pytest, which
+inherits the shell; the suite's isolation is real but it does not cover the MCP names.
 
 `_assert_test_graph` (`tortoise/projection/__init__.py`) is the other guard the issue asks about,
 and it does **not** apply here: it is a **name check on destructive bulk wipes** (`test_` /
