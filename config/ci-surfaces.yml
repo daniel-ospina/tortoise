@@ -745,8 +745,9 @@ version: 1
 # (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
 # CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` AT THIS
 # HEAD, `571700e9`, which emits `6/6 at 795.4 / 795.3` (measured on that tree) — while the `10/2 at
-# 795.2 / 795.1` is `ecc80bbb39`, the head this branch was cut at and the base this ci-surfaces
-# replay was run against: `main`'s own `test_mcp_surface_eval.py` landing is the step from that `10/2`
+# 795.2 / 795.1` is `ecc80bbb39`, the base this ci-surfaces replay was run against (a PAST tip of
+# `main` — `0fd000dc01810`, the tip an earlier fold of this branch used, is an ANCESTOR of it):
+# `main`'s own `test_mcp_surface_eval.py` landing is the step from that `10/2`
 # to the `6/6`, so both figures are true of their own heads and only one of them is this delta's
 # input — and the `8/4 at
 # 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
