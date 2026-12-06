@@ -16432,6 +16432,16 @@ ROWED_BY_THIS_FOLD = (
     # row silently (the defect `#13110`/`#13422`/`#13826`/`#14086` each shipped).
     "test_pip_constraints_gate.py",
     "test_install_cpu_torch_constraint_15284.py",
+    # #13036 surface-eval (PR #15434) — the one-table MCP surface assertion: one
+    # `CASES` line per live tool, each grading the seeded ANSWER rather than the
+    # status code. A file this lane ADDED and registered on `api` + `core` (both
+    # rows carry their own reason in the manifest), so it cannot have a
+    # `durations:` row from anywhere else; named here so the ENTRY-RULE pin sees it
+    # and a later edit cannot drop that row silently (the defect
+    # `#13110`/`#13422`/`#13826`/`#14086` each shipped). The row's value is the flat
+    # `DEFAULT_FAST_WEIGHT` — a file a PR adds cannot carry a junit reading yet
+    # (`#3400/#4348`).
+    "test_mcp_surface_eval.py",
 )
 
 
