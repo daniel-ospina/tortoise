@@ -250,7 +250,16 @@ class TestSearchKnowledge:
             lambda self, tag, _record_reads=True: reached.append(
                 ("_query_points_by_tag", (), {}))
             or [{"id": "point-1"}])
-        kwargs = {"query": "q", "tag": "t", "title": "a title"}
+        # ⛔ `query` is NOT handed to every mode any more (#15429): `tag` and
+        # `full_text` are ENUMERATION arms — they cannot apply text, so they REFUSE
+        # it rather than answer the whole population as if it had been used. Each
+        # mode gets the argument its arm declares, so this case still grades
+        # mode → door reach and not the refusal (which
+        # `test_11609_p12_query_destination` pins, at the suite that owns that
+        # arm's whole refusal set).
+        kwargs = {"tag": "t", "title": "a title"}
+        if mode != "tag":
+            kwargs["query"] = "q"
         sdk.search_knowledge(mode=mode, **kwargs)
         assert [r[0] for r in reached] == [door]
 
