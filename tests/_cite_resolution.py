@@ -68,8 +68,8 @@ from __future__ import annotations
 ANCHOR_KINDS = ("line", "def", "exact")
 
 #: How many non-nearest candidates `locate_hint` enumerates. The count is always stated;
-#: only the LIST is bounded, so a generic structural anchor (an `exact` `)` or `}` closes
-#: hundreds of lines of `sdk.py`) cannot turn the actionable message into a wall. ⛔ No
+#: only the LIST is bounded, so a generic structural anchor (an `exact` `)` or `}`), which
+#: matches far more lines than a message should list, cannot turn the actionable message into a wall. ⛔ No
 #: tree count is quoted here on purpose: a number typed into prose is unpinnable and
 #: goes stale on the next insertion, which is the defect this module exists to name.
 _MAX_OTHER_CANDIDATES = 8
@@ -97,9 +97,9 @@ def locate_hint(source_lines, anchor: str, kind: str = "line",
     cited number is the one the passage means, and it is named first. The other
     candidates are printed too — an anchor that matches two lines is a weak anchor
     and the reader has to see that, not have it averaged away — but the list is CAPPED
-    (#13033 review P3): a coarse anchor (an `exact` `)` or `}` end spec) matches hundreds
-    of lines of `sdk.py`, so an uncapped list produced a 1 KB "nearest of hundreds of
-    candidates" wall on exactly the structural closers where the advice is vacuous. The
+    (#13033 review P3): a coarse anchor (an `exact` `)` or `}` end spec) matches far more
+    lines than a message should list, so an uncapped list produced a wall of candidate line
+    numbers on exactly the structural closers where the advice is vacuous. The
     count is always stated; only the enumeration is bounded, and the truncation says so.
     ⛔ No tree count is quoted: a number in prose is unpinnable (it went stale here twice).
     """
