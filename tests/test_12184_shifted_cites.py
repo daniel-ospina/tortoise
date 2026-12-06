@@ -398,13 +398,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # tortoise/hosted_backup.py` -> `2763`.
     (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
     # --- docs/ops/graph-retirement-plan-15138.md — a `doc_status: live` ops doc. #15383 added +31
-    # lines above line 2097 of `hosted_backup.py`, which moved EVERY cite into that file below 2097
-    # and nothing reddened: this doc's cites were entirely unpinned. Nine of them were correct before
-    # the shift and wrong after it. These two are pinned because following a stale address here lands
-    # on unrelated code in the section that explains what an owner-session import will replace
-    # wholesale: one names the destructive swap's delete (stale `:2993` -> `:3024`), the other the
-    # SAFE by-name copy that section prescribes in its place (stale `:2378` -> `:2409`) — not itself
-    # destructive, but the address a reader is told to use instead of the delete.
+    # lines to `hosted_backup.py` starting at line 2100, which moved every cite into that file at or
+    # below it (this doc's earlier cites — `:549`, `:701-803`, `:810` — did NOT move) and nothing
+    # reddened: this doc's cites were entirely unpinned. Eight distinct addresses across ten cite
+    # instances were correct before the shift and wrong after it. These two are pinned because
+    # following a stale address here lands on unrelated code in the section that explains what an
+    # owner-session import will replace wholesale: one names the destructive swap's delete (stale
+    # `:2993` -> `:3024`), the other the SAFE by-name copy that section prescribes in its place
+    # (stale `:2378` -> `:2409`) — not itself destructive, but the address a reader is told to use
+    # instead of the delete.
     # ⛔ RE-DERIVED BY CONTENT (`grep -n`), never by adding 31 to the old number.
     (_OPS_RETIRE, "hosted_backup.py:3024", _HB, 3024, "live_g.delete()"),
     (_OPS_RETIRE, "hosted_backup.py:2409", _HB, 2409, "def create_backup("),
@@ -556,8 +558,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # `_BLOCKERS` joins in the P12 review round 2: its `tortoise_ingest` record carried three
     # `file:line` cites with NO pin at all, and two were stale at the head that wrote them.
     # `_OPS_RETIRE` joins at `tortoise#15383`'s repair: its `hosted_backup.py` cites were ALL
-    # unpinned, so the +31-line shift orphaned nine of them silently — the destructive
-    # `live_g.delete()` verb among them.
+    # unpinned, so the +31-line shift orphaned ten cite instances (eight distinct addresses)
+    # silently — the destructive `live_g.delete()` verb among them.
     assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV,
                     _BLOCKERS, _OPS_RETIRE}
     # 119 -> 21 at the test-bureaucracy cut: 101 of the 119 rows held at `origin/main`
