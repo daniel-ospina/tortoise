@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-14015-miss-1796585680-p3670494-55e5d7e3",
+  "_sha": "ae4d15a2e612ff0c00a94c715b9ab2e5a5b4a2d0",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/14015-miss.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14015-miss-rate-per-tenant"
+    },
+    {
+      "kind": "sha",
+      "value": "10bccf4ad15b20376888e873d10848680909587e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/14015-miss"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1533,
+  "ended_at": 1796587213,
+  "exit_code": 0,
+  "heartbeat_at": 1796587213,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-14015-miss-1796585680-p3670494-55e5d7e3",
+  "lease_until": 1796623813,
+  "pid": 3670494,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796585680,
+  "state": "DONE",
+  "tag": "14015-miss",
+  "worktree": "/home/cmux/tortoise/.worktrees/14015-miss"
+}
