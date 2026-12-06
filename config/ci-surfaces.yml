@@ -181,18 +181,16 @@ version: 1
 # `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
 # pin; it holds NO `durations` entry, so it takes the header default) and, the writing fold's own,
 # `tests/test_15147_participation_predicate.py` (dual `core`+`sdk`, ONE pool member, carrying its
-# own `durations` row at 9.0 s) — the verb
-# packs six shards at 795.3 s (a, d, h, j, k, l) and six at 795.4 s (b, c, e, f, g, i), so
 # own `durations` row at 9.0 s) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
 # `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_mcp_surface_eval.py']`, reverse `[]`),
 # so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
 # and is re-attributed here — beside THIS delta's own ONE added member,
 # `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs six shards at 795.4 s (b, c, e, f, g, i) and six at 795.3 s (a, d, h, j, k, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -219,22 +217,17 @@ version: 1
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
 # reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints six shards at
-# 795.3 s and six at 795.4 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting exactly `#13103`'s two lines from this manifest (its one
-# registration and its one `durations` key) and re-packing reproduces the
-# ten-at-795.2 / two-at-795.1 split this paragraph quoted before the addition (the same ten names at
-# the same 795.2 s and the same two at 795.1 s, measured by re-packing the stripped map), so the
-# move to 6/6 at `795.3 / 795.4` IS `#13103`'s. That earlier addition's own step is kept as
-# HISTORY and not re-measured here: deleting ITS three lines (its two registrations and its one
-# `durations` key) reproduces the eight-at-794.4 / four-at-794.5 split `origin/main` `b0c304f4a9`
-# emits, so the move to 10/2 at `795.2 / 795.1` was THAT delta's. `six at 793.7 / six at 793.8` is the
-# 795.4 s and six at 795.3 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
+# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints exactly the
+# emission stated above — measured here, not read off another tree. ⛔ THE RE-PACK IS
 # ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
 # registrations and its one `durations` key) and re-packing reproduces the
 # ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
 # the same two at 795.1 s, measured on both trees), so the move to
-# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ `#13103` IS STACKED ON IT, attributed the same way:
+# deleting ITS two lines from this manifest (its ONE `core` registration and its ONE
+# `durations` key at 2.0 s) and re-packing reproduces exactly that `six at 795.3 / six at
+# 795.4` split — measured on THIS tree, not assumed from the arithmetic — so the move to
+# `ten at 795.5 / two at 795.6` IS `#13103`'s. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
 # while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
