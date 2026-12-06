@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-sa-15470-1796587673-p1821278-9db7bf95",
+  "_sha": "e89863940e147d68eb5ab110d25149043e4dc66c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/sa-15470.log"
+    },
+    {
+      "kind": "branch",
+      "value": "pr-15470-v"
+    },
+    {
+      "kind": "sha",
+      "value": "dd68b09c0b8283f93a03a680d66d2b26ac2256ac"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/sa-15470"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2800,
+  "duration_s": 593,
+  "ended_at": 1796588266,
+  "exit_code": 0,
+  "heartbeat_at": 1796588266,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-sa-15470-1796587673-p1821278-9db7bf95",
+  "lease_until": 1796591066,
+  "pid": 1821278,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796587673,
+  "state": "DONE",
+  "tag": "sa-15470",
+  "worktree": "/home/cmux/tortoise/.worktrees/sa-15470"
+}
