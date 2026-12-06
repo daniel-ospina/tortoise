@@ -962,28 +962,33 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 # ── the DOOR-LEVEL pin (#15431 review) ────────────────────────────────────
 # Every `graph_storage` assertion above exercises the gate DIRECTLY
 # (`enforce_allowances(...)`); none drove a REST write door into a STORAGE
-# refusal. The doors are not unguarded — three guards stand in front of this
-# deletion already:
-#   * `test_no_read_path_can_reach_the_allowance_gate`'s `_GATE_DOORS` census
-#     (static: a list a diff can edit in the same commit);
-#   * `tests/test_8906_points_gate_counts_write_graph.py`, which POSTs
-#     /v1/points, /v1/objects and /v1/subjects and asserts 402;
-#   * `tests/test_hosted_api.py::TestQuotaFailClosed`, which asserts 402 on
-#     /v1/points.
-# All three assert the NODE-COUNT refusal. That is the gap: the BYTES arm is
-# reachable only because `quota.enforce_org_limit` calls `enforce_allowances`
-# before the count, so a change that keeps the node arm and loses the allowance
-# arm — a reorder, or a door routed around the seam — leaves every guard above
-# green while the storage cap stops binding. The pin below is what observes the
-# STORAGE dimension at the door itself.
+# refusal. Three guards do stand in front of this deletion already, and what
+# each of them actually observes is worth being exact about:
+#   * `test_no_read_path_can_reach_the_allowance_gate` — a STATIC call-site
+#     census. It asserts no refusal at all; it notices a door whose gate call
+#     is gone, and would notice the gate call disappearing from
+#     `quota.enforce_org_limit` itself — but it is a list, and a diff can edit
+#     the list in the same commit it removes a call;
+#   * `tests/test_8906_points_gate_counts_write_graph.py` — POSTs /v1/points,
+#     /v1/objects and /v1/subjects and asserts 402, so it observes the
+#     NODE-COUNT refusal on those three doors;
+#   * `tests/test_hosted_api.py::TestQuotaFailClosed` — replaces
+#     `quota.enforce_org_limit` wholesale and asserts 402, so it observes that
+#     the door CALLS the seam, not which arm of it refused.
+# The gap: the BYTES arm is reachable only because `quota.enforce_org_limit`
+# calls `enforce_allowances` before the count, so a seam that is still CALLED
+# but no longer binds — an early return, a `truth_carried` arm that serves, a
+# reorder, a door routed around it — leaves every guard above satisfied while
+# the storage cap stops refusing. The pin below is what observes the STORAGE
+# dimension refusing at the door itself.
 #
 # SCOPE, stated rather than implied: the three doors below are the ones this
 # fixture can drive. The FOURTH restored door, `ingest_graph_bundle`
-# (`POST /v1/graphs/{graph_id}/ingest`, `hosted_api.py:35695`), needs the
-# custom-graph fixture of `tests/test_14919_rest_ingest.py` — which exercises
-# the route but asserts no refusal of any kind (no 402, no `pytest.raises`),
-# so it is NOT pinned there. The census is the only guard in front of that
-# door, and it is the list a diff can edit.
+# (`POST /v1/graphs/{graph_id}/ingest`), needs the custom-graph fixture of
+# `tests/test_14919_rest_ingest.py` — which exercises the route and asserts
+# plenty of refusals (404/409/413/422), but no CAPACITY refusal: no 402 and no
+# `pytest.raises`. So it is NOT pinned there, and the census is the only guard
+# in front of that door.
 #
 # The fixture is imported for its `client` (the authenticated TestClient over a
 # temp DB) — the same pattern `test_graph_write_loop_responsiveness.py` uses.
@@ -1001,17 +1006,24 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
 
     The gate is replaced by one that raises the ruled-dimension refusal, so the
     assertion is about the DOOR: a door that never calls the seam answers 200
-    (writes through an over-cap tenant), and one that calls it answers 402
-    naming the storage dimension.
+    (writes through an over-cap tenant), and one that calls it answers 402 with
+    the refusal's STRUCTURED resource field naming `graph_storage`.
 
     The stub refuses ONLY for a resource `graph_storage` ITSELF gates —
     `graph_storage.resources`, which is `{"points", "documents"}` — and
-    delegates every OTHER allowance-gated resource (e.g. `sessions`, gated by
-    `capture_extraction`) to the real gate, which is UNARMED for it in this
-    fixture, so such a door answers 200 and fails here. Without that
-    delegation a door that asked for `sessions` instead of `points` would pass,
-    i.e. the pin would report green on exactly the class it names: the BYTES
-    allowance silently ceasing to bind this door.
+    delegates every OTHER case to the real gate:
+
+    * a different allowance-gated resource (e.g. `sessions`, gated by
+      `capture_extraction`) — the real gate is UNARMED for it in this fixture,
+      so such a door answers 200 and fails here. Without this a door that asked
+      for `sessions` instead of `points` would pass, i.e. the pin would report
+      green on exactly the class it names;
+    * `truth_carried=True` — `graph_storage` declares `derived_layer`, so that
+      arm SERVES the write as a cache-fold decline instead of refusing (#13829,
+      pinned earlier in this file). A door that opts into it would call the
+      gate, be served over cap in production, and still leave an
+      unconditional-raising stub green. Delegating makes such a door answer 200
+      and fail here.
     """
     from tortoise import allowance_gate
 
@@ -1019,7 +1031,8 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
     storage_gated = {d.dimension: d for d in DIMENSIONS}["graph_storage"].resources
 
     def _over_the_storage_cap(limits, **kwargs):
-        if kwargs.get("resource") not in storage_gated:
+        if (kwargs.get("resource") not in storage_gated
+                or kwargs.get("truth_carried")):
             return real_gate(limits, **kwargs)
         raise QuotaExceededError(
             "graph storage at the hard stop: 153 MB measured of a 102 MB "
@@ -1033,5 +1046,6 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
     assert r.status_code == 402, (
         f"{path} never reached the storage allowance gate — it answered "
         f"{r.status_code}: {r.text[:200]}")
-    assert "storage" in r.text.lower(), (
-        f"{path} refused, but not for the storage dimension: {r.text[:300]}")
+    refusal = r.json()["detail"]
+    assert refusal["resource"] == "graph_storage", (
+        f"{path} refused, but not for the storage dimension: {refusal}")
