@@ -2662,8 +2662,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
     #: know — a pipe-less table, a list continuation, a nested item, a setext underline, `1)`,
     #: a thematic break, a TAB after a list marker, an HTML block, a link-reference
     #: definition. Reimplementing Markdown is the defect; `markdown-it-py` is already a
-    #: declared test dependency of this repo (the `test` extra in pyproject, imported by
-    #: tests/test_blog_authoring_doc.py), so the guard asks it instead of guessing.
+    #: declared test dependency of this repo (the `test` extra in pyproject; imported by
+    #: tests/test_blog_authoring_doc.py until `#14924` deleted it, and by this file now),
+    #: so the guard asks it instead of guessing.
     MD = MarkdownIt("commonmark").enable("table")
 
     #: A retired name in call form: the name followed by an OPENING BRACKET, optionally

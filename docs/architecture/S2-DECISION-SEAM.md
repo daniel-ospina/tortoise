@@ -504,9 +504,11 @@ assertions by NAME — never by line number, and never by row **ordinal**. Both 
 the moment a later commit inserts above them: one line-number citation went stale that way, and
 three rounds later every `row N` pointer had moved by three. `tests/test_s2_decision_record_5087.py`
 reddens on the ordinal form and on a **bare** `:NNNN` — one with no symbol in front of it, so
-nothing authoritative to fall back on; a file-anchored `FILE:line` is tolerated the way
-`tests/test_extractor_v4_citation_rot.py` documents — so this is a rule with an enforcement
-behind it, not a hope.
+nothing authoritative to fall back on; a file-anchored `FILE:line` is tolerated. ⛔ The
+citation-rotation resolver that used to define that tolerance
+(`tests/test_extractor_v4_citation_rot.py`) was deleted by `#14924` as a document-shape pin, so
+the enforcement behind this rule is the `tests/test_s2_decision_record_5087.py` arm above — not
+that file.
 
 | mutant | red |
 |---|---|
