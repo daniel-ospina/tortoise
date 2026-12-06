@@ -69,6 +69,20 @@ def main() -> None:
     rows = [row for row in json.loads(Path(args.population).read_text())["operators"]
             if row.get("source") == "dispatch"]
     sdk = _door()
+    # ⛔ FAIL CLOSED ON A WRONG TREE (#15452 review, measured): `sys.path` insertion
+    # is not proof of what got imported — a mistyped `--repo` silently measured
+    # whatever `tortoise/` the cwd or the editable install resolved, printed the
+    # CURRENT tree's rate and exited 0. The before-leg then looked like the after-leg
+    # and the fix looked unnecessary.
+    import tortoise as _tortoise  # after the path insert, on purpose
+
+    imported = Path(_tortoise.__file__).resolve()
+    wanted = Path(args.repo).resolve()
+    if not imported.is_relative_to(wanted):
+        sys.exit(f"replay_rate: --repo {wanted} is NOT the tree imported "
+                 f"(tortoise came from {imported}) — refusing to print a rate that "
+                 f"describes another tree")
+    print(f"tortoise imported from: {imported}")
     by_class: collections.Counter = collections.Counter()
     nand_by_class: collections.Counter = collections.Counter()
     per_tier: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])

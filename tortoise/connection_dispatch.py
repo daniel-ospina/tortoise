@@ -2038,7 +2038,9 @@ def _localised_refutation(answer_a: frozenset[str],
     return True, cues
 
 
-def stated_opposition(text_a: object, text_b: object) -> tuple[bool, frozenset[str]]:
+def stated_opposition(text_a: object, text_b: object, *,
+                      _seq_cache: dict | None = None,
+                      ) -> tuple[bool, frozenset[str]]:
     """Whether TWO STATEMENTS assert incompatibility — the ONE decider, in public.
 
     Returns ``(fired, cues)``. ``fired`` is true only when the two statements are
@@ -2079,11 +2081,29 @@ def stated_opposition(text_a: object, text_b: object) -> tuple[bool, frozenset[s
     The inputs are the raw STATEMENTS, not pre-tokenised sets, because whether a
     token is a cue depends on the token after it (:data:`NON_REFUTING_COLLOCATIONS`,
     :data:`CUE_PARTNERS`) and a set cannot see adjacency.
+
+    ``_seq_cache`` is a per-CALL memo of ``text -> token sequence``, and it is
+    private on purpose (``#15452`` review, measured): a caller that asks this about
+    ONE written text and up to 400 stored rows was re-tokenising the written text
+    once per row — 14.6 ms per 400 calls on a 526/368-char pair, against 3.1 ms for
+    the single per-row tokenise such a caller already pays. Pass a dict, own its
+    lifetime, and it cannot grow across writes. ⛔ It is a cache, never a second
+    decider: the cache key is the exact text.
     """
-    seq_a = _content_tokens(text_a)
-    seq_b = _content_tokens(text_b)
-    cue_a = _refutation_cues_in(seq_a)
-    cue_b = _refutation_cues_in(seq_b)
+    def decide(text: object) -> tuple[list[str], frozenset[str]]:
+        """``(token sequence, cue set)`` for one statement — cached per call."""
+        if _seq_cache is None:
+            seq = _content_tokens(text)
+            return seq, _refutation_cues_in(seq)
+        key = text if isinstance(text, str) else ""
+        cached = _seq_cache.get(key)
+        if cached is None:
+            seq = _content_tokens(text)
+            cached = _seq_cache[key] = (seq, _refutation_cues_in(seq))
+        return cached
+
+    seq_a, cue_a = decide(text_a)
+    seq_b, cue_b = decide(text_b)
     # ⛔ A REMAINDER OF NOTHING ASSERTS NOTHING. With both sides reducing to cues
     # alone (empty text, or `"not"`), `_localised_refutation` sees `∅ == ∅` and
     # fires — announcing a NAND between two statements that say nothing. The seam's
