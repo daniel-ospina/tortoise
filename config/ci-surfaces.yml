@@ -114,9 +114,6 @@ version: 1
 # `test_13134_capture_cache_fold.py`, this lane's own (dual `core`+`api`, TWO registrations,
 # ONE pool member), while the reverse returns `[]`; NO `durations` key moves with it (the file
 # has no row, so it takes the header default) and no existing key changes — stated once, in the head-delta
-# `test_mcp_surface_eval.py`, this lane's own (dual `api`+`core`, TWO registrations,
-# ONE pool member), while the reverse returns `[]`; ONE `durations` key moves with it (the flat
-# `DEFAULT_FAST_WEIGHT` row this lane adds) and no existing key does — stated once, in the head-delta
 # paragraph below. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -145,8 +142,6 @@ version: 1
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
 # head's manifest contribution is ONE member ADDED (`test_13134_capture_cache_fold.py`, dual
 # `core`+`api`, ONE pool member, with NO `durations` row), stated ONCE in the head-delta
-# head's manifest contribution is ONE member ADDED (`test_mcp_surface_eval.py`, dual
-# `api`+`core`, ONE pool member, with its own `durations` row), stated ONCE in the head-delta
 # paragraph below: the two `#15147` rows this sentence once credited here
 # (`test_15147_decision_state_table.py` and `test_15147_event_lifecycle.py`) landed on `main` with
 # `#15179` (`5f5b7ab`), so they sit in BOTH pools and are no longer this delta's; the `#15170`
@@ -166,7 +161,8 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# ONE member and ONE `durations` key, and it is stated ONCE, there: the forward difference returns
+# ONE member and NO `durations` key (measured: both keys-only sets are `[]`), and it is stated
+# ONCE, there: the forward difference returns
 # exactly that one file and the reverse is empty.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
@@ -184,23 +180,18 @@ version: 1
 # tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) and `main`'s
 # `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
-# pin; it holds NO `durations` entry, so it takes the header default) and, this delta's own,
-# `tests/test_13134_capture_cache_fold.py` (dual `core`+`api`, ONE pool member, carrying NO
-# `durations` row) — the verb
-# packs six shards at 795.3 s (a, d, h, j, k, l) and six at 795.4 s (b, c, e, f, g, i), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # pin; it holds NO `durations` entry, so it takes the header default) and, the writing fold's own,
 # `tests/test_15147_participation_predicate.py` (dual `core`+`sdk`, ONE pool member, carrying its
 # own `durations` row at 9.0 s) — ⛔ NOT THIS DELTA'S: at this head it sits in BOTH pools (measured
-# `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_mcp_surface_eval.py']`, reverse `[]`),
-# so the "this delta's own" this sentence used to claim for it was the writing fold's possessive
-# and is re-attributed here — beside THIS delta's own ONE added member,
-# `tests/test_mcp_surface_eval.py` (`api` + `core`, ONE pool member, carrying ONE `durations` row
-# at the flat `DEFAULT_FAST_WEIGHT` because a file a PR ADDS cannot have a junit reading yet) — the verb
-# packs six shards at 795.4 s (b, c, e, f, g, i) and six at 795.3 s (a, d, h, j, k, l), so
-# `ceil(795.4/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# `set(fast_pool(head)) - set(fast_pool(main))` -> `['test_13134_capture_cache_fold.py']`, reverse
+# `[]`), so the "this delta's own" this sentence used to claim for it was the writing fold's
+# possessive and is re-attributed here — beside THIS delta's own ONE added member,
+# `tests/test_13134_capture_cache_fold.py` (`core` + `api`, ONE pool member, carrying NO `durations`
+# row, so it takes the header default) — the verb
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 795.4 = 2.0367) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -216,41 +207,27 @@ version: 1
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is ONE member ADDED
-# (`test_13134_capture_cache_fold.py`, this lane's own suite) with an EMPTY reverse difference —
-# `main`'s `#15147` pair and its `#15170` registration (`#15198`, `ea5ba926f28a`) sit in BOTH
-# pools, so none of them is this delta's — with nothing retired, and on `durations` this delta
-# moves NOTHING: measured, the keys-only-head, keys-only-main and VALUE-diff sets are all `[]`.
+# (`test_13134_capture_cache_fold.py`, this lane's own suite) with an EMPTY reverse
+# difference — `main`'s `#15147` pair and its `#15170` registration (`#15198`,
+# `ea5ba926f28a`) sit in BOTH pools, so none of them is this delta's — with nothing retired, and
+# on `durations` this delta moves NOTHING: measured, the keys-only-head, keys-only-main and
+# VALUE-diff sets are all `[]`.
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and NO `durations` change (the reverse
 # is empty), so this tree's emission is re-derived from ITS OWN pool rather than carried: that
 # row is packed into the existing hulls, and `--emit-push-matrix` on THIS tree packs it to the
-# 6/6 split the graded clause at the top of this block states — measured here, not read off
-# another tree. ⛔ THE RE-PACK IS ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's
-# registration and re-packing reproduces the ten-at-795.2 / two-at-795.1 split `origin/main`
-# emits (the same names at the same estimates, measured on both trees), so the move to
-# 6/6 at `795.3 / 795.4` IS this delta's. `six at 793.7 / six at 793.8` is the
-# (`test_mcp_surface_eval.py`, this lane's own suite) with an EMPTY reverse
-# difference — the two `#15147` rows (`test_15147_decision_state_table.py`,
-# `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
-# registration this lane once added is `main`'s now (`#15198`,
-# `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
-# on `durations` this delta adds ONE key of its own while no existing key changes value (measured:
-# the keys-only-head set is `['test_mcp_surface_eval.py']`, while the
-# keys-only-main and VALUE-diff sets are both `[]`).
-# ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
-# reverse is empty), so this
-# tree's emission is re-derived from ITS OWN pool rather than carried: that row and its weight are
-# packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints six shards at
-# 795.4 s and six at 795.3 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
-# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's three lines from this manifest (its two
-# registrations and its one `durations` key) and re-packing reproduces the
-# ten-at-795.2 / two-at-795.1 split `origin/main` emits (the same ten names at the same 795.2 s and
-# the same two at 795.1 s, measured on both trees), so the move to
-# 6/6 at `795.4 / 795.3` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
+# ten-at-795.5 / two-at-795.6 split the graded clause at the top of this block states — measured
+# here, not read off another tree. ⛔ THE RE-PACK IS ATTRIBUTED, NOT ASSUMED: deleting exactly
+# this delta's two registration lines from this manifest and re-packing reproduces the
+# six-at-795.4 / six-at-795.3 split `origin/main` `571700e9` emits (the same six names at the same
+# 795.4 s and the same six at 795.3 s, measured on both trees), so the move to
+# 10/2 at `795.5 / 795.6` IS this delta's. ⛔ THE `8/4 at 794.4 / 794.5` THIS CLAUSE USED TO
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
-# while the `10/2 at 795.2 / 795.1` is **`origin/main` at THIS head**, not the fold's base:
-# an earlier cut swept both figures into one attribution, which is wrong for the second, and
-# the same cut had typed that `10/2` as this DELTA's, which is wrong the other way.
+# while the `10/2 at 795.2 / 795.1` an earlier cut called `origin/main` at THIS head is
+# `ecc80bbb39`, THIS FOLD'S OWN BASE: the base this head now stands on (`571700e9`) packs
+# `6/6 at 795.4 / 795.3`
+# because its own `test_mcp_surface_eval.py` landing is what took it there from that `10/2`. A
+# figure bound to "THIS head" is true only on the head that measured it.
 # `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
@@ -264,12 +241,9 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. A bin DOES move at this delta: this delta's one added member (which brings NO
 # `durations` key with it) re-packs the pool from the
-# ten-at-795.2 / two-at-795.1 split `origin/main` carries to the 6/6 split the graded clause above
-# states (attributed above by deleting its two registration lines and re-packing),
-# includes" either. A bin DOES move at this delta: this delta's one added member (and the one
-# `durations` key that comes with it) re-packs the pool from the
-# `10/2 at 795.2 / 795.1` `origin/main` carries to `6/6 at 795.4 / 795.3` here (attributed above by
-# deleting its three lines),
+# six-at-795.4 / six-at-795.3 split `origin/main` carries to the ten-at-795.5 / two-at-795.6 split
+# the graded clause above states (attributed above by deleting its two registration lines and
+# re-packing),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the same 27 m watchdog. ⛔ THIS
@@ -355,8 +329,8 @@ version: 1
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is the one the head-delta clause states
-# (the reverse is empty), and the only `durations` key that moves is the ONE this delta adds beside
-# that member — no row `main` carries moves at all, the `core` registration of
+# (the reverse is empty), and NO `durations` key moves at all — neither one this delta adds nor any
+# row `main` carries, the `core` registration of
 # `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
@@ -398,10 +372,8 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read the 6/6 split the graded clause above states, against `origin/main`'s
-# ten-at-795.2 / two-at-795.1 — each measured with the verb rather than one restated from the other — and the
-# they read `six at 795.4 / six at 795.3` here against `origin/main`'s `ten at 795.2 /
-# two at 795.1` — each measured with the verb rather than one of them restated from the other — and the
+# they read `ten at 795.5 / two at 795.6` here against `origin/main`'s `six at 795.4 /
+# six at 795.3` — each measured with the verb rather than one restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -461,7 +433,7 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
-# it is measured as ONE added member (plus the one `durations` key it carries) with an EMPTY reverse. (The "three added
+# it is measured as ONE added member (carrying NO `durations` key) with an EMPTY reverse. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -478,7 +450,6 @@ version: 1
 # (those DID carry one), and FALSE HERE for a second reason as well: `#15198` (`ea5ba926f28a`) took
 # the ONE `core` registration this lane then carried (`test_15170_record_tenant_count.py`), but this
 # head adds ONE of its own (`test_13134_capture_cache_fold.py`, dual `core`+`api`),
-# head adds ONE of its own (`test_mcp_surface_eval.py`, dual `api`+`core`),
 # so the forward difference returns that one and the reverse returns `[]` (measured). That is the same rot in the other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -510,7 +481,8 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading, NOT this head's: at THIS head the pool delta and the `durations` delta are both
+# fold's reading, NOT this head's: at THIS head the pool delta (and the EMPTY `durations` delta)
+# are both
 # stated ONCE, in the head-delta paragraph above, and neither is re-derived here. The two
 # `durations` rows this clause used to credit to the PR — `tests/test_15097_one_walk.py` and
 # `tests/test_core_state_decls_11927.py`, both at the flat `DEFAULT_FAST_WEIGHT` worth 2.0 — are
@@ -524,8 +496,8 @@ version: 1
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
-# `main`'s rows as well, so neither is this delta's — the ONE `durations` key that moves here is this
-# delta's own new row. The
+# `main`'s rows as well, so neither is this delta's — and NO `durations` key moves here at all: this
+# delta's own member carries none. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
@@ -694,7 +666,6 @@ version: 1
 # because it is not true here: `core` carries `test_15170_record_tenant_count.py` on BOTH sides now
 # (`#15198`), but the pool difference is NOT empty — this delta adds ONE member
 # (`test_13134_capture_cache_fold.py`) beside NO `durations` key, stated once, in the
-# (`test_mcp_surface_eval.py`) beside ONE `durations` key, stated once, in the
 # head-delta paragraph above, and deliberately not restated here — which is precisely why the word
 # is the defect, since the same sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
@@ -768,8 +739,9 @@ version: 1
 # `795.0 / 794.9`, then `a6604af99bcd6` -> `795.1 / 795.2`, and `#15355`'s landing -> `793.9 /
 # 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
 # (`b0c304f4a9`) then took to `794.4 / 794.5` — the fold's own base reading. ⛔ THE HEAD-DELTA
-# CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is `origin/main` at
-# THIS head, which emits `10/2 at 795.2 / 795.1` (measured on both trees), and the `8/4 at
+# CLAUSE ABOVE NO LONGER QUOTES THAT SPLIT AS THIS DELTA'S INPUT: its input is THIS FOLD'S BASE,
+# `ecc80bbb39`, which emits `10/2 at 795.2 / 795.1` (measured on that tree) — while `origin/main`
+# `571700e9`, the tree this head now stands on, packs `6/6 at 795.4 / 795.3` — and the `8/4 at
 # 794.4 / 794.5` is history attached to `b0c304f4a9` alone; an earlier cut of this sentence still
 # pointed at the old figure. With
 # `4d1cf139c849c` re-packing the bins between the first
@@ -791,8 +763,8 @@ version: 1
 # `origin/main` do NOT emit the same partition: `f999d92e721a` (a PAST tip of `main`) emitted
 # `eight at 793.9 /
 # four at 794.0`, `0fd000dc01810` (also a PAST tip — this branch's merge base) emitted
-# `eight at 794.3 / four at 794.2`, `origin/main` `ecc80bbb39` emits `ten at 795.2 / two at
-# 795.1`, and this head
+# `eight at 794.3 / four at 794.2`, `ecc80bbb39` (this head's OWN fold base — `origin/main` at
+# that time) emits `ten at 795.2 / two at 795.1`, and this head
 # the split the graded clause above states — each of these
 # re-derived on its own tree, none restated here.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
@@ -833,9 +805,9 @@ version: 1
 # passage was measured at (every per-surface set identical in both directions, and every shared
 # `durations` key held the same VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
 # tree's delta is the ONE added member its own head-delta
-# clause names above, beside the ONE `durations` key it carries, so NEITHER `surfaces` NOR
-# `durations` is equal to `main`'s here (measured: the forward set is that one file, the reverse
-# `[]`, and the `durations` value-diff `[]` with those two keys-only sets differing);
+# clause names above, carrying NO `durations` key, so `surfaces` is NOT equal to `main`'s here
+# while `durations` IS (measured: the forward set is that one file, the reverse `[]`, the
+# `durations` value-diff `[]`, and BOTH keys-only sets also `[]`);
 # while `durations_floors`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ `tier1` IS EQUAL HERE (99 on both sides) — the paragraph that stood in this
