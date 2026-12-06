@@ -104,6 +104,59 @@ def test_env_unset_entry_is_the_capture_class(project, monkeypatch):
     assert verdict.source.endswith(".mcp.json")
 
 
+def test_env_unset_names_the_alias_that_holds_the_same_key(project, monkeypatch):
+    """#5200: the key IS present — under the other name the client accepts.
+
+    The shipped failure shape: an entry interpolates `${TORTOISE_API_KEY}`, the
+    box exports the fleet's `TORTOISE_MCP_API_KEY` instead, and the verdict said
+    only "the environment does not set $TORTOISE_API_KEY". That sentence is true
+    and useless — it reads as "no credential here" to an operator holding a valid
+    `tt_` key, which is how this issue stayed open while every reader was told
+    the server had rejected their credential. The third part is the fix: name the
+    alias that holds the SAME key, so the missing reference is the only fault.
+
+    The one behaviour: a mismatched-name config must resolve to an ACTION, and
+    the action must name both variables.
+    """
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
+    _write_config(project, {
+        "type": "http",
+        "url": "https://api.example.invalid/mcp/",
+        "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.ENV_UNSET
+    line = verdict.line()
+    assert "$TORTOISE_API_KEY" in line, line
+    assert "$TORTOISE_MCP_API_KEY" in line, (
+        f"the verdict must name the alias that IS set — otherwise a reader with a "
+        f"valid key is told only what they lack: {line}")
+    assert "TORTOISE_MCP_API_KEY" in verdict.fix, (
+        f"a refusal owes a fixable third part, and here it is a one-liner: name "
+        f"the alias that holds the same key — got fix={verdict.fix!r}")
+    # The value never leaks into prose, and a name is all the message may carry.
+    assert "tt_alias_present" not in line and "tt_alias_present" not in verdict.fix
+
+
+def test_an_ordinary_unset_variable_is_not_told_a_credential_is_present(
+        project, monkeypatch):
+    """The alias sentence is scoped to CREDENTIAL names — a workdir is not one."""
+    monkeypatch.delenv("TORTOISE_TEST_ABSENT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_present")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "python3",
+        "args": ["-m", "tortoise.mcp_server"],
+        "cwd": "${TORTOISE_TEST_ABSENT_DIR}",
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.ENV_UNSET
+    assert "$TORTOISE_API_KEY" not in verdict.line(), (
+        "an unset working directory must not be answered with 'your credential "
+        f"is present under another name': {verdict.line()}")
+
+
 def test_entry_absent_names_every_file_it_read(project):
     # ⛔ A git top-level BOUNDS the read walk. Without one the walk runs to the
     # filesystem root (it mirrors the `mcp-client` extension), so on a box where an
