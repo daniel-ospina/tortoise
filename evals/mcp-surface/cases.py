@@ -37,8 +37,8 @@ CASES = [
     {
         "tool": "tortoise_get_entity",
         "args": {"id": "@claim@"},
-        "expect": {"id": "@claim@", "pointKind": "statement"},
-        "why": "the seeded claim is returned BY IDENTITY, with the kind it was written as.",
+        "expect": {"id": "@claim@", "content": "The capstone V2 lane proves payloads, not statuses."},
+        "why": "the seeded claim comes back BY IDENTITY with the CONTENT it was written with — not the id we asked for restated.",
     },
     {
         "tool": "tortoise_create_entity",
@@ -49,20 +49,20 @@ CASES = [
         },
         "expect": {
             "node.statement": "The surface eval wrote this statement.",
-            "node.pointKind": "statement",
+            "identity.outcome": "minted",
         },
         "why": "the write path applies the props it was handed, not a default or an empty node.",
     },
     {
         "tool": "tortoise_delete_knowledge",
         "args": {"id": "@claim2@"},
-        "expect": {"found": True, "deleted": False, "kind": "Point"},
+        "expect": {"found": True, "deleted": False, "edges_removed": 2},
         "why": "the first call is a PREVIEW: it finds the node and destroys nothing until the token is returned.",
     },
     {
         "tool": "tortoise_get_historical_knowledge",
         "args": {"point_id": "@calibrated@", "at_date": "2030-01-01"},
-        "expect": {"found": True, "status": "found", "valid_point.id": "@calibrated@"},
+        "expect": {"status": "found", "valid_point.content": "A calibrated seeded claim for the confidence arm."},
         "why": "a live point resolves to ITSELF as the valid point at a future date, through the chain walk.",
     },
     {
@@ -79,9 +79,9 @@ CASES = [
     },
     {
         "tool": "tortoise_search_knowledge",
-        "args": {"query": "The capstone retrieval window ships in Q3.", "mode": "hybrid"},
-        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.point_kind": "decision"},
-        "why": "the best hit is the seeded decision the query restates — VERBATIM, so the lexical and vector legs agree and the top-1 cannot flip per box (`#13886` r8).",
+        "args": {"query": "when does the capstone retrieval window ship", "mode": "hybrid"},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3."},
+        "why": "a PARAPHRASE must retrieve the seeded decision — a verbatim query would pass on a tool that echoed the query back.",
     },
     {
         "tool": "tortoise_list_knowledge",
@@ -104,19 +104,20 @@ CASES = [
     {
         "tool": "tortoise_review_link_candidates",
         "args": {"kind": "connections"},
-        "expect": {"add.0.similarity": 1.0, "prune": []},
+        "expect": {"add.#": 1, "add.0.similarity": 1.0, "prune": []},
         "why": "the engineered unconnected pair is proposed at full similarity; the connected pair is skipped (`prune` empty).",
     },
     {
         "tool": "tortoise_update_knowledge",
         "args": {"id": "@claim@", "props": {"statement": "The surface eval rewrote this statement."}},
-        "expect": {"id": "@claim@", "statement": "The surface eval rewrote this statement."},
+        "expect": {"statement": "The surface eval rewrote this statement.",
+                   "content": "The capstone V2 lane proves payloads, not statuses."},
         "why": "the revise verb applies the new field and answers with the node it changed.",
     },
     {
         "tool": "tortoise_supersede_knowledge",
         "args": {"old_id": "@claim2@", "new_id": "@review_pair.0@"},
-        "expect": {"invalidated": True, "corrected_by": "@review_pair.0@"},
+        "expect": {"invalidated": True, "corrected_by": "@review_pair.0@", "edges_transferred": 1},
         "why": "the old node is invalidated and points at the successor ASKED FOR, not an arbitrary one.",
     },
     {
@@ -142,11 +143,11 @@ CASES = [
         "args": {
             "approver_id": "@subject@",
             "artifact_id": "@object@",
-            "point_ids": ["@claim@"],
+            "point_ids": ["@claim@", "@claim2@"],
             "decision_content": "The surface eval approved this.",
         },
-        "expect": {"impl_operator_ids.#": 1},
-        "why": "one `approvedBy` IMPL edge per covered claim — the fan-out is what the approval IS.",
+        "expect": {"confidence_delta.@claim@": None, "confidence_delta.@claim2@": None},
+        "why": "every covered claim is keyed in the answer — asserted at N=2, so a one-element constant cannot pass. The fan-out is read here, not from `impl_operator_ids`, which carries ONE id even for two claims (measured on this head).",
     },
     {
         "tool": "tortoise_manage_sources",
