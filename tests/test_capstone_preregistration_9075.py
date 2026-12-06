@@ -32,6 +32,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests._fork_guard import without_fork_guard as _without_fork_guard  # noqa: E402
 from tools import capstone_preregistration_check as check  # noqa: E402
 
 PREREG_DIR = REPO_ROOT / "docs" / "evidence" / "7949-capstone"
@@ -4030,10 +4031,17 @@ def ci_ordering_half_violations(workflow: dict) -> list[str]:
                 f"only {sorted(allowed_env)} are permitted"
             )
     if "if" in job:
-        violations.append(
-            f"the `{job_name}` job must be unconditional — `if:` on the job skips the gate "
-            "entirely (a skipped leg certifies nothing)"
-        )
+        # #15408's fork-PR skip is NOT a condition on a mergeable PR: it skips FORK PRs only, and a
+        # member PR satisfies its first arm, so the gate step still runs on every PR that can
+        # merge. Grade the predicate UNDER the guard — a guard-only `if:` is the unconditional job
+        # this contract asks for. An explicit null/empty `if:` SKIPS the job, so it is refused
+        # BEFORE the strip (which maps both to `""` and would read as "no `if:`").
+        raw = job["if"]
+        if raw is None or not str(raw).strip() or _without_fork_guard(raw):
+            violations.append(
+                f"the `{job_name}` job must be unconditional — `if:` on the job skips the gate "
+                "entirely (a skipped leg certifies nothing)"
+            )
     if job.get("continue-on-error"):
         violations.append(f"`continue-on-error` on the `{job_name}` job silences the gate")
     if "container" in job:

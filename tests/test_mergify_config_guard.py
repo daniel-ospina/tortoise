@@ -578,18 +578,63 @@ def test_clause_vii_an_ungraded_core_beside_the_guard_is_red(tmp_path: Path) -> 
 def test_the_fork_guard_spelling_matches_the_tests_helper() -> None:
     """ONE definition of the guard's spelling, checked rather than assumed.
 
-    `tests/_fork_guard.py` is what the workflow pins strip; `mcg` is what clause
-    (vii) recognises. Two spellings of one predicate is how a rename in one place
-    silently stops guarding in the other, so a drift reds here.
+    `tests/_fork_guard.py` is what the workflow pins strip; `mcg` is what clause (vii) recognises.
+    Two spellings of one predicate is how a rename in one place silently stops guarding in the
+    other, so the helper's own literal is exercised against BOTH consumers here.
+    (`.github/scripts/check-required-set.py` keeps a third reader of the same predicate — its
+    classifier's green arm and fail-closed controls are pinned in `test_required_set_sync.py`.)
     """
     sys.path.insert(0, str(ROOT))
-    from tests._fork_guard import FORK_GUARD_CORE
+    from tests._fork_guard import FORK_GUARD_CORE, without_fork_guard
 
     # Behavioural, not textual: `mcg` also accepts double quotes and any
     # whitespace run, so comparing the two spellings as STRINGS would red on a
     # legitimate reformat. What must hold is that the helper's own literal is
     # recognised as the guard, with nothing left over.
     assert mcg._fork_guard_remainder(mcg._unwrap_parens(FORK_GUARD_CORE.lower())) == ""
+    # And the stripping helper must agree, or the two answers diverge silently: clause (vii) would
+    # certify a job that the other pins still read as if it could skip a mergeable PR.
+    assert without_fork_guard(FORK_GUARD_CORE) == ""
+    assert without_fork_guard(f"success() && ({FORK_GUARD_CORE})") == "success()"
+
+
+def test_clause_vii_fork_guarded_ancestor_job_does_not_hide_the_validator(
+    tmp_path: Path,
+) -> None:
+    """The same question one job out: a skip cascades down `needs`, but only for FORK PRs.
+
+    Grading the candidate's own `if:` is not enough — clause (vii) also refuses a job whose
+    ANCESTOR can skip it. With the guard on the ancestor (`changes` carries it on the real
+    tree) the validator still runs on every mergeable PR, so an ancestor carrying nothing but
+    the guard is not a bad ancestor.
+    """
+    workflows = default_workflows(
+        python_ci_jobs={
+            "ancestor": {
+                "runs-on": "ubuntu-latest",
+                "if": FORK_GUARD,
+                "steps": [{"run": "true"}],
+            },
+            "manifest-integrity": {
+                "runs-on": "ubuntu-latest",
+                "needs": ["ancestor"],
+                "steps": [{"run": "python3 tools/registry_integrity.py"}],
+            },
+            "python-ci-gate": {
+                "runs-on": "ubuntu-latest",
+                "needs": ["manifest-integrity"],
+                "steps": [{"run": "true"}],
+            },
+        }
+    )
+    root = make_tree(
+        tmp_path,
+        merge_config(),
+        workflows=workflows,
+        attrs=UNION_ATTRS,
+        files={"tools/registry_integrity.py": VALIDATOR_SRC},
+    )
+    assert clause(root, "vii") == 0
 
 
 def test_clause_vii_help_only_is_red(tmp_path: Path) -> None:
