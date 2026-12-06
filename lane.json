@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-13103-win-1796574820-p848394-25f7c46c",
+  "_sha": "bea650fdeb5dafb2c085ef3ebc083de41e238396",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/13103-win.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/13103-residency-window-fault-in"
+    },
+    {
+      "kind": "sha",
+      "value": "aa3af69da534a7b14ce8668055f6cf88c7160d2b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/13103-win"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1414,
+  "ended_at": 1796576234,
+  "exit_code": 0,
+  "heartbeat_at": 1796576234,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-13103-win-1796574820-p848394-25f7c46c",
+  "lease_until": 1796612834,
+  "pid": 848394,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796574820,
+  "state": "DONE",
+  "tag": "13103-win",
+  "worktree": "/home/cmux/tortoise/.worktrees/13103-win"
+}
