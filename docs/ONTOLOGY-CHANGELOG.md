@@ -666,7 +666,8 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > reports (`'live'` for a status-carrying label, `''` for an `:Event`). **Scope of the trap:** `:Object` and
 > `:Subject` only. `Point` births keep the `#7856` born-live contract and still STORE `status='live'`, so the
 > `MATCH (p:Point {status:'live'})` idiom printed in **§5's Point Status Vocabulary**
-> (heading *Point Status Vocabulary*) remains correct as written.
+> remains correct as written — cited by SECTION on purpose: a line number is what
+> `#15179`'s edit to `ONTOLOGY.md` broke, and a section pointer survives the next insertion.
 
 ---
 
