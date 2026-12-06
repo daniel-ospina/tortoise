@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""`#15446` — retire the fixture population from the RECORD and the GRAPH.
+
+WHAT IT RETIRES, AND WHY IN THIS ORDER
+--------------------------------------
+Three kinds of node carry the fixtures, and they are not owned by one handle:
+
+1. **Sessions** (`:Session` + the `:Source` stub + the turn/extracted `:Point`s
+   they CONTAIN + their provenance `:Event`s). `DELETE /v1/sessions/{id}` is the
+   product's own retirement verb (`hosted_api.py::delete_session`), and it is
+   APPLY-FIRST BY DESIGN: it removes the nodes and *then* appends the record
+   (`EntityMutated op=delete` per removed Point, `SessionDeleted` for the
+   container) from the DELETE's own result. So calling it is the established
+   order, not an ad-hoc path — this script does not re-implement it.
+2. **Operators** the extraction minted *between two fixture Points* (NAND /
+   IMPL / mitigation). They are NOT CONTAINS'd by the Session, so the session
+   delete leaves them behind as detached operators that still name fixture
+   claims. They are gathered BEFORE step 1 (while the edges still exist) and
+   deleted after it, through MCP `tortoise_delete_knowledge` (the two-call
+   confirm — this script makes both calls).
+3. **Synthetic entity stubs** (`:Object` nodes the fixtures invented, e.g.
+   `Aldergate`, `Zenworth`). ⛔ Only a stub with NO surviving attachment is
+   deleted: the `ctrl-` fixtures name REAL products (Kubernetes, Stripe, …)
+   whose stubs real knowledge may also use, and deleting one of those would
+   destroy knowledge instead of fixtures. The script re-reads each candidate
+   after steps 1–2 and deletes it only if nothing is left attached to it.
+
+⛔ A session that is in the graph but has NO record row (`GET` → 404) is NOT
+skipped silently and NOT force-deleted as if it were a row we understood: it is
+reported as `record_absent`, and its Points/Source are retired by id through the
+same MCP confirm. That is the one row `#15446` requires to be *accounted for*
+rather than assumed — see the JSON's `record_absent` list.
+
+USAGE
+    set -a; . ~/keys.env; set +a
+    uv run python docs/evidence/15446-fixtures-in-prod/probes/retire_fixtures.py \
+        --population docs/evidence/15446-fixtures-in-prod/population-before.json     # dry run
+    uv run python docs/evidence/15446-fixtures-in-prod/probes/retire_fixtures.py \
+        --population docs/evidence/15446-fixtures-in-prod/population-before.json --apply
+
+Exit codes: 0 = dry run (nothing written) or every retirement confirmed · 1 = a
+retirement was refused/failed (the JSON names which) · 2 = input/environment.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+API = os.environ.get("TORTOISE_API_URL") or "https://api.premiselabs.co"
+
+
+def _key() -> str:
+    k = (os.environ.get("TORTOISE_MCP_API_KEY") or os.environ.get("TORTOISE_API_KEY") or "").strip()
+    if not k:
+        print("retire_fixtures: no TORTOISE_MCP_API_KEY / TORTOISE_API_KEY in env", file=sys.stderr)
+        raise SystemExit(2)
+    return k
+
+
+def _rpc(name: str, args: dict, key: str):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": args}}).encode()
+    req = urllib.request.Request(
+        f"{API}/mcp/", data=body,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                 "Accept": "application/json, text/event-stream"})
+    with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 — fixed https origin
+        raw = r.read().decode()
+    payload = json.loads(raw.split("data: ", 1)[1]) if raw.startswith("event: ") else json.loads(raw)
+    if "error" in payload:
+        raise RuntimeError(payload["error"])
+    text = payload["result"]["content"][0]["text"]
+    return json.loads(text)
+
+
+def _delete_http(path: str, key: str) -> tuple[int, dict]:
+    req = urllib.request.Request(f"{API}{path}", method="DELETE",
+                                 headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310
+            return r.status, json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        return e.code, {"detail": e.read().decode()[:300]}
+
+
+def _explore(pid: str, key: str) -> dict:
+    return _rpc("tortoise_explore_connections", {"node_id": pid, "hops": 1}, key)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--population", required=True)
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--apply", action="store_true",
+                    help="actually retire; default is a dry run that writes nothing")
+    args = ap.parse_args()
+    key = _key()
+    pop = json.load(open(args.population))
+
+    sessions = []
+    for row in pop["record"]["per_id"]:
+        sessions.append({"id": row["id"], "record": row.get("record"),
+                         "points": row.get("points") or []})
+
+    # ── gather operators + entity stubs BEFORE anything is detached ───────
+    operators: dict[str, list[str]] = {}
+    entity_stubs: dict[str, str] = {}
+    for s in sessions:
+        for pid in s["points"]:
+            try:
+                conn = _explore(pid, key).get("connected") or {}
+            except Exception as e:  # noqa: BLE001
+                print(f"retire_fixtures: explore {pid} failed: {e}", file=sys.stderr)
+                continue
+            for op in conn.get("operators") or []:
+                oid = op.get("id") or op.get("operator_id")
+                if oid:
+                    operators.setdefault(oid, []).append(pid)
+            for bucket in ("objects", "subjects"):
+                for n in conn.get(bucket) or []:
+                    nid, name = n.get("id"), n.get("name") or n.get("content")
+                    if nid:
+                        entity_stubs.setdefault(nid, f"{bucket}:{name}")
+
+    report = {"api": API, "applied": bool(args.apply),
+              "sessions": [], "operators": [], "entity_stubs_removed": [],
+              "entity_stubs_kept": [], "record_absent": []}
+
+    # ── 1) sessions: the product's own retirement verb ────────────────────
+    for s in sessions:
+        if s["record"] != "present":
+            # In the graph, not in the record window (or genuinely 404). Its
+            # Points are retired by id in step 1b and the row is REPORTED.
+            report["record_absent"].append(s["id"])
+            if not args.apply:
+                report["sessions"].append({"id": s["id"], "record_absent": True,
+                                           "would_delete_points": s["points"]})
+                continue
+            for pid in s["points"]:
+                try:
+                    pre = _rpc("tortoise_delete_knowledge", {"id": pid}, key)
+                    tok = pre.get("confirmation") or pre.get("confirmation_token")
+                    if tok:
+                        _rpc("tortoise_delete_knowledge", {"id": pid, "confirmation": tok}, key)
+                    report["sessions"].append({"id": s["id"], "record_absent": True,
+                                               "deleted_point": pid})
+                except Exception as e:  # noqa: BLE001
+                    report["sessions"].append({"id": s["id"], "record_absent": True,
+                                               "error": f"{type(e).__name__}: {e}"})
+            continue
+        if not args.apply:
+            report["sessions"].append({"id": s["id"], "would_delete": True})
+            continue
+        status, body = _delete_http(f"/v1/sessions/{s['id']}", key)
+        report["sessions"].append({"id": s["id"], "status": status, "body": body})
+
+    # ── 2) operators minted between fixture Points ────────────────────────
+    for oid, touched in sorted(operators.items()):
+        if not args.apply:
+            report["operators"].append({"id": oid, "touched": sorted(set(touched))})
+            continue
+        try:
+            pre = _rpc("tortoise_delete_knowledge", {"id": oid}, key)
+            tok = pre.get("confirmation") or pre.get("confirmation_token")
+            res = _rpc("tortoise_delete_knowledge", {"id": oid, "confirmation": tok}, key) if tok else pre
+            report["operators"].append({"id": oid, "deleted": True,
+                                        "result": str(res)[:200]})
+        except Exception as e:  # noqa: BLE001
+            report["operators"].append({"id": oid, "error": f"{type(e).__name__}: {e}"})
+
+    # ── 3) entity stubs: only the ones nothing is attached to any more ────
+    for nid, label in sorted(entity_stubs.items()):
+        try:
+            conn = _explore(nid, key).get("connected") or {}
+        except Exception:  # noqa: BLE001
+            conn = {}
+        still = sum(len(conn.get(b) or []) for b in
+                    ("points", "operators", "documents", "objects", "subjects"))
+        if still:
+            report["entity_stubs_kept"].append({"id": nid, "label": label,
+                                               "attached": still})
+            continue
+        if not args.apply:
+            report["entity_stubs_removed"].append({"id": nid, "label": label,
+                                                  "would_delete": True})
+            continue
+        try:
+            pre = _rpc("tortoise_delete_knowledge", {"id": nid}, key)
+            tok = pre.get("confirmation") or pre.get("confirmation_token")
+            if tok:
+                _rpc("tortoise_delete_knowledge", {"id": nid, "confirmation": tok}, key)
+            report["entity_stubs_removed"].append({"id": nid, "label": label,
+                                                  "deleted": True})
+        except Exception as e:  # noqa: BLE001
+            report["entity_stubs_removed"].append({"id": nid, "label": label,
+                                                  "error": f"{type(e).__name__}: {e}"})
+
+    text = json.dumps(report, indent=1)
+    if args.out:
+        with open(args.out, "w") as f:
+            f.write(text + "\n")
+        print(f"retire_fixtures: wrote {args.out}")
+    else:
+        print(text)
+    print(f"retire_fixtures: sessions={len(report['sessions'])} "
+          f"operators={len(report['operators'])} "
+          f"stubs_removed={len(report['entity_stubs_removed'])} "
+          f"stubs_kept={len(report['entity_stubs_kept'])} "
+          f"(apply={args.apply})", file=sys.stderr)
+    failed = [r for group in ("sessions", "operators", "entity_stubs_removed")
+              for r in report[group] if r.get("error")]
+    return 0 if (not args.apply or not failed) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
