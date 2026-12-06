@@ -4617,8 +4617,8 @@ jobs:
     # Ungated on purpose: no diff selector, so its LEGS row is `-` and it must always
     # resolve to SUCCESS — the aggregate fails closed on a `skipped` row whose third
     # field is not `false` (#5219); EVERY diff has the malformed-file class, so a
-    # selector here would leave classes unguarded. #15408's fork skip is the one
-    # `skipped` row, correctly: a fork PR's aggregate is red anyway.
+    # selector here would leave classes unguarded. #15408's fork skip is the one `skipped`
+    # row, correctly: a fork PR's aggregate reports GREEN by design (no pool runner ran it).
     #
     # Bounded like `manifest-integrity`: this job pulls a Docker image to feed
     # the REQUIRED aggregate, so a stalled registry must not hold

@@ -2263,7 +2263,14 @@ def _normalise_if(value: object) -> str:
     # keeps every row of this file's population graded the same way.
     text = _without_fork_guard(text)
     if not text:
-        return "always()"
+        # ⛔ `always()` ONLY WHEN SOMETHING WAS THERE TO STRIP (#15408 review). A guard-only
+        # `if:` normalises to `always()` because the guard's first arm admits every event a
+        # member PR can run — correct. But the mapping was applied to an ALREADY-EMPTY `if:`
+        # too, so `if: ''` and a whitespace-only `if:` stopped being reported as
+        # job-scope/step-scope skip gates (measured on HEAD against `origin/main`: `"if: ''
+        # (JOB level)"` became `None`). An empty condition is not a condition; reading it as
+        # `always()` is the exact fail-open shape this file reds everywhere else.
+        return "always()" if str(value).strip() else ""
     # PARENTHESES FIRST: tightening them afterwards would re-close the space the
     # `||` rule opens (`success() || failure()` -> `success()|| failure()`), which
     # is how the first cut of this fix still missed the set (measured).

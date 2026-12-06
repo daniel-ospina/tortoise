@@ -1212,7 +1212,16 @@ def test_both_jobs_stay_literal_always():
         # job into a skip on any run that reaches the queue. Graded by STRIPPING it, so
         # `always()` and `always() && (guard)` compare equal — and any OTHER conjunct (a path
         # filter, `!cancelled()`, a needs output) strips to itself and still reds here.
-        stripped = without_fork_guard(cond)
+        #
+        # ⛔ EXCEPT THE AGGREGATE, WHICH IS GRADED BYTE-STRICT (#15408 review). #10911's
+        # whole content is that `python-ci-gate` must be UNCONDITIONALLY non-skippable, and
+        # this pin stopped enforcing that the moment it accepted `always() && (guard)` for
+        # it: measured, setting `python-ci-gate.if` to `always() && (guard)` PASSED here
+        # ("1 passed"), and only `test_ci_selection.py::test_drift_gate_cannot_skip_the_test_matrix`
+        # caught it. A second pin that can no longer fail for its own subject is the shape
+        # this branch exists to remove, so the strip applies only where the `if:` actually
+        # changed (`ci-introduced-failure`) and the aggregate is compared literally.
+        stripped = cond if slug == "python-ci-gate" else without_fork_guard(cond)
         assert stripped in ("always()", "${{ always() }}"), (
             f"{slug}'s `if:` must be `always()`, optionally ANDed with #15408's fork guard "
             f"(got {cond!r}, which strips to {stripped!r}). Skipping it is not a neutral "
