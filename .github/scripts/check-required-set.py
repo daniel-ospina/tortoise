@@ -506,15 +506,13 @@ def _guard_position(condition: str) -> tuple[str, str]:
         if match and _depth_at(text, operator_at(match)) == 0:
             return "or", ""
     # `&&`: strip the guard AND the conjunction it was ANDed with, then hand the rest back.
-    # REPEATED, not once: a predicate carrying the guard twice (`(G) && (G) && X`) leaves a
-    # second copy behind after one strip, and the caller's "the remainder cannot still carry the
-    # guard" guard would then fall through to PRODUCIBLE — the fail-open direction.
-    # Any other position: substitute a NEUTRAL operand for the guard and let the ordinary
-    # classifiers grade what is left. `true` is the honest substitution — the guard only
-    # subtracts fork PRs, so the remainder is the gate a MEMBER PR still has to meet, and the
-    # caller's `event_name` classifiers decide. Stripping the guard instead left the surrounding
-    # `||`/parens behind (`push && (x || <guard>)` -> a fragment that still matched the guard),
-    # and the caller then fell through to PRODUCIBLE — a false GREEN.
+    # Any other position: substitute a NEUTRAL operand for EVERY occurrence of the guard and let
+    # the ordinary classifiers grade what is left. `true` is the honest substitution — the guard
+    # only subtracts fork PRs, so the remainder is the gate a MEMBER PR still has to meet. The
+    # substitution is a global one, so a predicate carrying the guard twice needs no special case
+    # (a single strip would leave the second copy behind and the caller would fall through to
+    # PRODUCIBLE — the fail-open direction). Stripping instead of substituting was what left a
+    # dangling `||`/paren fragment behind (`push && (x || <guard>)`).
     return "and", re.sub(r"\(*\s*" + pattern + r"\s*\)*", "true", text)
 
 

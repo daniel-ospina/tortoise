@@ -67,6 +67,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 
 from tests._fork_guard import (  # noqa: E402
     FORK_GUARD_CORE,
+    GUARD_ARMS,
     admits_pull_request,
     guard_is_a_conjunct,
     is_guard,
@@ -115,8 +116,10 @@ OUT_OF_POPULATION: dict[str, str] = {
     "ci.yml:drift-check": "`uses:` a reusable workflow — same cascade pin as agent-infra-ci",
     "ci.yml:dashboard-js-tests": "`uses:` a reusable workflow — same cascade pin as "
                                  "agent-infra-ci",
-    "python-ci.yml:python-ci-gate": "the REQUIRED aggregate: one shell step over `needs` only "
-                                    "(`test_ci_selection.py` pins `len(steps) == 1`), no checkout",
+    "python-ci.yml:python-ci-gate": "the REQUIRED aggregate: one shell step, NO checkout, so no "
+                                    "repo code — it does read `github.event_name` and the fork "
+                                    "expression to tell a fork-PR skip from a lost shard, which is "
+                                    "why it is not itself guarded",
     "ai-review-gate.yml:ai-review-gate": "`pull_request_target` only, so no `pull_request` event "
                                          "reaches it and it runs the DEFAULT branch's code",
     "inbound-relay.yml:relay": "`pull_request_target` only — the same boundary as the gate",
@@ -484,6 +487,25 @@ def test_an_existing_if_is_and_ed_into_rather_than_replaced():
         )
 
 
+def _workflow_if(entry: str) -> object:
+    """The `if:` of a `file:job` population entry."""
+    file, _, job_id = entry.partition(":")
+    job = (_workflow_docs()[file].get("jobs") or {}).get(job_id) or {}
+    return job.get("if")
+
+
+def _carries_both_arms(predicate: object) -> bool:
+    """Raw containment of BOTH arms — the independent oracle the position pin selects on.
+
+    Deliberately not `is_guard`: the pin grades a rule that `is_guard` also enforces, so a
+    candidate set filtered by that function would be a tautology (measured: forcing it to False
+    left the pin PASSING while the scan red). This shares no code with
+    `guard_is_a_conjunct` — only the arm STRINGS, which are the contract.
+    """
+    text = " ".join(str(predicate or "").replace('"', "'").split())
+    return all(arm in text for arm in GUARD_ARMS)
+
+
 def test_the_guard_is_a_top_level_conjunct_of_every_guarded_job():
     """`is_guard` proves the arms are PRESENT and POSITIONED; this proves it for the whole tree.
 
@@ -494,16 +516,18 @@ def test_the_guard_is_a_top_level_conjunct_of_every_guarded_job():
     landing #15408: `ci.yml:schema-drill`'s `migrations == 'true' || pglite == 'true'` needed the
     extra parentheses.
 
-    The RULE lives in `tests/_fork_guard.guard_is_a_conjunct`, and this pin is the sweep that
-    runs it over every guarded job — deliberately not a second copy of the logic, because a copy
-    is how one edit becomes two stale expectations and this pin's earlier revisions were inert
-    twice for exactly that reason (it searched for a spelling the tree does not use, then
-    `continue`d on every disjunctive placement).
+    The RULE lives in `tests/_fork_guard.guard_is_a_conjunct`. This pin deliberately does NOT
+    take its candidate set from `is_guard` — that is the same function, so a pin filtered by it
+    can never fail, and an earlier revision of this docstring claimed a sweep while measuring
+    nothing. The population is the candidate set instead, selected with a RAW arm-containment
+    test that shares no code with the rule under test, so a predicate that carries both arms but
+    outranks them is still named here even if the detector's own notion of "a guard" changes.
     """
     offenders = [
-        f"{key}: if: {predicate!r}"
-        for key, predicate in _guarded_jobs().items()
-        if not guard_is_a_conjunct(predicate)
+        f"{entry}: if: {_workflow_if(entry)!r}"
+        for entry in _checkout_population()
+        if _carries_both_arms(_workflow_if(entry))
+        and not guard_is_a_conjunct(_workflow_if(entry))
     ]
     assert not offenders, (
         "the guard is not a top-level conjunct of the `if:`, so `||` (or a nested group) can "

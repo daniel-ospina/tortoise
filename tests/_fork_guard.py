@@ -144,18 +144,29 @@ def guard_is_a_conjunct(predicate: object) -> bool:
         return False
     pattern = FORK_GUARD if FORK_GUARD in text else FORK_GUARD_CORE
     at = text.find(pattern)
-    if at == -1:  # pragma: no cover — the arms imply a spelling
+    if at == -1:
+        # Both arms present but no contiguous spelling (the two arms separated by another
+        # operand): not a guard. Reachable, so no coverage exclusion here.
         return False
     before = text[:at].rstrip()
-    after = text[at + len(pattern):].strip().rstrip(")").strip()
-    if after:
-        return False  # the guard must END the predicate
-    if not before:
+    after = text[at + len(pattern):].strip()
+    # Both ends are graded: the guard is a conjunct when a top-level `&&` (or nothing) separates
+    # it from what is left on EITHER side. `guard && X` is as valid as `X && guard`, and the two
+    # shipped readers accept both — refusing the first would tell an author to add a guard the
+    # job already carries.
+    left, right = before, after.rstrip(")").strip()
+    for side in (left, right):
+        if side and not side.endswith("&&") and not side.startswith("&&"):
+            return False
+    if left and not left.endswith("&&"):
+        return False
+    if right and not right.startswith("&&"):
+        return False
+    operand = (left[:-2] if left else "") + " " + (right[2:] if right else "")
+    operand = operand.strip()
+    if not operand:
         return True  # guard-only
-    if not before.endswith("&&"):
-        return False  # a disjunct (`||`) or a negated group
-    operand = before[:-2].strip()
-    if _depth_at(text, at) != _depth_at(text, len(before) - 2):
+    if _depth_at(text, at) != _depth_at(text, len(left) - 2 if left else 0):
         return False  # the `&&` is inside a group: the guard is nested, not top level
     return not has_top_level_or(operand)
 
@@ -179,10 +190,21 @@ def _unwrap_parens(text: str) -> str:
 
 
 def _strip_guard(text: str) -> str:
-    """Remove every guard spelling from an already-normalised predicate, parens intact."""
+    """Remove every guard spelling from an already-normalised predicate, parens intact.
+
+    A guard that OPENS the predicate (`(guard) && X`) strips to `&& X`, so a dangling operator
+    is removed — otherwise the documented "the GATING semantics under it" contract returns a
+    fragment that is not a predicate at all.
+    """
     for spelling in SPELLINGS:
         text = text.replace(normalise(spelling), "")
-    return text.strip()
+    text = text.strip()
+    for operator in ("&&", "||"):
+        while text.startswith(operator):
+            text = text[len(operator):].strip()
+        while text.endswith(operator):
+            text = text[: -len(operator)].strip()
+    return text
 
 
 def without_fork_guard(condition: object) -> str:
@@ -227,6 +249,25 @@ def _excludes_pull_request(text: str) -> bool:
     )
 
 
+def _never_on_pull_request(text: str) -> bool:
+    """Can this predicate NEVER be true on a `pull_request` event?
+
+    Recursive over the two operators, because a parenthesised conjunct excludes PRs just as
+    firmly as a bare one: `always() && (event_name == 'push')` is push-only. A `&&` chain is
+    unreachable if ANY operand is; a `||` chain only if EVERY operand is. Anything else (a
+    `needs:` output, a `contains()`) is unknown, and unknown means REACHABLE — the conservative
+    direction, since excluding a job from the scan is what hides fork code from it.
+    """
+    text = _unwrap_parens(text)
+    disjuncts = _split_top_level(text, "||")
+    if len(disjuncts) > 1:
+        return all(_never_on_pull_request(part) for part in disjuncts)
+    conjuncts = _split_top_level(text, "&&")
+    if len(conjuncts) > 1:
+        return any(_never_on_pull_request(part) for part in conjuncts)
+    return _excludes_pull_request(text)
+
+
 def admits_pull_request(condition: object) -> bool:
     """Can a `pull_request` event satisfy this predicate, by its own `event_name` arms?
 
@@ -252,7 +293,4 @@ def admits_pull_request(condition: object) -> bool:
     if any((literal != "pull_request") if operator == "!=" else (literal == "pull_request")
            for operator, literal in arms):
         return True
-    return any(
-        not _excludes_pull_request(disjunct)
-        for disjunct in _split_top_level(text, "||")
-    )
+    return not _never_on_pull_request(text)
