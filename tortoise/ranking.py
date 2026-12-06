@@ -736,6 +736,12 @@ def _parse_iso(value) -> datetime | None:
 # operator IS a ``:Point`` (``validate_entity_type`` maps it to ``:Point``,
 # ontology §4.3), so point signals are the CORRECT signals for it.
 
+# The order-key step for ``_superseded_below_successor``'s linked list (#15076).
+# Large enough that a bisection between two adjacent tags can absorb ~64 inserts
+# into the same slot before the gap closes; Python ints are unbounded, so the
+# label universe is too — that is what makes an O(1) placement possible.
+_TAG_SPACE = 1 << 64
+
 
 def _superseded_below_successor(ann: list[dict], *,
                                 page_limit: int | None = None) -> list[dict]:
@@ -764,13 +770,17 @@ def _superseded_below_successor(ann: list[dict], *,
     position the score gave it relative to every row that is not its successor.
 
     WHAT DECIDES "SUPERSEDED". Nothing new, and nothing this module invents: the
-    row's own ``superseded_by`` carrier — ``{id, content_snippet, created_at,
-    superseded_at?, source?}`` — which ``search_engine.
-    fetch_point_epistemic_state`` builds from the Point's incoming ``CORRECTS``
-    edge, the same edge ``supersede_point`` writes. A row with no successor, or
-    whose successor is not in this result set, is untouched (there is nothing
-    for it to outrank). Retracted-correcting points are already excluded as
-    superseding authority at that source, so this does not re-decide it.
+    row's own ``superseded_by`` carrier, in EITHER of the two shapes the product
+    writes. A Point's is ``{id, content_snippet, created_at, superseded_at?,
+    source?}`` — ``search_engine.fetch_point_epistemic_state`` builds it from the
+    Point's incoming ``CORRECTS`` edge, the same edge ``supersede_point`` writes.
+    An ``:Object``/``:Subject`` row's is the successor's **NAME, stored
+    verbatim** (ONTOLOGY §4.2/§4.3 via ``sdk._supersede_entity``: the ARGUMENT is
+    an id, the STORED value is the name), and it is resolved against THIS page by
+    the NAME arm of the carrier read below. A row with no successor, or whose successor
+    is not in this result set, is untouched (there is nothing for it to
+    outrank). Retracted-correcting points are already excluded as superseding
+    authority at that source, so this does not re-decide it.
 
     ⛔ THE INVARIANT IS "BELOW", NOT "IMMEDIATELY BELOW". A row is inserted
     directly after its successor at the moment it moves, but a LATER move can
@@ -792,9 +802,9 @@ def _superseded_below_successor(ann: list[dict], *,
     by B, …) must resolve to ``D, C, B, A``. Each row's DEPTH is its number of
     links to a terminal successor (``D``=0, ``C``=1, ``B``=2, ``A``=3), and the
     rows are placed shallowest-first, so a row is placed only after its own
-    successor has reached its final position. That is one placement per row —
-    ``O(n²)`` including the re-indexing — and it has no pass budget to get
-    wrong: the first version counted PASSES (``n`` of them, one move each) and
+    successor has reached its final position. That is one placement per row, and
+    a placement is ``O(1)`` — see the COST paragraph below — so there is no pass
+    budget to get wrong: the first version counted PASSES (``n`` of them, one move each) and
     was measured wrong at four links (a ``k``-link chain needs moves in
     decreasing depth order, not ``k`` passes — it came out ``B, A, D, C``,
     leaving B above C), and the second bounded MOVES at ``n·(n-1)`` with an
@@ -820,6 +830,36 @@ def _superseded_below_successor(ann: list[dict], *,
     returning nothing. So a pair whose successor falls at or beyond the page
     edge is left alone. ``None`` (the default) means "no page is being cut".
 
+    COST — ``O(n)`` on chains and scattered pairs, ``O(n²/64)`` on fan-in
+    (#15076). A placement used to re-derive the id list and scan it positionally
+    (three ``list.index`` calls per row, ``O(n²)`` overall): at the widest
+    REACHABLE page — ``_recall_state`` reads ``max(limit * 3, 30)`` with
+    ``limit <= 10000`` (``sdk.py``), i.e. 30 000 rows — a single chain spent
+    **160.96 s** against #3834's 10 s wait bound. The placement now walks a
+    doubly linked list over the row indices and compares integer ORDER TAGS, so
+    the same 30 000-row chain is **0.29 s** through ``StateRanker.rerank`` (and
+    0.27 s scattered / 1.04 s fan-in at that width — measured by
+    ``docs/evidence/15076-placement-cost/measure.py``, which re-runs every claim
+    in this paragraph). The tags are spaced ``SPACE = 2**64``
+    apart; a bisection between two of them closes a gap after ~64 inserts into
+    the same slot, and that path re-spaces the whole list (``_relabel_tags``),
+    which is why the fan-in shape (many rows naming ONE successor) is
+    ``O(n²/64)`` and not ``O(n)``: measured at 30 000 rows, **~1.0 s whether the
+    common successor sits mid-page or last**, still ~10× inside the
+    bound. The cost is pinned (``tests/test_14721_superseded_never_outranks.py``)
+    at that width, not at the 300 rows the previous pin stopped at, where the
+    quadratic term is invisible.
+
+    ⛔ THE PAGE EDGE IS A ROW, NOT A POSITION. The shipped guard is ``index >=
+    page_limit`` against a CONSTANT, so the boundary moves when a row is
+    inserted at it; tracking a sentinel position instead of the edge ROW
+    produced 7 order mismatches in 30 000 random pages (all with ``page_limit``
+    set). ``edge`` therefore holds the index of the row currently at position
+    ``ceil(page_limit) - 1`` — ``page_limit - 1`` for an integer, and the last
+    SERVED position for a real (``2.5`` -> 2) — and steps with each placement — and it is ``None`` when no
+    page is cut and ``-2`` when nothing is served, so the guard cannot alias
+    ``tag[-1]``.
+
     ⛔ WHICH DOORS THIS REACHES — AN INVENTORY, NOT A GUARANTEE. A call site is
     only meaningful where the row CARRIES ``superseded_by`` **as this function
     reads it** (a dict with an ``id``), so both halves are listed.
@@ -836,34 +876,40 @@ def _superseded_below_successor(ann: list[dict], *,
         (``docs/evidence/14721-search-door``, ``out/before.json``): the complete
         view returned the superseded doc-01 claim at rank 1 above the doc-05
         refutation at rank 3, on the corpus's own question;
-      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on its ``query=``
-        (topic scope) arm, whose pool is built from ``_tortoise_fts_query``'s
-        rows and therefore carries the carrier.
+      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on BOTH arms: the
+        ``query=`` (topic scope) arm's pool comes from ``_tortoise_fts_query``'s
+        rows and carries the carrier already; the ``kind=`` (population-scan)
+        arm's rows are five-key dicts and read the carrier for the SERVED page
+        (one bounded batch read, ``#14853``) so the constraint is no longer
+        inert there. The carrier STAYS on that arm's rows — the ``query=`` arm
+        already serves it, so this is the same ``SearchResult`` shape;
+      * ``_suggest_entry_points``'s served page (``sdk.py``) — both arms, added
+        by ``#14853``: the substring arm's density score AND the fallback arm's
+        confidence sort both re-lead a replaced claim, so the call runs after
+        every re-sorter (including ``graph_ranker.rerank``). That surface's row
+        contract is ``{id, name, kind, confidence}``, so the carrier is read for
+        the ORDER and removed again before the rows are returned.
     So the invariant holds for ``recall(mode="state")`` and for
-    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")`` **on the arms
-    named above**.
+    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")``/
+    ``search_knowledge(mode="entry_points")`` **on the arms named above**.
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
-      * ``recall_gaps``'s ``kind=`` (population-scan) arm — its pool rows are
-        built in ``_recall_gaps`` as five-key raw node dicts (``{id, content,
-        point_kind, status, entity_type}``), which carry no ``superseded_by``.
-        The call site is ALREADY there (the page is shared with the ``query=``
-        arm); what is missing is the carrier, i.e. a per-page epistemic read on
-        that path — a cost decision, not another call.
-      * ``_suggest_entry_points`` — it returns ``{id, name, kind, confidence}``
-        rows and drops the carrier at construction.
-      * ``entity_type="object"`` rows — their carrier is the successor's NAME
-        string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
-        the successor's name — ``sdk.py:26034-26036``), and this function
-        requires a dict ``id``. Making that arm
-        live needs a name→row resolution, not a call site.
+      * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
+        (``sdk.py:49826-49829``) reads ``id, name, subjectKind`` and no
+        ``status``/``supersededBy`` at all, so there is no carrier to resolve:
+        that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
+        arm below. (``entity_type="object"`` rows USED to be here for the same
+        reason a lane kept re-deriving — their carrier is a NAME string — and are
+        now covered by that NAME arm.)
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
-        ``_tortoise_fts_query`` (``sdk.py:47618`` and ``sdk.py:47677``, the
-        ``#13557`` routing arms) — not reached by any call site, and inert on
+        ``_tortoise_fts_query`` (``sdk.py:47748`` and ``sdk.py:47859``, the
+        ``#13557`` routing DECISIONS being ``sdk.py:47270-47279`` /
+        ``sdk.py:47300-47302``; ``sdk.py:47337`` is the ended-scope REFUSAL gate,
+        not a served page) — not reached by any call site, and inert on
         today's data for the ``kind=`` reason, but they are the two pages of the
         SAME function this inventory would otherwise read as complete. The ended
         page's carrier is ``ended.py:267-269``'s ``successorId`` /
@@ -897,18 +943,162 @@ def _superseded_below_successor(ann: list[dict], *,
         counts[rid] = counts.get(rid, 0) + 1
     where = {rid: i for i, rid in enumerate(ids)
              if rid and counts[rid] == 1}
+    # NAME carriers (#14853, the last #14721 door): an :Object row's
+    # ``superseded_by`` is the successor's NAME stored verbatim (§4.2/§4.3), so
+    # the dict arm above finds no ``id`` and the row used to be skipped — measured
+    # on the object door, replaced Object at index 0 above its successor. Resolve
+    # the name against THIS page only, and ONLY when exactly one candidate row
+    # carries it.
+    #
+    # ⛔ THE COUNT IS OVER EVERY CANDIDATE ROW, THE MAP ONLY OVER ADDRESSABLE
+    # ONES. ``where`` drops id-less and duplicate-id rows, and counting over the
+    # map would let a name shared by one addressable row and one UNaddressable
+    # row read as unique — the wrong-row move this rule exists to prevent, on
+    # exactly the raw/imported graph that mints id-less ``:Object`` stubs (the
+    # ``MERGE (o:Object {name:$name})`` shape a LEGACY/RAW/HOSTED write leaves
+    # behind — a hand-import, or a pre-#3590 capture write; the LIVE writer merges
+    # on ``id``, ``projection/entities.py``, and ``entity_identity`` carries the
+    # "legacy/hosted-stub" vocabulary for exactly these rows). So a
+    # name with two candidates never resolves, however many are addressable.
+    #
+    # ⛔ FAMILY-SCOPED BY THE KEY, on both sides, because ``_recall_state`` serves
+    # ONE page merging Points and Objects (``sdk.py``'s ``merged = points +
+    # objects``). ``content`` on that page is a Point's PROSE as well as an
+    # Object's NAME, so a name-only map could resolve a name to an unrelated Point
+    # whose text happens to be that name — measured in the verifier's probe. And
+    # the key is (FAMILY, name), not just name: ``_supersede_entity`` refuses a
+    # CROSS-FAMILY successor (``sdk.py``: the successor must be a node of the SAME
+    # family), so an :Object's recorded name can never name a :Subject — admitting
+    # both labels into ONE namespace would move a replaced Object below a Subject
+    # on any page that serves both. Rows that carry no ``entity_type`` (the
+    # entity-scoped ``_tortoise_fts_query`` page) form their own namespace, which
+    # is right: that page is single-family by construction.
+    #
+    # ⛔ NO SEPARATE ALLOWLIST GUARD — and the SPELLING is what matters, so both
+    # were measured instead of reasoned about (2026-12-04):
+    #   * `if family is not None and family not in (object, subject): continue`
+    #     is REDUNDANT: 42/42 green with it added (``test_14853_search_door.py``'s
+    #     collected size at this head; 41/41 before its own blank-only test),
+    #     because the key already gives every family its own namespace;
+    #   * `if family not in (object, subject): continue` (no `None` exemption)
+    #     DISABLES THE ARM ON THE DOOR IT EXISTS FOR: 5 red, the object-door
+    #     invariant first — the entity-scoped `_tortoise_fts_query` page never
+    #     stamps `entity_type` (`SearchResult.to_dict` emits no such key), so
+    #     every row there would be skipped.
+    # Neither form is present. The reason the point family is safe is NOT the key
+    # alone — a string carrier ON a point row would resolve within the point
+    # namespace, against prose. It is that no read path WRITES a string carrier on
+    # a point row (``fetch_point_epistemic_state`` and ``_decorate_fallback_hits``
+    # write dicts; the string comes only from the object entity fetch), plus the
+    # key, which stops an :Object's name from resolving to a Point at all.
+    #
+    # ⛔ BOTH SIDES ARE STRIPPED, because the WRITE door strips and the PAGE does
+    # not. ``_supersede_entity`` stores ``str(n).strip()`` of the successor's name
+    # (``sdk.py``), while the entity fetch serves ``content = n.name`` verbatim
+    # (``sdk.py``) and ``_create_object`` accepts a padded name unnormalised. A
+    # verbatim comparison therefore made the arm a silent no-op for a padded
+    # successor — measured: replaced Object still at index 0 — which is the
+    # "wired but inert" shape this whole change exists to remove. Two rows whose
+    # names differ only in padding collapse onto ONE key, so they read as
+    # ambiguous and the arm fails closed. ⛔ NOT corroborated by the audit reader:
+    # ``audit.py:870`` matches the carrier VERBATIM —
+    # ``OPTIONAL MATCH (carrier:Object) WHERE carrier.name = sup.supersededBy``,
+    # with no ``trim``/``toLower`` anywhere in that query (the one ``toLower`` in
+    # the file, ``audit.py:2646``, is an unrelated keyword ``CONTAINS``) — so a
+    # padded successor is a separate residual THERE, and this arm's strip is a
+    # divergence from it, not an echo of it.
+    #
+    # ⛔ A BLANK-ONLY NAME IS NOT A NAME, on either side. Stripping makes `"   "`
+    # into the empty key, and an unguarded version let a whitespace-only CARRIER
+    # resolve to a whitespace-only-NAMED row (measured: `blank` moved above
+    # `stale`). ⛔ BOTH HALVES ARE PRODUCT-REACHABLE, and the difference was
+    # measured rather than assumed:
+    #   * a blank-NAMED row is creatable — ``_create_object("   ")`` is ACCEPTED
+    #     and lands a real ``:Object``, because that door does no name validation;
+    #   * a blank CARRIER is writable too, through the BORN-SUPERSEDED CREATE
+    #     door: ``_refuse_bare_lifecycle_carrier`` returns as soon as the status
+    #     IS ``superseded`` (``sdk.py:6359``) and never looks at the carrier. ⛔
+    #     SCOPED TO THE STATUS-CARRIER AXIS: the CREATE door DOES have a
+    #     successor-naming check on the ``goalState`` axis — ``_create_entity``
+    #     calls ``_sanitize_props`` (``sdk.py:54508``), which refuses through
+    #     ``_refuse_inconsistent_goal_ending`` (``sdk.py:9546``) →
+    #     ``_goal_successor_named`` (``sdk.py:6893``), pinned on the CREATE door by
+    #     ``tests/test_13035_goal_ending_consistency.py:1477``. What has no check
+    #     there is the ``status``-carrier, which ``sdk.py:54520-54522`` states
+    #     outright ("a born-superseded create that names the status stays
+    #     writable"), and ``sdk.py:6528-6531`` records the consequence
+    #     ("``create_object``/``create_subject`` have NO second check … so those
+    #     rows were born ``superseded`` naming nobody"). The naming check on the
+    #     UPDATE door is ``_assert_supersession_names_a_successor``
+    #     (``sdk.py:55314``, called from one site, ``sdk.py:56726``), and
+    #     ``_supersede_entity`` (``sdk.py:26058``, refusing at
+    #     ``sdk.py:26241-26251``) refuses an empty stripped name on ITS door — but
+    #     neither is the create door. So this guard closes a LIVE wrong-row move
+    #     that a STATUS-ONLY blank carrier and a blank-named ``:Object`` can reach
+    #     together, not a raw/imported shape alone.
+    #
+    # ⛔ THE TWO GUARDS ARE A PAIR, and that is stated because it was MEASURED:
+    # removing EITHER side alone leaves 70/70 green across
+    # ``test_14853_search_door.py`` (42) and
+    # ``test_14721_superseded_never_outranks.py`` (28) — the 42/42 above is the
+    # first file alone — because an EMPTY-KEY match
+    # needs BOTH a blank CARRIER (``succ.strip()``) AND a blank-NAMED candidate
+    # (``name.strip()``) — each guard alone still blocks the match, so neither is
+    # independently load-bearing — while removing BOTH reds
+    # ``test_a_BLANK_ONLY_carrier_or_name_is_inert`` and nothing else. They are kept
+    # together because each one alone would silently reopen the hole if the other
+    # side's rule ever changes — the same belt-and-braces the addressability check
+    # uses. ⛔ AN EMPTY KEY IS NOT "ANYTHING PADDED": a padded-but-non-blank name
+    # strips to its CONTENT and still resolves (measured: `superseded_by="  the new
+    # claim  "` beside a row whose `content` is `"the new claim"` DOES move —
+    # `['succ', 'stale']` — so padding is not inert). The empty key is the one key
+    # every WHITESPACE-ONLY name collapses onto, and it is the only inert one.
+    #
+    # ⛔ WHY A REDUNDANT PAIR IS KEPT WHEN THE FAMILY ALLOWLIST WAS DELETED
+    # (asked, so stated): the allowlist changed no OUTPUT on any page a read path
+    # can BUILD — the key scopes a match to one family AND nothing writes a string
+    # carrier on a point row (the reason at the top of this block, which is why the
+    # key alone would not have been enough) — so no REACHABLE page reached it. That
+    # is a statement about REACHABILITY on this head, not a rule about guards: the
+    # self-naming guard ~30 lines below is kept while being red-proof over 30 000
+    # random pages, because there it protects against a FUTURE placement body rather
+    # than describing a present one. The distinguishing question is "does its
+    # removal change any OUTPUT, now or under a plausible next body?", not "can a
+    # test red it".
+    # This pair DOES move output: remove both and the wrong-row move returns, which
+    # is a measured red. Each half here blocks a real match too — it is only the
+    # COMBINATION that is over-determined.
+    name_hits: dict[tuple[str | None, str], int] = {}
+    by_name: dict[tuple[str | None, str], int] = {}
+    for i, row in enumerate(ann):
+        name = row.get("content")
+        if not (isinstance(name, str) and name.strip()):
+            continue
+        key = (row.get("entity_type"), name.strip())
+        name_hits[key] = name_hits.get(key, 0) + 1
+        if ids[i] in where:
+            by_name[key] = i
     succ_of: list[str | None] = []
     for row, rid in zip(ann, ids, strict=True):
         succ = row.get("superseded_by")
         succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
+        if succ_id is None and isinstance(succ, str) and succ.strip():
+            key = (row.get("entity_type"), succ.strip())
+            if name_hits.get(key) == 1 and key in by_name:
+                succ_id = ids[by_name[key]]
         # Nothing this pass can hold the row below: no successor, a successor
         # that is not in this result set, an unaddressable row, or a row that
-        # names ITSELF. The self-naming guard is load-bearing: without it the
-        # move below pops the row and then looks for the very id it removed, and
-        # the resulting exception propagates out of ``rerank`` into
-        # ``_recall_state`` — the WHOLE state read fails, not one row
-        # (``StopIteration`` from the previous shape's ``next(...)``;
+        # names ITSELF. The self-naming guard is load-bearing AGAINST THE BODY IT
+        # WAS WRITTEN FOR: without it the move below pops the row and then looks
+        # for the very id it removed, and the resulting exception propagates out
+        # of ``rerank`` into ``_recall_state`` — the WHOLE state read fails, not
+        # one row (``StopIteration`` from the previous shape's ``next(...)``;
         # ``ValueError`` from this one's ``list.index`` — both reproduced).
+        # ⛔ MEASURED REDUNDANT ON THE CURRENT BODY, and kept deliberately: with
+        # the depth walk's 1-cycle absorption (``_successor_depths``) the guard
+        # can be deleted and every test stays green over 30 000 random pages, so
+        # it is not the guard the suite can red — it is the guard that keeps the
+        # failure from RETURNING with the next placement body.
         if (succ_id is None or succ_id == rid
                 or rid not in where or succ_id not in where):
             succ_of.append(None)
@@ -921,22 +1111,175 @@ def _superseded_below_successor(ann: list[dict], *,
             by_depth.setdefault(d, []).append(k)
     if not by_depth:
         return ann
-    order = list(ann)
+    # The placement structure (#15076): a doubly linked list over the SAME
+    # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
+    # increasing integer tag per node as its order key, and ``edge`` = the node
+    # at position ``ceil(page_limit) - 1`` — which for an integer ``page_limit``
+    # is ``page_limit - 1``, and for a real is the last SERVED position (``2.5``
+    # -> 2, see the ceiling note below), never ``page_limit - 1`` itself.
+    # Nothing below compares positions; the two
+    # order guards compare tags, which is what makes a placement O(1).
+    nxt = [*range(1, n), -1]
+    prv = [-1, *range(n - 1)]
+    head = 0
+    tag = [i * _TAG_SPACE for i in range(n)]
+    # ⛔ The ORDER of these arms is load-bearing, and it is the SHIPPED guard's
+    # order (``page_limit >= n`` / ``page_limit <= 0`` / ``page_limit - 1``):
+    # both bounds are compared NATIVELY, before anything is converted to a float.
+    # ``page_limit`` may be
+    #   * an ``int`` of ANY magnitude — ``10**400`` has no float value, and
+    #     ``math.isinf()``, ``math.isfinite()`` AND ``float()`` convert via
+    #     ``PyFloat_AsDouble``, so any of them raises ``OverflowError`` before
+    #     the bounds are reached, where the PRE-#15113 body's native
+    #     ``page_limit >= n`` answered (measured at ``0e99134287d``, #15107's
+    #     placement; ``origin/main`` after #15113 carries that ``OverflowError``,
+    #     and fixing it forward is what this branch does). That is how the
+    #     ``±inf`` fix RE-OPENED its own regression one value class over.
+    #     ⛔ ``math.ceil()`` is NOT in that family and must not be blamed for it:
+    #     it delegates to ``int.__ceil__`` and returns ``10**400`` unchanged
+    #     (measured). Putting a ``float()`` guard in front of ``ceil`` "for
+    #     safety" is exactly what reintroduces the bug — what matters is
+    #     ORDERING (bounds first), not which normaliser is used.
+    #     Pinned by ``test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard``;
+    #   * a FLOAT, from an IN-PROCESS caller — not the MCP door: ``tortoise_recall``
+    #     annotates ``limit: int | None`` and ``FunctionTool.from_function``
+    #     validates with pydantic, which coerces ``2.0`` to ``2`` and REFUSES
+    #     ``2.5`` (``int_from_float``). ``_recall_state`` annotates ``limit: int``
+    #     and its doors (``_whole_limit``, ``sdk.py``) refuse a non-integral float,
+    #     so ``2.5`` arrives only from a DIRECT ``StateRanker.rerank`` call.
+    #     The shipped guard compared a POSITION against the limit, so for ``2.5``
+    #     the last SERVED position is 2 — not 1 (truncation) and not the row at
+    #     2.5 (an index);
+    #   * ``±inf``, which the shipped guard ANSWERED (``inf > n - 1`` serves the
+    #     whole page, ``-inf <= 0`` serves none) and which both bounds answer
+    #     natively here, without a float conversion at all.
+    # ⛔ ``edge`` is INITIALISED into ``[0, n - 2]`` and never ``n - 1`` — that is
+    # what this arithmetic buys. It does NOT make ``n - 1`` unreachable during the
+    # walk: the pop-step (``edge = nxt[edge]``) produces it from ``n - 2`` on every
+    # page whose last row moves, and what keeps ``-1`` out of the two tag guards is
+    # the in-loop correction block below (``if prv[edge] == s … elif tag[s] <
+    # tag[edge]: edge = prv[edge]``), NOT this initialisation. Measured with a line
+    # tracer over this file's suite: ``edge == n - 1`` is read on the BODY lines and
+    # ZERO times on the guard lines, and ``edge == -1`` never occurs. Deleting the
+    # correction block reds the random-pages differential; clamping the ADVANCE
+    # instead changes nothing. So the two mechanisms are both load-bearing and
+    # neither is "structural" on its own.
+    #
+    # The whole page being served is ``None``, NOT position ``n - 1``: initialising
+    # ``edge`` at ``n - 1`` is what let the pop-step advance it to ``-1``.
+    # ``page_limit > n - 1`` is exactly "the last row is served", so that arm
+    # subsumes ``page_limit >= n`` for every type.
+    # ``nan`` is NOT ordered against either bound. On the pre-#15113 body (#15107's
+    # placement, measured at ``0e99134287d``) it fell through both arms and was
+    # used as an index (``TypeError`` from ``tag[nan]``); ``origin/main`` after #15113 and
+    # this branch both raise ``ValueError`` from ``math.ceil(nan)`` — so it is
+    # refused either way. ⚠️ That is a DEVIATION from the pre-#15076 shipped body
+    # (this repo's test reference), whose SINGLE ``there >= page_limit`` guard
+    # falls through for ``nan`` and therefore serves the whole page — an accident
+    # of an unordered comparison, not an answer. Deliberately not reproduced, and
+    # pinned as a refusal by
+    # ``test_an_unordered_page_limit_is_refused_rather_than_served``.
+    if page_limit is None:
+        edge = None          # no page is being cut: the guard never fires
+    elif page_limit > n - 1:
+        edge = None          # the last row is served: no page is being cut
+    elif page_limit <= 0:
+        edge = -2            # nothing served: the guard always fires
+    else:
+        # 0 < page_limit <= n - 1, so ``ceil(page_limit)`` is in ``[1, n - 1]``
+        # and the INITIAL ``edge`` is in ``[0, n - 2]``. Safe to ``ceil`` here:
+        # the value is already bounded, so no conversion can overflow.
+        edge = math.ceil(page_limit) - 1
     for depth in sorted(by_depth):
         for k in by_depth[depth]:
-            # Re-locate BOTH rows by id on every placement: a previous move in
-            # this level shifted positions, and a dict comparison would land on
-            # a twin row with identical content (never on the addressable set).
-            now = [_row_id(r) for r in order]
-            here = now.index(ids[k])
-            there = now.index(succ_of[k])
-            if here > there:
+            s = where[succ_of[k]]
+            if tag[k] > tag[s]:
                 continue                     # already correctly ranked
-            if page_limit is not None and there >= page_limit:
-                continue                     # the successor is not served: see above
-            row = order.pop(here)
-            order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)
+            if edge is not None:
+                if edge == -2:
+                    continue                 # nothing is served: see above
+                if tag[s] > tag[edge]:
+                    continue                 # the successor is not served
+            # Pop the row UNCONDITIONALLY: only the EDGE ADVANCE is gated. Six of
+            # the seven call sites pass no ``page_limit``, so gating the unlink
+            # would leave the row in place AND insert a second copy of it.
+            p, q = prv[k], nxt[k]
+            if edge is not None and edge != -2 and tag[k] <= tag[edge]:
+                edge = nxt[edge]
+            if p != -1:
+                nxt[p] = q
+            else:
+                head = q
+            if q != -1:
+                prv[q] = p
+            # Insert immediately after the successor. ``nx`` is the row the
+            # moved row lands in front OF; ``-1`` means the successor is the
+            # list TAIL, which is why the tail branch below cannot read tag[-1].
+            if edge is not None and edge != -2:
+                if prv[edge] == s:
+                    edge = k                 # the move lands exactly at the edge
+                elif tag[s] < tag[edge]:
+                    edge = prv[edge]         # the move lands strictly before it
+            nx = nxt[s]
+            new = _tag_between(tag, s, nx)
+            if new is None:
+                # The gap between s and nx closed. Re-space the whole list and
+                # derive ONCE more: after a relabel every gap is a full SPACE,
+                # so a second exhaustion would mean the invariant broke.
+                _relabel_tags(tag, head, nxt)
+                nx = nxt[s]
+                new = _tag_between(tag, s, nx)
+                if new is None:  # pragma: no cover - defensive
+                    raise RuntimeError("tag gap exhausted after relabel")
+            tag[k] = new
+            prv[k] = s
+            nxt[k] = nx
+            nxt[s] = k
+            if nx != -1:
+                prv[nx] = k
+    order = []
+    i = head
+    while i != -1:
+        order.append(ann[i])
+        i = nxt[i]
     return order
+
+
+def _tag_between(tag: list[int], s: int, nx: int) -> int | None:
+    """An order tag for a node inserted between ``s`` and ``nx`` (#15076).
+
+    ``nx`` is ``-1`` when ``s`` is the list TAIL — a sentinel, NOT an index:
+    reading ``tag[-1]`` there silently returns the LAST node's tag and duplicates
+    an order key, which no order assertion can see (the duplicate only bites a
+    later ``tag[k] > tag[s]`` comparison). So the tail returns ``tag[s] +
+    SPACE``.
+
+    Returns ``None`` when the midpoint equals ``tag[s]``, i.e. the gap is
+    exhausted: the CALLER owns the response (it holds ``head``/``nxt``), calling
+    :func:`_relabel_tags` and retrying once. Keeping that response out of this
+    helper is what makes the relabel observable — its own effect is order-silent.
+    """
+    if nx == -1:
+        return tag[s] + _TAG_SPACE
+    mid = (tag[s] + tag[nx]) // 2
+    if mid == tag[s]:
+        return None
+    return mid
+
+
+def _relabel_tags(tag: list[int], head: int, nxt: list[int]) -> None:
+    """Re-space every order tag to ``i * SPACE`` in list order (#15076).
+
+    Called only when :func:`_tag_between` reports an exhausted gap — after ~64
+    consecutive inserts into one slot. ``O(n)``, and amortised to ``O(n/64)``
+    placements per call, which is the fan-in cost shape.
+    """
+    i = head
+    t = 0
+    while i != -1:
+        tag[i] = t
+        t += _TAG_SPACE
+        i = nxt[i]
 
 
 def _successor_depths(succ_of: list[str | None],

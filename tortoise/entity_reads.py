@@ -241,27 +241,27 @@ def list_layer(
     # then four of five, and then five of six, under three separate reviewers:
     #
     #   * `projection.FalkorProjection._resolve_entity`
-    #     (`projection/__init__.py:21099`) — behind every by-id route
+    #     (`projection/__init__.py:21546`) — behind every by-id route
     #     (`/v1/objects/{id}`, `/v1/subjects/{id}`, `/v1/sources/{id}`) AND
     #     `/belief`'s own resolution;
-    #   * `navigation._resolve_root` (`navigation.py:95`) — behind
+    #   * `navigation._resolve_root` (`navigation.py:111`) — behind
     #     `entity_relations`;
-    #   * `TortoiseSDK._list_sources` (`sdk.py:31679`) — behind `/v1/sources`,
+    #   * `TortoiseSDK._list_sources` (`sdk.py:32258`) — behind `/v1/sources`,
     #     which reaches it through `list_knowledge(kind='source')`;
-    #   * `ep.TortoiseEP._read_node` (`ep.py:790`, the `self.g.query` at `:804`)
+    #   * `ep.TortoiseEP._read_node` (`ep.py:825`, the `self.g.query` at `:839`)
     #     — behind `/belief`, through `sdk.check_confidence(claim_id=…)` →
     #     `_get_confidence` → `ep.compute_confidence`;
-    #   * `TortoiseSDK._get_point` (`sdk.py:30632`, the cache arm's
-    #     `_cache_handle().g.query` at `:30717`) — behind `/belief`'s evidence
+    #   * `TortoiseSDK._get_point` (`sdk.py:31079`, the cache arm's
+    #     `_cache_handle().g.query` at `:31164`) — behind `/belief`'s evidence
     #     arm for a Point, through `sdk._provenance`;
-    #   * `TortoiseSDK._provenance` itself (`sdk.py:38256`) — the CALLER of
+    #   * `TortoiseSDK._provenance` itself (`sdk.py:38931`) — the CALLER of
     #     `_get_point` above, and its own minting reads are the Subject arm at
-    #     `:38292` and the delegation rels at `:38315`, on top of
-    #     `_raw_entry_for_point`'s `proj.g.query` at `:38239` and
-    #     `resolve_entity_id_same_entity(proj.g, …)` at `:38288`
+    #     `:38967` and the delegation rels at `:39004`, on top of
+    #     `_raw_entry_for_point`'s `proj.g.query` at `:38914` and
+    #     `resolve_entity_id_same_entity(proj.g, …)` at `:38963`
     #     (`entity_identity.py`'s `g.query`) — so listing only its callee would
     #     read as one locus where there are three;
-    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:43696`, the
+    #   * `TortoiseSDK._uncalibrated_ep_participants` (`sdk.py:44463`, the
     #     `proj.g.query` inside its per-label loop) — behind EVERY `/belief` that
     #     has a belief to report, through `sdk.check_confidence` →
     #     `_get_confidence` → `_ensure_calibrated` (that gate is on by default:
@@ -548,15 +548,19 @@ def entity_relations(
       reports each hop's edge endpoints in the edge's own order — but as a HOP
       pair, relative to the walked node (a depth>=2 hop leaves the root), deduped
       by ``visited``: a profile, not a paginated list of one entity's edges.
-    * ``search_engine.get_relationships`` (behind ``sdk._expand_relationships``)
-      DOES carry direction, but only for the EPISTEMIC predicates
-      (``IMPL|NAND|hasPart``, direct or operator-mediated). An extracted
-      entity↔entity relation — the ``relations[]`` an extraction states, written
-      through ``create_edge`` — is a STRUCTURAL edge (``causes``, ``addresses``,
-      ``ownedBy`` …) and does not appear in it at all. Answering this route from
-      that read would report an entity with a full structural neighbourhood as
-      isolated, which is the "read as-isolated" defect #6976 records one layer
-      down.
+    * ``search_engine.get_relationships`` (one of the two legs behind
+      ``sdk._expand_relationships``) carries direction, but only for the
+      EPISTEMIC predicates (``IMPL|NAND|hasPart``, direct or operator-mediated).
+      ⚠️ SINCE #15097 the expand arm itself is WIDER than this accessor: it also
+      walks every structural edge (provenance, containment, entity links) through
+      ``navigation.walk(..., structural_only=True)``. It still answers a
+      DIFFERENT question than this route — a walk from one root (``hops`` deep,
+      deduped by ``visited``, one entry per traversed edge with
+      ``from``/``to`` and ``depth``) rather than a paginated list of ONE entity's
+      directly-touching edges across both orientations, each with its
+      ``declaredBy`` packs and a ``candidates`` probe. Answering this route from
+      a walk would lose the paging contract and the declaration, which is why it
+      is not consolidated here.
 
     Direction, predicate and mechanism are kept as three separate facts rather
     than folded into one string, because they are three: ``mechanism`` is the

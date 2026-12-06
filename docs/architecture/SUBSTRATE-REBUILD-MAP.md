@@ -193,8 +193,8 @@ Taken from the import graph, not from prose.
 | component | depends on | the interface it exposes | issues that change it |
 |---|---|---|---|
 | `projection/__init__.py` | `projection.entities` · `projection.edges` · `projection.grounding` · `projection.propagation` · `config` · `ids` · `live` | **the replay entrypoint + `_ensure_indexes`** | #5026 · #4997 · #4240 · #5004 (all closed) |
-| `projection/entities.py` | `ids` · `live` · `source_identity` | the source/entity writers; `_SOURCE_HANDLED` (`entities.py:2198`) | #5026 · #5025 · #5024 · #5038 (all closed) |
-| `projection/edges.py` | `source_identity` | `STRUCTURAL_REL_LABELS` (`:55`) + `stub_key` (`:84`) — **the replay keys** | #5026 · #5025 (closed) |
+| `projection/entities.py` | `ids` · `live` · `source_identity` | the source/entity writers; `_SOURCE_HANDLED` (`entities.py:2280`) | #5026 · #5025 · #5024 · #5038 (all closed) |
+| `projection/edges.py` | `source_identity` | `STRUCTURAL_REL_LABELS` (`:97`) + `stub_key` (`:126`) — **the replay keys** | #5026 · #5025 (closed) |
 | `source_identity.py` | *leaf* | canonical source identity (the dedup key) | #5038 |
 | `fanout.py` | *leaf* | the fan-out cap | #4999 |
 | `vet_gate.py` | `value_gate` | the S2.2 VET decision | E1's remaining steps |
@@ -202,6 +202,15 @@ Taken from the import graph, not from prose.
 | `consistency.py` | `projection` | divergence detection | #5011 |
 | `assembly.py` · `subgraph.py` | `fanout` | traversal + assembly | #5010 |
 | `quota.py` | *leaf* | the capped resources — `documents` re-pointed at `:Source` | #5026 · #1726 |
+
+⛔ **The `:line` addresses in the table above are symbol-graded, not line-pinned.**
+`tools/substrate_map_check.py::check_interface_symbols` asserts that each named symbol's
+declaration still exists in the file the row names, and that the symbol is still named in
+this document — it compares neither the line number nor the surrounding text. So a line
+in this table can rot while the gate stays green; re-derive it by content
+(`grep -n 'def <symbol>' <file>`) when touching one, and do not read a green gate as a
+line-level guarantee. The `:Document`-retirement pins are the exception: those DO have
+line pins, in `tests/test_12184_shifted_cites.py` (`_SUBSTRATE`).
 
 **The "clean LEAF" claim, re-measured** (files under `tortoise/` importing
 each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
@@ -264,7 +273,7 @@ two growing this module above the declaration, and before that
 `grep -nF` above, never the number beside it: this diff touches no line of that module,
 which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
 as nothing) and the graph migration
-`relabel_legacy_documents` (`migrate_kinds.py:167`).
+`relabel_legacy_documents` (`migrate_kinds.py:278`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's
 heading down to `### The one interface that must not be broken` — the
@@ -288,7 +297,7 @@ and the reason is measured: `:Document` occurs on **77** lines across **24**
 files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 77 lines,
 `git grep -l ':Document' -- tortoise/` → 24 files — the file count is not the line count).
 It was **55** across **17** when this was first measured at `4f68a2aa7`, and
-nine moves have since been made, one per workstream: the #10976
+ten moves have since been made, one per workstream: the #10976
 census's own note on why node labels do not partition the node set
 (`cache_eviction.py:956`, which is also one of those that lifted the file
 count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
@@ -296,8 +305,8 @@ count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
 `tortoise/hosted_backup.py` — a file the population had not previously reached,
 carrying no `:Document` mention at `4f68a2aa7`, whose served-label bound added
 the pre-D10 dump/restore refusal and repair prose — #11682's BM25 corpus-join
-comment (`tortoise/search_engine.py:3541` — the counted `:Document` line; the block opens at
-`:3539`, one added line in an existing file, re-measured at this head because the
+comment (`tortoise/search_engine.py:3544` — the counted `:Document` line; the block opens at
+`:3542`, one added line in an existing file, re-measured at this head because the
 `:2107`/`:2109` this sentence used to carry was true only at `d06c001ff9` and had
 drifted since) — #12015's edge-vector prose, which added three lines to that same
 `hosted_backup.py` bound and one to `tortoise/cache_projection.py` (a file the
@@ -312,18 +321,32 @@ map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`,
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4656`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4676`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38264` and `_file_human_approval`'s `:38306`, one line each in a file this population already
+`tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4548` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4568` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4656`; `sdk.py:37764` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37795`
+`:Document` retirement prose is at `:4676` (both moved `+1` at `#15311`'s landing,
+`f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
+`#15348` (`9b4e18787d153`, +12/−4); re-derived BY CONTENT at each move rather than by
+adding a constant); `sdk.py:38132` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38264` in `record_decision` (opening `:38244`;
-`:38263` is the `:Source` line immediately above it) and `:38306` in `_file_human_approval`
-(opening `:38284`)**), whose
+`:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;
+`:38631` is the `:Source` line immediately above it) and `:38674` in `_file_human_approval`
+(opening `:38652`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and `+171` in this tree — `+40` from `#15108`'s inserts at `:14259`/`:29580`, then `#15144`'s `+131`;
+`git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
+`TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31593` here — `+171` from that commit: `+40` from `#15108`, then `#15144`'s `+131`) and ABOVE all seven `sdk.py` addresses in this
+paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
+`:36210` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
+constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
+the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.
+⛔ AND RE-DERIVED ONCE MORE at `#15144`, whose `sdk.py` insert moved every address in this paragraph:
+the `+80`/`+34`/`+26` history above is why no constant was carried to it either — each figure was
+grepped and re-anchored on the line carrying its fragment at that head. And this eighth move's
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the

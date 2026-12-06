@@ -17,6 +17,7 @@ OBJECTS (core)
 - core:plan — A plan state (commitment-state family)
 - core:goal — A goal state (commitment-state family)
 - core:target — A target state (commitment-state family)
+- core:indicator — An indicator definition — what is measured (unit, source, cadence, owner); carries no pass/fail
 
 SUBJECTS (core)
 - core:organization — An organization — a company, agency, or other collective entity

@@ -360,6 +360,16 @@ def _recovery_sentence(phase: str) -> str:
             "longer fits it); on the flush path the epoch re-read rejects the "
             "write-back, so THIS RUN'S POSTERIORS WERE NOT PERSISTED."
         )
+    if phase in ("scenario_participants", "scenario_boundary"):
+        # `scenario()` takes `scope`, `max_iter`, `tol` and `seed` — there are no
+        # seeds or `max_hops` to narrow, so the generic remedy would send the
+        # caller to a knob that cannot make THIS query cheaper.
+        return (
+            "A scenario's queries are scoped by the caller, not hop-expanded, so "
+            "there are no seeds or max_hops to narrow. Shrink the `scope` you "
+            "passed, or raise the engine's query TIMEOUT. Nothing was written: "
+            "this arm persists no posterior, message or dirty flag."
+        )
     if phase == "cache_load":
         return (
             "The pass could not load the affected set it had selected, so it "
@@ -876,10 +886,126 @@ class TortoiseEP:
         ).result_set
         return (float(rows[0][0]), float(rows[0][1])) if rows else (0.0, 0.0)
 
+    #: A message is a DELIVERY only if it is larger than the floating-point noise
+    #: of the arithmetic that produced it — a RELATIVE bound on the addressed
+    #: node's own natural-parameter magnitude.
+    #:
+    #: ⛔ RELATIVE, because the null message is not a constant. With a flat
+    #: potential (`weight: 0.0`) `_update_factor`'s `raw_eta = new_eta - cav_eta`
+    #: subtracts the node's own natural parameters from themselves, so what
+    #: remains is CANCELLATION. MEASURED on a `weight: 0.0` direct edge at
+    #: `n_quad=12`, `damping=0.5`, target `(15, 1)`: `6.0e-14` at `(9, 1)`,
+    #: `1.7e-12` at `(19, 1)`, `1.1e-12` at `(41, 5.1)`, `2.5e-10` at `(101, 1)`
+    #: — non-monotone in the belief, so no constant can bound it. That is why an
+    #: absolute floor failed: on the first version of this guard (`1e-12`
+    #: absolute) `(9, 1)` was correct while `(19, 1)` republished a committed
+    #: `0.95` as a fabricated `0.5`.
+    #:
+    #: `1e-9` is set from measured margins on BOTH sides. Every figure below is a
+    #: reading of that one configuration, not a model of it: the block deliberately
+    #: states no functional form, because the quantity is noise-dominated.
+    #:
+    #: NULL side (residue as a fraction of the floor; it must stay below 1):
+    #: `7.4e-6` at `(9, 1)`, `9.3e-5` at `(19, 1)`, `2.0e-5` at `(28, 3.5)`,
+    #: `2.7e-5` at `(41, 5.1)`, `2.5e-3` at `(101, 1)`, `1.7e-3` at `(201, 1)`,
+    #: `1.7e-2` at `(401, 1)`, `1.1e-1` at `(900, 1)`, `9.1e-2` at `(1024, 1)`.
+    #: This side is what bounds the constant from BELOW: the tightest measured
+    #: margin anywhere the guard can run is ~8.8x (at `(900, 1)`, ~11x at
+    #: `(1024, 1)`), and larger beliefs are not a regime it is consulted in —
+    #: MEASURED, the moment is finite at `(1024, 1)` and not finite at
+    #: `(1025, 1)`, so above that the engine returns no number to classify.
+    #: Tightening the constant shrinks that already-narrow band rather than
+    #: buying real-message margin for free.
+    #:
+    #: REAL side: the smallest information-bearing message measured is ~3.1e4x
+    #: the floor (a 999-input star at `damping=0.5`; ~2.6e4x for a 50-input star
+    #: at `damping=0.02`). The tightest approach found is ~1.7x, for a
+    #: deliberately extreme 4999-input star at `damping=0.02` — recorded because it
+    #: is the closest approach found, not because it is reachable in practice.
+    #:
+    #: ⛔ What is NOT claimed: that a message under this floor is below the
+    #: arithmetic's RESOLUTION. It is not. The residue is `7.4e-15` of the node's
+    #: magnitude at `(9, 1)` and `9.1e-11` at `(1024, 1)`, so a message under the
+    #: (much larger) floor is resolved fine and moves the node by exactly that
+    #: much. It is filtered because a move that small is not a CHANGE under the
+    #: engine's own convergence notion: `_update_factor`'s damping and this arm's
+    #: convergence test (a RELATIVE change against `tol`, engine default `1e-4`)
+    #: both treat it as no move. ⛔ Do not tighten this toward the residue level;
+    #: that re-opens the fabricated uniform at `(19, 1)`.
+    SCENARIO_MESSAGE_RTOL = 1e-9
+
+    def _message_informs(self, claim_id: str,
+                         msg_alpha: float, msg_beta: float,
+                         scale: float | None = None) -> bool:
+        """True iff a message carries information, i.e. is not the null message.
+
+        ONE authority for BOTH write paths (`_write_message` and
+        `_write_back_message`). Two guards written separately is how the forward
+        path came to be guarded while the back path was not (#15151) — one node's
+        answer then depended on which storage edge its factor happened to use.
+
+        A `(0, 0)` write is a CLEAR, not a delivery: `_update_nary_factor` writes
+        one to the endpoint a `->` / `<-` direction does NOT reach so that the
+        direction holds. A write that is null by this class's criterion is treated
+        the same way — as a clear. ⛔ That criterion is NOT "below the arithmetic's
+        resolution": the residue spans `7.4e-15` … `9.1e-11` of the node's
+        magnitude across the measured range, all far below the `1e-9` floor, so a
+        message under the floor IS resolved and does move the node by exactly that
+        much. It is filtered because a move that small is not a change under the
+        engine's own convergence notion (see `SCENARIO_MESSAGE_RTOL`) — read that
+        constant for the measurements and do NOT tighten this floor toward the
+        residue level; that re-opens the fabricated-uniform defect at `(19, 1)`.
+        """
+        if scale is None:
+            # Fallback for a caller with no operand in hand: the node's
+            # magnitude AS IT STANDS NOW. ⛔ Not the default, and not sound on
+            # its own — a node's magnitude changes between the pass that
+            # computed a message and the pass that classifies one, and after a
+            # collapse it can be many orders smaller than the arithmetic that
+            # produced the residue (#15151 round 6). Every pass-time caller
+            # passes `scale` computed from the operands it actually used.
+            _cache = getattr(self, '_node_cache', None)
+            a, b = _cache.get(claim_id, (1.0, 1.0)) if _cache else (1.0, 1.0)
+            scale = max(abs(float(a) - 1.0), abs(float(b) - 1.0), 1.0)
+        # The natural-parameter magnitude of the SUBTRACTION that produced this
+        # message, passed by the caller that performed it; 1.0 is a floor so a
+        # near-uniform node still has a bound rather than a zero one.
+        floor = self.SCENARIO_MESSAGE_RTOL * max(float(scale), 1.0)
+        return (abs(float(msg_alpha)) > floor
+                or abs(float(msg_beta)) > floor)
+
     def _write_message(self, op_id: str, claim_id: str,
                        msg_alpha: float, msg_beta: float,
-                       rel_type: str = "IMPL") -> None:
+                       rel_type: str = "IMPL",
+                       raw: tuple[float, float] | None = None,
+                       scale: float | None = None) -> None:
         key = (op_id, claim_id, rel_type)
+        # #15151: the scenario arm records which claims a factor actually MOVED.
+        # The cache KEY is not that record — `_load_cache` manufactures a
+        # `(0.0, 0.0)` slot for every incoming edge even when the edge carries no
+        # message at all, so key-membership counts a node nothing reached. A
+        # WRITE is the event, and this is the only place a forward message is
+        # written. `run()` never sets the attribute, so it is untouched.
+        _touched = getattr(self, '_scenario_touched', None)
+        # ⛔ Classify THIS pass's own message (`raw`, the undamped residue of the
+        # subtraction) against the scale of the operands that produced it — not
+        # the damped value, and not the node's magnitude at write time. Damping
+        # carries the PREVIOUS pass's residue into `msg_alpha/msg_beta`, and the
+        # node cache may already be post-collapse, so either proxy reports a
+        # delivery for a message this pass did not compute (#15151 round 6:
+        # `(501,1)` republished as a fabricated `Beta(1,1) = 0.5`).
+        if _touched is not None and self._message_informs(
+                claim_id, *(raw if raw is not None
+                            else (msg_alpha, msg_beta)), scale=scale):
+            # ⛔ A null write is a CLEAR, not a delivery. Counting one as a reach
+            # classified that endpoint `computed`, exempted it from the
+            # committed-belief fallback, and then rebuilt it from empty natural
+            # parameters — a fabricated Beta(1,1) = 0.5 stamped
+            # `basis: "scenario"` for a node nothing reached. It also made one
+            # committed node's answer depend on the operator's ARITY: a star `->`
+            # SOURCE hit it, the same node under a binary factor did not.
+            # See `_message_informs` for what counts as null, and why.
+            _touched.add(claim_id)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
@@ -927,8 +1053,23 @@ class TortoiseEP:
 
     def _write_back_message(self, src_id: str, tgt_id: str,
                             msg_alpha: float, msg_beta: float,
-                            rel_type: str = "IMPL") -> None:
+                            rel_type: str = "IMPL",
+                            raw: tuple[float, float] | None = None,
+                            scale: float | None = None) -> None:
         key = (src_id, tgt_id, rel_type)
+        # #15151: a back-message is written ON the direct edge but bears on the
+        # SOURCE claim's posterior (see `_update_claim_posterior`), so the source
+        # is what the scenario arm's touch record must name — and, as on the
+        # forward path, a null message is NOT a delivery. The SAME predicate,
+        # deliberately: a separately-written guard is what let the forward path be
+        # guarded while this one was not.
+        _touched = getattr(self, '_scenario_touched', None)
+        # Same predicate and same operand-scale discipline as the forward path
+        # (see `_write_message`).
+        if _touched is not None and self._message_informs(
+                src_id, *(raw if raw is not None
+                          else (msg_alpha, msg_beta)), scale=scale):
+            _touched.add(src_id)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
@@ -1133,6 +1274,27 @@ class TortoiseEP:
         raw_eta_a = (raw_eta_a[0] * boost_a, raw_eta_a[1] * boost_a)
         raw_eta_b = (raw_eta_b[0] * boost_b, raw_eta_b[1] * boost_b)
 
+        # The scale of the two subtractions above, computed from the operands
+        # they actually used. Handed to the scenario arm's delivery test so it
+        # cannot be read off a magnitude that has since changed (#15151 r6).
+        scale_a = max(abs(new_eta_a[0]), abs(new_eta_a[1]),
+                      abs(cav_eta_a[0]), abs(cav_eta_a[1]), 1.0)
+        scale_b = max(abs(new_eta_b[0]), abs(new_eta_b[1]),
+                      abs(cav_eta_b[0]), abs(cav_eta_b[1]), 1.0)
+        # A n-ary factor calls this per PAIR and then writes the SUMMED message
+        # once, so the sum's own magnitude is not the scale of any subtraction
+        # it performed. Record the per-claim operand scale (max over the pairs
+        # in this pass) for `_update_nary_factor` to classify with (#15151 r6).
+        _pass_scales = getattr(self, '_pass_scales', None)
+        if _pass_scales is not None:
+            # Keyed by (operator, claim): the register is reset per PASS, so a
+            # claim-only key would let an EARLIER operator in the same pass
+            # contribute the scale an n-ary write for a different operator then
+            # classifies with (#15199).
+            for _cid, _sc in ((id_a, scale_a), (id_b, scale_b)):
+                _sc_key = (op_id, _cid)
+                _pass_scales[_sc_key] = max(_pass_scales.get(_sc_key, 1.0), _sc)
+
         d = self.damping
         if direct:
             old_eta_a = self._read_back_message(id_a, id_b, _slot)
@@ -1162,12 +1324,15 @@ class TortoiseEP:
         # what makes one slot per pair sound).
         _rel = _slot
         if fwd:
-            self._write_message(op_id, id_b, *damped_b, _rel)
+            self._write_message(op_id, id_b, *damped_b, _rel,
+                                raw=raw_eta_b, scale=scale_b)
         if bwd:
             if direct:
-                self._write_back_message(id_a, id_b, *damped_a, _rel)
+                self._write_back_message(id_a, id_b, *damped_a, _rel,
+                                         raw=raw_eta_a, scale=scale_a)
             else:
-                self._write_message(op_id, id_a, *damped_a, _rel)
+                self._write_message(op_id, id_a, *damped_a, _rel,
+                                    raw=raw_eta_a, scale=scale_a)
 
     def _update_nary_factor(self, op_id: str, op_type: str,
                             input_ids: list[str], weight: float = 1.0,
@@ -1294,7 +1459,16 @@ class TortoiseEP:
                           d * new_eta[1] + (1 - d) * old_eta[1])
             else:
                 damped = new_eta  # graph mode: no damping base available
-            self._write_message(op_id, c, *damped, _rel_c)
+            # Same operand-scale discipline as `_update_factor`. ⛔ NOT the
+            # accumulated message's own magnitude: `acc` is a SUM of pair
+            # messages, so `max(|ea|, |eb|, 1.0)` would degenerate to an absolute
+            # floor for any arity whose sum is below 1 — the exact failure an
+            # absolute floor caused (#15151 r6). `_update_factor` records the
+            # scale of each subtraction it actually performed; use that.
+            _scales = getattr(self, '_pass_scales', None) or {}
+            self._write_message(
+                op_id, c, *damped, _rel_c, raw=new_eta,
+                scale=_scales.get((op_id, c), max(abs(ea), abs(eb), 1.0)))
 
     def _update_claim_posterior(self, claim_id: str,
                                  run_evidence: dict | None = None) -> None:
@@ -2709,8 +2883,9 @@ class TortoiseEP:
                 "       coalesce(n.content, n.name, n.title, n.label, '')",
                 params={"t": variance_threshold},
             ).result_set)
-        # A multi-labelled node (``:Point:Object`` — ``update_point``'s promote
-        # arm mints one) is returned by MORE THAN ONE sweep: collapse, first-wins,
+        # A multi-labelled node (``:Point:Object`` — a dual label ``update_point``
+        # PROBES, never mints: no production path adds ``:Object`` to a ``:Point``)
+        # is returned by MORE THAN ONE sweep: collapse, first-wins,
         # so it is listed once (the Point leg runs first and is the label the
         # claim rule applies to).
         # The dedupe key is the INTERNAL node id (``row[1]``), which is unique.
@@ -2820,6 +2995,739 @@ class TortoiseEP:
         if count:
             self._emit_edge_message_clear("operator-neighbourhood", point_ids)
         return count
+
+    # ── #15147 S8: the non-persisting calculation arm ─────────────
+    #
+    # `run()` is a WRITE arm. It persists node posteriors and edge message
+    # state (`_flush_cache`: `SET n.confidence`, `r.msg_alpha/beta`,
+    # `r.back_msg_alpha/beta`) and the NEXT run consumes those messages as its
+    # warm-start seeds (`_load_cache`: `ep.py:1411` in the issue's line
+    # numbers). A what-if computed through `run()` therefore contaminates every
+    # later belief calculation — including other decisions in flight — so a
+    # `dry_run=` flag on `run()` would be a MODE of the writing path, one
+    # forgotten branch away from a write. This is a separate arm instead, and
+    # the separation is structural rather than conditional:
+    #
+    #   * every committed-write site is `_flush_cache`, `run()`'s evidence
+    #     pre-write, the cache-less `_write_node`/`_write_message`/
+    #     `_write_back_message` fall-backs, and `invalidate_*`. This arm calls
+    #     NONE of them. The batch caches are always present (`_load_cache`
+    #     creates all three unconditionally), which is what forces the message
+    #     and node writes into memory instead of onto the graph.
+    #   * the computation runs on a THROWAWAY sibling engine instance. Its
+    #     caches, `_run_ep_version` snapshot and `_immutable_priors` belong to
+    #     that object and die with it — nothing survives on the caller's engine,
+    #     not even in memory, so the ordinary `run()` that follows cannot see
+    #     this arm's cache or diagnostics.
+    #   * the sibling is constructed with `emit=None`, so no journal record can
+    #     be produced even if a future edit routed a write through it: the
+    #     emitter is the only journal seam and it is absent by construction.
+    #   * `ep_dirty` flags live outside `TortoiseEP` entirely (the SDK's
+    #     `_mark_dirty` / the dream write-back), so this arm cannot touch them.
+    #
+    # The boundary condition: everything outside the caller's scope is CLAMPED
+    # to the marginal the graph already commits for it (posterior-first, the
+    # same preference `_read_node` uses), and is never recomputed. That is a
+    # "fixed marginal at the cut": information flows into the scope from the
+    # boundary's committed belief, but the interior cannot move the boundary.
+    # It is deliberately NOT a silent cut — dropping the out-of-scope factors
+    # would make the interior result an artefact of where the caller stopped
+    # (the missing evidence would read as "no evidence"), and it is NOT an
+    # intervention either: no node is SET to a value (a `do`-operation would be
+    # a different request and would change the model, not query it). The
+    # declared approximation is that a clamped marginal is not the boundary's
+    # full distribution, so the correlation between a boundary variable and the
+    # interior is discarded; on a graph with loops that is the same class of
+    # approximation loopy BP already makes. No layer of the engine can attribute
+    # the result to anything other than the calculation: the numbers are
+    # returned with their basis marker, they are never written back, and EP
+    # remains the only producer of `n.confidence`.
+    #
+    # Invalidation, and exactly how far it reaches. The returned basis carries
+    # the graph-wide `:EpMeta.ep_version` epoch this scenario read, and the
+    # epoch DOES advance on every write that dirties EP (`TortoiseSDK._mark_dirty`
+    # / `_advance_ep_version`). ⛔ THAT IS NECESSARY BUT NOT SUFFICIENT, measured:
+    # a scenario depends on the model's SHAPE as well as on EP's dirty flags, and
+    # a shape write need not touch the epoch at all. `sdk.update_knowledge(op_id,
+    # direction=...)` moved the interior answer 0.5850049641475082 ->
+    # 0.5836537861055779 with the epoch UNCHANGED and every field of the
+    # documented key byte-identical. ⛔ Treat the INVARIANT — the answer moves,
+    # the epoch does not — as the claim; the digits are a reading of ONE graph,
+    # taken before this file's fixture created `:EpMeta` at `_FIXTURE_EPOCH`, and
+    # they also move with the engine's `tol` / `n_quad`. A three-digit reading
+    # that no longer reproduces is the class of false record this field was
+    # rewritten to remove, so the propagated string quotes none.
+    # Status, direction, weight, labels and `claimClass` are all inputs this arm
+    # reads and none of them is reliably tracked by `ep_dirty` / `ep_version` —
+    # see the door-by-door note on the propagated string below, because the
+    # promote path is the exception that DOES advance it.
+    #
+    # So a caller building the S9 reuse cache must key on MORE than this basis
+    # supplies: the epoch catches EP-dirtying writes, never model edits, and a key
+    # of `(scope_key, ep_version, seed, max_iter, tol)` alone will serve a stale
+    # what-if as current belief. The basis therefore reports its own limits
+    # (`invalidates_on` / `does_not_invalidate_on`) instead of claiming
+    # sufficiency, and carries the two limits it can (`max_iter`, `tol`) — the
+    # model-shape stamp is the cache's own design decision, tracked on the S9
+    # surface rather than invented here.
+    #
+    # ⛔ AND A SECOND GAP, measured: an ordinary `run()` DOES NOT ADVANCE THE
+    # EPOCH. This module never writes `:EpMeta.ep_version` — it only reads it
+    # (`_graph_ep_version`, `_flush_cache`'s stale-run guard) — and the SDK's
+    # recompute path (`_compute_confidence` -> `ep.run`) never calls `_mark_dirty`.
+    # So a cache keyed on the epoch is stale after the single most common EP
+    # action, a recompute. Measured on this tree with `:EpMeta.ep_version = 41`:
+    # `scenario([bnd, mid])` -> `sdk._compute_confidence(anchors=["mid"],
+    # max_hops=2)` (13 iterations, persisted) -> `scenario([bnd, mid])` gave
+    # 0.6501600052419853 -> 0.6502049379194884 with the epoch still 41 and every
+    # field of the documented key identical. `invalidates_on` must therefore name
+    # only what the epoch actually tracks (the SDK writes that call `_mark_dirty`),
+    # which is why it no longer claims to catch run()'s own posteriors.
+
+    #: The boundary discipline `scenario()` applies, reported in its basis.
+    SCENARIO_BOUNDARY_MODE = "clamped-committed-marginal"
+
+    #: What the boundary clamp costs, stated where the caller reads it.
+    SCENARIO_APPROXIMATION = (
+        "boundary variables are clamped to their committed marginal: evidence "
+        "flows into the scope from the boundary's current belief, the interior "
+        "never moves the boundary, and the correlation between a boundary "
+        "variable and the interior is discarded (a marginal is not a full "
+        "distribution) — the same class of approximation as loopy BP itself"
+    )
+
+    #: What `basis["ep_version"]` DOES invalidate — and, below, what it does not.
+    #: Reported because a reuse cache that keys on the epoch alone is stale on the
+    #: second family; the measurement is in the section comment above.
+    SCENARIO_INVALIDATES_ON = (
+        "the SDK writes that advance :EpMeta.ep_version — through `_mark_dirty` "
+        "or `_advance_ep_version` (create_point stamps the epoch directly). Read "
+        "the two entries below for what that does NOT cover; it is narrower than "
+        "\"any change to the model\""
+    )
+    SCENARIO_DOES_NOT_INVALIDATE_ON = (
+        "(a) MODEL-SHAPE writes that change what this calculation reads without "
+        "dirtying EP — measured: an operator direction revise, and a PROPS-door "
+        "status update (`update_knowledge(status=...)`, which goes through "
+        "`_update_entity` and never calls `_mark_dirty`), both move the result at "
+        "an unchanged ep_version. ⛔ NOT the PROMOTE door: `_promote_point` calls "
+        "`_mark_dirty` (sdk.py:28263) and DOES advance the epoch, so the epoch "
+        "catches a promotion but not a props-door flip — the two doors disagree "
+        "and only one is tracked. A reuse cache keyed on the epoch alone will "
+        "serve a stale scenario as current belief; it must also cover the scope's "
+        "model shape (status, direction, weight, labels, claimClass); "
+        "(b) AN ORDINARY RECOMPUTE — `run()` / `_compute_confidence` persisting "
+        "posteriors and edge messages does NOT advance the epoch, and the clamp "
+        "READS those posteriors — so a cache keyed on the epoch is stale after "
+        "the single most common EP action. The INVARIANT is what a reader should "
+        "check, not a digit: two scenarios either side of a persisted recompute "
+        "return DIFFERENT interior values while `ep_version` is unchanged and "
+        "`scope_key` is identical. Reproduce it on this file's fixture via the "
+        "SDK seam (`sdk._compute_confidence(anchors=[...], max_hops=2)`), which "
+        "needs `require_calibration=False` here or the call raises on "
+        "uncalibrated evidence before reaching the effect. ⛔ The exact numbers "
+        "and iteration count depend on the engine's `tol` / `n_quad` and on the "
+        "graph, so they are deliberately NOT quoted: an earlier revision pinned "
+        "three-digit readings that no longer reproduced after the fixture moved, "
+        "which is the same class of false record this field was rewritten to "
+        "remove."
+    )
+
+    def scenario(self, scope, *, max_iter: int | None = None,
+                 tol: float | None = None, seed: int = 0) -> dict:
+        """Compute EP over a caller-supplied scope WITHOUT persisting anything.
+
+        #15147 S8 — the non-persisting calculation arm. Computes the posterior
+        of every node in ``scope`` from the committed graph, including DRAFT
+        participants (the ``include_draft`` regime), while writing **no** node
+        posterior, **no** edge message, **no** journal record and **no** dirty
+        flag. The differential test that proves it is
+        ``tests/test_15147_ep_scenario.py``.
+
+        Args:
+            scope: the node ids that form the calculation INTERIOR. This is
+                the caller's scope, taken verbatim — no BFS expansion — so a
+                caller composes "the decision's committed neighbourhood plus
+                its drafts" and gets exactly that. Drafts are ordinary
+                participants here: a draft with no belief of its own starts
+                from the uniform :math:`Beta(1,1)`, which is the honest prior
+                for "a candidate nobody has supported yet".
+            max_iter: outer-iteration cap (default: this engine's). Must be
+                >= 1: a zero-or-negative cap would run no iteration, so every
+                number returned would be the committed belief restated as a
+                scenario posterior, and the arm refuses that rather than label
+                a prior it never computed (see ``Raises``). NOTE the deliberate
+                asymmetry with ``run()``, which accepts ``0`` silently: ``run()``
+                writes back approximations of the same values, whereas this arm
+                PUBLISHES them as its answer.
+            tol: convergence threshold (default: this engine's).
+            seed: seed for the factor-order shuffle. The arm uses a LOCAL
+                :class:`random.Random`, never the module-global stream — an
+                ordinary ``run()`` after a scenario therefore draws the same
+                shuffle sequence it would have drawn before this arm existed.
+                A fixed default keeps a scenario reproducible from its record.
+
+        Returns:
+            A result dict: ``scope`` (the requested ids this call ANSWERED
+            FOR — every id that both resolved and is a claim the arm may
+            compute), ``nodes`` (per-id
+            ``confidence``/``alpha``/``beta``/``effective_n``,
+            plus ``draft`` and a per-node ``basis`` marker so a what-if number
+            can never be read as a stored belief when a caller flattens it —
+            ``"scenario"`` when the calculation derived the value (a factor
+            wrote a message for the node, or the caller supplied a prior that is
+            echoed back), ``"scenario-committed"`` when nothing in this call
+            reached it and nothing was supplied, so the graph's committed belief
+            is reported instead — a persisted ``baseline_set`` prior included,
+            since a stored fact is not a derived one), ``iterations``,
+            ``converged``, ``truncated`` (always False
+            — the scope is explicit, so no degeneration guard is involved),
+            ``basis`` (kind, boundary mode, the
+            approximation, ``ep_version`` before/after and whether it stayed
+            stable, ``scope_key``, seed, factor count, the ``max_iter``/``tol``
+            it ran under, and — because the epoch does NOT move on model-shape
+            writes — the explicit ``invalidates_on`` / ``does_not_invalidate_on``
+            limits of that epoch. A reuse cache must cover the model's shape too;
+            see the section comment above for the measurement).
+
+            Two channels report the requested ids that are NOT in ``scope``,
+            so neither is silently dropped and ``scope`` is never read as "all
+            the ids I asked about":
+
+            * ``unresolved`` — the id names no epistemic node.
+            * ``non_participating`` — the id names a node this arm may not
+              compute: an operator-shaped node (``is_operator: true``, #9269) or
+              a claim ENDED on either axis (terminal status / ``outdated`` /
+              the position axis, #2422/#13034). ``run()`` ignores exactly these
+              ids, so computing one here would attribute to this arm a number it
+              did not derive.
+
+            ``basis["scope_key"]`` is derived from the REQUESTED scope, not
+            from the computed subset: two calls that ask different questions must
+            not share a cache key merely because the difference was filtered out,
+            or a reuse cache would serve one call's answer — including its
+            ``non_participating``/``unresolved`` lists — to the other.
+
+        Determinism: two calls with the same committed graph, scope, seed and
+        limits return equal results. No aggregate/roll-up number is produced
+        (#11934): ranking is the caller's read over the per-node values.
+
+        Raises:
+            ValueError: ``max_iter`` (or this engine's default) is below 1.
+        """
+        interior = list(dict.fromkeys(scope))
+        # Resolve the limits ONCE, before either exit, so the empty-scope basis
+        # reports the limits THIS CALL ran under instead of the engine's
+        # defaults. (Measured before this fix: `scenario([], max_iter=5,
+        # tol=1e-2)` reported 50 and 1e-06 while the non-empty path reported
+        # 5 and 0.01 — two calls differing only in their limits were
+        # indistinguishable in the very fields a reuse cache keys on.)
+        run_max_iter = self.max_iter if max_iter is None else max_iter
+        run_tol = self.tol if tol is None else tol
+        # A cap below 1 runs NO iteration, so every in-scope number would be the
+        # committed belief re-published as a scenario posterior — the arm would
+        # label a prior it never computed, which is the same defect class this
+        # arm refuses for non-participants. `run()` shares the unvalidated
+        # parameter, but it WRITES BACK approximations of the same values where
+        # this arm PUBLISHES them as its answer; refusing here is contained to
+        # the new surface and cannot make the two arms disagree on valid input.
+        if run_max_iter < 1:
+            raise ValueError(
+                "scenario(): max_iter must be >= 1, got "
+                f"{run_max_iter!r}. A zero-or-negative cap runs no iteration, "
+                "so every returned number would be the committed belief "
+                "restated as a scenario posterior."
+            )
+        if not interior:
+            ep_before = self._graph_ep_version()
+            ep_after = self._graph_ep_version()
+            return {
+                "scope": [], "nodes": {}, "iterations": 0,
+                "converged": True, "truncated": False,
+                "boundary": {"mode": self.SCENARIO_BOUNDARY_MODE,
+                             "count": 0, "ids": []},
+                "skipped_factors": [], "unresolved": [],
+                "non_participating": [],
+                "basis": {
+                    "kind": "scenario",
+                    "boundary": self.SCENARIO_BOUNDARY_MODE,
+                    "approximation": self.SCENARIO_APPROXIMATION,
+                    "ep_version": ep_before,
+                    "ep_version_after": ep_after,
+                    "ep_version_stable": ep_before == ep_after,
+                    "scope_key": None, "seed": seed,
+                    "iterations": 0, "converged": True, "factors": 0,
+                    "max_iter": run_max_iter, "tol": run_tol,
+                    "invalidates_on": self.SCENARIO_INVALIDATES_ON,
+                    "does_not_invalidate_on": self.SCENARIO_DOES_NOT_INVALIDATE_ON,
+                },
+            }
+        # A THROWAWAY sibling: `self` is only read for its parameters. The
+        # absent emitter is what makes "no journal record" structural. Fixed
+        # evidence priors ARE carried: `run()` merges `self._evidence` into its
+        # run-scoped evidence, so a scenario on the same engine must see them too
+        # or the two arms disagree about the same node. A DICT COPY, for the same
+        # reason `run()` copies: `__init__` only stores it, so nothing is
+        # written, and no later mutation of this engine's map can reach a sibling.
+        work = TortoiseEP(
+            self.proj, damping=self.damping, n_quad=self.n_quad,
+            max_iter=run_max_iter,
+            tol=run_tol,
+            evidence=dict(self._evidence), emit=None,
+        )
+        return work._scenario_compute(interior, seed=seed)
+
+    def _scenario_compute(self, interior: list[str], *, seed: int) -> dict:
+        """The scenario body — runs ONLY on the throwaway sibling.
+
+        Private on purpose: it mutates this instance's batch caches, which is
+        safe exactly because the instance is never the caller's engine.
+        """
+        import hashlib  # local: this module's import surface stays unchanged
+
+        ep_before = self._graph_ep_version()
+        # The scope the CALLER asked about, before participation filtering. The
+        # cache key is derived from this rather than from the computed subset, so
+        # two calls asking different questions cannot share a key merely because
+        # the difference was filtered out of `interior`.
+        requested_scope = list(interior)
+        # ── PARTICIPATION FIRST (#9269 / #2422) ─────────────────────────────
+        # `run()` never makes this decision for a caller-named id: it derives its
+        # working set from `_affected_claims`, whose operator-mediated and
+        # direct-edge arms apply `_non_operator` to the far endpoint (#9269) and
+        # whose terminal strip removes ended claims (#2422), so a non-participant
+        # cannot reach `_update_claim_posterior`. A scenario's scope is taken
+        # VERBATIM, so the same rules have to be applied HERE. Without this an id
+        # that merely RESOLVES is published as a computed node — MEASURED on the
+        # pre-fix tree: an `is_operator: true` scope id came back as
+        # `confidence 0.5, basis "scenario"` (a claim posterior for a node that
+        # is not a claim), and a `superseded` claim came back as a computed node
+        # at all, while `run()` on those same ids correctly reported
+        # `affected=[]`. The committed-belief fallback further down preserves the
+        # VALUE of an unconstrained claim, but that is a different question: it
+        # still emits a non-participant as if the arm were the source of the
+        # number.
+        participating, resolved = self._scenario_participants(interior)
+        # `unresolved` keeps its documented meaning (the id names NO epistemic
+        # node); a node that EXISTS but may not be computed is a DIFFERENT
+        # verdict and gets its own channel, so neither is silently dropped.
+        unresolved = [cid for cid in interior if cid not in resolved]
+        non_participating = [cid for cid in interior
+                             if cid in resolved and cid not in participating]
+        interior = [cid for cid in interior if cid in participating]
+        interior_set = set(interior)
+        # #6105: a LOCAL sink — the read-only-scope rule is that this call does
+        # not touch `self._last_skipped_factors`; a local list is still honest
+        # about what the assembly dropped.
+        skipped: list[dict] = []
+        factors = self._affected_factors(interior_set, include_draft=True,
+                                         skipped=skipped)
+        participants: set[str] = set()
+        for _op_id, _op_type, inputs, *_rest in factors:
+            # `|=` rather than `participants.update(inputs)`: `tools/sdk_privatise.py
+            # --check` is a RATCHET on untyped `.update(` receivers (`update` is a
+            # retired public SDK name) and this file had none at the baseline. A set
+            # is not an SDK method, so the call is CONVERTED rather than renamed.
+            participants |= set(inputs)
+        # #9275: a NULL factor INPUT that SENDS is refused with the engine's own
+        # typed error, exactly as `run()` does — `sorted()` over a set holding
+        # `None` raised a bare `TypeError: '<' not supported between instances of
+        # 'str' and 'NoneType'`, so the caller lost the documented refusal and its
+        # repair recipe. A receive-only NULL is exempt there and is simply not
+        # addressable as a boundary id here.
+        if any(self._null_input_sends(f) for f in factors):
+            raise self._unaddressable_claim_error("a factor's inputs")
+        # #9275 / `run()`'s own guard (ep.py:3752-3758): a hand-written graph can
+        # carry an id that is not a string (a numeric id is addressable and
+        # legitimately runnable), and a mixed-type ordering would raise a bare
+        # `TypeError: '<' not supported between instances of 'int' and 'str'`
+        # HERE — after the whole solve, in a call that promises a result dict.
+        boundary = sorted((i for i in participants - interior_set
+                           if i is not None), key=str)
+
+        nodes: dict[str, dict] = {}
+        iterations = 0
+        converged = True
+        try:
+            # Load the interior AND the boundary in one pass: the boundary's
+            # committed NUMBERS are needed to clamp it, but its committed
+            # MESSAGES are equally load-bearing — the cavity arithmetic reads
+            # the message that lives on the cut edge, and a missing message
+            # would be read as zero (an un-evidenced edge) rather than as the
+            # last calculation's value.
+            self._load_cache(interior_set | set(boundary))
+            # Defensive only: `interior` is already `participating` and every
+            # participating id resolved, so this adds nothing on a healthy graph —
+            # it keeps the fail-closed path if a node vanishes between the reads.
+            unresolved += [cid for cid in interior
+                           if cid not in self._node_cache
+                           and cid not in unresolved]
+            live_interior = [cid for cid in interior if cid in self._node_cache]
+            # Clamp: the boundary keeps the belief the graph already commits.
+            # `_load_cache` hydrates `ep_alpha/ep_beta`, which for an explicit
+            # baseline claim is the immutable PRIOR rather than the belief
+            # readers serve, so the clamp re-reads posterior-first — the same
+            # preference `_read_node`/`compute_confidence` use.
+            if boundary:
+                committed = self._read_committed_beliefs(boundary)
+                for _nid, (_a, _b) in committed.items():
+                    self._node_cache[_nid] = (_a, _b)
+            # Explicit baselines are IMMUTABLE evidence priors (the SDK
+            # hydrates them as `run(evidence=…)` on every canonical pass). This
+            # arm applies the same rule in memory: without it a baseline'd
+            # INTERIOR claim would be recomputed from messages alone and drift
+            # from the belief the graph holds.
+            baseline_evidence = {
+                cid: self._node_cache[cid]
+                for cid in self._immutable_priors
+                if cid in interior_set and cid in self._node_cache
+            }
+            # #330: CONSTRUCTOR evidence applies on EVERY pass, and it OUTRANKS a
+            # persisted baseline for the same claim. That precedence is not
+            # inferred from `run()`'s `run_evidence.update(evidence)` — an
+            # EXPLICIT call-level `evidence=` argument does override, by design —
+            # it is read from the SDK's CANONICAL hydration, which is what this
+            # arm mirrors: `_hydrate_evidence` (sdk.py:42673) loads the
+            # graph's `baseline_set=true` rows with `if pid not in self._evidence`,
+            # so the persisted baseline only fills claims the CONSTRUCTOR did not
+            # already name. Hence baseline FIRST and constructor SECOND below.
+            # ⛔ A review round claimed the opposite and cited
+            # `run_evidence.update(evidence)` for it; that is true of an explicit
+            # call argument and false of the canonical path, and adopting it would
+            # have made one engine report two numbers for one belief.
+            # ⛔ A `{**a, **b}` merge, NOT `a.update(b)`: `tools/sdk_privatise.py
+            # --check` is a ratchet on untyped `.update(` receivers and this file
+            # had none at the baseline.
+            # The caller's OWN priors, kept separate from the persisted
+            # baseline: both take the same precedence in `prior_evidence` below,
+            # but they are not the same provenance — one is an input this call
+            # was handed, the other is a fact stored on the graph — and the
+            # per-node `basis` marker has to tell them apart.
+            constructor_priors = {
+                cid: self._evidence[cid]
+                for cid in self._evidence
+                if cid in interior_set
+            }
+            prior_evidence = {**baseline_evidence, **constructor_priors}
+            # The write record the fallback below reads, owned for exactly the
+            # duration of this solve (dropped in the `finally` with the caches).
+            self._scenario_touched: set[str] = set()
+            # The value a node carries while NO assembled factor has moved it,
+            # resolved ONCE (one batched read) because it is re-applied inside
+            # the iteration loop below, not only at the end.
+            #
+            # ⛔ Why inside the loop. `_update_claim_posterior` rebuilds a node
+            # from its message slots alone, so a node no factor writes to would
+            # become Beta(1,1) at the end of the FIRST iteration — and the next
+            # factor pass would compute its OUTGOING messages from that
+            # fabricated uniform, answering its neighbours with a belief the
+            # graph does not hold. MEASURED on the pre-fix tree (`S` committed
+            # `(9,1)=0.9`, `T` uniform, one `IMPL direction='->'` S->T, which
+            # writes no message to its source):
+            #
+            #     scenario([S, T])  -> S 0.900 ("scenario-committed"), T 0.5000003
+            #     scenario([T])     -> T 0.6501732   (S clamped as a boundary)
+            #     scenario([S, T], max_iter=1) -> T 0.5867159  (iteration 1 DID
+            #                                     use the committed 9.0)
+            #
+            # — i.e. the published option and the propagation that produced the
+            # outcome disagreed, and adding the option to the scope moved its own
+            # outcome by 0.15.
+            _fallback_src = self._read_committed_beliefs(live_interior)
+            fallback = {
+                cid: constructor_priors.get(
+                    cid,
+                    _fallback_src.get(cid, self._node_cache.get(cid, (1.0, 1.0))))
+                for cid in live_interior
+            }
+            rng = random.Random(seed)  # NEVER the module-global stream
+            # ⛔ SEED the pin BEFORE the first factor pass. The re-pin below runs
+            # only after a posterior update, so without this the FIRST pass
+            # derives its messages from `_load_cache`'s `ep_alpha/ep_beta` while
+            # the arm REPORTS the posterior-first value — the reported/propagated
+            # split the in-loop pin exists to close, one iteration earlier
+            # (#15199). MEASURED on the pre-fix tree, `B` with `ep=(9,1)` and
+            # `posterior=(1,9)`, one `IMPL direction='->'` B->T, `max_iter=1`:
+            #     scenario([B, T]) -> B 0.100 "scenario-committed", T 0.5867159
+            #     scenario([T])    -> T 0.4132841  (B clamped to that same 0.1)
+            # — the same question answered two ways, differing by 0.173.
+            for cid, _ab in fallback.items():
+                self._node_cache[cid] = _ab
+            if live_interior:
+                for _iteration in range(self.max_iter):
+                    prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
+                            for cid in live_interior}
+                    rng.shuffle(factors)
+                    # Per-pass operand-scale register for the n-ary delivery
+                    # test; `_update_factor` fills it as it does the arithmetic.
+                    self._pass_scales = {}
+                    for op_id, op_type, input_ids, weight, label, direction in factors:
+                        self._update_factor(op_id, op_type, input_ids, weight,
+                                            label, direction)
+                    # ONLY the interior is recomputed — that IS the clamp: a
+                    # boundary node never enters this loop, so its cache entry
+                    # stays the committed marginal loaded above.
+                    for cid in live_interior:
+                        self._update_claim_posterior(cid, prior_evidence)
+                    # Re-pin every node no factor has moved YET, so the next
+                    # factor pass derives its outgoing messages from the belief
+                    # the node actually carries instead of the uniform
+                    # `_update_claim_posterior` just rebuilt from empty natural
+                    # parameters. Read live: a node that receives its first
+                    # message in a later iteration stops being pinned.
+                    for cid, _ab in fallback.items():
+                        if cid not in self._scenario_touched:
+                            self._node_cache[cid] = _ab
+                    max_change = 0.0
+                    for cid in live_interior:
+                        new_a, new_b = self._node_cache.get(cid, (1.0, 1.0))
+                        old_a, old_b = prev.get(cid, (1.0, 1.0))
+                        max_change = max(
+                            max_change,
+                            abs(new_a - old_a) / max(old_a, 1e-6),
+                            abs(new_b - old_b) / max(old_b, 1e-6),
+                        )
+                    iterations = _iteration + 1
+                    if max_change < self.tol:
+                        converged = True
+                        break
+                else:
+                    converged = False
+            # A node is UNCOMPUTED when no message reached it from any factor
+            # this call assembled AND nothing else speaks for it (an explicit
+            # prior, an immutable baseline). `_update_claim_posterior` would
+            # rebuild such a node from messages alone, land on Beta(1,1) = 0.5,
+            # and silently discard the belief the graph commits — the #5566
+            # drift ("recompute that node from empty natural parameters as
+            # Beta(1,1) and discard its persisted prior") this arm already
+            # refuses for `baseline_set` claims. Those report the committed
+            # belief instead, at the LOWEST precedence so an explicit prior or
+            # an immutable baseline still outranks it. A read, never a write.
+            #
+            # ⛔ The test is "a factor WROTE a message for it", not "forms no
+            # factor" and NOT "has a cache slot". A node can be a factor
+            # PARTICIPANT and still receive nothing: a single-input operator is
+            # appended as a factor and `_update_factor` returns immediately, a
+            # `direction='->'` factor writes only to its TARGET (the common
+            # option->outcome wiring) so its SOURCE receives nothing, `'-'` and
+            # n-ary `'-'` write to neither end, and a factor skipped as
+            # degenerate writes nothing at all. `participants` is built from the
+            # ASSEMBLED factors, so gating on it MEASURED a bare 0.5 for a
+            # committed 0.9.
+            # ⛔ And the cache KEY is not the record either: `_load_cache`
+            # manufactures a `(0.0, 0.0)` slot for every incoming edge even when
+            # the edge carries no message (`coalesce(r.msg_alpha, 0.0)`), so
+            # key-membership counts a node nothing ever reached — MEASURED: a
+            # committed `0.2` came back as `0.5` stamped `basis: "scenario"`.
+            # The WRITE is the event, so `_write_message` / `_write_back_message`
+            # record it in `_scenario_touched` while this arm owns that set.
+            #
+            # Applied AFTER the solve, because "did anything move this node" is
+            # only knowable then: injecting the committed belief as EVIDENCE
+            # before the loop let a leftover persisted message ride along with
+            # it, which is neither the committed belief nor a number any
+            # assembled factor produced.
+            # ⛔ `prior_evidence` is NOT part of the test. A claim the caller
+            # supplied a prior for is still UNTOUCHED when no assembled factor
+            # wrote a message for it, and `_update_claim_posterior` sums every
+            # LOADED slot too — so exempting it let a message persisted for an
+            # operator this scope never assembled (or one skipped as degenerate)
+            # ride along on top of the prior. MEASURED: committed `(2,8)=0.2`,
+            # `evidence={'scn-sk': (2, 8)}` (which must be a no-op) and a skipped
+            # operator's persisted `msg_alpha=5.0` → `(7,8)=0.4667` stamped
+            # `basis: "scenario"`, while the SAME result dict reported
+            # `skipped_factors: ['scn-sk-op']` and `factors: 0`. A `baseline_set`
+            # twin went `(7,1)+(5,0)=(12,1)` → `0.9231`. For a node nothing moved,
+            # the only things that speak for it are the caller's own prior and the
+            # graph's committed belief, in that order.
+            touched = getattr(self, "_scenario_touched", set())
+            for cid in live_interior:
+                if cid not in touched:
+                    self._node_cache[cid] = fallback[cid]
+
+            draft_ids = self._filter_draft_ids(set(live_interior))
+            nodes = {}
+            for cid in live_interior:
+                # Python floats, not whatever the cache holds. `tilted_moments`
+                # (`quadrature.py`) is vectorized numpy and returns numpy scalars;
+                # they flow through `moments_to_beta` -> `_write_node` into
+                # `_node_cache`, so this arm's output dict mixed `np.float64` and
+                # `float` depending on whether a node was recomputed or read from
+                # the committed fallback. `_read_committed_beliefs` already casts
+                # on its way out; this is the same boundary, cast the same way.
+                # (`json.dumps` never broke on this — `np.float64` subclasses
+                # `float` — so it was a type impurity, not a serialisation bug.)
+                a, b = (float(v) for v in self._node_cache.get(cid, (1.0, 1.0)))
+                total = a + b
+                # Provenance, not key-membership: a caller-SUPPLIED prior
+                # is this call's own input; a persisted `baseline_set`
+                # prior is a fact stored on the graph, and is reported as
+                # such even though both enter `prior_evidence` alike.
+                computed = cid in touched or cid in constructor_priors
+                nodes[cid] = {
+                    # The same mean `_flush_cache` mirrors into
+                    # `n.confidence`; here it is a number in a dict and goes
+                    # nowhere else.
+                    "confidence": (a / total) if total > 0 else 0.5,
+                    "alpha": a,
+                    "beta": b,
+                    "effective_n": total,
+                    "draft": cid in draft_ids,
+                    # Per-node so flattening a result cannot lose it.
+                    # `"scenario"` = derived by this calculation;
+                    # `"scenario-committed"` = no factor reached the node, so
+                    # this is the belief the graph already commits, reported as
+                    # a baseline for a what-if that had nothing to compute.
+                    # Without the distinction a stored belief was
+                    # indistinguishable from a derived one — MEASURED: every
+                    # node said `"scenario"`, including one nothing reached.
+                    "basis": "scenario" if computed else "scenario-committed",
+                }
+        finally:
+            # Drop the in-memory working set. The sibling would take it to the
+            # grave anyway (it is constructed for this one call), so this is a
+            # DEFENSIVE discard, not an observable property — nothing outside
+            # this call can see the sibling's caches, and no test can assert
+            # they are gone. Stated as what it is rather than as "assertable"
+            # (#15151 round 6, P2).
+            self._scenario_touched = None
+            self._pass_scales = None
+            self._clear_caches()
+
+        ep_after = self._graph_ep_version()
+        # A TOTAL, type-distinguishing encoding. `sorted()` alone raised
+        # `TypeError: '<' not supported between instances of 'int' and 'str'` on a
+        # scope carrying a non-str id — which is reachable, because a caller
+        # composing `scope` from partially-populated records gets `None`/ints,
+        # and the `unresolved` channel is documented to REPORT such ids rather
+        # than refuse them. `repr` under a type tag also keeps `1` and `"1"`
+        # distinct, which a bare `map(str, …)` would merge back into the very
+        # cache-key collision this change closed.
+        scope_key = hashlib.sha256(
+            "\n".join(sorted(
+                f"{type(cid).__name__}:{cid!r}" for cid in requested_scope
+            )).encode("utf-8")
+        ).hexdigest()[:16]
+        return {
+            "scope": [cid for cid in interior if cid in nodes],
+            "nodes": nodes,
+            "iterations": iterations,
+            "converged": converged,
+            "truncated": False,
+            "boundary": {"mode": self.SCENARIO_BOUNDARY_MODE,
+                         "count": len(boundary), "ids": boundary},
+            "skipped_factors": skipped,
+            "unresolved": unresolved,
+            # Scope ids that NAME a node this arm may not compute (operator-shaped
+            # or ENDED). Untouched by the call and reported rather than dropped —
+            # `run()` ignores them for the same reason, so publishing one as a
+            # computed `basis: "scenario"` posterior would attribute to the arm a
+            # number it did not derive.
+            "non_participating": non_participating,
+            "basis": {
+                "kind": "scenario",
+                "boundary": self.SCENARIO_BOUNDARY_MODE,
+                "approximation": self.SCENARIO_APPROXIMATION,
+                "ep_version": ep_before,
+                "ep_version_after": ep_after,
+                # A concurrent write mid-scenario means the inputs were read
+                # across two epochs. Reported, not hidden: the numbers are
+                # still a valid calculation, but not a single-epoch snapshot.
+                "ep_version_stable": ep_before == ep_after,
+                "scope_key": scope_key,
+                "seed": seed,
+                "iterations": iterations,
+                "converged": converged,
+                "factors": len(factors),
+                "max_iter": self.max_iter, "tol": self.tol,
+                "invalidates_on": self.SCENARIO_INVALIDATES_ON,
+                "does_not_invalidate_on": self.SCENARIO_DOES_NOT_INVALIDATE_ON,
+            },
+        }
+
+    def _scenario_participants(self, ids: list[str]
+                               ) -> tuple[set[str], set[str]]:
+        """Split caller-supplied scenario scope ids into participants/resolved.
+
+        Returns ``(participating, resolved)`` — the first is the SUBSET that is a
+        claim this arm may compute, the second is EVERY scope id that names an
+        epistemic node. They differ exactly by the two filters below, so bind them
+        in that order: ``participating`` is the narrower set.
+
+        The participation test is the engine's own pair, in one batched,
+        id-anchored sweep per label (so the per-(label, property) index anchors
+        each probe):
+
+        * ``_non_operator`` (#9269) — an ``is_operator = true`` node (and any
+          out-of-contract spelling the calibration gate also rejects) is not a
+          CLAIM. Absence-or-false, so a legacy property-absent Point and the
+          hybrid ``op_type`` shape stay admitted.
+        * ``_terminal_excluded`` (#2422/#13034) — a claim ENDED on either axis
+          (terminal status, the legacy ``outdated`` flag, or the position axis
+          ``isClosed`` / a terminal ``pipelineSlot``) never participates.
+
+        ⛔ Drafts are deliberately NOT excluded: they participate by design,
+        which is the entire point of the arm (``include_draft=True``).
+
+        ⛔ Why this sweep exists at all. ``run()`` applies both rules while
+        BUILDING its affected set — ``_affected_claims`` filters the far
+        endpoint of every operator-mediated and direct-edge arm, and strips
+        terminal/draft inputs — so it never has to decide them for an id the
+        CALLER named. A scenario's scope is taken VERBATIM, so without this
+        check an operator-shaped or ended id is loaded and published as a
+        computed node: MEASURED, an ``is_operator: true`` scope id came back as
+        ``confidence 0.5`` stamped ``basis: "scenario"`` — a claim posterior for
+        a node that is not a claim — while `run()` on the same id reported
+        ``affected=[]``.
+        """
+        resolved: set[str] = set()
+        participating: set[str] = set()
+        remaining = list(dict.fromkeys(ids))
+        if not remaining:
+            return participating, resolved
+        # A node carries exactly one epistemic label, so stopping at the first
+        # label that resolves matches the per-seed sweep's stop-at-first result.
+        for _label in EPISTEMIC_LABELS:
+            if not remaining:
+                break
+            rows = self._hop_query(
+                f"MATCH (n:{_label}) WHERE n.id IN $ids "
+                f"RETURN n.id, "
+                f"(({_non_operator('n')}) AND ({_terminal_excluded('n.status')}))",
+                {"ids": remaining}, hop=None,
+                phase="scenario_participants", frontier_size=len(remaining),
+            )
+            for cid, participates in rows:
+                resolved.add(cid)
+                if participates:
+                    participating.add(cid)
+            remaining = [cid for cid in remaining if cid not in resolved]
+        return participating, resolved
+
+    def _read_committed_beliefs(self, node_ids: list[str]
+                                ) -> dict[str, tuple[float, float]]:
+        """The belief the graph commits for each id, posterior-first.
+
+        Mirrors `_read_node`'s preference (`posterior_*`, then `ep_*`, then the
+        uniform fallback) in ONE batched, id-anchored sweep. Used only by the
+        scenario arm's boundary clamp — a read, never a write.
+        """
+        out: dict[str, tuple[float, float]] = {}
+        if not node_ids:
+            return out
+        rows: list = []
+        for _q in epistemic_label_queries(
+            "MATCH (n:{label}) WHERE n.id IN $ids "
+            "RETURN n.id, coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
+            "       coalesce(n.posterior_beta, n.ep_beta, 1.0)"
+        ):
+            rows.extend(self._hop_query(
+                _q, {"ids": list(node_ids)}, hop=None,
+                phase="scenario_boundary", frontier_size=len(node_ids),
+            ))
+        for nid, a, b in rows:
+            out[nid] = (float(a), float(b))
+        return out
 
     def run(self, operator_ids: list[str], max_hops: int | None = 2,
             evidence: dict[str, tuple[float, float]] | None = None,
@@ -3068,8 +3976,9 @@ class TortoiseEP:
                 #
                 # #7853 is PRESERVED by the dedupe, not by the label-free
                 # form: a multi-labelled node (`:Point:Object`, the shape
-                # `update_point`'s promote arm mints) is matched once per
-                # label, so the rows are deduped on `id(n)` — the INTERNAL node
+                # `update_point` PROBES and no production path mints) is matched
+                # once per label, so the rows are deduped on `id(n)` — the
+                # INTERNAL node
                 # id, per `live.EPISTEMIC_ID_KEYS`' rule that a DEDUPE key is
                 # `id(n)` and never the coalesced `id` value (a value-collision
                 # dedupe already dropped a distinct Event row, #8879) — and it

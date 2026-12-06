@@ -1301,6 +1301,12 @@ def register_gc_close(owner, db) -> None:
     NOTE: host-mode (docker/URI) clients are not pinned by redislite — the
     captured weakref derefs to None when `owner` is collected and the
     finalizer no-ops (safe by construction).
+
+    ⛔ THAT ARGUMENT DOES NOT COVER A SHARED CLIENT (#10893): a client held for
+    the life of the process by the projection's shared-connection cache keeps
+    its referent ALIVE, so the weakref proves nothing about the owner's death.
+    The CALLER therefore skips this seam for a shared client
+    (`FalkorProjection.__init__`), rather than relying on the dying weakref.
     """
     if owner is None or db is None:
         return

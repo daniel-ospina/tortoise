@@ -1986,8 +1986,18 @@ def test_tortoise_decide_skill_ships_the_workflow():
         assert marker in src, f"skill missing the {marker!r} step"
     # Tool-based (MCP): the skill must reference the graph-write tools, not
     # require a local FalkorDB.
-    assert "create_point" in src or "tortoise_create_point" in src, \
-        "the skill must be tool-based (MCP write tools)"
+    # ⛔ THE DOOR RENAMED, SO THE MARKER MOVED WITH IT. `tortoise_create_point`
+    # was retired into `tortoise_create_entity(type="point", …)` (#13556), and
+    # the SERVED decide skill was re-pointed to it by #15150 (S5) — whose own
+    # ratchet (`tests/test_served_skills.py`) FORBIDS naming the retired verb in
+    # new text, so a served copy that still carried it would be the defect. This
+    # pin kept the retired spelling and therefore redded on `main` from #15150
+    # until here, for a surface that is genuinely correct: the assertion's
+    # subject is "the skill names the graph-write door", never one spelling of
+    # it. It discriminates the same way — a skill that stopped naming any write
+    # tool (or that required a local FalkorDB) loses `create_entity` too.
+    assert "create_entity" in src, \
+        "the skill must be tool-based (MCP write tools: `tortoise_create_entity`)"
 
 
 def test_welcome_provisioning_pipeline_is_dead_since_1566():
@@ -16329,7 +16339,35 @@ _FULLSCREEN_ISH_RE = re.compile(r":-?[\w-]*full-?screen", re.IGNORECASE)
 #: inside one is dropped on its own and the rest still match, which is the
 #: opposite of a plain comma list — the distinction the coverage reader below
 #: has to make, or it would false-red the `:is()` form of a correct fix.
-_FORGIVING_SELECTOR_FN_RE = re.compile(r":(?:is|where)\(", re.IGNORECASE)
+#:
+#: ⛔ THIS FROZENSET IS THE ONE OWNER OF THAT PREDICATE (#15049 review 30, P2):
+#: `_bang_is_fatal` asks the same question from the other side, and two
+#: hand-maintained copies had already drifted — the frozenset listed
+#: `:matches()`. §16.1 names `:is()` and `:where()` as the ONLY forgiving lists,
+#: and §4.2 permits `:matches()` merely as an OPTIONAL legacy alias `:is()`, so
+#: a frozenset meant to describe `§16.1` had no business listing it. The regex is
+#: DERIVED from the frozenset so the two cannot drift apart again — and that
+#: now covers BOTH arms, not one PAIR of them: `_FORGIVING_SELECTOR_FN_RE`
+#: (`_bang_is_fatal`'s side) and `_FORGIVING_SELECTOR_ARG_RE` (the CREDITING
+#: arm's side, `_has_only_fullscreen_state`) are both built from this frozenset.
+#: ⛔ REMOVING `matches` WAS NOT BEHAVIOUR-NEUTRAL (#15049 review 33, F1,
+#: MEASURED — this comment used to claim it was, and that was false). The
+#: crediting arm still hard-coded `:matches(` and, with a real hero tag, blanked
+#: `#video:matches(#video)` as a SATISFIED condition: CHROME builds no rule
+#: for `:matches()` (measured, `cssRules` empty), yet the reader credited
+#: `contain` over the live 64.8 % inline `cover` — a false PASS on the guard's
+#: own subject. Deriving the crediting regex too is what closes it.
+#: ⛔ AND THE ALIAS IS REAL, SO DO NOT CALL IT DEAD (#15049 review 32, P2).
+#: Measured: CHROME builds no rule for `:matches()`, but WebKit has shipped it as
+#: a legacy alias since Safari 9 (browser-compat-data `css/selectors/is`, and
+#: §4.2: UAs "may additionally implement this obsolete name"), and §3.10 converts
+#: an alias AT PARSE TIME — so for such an engine it IS forgiving. Crediting it
+#: here would be correct on WebKit and wrong on Chrome, which is exactly why the
+#: frozenset stays at §16.1's two names rather than at "whatever parses".
+_FORGIVING_ARGUMENT_FNS = frozenset({"is", "where"})
+_FORGIVING_SELECTOR_FN_RE = re.compile(
+    ":(?:" + "|".join(sorted(_FORGIVING_ARGUMENT_FNS)) + r")\(",
+    re.IGNORECASE)
 
 #: Every page carrying the `.video .frame video` component, which is ONE
 #: component copied verbatim (the product-teams page's own comment says so).
@@ -16467,7 +16505,7 @@ def _negations_blanked(selector: str) -> str:
 #: boundary treats `-` as one, so `#video\b` credited BOTH — measured with both
 #: spellings added to the real page text and the hero's own rules deleted, rows
 #: GREEN (#15049 review 3, finding 1).
-_HERO_VIDEO_ID_RE = re.compile(r"#video(?![\w-])")
+_HERO_VIDEO_ID_RE = re.compile(r"#video(?![\w-]|\\)")
 #: A bare `video` TYPE selector also reaches the hero — it is the only `<video>`
 #: on all three pages — but it does NOT win the cascade, so it is NOT a correct
 #: fix (#15049 review cycle 6, finding 4; the class docstring and the row at
@@ -16592,32 +16630,115 @@ def _targets_hero_video(selector: str) -> bool:
     return "." not in subject
 
 
-#: A raw-text element whose CONTENT is not markup: `<style>` holds CSS,
-#: `<title>`/`<textarea>` hold RCDATA. A `<script>` or `<template>` TOKEN
-#: spelled inside one is text — it opens no element (#15049 review 28, finding 1,
-#: MEASURED): a CSS rule `.demo::before { content: "<script>" }` opened a
-#: `<script>` span that ran to EOF (the `\Z` arm), so every LATER real rule was
-#: inert and a later winning `cover` was skipped — `contain` certified over a
-#: cropping page; and the same string placed BEFORE the only sheet swallowed the
-#: real sheet instead, REDding a correct page. `<title>use <template></title>`
-#: did the same to the inert scan.
-_RAWTEXT_ELEMENT_RE = re.compile(
-    r"<(style|title|textarea)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+#: The tags whose CONTENT is text, not markup: `<script>` (script data),
+#: `<style>` (CSS), `<title>`/`<textarea>` (RCDATA). Plus the two containers whose
+#: content DOES apply as markup but which never render in a JS-enabled browser
+#: (`<noscript>`, `<template>`) — reported so the inert bucket can be built from
+#: the same pass.
+#: ⛔ ONE LEFT-TO-RIGHT PASS, NOT TWO INDEPENDENT REGEXES (#15049 review 29,
+#: finding 1, MEASURED). A `<script>`-shaped token inside CSS text is not a tag;
+#: a `<style>`-shaped token inside a `<script>` body is not a tag either — and the
+#: two DISAGREE when blanked separately: `var s = "<style>";` inside a script
+#: opened a raw-text region that ran over the REAL `</script>` and every live tag
+#: after it, so the script span it produced swallowed the tail and later sheets
+#: saying `cover` were never read (`contain` certified over a cropping page). A
+#: region already established wins, and any opener found INSIDE it is skipped —
+#: which is HTML's own rule.
+#: ⛔ THE OPENER'S END IS QUOTE-AWARE (#15049 review 30, finding 1, MEASURED).
+#: `[^>]*>` stops at a `>` inside a QUOTED ATTRIBUTE (`<style data-note="a >
+#: b">`), so the sheet's content started INSIDE the tag and the attribute tail
+#: was glued onto the first prelude — `b">` scores as a TYPE selector, which
+#: out-specified the page's later real `#video:fullscreen` and credited the
+#: EARLIER `contain` while the browser applies the later `cover`. A `;` in that
+#: tail dropped the first rule instead (the over-block mirror).
+_REGION_OPEN_RE = re.compile(
+    r"""<(script|style|title|textarea|noscript|template)\b
+         (?:[^>"']|"[^"]*"|'[^']*')* >""",
+    re.IGNORECASE | re.VERBOSE)
+
+#: Tags whose region swallows everything after the opener until its closer — so
+#: no opener found inside it is a tag.
+_TEXT_REGION_TAGS = frozenset({"script", "style", "title", "textarea"})
+
+#: The closer for each region tag. `<noscript>`/`<template>` are ordinary
+#: containers (their content is markup); the rest are text to the closer or EOF.
+#: ⛔ THE SHAPE IS THE TOKENIZER'S END TAG, NOT `<name` + `\s*` + `>` (#15049
+#: review 36, finding 3, MEASURED). Two divergences, in OPPOSITE directions:
+#:   * `</style/>` and `</style x>` did not close AT ALL. WHATWG HTML §13.2.5:
+#:     `end-tag-with-trailing-solidus` is *"treated as a regular end tag"*, and
+#:     `end-tag-with-attributes` is an end tag whose attributes *"are ignored"*.
+#:     A browser closes the element; the old predicate ran the region on to the
+#:     NEXT `</style>` (or to EOF), so the markup between them was read as the
+#:     sheet's CSS — the over-block direction (a real later sheet is lost).
+#:   * `</style\u00a0>` DID close, which is the FAIL-OPEN direction. `\s` is
+#:     PYTHON's whitespace set and includes U+00A0/U+2003/U+3000/U+000B; HTML's
+#:     is TAB/LF/FF/CR/SPACE only, so `</style\u00a0>` is not an end tag at all
+#:     (the tag NAME becomes `style\u00a0`, which is not `style`) and RAWTEXT
+#:     continues. Ending the region early turns the tail into MARKUP, where a
+#:     `<style>` token becomes a sheet the browser never applies. The module
+#:     states this rule three times elsewhere (`_NON_CSS_SPACE_RE`,
+#:     `_CSS_WS_RE`, "`\s` IS PYTHON'S, AND IT IS NOT CSS'S"), so the closer
+#:     must obey it too. Measured against 15 shapes; the tag-name terminator is
+#:     whitespace, `/` or `>` and nothing else (`</stylex>` / `</style!x>` are
+#:     NOT end tags).
+_REGION_CLOSER_RE = {
+    name: re.compile(
+        rf"""</{name}
+             (?:[ \t\n\r\f]+ (?:[^>"']|"[^"]*"|'[^']*')*)?
+             [ \t\n\r\f]* /? >""",
+        re.IGNORECASE | re.VERBOSE)
+    for name in ("script", "style", "title", "textarea", "noscript", "template")
+}
 
 
-def _tag_scannable(text: str) -> str:
-    r"""`text` with raw-text element CONTENTS blanked, SAME length.
+def _region_spans(text: str) -> list[tuple[str, int, int, int, int]]:
+    r"""`(tag, start, end, content_start, content_end)`, in ONE left-to-right pass.
 
-    The tag scans (`<script>`, `<noscript>`/`<template>`) run over this, never
-    over the raw page: a tag-shaped TOKEN inside a stylesheet string or in
-    `<title>` is text to the browser and an element to a regex.
+    `start`/`end` bracket the whole region including its tags; `content_*` the
+    text between them. `end`/`content_end` run to `len(text)` when the region is
+    never closed — HTML's script-data and RCDATA states close at EOF, and an
+    unclosed `<noscript>`/`<template>` runs to EOF too, so a rule inside any of
+    them is never applied.
 
-    Declared residual: an UNCLOSED `<style>` matches nothing here, so a
-    tag-shaped token inside one stays visible. That shape means everything to
-    EOF is CSS anyway, so the page has no live markup left to mis-read — the
-    residual is the same end-of-document condition the `\Z` arms exist for.
+    An opener whose start falls INSIDE an established TEXT region is not a tag:
+    that is what keeps a `<script>`-shaped CSS string and a `<style>`-shaped JS
+    string from impersonating markup, in both directions at once (#15049 review
+    28 finding 1, review 29 finding 1). `_css_blanked` has already removed
+    comments, so a commented-out tag never reaches this pass.
+
+    ⛔ THE `content_*` BOUNDS ARE THE POINT FOR `<style>` (#15049 review 29,
+    finding 1, MEASURED). The rule walk used to find its `<style>` elements with
+    a text regex over the whole page: `var s = "<style>";` inside a script
+    matched as a sheet whose content ran to the NEXT real `</style>`, so the real
+    sheet after it was consumed and never enumerated — a later `cover` was
+    invisible and `contain` certified over a cropping page. Reading the style
+    windows off this pass means a `<style>` TOKEN inside a script body is never a
+    sheet.
+
+    Declared residuals, in both directions:
+
+    * an UNCLOSED `<style>` is a text region to EOF, so nothing after it can be
+      read as markup — that is the same end-of-document condition the `\Z` arms
+      exist for, and a page in that state has no markup left;
+    * the closer is the END-TAG shape the tokenizer defines (`</style>`, `</style
+      >`, `</style/>`, `</style x>`), so an END-TAG-shaped token whose name is
+      NOT exactly this tag (`</style\u00a0>`, `</stylex>`) does not close it —
+      the region continues, which is the fail-closed direction for a reader that
+      would otherwise end a sheet early and read its tail as markup.
     """
-    return _RAWTEXT_ELEMENT_RE.sub(lambda m: " " * len(m.group(0)), text)
+    regions: list[tuple[str, int, int, int, int]] = []
+    for match in _REGION_OPEN_RE.finditer(text):
+        start = match.start()
+        if any(before <= start < after
+               for tag, before, after, _cs, _ce in regions
+               if tag in _TEXT_REGION_TAGS):
+            continue
+        tag = match.group(1).lower()
+        closer = _REGION_CLOSER_RE[tag].search(text, match.end())
+        end = closer.end() if closer else len(text)
+        content_end = closer.start() if closer else len(text)
+        regions.append((tag, start, end, match.end(), content_end))
+    return regions
 
 
 #: Conditional group rules that can switch a nested style rule OFF are already
@@ -16627,34 +16748,35 @@ def _tag_scannable(text: str) -> str:
 #: set: the first draft of THIS fix grew its own copy, shadowed the module-level
 #: name, and broke the #14683 margin reader that unpacks the original's
 #: 2-tuples — measured, 37 rows red. One owner per predicate.
+#:
+#: ⛔ THE BUCKETS COME FROM `_region_spans` — ONE PREDICATE, NOT TWO REGEXES
+#: (#15049 review 30, finding 2; review 31, finding 1: this block used to point at
+#: `_SCRIPT_CONTENT_SPAN_RE` / `_INERT_CONTENT_SPAN_RE`, which the region pass
+#: REPLACED. They were deleted rather than left standing, because a comment that
+#: names a constant nothing consults teaches a maintainer to edit a regex that
+#: cannot move a single assertion). What those constants enforced is still
+#: enforced, by the single pass:
+#:   * an inert container's contents never apply (#15049 review 15);
+#:   * a `<script>` body is text, in both readers (#15049 review 21 / 23);
+#:   * an UNTERMINATED region runs to EOF — HTML's script-data and RCDATA states
+#:     close at end-of-input, so everything after the opener is text no browser
+#:     parses as markup (`_served` took the same lesson in #13696 round 10);
+#:   * and a tag-shaped TOKEN inside a text region is not a tag, so neither a
+#:     `<script>`-shaped CSS string nor a `<style>`-shaped JS string can
+#:     impersonate markup (#15049 review 28 / 29).
+#: Pinned by `test_a_rule_parked_in_an_inert_container_is_not_coverage`,
+#: `test_the_style_element_holding_the_fix_must_be_able_to_apply` and
+#: `test_a_tag_shaped_token_in_css_or_rcdata_text_is_not_a_tag`.
 
-
-#: Markup containers whose contents NEVER apply in a JS-enabled browser.
-#: A rule parked in one is inert, not coverage (#15049 review 15, finding 3).
-#: A `<script>` BODY — text, not markup (#15049 review 21 finding 5, review 23
-#: finding 2). One constant for every reader that must not read a `<style>` tag
-#: or a style RULE out of JavaScript source: `_css_blanked` strips HTML/CSS
-#: comments only, so a JS string holding `<style media="print">…` looked like a
-#: real sheet, and one holding `#video:fullscreen{object-fit:contain}` looked
-#: like real coverage while the only live sheet said `cover`.
-#: ⛔ AN UNTERMINATED `<script>` IS STILL A SCRIPT BODY (measured in this lane;
-#: the same lesson `_served` took in #13696 round 10). The first version
-#: required `</script>` to close the span, so a page whose script tag is never
-#: closed — a truncated deploy, a templating error — had its TAIL read as
-#: MARKUP. HTML's script data state closes at EOF, so everything after the
-#: opener is text a browser never parses as markup. Measured: the live sheet
-#: saying `cover` plus the string
-#: `<script>var s="<style>#video:fullscreen{object-fit: contain}</style>"` (no
-#: closing tag) read `contain` — the crop certified as the letterbox — and a
-#: `media="print"` inside that string was reported as a HOLDER, a false BLOCK
-#: on a page whose real sheet is plain. Both are pinned in
-#: `test_a_rule_parked_in_an_inert_container_is_not_coverage` and
-#: `test_the_style_element_holding_the_fix_must_be_able_to_apply`.
-_SCRIPT_CONTENT_SPAN_RE = re.compile(
-    r"<script\b[^>]*>.*?(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL)
-
-_INERT_CONTENT_SPAN_RE = re.compile(
-    r"<(noscript|template)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.IGNORECASE | re.DOTALL)
+#: A TAG OPENER inside a prelude — `<name` or `</name`, but NOT `<!` (#15049
+#: review 33, finding 1). A `<noscript><style>`-prefixed prelude is an invalid
+#: selector-list an engine drops WHOLE, and `_css_specificity` would count those
+#: tokens as TYPE selectors and let the phantom out-specify a live rule. `<!` is
+#: deliberately EXEMPT: the no-`<style>` fallback walks a whole page-shaped
+#: buffer, whose first characters are `<!doctype html>` before the first real
+#: selector — refusing that would RED a legitimate fixture (#15096's own
+#: `_markup_prelude` pin).
+_MARKUP_IN_PRELUDE_RE = re.compile(r"<(?:[A-Za-z]|/)")
 
 #: A character an engine will not accept UNESCAPED in a selector: any whitespace
 #: outside CSS Syntax 3 §3.3's set (U+00A0, U+000B, U+2003, U+2028, U+3000 …)
@@ -16772,20 +16894,10 @@ def _hero_video_rules(
     # since these pages' play handler is JS — while every reader here reported it
     # as the shipped fix. Measured: the pair moved into `<noscript>` left all six
     # rows GREEN with the live sheet carrying no fullscreen rule.
-    inert = [
-        _match.span() for _match in
-        _INERT_CONTENT_SPAN_RE.finditer(
-            _SCRIPT_CONTENT_SPAN_RE.sub(
-                lambda m: " " * len(m.group(0)),
-                _tag_scannable(blanked)))]
-    # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY (#15049 review 27,
-    # finding 3, MEASURED). With the `|\Z` EOF arm above, a bare `<template>` /
-    # `<noscript>` MENTION inside JavaScript (`document.createElement("<template>")`)
-    # opened an inert span that ran to end-of-document and swallowed the real
-    # sheet — the page is correct (HTML's script-data state makes the mention
-    # text) and the row REDded. The script spans are masked out before the inert
-    # scan, so the two masks cannot disagree about the same text; the inert spans
-    # are then unioned with the script spans as before.
+    #
+    # ⛔ ONE PASS BUILDS BOTH BUCKETS (#15049 review 30, finding 2: the first
+    # version called `_region_spans` twice and discarded the first result).
+    regions = _region_spans(blanked)
     # ⛔ AND THE SAME INERTNESS ONE LAYER DOWN: A RULE SPELLED INSIDE A `<script>`
     # BODY IS NOT COVERAGE (#15049 review 23, finding 2, MEASURED). The holder
     # reader already skipped script bodies, but the DECLARATIONS reader did not,
@@ -16795,9 +16907,12 @@ def _hero_video_rules(
     # Measured over the real page with the live sheet regressed to `cover` and
     # the declarations left in the JS string: the row GREEN, and Chrome's only
     # sheet `cover`.
+    inert = [(before, after)
+             for tag, before, after, _cs, _ce in regions
+             if tag in ("noscript", "template")]
     inert = inert + [
-        _match.span() for _match in
-        _SCRIPT_CONTENT_SPAN_RE.finditer(_tag_scannable(blanked))]
+        (before, after) for tag, before, after, _cs, _ce in regions
+        if tag == "script"]
     # ⛔ RULES ARE ENUMERATED INSIDE THE `<style>` ELEMENTS, NOT THE WHOLE
     # DOCUMENT (#15049 review 25, finding 2, MEASURED). `[^{}]+{` starts after
     # the previous `}` ANYWHERE in the text, so a prelude could span markup and
@@ -16811,10 +16926,18 @@ def _hero_video_rules(
     # content is the root fix: a prelude can no longer begin in markup or JS, so
     # those rejections only ever speak about a SELECTOR. Text with no `<style>`
     # at all is walked whole, which is what the class-level fixtures pass.
-    windows = [(match.start(2), match.end(2))
-               for match in _STYLE_ELEMENT_RE.finditer(blanked)]
+    windows = [(content_start, content_end)
+               for tag, _start, _end, content_start, content_end in regions
+               if tag == "style"]
     windows = [(lo, hi) for lo, hi in windows
                if not any(start <= lo < end for start, end in inert)]
+    # ⛔ THE MARKUP EXEMPTION IS ONLY HONEST ON THE FALLBACK (#15049 review 32,
+    # P3). Inside a `<style>` element the prelude IS a selector, so a `<` in it
+    # is broken CSS and the `!`-arm must judge the `!`; without a `<style>` at
+    # all, the prelude spans the document's own markup and is not a selector at
+    # all. Measured: `#video:fullscreen<!important { object-fit: contain }` was
+    # credited inside a sheet while Chrome drops that rule.
+    markup_is_markup = not windows
     if not windows:
         windows = [(0, len(blanked))]
     out: list[tuple[str, str, str | None]] = []
@@ -16854,6 +16977,32 @@ def _hero_video_rules(
             # quote-aware variant because that variant would need its own
             # measurement pass against a real engine, and this direction cannot
             # ship a crop. No page carries it; the doctrine is fails-closed.
+            # ⛔ A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+            # review 33, finding 1, MEASURED). With an UNCLOSED `<style>` (a
+            # truncated deploy) the tail is that sheet's CSS, and a `<noscript>
+            # <style>` token sequence inside it is an invalid selector-list that
+            # an engine drops — but `_css_specificity` counts `noscript` and
+            # `style` as TYPE selectors, so the phantom ranked `(1, 1, 2)` and
+            # OUT-SPECIFIED the page's live `#video:fullscreen` `(1, 1, 0)`:
+            # `contain` was certified while Chrome computes `cover` (the row
+            # PASSED, measured end to end). The `;` and raw-`!` arms below are the
+            # same family; #15096's own doctrine already states the rule — "a
+            # prelude that still carries markup is not a selector".
+            # ⛔ THE SEARCH IS ON THE RAW PRELUDE, AND BLANKING IT FIRST IS
+            # MEASURED TO CHANGE NOTHING (#15049 review 36, finding 2 — filed as
+            # an owned follow-up on #15105, deliberately NOT fixed here). A `<`
+            # inside a quoted attribute value (`a[href*="<"]:fullscreen`) is a
+            # `<string-token>`, so an engine keeps the rule this arm refuses. But
+            # such a prelude is ATTRIBUTE-qualified, and this reader never credits
+            # one at all — a separate, PRE-EXISTING limit: measured, the same
+            # selector spelled `[href="x"]` with no `<` anywhere also answers
+            # `('contain', None)`, and disabling this arm entirely on the `<`
+            # fixture leaves that answer identical. A blanked-string search would
+            # therefore buy an assertion no page behaviour can move — the
+            # dead-coverage defect this same review flags one row above — so the
+            # fix belongs with the attribute recogniser on #15105, not here.
+            if _MARKUP_IN_PRELUDE_RE.search(prelude):
+                continue
             if ";" in prelude:
                 # ⛔ AND A SKIPPED ARTEFACT IS REPORTED, NOT SWALLOWED (#15068
                 # fix lane, MEASURED — see `_unmodelled_nesting_preludes`).
@@ -16877,18 +17026,104 @@ def _hero_video_rules(
             # `!`, so the wider test cannot false-block. An ESCAPED identifier
             # (`:full\73 creen`) remains a DECLARED RESIDUAL — not decoded, so it
             # is refused rather than credited; write the pseudo-class literally.
-            # ⛔ ANY `!` TAIL — NOT ONLY THE LOWER-CASE `important` (#15049
-            # review 27, MEASURED). CSS Syntax 3 §9 makes the `!important` marker
-            # an ASCII case-INSENSITIVE match, so `!Important`, `!IMPORTANT` and
-            # even the typo `!importnat` are the SAME family: measured, Chrome
-            # builds no rule for any of them (`cssRules` empty), yet all three
-            # were credited — both fullscreen rules dead, the inline `cover` crop
-            # shipping, and the certifying row GREEN (measured on
+            # ⛔ ANY RAW `!` OUTSIDE A STRING INVALIDATES THE WHOLE RULE, NOT
+            # JUST A TRAILING ONE (#15049 reviews 27 and 28, MEASURED). A `!` in
+            # a selector is a `<delim-token>` that NO selector grammar accepts,
+            # so the `<selector-list>` fails and §8.1 invalidates the whole rule
+            # — which is why `!Important`, `!IMPORTANT`, the typo `!importnat`
+            # and a bare `!` are the SAME family, and why the position of the
+            # offending member is irrelevant. (The case-insensitivity of the
+            # `!important` marker is §5.5.6 *Consume a declaration*, but that
+            # section governs a DECLARATION'S VALUE and never a prelude: it
+            # explains nothing about this arm. `!foo` is equally fatal, and the
+            # reason is §8.1 alone.) Measured, Chrome builds no rule for any of
+            # them (`cssRules` empty) while all were credited, the inline `cover`
+            # crop shipping with the certifying row GREEN (measured on
             # `investors.html` with the two hero preludes spelled `!Important`).
-            # No valid selector ends with `!` plus name characters, so the wider
-            # test cannot false-block; `object-fit: contain !important` is a
-            # DECLARATION and is still credited.
-            if re.search(r"!\s*[-\w]*\s*$", prelude):
+            #
+            # ⛔ THE ARM IS NOT TAIL-ANCHORED, because the DEFECT is not (#15049
+            # review 28, finding 1, MEASURED). CSS Syntax 3 §8.1 *Style rules*: the
+            # prelude is parsed as a `<selector-list>`, and "if this returns
+            # failure, the ENTIRE style rule is invalid" — so an invalid member
+            # ANYWHERE in the list kills the whole rule. A tail-anchored test
+            # credited `#video:fullscreen!important, #video:fullscreen` (the tail
+            # member parses, so the anchor never fired) while Chrome dropped the
+            # rule whole, and the same held for `!imp.ortant` (`[-\w]` stops at
+            # the `.`). Measured here at `62e5917a16`: both shapes credited
+            # `contain`.
+            #
+            # ⛔ STRINGS ARE BLANKED FIRST, so the test sees only STRUCTURE. A `!`
+            # inside a quoted attribute value
+            # (`[data-x="a!b"]:fullscreen`) is a `<string-token>`, so the prelude
+            # is VALID CSS and is RETAINED rather than refused. The blanking
+            # preserves length and this arm returns the prelude unchanged.
+            # (`_fullscreen_object_fit_declarations` still reports no coverage for
+            # that spelling, because the reader does not recognise an
+            # ATTRIBUTE-qualified prelude at all — a SEPARATE, pre-existing limit,
+            # measured: `[data-x="ab"]:fullscreen`, with no `!` anywhere, is
+            # equally uncredited. The claim here is only that this arm does not
+            # reject it.)
+            #
+            # ⛔ SKIPPING IS SAFE ONLY FOR A **RAW** `!` (#15049 review 28,
+            # finding 1, MEASURED — this was a live false PASS in the first cut
+            # of this arm). A raw `!` is a `<delim-token>`: the `<selector-list>`
+            # fails, §8.1 makes the engine drop the rule WHOLE, so a skipped rule
+            # can never be a later competitor. An **ESCAPED** `!` (`\!`) is a
+            # valid ident code point (css-syntax-3 §4.3.7), so the rule PARSES and
+            # is KEPT — and skipping it swallows a rule that can WIN. Measured
+            # with Chromium at `62e5917a16`:
+            #
+            #   [data-x=a\!b]:fullscreen, #video:fullscreen { object-fit: cover }
+            #     -> n=1, KEPT (serialised `[data-x="a!b"]:fullscreen, …`)
+            #   #video:fullscreen!important, #video:fullscreen { … }
+            #     -> n=0, DROPPED
+            #
+            # Over
+            #   `#video:fullscreen { object-fit: contain }` plus that first row,
+            # the tail-anchored arm and a blanket `"!" in prelude` both answered
+            # `contain` — certifying the letterbox while the engine keeps the
+            # later `cover` at equal specificity and paints the crop. So the arm
+            # skips only a RAW `!` and falls through otherwise; an escaped-bang
+            # prelude is then read as the ordinary selector it is (and if the
+            # reader cannot decode the escape, it refuses it — the same
+            # fail-closed direction as the escaped pseudo-class above).
+            #
+            # A DECLARATION's `!important` never reaches this arm: it is judged by
+            # `_declarations` against the block, so the priority marker on the
+            # value stays credited in both spellings, spaced and not.
+            #
+            # ⛔ AND A RAW `!` INSIDE A FORGIVING FUNCTION IS NOT FATAL EITHER
+            # (#15049 review 29, P1, MEASURED BOTH WAYS). `:is()`/`:where()` take a
+            # `<forgiving-selector-list>` (Selectors 4 §4.2/§4.4): the bad MEMBER
+            # is dropped and the rule is still BUILT. Skipping it was a false PASS
+            # AND an over-block, measured with Chromium then this reader on
+            # `.video .frame video { cover }` + `#video:fullscreen { contain }` +
+            # `#video:is(:fullscreen!important, :fullscreen) { cover }`: Chrome
+            # compiles the third rule to `#video:is(:fullscreen)`, which TIES the
+            # plain rule on specificity and wins on source order, so the page
+            # CROPS — while this reader answered `contain`. The same rule ALONE
+            # letterboxes correctly and was REDded (`{}`) instead. `:not()`/`:has()`
+            # take a NON-forgiving list (measured: Chrome builds no rule), so they
+            # stay fatal.
+            #
+            # ⛔ AND A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+            # review 29, P3). The no-`<style>` fallback walks the WHOLE document,
+            # so a synthetic page-shaped buffer arrives with `<!doctype html>` — a
+            # `!` — inside its first prelude: that shape was credited at base and
+            # silently dropped by this arm. It is left to the arms that already
+            # speak about it.
+            _structural_prelude = _css_strings_blanked(prelude)
+            # ⛔ AN UNBALANCED PRELUDE IS NOT A SELECTOR, WITH OR WITHOUT A `!`
+            # (#15049 review 34, P1, MEASURED). This gate exists because the
+            # bang arm USED to return early when there was no raw `!` — so
+            # `#video:fullscreen)` and `#video:fullscreen, foo(` were CREDITED
+            # while Chrome drops both
+            # (`cssRules` empty), certifying `contain` over a live inline `cover`.
+            # Escaped parens are not parens, so `[data-x=\(]` stays credited.
+            if not _blocks_balanced(_structural_prelude):
+                continue
+            if _bang_is_fatal(_structural_prelude,
+                              markup_exempt=markup_is_markup):
                 continue
             if not prelude or prelude.startswith("@"):
                 continue
@@ -16985,7 +17220,7 @@ def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
 
 
 def _names_spelling(selector: str, pseudo: str) -> bool:
-    """Does `selector` name `pseudo` as a WHOLE pseudo-class NAME?
+    r"""Does `selector` name `pseudo` as a WHOLE pseudo-class NAME?
 
     Boundary-anchored. A plain substring test reads `:-webkit-fullscreen` (no
     `-` before `screen`) and `:fullscreenx` as naming `:-webkit-full-screen` /
@@ -16993,16 +17228,23 @@ def _names_spelling(selector: str, pseudo: str) -> bool:
     is a plausible typo of the very spelling this PR mandates (#15049 review
     11, finding 2, measured). Negations are blanked first, so `:not(:fullscreen)`
     does not count as naming it.
+
+    ⛔ A BACKSLASH AFTER THE NAME CONTINUES THE IDENT, so the rule names
+    SOMETHING ELSE (#15049 review 29, P2, MEASURED). `:fullscreen\21` is the
+    ident `fullscreen!`, and `:fullscreen\61` is `fullscreena`; neither is a
+    known pseudo-class, so an engine drops the rule (measured in Chrome:
+    `cssRules` empty for both) — while a `(?![-\w])` boundary alone matched the
+    `fullscreen` prefix and CREDITED it. Removing a whole RULE by escaping its
+    name is the other half of the raw-`!` family this class exists to refuse, and
+    it was a live false PASS: `#video:fullscreen\21 { object-fit: contain }`
+    reported `contain` over a sheet with no live fullscreen rule at all. It is
+    refused rather than decoded — the same fail-closed direction as the escaped
+    pseudo-class (`:full\73 creen`) above, and for the same reason: this reader
+    does not unescape identifiers. Write the pseudo-class literally.
     """
     return re.search(
-        re.escape(pseudo) + r"(?![\w-])",
+        re.escape(pseudo) + r"(?![\w-]|\\)",
         _negations_blanked(selector), re.IGNORECASE) is not None
-
-
-#: Functional pseudo-classes, whose arguments are conditions rather than the
-#: state the rule applies in. Blanked whole (name included) before a state
-#: question, so `:not(.paused)` does not read as a state qualifier.
-_FUNCTIONAL_PSEUDO_RE = re.compile(r":(?:not|has|is|where)\(", re.IGNORECASE)
 
 
 def _functional_pseudos_blanked(selector: str, names: tuple[str, ...],
@@ -17086,10 +17328,13 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
     # `:is()`/`:where()` survive only if their contents are a state spelling;
     # blank those, so `:is(:fullscreen, :-webkit-full-screen)` reads as clean.
     for pseudo in FULLSCREEN_PSEUDO_CLASSES:
-        if re.search(r":(?:is|where)\([^)]*" + re.escape(pseudo),
-                     selector, re.IGNORECASE):
-            stripped = _functional_pseudos_blanked(stripped,
-                                                   names=("is", "where"))
+        # DERIVED from the frozenset, not a third hand-maintained `(?:is|where)`:
+        # the name set in this arm and the one `_bang_is_fatal` consults must be
+        # the SAME set (#15049 review 33, F1).
+        if re.search(_FORGIVING_SELECTOR_FN_RE.pattern + r"[^)]*"
+                     + re.escape(pseudo), selector, re.IGNORECASE):
+            stripped = _functional_pseudos_blanked(
+                stripped, names=tuple(sorted(_FORGIVING_ARGUMENT_FNS)))
             break
     # `:is(#video)` / `:where(video)` name the hero itself — a satisfied
     # condition, so blank it exactly like a spelling (review 17, finding 2).
@@ -17099,7 +17344,7 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
             _call = stripped[_m.start():_paren_close(stripped, _open) + 1]
             if _names_hero_selector(_call):
                 stripped = _functional_pseudos_blanked(
-                    stripped, names=("is", "where", "matches"))
+                    stripped, names=tuple(sorted(_FORGIVING_ARGUMENT_FNS)))
                 break
     if "[" in stripped:
         # ⛔ AN ATTRIBUTE QUALIFIER IS A CONDITION ONLY WHEN THE HERO LACKS IT
@@ -17115,21 +17360,43 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
 
 #: One attribute selector, `[name]`, `[name=value]`, `[name~="value"]`, …
 _ATTRIBUTE_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
-#: One `:is(...)` / `:where(...)` / `:matches(...)` call, arguments included.
-_FORGIVING_SELECTOR_ARG_RE = re.compile(r":(?:is|where|matches)\(", re.IGNORECASE)
+#: One FORGIVING call's NAME and opening paren — DERIVED from the frozenset,
+#: which is the ONE OWNER of that predicate (#15049 review 33, F1). This regex
+#: is on the CREDITING path (`_has_only_fullscreen_state`), where a hard-coded
+#: `matches` credited `#video:matches(#video):fullscreen` as `contain` on a
+#: real page although CHROME builds no rule for that spelling — the false PASS
+#: the frozenset's removal was supposed to fix and could not, because it left
+#: this copy behind. Deriving it means re-adding a name to the frozenset changes
+#: BOTH arms, which is what the pin in the tests asserts.
+#: ⛔ THIS IS THE SAME OBJECT, not a second compilation of the same pattern
+#: (#15049 review 34, P3): recompiling produced two byte-identical regexes, so a
+#: test asserting "both arms derive" was one assertion run twice over one value.
+#: An alias says what is true — there is ONE predicate and both arms consult it.
+_FORGIVING_SELECTOR_ARG_RE = _FORGIVING_SELECTOR_FN_RE
 
 
 def _names_hero_selector(call: str) -> bool:
-    """Does this `:is(...)`/`:where(...)` call's ARGUMENT name the hero video?
+    r"""Does this `:is(...)`/`:where(...)` call's ARGUMENT name the hero video?
 
     `:is(#video)` is a POSITIVE condition the hero satisfies, so it is not a
     condition at all — and `:is()` takes its argument's specificity, so such a
     rule ties `#video:fullscreen` and wins on order (Cascade 5 §6.1). Only an
     argument naming the hero is honoured; `:is(.paused)` names a class the hero
     does not carry and stays refused (#15049 review 17, finding 2).
+
+    ⛔ THE ID BOUNDARY IS `_HERO_VIDEO_ID_RE`'S, NOT A SECOND COPY (#15049
+    review 34, P3, MEASURED). This helper used to respell it as
+    `#video(?![\w-])`, which omitted the backslash — so `#video\21` (the ident
+    `video!`, css-syntax-3 §2.1: `\` + hex digits `21` → U+0021) was accepted
+    HERE while `_targets_hero_video` refused it. An `:is(#video\21)` call is a
+    condition the hero can never satisfy, so blanking it credited `contain`
+    over the inline `cover` for a rule Chrome builds but that matches nothing.
+    The earlier fix tightened the constant and left this copy behind, which is
+    the same two-owners drift the frozenset above exists to forbid; consuming
+    the constant is what makes the boundary have ONE owner.
     """
     inner = call[call.index("(") + 1:]
-    return bool(re.search(r"#video(?![\w-])", inner))
+    return _HERO_VIDEO_ID_RE.search(inner) is not None
 
 
 def _attribute_satisfied_by_tag(attribute_selector: str, tag: str) -> bool:
@@ -17348,6 +17615,388 @@ def _css_strings_blanked(css: str) -> str:
     it — a value is graded from the unblanked text.
     """
     return _CSS_STRING_RE.sub(lambda m: " " * len(m.group(0)), css)
+
+
+def _is_unescaped_at(text: str, index: int) -> bool:
+    """Is the character at `index` UNESCAPED (an ODD backslash run escapes it)?"""
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 0
+
+
+#: A LEADING CDO token (`<!--`). It is legal at the TOP LEVEL of a stylesheet and
+#: is consumed and ignored (css-syntax-3 §5.5.1), so the `!` inside one is not a
+#: stray delim. ⛔ MEASURED (#15049 review 33, P3): `<style><!--\n#video:fullscreen
+#: { object-fit: contain }` is a rule Chrome BUILDS (`cssRules` n=1) — the
+#: unclosed `<!--` is why `_css_blanked` leaves it in the text — and scoping the
+#: markup exemption to the fallback path alone turned that correct credit into a
+#: RED. ⛔ AND THE BLANKING IS LEADING-ONLY (#15049 review 34, P1, MEASURED):
+#: §5.5.1 ignores a CDO at the top level, NOT in the middle of a prelude, so
+#: `#video:fullscreen<!--` is DROPPED by Chrome (`cssRules` n=0) while an
+#: anywhere-blanking credited it. `-->` is not in the pattern at all: it carries
+#: no `!`, so it changes no verdict here (measured, 0 differences).
+_LEADING_CDO_RE = re.compile(r"^[ \t\n\r\f]*(?:<!--[ \t\n\r\f]*)+")
+
+
+def _blocks_balanced(blanked: str) -> bool:
+    r"""Do the UNESCAPED `()`/`[]` blocks of `blanked` balance, in order?
+
+    ⛔ IT IS NOT ONLY PARENS (#15049 review 35, P2, MEASURED): an UNCLOSED `[`
+    swallows the `{…}` as a simple block, so no engine builds the rule —
+    `<style>#video[data-x:fullscreen { object-fit: contain }` was credited
+    `contain` (identical at base, and the sibling of the `)` case this gate was
+    added for). Both classes are checked, with a real STACK rather than two
+    counters, so `([)]` is refused too.
+
+    ⛔ ESCAPED BRACKETS ARE NOT BRACKETS (css-syntax-3 §4.3.9: an escape is a
+    valid ident start), so `[data-x=\(]` — a VALID attribute selector whose value
+    is the ident `(` — is BALANCED, not a stray scope. Counting it over-blocked a
+    correct page (#15049 reviews 31/33, P3, MEASURED).
+
+    ⛔ AND A PRELUDE WHOSE BLOCKS DO NOT BALANCE IS NOT A SELECTOR AT ALL, so a
+    raw `!` in it is fatal rather than forgiven (#15049 review 33, P2, MEASURED):
+    `#video:is(:fullscreen!important, :fullscreen), foo(` and `… , [data-x=(]`
+    both make Chrome build NO rule (`cssRules` n=0). The question is asked of the
+    WHOLE prelude, once, at the call site in `_hero_video_rules` — asking it per
+    scope let an unclosed block in ONE member be forgiven because the `!` sat in
+    another.
+    """
+    opening = {"(": ")", "[": "]"}
+    stack: list[str] = []
+    for index, char in enumerate(blanked):
+        if char not in "()[]" or not _is_unescaped_at(blanked, index):
+            continue
+        if char in opening:
+            stack.append(opening[char])
+        elif not stack or stack.pop() != char:
+            return False
+    return not stack
+
+
+def _paren_pairs(blanked: str) -> dict[int, int]:
+    """`open_index -> close_index` for UNESCAPED parens (balanced by the caller)."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for index, char in enumerate(blanked):
+        if char not in "()" or not _is_unescaped_at(blanked, index):
+            continue
+        if char == "(":
+            stack.append(index)
+        elif stack:
+            pairs[stack.pop()] = index
+    return pairs
+
+
+def _function_name_before(blanked: str, open_index: int) -> str:
+    """The lower-cased identifier ending at `open_index`, or `""`."""
+    cursor = open_index - 1
+    name = ""
+    while cursor >= 0 and (blanked[cursor].isalnum() or blanked[cursor] in "-_"):
+        name = blanked[cursor] + name
+        cursor -= 1
+    return name.lower()
+
+
+def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
+    r"""Does a RAW `!` in `blanked` invalidate the ENTIRE style rule?
+
+    The POSITION does not matter (css-syntax-3 §8.1 invalidates the whole rule
+    when the `<selector-list>` fails, so the tail anchor under-covered), but the
+    SCOPE does: inside a FORGIVING function (Selectors 4 §16.1) only the bad
+    MEMBER is dropped, and the rule is still BUILT.
+
+    ⛔ THIS DISTINCTION IS A MEASURED FALSE PASS AND OVER-BLOCK (#15049 review
+    29, P1) — see the call site in `_hero_video_rules` for the Chromium reading
+    and both directions.
+
+    TWO DELIM positions are deliberately not fatal — a `!` that belongs to
+    MARKUP (`<!doctype html>`, only under `markup_exempt`) and a `!` inside a
+    FORGIVING scope. (A `!` inside a quoted STRING never reaches here at all:
+    `blanked` has had its strings replaced.) This function does NOT decide block
+    balance: the CALL SITE in `_hero_video_rules` refuses an unbalanced prelude
+    before asking, because the answer is the same with or without a `!` and this
+    early-return could not express that. Each is declared:
+
+    What counts as RAW is `_is_raw_bang_at`'s question, not this one: an ESCAPED
+    `\!` that CONTINUES an ident is a valid ident code point (§4.3.7), the rule
+    is KEPT, and skipping it would swallow a later competitor (#15049 review 28,
+    finding 1). The DANGLING form is fatal — see the loop below.
+    """
+    structural = _LEADING_CDO_RE.sub(
+        lambda match: " " * len(match.group(0)), blanked)
+    # ⛔ NO EARLY RETURN ON "HAS A RAW `!`" (#15049 review 37, P2, MEASURED). The
+    # scan below must also see a prelude whose ONLY bang is an ESCAPED one:
+    # `#video:is(:fullscreen)\! { object-fit: contain }` is DROPPED by Chrome
+    # (`cssRules` empty) while this reader credited `contain`, and returning here
+    # when no RAW bang existed meant the escape arm never ran for it.
+    # ⛔ BLOCK BALANCE IS THE CALLER'S QUESTION (#15049 review 35, P3): the call
+    # site in `_hero_video_rules` refuses an unbalanced prelude BEFORE asking
+    # this, and it has to — the answer is the same with or without a `!`, which
+    # this early-return could never express. Repeating the test here was
+    # unreachable except through a direct call.
+    paren_pairs = _paren_pairs(structural)
+    enclosing: list[int] = []
+    brackets = 0
+    for index, char in enumerate(structural):
+        if char == "(" and _is_unescaped_at(structural, index):
+            enclosing.append(index)
+        elif char == ")" and _is_unescaped_at(structural, index):
+            if enclosing:
+                enclosing.pop()
+        elif char == "[" and _is_unescaped_at(structural, index):
+            brackets += 1
+        elif char == "]" and _is_unescaped_at(structural, index):
+            brackets = max(0, brackets - 1)
+        elif char == "!":
+            if markup_exempt and structural[index - 1:index] == "<":
+                continue
+            enclosing_names = {_function_name_before(structural, open_index)
+                              for open_index in enclosing}
+            forgiving = bool(
+                _FORGIVING_ARGUMENT_FNS.intersection(enclosing_names))
+            if not _is_raw_bang_at(structural, index):
+                # ⛔ AN ESCAPED `!` IS A VALID IDENT CODE POINT — as a CONTINUATION
+                # or as an IDENT START — and it is FATAL only when it is DANGLING
+                # (#15049 reviews 34/35/37, MEASURED against Chrome). The escape
+                # begins a legal ident-token when the preceding non-backslash
+                # character is a separator/combinator or the prelude's start
+                # (§4.3.7 makes an escape a valid ident START as well as a
+                # continuation), so `, \!x`, `.a \!x` and `\!x:fullscreen` are
+                # real selectors — a blanket depth-0 test over-blocked them.
+                # `…:fullscreen)\!important` has `)` before it, so it CONTINUES
+                # nothing and starts nothing: Chrome drops the rule, and it is
+                # fatal.
+                # ⛔ AND A SCOPE WHOSE ONLY FULLSCREEN MENTION IS MALFORMED LOSES
+                # ITS GATE (#15049 review 37, P1, MEASURED — an earlier cut
+                # exempted the scope unconditionally and that was a FALSE PASS;
+                # see the `malformed and not clean` narrowing below, which is the
+                # whole condition). In
+                # `#video:is(:fullscreen!important, \!x)` Chrome KEEPS `\!x` and
+                # DROPS `:fullscreen` (`cssRules` = `#video:is(\!x)`), so the rule
+                # survives WITHOUT the fullscreen gate and crediting it certifies
+                # a live crop. This reader cannot tell which member SURVIVED — in
+                # `#video:is(:fullscreen!important, :fullscreen), \!x` the
+                # fullscreen member does survive and the rule IS coverage — so it
+                # refuses inside a scope and credits only a TOP-LEVEL escape,
+                # which is the fail-closed direction this class takes everywhere.
+                cursor = index - 1
+                while cursor >= 0 and structural[cursor] == "\\":
+                    cursor -= 1
+                # ⛔ WHITESPACE BEFORE THE ESCAPE IS ONLY A DESCENDANT COMBINATOR
+                # WHEN IT FOLLOWS A COMPOUND END (#15049 reviews 40/41, P1,
+                # MEASURED). Treating any whitespace as a new compound credited
+                # rules Chrome DROPS: `#video: \!x`, `= \!x`, `% \!x`, `@ \!x`
+                # and (pre-existing) `# \!x`, `. \!x`, `| \!x` are all
+                # `cssRules` n=0 — a sigil or an operator with nothing to attach
+                # to starts no ident, and §8.1 then kills the whole rule. What
+                # DOES end a compound is an IDENT TOKEN, `]`, `)`, `*`, `&`, or a
+                # member separator `,`/`(`.
+                # ⛔ AND AN ESCAPED SPACE IS NOT WHITESPACE (#15049 review 42,
+                # P3, MEASURED): `\ \!x` is ONE ident (`" !x"`) and Chrome keeps
+                # the rule, so the skip must test escapeness and an escaped space
+                # counts as an ident continuation.
+                # ⛔ A BLANKED LEADING CDO IS THE PRELUDE'S START, NOT WHITESPACE
+                # (#15049 review 43, P3, MEASURED): the CDO is replaced by spaces,
+                # so `<!--\!x, #video:fullscreen` looked "space-preceded" and was
+                # refused, while Chrome consumes the CDO and KEEPS the rule
+                # (n=1, all three spellings).
+                if not structural[:index].replace("\\", "").strip():
+                    continue
+                had_space = False
+                escaped_space = False
+                while cursor >= 0 and structural[cursor] in " \t\n\r\f":
+                    if not _is_unescaped_at(structural, cursor):
+                        escaped_space = True
+                        break
+                    cursor -= 1
+                    had_space = True
+                previous = structural[cursor:cursor + 1]
+                # ⛔ "ENDS AN IDENT" MEANS ENDS AN IDENT *TOKEN* (#15049 review 42,
+                # P2, MEASURED). A run of ident CODE POINTS is not enough: `0`,
+                # `1a`, `.0a` and a bare `-` are a NUMBER or a DELIM, not an
+                # ident, so an escape after them is dangling and Chrome drops the
+                # rule (`0 \!x`, `- \!x`, `.0a \!x` are all n=0) while a
+                # `previous.isalnum()` test credited them. The run must START the
+                # way an ident starts (§4.3.9).
+                continues_ident = escaped_space
+                if cursor >= 0 and (structural[cursor].isalnum()
+                                    or not structural[cursor].isascii()
+                                    or structural[cursor] in "-_"):
+                    run_start = cursor
+                    while (run_start >= 0
+                           and (structural[run_start].isalnum()
+                                or not structural[run_start].isascii()
+                                or structural[run_start] in "-_")):
+                        run_start -= 1
+                    run = structural[run_start + 1:cursor + 1]
+                    first = run[0]
+                    second = run[1:2]
+                    continues_ident = (
+                        first.isalpha() or first == "_" or not first.isascii()
+                        or (first == "-" and bool(second) and (
+                            second.isalpha() or second in "-_"
+                            or not second.isascii()))
+                        # `-` immediately followed by the ESCAPE is one ident
+                        # (`-\!x` is Chrome n=1). The SPACED form stays fatal.
+                        or (run == "-" and cursor == index - 2))
+                # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 reviews 39,
+                # 40, 41, 42, headless Chrome `cssRules`):
+                #   no space   start of prelude, `,` `(` `#` `.` `|`
+                #   space      an ident TOKEN end, `]` `)` `*` `&` `,` `(`
+                #   both       a `>`/`+`/`~` that FOLLOWS A COMPOUND
+                # and NOT `:` (a pseudo-class NAME, so `:\!x` is the unknown
+                # pseudo `!x`), NOT `&` without a space (a nesting selector
+                # cannot be followed by a type selector), NOT a leading
+                # combinator, NOT an operator or sigil separated by whitespace,
+                # and NOT a number or a bare `-` (not an ident end). Each of
+                # those is Chrome `n=0`.
+                if previous and previous in ">+~":
+                    cursor_before = cursor - 1
+                    # ⛔ AN ESCAPED CHARACTER IS NOT WHITESPACE HERE EITHER
+                    # (#15049 review 44, P3): `-\ >\!x` is Chrome n=1 and the
+                    # base credited it, so the look-back stops rather than
+                    # walking over the escape.
+                    while (cursor_before >= 0
+                           and structural[cursor_before] in " \t\n\r\f"
+                           and _is_unescaped_at(structural, cursor_before)):
+                        cursor_before -= 1
+                    before = structural[cursor_before:cursor_before + 1]
+                    # ⛔ "FOLLOWS A COMPOUND" IS CHECKED BY THE IDENT-TOKEN TEST,
+                    # NOT BY ITS LAST CHARACTER (#15049 reviews 43-45, P1/P2,
+                    # MEASURED). `before` is one character, so `isalpha()` both
+                    # CREDITED `1a >\!x` (a dimension, Chrome n=0) and REFUSED
+                    # `h1 >\!x`, `.a0 >\!x`, `#video2 >\!x` (valid idents, n=1).
+                    # The run is walked back and must START the way an ident
+                    # starts (§4.3.9); a compound that is a NUMBER/DIMENSION does
+                    # not. A `\` in `before` is an ESCAPED character — part of an
+                    # ident only when the token it belongs to starts as one, which
+                    # the same walk decides.
+                    run_before_end = cursor_before
+                    while run_before_end >= 0 and (
+                            structural[run_before_end].isalnum()
+                            or not structural[run_before_end].isascii()
+                            or structural[run_before_end] in "-_\\"
+                            # ⛔ AN ESCAPED `!` IS AN IDENT CODE POINT, not a
+                            # delimiter (#15110 review, P1, MEASURED): `.a0\!b`
+                            # is the class `a0!b`, so a run that stops at its `!`
+                            # looks like the bare ident `b` and the compound
+                            # test then refuses a shape Chrome KEEPS
+                            # (`.a0\!b>\!x` is n=1). Walk over it, and over the
+                            # backslash that escapes it.
+                            or (structural[run_before_end] == "!"
+                                and not _is_raw_bang_at(
+                                    structural, run_before_end))):
+                        run_before_end -= 1
+                    run_before = structural[run_before_end + 1:cursor_before + 1]
+                    starts_ident = False
+                    if run_before:
+                        first_before = run_before[0]
+                        second_before = run_before[1:2]
+                        third_before = run_before[2:3]
+                        starts_ident = bool(
+                            first_before.isalpha() or first_before == "_"
+                            or first_before == "\\"
+                            or not first_before.isascii()
+                            or (first_before == "-" and bool(second_before) and (
+                                second_before.isalpha() or second_before in "-_"
+                                or not second_before.isascii()
+                                # §4.3.9's THIRD sub-clause: `-` followed by a
+                                # VALID ESCAPE starts an ident too. `-\a >\!x`
+                                # and `-\31 >\!x` are Chrome n=1 and the base
+                                # credited them.
+                                or (second_before == "\\"
+                                    and bool(third_before)
+                                    and third_before not in "\n\r\f"))))
+                    if not starts_ident:
+                        starts_ident = bool(before) and before in ")]*&"
+                    # ⛔ THE RUN MUST ALSO **START A TOKEN** (#15110 review, P1,
+                    # MEASURED). "Starts like an ident" is necessary and NOT
+                    # sufficient: a TYPE selector is legal only at the START of a
+                    # compound, so a run that CONTINUES an already-invalid one is
+                    # not an ident at all. `*a1` (universal + type), `[data-x]a1`
+                    # (attribute + type) and `:is(.x)a1` (pseudo-class + type) are
+                    # all Chrome `n=0`, and crediting them certified `contain`
+                    # over a sheet with no rule — the fail-OPEN direction this
+                    # class exists to prevent. The run therefore needs a genuine
+                    # compound start to its left: prelude start, whitespace, a
+                    # combinator, `,`, `(`, or a SIGIL that begins a compound
+                    # (`.`, `#`, `:`, `[`, `&`, `|`). `*`, `]` and `)` do NOT
+                    # qualify — those are what made `*a1`/`]a1`/`)a1` invalid.
+                    # ⛔ THIS GUARD READS **ONE CHARACTER**, so it only catches an
+                    # invalid component in the LAST position — an invalid one
+                    # EARLIER in the compound is invisible to it and is still
+                    # credited (`*a1#b0 >\!x`, `.0a.b1 >\!x`, `a1..b2 >\!x` are
+                    # Chrome n=0, all three CREDITED). ⛔ AND `:`/`&` ARE ALLOWED
+                    # ON PURPOSE, not by oversight: refusing them would over-block
+                    # `#video:fullscreen >\!x` and `:hover >\!x`, which Chrome
+                    # KEEPS (n=1) — these are the shapes this class exists for.
+                    # The price is that an UNSUPPORTED pseudo-class (`:abc`,
+                    # `:a1`) and a nesting selector followed by a type (`&a1`)
+                    # are n=0 and still credited. Both families are PRE-EXISTING,
+                    # identical at base, and are #15156.
+                    if starts_ident and run_before:
+                        starts_ident = bool(
+                            run_before_end < 0
+                            or structural[run_before_end] in " \t\n\r\f>+~|,("
+                            or structural[run_before_end] in ".#:[&|")
+                elif had_space:
+                    starts_ident = continues_ident or (
+                        bool(previous) and previous in "),](&*")
+                else:
+                    starts_ident = (not previous) or (
+                        bool(previous) and previous in ",(#.|")
+                if brackets == 0 and not (continues_ident or starts_ident):
+                    return True
+                if enclosing:
+                    # ⛔ A SCOPE THAT ITSELF CARRIES THE SPELLING MAY HAVE DROPPED
+                    # IT (#15049 review 37, P1, MEASURED): in
+                    # `:is(:fullscreen!important, \!x)` Chrome keeps `\!x` and
+                    # drops `:fullscreen`, so the surviving rule has no gate —
+                    # fatal. A scope that does NOT name the spelling (`.a\!b`
+                    # alone, with the fullscreen member elsewhere) leaves the
+                    # gate intact — not fatal.
+                    # The condition is NARROWER than "the scope names the
+                    # spelling": a CLEAN fullscreen member in the same scope
+                    # survives and still gates (measured:
+                    # `:is(.a\!b, :fullscreen)` keeps both). What drops the gate
+                    # is a fullscreen member that is ITSELF invalid — the
+                    # spelling immediately followed by a RAW `!`, which is the
+                    # member `:is()` throws away.
+                    scope_open = enclosing[-1]
+                    scope_close = paren_pairs.get(scope_open, len(structural))
+                    scope_text = structural[scope_open + 1:scope_close]
+                    malformed = any(
+                        re.search(re.escape(spelling) + r"\s*!",
+                                  scope_text, re.IGNORECASE)
+                        for spelling in FULLSCREEN_PSEUDO_CLASSES)
+                    clean = any(
+                        re.search(re.escape(spelling) + r"(?!\s*!)",
+                                  scope_text, re.IGNORECASE)
+                        for spelling in FULLSCREEN_PSEUDO_CLASSES)
+                    # A CLEAN fullscreen member in the same scope SURVIVES and
+                    # still gates (`:is(.a\!b, :fullscreen!important, :fullscreen)`
+                    # keeps `:fullscreen`), so only a scope whose ONLY fullscreen
+                    # mention is the malformed one loses the gate.
+                    if malformed and not clean:
+                        return True
+                continue
+            if forgiving:
+                continue
+            return True
+    return False
+
+
+def _is_raw_bang_at(blanked: str, index: int) -> bool:
+    """Is the `!` at `index` UNESCAPED (odd backslash run = escaped)?
+
+    Delegates to `_is_unescaped_at`: escape PARITY has ONE owner (#15049 review
+    32, P3 — this was a byte-identical second copy, introduced when the balance
+    check started asking about parens as well as bangs).
+    """
+    return _is_unescaped_at(blanked, index)
 
 
 def _declarations(body: str) -> list[str]:
@@ -17579,7 +18228,7 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
                 rf"{re.escape(name)}[ \t\n\r\f]*:[ \t\n\r\f]*([^;}}]+)",
                 blanked)
         ]
-        conditionally_declared = any(
+        conditionally_declared = declarations and any(
             start <= declarations[0][0] < end for start, end in conditional)
         # ⛔ A DECLARED PROPERTY NEVER FALLS BACK (#15049 review 28, finding 2,
         # MEASURED). `var(--fit, contain)` with `--fit: contain\u00a0` was
@@ -18295,7 +18944,15 @@ def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
 
 
 #: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
-#: contents. Used to ask the `media` question about the RIGHT stylesheet.
+#: contents.
+#:
+#: ⛔ NOT THE HOLDER PATH ANY MORE (#15049 review 33, finding 2). The `media`
+#: question is answered from `_region_spans`' own bounds
+#: (`_style_elements_holding_hero_fullscreen`), because this regex needs a
+#: `</style>` and so silently drops an UNCLOSED sheet. Its only remaining CODE
+#: use is a test fixture (`test_the_page_row_accepts_an_unrelated_media_sheet`);
+#: do not read this comment as the mechanism that refuses a conditional holder —
+#: that is `_region_spans` plus `_media_attribute_value_if_conditional`.
 #:
 #: ⛔ THE ATTRIBUTE GROUP IS QUOTE-AWARE (#15049 review 21-22, measured).
 #: `([^>]*)` cannot hold a `>` inside a quoted value, and a real defect lies in
@@ -18616,26 +19273,60 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     # reader in this module, and a semantic change there is its own measurement
     # pass; this is the one caller that matches MARKUP tags, which is what makes
     # a string inside a script look like markup.
-    script = [_m.span() for _m in
-              _SCRIPT_CONTENT_SPAN_RE.finditer(_tag_scannable(blanked))]
+    regions = _region_spans(blanked)
+    script = [(before, after) for tag, before, after, _cs, _ce in regions
+              if tag == "script"]
     # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY HERE EITHER (#15049
     # review 27, finding 3 — the reviewer's non-blocking note on the sibling
     # reader, closed for symmetry). With the `|\Z` EOF arm, a `<template>` /
     # `<noscript>` MENTION in JavaScript opens an inert span to end-of-document;
     # in THIS reader that would hide a real holder and RED a correct page — the
     # over-block direction, never a false credit, but the same defect either way.
-    inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(
-        _SCRIPT_CONTENT_SPAN_RE.sub(
-            lambda m: " " * len(m.group(0)), _tag_scannable(blanked)))]
+    inert = [(before, after)
+             for tag, before, after, _cs, _ce in regions
+             if tag in ("noscript", "template")]
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
-    for match in _STYLE_ELEMENT_RE.finditer(blanked):
-        if any(start <= match.start() < end for start, end in inert + script):
+    for tag, start, _end, content_start, content_end in regions:
+        if tag != "style":
             continue
-        block_start, block_end = match.start(2), match.end(2)
-        if any(block_start <= brace < block_end for brace in braces):
-            holders.append(match.group(1))
+        # ⛔ FROM THE REGION PASS, NOT FROM A PAGE-WIDE SCAN (#15049 review 29,
+        # finding 1): a `<style>` spelled inside a `<script>` body is text, and a
+        # page-wide scan let it consume the NEXT real `</style>` and hide the
+        # sheet after it.
+        #
+        # ⛔ AND THE ATTRIBUTES COME FROM THE SAME BOUNDS, NOT FROM
+        # `_STYLE_ELEMENT_RE.match` (#15049 review 31, finding 2, MEASURED).
+        # That regex needs a `</style>`, so an UNCLOSED sheet — which the region
+        # pass correctly runs to EOF — matched `None`, the holder was silently
+        # dropped, and the `# pragma: no cover - the opener is known to be here`
+        # claim on the skip was false. The real attributes of the opener are the
+        # text between the tag name and its `>`; slicing them cannot be None.
+        opener = blanked[start:content_start]
+        # ⛔ THE TAG NAME ENDS AT `/` AND `>` TOO, NOT ONLY AT WHITESPACE
+        # (#15049 review 32, finding 1, MEASURED). `str.split(None)` breaks on
+        # PYTHON whitespace only, so `<style/media="print">` — a solidus glued to
+        # the name, which HTML re-consumes as before-attribute-name — made the
+        # name the whole `style/media="print"` and the attribute list EMPTY. The
+        # `media` condition then vanished and the row certified a sheet Chrome
+        # applies print-only (and `<style=media="print">` is an UNKNOWN element
+        # with no sheet at all). Both were RED before this reader existed: the
+        # regex it replaced captured them. The tag name is taken from the same
+        # pattern that produced the region, so its end is the name's end.
+        region_match = _REGION_OPEN_RE.match(opener)
+        # The opener WAS produced by this pattern at this offset, so the match
+        # cannot be None — and the fallback this used to carry was a silent
+        # false PASS (it sliced the tag NAME into `attrs`, which erases a
+        # `media`/`type` condition; #15049 review 33, finding 3). An assertion
+        # states the invariant instead of guessing a wrong answer.
+        assert region_match is not None, (
+            f"region opener {opener!r} did not re-match its own pattern")
+        attrs = opener[region_match.end(1):-1]
+        if any(before <= start < after for before, after in inert + script):
+            continue
+        if any(content_start <= brace < content_end for brace in braces):
+            holders.append(attrs)
     return holders
 
 
@@ -18714,9 +19405,121 @@ class TestHeroVideoFullscreenLetterboxes:
     above; a nested block that declares something else is still credited, so
     the arm cannot false-RED a page that nests an unrelated rule (measured, both
     directions).
-    ⛔ A TRAILING `!` IS REFUSED IN EVERY SPELLING the reader can see (bare,
-    and `!important` with or without the space) — measured, Chrome builds no
-    rule for any of them — so that family is CLOSED rather than a residual.
+    ⛔ A **RAW** `!` OUTSIDE A QUOTED STRING IS REFUSED IN EVERY SPELLING AND AT
+    EVERY POSITION (bare, `!important` with or without the space, any other
+    `!<name>` tail, and a non-trailing member of a selector list) — measured,
+    Chrome builds no rule for any of them, and css-syntax-3 §8.1 makes a failed
+    `<selector-list>` invalidate the ENTIRE rule. ⛔ THE POSITION IS NOT THE SCOPE,
+    THOUGH (`_bang_is_fatal`): inside a FORGIVING `:is()`/`:where()` only the bad
+    MEMBER is dropped and the rule is still BUILT, so such a rule is RETAINED —
+    measured BOTH WAYS (dropping it certified a live crop AND REDded a correct
+    page). So that family is CLOSED rather than a residual, bounded by nine
+    DECLARED limits:
+
+    * a `!` inside a quoted attribute value is a `<string-token>`, so the
+      prelude is VALID CSS and this arm RETAINS it. It is NOT credited as
+      coverage — the reader does not recognise an ATTRIBUTE-qualified prelude
+      at all, measured: `[data-x="ab"]:fullscreen`, with no `!` anywhere, is
+      equally uncredited. That is a separate, pre-existing limit, and "credited"
+      would overstate this arm's guarantee.
+    * an ESCAPED `!` (`\\!`) that CONTINUES AN IDENT is a valid ident code point
+      (§4.3.7), so the engine KEEPS the rule — this arm therefore does NOT skip
+      it (the DANGLING form, `…:fullscreen)\\!important`, IS skipped, because
+      Chrome drops that rule). Skipping the ident form was a
+      live FALSE PASS caught in review (#15049 review 28, finding 1): measured
+      with Chromium, `[data-x=a\\!b]:fullscreen, #video:fullscreen` is n=1, and
+      skipping it certified `contain` over a later `cover` at equal specificity.
+      ⛔ AND THE REFUSAL THIS BULLET USED TO CLAIM IS NOW ENFORCED WHERE IT
+      BELONGS (#15049 review 29, P2, MEASURED): `_names_spelling` refuses a
+      pseudo-class name followed by a BACKSLASH, because `:fullscreen\21` is the
+      ident `fullscreen!` and `:fullscreen\61` is `fullscreena` — neither parses,
+      and a `(?![-\\w])` boundary alone CREDITED both (measured: `cssRules` empty
+      in Chrome, `contain` in this reader).
+    * a prelude that still carries MARKUP (`<` outside a string) is not a
+      selector, so the `<` ITSELF is not judged (#15049 reviews 29 P3, 31 P3).
+      The no-`<style>` fallback walks the whole document, and
+      `<!doctype html>#video:fullscreen { object-fit: contain }` — a page-shaped
+      buffer whose FIRST prelude contains `<!doctype>` — was credited, then
+      silently dropped by this arm. ⛔ THE EXEMPTION IS PER-`!`, NOT PER-PRELUDE:
+      a REAL raw `!` beside that markup (`<!doctype html>#video:fullscreen!important`)
+      IS judged, because Chrome drops that rule. ⛔ AND IT APPLIES ONLY ON THE
+      FALLBACK PATH: inside a `<style>` element a `<` in a prelude is broken CSS,
+      so the `!` is judged there (`#video:fullscreen<!important` → RED). The
+      remaining residual is PRE-EXISTING and confined to the FALLBACK path —
+      any buffer with no non-inert `<style>`, INCLUDING this class's bare-CSS
+      fixtures, not only markup-shaped ones: a raw `!` whose own predecessor is a
+      `<` is still credited there (`#video:fullscreen<!important`),
+      because the arm cannot tell that `<!` from a doctype without knowing the
+      text is markup.
+    * ⚠️ A FORGIVING LIST THAT LOSES **EVERY** MEMBER IS NOT COVERAGE, and this
+      reader still credits it (#15049 review 30, P2, MEASURED — PRE-EXISTING,
+      identical at base). Selectors 4 §4.2: "If the argument, after parsing, is
+      an empty list, the pseudo-class is valid but matches nothing." Measured:
+      `#video:is(:fullscreen!important) { object-fit: contain }` builds
+      `#video:is()` in Chrome, which matches NO element, so the crop is live —
+      while this reader reports `contain`. The `:is()` row below pins the
+      two-member form (a member SURVIVES there, so crediting is correct); the
+      emptied form needs the CREDITING arms, not this arm, to learn which
+      members survived. Not introduced here.
+    * ⚠️ AN ESCAPED FUNCTION NAME IS NOT RECOGNISED, so
+      `#video:i\73 (:fullscreen!important, :fullscreen) { object-fit: cover }`
+      is read as a NON-forgiving scope, the rule is skipped, and a page that
+      crops is certified (Chrome keeps it as `#video:is(:fullscreen)`, a later
+      competitor at equal specificity) — PRE-EXISTING, identical at base. It is
+      the same "this reader does not unescape identifiers" limit as the
+      escaped-pseudo-class residual below; closing it needs an unescape pass.
+    * ⚠️ A `:is()`/`:where()` MEMBER THAT ONLY **MENTIONS** A SPELLING IS STILL
+      CREDITED (`_has_only_fullscreen_state` blanks the call when a spelling
+      appears anywhere in its arguments). Measured in Chrome:
+      `#video:is(:fullscreen:hover)` keeps a selector that matches NO element
+      (`matchesHero = false`) while this reader credits `contain`, so
+      `#video:is(:fullscreen:hover, :-webkit-full-screen:hover) { object-fit:
+      contain }` over the inline `cover` page reports both spellings `contain`
+      and the row goes GREEN with the crop live. PRE-EXISTING (identical before
+      this PR) and owned by #15133, whose fix is member-level reduction in the
+      CREDITING arm — a different seam from the `!`/escape arm this PR hardens.
+    * ⚠️ A DIGIT-FINAL COMPOUND (`h1`, `.a0`) IS CREDITED and a DIMENSION (`1a`)
+      is refused — the ident-TOKEN test decides, not the last character. A
+      compound that is ITSELF invalid for grammar reasons this reader does not
+      model (`.0a >\\!x`, a class name starting with a digit) is REFUSED only
+      when the invalid component is the LAST one: the token-start guard reads
+      ONE character, so `*a1#b0 >\\!x`, `.0a.b1 >\\!x` and `a1..b2 >\\!x` are
+      Chrome n=0 and still CREDITED. ⛔ AND THE RULE RUNS ON THE COMBINATOR PATH
+      ONLY — on the DESCENDANT path even the last-component case is credited
+      (`*a1 \\!x`, `[data-x]a1 \\!x`, `:is(.x)a1 \\!x`, `[a]b \\!x`, all n=0).
+      ⛔ AND `:`/`&` ARE ALLOWED AS COMPOUND STARTS ON PURPOSE: refusing them
+      would over-block `#video:fullscreen >\\!x` and `:hover >\\!x` (n=1), so the
+      price is that an UNSUPPORTED pseudo-class (`:abc`, `:a1`) or a nesting
+      selector followed by a type (`&a1`) is n=0 and credited. ⛔ THOSE THREE
+      FAMILIES ARE FALSE PASSES, PRE-EXISTING and identical at base — but NOT
+      everything in this bullet is: `.0a >\\!x` itself is CORRECTLY REFUSED
+      (the fix this PR makes), so read the bullet as two halves, not one. Only
+      the false-PASS half is #15156. `::before \\!x` is a further false PASS from
+      a different root (pseudo-element placement), declared there too.
+    * ⚠️ AN ESCAPED SPACE BEFORE A COMBINATOR IS REFUSED although Chrome KEEPS
+      the rule: `\\ >\\!x` and `-\\ >\\!x` are n=1, and the run walk stops at the
+      escaped space, so the escape is judged dangling. The DESCENDANT form is
+      credited correctly (`\\ \\!x`, `-\\ \\!x` are n=1 and CREDITED), so that
+      half is confined to the combinator look-back. ⛔ AND THE `-`/`\\` FAMILY IS
+      WIDER THAN ONE SHAPE ON THE DESCENDANT PATH: that walk's character set
+      has NO `\\`, so the run is cut AT the backslash and `run[0]` is the first
+      character AFTER it — for a HEX escape that is its first hex DIGIT, NOT the
+      code point the escape denotes. So `-\\a \\!x` credits (`a`) while
+      `-\\31 \\!x`, `-\\4a \\!x` and `\\61 \\!x` refuse (`3`, `4`, `6`) even
+      though `\\61` IS the letter `a` — the WRITTEN first character decides, not
+      the escaped meaning. `\\# \\!x` refuses for a DIFFERENT reason: `#` is
+      outside the walk's set, so no run exists at all. All are Chrome n=1; some
+      are newly refused relative to `origin/main`, which CREDITED them. The
+      combinator branch treats `\\` as an ident start (`\\61 >\\!x` is CREDITED),
+      which is why the two paths disagree. Every member is a REFUSAL, never a
+      false PASS, and the family is enumerated in #15156 rather than here.
+    * `_css_strings_blanked` decides where a string ENDS with a regex that also
+      treats a quote preceded by a backslash as an OPENER, so a prelude such as
+      `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
+      arm (measured: Chromium drops that rule, `cssRules` n=0, while the reader
+      credits `contain`). PRE-EXISTING and owned by #15105, which records the
+      same root — that regex is not a string-token state machine. It is a limit
+      of the BLANKER, not of this arm's rule, and closing it is #15105's fix.
 
     ⛔ THIRD DECLARED LIMIT — an ESCAPED selector is not decoded (#15049
     review 25, finding 4). `#video:full\73 creen` is `#video:fullscreen` to an
@@ -18921,21 +19724,602 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"`{empty_member}` has an EMPTY member, which is invalid, so no "
                 "engine parses the rule and it is coverage for nothing — got "
                 f"{_fullscreen_object_fit_declarations(_empty_sheet)}.")
-        # ⛔ AND A TRAILING DELIM IS NOT A SELECTOR (#15049 review 25, finding
-        # 4, measured): `#video:fullscreen!` was credited while Chrome parses no
-        # rule at all.
+        # ⛔ AND A `!` ANYWHERE OUTSIDE A STRING IS NOT A SELECTOR (#15049
+        # reviews 25, 27 and 28, measured): `#video:fullscreen!` was credited
+        # while Chrome parses no rule at all, and so was every other `!<name>`
+        # tail. ⛔ THE POSITION IS NOT THE DEFECT (css-syntax-3 §8.1: a failed
+        # `<selector-list>` makes the ENTIRE rule invalid), so a NON-TRAILING `!`
+        # is pinned in the same loop — measured at `62e5917a16`, the tail-only
+        # test credited `#video:fullscreen!important, #video:fullscreen` while
+        # Chrome dropped the rule whole.
         for _delim in ("#video:fullscreen! { object-fit: contain }",
                        "#video:fullscreen!important { object-fit: contain }",
                        "#video:fullscreen !important { object-fit: contain }",
                        "#video:fullscreen!Important { object-fit: contain }",
                        "#video:fullscreen!IMPORTANT { object-fit: contain }",
-                       "#video:fullscreen!importnat { object-fit: contain }"):
+                       "#video:fullscreen!importnat { object-fit: contain }",
+                       # A non-trailing `!` at the HEAD and MID-LIST: these two
+                       # are the rows that DISCRIMINATE the position fix — the
+                       # tail-anchored arm credited both at `62e5917a16`.
+                       "#video:fullscreen!important, #video:fullscreen "
+                       "{ object-fit: contain }",
+                       "#video:fullscreen!imp.ortant, #video:fullscreen "
+                       "{ object-fit: contain }",
+                       # A TOTALITY pin, not a position pin: this member IS the
+                       # tail, so the tail-anchored arm already refused it. It
+                       # still catches REMOVAL of the arm, which is why it stays.
+                       "#video:fullscreen, #video:fullscreen!important "
+                       "{ object-fit: contain }",
+                       # ⛔ AN ESCAPED **NAME** IS THE SAME DEFECT, and the arm
+                       # cannot see it: `\21` is `!` and `\61` is `a`, both of
+                       # which CONTINUE the pseudo-class ident, so the rule names
+                       # `fullscreen!` / `fullscreena` — neither parses (measured:
+                       # Chrome `cssRules` empty) while a `(?![-\w])` boundary
+                       # alone credited them (#15049 review 29, P2). Closed in
+                       # `_names_spelling`, so these rows discriminate THAT arm.
+                       "#video:fullscreen\\21 { object-fit: contain }",
+                       "#video:fullscreen\\000021 { object-fit: contain }",
+                       "#video:fullscreen\\61 { object-fit: contain }",
+                       # A `:not()` list is NON-forgiving, so the whole rule dies
+                       # — the contrast with the `:is()` rows below.
+                       "#video:not(:fullscreen!important) "
+                       "{ object-fit: contain }"):
             assert _fullscreen_object_fit_declarations(_delim) == {}, (
                 f"`{_delim.split('{')[0].strip()}` is not a selector an engine "
-                "parses (Chrome's `cssRules` for it is EMPTY — §9 makes the "
-                "marker case-insensitive, so every `!<name>` tail is the same "
-                "family), so the rule is coverage for nothing — got "
+                "parses (Chrome's `cssRules` for it is EMPTY — a raw `!` is a "
+                "<delim-token> no selector grammar accepts, and css-syntax-3 "
+                "§8.1 makes a failed selector-list invalidate the WHOLE rule, "
+                "so every `!<name>` — trailing or not — is the same family), "
+                "so the rule is coverage for nothing — got "
                 f"{_fullscreen_object_fit_declarations(_delim)}.")
+        # ⛔ A RAW `!` INSIDE A FORGIVING FUNCTION IS NOT FATAL — measured BOTH
+        # WAYS (#15049 review 29, P1). `:is()`/`:where()` take a
+        # `<forgiving-selector-list>` (Selectors 4 §4.2/§4.4): the bad MEMBER is
+        # dropped and the rule is still BUILT. Skipping it was a FALSE PASS over
+        # a live crop AND an over-block on a correct page, so both directions are
+        # pinned here. ⛔ THESE ROWS RED if `_bang_is_fatal` is reverted to a
+        # prelude-wide test, which is the mistake they exist to prevent.
+        _forgiving = "#video:is(:fullscreen!important, :fullscreen)"
+        assert _fullscreen_object_fit_declarations(
+            f"{_forgiving} {{ object-fit: contain }}") == {
+                ":fullscreen": ("contain", None)}, (
+            "a `!` inside `:is()` is a FORGIVING-list failure: only that MEMBER "
+            "is dropped and the rule still builds, and HERE a member survives, "
+            "so the rule still letterboxes and must be credited — got "
+            f"{_fullscreen_object_fit_declarations(_forgiving)}.")
+        _forgiving_competitor = (
+            ".video .frame video { object-fit: cover }\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            f"{_forgiving} {{ object-fit: cover }}")
+        assert _fullscreen_object_fit_declarations(
+            _forgiving_competitor)[":fullscreen"] == ("cover", None), (
+            "Chrome builds that `:is()` rule as `#video:is(:fullscreen)`, which "
+            "TIES `#video:fullscreen` on specificity and wins on source order, "
+            "so the page CROPS. Dropping the rule certified the letterbox over "
+            "a live crop — got "
+            f"{_fullscreen_object_fit_declarations(_forgiving_competitor)}.")
+        # ⛔ AND A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+        # review 29, P3). The no-`<style>` fallback walks the WHOLE document, so
+        # a synthetic page-shaped buffer arrives with `<!doctype html>` — a `!` —
+        # inside its first prelude. Credited at base, silently dropped by the
+        # arm, so the arm now leaves such text to the arms that speak about it.
+        _markup_prelude = (
+            "<!doctype html>#video:fullscreen { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(_markup_prelude) == {
+            ":fullscreen": ("contain", None)}, (
+            "the only raw `!` here is the markup `<!doctype` one, so the `!` "
+            "arm must not drop the rule — got "
+            f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
+        # ⛔ A CDO IS NOT A STRAY `<` (#15049 review 33, P3, MEASURED) — pinned
+        # ONCE, by the `_cdo` loop below, which owns BOTH directions (leading
+        # credited, mid-prelude refused). It was also asserted HERE, byte for
+        # byte with the loop's first tuple — two owners for one shape, so the
+        # local copy was removed (#15049 review @ `6cdd54ad16c67`, P3).
+        # `_css_blanked` leaves a never-closed CDO in the text, and §5.5.1
+        # ignores one only at the TOP LEVEL of a sheet — the blanking is
+        # NESTING-BLIND and that is a DECLARED residual: inside `@media { … }` a
+        # CDO is reconsumed into the prelude and the selector-list fails, while
+        # this arm still strips it.
+        # ⛔ AND AN ESCAPED `!` THAT CONTINUES AN IDENT IS A REAL SELECTOR
+        # (#15049 review 35, P2, MEASURED). A blanket "escaped `!` at bracket
+        # depth 0 is fatal" over-blocked four valid shapes; the defect is the
+        # DANGLING escape only (`…:fullscreen)\!important`, refused below). These
+        # rows are the over-block half of that pair.
+        for _escaped_ident in (
+                "#video:is(:fullscreen!important, :fullscreen), "
+                ".foo\\!bar:fullscreen { object-fit: contain }",
+                "#video:is(.a\\!b, :fullscreen), "
+                "#video:is(:fullscreen!important, :fullscreen) "
+                "{ object-fit: contain }",
+                "#video:is(.a\\!b, :fullscreen!important, :fullscreen) "
+                "{ object-fit: contain }",
+                "#video:is(:fullscreen!important, :fullscreen):not(.a\\!b) "
+                "{ object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(
+                f"<style>{_escaped_ident}</style>") == {
+                    ":fullscreen": ("contain", None)}, (
+                "`\\!` after an ident code point CONTINUES the ident, so the "
+                "selector is valid and the rule is live coverage — got "
+                f"{_fullscreen_object_fit_declarations(_escaped_ident)}.")
+        # ⛔ AN ESCAPED `!` IS JUDGED BY WHERE IT SITS, AND EACH VERDICT IS
+        # MEASURED IN CHROME (#15049 review 37, P1/P2). Three shapes, three
+        # answers — this is the pair the earlier cuts got wrong in both
+        # directions:
+        #
+        #   A `#video:is(:fullscreen!important, \!x)`   Chrome keeps `\!x`,
+        #     DROPS `:fullscreen` -> the rule survives without the gate: REFUSE.
+        #     (An earlier cut credited this — a false PASS over a live crop.)
+        #   B `… , \!x` at TOP LEVEL                     Chrome keeps the rule and
+        #     it matches the hero -> CREDIT. (An earlier cut refused it.)
+        #   C `…:fullscreen)\! { … }`                     dangling, nothing to
+        #     continue or start -> Chrome drops the rule: REFUSE. NOTE this row
+        #     has NO raw `!`, which is why the escape scan no longer sits behind
+        #     an early return.
+        _escaped_inside_scope = (
+            "<style>#video:is(:fullscreen!important, \\!x) "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(
+            _escaped_inside_scope) == {}, (
+            "inside a FORGIVING scope the escaped member can be the one that "
+            "SURVIVES and the fullscreen member the one dropped, so this reader "
+            "cannot credit it — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_inside_scope)}.")
+        _escaped_top_level = (
+            "<style>#video:is(:fullscreen!important, :fullscreen), \\!x "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(_escaped_top_level) == {
+            ":fullscreen": ("contain", None)}, (
+            "a TOP-LEVEL `\\!` starts a valid ident, the rule keeps its "
+            "fullscreen member and matches the hero — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_top_level)}.")
+        # ⛔ THE IDENT INTRODUCERS ARE PINNED ONE BY ONE (#15049 reviews 39-41,
+        # MEASURED — headless Chrome, `cssRules`). The rows below are the ENGINE's
+        # reading in both directions: `kept` means the rule survives WITH its
+        # fullscreen member (credit), `dropped` means the page must RED.
+        # ⛔ WHITESPACE IS A DESCENDANT COMBINATOR ONLY AFTER A COMPOUND END: an
+        # operator or sigil followed by whitespace starts no ident
+        # (`#video: \!x`, `= \!x` are n=0) while `[data-x] \!x`, `* \!x`,
+        # `& \!x` and `.a + \!x` are all KEPT.
+        for _prefix, _member, _expect_credit in (
+                # ⛔ "STARTS LIKE AN IDENT" IS NECESSARY, NOT SUFFICIENT (#15110
+                # review, P1, MEASURED): a TYPE selector is legal only at the
+                # START of a compound, so a run that CONTINUES an already-invalid
+                # compound is not an ident. `*a1` (universal + type),
+                # `[data-x]a1` / `[a]b` (attribute + type) and `:is(.x)a1`
+                # (pseudo-class + type) are all Chrome `n=0` and were CREDITED —
+                # certifying `contain` over a sheet with no rule. Pinned both
+                # ways: the three invalid compounds refuse, `h1 >\!x` below
+                # still credits.
+                ("#video:fullscreen, ", "*a1 >\\!x", False),
+                ("#video:fullscreen, ", "[data-x]a1 >\\!x", False),
+                ("#video:fullscreen, ", ":is(.x)a1 >\\!x", False),
+                ("#video:fullscreen, ", "[a]b >\\!x", False),
+                # ⛔ AND AN ESCAPED `!` LEFT OF THE COMBINATOR IS AN IDENT CODE
+                # POINT (#15110 review, P1, MEASURED): `.a0\!b` is the class
+                # `a0!b`, so the compound IS valid and Chrome keeps the rule
+                # (`n=1`). A run walk that stops at the `!` sees a bare `b` and
+                # refuses it — the over-block direction.
+                ("#video:fullscreen, ", ".a0\\!b >\\!x", True),
+                # ⛔ AND §4.3.9's THIRD `-` SUB-CLAUSE (#15110 review, P2,
+                # MEASURED): `-` followed by a VALID ESCAPE starts an ident,
+                # so `-\a >\!x` and `-\31 >\!x` are Chrome `n=1`.
+                ("#video:fullscreen, ", "-\\a >\\!x", True),
+                ("#video:fullscreen, ", "-\\31 >\\!x", True),
+                ("", "\\!x, #video:fullscreen", True),     # prelude start
+                ("#video:fullscreen, ", "\\!x", True),    # after a comma
+                ("#video:fullscreen, ", ".a + \\!x", True),   # combinator after a compound
+                ("#video:fullscreen, ", "+ \\!x", False),     # leading combinator
+                ("#video:fullscreen, ", "#video: \\!x", False),  # sigil + space
+                ("#video:fullscreen, ", "= \\!x", False),        # operator + space
+                ("#video:fullscreen, ", "& \\!x", True),         # nesting + space
+                ("#video:fullscreen, ", "&\\!x", False),         # nesting, no space
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 ":\\!x", False),                                 # pseudo name
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 "#\\!x", True),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 ".\\!x", True),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 "|\\!x", True),
+                ("#video:fullscreen, ", "[data-x] \\!x", True),   # descendant
+                ("#video:fullscreen, ", "* \\!x", True),
+                ("#video:fullscreen, ", ":is(.a) \\!x", True),
+                # ⛔ AND "ENDS AN IDENT" MEANS AN IDENT *TOKEN* (#15049 review 42,
+                # P2): a run of ident CODE POINTS is not enough — `0`, `1a`, `.0a`
+                # and a bare `-` are a NUMBER or a DELIM, so Chrome DROPS those
+                # rules while a `previous.isalnum()` test credited them.
+                ("#video:fullscreen, ", "0 \\!x", False),
+                ("#video:fullscreen, ", "- \\!x", False),
+                ("#video:fullscreen, ", ".0a \\!x", False),
+                ("#video:fullscreen, ", ".a0 \\!x", True),
+                ("#video:fullscreen, ", "-a \\!x", True),
+                # ⛔ AND AN ESCAPED SPACE IS AN IDENT CODE POINT, not whitespace
+                # (#15049 review 42, P3): `\ \\!x` is ONE ident, Chrome keeps the
+                # rule, and skipping it as a combinator REFUSED a valid page.
+                ("#video:fullscreen, ", "\\ \\!x", True),
+                # ⛔ A BLANKED LEADING CDO IS THE PRELUDE'S START, NOT WHITESPACE
+                # (#15049 review 43, P3): the CDO becomes spaces, so an escape
+                # right after it looked "space-preceded" and was refused while
+                # Chrome consumes the CDO and keeps the rule.
+                ("<!--", "\\!x, #video:fullscreen", True),
+                # ⛔ AND A NON-ASCII IDENT END, plus `-` immediately before the
+                # escape, are ident code points (#15049 review 43, P3): Chrome
+                # keeps `😀\\!x` and `-\\!x`, while the SPACED `- \\!x` is n=0.
+                ("#video:fullscreen, ", "😀\\!x", True),
+                ("#video:fullscreen, ", "-\\!x", True),
+                # ⛔ AND "FOLLOWS A COMPOUND" IS CHECKED (#15049 review 43, P3):
+                # a sigil with nothing to attach to is n=0, a real compound is
+                # kept.
+                ("#video:fullscreen, ", "# >\\!x", False),
+                ("#video:fullscreen, ", "- >\\!x", False),
+                ("#video:fullscreen, ", "1a >\\!x", False),
+                ("#video:fullscreen, ", "h1 >\\!x", True),
+                ("#video:fullscreen, ", ".a0 >\\!x", True),
+                ("#video:fullscreen, ", "0 >\\!x", False),
+                # ⛔ AND THE SPACED SIGILS THE COMMENT NAMES (#15049 review 44,
+                # P3): `# \!x`, `. \!x`, `| \!x` are Chrome n=0 and had no row.
+                ("#video:fullscreen, ", "# \\!x", False),
+                ("#video:fullscreen, ", ". \\!x", False),
+                ("#video:fullscreen, ", "| \\!x", False),
+                ("#video:fullscreen, ", ".a >\\!x", True),
+                ("#video:fullscreen, ", "[data-x] >\\!x", True)):
+            _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
+            _got = _fullscreen_object_fit_declarations(_sheet)
+            if _expect_credit:
+                assert _got == {":fullscreen": ("contain", None)}, (
+                    f"`{_member!r}` after {_prefix!r} begins a legal ident, so an "
+                    f"engine KEEPS the rule with its fullscreen member — got {_got}.")
+            else:
+                assert _got == {}, (
+                    f"`{_member!r}` after {_prefix!r} does not introduce an "
+                    f"ident, so the rule is dropped and is coverage for nothing "
+                    f"— got {_got}.")
+        _escaped_dangling_only = (
+            "<style>#video:is(:fullscreen)\\! "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(
+            _escaped_dangling_only) == {}, (
+            "a dangling escape with NO raw `!` anywhere still makes the rule "
+            "unparseable — the escape scan must not sit behind a raw-bang gate "
+            "— got "
+            f"{_fullscreen_object_fit_declarations(_escaped_dangling_only)}.")
+        # ⛔ AND THE FALLBACK PATH REFUSES TOO (#15049 review 36, P3, MEASURED).
+        # With no `<style>` at all the prelude is not a selector, so a prose `!`
+        # or an unbalanced block in the markup makes it unbuildable — base
+        # credited these, which is the fail-OPEN direction. Refusing is the
+        # declared direction, and the doctype-only row stays credited because
+        # its `<` is markup and its text is otherwise a valid selector.
+        #
+        # ⛔ THE PROSE-`!` ROW CARRIES NO `<tag>`, AND THAT IS LOAD-BEARING
+        # (#15049 review @ `8649929703f`, P2, MEASURED). `_MARKUP_IN_PRELUDE_RE`
+        # matches `<` + a letter or `/`, and `_hero_video_rules` drops such a
+        # prelude BEFORE `_blocks_balanced` and before `_bang_is_fatal` ever run.
+        # So the earlier `<!doctype html><p>Hello!</p>…` shape returned `{}` at
+        # BASE as well as at this head, and was invariant under every mutant in
+        # this diff's pin table (M1–M17 plus the respelled-copy mutant M2b): a
+        # dead assertion whose comment claimed a fail-OPEN direction
+        # base did not actually take. Measured with the per-PRELUDE exemption
+        # mutant restored (`markup_exempt and "<" in structural`), the shape below
+        # flips to `contain` — base credits it, this head refuses it. Keep the
+        # markup to the doctype (`<` + `!`) so the row REACHES the bang arm.
+        # ⛔ THE TWO ROWS BELOW ARE PINNED BY TWO DIFFERENT GATES — say which,
+        # so this loop is not read as two pins of one guard (#15049 review 36,
+        # FINDINGS 1, MEASURED). Row 0 is the `!` arm's row. Row 1 is NOT a
+        # second pin of the markup exemption: `<` is present either way, so the
+        # per-PRELUDE mutant leaves it `{}` and only the BALANCE gate reds it
+        # (the unclosed `[` refuses it first) — see the sibling
+        # `_unclosed_bracket` assertion below, which is that gate's other row.
+        for _fallback_refused in (
+                # Row 0 — reds under the per-PRELUDE exemption mutant.
+                "<!doctype html>Hello! #video:fullscreen "
+                "{ object-fit: contain }",
+                # Row 1 — reds under the `_blocks_balanced` mutant only.
+                "<!doctype html>#video[data-x:fullscreen "
+                "{ object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(
+                _fallback_refused) == {}, (
+                f"`{_fallback_refused[:44]}…` is not a parseable selector, so "
+                "crediting it would be a false PASS — got "
+                f"{_fullscreen_object_fit_declarations(_fallback_refused)}.")
+        # ⛔ AND AN UNCLOSED `[` IS THE SIBLING OF AN UNCLOSED `(` (#15049 review
+        # 35, P2, MEASURED): the `{…}` is swallowed as a simple block, Chrome
+        # builds no rule, and this reader credited `contain`.
+        _unclosed_bracket = ("<style>.video .frame video { object-fit: cover }\n"
+                            "#video[data-x:fullscreen "
+                            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(_unclosed_bracket) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None)}, (
+            "an unclosed `[` makes the prelude unbuildable, so the inline "
+            "`cover` is what a browser paints — crediting the dead `contain` "
+            "rule is the false PASS this row closes — got "
+            f"{_fullscreen_object_fit_declarations(_unclosed_bracket)}.")
+        # ⛔ AND A CDO IS IGNORED ONLY WHERE AN ENGINE IGNORES IT (#15049 review
+        # 34, P1, MEASURED). §5.5.1 consumes a CDO at the TOP LEVEL of a sheet, so
+        # a LEADING `<!--` leaves the rule live (Chrome n=1) — but one in the
+        # MIDDLE of a prelude makes the `<selector-list>` fail (n=0), and blanking
+        # it anywhere credited `contain` over a live crop.
+        for _cdo, _expected in (
+                ("<style><!--\n#video:fullscreen { object-fit: contain }\n"
+                 "</style>", {":fullscreen": ("contain", None)}),
+                ("<style>#video:fullscreen<!-- "
+                 "{ object-fit: contain }</style>", {})):
+            assert _fullscreen_object_fit_declarations(_cdo) == _expected, (
+                f"`{_cdo[7:40]}…` — a leading CDO is legal and ignored, a "
+                "mid-prelude one is not — got "
+                f"{_fullscreen_object_fit_declarations(_cdo)}.")
+        # ⛔ AND AN UNBALANCED PRELUDE IS REFUSED WITH OR WITHOUT A `!` (#15049
+        # review 34, P1, MEASURED). `#video:fullscreen)` and
+        # `#video:fullscreen, foo(` carry NO bang, so the `!`-arm returns early —
+        # and both were CREDITED while Chrome drops them (`cssRules` empty),
+        # certifying `contain` over the live inline `cover`. ⛔ THE STRAY-CLOSE
+        # ARM IS LOAD-BEARING: `…)) , foo((` re-balances by COUNT but is
+        # unbuildable, which only `depth < 0` catches.
+        for _unbalanced in (
+                "<style>#video:fullscreen) { object-fit: contain }</style>",
+                "<style>#video:fullscreen, foo( { object-fit: contain }</style>",
+                "<style>#video:is(:fullscreen!important, :fullscreen)) , "
+                "foo(() { object-fit: contain }</style>"):
+            assert _fullscreen_object_fit_declarations(_unbalanced) == {}, (
+                f"`{_unbalanced[7:45]}…` has unescaped parens that do not "
+                "balance, so no engine parses the rule and it is coverage for "
+                "nothing — got "
+                f"{_fullscreen_object_fit_declarations(_unbalanced)}.")
+        # ⛔ AND AN ESCAPED `!` OUTSIDE AN ATTRIBUTE VALUE IS NOT COVERAGE EITHER
+        # (#15049 review 34, P3, MEASURED): `…:fullscreen)\!important` makes Chrome
+        # drop the rule (`cssRules` empty) while it was credited `contain`. Inside
+        # an attribute value it is a valid ident code point, and the row after
+        # this one keeps that shape credited.
+        _escaped_bang_trailing = (
+            "<style>#video:is(:fullscreen!important, :fullscreen)\\!important "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(
+            _escaped_bang_trailing) == {}, (
+            "an escaped `!` at bracket depth 0 is not a valid selector token — "
+            "got "
+            f"{_fullscreen_object_fit_declarations(_escaped_bang_trailing)}.")
+        # ⛔ AND THE MARKUP EXEMPTION IS SCOPED TO THE FALLBACK (#15049 review 32,
+        # P3, MEASURED). Inside a `<style>` element the prelude IS a selector, so
+        # a `<` in it is broken CSS: `#video:fullscreen<!important` was CREDITED
+        # there while Chrome drops the rule. The fallback buffer above still gets
+        # the exemption, which is the only place it is honest.
+        _bang_after_markup_in_sheet = (
+            "<style>#video:fullscreen<!important "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(
+            _bang_after_markup_in_sheet) == {}, (
+            "a `!` after a stray `<` INSIDE a `<style>` is broken CSS and "
+            "Chrome drops the rule — got "
+            f"{_fullscreen_object_fit_declarations(_bang_after_markup_in_sheet)}.")
+        # ⛔ AND PAREN-BALANCE IS ASKED OF THE WHOLE PRELUDE, ONCE, IGNORING
+        # ESCAPES (#15049 review 33, P2/P3, MEASURED BOTH WAYS). An unclosed
+        # paren ANYWHERE makes Chrome build no rule (`cssRules` n=0) — including
+        # when it sits in ANOTHER member — while an ESCAPED paren is not a paren
+        # at all (`[data-x=\(]` is a VALID attribute selector; an escape is a
+        # valid ident start, css-syntax-3 §4.3.9). ⛔ THE MUTANT IS ONE SITE NOW:
+        # `_blocks_balanced` counting the escaped `\(` reds this row on its own.
+        # (Under the older PER-SCOPE check it took a two-site pair, because the
+        # escaped paren sat in a sibling member — that test no longer exists.)
+        # The whole DICT is asserted: the subscript this replaces raised a bare
+        # `KeyError` on the mutant it exists to report, so the diagnostic never
+        # printed.
+        _escaped_paren = (
+            "<style>.video .frame video { object-fit: cover }\n"
+            "#video:is(:fullscreen!important, :fullscreen), "
+            "[data-x=\\(] { object-fit: contain }</style>"
+            "<video id=\"video\"></video>")
+        assert _fullscreen_object_fit_declarations(_escaped_paren) == {
+            ":fullscreen": ("contain", None),
+            ":-webkit-full-screen": ("cover", None)}, (
+            "an ESCAPED paren is not a scope, so the rule builds and letterboxes "
+            "`:fullscreen` (while an engine knowing only "
+            "`:-webkit-full-screen` falls back to the inline `cover`) — counting "
+            "the escape in `_blocks_balanced` REDs it — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_paren)}.")
+        for _unclosed_elsewhere in (
+                "#video:is(:fullscreen!important, :fullscreen), foo( "
+                "{ object-fit: contain }",
+                "#video:is(:fullscreen!important, :fullscreen), [data-x=(] "
+                "{ object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(
+                _unclosed_elsewhere) == {}, (
+                "an unescaped `(` that never closes makes the WHOLE prelude "
+                "unbuildable (Chrome: `cssRules` n=0), even when the `!` sits in "
+                "another member — got "
+                f"{_fullscreen_object_fit_declarations(_unclosed_elsewhere)}.")
+        # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
+        # frozenset and the regex the crediting arms use are derived from each
+        # other, so they cannot drift. ⛔ THIS ASSERT AND the page-shaped row
+        # below BOTH discriminate re-adding `:matches()` (#15049 review 34, P2,
+        # measured — the "the row stays `{}`" note that used to sit here described
+        # the BARE-TEXT row this PR replaced, and was false of the page-shaped
+        # one: that row re-reds, because on a real hero the crediting arm would
+        # blank `:matches(#video)` as a SATISFIED condition).
+        assert frozenset({"is", "where"}) == _FORGIVING_ARGUMENT_FNS, (
+            "§16.1 names `:is()` and `:where()` as the ONLY forgiving lists — "
+            f"got {sorted(_FORGIVING_ARGUMENT_FNS)}.")
+        # ⛔ AND THE DERIVATION IS PINNED, NOT JUST THE SET (#15049 review 33,
+        # F1): the frozenset being right does not prove the REGEXES follow it —
+        # the crediting copy was left behind once already, and that copy credited
+        # a rule Chrome drops. Assert BOTH arms accept exactly the frozenset's
+        # names, so an obsolete alias (`:matches()`), an unrelated functional
+        # pseudo-class (`:not()`, `:has()`) or a stale hand-written literal can
+        # never be credited or forgiven by one arm alone.
+        for _fn in ("is", "where", "matches", "not", "has"):
+            _expected = _fn in _FORGIVING_ARGUMENT_FNS
+            assert bool(_FORGIVING_SELECTOR_FN_RE.search(f":{_fn}(")) == (
+                _expected), (
+                "`_FORGIVING_SELECTOR_FN_RE` must accept exactly the frozenset's "
+                f"names; `:{_fn}(` is {'in' if _expected else 'not in'} it.")
+            # ⛔ WHAT REDS THIS IS A HAND-WRITTEN COPY, NOT A RE-COMPILATION.
+            # `re.compile` caches by `(pattern, flags)` and returns THIS object,
+            # so compiling the same pattern again returns THIS object and
+            # passes — which is why the guard compares object IDENTITY.
+            # (What the assert refuses is EQUALITY OF PATTERN TEXT — a
+            # hand-written copy, never the shared object.)
+            # A differently-spelled NEAR-EQUIVALENT literal is a different
+            # object and is the drift this refuses — `r":(?:where|is)\("`
+            # drops `matches`/`not`/`has` and `IGNORECASE`, so it is narrower,
+            # NOT equivalent, which is exactly the silent drift at issue
+            # (#15049 review 36, FINDINGS 3).
+            assert _FORGIVING_SELECTOR_ARG_RE is _FORGIVING_SELECTOR_FN_RE, (
+                "the crediting arm must consume the SAME predicate object the "
+                "`!` arm does — a hand-written copy of the pattern (a differently "
+                "spelled literal, or the same literal with different flags) is a "
+                "second owner that drifts silently; only the shared object is "
+                "one owner.")
+        # ⛔ AND THE REMOVAL IS A LIVE CREDENTIAL ON THE PAGE PATH — so this row
+        # DISCRIMINATES it (#15049 review 33, F1+F3). The row it replaces drove
+        # the `!` arm on bare text, and `_bang_is_fatal` refuses a `:matches(`
+        # `!` on its own, so re-adding `matches` to the frozenset moved NOTHING:
+        # a comment explaining why an assertion cannot fail is not coverage
+        # (Rule 3). The arm that mattered is the CREDITING one. With a real hero
+        # tag, `:matches(#video)` was blanked as a SATISFIED condition and this
+        # rule was credited `contain` for `:fullscreen` — while CHROME builds no
+        # rule for the spelling (measured: `cssRules` empty), so the inline
+        # 64.8% `cover` crop paints there. (The alias IS live on WebKit — see the
+        # note above — which is exactly why crediting it unconditionally is a
+        # false PASS on the engine that matters here.) The `!` arm still RETAINS
+        # the prelude (correct: the `!` arm is not the forgivingness decision),
+        # and the crediting arm now refuses it, so BOTH spellings report the
+        # `cover`. Re-adding `matches` to the frozenset re-reds THIS row, because
+        # both recognising regexes are derived from it.
+        _matches_on_a_page = (
+            "<style>.video .frame video { object-fit: cover }\n"
+            "#video:matches(#video):fullscreen "
+            "{ object-fit: contain }</style><video id=\"video\"></video>")
+        assert _fullscreen_object_fit_declarations(_matches_on_a_page) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None)}, (
+            "`:matches()` is not a forgiving list (§16.1), so it must not be "
+            "blanked as a SATISFIED condition: a rule Chrome drops must not "
+            "certify the letterbox, and both spellings must report the inline "
+            f"`cover` — got "
+            f"{_fullscreen_object_fit_declarations(_matches_on_a_page)}.")
+        # ⛔ AND THE ESCAPE SIDE — THE OPPOSITE DIRECTION, AND THE BUG A
+        # BLANKET `"!" in prelude` SHIPPED (#15049 review 28, finding 1). An
+        # ESCAPED `!` is a VALID ident code point (css-syntax-3 §4.3.7), so the
+        # `<selector-list>` PARSES and the ENGINE KEEPS THE RULE — measured with
+        # Chromium at `62e5917a16`, `cssRules` n=1, serialised
+        # `[data-x="a!b"]:fullscreen, …`. Skipping it would swallow a rule that
+        # is a LATER COMPETITOR at equal specificity and wins, which certified
+        # `contain` over a live `cover`. So the arm must NOT skip a prelude whose
+        # only `!` is escaped. ⛔ THIS ROW IS THE ONE THAT DISCRIMINATES THE
+        # ESCAPE, and the mutant is `_is_raw_bang_at` — make it `return True` and
+        # it REDs, reporting `contain` instead of `cover`. (The loop's own parity
+        # check is the sole decider — there is no separate fast path to revert,
+        # since the raw-bang early return was removed to make the ESCAPE scan
+        # reachable — #15049 reviews 30/37.)
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen { object-fit: contain }\n"
+            "[data-x=a\\!b]:fullscreen, #video:fullscreen "
+            "{ object-fit: cover }\n")[":fullscreen"] == ("cover", None), (
+            "a prelude whose only `!` is ESCAPED is a VALID selector, so an "
+            "engine keeps the rule and it competes: over a base `contain` rule "
+            "the later `cover` WINS and the guard must report the crop, not "
+            "skip the rule and certify the letterbox.")
+        # ⛔ AND THE MARKUP EXEMPTION IS PER-`!`, NOT PER-PRELUDE (#15049 review
+        # 30, P1, MEASURED). Exempting the whole prelude whenever it contained a
+        # `<` disarmed the arm for a REAL raw `!` beside the markup, so both
+        # shapes below — DROPPED by Chrome (`cssRules` empty) — were credited. The
+        # doctype-only row further down is the one the exemption exists FOR, and
+        # it must stay credited.
+        for _markup_bang in (
+                "<!doctype html>#video:fullscreen!important "
+                "{ object-fit: contain }",
+                "<!-- #video:fullscreen!important { object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(_markup_bang) == {}, (
+                f"`{_markup_bang.split('{')[0].strip()}` carries BOTH markup and "
+                "a real raw `!`, and Chrome drops the rule — the markup "
+                "exemption must not disarm the arm for the `!` that is not "
+                "markup — got "
+                f"{_fullscreen_object_fit_declarations(_markup_bang)}.")
+        # ⛔ AN ESCAPED **ID** IS A DIFFERENT ELEMENT (#15049 review 30, P2,
+        # MEASURED): `#video\21:fullscreen` is `#video!`, which the hero never
+        # matches, so the rule is coverage for nothing — Chrome keeps the rule
+        # (n=1) but it does not apply. `_HERO_VIDEO_ID_RE` now refuses a
+        # backslash after `#video`, the same ident-continuation rule as
+        # `_names_spelling`.
+        _escaped_id = "#video\\21:fullscreen { object-fit: contain }"
+        assert _fullscreen_object_fit_declarations(_escaped_id) == {}, (
+            "an escaped `#video\\21` is the id `video!`, not the hero, so the "
+            "rule is not coverage — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_id)}.")
+        # ⛔ AND THE SAME ESCAPED ID INSIDE `:is()` — THE CREDITING PATH (#15049
+        # review 34, P3, MEASURED). `_names_hero_selector` decides whether an
+        # `:is()` argument is a condition the hero SATISFIES; it respelled
+        # `_HERO_VIDEO_ID_RE` without the backslash, so `:is(#video\21)` was
+        # blanked as satisfied, the residual read `#video`, and a rule that
+        # matches NOTHING (one element cannot have the id both `video` and
+        # `video!`) certified `contain` over the live crop. Chromium builds the
+        # rule (n=1) and it applies to no element, so the base `cover` wins.
+        # ⛔ THE MUTANT IS THE RESPELLED COPY ITSELF: restore
+        # `re.search(r"#video(?![\w-])", inner)` in `_names_hero_selector` and
+        # this row REDs while the `#video\21` row above stays GREEN — that split
+        # is what proves this row pins the SECOND code path, not the constant.
+        _escaped_id_in_is = (
+            "<style>.video .frame video { object-fit: cover }\n"
+            "#video:is(#video\\21):fullscreen "
+            "{ object-fit: contain }</style><video id=\"video\"></video>")
+        assert _fullscreen_object_fit_declarations(_escaped_id_in_is) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None)}, (
+            "an `:is(#video\\21)` argument names the id `video!`, which the "
+            "hero never matches — so it is a CONDITION, not a satisfied one, "
+            "and the dead `contain` rule must not be credited; both spellings "
+            "must report the inline `cover` — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_id_in_is)}.")
+        # ⛔ AND AN UNCLOSED SCOPE IS NOT A FORGIVING SCOPE (#15049 review 30,
+        # P3, MEASURED): with no closing `)`, the `{` is consumed inside an
+        # unclosed simple block, so Chrome builds NO rule at all — the `!` must
+        # stay fatal rather than be forgiven by a paren that never closes.
+        _unclosed_scope = (
+            "#video:is(:fullscreen!important { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(_unclosed_scope) == {}, (
+            "an unbalanced `(` means no engine parses the rule, so the `!` is "
+            "fatal — got "
+            f"{_fullscreen_object_fit_declarations(_unclosed_scope)}.")
+        # ⛔ AND THE ACCEPT SIDE: a `!` INSIDE A QUOTED ATTRIBUTE VALUE IS VALID
+        # CSS (it is a string token, not a delim token), so the PRELUDE must be
+        # RETAINED — the arm blanks strings first precisely so it refuses
+        # STRUCTURE, not text. Without this row a blanket `"!" in prelude` test
+        # would pass the loop above and silently drop a real rule. (The reader
+        # does not recognise an ATTRIBUTE-qualified prelude at all — measured,
+        # `[data-x="ab"]:fullscreen` with no `!` is equally uncredited — which
+        # is a SEPARATE, pre-existing limit, so the assertion is on the prelude
+        # the arm returns, and on the retained prelude it must not reject.)
+        _bang_in_string = (
+            '[data-x="a!b"]:fullscreen { object-fit: contain }')
+        assert [prelude for prelude, _body, _blocked in
+                _hero_video_rules(_bang_in_string)], (
+            "a `!` inside a quoted attribute value is a STRING token, so the "
+            "selector is not invalidated and the rule must be retained — got "
+            f"{_hero_video_rules(_bang_in_string)}.")
+        # ⛔ AND A DECLARATION'S `!important` IS NOT A PRELUDE (#15049 review 28):
+        # the arm reads PRELUDES, so the priority marker on the value must stay
+        # credited in BOTH spellings — spaced and not. Pinned here, because a
+        # comment claiming a pin is not a pin (`:18900` records the same lesson).
+        # ⛔ AND PINNED AGAINST A COMPETITOR, because the marker is otherwise
+        # INVISIBLE: `object-fit: contain!important` ALONE reads `contain`
+        # whether or not the reader sees the importance at all, so a reader that
+        # required whitespace before the `!` (css-syntax-3 §5.5.6 makes it
+        # optional) stayed green on all three spellings while a later plain
+        # `cover` beat the fix in a browser — measured: alone all three read
+        # `contain`; with the competitor below, `('contain', None)` today and
+        # `('cover', None)` under a space-requiring mutant.
+        for _decl_important in ("contain !important", "contain!important",
+                                "contain ! important"):
+            _decl_sheet = (
+                f"#video:fullscreen {{ object-fit: {_decl_important}; "
+                "object-fit: cover }")
+            assert _fullscreen_object_fit_declarations(_decl_sheet)[
+                ":fullscreen"] == ("contain", None), (
+                f"`object-fit: {_decl_important}` is a DECLARATION's priority "
+                "marker, not a prelude, so the arm must never see it and the "
+                "value must stay credited — and IMPORTANT, so it must out-rank "
+                "the later plain `cover` (a reader that missed the marker "
+                "would report `cover`, the inline crop) — got "
+                f"{_fullscreen_object_fit_declarations(_decl_sheet)}.")
         # ⛔ THE PRELUDE IS SCOPED TO THE SHEET, so markup and script text BEFORE
         # a `<style>` cannot invalidate a real rule (#15049 review 25, finding 2,
         # MEASURED — a regression this diff introduced). The un-scoped walk
@@ -19458,14 +20842,14 @@ class TestHeroVideoFullscreenLetterboxes:
             "a `:fullscreen` rule spelled inside an UNTERMINATED `<script>` "
             "body was read as coverage. Script data runs to EOF, so no browser "
             "parses that text as markup — the live sheet is the inline `cover` "
-            "and the crop ships. `_SCRIPT_CONTENT_SPAN_RE` must span to the end "
-            "of the document when the tag is never closed.")
+            "and the crop ships. A `<script>` region must run to the end "
+            "of the document when the tag is never closed (`_region_spans`).")
         assert _winning_fullscreen_bar_colour(unterminated, ":fullscreen") == (
             "#060b14", None), (
             "the bar colour was read out of an unterminated `<script>` body; "
             "that declaration is dead, so the inline `#060b14` paints.")
         # ⛔ AND THE SAME EOF LESSON FOR THE INERT CONTAINERS (#15049 review 26,
-        # finding 2, MEASURED). `_INERT_CONTENT_SPAN_RE` required the closing
+        # finding 2, MEASURED). The inert bucket required the closing
         # tag, so an UNCLOSED `<noscript>`/`<template>` left its tail to be read
         # as markup — while both are raw containers whose content runs to EOF
         # when never closed, so a browser never applies that rule. Measured:
@@ -19482,14 +20866,50 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"<{container}> was read as coverage. Its content runs to "
                     "EOF, so no browser applies that rule — the live sheet is "
                     "the inline `cover` and the crop ships. "
-                    "`_INERT_CONTENT_SPAN_RE` must span to the end of the "
-                    "document when the tag is never closed, exactly as "
-                    "`_SCRIPT_CONTENT_SPAN_RE` does.")
+                    "An inert region must run to the end of the document when its tag "
+                    "is never closed, exactly as a `<script>` region does "
+                    "(`_region_spans`, one pass).")
             assert _winning_fullscreen_bar_colour(
                 unclosed_container, ":fullscreen") == ("#060b14", None), (
                     f"the bar colour was read out of an unterminated "
                     f"<{container}>; that declaration is dead, so the inline "
                     "`#060b14` paints.")
+        # ⛔ THE REFUSALS ABOVE ARE NOT SELF-SUFFICIENT — THE INERT BUCKET NEEDS
+        # A MARKUP-FREE FIXTURE OF ITS OWN (#15115 review, MEASURED). Every
+        # parked fixture above spells its rule as `<noscript><style>…`, so the
+        # rule's PRELUDE carries `<` and `_MARKUP_IN_PRELUDE_RE` refuses it
+        # BEFORE the `inert` bucket is ever consulted. Measured on this PR's
+        # base (`origin/main` = `1889697e750e`): deleting the `brace`-in-`inert`
+        # check left this entire test GREEN before these fixtures existed
+        # (1 passed, 335 deselected), and REDs it with them in
+        # place (1 failed) — a mechanism presented as the live one with no
+        # assertion behind it, which is the exact class row 6 of #15115 claims
+        # to have closed. (A peer review reported the same deletion reds it on
+        # `main`; `main`'s file answers 336 passed under that mutant instead,
+        # because it holds none of these fixtures — and the `inert` bucket was
+        # the only refusal for a parked rule only BEFORE `_MARKUP_IN_PRELUDE_RE`
+        # landed, `9d3719b2d26`.) The fixtures below put an EMPTY BLOCK first,
+        # so the walk's prelude for the parked rule begins after its `}`
+        # (`"\n#video:fullscreen "`, no markup, no `;`), and only the inert
+        # bucket can refuse it.
+        for container in ("noscript", "template"):
+            markup_free_parked = f"{competitor}\n<{container}>x{{}}\n{live}"
+            assert _fullscreen_object_fit_declarations(markup_free_parked)[
+                ":fullscreen"] == ("cover", None), (
+                    f"a `:fullscreen` rule whose PRELUDE carries no markup, "
+                    f"parked inside an unclosed <{container}>, was read as "
+                    "coverage. The `inert` bucket must test the rule's `{` — "
+                    "not a position that lands outside the container — or a "
+                    "page whose only sheet is the crop certifies the letterbox.")
+        markup_free_in_script = (f"{competitor}\n"
+                                "<script>x{}\n" + live)
+        assert _fullscreen_object_fit_declarations(markup_free_in_script)[
+            ":fullscreen"] == ("cover", None), (
+                "a `:fullscreen` rule whose prelude carries no markup, spelled "
+                "inside an unclosed `<script>` body, was read as coverage — the "
+                "`script` spans must sit in the SAME `inert` bucket as "
+                "`<noscript>`/`<template>`, not only be skipped by the holder "
+                "reader.")
         # ⛔ …BUT THE EOF ARM MUST NOT REACH INTO A `<script>` BODY (#15049
         # review 27, finding 3, MEASURED). With `|\Z`, a bare `<template>` /
         # `<noscript>` MENTION in JavaScript opened an inert span to
@@ -20107,6 +21527,22 @@ class TestHeroVideoFullscreenLetterboxes:
                 "an UNDECLARED variable's fallback must resolve — refusing it "
                 "would be a false BLOCK on the ordinary `var(--x, <default>)` "
                 "spelling.")
+        # ⛔ AND THAT ACCEPT ARM MUST HOLD ON A PAGE WITH A CONDITIONAL AT-RULE
+        # (#15049 review 29, finding 2, MEASURED). The conditional-scope test ran
+        # `declarations[0]` before the emptiness check, so an EMPTY declaration
+        # list plus any `@media` on the page raised `IndexError` inside the
+        # reader — a test ERROR on the ordinary fallback spelling, which every
+        # shipped page can reach (they all carry `@media`).
+        with_media = ("@media (max-width: 700px) { .x { color: red } }\n"
+                      "#video:fullscreen { object-fit: var(--fit, contain) }\n"
+                      "#video:-webkit-full-screen { "
+                      "object-fit: var(--fit, contain) }")
+        assert _fullscreen_object_fit_declarations(with_media)[":fullscreen"] == (
+            "contain", None), (
+                "a page carrying an `@media` at-rule and an UNDECLARED `var()` "
+                "crashed or lost the fallback: the conditional-scope test must "
+                "short-circuit on an EMPTY declaration list rather than "
+                "index it.")
 
         # …and END TO END, on a real page: the same defect with the page's own
         # rules rewritten to `var()` and the custom property carrying U+00A0.
@@ -20362,7 +21798,7 @@ class TestHeroVideoFullscreenLetterboxes:
         r"""A `<script>`-shaped TOKEN in CSS text is not an element.
 
         ⛔ THE TAG SCANS ARE TOKEN-BLIND (#15049 review 28, finding 1,
-        MEASURED). `_SCRIPT_CONTENT_SPAN_RE` runs over the raw page, so a
+        MEASURED). The tag scan read the raw page, so a
         `<script>` spelled inside a CSS STRING — text to the browser, an element
         to a regex — opened a script span that, with the `\Z` arm, ran to
         end-of-document:
@@ -20375,8 +21811,14 @@ class TestHeroVideoFullscreenLetterboxes:
         certified. The same string placed BEFORE the only sheet swallowed the
         real sheet instead, REDding a correct page — the over-block mirror — and
         `<title>use <template></title>` did the same to the inert scan. Raw-text
-        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are blanked before
-        the tag scans, so both directions are read correctly.
+        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are established by
+        `_region_spans`' single left-to-right text-region pass — an opener found
+        inside one is not a tag — so both directions are read correctly. (The
+        previous mechanism blanked those contents with `_tag_scannable` before
+        two independent tag scans; the #15049 region pass (`9d3719b2d26`,
+        #15115) deleted it — not this PR, whose diff removes no such helper —
+        and this sentence names the pass that replaced it so a maintainer does
+        not go looking for a blanking step that no longer exists.)
         """
         css_text = (
             "<style>\n"
@@ -20413,6 +21855,199 @@ class TestHeroVideoFullscreenLetterboxes:
                 "a `<template>`-shaped token inside `<title>` is RCDATA, not an "
                 "element, but it opened an inert span and hid the real sheet — "
                 "a correct page REDded.")
+
+        # …and the OTHER direction of the same root: a `<style>`-shaped token inside a
+        # `<script>` body is text too (#15049 review 29, finding 1, MEASURED).
+        # Blanking the two shapes independently let the fake raw-text region run
+        # over the REAL `</script>` and every live tag after it, so the script
+        # span swallowed the tail and the LATER sheet saying `cover` was never
+        # enumerated — `contain` certified over a cropping page.
+        style_in_js = (
+            "<style>#video:fullscreen { object-fit: contain } "
+            "#video:-webkit-full-screen { object-fit: contain }</style>\n"
+            '<script>var s = "<style>";</script>\n'
+            "<style>#video:fullscreen { object-fit: cover } "
+            "#video:-webkit-full-screen { object-fit: cover }</style>")
+        assert _fullscreen_object_fit_declarations(style_in_js)[":fullscreen"] == (
+            "cover", None), (
+                "a `<style>`-shaped string inside a `<script>` body was read as a "
+                "SHEET whose content ran to the next real `</style>`, so the real "
+                "sheet after it was never enumerated and its winning `cover` was "
+                "invisible. Both tag shapes must be resolved in ONE pass: an "
+                "opener inside an established text region is not a tag.")
+        assert len(_style_elements_holding_hero_fullscreen(style_in_js)) == 2, (
+            "the HOLDER reader enumerated "
+            f"{_style_elements_holding_hero_fullscreen(style_in_js)!r} — a real "
+            "sheet was lost (or a JS string was counted as one) when a "
+            "`<style>` token sits inside a script body.")
+        # ⛔ AN UNCLOSED `<style>` STILL HAS A HOLDER (#15049 review 31, finding 2,
+        # MEASURED). The holder reader re-read each opener with
+        # `_STYLE_ELEMENT_RE.match`, which needs a `</style>` — so an unclosed
+        # sheet, which the region pass correctly runs to EOF, matched `None` and
+        # the holder was DROPPED silently behind a false
+        # "the opener is known to be here" comment. The attributes now come from
+        # the region's own bounds, which cannot be None.
+        unclosed_sheet = (
+            "<style>#video:fullscreen { object-fit: contain } "
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _style_elements_holding_hero_fullscreen(unclosed_sheet) == [""], (
+            "an UNCLOSED `<style>` produced "
+            f"{_style_elements_holding_hero_fullscreen(unclosed_sheet)!r} — the "
+            "holder was silently dropped, so the row would report coverage it "
+            "could not confirm a live sheet for.")
+        # ⛔ AND A SOLIDUS OR `=` GLUED TO THE TAG NAME STILL CARRIES ITS
+        # ATTRIBUTES (#15049 review 32, finding 1, MEASURED). HTML ends the tag
+        # name at `/` and `>` as well as at whitespace, so `<style/media="print">`
+        # is a real style element with `media="print"` and `<style=media="print">`
+        # is an UNKNOWN element with no sheet at all — both are DEAD for a screen
+        # visitor, and both were certified GREEN when the attribute list was
+        # sliced on Python whitespace: the whole `style/media="print"` became the
+        # "name" and the attributes came back EMPTY.
+        live_rule = "#video:fullscreen { object-fit: contain }"
+        for opener, expected in (
+                ('<style/media="print">', "print"),
+                ('<style=media="print">', "print"),
+                ('<style/type="text/plain">', "type=text/plain")):
+            page_text = opener + live_rule + "</style>"
+            conditional = _conditional_hero_style_holder(page_text)
+            assert conditional is not None and expected in conditional[1], (
+                f"`{opener}` holding the fix was read as an UNCONDITIONAL sheet "
+                f"({conditional!r}): the tag name must end at `/` and `=`, not "
+                "only at whitespace, or the `media`/`type` condition disappears "
+                "and a dead sheet is certified as coverage.")
+        # ⛔ AND THE BOUNDS THEMSELVES ARE PINNED (#15049 review 36, finding
+        # 1). TWO of the three cases above cannot be reddened by reverting the
+        # fix that guards them: `_ATTR_TOKEN_RE`'s name class excludes `/`, so
+        # the MUTANT's `style/media="print"` still tokenises as
+        # `[('style', None), ('media', '"print"')]` and the row stays GREEN —
+        # only the `=` case is live. The `attrs` slice is the mechanism, so
+        # assert the slice rather than two downstream-tolerant end results.
+        assert _style_elements_holding_hero_fullscreen(
+            '<style/media="print">' + live_rule + "</style>") == [
+                '/media="print"'], (
+            "the attributes must be the opener's text BETWEEN the tag name and "
+            "its `>` — `/media=\"print\"` for this opener. A revert to "
+            "`opener[1:].split(None, 1)[0]` yields `style/media=\"print\"`, "
+            "which the tag tokenizer still happens to recover, so the "
+            "behavioural rows above cannot see that revert.")
+
+    def test_a_text_region_closes_only_where_the_tokenizer_closes_it(self):
+        r"""The closer is HTML's end-tag shape, not `<name` + `\s*` + `>`.
+
+        ⛔ TWO DIVERGENCES FROM THE TOKENIZER, IN OPPOSITE DIRECTIONS (#15049
+        review 36, finding 3, MEASURED). The closer used to be
+        `rf"</{name}\s*>"`, so:
+
+        * **`</style/>` and `</style x>` did not close at all.** WHATWG HTML
+          §13.2.5: `end-tag-with-trailing-solidus` — a `/` right before `>` —
+          is *"treated as a regular end tag"*, and `end-tag-with-attributes`
+          is an end tag whose attributes *"are ignored"*. A browser closes the
+          element there; this reader ran the region on to the NEXT `</style>`
+          (or to EOF), reading the markup between them as the sheet's CSS.
+        * **`</style\u00a0>` DID close, and that is the fail-open direction.**
+          `\s` is PYTHON's whitespace set, which includes U+00A0; HTML's is
+          TAB/LF/FF/CR/SPACE only, so `</style\u00a0>` is not an end tag at all
+          (the tag NAME becomes `style\u00a0`, which is not `style`) and the
+          region continues. Ending it early turns the tail into markup, where a
+          `<style>` token becomes a sheet the browser never applies. The module
+          states this rule three times elsewhere (`_NON_CSS_SPACE_RE`,
+          `_CSS_WS_RE`, "`\s` IS PYTHON'S, AND IT IS NOT CSS'S"), so a reader
+          is entitled to expect it from the closer too.
+
+        Asserted on the SPANS, because the spans are where both divergences
+        live — the downstream arms (the markup-prelude refusal, the inert
+        bucket) can mask the difference in a full-page answer.
+        """
+        assert [tag for tag, *_ in
+                _region_spans("<style>a{}</style/><style>b{}</style>")] == [
+                    "style", "style"], (
+            "`</style/>` — an end tag carrying a trailing solidus, which HTML "
+            "treats as a REGULAR end tag — did not close the region, so the "
+            "sheet after it was read as CSS text and never enumerated.")
+        assert [tag for tag, *_ in
+                _region_spans("<style>a{}</style x><style>b{}</style>")] == [
+                    "style", "style"], (
+            "`</style x>` — an end tag carrying attributes, which HTML parses "
+            "as an end tag with the attributes ignored — did not close the "
+            "region.")
+        assert [tag for tag, *_ in _region_spans(
+            "<style>a{}</style\u00a0><style>b{}</style>")] == ["style"], (
+                "`</style\\u00a0>` closed the region because the predicate used "
+                "Python's `\\s`; HTML whitespace is TAB/LF/FF/CR/SPACE, so that "
+                "is not an end tag and everything after it is still CSS text. "
+                "Ending the region early reads the tail as MARKUP, where a "
+                "`<style>` token becomes a sheet the browser never applies.")
+
+    def test_a_quoted_attribute_does_not_move_the_sheet_window(self):
+        r"""A `>` inside a quoted attribute must not start the sheet's content.
+
+        ⛔ THE OPENER'S END IS QUOTE-AWARE (#15049 review 30, finding 1,
+        MEASURED — a regression of the region pass itself). `[^>]*>` stops at a
+        `>` inside a quoted attribute, so `<style data-note="a > b">` put the
+        sheet's content start INSIDE the tag and glued the tail `b">` onto the
+        first prelude. `b` then scores as a TYPE selector `(1, 1, 1)`, which
+        OUT-SPECIFIES the page's later real `#video:fullscreen` — `(1, 1, 0)` —
+        so the reader credited the EARLIER `contain` while the browser applies
+        the later `cover`: the crop ships with the row GREEN. A `;` in that
+        tail dropped the first rule instead (the over-block mirror).
+        """
+        page = (
+            '<!doctype html><html><head><title>t</title>\n'
+            '<style data-note="a > b">\n'
+            '#video:fullscreen { object-fit: contain; background: #000 }\n'
+            '#video:-webkit-full-screen { object-fit: contain; '
+            'background: #000 }\n'
+            '.beats { color: red }\n'
+            '#video:fullscreen { object-fit: cover }\n'
+            '</style>\n'
+            '</head><body><div class="frame">'
+            '<video id="video" playsinline></video></div></body></html>')
+        assert _fullscreen_object_fit_declarations(page)[":fullscreen"] == (
+            "cover", None), (
+                "a `>` inside a quoted `<style>` attribute moved the sheet's "
+                "content window into the tag, so the attribute tail was read as "
+                "part of the first prelude and out-specified the page's later "
+                "real `cover` — the EARLIER `contain` was certified over the "
+                "crop. The opener's end must be quote-aware.")
+        mirror = (
+            '<!doctype html><html><head><style data-note="a > b;c">\n'
+            '#video:fullscreen { object-fit: contain; background: #000 }\n'
+            '#video:-webkit-full-screen { object-fit: contain; '
+            'background: #000 }\n'
+            '</style></head><body><video id="video"></video></body></html>')
+        assert _fullscreen_object_fit_declarations(mirror)[":fullscreen"] == (
+            "contain", None), (
+                "the over-block mirror: a `;` in the quoted attribute dropped "
+                "the sheet's first rule, so a correct page REDded.")
+
+    def test_a_prelude_carrying_markup_is_not_a_selector(self):
+        r"""A prelude with a `<` in it is not a selector, and must not rank.
+
+        ⛔ A MARKUP-CARRYING PRELUDE OUT-SPECIFIED THE LIVE RULE (#15049 review
+        33, finding 1, MEASURED). With an UNCLOSED `<style>` — a truncated
+        deploy — the tail is that sheet's CSS, and `<noscript><style>` inside it
+        is an invalid selector-list an engine drops WHOLE (the repo's own
+        recorded standard). `_css_specificity` nevertheless counts `noscript`
+        and `style` as TYPE selectors, so the phantom ranked `(1, 1, 2)` against
+        the page's live `#video:fullscreen` `(1, 1, 0)` and beat it: `contain`
+        was certified while Chrome computes `cover` — the row PASSED end to end
+        over the live crop. The `;` and raw-`!` arms beside it are the same
+        family; #15096's own doctrine states the rule this pins.
+        """
+        live = ("#video:fullscreen{object-fit:cover;background:#000}"
+                "#video:-webkit-full-screen{object-fit:cover;background:#000}")
+        phantom = ("#video:fullscreen{object-fit:contain;background:#000}"
+                   "#video:-webkit-full-screen{object-fit:contain;background:#000}")
+        page = ("<style>" + live + "<noscript><style>" + phantom
+                + '</video></div>\n<div class="frame">'
+                '<video id="video" playsinline></video></div>')
+        assert _fullscreen_object_fit_declarations(page)[":fullscreen"] == (
+            "cover", None), (
+                "a `<noscript><style>`-prefixed phantom rule was CREDITED as "
+                "coverage and out-specified the page's live `cover`. Every "
+                "engine drops that rule (an invalid selector-list), so the crop "
+                "ships while the guard reports the letterbox. A prelude that "
+                "still carries markup is not a selector.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
@@ -21145,6 +22780,15 @@ class TestHeroVideoFullscreenLetterboxes:
         assert _has_only_fullscreen_state(":is(#video):fullscreen",
                                          hero_tag=_tag), (
             "`:is(#video)` is a positive condition the hero satisfies.")
+        #   * And the ESCAPED id in the same position is a real CONDITION
+        #     (#15049 review 34, P3): `#video\21` is the ident `video!`, so no
+        #     element is both `#video` and `#video!`. Respelling the id boundary
+        #     here without the backslash treated it as satisfied and credited a
+        #     rule that matches nothing.
+        assert not _has_only_fullscreen_state(":is(#video\\21):fullscreen",
+                                             hero_tag=_tag), (
+            "`:is(#video\\21)` names the id `video!`, which the hero never "
+            "matches — it is a condition, not a satisfied one.")
         assert not _has_only_fullscreen_state("#video[data-x]:fullscreen",
                                              hero_tag=_tag), (
             "an attribute the hero does NOT carry is a real condition — that "
@@ -26572,8 +28216,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # LITERAL HERE — a loop over `_VALUE_LONG` ITSELF cannot detect a deletion,
         # because deleting an entry removes it from the loop the witness iterates:
         # the witness shrinks with the thing it watches. Measured, review round
-        # 23: the first cut of this witness iterated the set and stayed `12
-        # passed` with `--data` deleted. That matters because the direction of the
+        # 23: the first cut of this witness iterated the set and stayed GREEN with
+        # `--data` deleted. Deliberately no count — one written here had already
+        # drifted. That matters because the direction of the
         # loss is the UNSAFE one: an unlisted option is walked as a BOOLEAN, its
         # value becomes a URL position, and `"$PRODUCT_PAGE_URL" --data
         # "$CANONICAL_PRODUCT_URL"` is then SELECTED as the product-page read — a
@@ -26622,6 +28267,54 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             assert "NAMES the canonical URL" in refused, (
                 f"`{flag}` is listed in `_VALUE_LONG` as VALUE-TAKING, but its "
                 "value was not walked past: the canonical URL was taken as a "
+                "positional URL argument and the line was SELECTED over a body "
+                "that fetches a different page — the UNSAFE direction this "
+                f"lexicon exists to prevent: {refused!r}")
+
+        # ⛔ AND THE SHORT LEXICON GETS THE SAME LITERAL INVENTORY, ONE LETTER AT A
+        # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
+        # direction, but a letter with no case of its own was invisible to the
+        # class (`E` is listed twice in the string; an earlier round pinned `D`
+        # alone). No count here either — one written in this spot had already
+        # drifted. Measured, review round 24: deleting `H`, `E`, `d`,
+        # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
+        # `y`, `o` or `w` EACH left the class GREEN, and the loss is not
+        # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
+        # "$CANONICAL_PRODUCT_URL" "$PRODUCT_PAGE_URL"')` returns BOTH words, so
+        # a line that sends the reference as a header and fetches a DIFFERENT page
+        # is SELECTED as the product-page read and every drive grades the wrong
+        # line green. The neighbouring `-H` case does not cover it: its value is
+        # `Referer: $CANONICAL_PRODUCT_URL`, which is refused with or without `H`.
+        # The literal string is written out here for the same reason the long
+        # inventory is: a loop over `_VALUE_SHORT` shrinks with the set it watches.
+        value_short_inventory = "oweEHdXmAbcuxTFEKUrzYytDCQP"
+        short_missing = sorted(set(value_short_inventory) - set(self._VALUE_SHORT))
+        assert not short_missing, (
+            f"`_VALUE_SHORT` no longer lists {short_missing} as VALUE-TAKING. The "
+            "walk then treats the letter as a BOOLEAN, its value becomes a "
+            "positional URL, and a body fetching a DIFFERENT page can be "
+            "SELECTED as the product-page read — the UNSAFE direction this "
+            "lexicon exists to prevent. The inventory is literal above because a "
+            "loop over the set cannot detect a deletion from the set")
+        # No local void-witness assert here on purpose: the variant loop above
+        # already refuses a body whose status read has stopped carrying
+        # `"$CANONICAL_PRODUCT_URL"` (`the {label} variant changed nothing`), so a
+        # second copy in this loop could never be the row that reds — dead weight
+        # that reads as coverage. Measured, review cycle 4: rewriting the
+        # workflow's status read to `"${CANONICAL_PRODUCT_URL}"` reds the variant
+        # loop, long before this loop is reached.
+        for letter in sorted(set(value_short_inventory)):
+            body_letter = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"',
+                f'"$PRODUCT_PAGE_URL" -{letter} "$CANONICAL_PRODUCT_URL"'))
+            refused = ""
+            try:
+                self._status_read_span(body_letter)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"`-{letter}` is listed in `_VALUE_SHORT` as VALUE-TAKING, but "
+                "its value was not walked past: the canonical URL was taken as a "
                 "positional URL argument and the line was SELECTED over a body "
                 "that fetches a different page — the UNSAFE direction this "
                 f"lexicon exists to prevent: {refused!r}")
@@ -29299,11 +30992,12 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         `deploy`'s 1500s cap and on the measured 714s-offset park would fire AFTER it; and its
         polarity is RED where the job cap's is non-red `cancelled`. So a step bound buys minutes, not
         a different outcome. An earlier draft of THIS change did set it at 15 — 1.17x a healthy save
-        — and it was withdrawn. `test_any_step_level_bound_clears_the_house_margin` pins that: a
-        value below the margin reds, and the arithmetic has to be redone rather than rediscovered.
+        — and it was withdrawn. `test_every_step_level_bound_is_graded_and_a_cache_save_clears_the_margin`
+        pins that: a value below the margin reds, and the arithmetic has to be redone rather than
+        rediscovered.
         (An earlier revision of this class ALSO claimed the bound "cannot end a park earlier" — false
         for the median shape; deleted, #15069 review round 6, second reviewer.)
-        This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
+        This repo's own measurement (`python-ci.yml:1160`) — "`actions/cache` saves in a POST step
         charged against this job's `timeout-minutes` … with no timeout of its own" — is the
         JOB-clock half, and its tail is true of a `uses:` step that declares none, which is what
         that line was describing. The sibling pin for that half is
@@ -29318,10 +31012,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         is still INCOMPLETE — measured on that run, while the deploy job was parked `jobs` came back
         as `deploy, deploy-dashboard` and neither verify job existed; the moment it concluded, both
         were created 2 seconds later and both passed. So an unbounded park withholds BOTH
-        production-verification gates, silently, until GitHub's 360-minute default kills the job.
+        production-verification JOBS, silently, until GitHub's 360-minute default kills the job —
+        one of which is a gate (`verify-legal`) and one a warn-only signal (`verify-blog`,
+        `continue-on-error: true`). "Both gates" is the overstatement this line carried until the
+        post-merge review checked it against the same file; the bound still restores both JOBS.
 
-    With the bound the job concludes at a known deadline and `always()` runs the two gates against
-    live production — a verdict instead of silence. That is the whole claim this class grades; it is
+    With the bound the job concludes at a known deadline and `always()` runs the two jobs that
+    `always()` releases — one GATE (`verify-legal`) and one warn-only SIGNAL (`verify-blog`) — against
+    live production. "A verdict instead of silence" is true of the gate only: a `continue-on-error:
+    true` job produces a red job, not a verdict, which is the distinction the paragraph above draws
+    and this sentence used to blur (#15106 review, P3). That is the whole claim this class grades; it is
     a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063),
     and it does not make the park visible as a FAILURE: a job killed at its cap concludes
     `cancelled`, which this repo's polarity rules treat as non-red.*
@@ -29370,8 +31070,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
     TIMED_JOBS = ("deploy", "deploy-dashboard")
 
+    #: The jobs whose cap must also cover the POST-STEP term — see the composition assertion in
+    #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting`. A tuple rather than an inline
+    #: comparison, so a third bounded job is a deliberate omission from a NAMED place instead of an
+    #: inheritance by default (#15106 review).
+    POST_STEP_TERM_JOBS = ("deploy",)
+
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
-    #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
+    #: than an oversight: `verify-legal` (a GATE) and `verify-blog` (`continue-on-error: true` — "a
+    #: signal, not a gate", the phrase recorded in the `deploy` job's IndexNow comment, NOT in
+    #: `verify-blog`'s own comment, which says "warn-only — the deploy is already live") are the LAST
     #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
     #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml`'s
     #: workflow-scoped `concurrency:` block puts every job of the run in `deploy-pages`, so a park
@@ -29518,12 +31226,155 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: the same treatment, and an assertion is how a dict gets it in one place.
     MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
-    def test_any_step_level_bound_clears_the_house_margin(self) -> None:
-        """No step bound is shipped, and any that is added later must clear the house margin.
+    #: The longest measured HEALTHY cache save, in seconds: 12m48s / 768s on run 37348573400 (run and
+    #: job both `success`). It is the POST-phase term the joint constraint above cannot see, because
+    #: `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window (it ends where the post steps begin).
+    #: The joint pin composes it explicitly rather than leaving it to prose — see
+    #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting` (#15069 post-merge review).
+    MEASURED_MAX_POST_SAVE_SECONDS: ClassVar[int] = 768
+
+    #: Actions whose POST phase is a CACHE SAVE — the tail this class exists to bound — so a
+    #: `timeout-minutes` on that step covers a measured 768s and must clear the house margin. Only a
+    #: `with: cache:` turns one on: without it the post phase saves nothing, so a small bound there
+    #: races nothing (measured on BOTH jobs' `actions/setup-python`, which declare no cache).
+    CACHE_SAVING_ACTIONS = ("actions/setup-node", "actions/setup-python")
+
+    #: Actions whose POST phase is trivial (credential cleanup): a bound on the step is graded for
+    #: SHAPE only. ⛔ CLOSED ON PURPOSE, because the set it replaces was not: the previous revision
+    #: filtered on `actions/setup-node` alone, so a bound on any OTHER step was INVISIBLE — measured
+    #: (#15069 post-merge review) `actions/checkout@v4` with `timeout-minutes: 5` and
+    #: `actions/setup-python@v5` with `5` both passed all 8 pins, although this pin's own name
+    #: promised "ANY step level bound". A bounded step on an action in NEITHER tuple FAILS, so a new
+    #: step has to be decided about instead of silently inheriting the blind spot.
+    TRIVIAL_POST_ACTIONS = ("actions/checkout",)
+
+    #: The repo's 1.5x house margin over the longest measured healthy cache save, in minutes:
+    #: 768s x 1.5 = 1152s -> 20. Stated as a LITERAL inside the assertion rather than as a class
+    #: constant: the class docstring records that a constant here is a one-line revert for whoever
+    #: wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
+    #: `timeout-minutes: 5` left both tests green), and a later revision of THIS pin reintroduced the
+    #: constant form (#15069 review round 2, measured: `CACHE_SAVE_MARGIN_MINUTES = 16` was GREEN).
+
+    #: The same value as `MEASURED_MAX_POST_SAVE_SECONDS`, pinned so lowering the constant that the
+    #: composition assertion SUBTRACTS cannot silently disable it (#15069 review round 2, measured:
+    #: setting it to 0 left all 10 pins GREEN). The class already records this vector for
+    #: `MEASURED_REAL_WORK_SECONDS`; a second subtracted figure needed its own.
+    MEASURED_MAX_POST_SAVE_PINNED: ClassVar[int] = 768
+
+    @staticmethod
+    def _step_saves_a_cache(step: dict) -> bool:
+        """True when this step's action really saves a cache (`with: cache: …`)."""
+        with_block = step.get("with")
+        if not isinstance(with_block, dict):
+            return False
+        return bool(with_block.get("cache"))
+
+    @classmethod
+    def _grade_step_bounds(cls, jobs: dict) -> None:
+        """Grade EVERY step-level bound in EVERY job; no step is invisible.
+
+        ⛔ EVERY JOB, not just `TIMED_JOBS` (#15106 review, P2): the first revision looped the two
+        bounded jobs, so a `timeout-minutes` on a step of `verify-legal`/`verify-blog` was INVISIBLE —
+        and an ungraded bound is not a safe one: `timeout-minutes: 1` on `verify-legal`'s checkout
+        step left all pins GREEN, while in the workflow that same value kills a healthy CHECKOUT on
+        a GATE job. That is this PR's defect 1 one scope out — a false PASS in the pin, whose
+        runtime consequence is a false RED. ⛔ A killed STEP fails its job (RED); the non-red
+        `cancelled` belongs to a capped JOB and not to a step, which is this class's own polarity at
+        `:29640` and the workflow's at `deploy-pages.yml:77` — an earlier revision of this paragraph
+        said the opposite, and that inversion is corrected here (#15106 review round 4). This
+        class's job-level sibling (`test_the_jobs_declared_unbounded…`) already closes the same hole
+        for the JOB.
+
+        Split out of the test so the closure and both directions can be exercised with synthetic
+        workflows (`test_the_step_bound_grades_are_closed…`): a structural pin that can only read the
+        real file cannot prove it would catch an edit the real file does not contain yet.
+        """
+        for job_name, job in jobs.items():
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            steps = job.get("steps")
+            # ⛔ A `jobs.<id>.uses:` REUSABLE-WORKFLOW JOB HAS NO STEPS (#15106 review
+            # round 9, P2). It is valid YAML and it is what the sibling classification pin
+            # tells an author to do with a new job ("decide about it") — so without this
+            # the demanded remedy led straight into "steps is not a list" with no way to
+            # satisfy it. Its bound lives at the JOB level, which this function does not
+            # grade; there is nothing here to bound.
+            if steps is None and job.get("uses"):
+                continue
+            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
+            for index, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    continue
+                bound = step.get("timeout-minutes")
+                if bound is None:
+                    continue
+                uses = str(step.get("uses", ""))
+                label = f"`jobs.{job_name}.steps[{index}]`" + (f" (`{uses}`)" if uses else "")
+                assert isinstance(bound, int) and not isinstance(bound, bool), (
+                    f"{label} carries a non-int `timeout-minutes` ({bound!r}) — YAML yields the "
+                    "STRING `\"20\"`, the float `20.0` and `20s` from plausible typos, and a step "
+                    "bound covers the action's main AND post phase")
+                # ⛔ EVERY bounded step has a FLOOR, including one whose post phase is trivial: a
+                # bound below the work it wraps deletes the job's remaining steps and concludes
+                # `cancelled` (non-red) — the failure this whole class exists to prevent, reached one
+                # level down. The floor is 5, derived from the MEASURED 3m12s / 192s checkout
+                # (192s x the 1.5x house margin = 288s -> 5). It is a floor for the CLASS, not a
+                # measurement of the particular step, and the message says exactly that: an earlier
+                # wording claimed "the measured work it wraps" for every step, including `echo hi`
+                # (#15106 review). Measured before it existed: `timeout-minutes: 1` on
+                # `actions/checkout` passed all 10 pins while killing every healthy deploy.
+                assert bound >= 5, (
+                    f"{label} is bounded at {bound} minutes, below this class's FLOOR of 5 minutes — "
+                    "derived from the measured 3m12s / 192s checkout on the stalled run this class is "
+                    "built on (192s x the 1.5x house margin = 288s -> 5). A bound tighter than the "
+                    "work it wraps kills that step on a healthy run, and a killed STEP fails its job "
+                    "(RED — the non-red `cancelled` is the JOB cap's polarity, not a step's: `:29640`, "
+                    "`deploy-pages.yml:77`), so the cost is a false RED on a healthy deploy. The steps "
+                    "after it are NOT lost either: THREE of the four `Post-deploy` gates carry "
+                    "`if: always()` (`deploy-pages.yml:636`, `:759`, `:893`) and still run. The "
+                    "fourth, the sign-in probe at `:468`, carries NO `if:` and IS skipped once the "
+                    "job has failed — so the sentence above it would have overstated by exactly that "
+                    "gate (#15106 review round 8, P2). (#15106 review round 4: "
+                    "an earlier revision said this step concluded `cancelled` and silenced every step "
+                    "after it — both halves were the inverse of what the workflow records)")
+                if not uses:
+                    # A `run:` step has NO post phase, so a bound on it is a tightening and there is
+                    # no action to classify. Graded for shape above; nothing further to say. (Before
+                    # this branch, `uses == ""` matched no tuple, so every `run:` bound reded with a
+                    # remedy — "add it to `CACHE_SAVING_ACTIONS`" — that cannot be followed.)
+                    continue
+                caches = next((a for a in cls.CACHE_SAVING_ACTIONS if uses.startswith(a)), None)
+                if caches is not None and cls._step_saves_a_cache(step):
+                    assert bound >= 20, (
+                        f"{label} is bounded at {bound} minutes over a CACHE SAVE. A post step "
+                        "DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
+                        "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way "
+                        "is legitimate — but the value must clear this step's recorded HEALTHY "
+                        "saves, which reach 12m48s / 768s (run 37348573400, run and job both "
+                        "`success`), by this repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 "
+                        "min. The 15 withdrawn on #15069 left only 132s of headroom on that run, "
+                        "not a kill — the margin, not the kill, is the objection. Also redo the "
+                        "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the "
+                        "job (measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+                    continue
+                known = cls.CACHE_SAVING_ACTIONS + cls.TRIVIAL_POST_ACTIONS
+                assert any(uses.startswith(a) for a in known), (
+                    f"{label} carries `timeout-minutes: {bound}` and this pin does not know "
+                    "whether that action's POST phase has a slow tail. Classify it: add it to "
+                    "`CACHE_SAVING_ACTIONS` if its post phase saves a cache (then the house-margin "
+                    "floor applies), or to `TRIVIAL_POST_ACTIONS` if the post phase is credential "
+                    "cleanup only. Do not widen the skip — an unclassified action is exactly the "
+                    "blind spot this pin had before #15069's post-merge review")
+
+    def test_every_step_level_bound_is_graded_and_a_cache_save_clears_the_margin(self) -> None:
+        """EVERY step bound is graded, and one over a cache save must clear the house margin.
 
         ⛔ The NAME says what this asserts (#15069 review round 6, second reviewer): an earlier
         version forbade every value, and a later one was renamed to admit `>= 20` while still being
-        called "no bound is set" — which would have misstated its own guarantee.
+        called "no bound is set" — which would have misstated its own guarantee. The name then
+        OVERSTATED a third time, in the other direction (#15069 POST-MERGE review, measured): it
+        said "any step level bound" while the body filtered on `actions/setup-node`, so a bound on
+        `actions/checkout` or `actions/setup-python` was invisible. The fix is in the shape, not the
+        wording — every bound is now graded — and the name was corrected to match the code.
 
         A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
         phase (the npm-cache save), so the obvious move is to bound the step instead of the job.
@@ -29546,48 +31397,219 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         the cap — against healthy saves of 574s and 499s. So the assertion below is a FLOOR: it
         admits a measured house-margin value on the dashboard and reds only a value below the margin,
         such as the 15 withdrawn here.
+
+        ⛔ THE FLOOR IS NOT APPLIED TO A STEP THAT SAVES NO CACHE. `actions/setup-python@v5` on
+        both jobs declares `python-version` and no `cache:`, so its post phase saves nothing and a
+        small bound there races no 768s tail — a blanket floor would be a false RED of its own. What
+        is graded universally is that the bound EXISTS AND IS VISIBLE, which is the half the previous
+        revision got wrong in the silent direction.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        for job_name in self.TIMED_JOBS:
-            job = jobs[job_name]
-            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
-            steps = job.get("steps")
-            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
-            for step in steps:
-                if not isinstance(step, dict):
-                    continue
-                if not str(step.get("uses", "")).startswith("actions/setup-node"):
-                    continue
-                bound = step.get("timeout-minutes")
-                if bound is None:
-                    continue
-                assert isinstance(bound, int) and not isinstance(bound, bool), (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step carries a non-int "
-                    f"`timeout-minutes` ({bound!r})")
-                assert bound >= 20, (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes. A "
-                    "post step DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
-                    "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way is "
-                    "legitimate — but the value must clear this step's recorded HEALTHY saves, which "
-                    "reach 12m48s / 768s (run 37348573400, run and job both `success`), by this "
-                    "repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 min. The 15 this PR withdrew "
-                    "left only 132s of headroom on that run, not a kill. Also redo the "
-                    "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the job "
-                    "(measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+        self._grade_step_bounds(jobs)
+
+    def test_the_step_bound_grades_are_closed_and_not_keyed_on_one_action(self) -> None:
+        """Synthetic workflows for the classes the post-merge review measured as a false PASS.
+
+        The structural pin above can only read the REAL workflow, so it cannot prove it would catch
+        an edit that file does not contain yet. These rows are that proof, one per class:
+
+          * a bound on `actions/checkout@v4` is GRADED (it was invisible: `8 passed` at every value);
+          * a bound on a cache-saving `actions/setup-node` below the margin REDS (the 15 withdrawn);
+          * the margin does NOT apply to a setup action that saves no cache (false RED guard);
+          * a non-int and an UNCLASSIFIED action each RED (closure), and so does a value below the
+            class FLOOR — `0` and `1` both, with a `0` row so the claim rests on an artifact and not
+            only on the branch (#15106 review, P3);
+          * a bound on a job OUTSIDE `TIMED_JOBS` is GRADED, and a third job with no bound is GREEN
+            — the two rows that keep `_grade_step_bounds` walking `jobs.items()` (#15106 review).
+        """
+
+        def jobs_with(*steps: dict) -> dict:
+            return {
+                "deploy": {"steps": list(steps)},
+                "deploy-dashboard": {"steps": []},
+            }
+
+        checkout = {"uses": "actions/checkout@v4"}
+        node_cached = {"uses": "actions/setup-node@v4", "with": {"cache": "npm"}}
+        node_uncached = {"uses": "actions/setup-node@v4", "with": {"node-version": "22"}}
+        python_uncached = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.12"}}
+        run_step = {"name": "a shell step", "run": "echo hi"}
+
+        # BOUNDS THAT MUST PASS — graded, and inside the floor/margin where those apply.
+        self._grade_step_bounds(jobs_with(checkout, node_cached, python_uncached))
+        self._grade_step_bounds(jobs_with({**checkout, "timeout-minutes": 5}))
+        self._grade_step_bounds(jobs_with({**node_cached, "timeout-minutes": 20}))
+        self._grade_step_bounds(jobs_with({**node_uncached, "timeout-minutes": 5}))
+        self._grade_step_bounds(jobs_with({**python_uncached, "timeout-minutes": 5}))
+        # A `run:` step has NO post phase: bounding one is a tightening, and the remedy must not be a
+        # classification the step has no action to satisfy (#15069 review round 2).
+        self._grade_step_bounds(jobs_with({**run_step, "timeout-minutes": 20}))
+        # ⛔ AND THE SCOPE IS EVERY JOB, not just the two timed ones (#15106 review, P2). A third job
+        # carrying no bound is GREEN, which is the direction that must not over-block. Without the
+        # row below, the mutant "restore `if job_name not in cls.TIMED_JOBS: continue`" — the very
+        # code the PREVIOUS round's P2 asked to remove — left every pin GREEN: the real workflow
+        # declares no step-level bound at all, and every fixture here was `TIMED_JOBS`-only.
+        self._grade_step_bounds(
+            {**jobs_with(checkout), "verify-legal": {"steps": [python_uncached]}})
+
+        # ⛔ AND A `jobs.<id>.uses:` REUSABLE-WORKFLOW JOB IS GREEN, not refused (#15106
+        # review round 10, P2). It is valid YAML with NO `steps`, and the sibling
+        # classification pin tells an author to "decide about" any new job — so before the
+        # skip existed, the demanded remedy led into "`steps` is not a list" with no way to
+        # satisfy it. Measured to be REACHABLE only from here: every job in the real
+        # `deploy-pages.yml` has `steps`, so without this row deleting the skip left both
+        # pins GREEN.
+        self._grade_step_bounds(
+            {**jobs_with(checkout),
+             "reuse": {"uses": "o/r/.github/workflows/w.yml@v1", "with": {"x": 1}}})
+        # …while a genuinely malformed `steps` is still graded, so the skip is narrow.
+        try:
+            self._grade_step_bounds({**jobs_with(checkout), "broken": {"steps": "nope"}})
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("a non-list `steps` must still be refused")
+
+        # AND the REAL workflow passes the same closure. Deliberately duplicated in this test: the
+        # structural test above is one line of delegation, so its body alone cannot prove the real
+        # file is still being graded (measured: emptying it left BOTH tests GREEN, #15069 review
+        # round 2). No assertion can survive its own DELETION — what the mutation table proves is that
+        # these pins fail on a real DEFECT, which the rows below do.
+        self._grade_step_bounds(_deploy_workflow().get("jobs"))
+
+        # BOUNDS THAT MUST RED — one class each.
+        def reds(jobs: dict, needle: str) -> None:
+            try:
+                self._grade_step_bounds(jobs)
+            except AssertionError as exc:
+                assert needle in str(exc), f"red for the WRONG reason: {exc}"
+                return
+            raise AssertionError(f"expected a RED carrying {needle!r}, got GREEN — a pin that "
+                                 "cannot fail for this shape")
+
+        reds(jobs_with({**node_cached, "timeout-minutes": 15}), "house margin")
+        reds(jobs_with({**node_cached, "timeout-minutes": "20"}), "non-int")
+        # ⛔ THE FLOOR, on a step whose post phase is trivial: `1` on `actions/checkout` passed all 10
+        # pins before it existed, while the checkout takes 3m12s on a healthy run.
+        reds(jobs_with({**checkout, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({**checkout, "timeout-minutes": 0}), "3m12s")
+        reds(jobs_with({**run_step, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({"uses": "actions/cache@v4", "timeout-minutes": 5}), "does not know")
+        # ⛔ THE SCOPE MUTANT (#15106 review, P2): these two jobs are NOT in `TIMED_JOBS`, and a bound
+        # on their steps must still be graded. Re-adding `if job_name not in cls.TIMED_JOBS: continue`
+        # reds the first row ("expected a RED carrying '3m12s', got GREEN") and re-opens the hole this
+        # helper's docstring says was measured and closed.
+        reds({"verify-legal": {"steps": [{**checkout, "timeout-minutes": 1}]}}, "3m12s")
+        reds({"verify-blog": {"steps": [{**node_cached, "timeout-minutes": 15}]}}, "house margin")
 
     #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
     #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
     #: a guard spelling it does not recognise falls to the BARE branch below, which charges every
     #: attempt and so OVER-reports waiting — the safe direction for a number that is subtracted from
     #: a bound.
-    _LOOP_GUARD = re.compile(r"-(?:lt|le|ne)\b")
+    #:
+    #: ⛔ `le` IS DELIBERATELY ABSENT, and it was there before (#15069 post-merge review, measured).
+    #: `[ "$i" -le N ]` holds on the FINAL attempt too, so the sleep DOES run there and the loop costs
+    #: `attempts * sleep`, not `(attempts - 1) * sleep` — measured: the same 20 x 30s loop returns
+    #: 570s under `-lt` and 600s under `-le`. Classifying `-le` as guarded under-reported 30s of real
+    #: waiting, the one direction this number must not err in (it is subtracted from a cap).
+    _LOOP_GUARD = re.compile(r"-(?:lt|ne)\b")
+
+    @staticmethod
+    def _strip_trailing_comments(text: str) -> str:
+        """Drop shell COMMENTS from a `run:` body, honouring quotes.
+
+        ⛔ WORD-START, LIKE BASH: a `#` that begins a word — preceded by the start of the line, by
+        whitespace, or by a word-DELIMITING metacharacter — opens a comment whatever FOLLOWS it, so
+        `#was sleep 45` is a comment, not a word. Requiring a space after the `#` (the first
+        revision of this normalisation) missed that spelling and counted 45s of a comment as real
+        waiting: measured 570s reported as 855s (#15069 review round 2).
+
+        The metacharacters are the ones bash itself delimits a word on, MEASURED with `bash -c`
+        rather than assumed (#15106 review round 5, P3 — the set was `" \\t"` while this docstring
+        claimed bash's rule). `;`, `&`, `|`, `(`, `<` and `>` are comment openers: `echo hi;#x`,
+        `echo hi&#x` print `hi` and exit 0; `echo hi|#x`, `echo hi<#x`, `echo hi>#x` fail with
+        "unexpected end of file"/"unexpected token newline" because the `#` consumed the rest of the
+        line and left the operator dangling; and `echo hi; (#x` (single line) fails "unexpected end
+        of file" while the SAME construct with a closing line runs — `bash -c $'echo hi; (#x\necho
+        there)'` prints `hi` and `there` — because the `#` ate `x`, not the subshell.
+
+        ⛔ TWO DELIMITERS ARE DELIBERATELY **ABSENT**, because widening this set past bash's rule
+        is the UNDER-report direction (it deletes a real `sleep` and makes a cap look safer than it
+        is):
+          * `)` — INSIDE a word it does not delimit: `bash -c 'echo $(echo a)#x'` prints `a#x`, so
+            a `)` closing a command substitution keeps the `#` in the same word (the common case
+            here). It DOES open a comment when it closes a subshell — `bash -c '( echo a )#x'`
+            prints `a` — so excluding it OVER-reports for that shape. Over-reporting is the
+            direction this census may err in (it is subtracted from a cap, never added to one);
+            including `)` would err the other way on every `$(…)` line.
+          * `=` — `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
+
+        Omitting a real opener charged `sleep 30;# was sleep 45` as 45s — a false RED, measured
+        570s reported as 855s.
+
+        ⛔ AND QUOTE-AWARE, because a `#` inside `'…'`/`"…"` is TEXT: deleting it deletes the rest of
+        the line, including a `sleep` and its guard, and UNDER-reports — the one direction this
+        number must not err in. Measured with the quote-blind revision: `echo "poll  # 2 of 20" &&
+        sleep 30` returned **0s** instead of 600s, and the same shape on the real workflow moved
+        `deploy`'s census 555 -> 535 (#15069 review round 2). Inside double quotes a backslash
+        escapes the next character, so `"\"#\" "` is not a comment opener either.
+        """
+        out: list[str] = []
+        for line in text.splitlines():
+            quote = ""
+            ansi = False
+            cut = len(line)
+            index = 0
+            while index < len(line):
+                char = line[index]
+                if quote:
+                    # ⛔ `'…'` has NO escapes in POSIX sh, but bash's ANSI-C `$'…'` DOES — and this
+                    # repo's workflows use that form (`supabase-deploy.yml`, `consent-key-drift.yml`,
+                    # `ai-review-gate.yml`). Treating `'` as escape-free inside `$'…'` closed the
+                    # string at `\'`, made the following ` # ` look like a comment, and deleted the
+                    # rest of the line INCLUDING its `sleep`: measured 600s -> 0s on
+                    # `printf $'it\'s # x'; sleep 30` (#15106 review, P3). Under-reporting is the one
+                    # direction this must not err in.
+                    if char == "\\" and (quote == '"' or ansi):
+                        index += 2
+                        continue
+                    if char == quote:
+                        quote = ""
+                        ansi = False
+                elif char in ("'", '"'):
+                    quote = char
+                    ansi = char == "'" and index > 0 and line[index - 1] == "$"
+                elif char == "#" and (index == 0 or line[index - 1] in " \t;&|(<>"):
+                    cut = index
+                    break
+                index += 1
+            out.append(line[:cut])
+        return "\n".join(out)
 
     @classmethod
     def _step_wait_seconds(cls, code: str) -> int:
-        """One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+        r"""One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+
+        ⛔ IT NORMALISES THE CODE FIRST, and it belongs HERE rather than in the caller, because this
+        is the function that scans per LINE (#15069 POST-MERGE review, measured false REDs):
+          * a trailing-BACKSLASH CONTINUATION is shell-identical, and this workflow wraps long
+            commands with one (`deploy-pages.yml:519-521` — a `curl` whose `-w` and whose
+            `|| curl_rc=$?` both sit on continuation lines — and `:984-985`), so wrapping a guard
+            onto its own line moved that `sleep` from the GUARDED bucket to BARE and reported
+            `deploy`'s 555s as 565s;
+          * an UNQUOTED TRAILING `#` comment — `sleep 30  # was sleep 45` charged 45 and reported
+            `deploy-dashboard`'s 1370s as 1655s. Recording a retracted figure in a trailing comment
+            is this repo's normal style (the round-6b disposition table on #15069 is exactly that),
+            so it must not move a number.
+
+        COMMENTS ARE STRIPPED BY `_strip_trailing_comments`, which is word-start AND quote-aware
+        (see its docstring): a `#` inside `'…'`/`"…"` is text, and `#was` opens a comment just as
+        `# was` does. Both directions were measured as defects of the first, regex-based revision
+        (#15069 review round 2) — one under-reported to 0s, the other charged a comment as waiting.
 
         Per loop, split by whether the sleep carries its own guard: a GUARDED sleep
         (`[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30`) is skipped on the final attempt, so it costs
@@ -29629,10 +31651,58 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
           residual note, `deploy-pages.yml` bundle-poll comment: the 20 × `-m 20` term is ≈400s on
           the two `sleep 30` polls and 1000s on the asset-routing gate, which is why "the cap sits
           outside their combined budget" is scoped to SLEEP there and recorded as a residual on
-          #15069).
+          #15069);
+        * a NON-NUMERIC, QUOTED-LITERAL or FRACTIONAL duration is charged **0s** — `sleep "$DELAY"`,
+          `sleep "15"` (measured: a quote-style rewrite of a real `sleep 15` moved `deploy`'s census
+          555 -> 420, a false RED in the over-strict direction and an UNDER-charge once relaxed) and
+          `sleep 0.5`
+          both return 0 (measured), because the pattern is `\bsleep\s+(\d+)\b`. LATENT, not live:
+          every `sleep` site in `deploy-pages.yml` is an integer literal (measured). Stated here
+          because the guarantee below is scoped to the SHAPE this repo writes, not to a variable or
+          fractional one (#15106 review).
 
         So the guarantee is "a new `sleep`-shaped waiting step reds", not "any new waiting step".
+
+        ⛔ ONE MORE DECLARED LIMIT, measured (#15069 review round 2): the guard is matched against
+        the JOINED line, so a sleep whose GUARD follows it across a continuation is charged as
+        guarded although the sleep itself is unconditional — `sleep 30 \` ⏎ `&& [ "$i" -lt 20 ]`
+        returns 570s where the shell runs all 20 sleeps (600s). A 30s under-report on a contrived
+        shape; closing it needs the sleep and its guard to be matched as STATMENTS rather than per
+        line, which is the same rewrite the `&&`-guarded step bodies were rejected for at this
+        class's scale. Declared, not chased.
+
+        ⛔⛔ AND A SECOND-SLEEPS-IN-ONE-LOOP LIMIT, which is LATENT rather than live, and which this
+        docstring states instead of fixing (#15106 review). Each bucket takes `max`, so two sleeps on
+        the SAME execution path in one iteration are charged ONCE. ⚠️ It is NOT reachable in this
+        workflow today, and an earlier revision of this paragraph claimed it was: the only loop with
+        two `sleep` sites is `deploy-dashboard`'s served-onboarding poll, and those two sites are on
+        MUTUALLY EXCLUSIVE paths — the failure arm ends in `continue`, so the loop-tail sleep is
+        unreachable in that iteration and at most ONE 30s sleep runs per attempt. The shell's real
+        worst case there is 19 x 30 = 570s, which is exactly what this scan charges. (That revision
+        went on to claim 1940s against the job's 1800s cap and to route a gate-deleting defect to the
+        owner; both followed from the false premise and are DELETED rather than softened — the same
+        "a claim a reader can check against the same file" class this PR exists to fix.) Closing the
+        limit, if a same-path pair is ever added, needs STATEMENT-level matching rather than
+        line-level.
+
+        ⛔⛔ AND A THIRD DECLARED LIMIT, measured (#15106 review round 8, P2): a GUARD whose bound
+        is not `attempts - 1` is still charged `attempts - 1`. The scan treats any `-lt`/`-ne` guard
+        as "skipped on the final attempt", which is only true when the bound EQUALS the loop count.
+        Measured: `[ "$i" -lt 21 ]` inside `seq 1 20` returns **570s** while the shell runs all 20
+        sleeps (600s — `bash -c 'n=0; for i in $(seq 1 20); do [ "$i" -lt 21 ] && sleep 0.01; done'`
+        takes every iteration) — a 30s UNDER-report, the direction this number must not err in. It
+        is LATENT, not live: `deploy-pages.yml` guards with `-lt` only against its own loop bound
+        (measured). It cannot be closed from the guard alone — the line does not say how many
+        iterations run — so it is stated rather than chased, like the two above.
         """
+        code = cls._strip_trailing_comments(code)
+        # A continuation is a trailing backslash + newline. The `\r?` is BELT-AND-BRACES, and the
+        # comment says so because the measurement refutes the more flattering version: a CRLF
+        # checkout is already normalised by `_strip_trailing_comments` (it splits on `splitlines()`,
+        # which drops the `\r`, and rejoins with `\n`), so narrowing THIS regex back to LF-only
+        # leaves the CRLF row GREEN (measured, #15069 review round 2). Kept so the join still works
+        # if the strip is ever removed or bypassed.
+        code = re.sub(r"[ \t]*\\\r?\n[ \t]*", " ", code)
         headers = list(re.finditer(
             r"(?m)^[ \t]*for\s+\w+\s+in\s+\$\(seq\s+1\s+(?:\$MAX_ATTEMPTS|(\d+))\s*\)", code))
         total = 0
@@ -29691,6 +31761,72 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
                 continue
             budgets[str(step.get("name") or f"steps[{index}]")] = cls._step_wait_seconds(code)
         return budgets
+
+    def test_the_wait_scan_treats_formatting_as_formatting_and_grades_le(self) -> None:
+        """The scan's two measured false REDs and the `-le` direction, as unit rows.
+
+        ⛔ NOT named "never under-reports" (#15106 review): the helper's docstring enumerates the
+        shapes where it still does — a guard after a joined continuation, and two sleeps in one loop
+        iteration. A test name claiming an absolute the function does not deliver is the same defect
+        class this PR fixes, one level up.
+
+        Reduced to a loop small enough to check by hand: 20 x `sleep 30` GUARDED costs 19 x 30 =
+        570s, BARE 20 x 30 = 600s. Shell-identical and comment-only edits must not move the figure,
+        and `-le` must not be charged as guarded (#15069 post-merge review).
+        """
+
+        def loop(line: str) -> str:
+            return f"for i in $(seq 1 20); do\n  {line}\ndone\n"
+
+        assert self._step_wait_seconds(loop('[ "$i" -lt 20 ] && sleep 30')) == 570
+
+        # A `\`-continuation rewrap is formatting (measured: `deploy` 555s reported as 565s).
+        assert self._step_wait_seconds(
+            'for i in $(seq 1 20); do\n  [ "$i" -lt 20 ] \\\n    && sleep 30\ndone\n') == 570
+
+        # A trailing comment quoting a retracted figure is prose (measured: 1370s reported as 1655s).
+        assert self._step_wait_seconds(
+            loop('[ "$i" -lt 20 ] && sleep 30  # was sleep 45')) == 570
+
+        # `#was` opens a comment too — bash needs word-start, not a space after the `#`. The
+        # first revision required one and charged 45s of comment as waiting (measured: 855s).
+        assert self._step_wait_seconds(
+            loop('[ "$i" -lt 20 ] && sleep 30  #was sleep 45')) == 570
+
+        # …and word-start includes bash's word-DELIMITING metacharacters, measured with `bash -c`:
+        # `echo hi;#x` prints `hi` and exits 0, so `;#` opens a comment (the predecessor set was
+        # `" \t"` and charged the comment's 45s: measured 855s where the shell runs 570s). One row
+        # per delimiter, because a set is only as wide as its narrowest member.
+        for delim in (";", "&", "|", "(", "<", ">"):
+            assert self._step_wait_seconds(
+                loop(f'[ "$i" -lt 20 ] && sleep 30{delim}# was sleep 45')) == 570, delim
+
+        # ⛔ AND `)` / `=` are NOT openers — widening past bash's rule is the UNDER-report
+        # direction. `bash -c 'echo $(echo a)#x'` prints `a#x`, so a `)` closing a command
+        # substitution does not start a comment; if `)` were in the set this line's 45s would
+        # vanish from the census instead of being charged.
+        assert self._step_wait_seconds(loop('echo $(echo a)# sleep 45')) == 900
+        # `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
+        assert self._step_wait_seconds("a=#b sleep 45") == 45
+
+        # `-le` holds on the FINAL attempt, so that sleep runs there too: BARE, 20 x 30.
+        assert self._step_wait_seconds(loop('[ "$i" -le 20 ] && sleep 30')) == 600
+
+        # `#` after a space INSIDE quotes is TEXT, not a comment. The quote-blind revision deleted
+        # the rest of these lines, `sleep` included, and returned 0s (measured).
+        assert self._step_wait_seconds(loop('echo " #x" && sleep 30')) == 600
+        assert self._step_wait_seconds(loop('echo "poll  # 2 of 20" && sleep 30')) == 600
+        assert self._step_wait_seconds(loop("printf 'poll  # %s\\n' 1; sleep 30")) == 600
+        # …and an escaped quote inside double quotes does not end the string.
+        assert self._step_wait_seconds(loop('echo "a \\" # b" && sleep 30')) == 600
+        # …and bash's ANSI-C `$'…'` form DOES honour `\'`, so the quote does not close there. Without
+        # this row the `ansi` branch could be deleted with the whole file still green (#15106
+        # review round 2, measured: 600s -> 0s, which is how the defect arrived in the first place).
+        assert self._step_wait_seconds(loop("printf $'it\\'s # x'; sleep 30")) == 600
+
+        # A CRLF checkout's continuation is still a continuation (#15069 review round 2).
+        assert self._step_wait_seconds(
+            'for i in $(seq 1 20); do\r\n  [ "$i" -lt 20 ] \\\r\n    && sleep 30\r\ndone\r\n') == 570
 
     def test_the_bound_still_covers_the_waits_the_steps_declare(self) -> None:
         """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
@@ -29754,6 +31890,13 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         headroom: `345 >= 300` passes). It also caps how far the retry budgets may be trimmed: any
         growth of the declared waiting that pushes `waiting + real work` past the cap reds here even
         while the headroom pin's flat 300s still clears.
+
+        ⛔ AND IT NOW COMPOSES THE POST STEP, which is the one term the constraint above cannot see
+        (#15069 post-merge review). `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window, so
+        `waiting + real_work` is a bound on everything EXCEPT the tail the cap exists to bound. The
+        measured worst case is real work + the longest HEALTHY save: `deploy` 695 + 768 = 1463s of
+        1500 (37s of margin), `deploy-dashboard` 92 + 768 = 860s of 1800. Both hold today; the
+        assertion is what keeps a later trim from eating the margin silently.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
@@ -29766,6 +31909,28 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             "from each cap, so lowering one silently re-admits a cap this class rejects (measured "
             "in review: `deploy: 15` with `deploy` lowered to 340 left all 8 tests green). Change "
             "BOTH sites together, with a measurement, or not at all")
+        assert self.MEASURED_MAX_POST_SAVE_SECONDS == self.MEASURED_MAX_POST_SAVE_PINNED, (
+            f"MEASURED_MAX_POST_SAVE_SECONDS is {self.MEASURED_MAX_POST_SAVE_SECONDS} but this pin "
+            f"grades {self.MEASURED_MAX_POST_SAVE_PINNED}. It is the POST-STEP term the composition "
+            "assertion ADDS to the real work, so lowering it is how that assertion stops being able "
+            "to fail at all — measured: 0 left all 10 pins GREEN (#15069 review round 2). Change "
+            "both sites together, with a measurement, or not at all")
+        # ⛔ THE GATE ITSELF IS GRADED, not only the numbers it compares: this assertion is what makes
+        # `POST_STEP_TERM_JOBS` a decision instead of a one-line revert (#15106 review, P2 — measured
+        # twice, in two lanes: setting it to `()` left all 10 pins GREEN and turned the `deploy: 24`
+        # mutant back to GREEN). EQUALITY covers all three edits at once, which is why it is one
+        # assertion and not a subset-plus-membership pair: emptying the tuple (the composition block
+        # below becomes inert), dropping `deploy` (the only job the 1463s measurement was derived
+        # from), and ADDING a job (which must be stated here with its reason).
+        assert set(self.POST_STEP_TERM_JOBS) == {"deploy"}, (
+            f"POST_STEP_TERM_JOBS is {self.POST_STEP_TERM_JOBS!r}, but this pin grades "
+            f"{{'deploy'}}. The tuple is the NAMED place that decides which timed job's cap must "
+            "cover the longest healthy cache save, and the composition assertion below runs ONLY "
+            "for a job it names — so emptying it, or dropping `deploy` from it, silently removes "
+            "the one constraint that reds `deploy: 24` and leaves all 10 pins GREEN (measured, "
+            "#15106 review). Adding a job is a decision to state here WITH its reason: on "
+            "`deploy-dashboard` the waiting term dominates (1370s against 92s of real work), so "
+            "its post term can never be the binding one")
         assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
             f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
             f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "
@@ -29783,6 +31948,61 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
                 "job-level cancel runs no further step: the post-deploy gates are deleted and the "
                 "job concludes `cancelled`, which reads non-red here (#11063). Raise the bound, or "
                 "trim the retry budgets (#15069 review)")
+            # ⛔ THE POST STEP IS A TERM IN THE BUDGET, and it was prose until the post-merge review
+            # composed it (#15069). `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window — it ends
+            # where the post steps begin — so neither assertion above includes the one tail this cap
+            # exists to bound.
+            #
+            # ⛔ READ THE CONVENTION, because the honest figure depends on it: `real_work` (695s) is
+            # ELAPSED job clock, so it already contains whatever waiting actually happened; the
+            # constraint above nonetheless adds the DECLARED waiting on top of it, i.e. it is a
+            # deliberately conservative double count. This assertion stays in the elapsed-clock
+            # convention (`real_work + post`) because that is the composition the merged 25 was
+            # chosen against, and it is the only one the measured run supports.
+            #
+            # ⚠️ DECLARED RESIDUAL, not silently reconciled: under the CONSERVATIVE (additive)
+            # convention of the assertion above, the worst case would be waiting + real_work + post =
+            # 555 + 695 + 768 = 2018s, i.e. 34 minutes — OUTSIDE this class's own 30-minute ceiling.
+            # So the shipped cap does not cover the fully-additive worst case, and no value inside the
+            # ceiling would; changing the ceiling or the cap is a DECISION (residual 2 on #15069), not
+            # a pin's business. What is graded here is the measured elapsed-clock composition:
+            # `deploy` 695 + 768 = 1463s of 1500 (37s of margin) — which reds `deploy: 24` (measured)
+            # and nothing weaker.
+            #
+            # `deploy` ONLY — stated as a TUPLE with a reason rather than as an inline
+            # `if job_name == "deploy"`: on `deploy-dashboard` the waiting term dominates (1370s
+            # against 92s of real work), so 92 + 768 = 860s against 1800s is strictly weaker than the
+            # constraint above and this term can never be the binding one there. ⚠️ A third job added
+            # to `TIMED_JOBS` would inherit no post-step term (#15106 review) — so the guard is the
+            # named tuple below, one place to edit, instead of a literal a reader could miss. AND THE
+            # TUPLE IS ITSELF GRADED, at the top of this test: `set(POST_STEP_TERM_JOBS) ==
+            # {"deploy"}` is what makes emptying it a RED instead of a silent one-line disable of
+            # this whole block (#15106 review, P2 — measured: `POST_STEP_TERM_JOBS = ()` left all 10
+            # pins GREEN and turned the `deploy: 24` mutant back to GREEN).
+            if job_name in self.POST_STEP_TERM_JOBS:
+                worst_case = real_work + self.MEASURED_MAX_POST_SAVE_SECONDS
+                # ⛔ THE COMPOSITION ITSELF IS GRADED, not only its inputs (#15106 review round 3,
+                # measured). `MEASURED_MAX_POST_SAVE_PINNED` catches a changed CONSTANT and
+                # `POST_STEP_TERM_JOBS` catches a removed JOB, but the SUM was unguarded: dropping
+                # `+ self.MEASURED_MAX_POST_SAVE_SECONDS` here left all 10 pins GREEN — and turned
+                # the `deploy: 24` mutant GREEN too, i.e. it silently re-admitted the cap this class
+                # exists to reject. The literal is restated in the assertion on purpose, the same
+                # treatment the floor and the margin got: 695 + 768 = 1463.
+                assert worst_case == 1463, (
+                    f"the composed worst case is {worst_case}s, but this pin grades 1463s "
+                    "(695s of measured real work + 768s of the longest healthy cache save). "
+                    "Either term was edited, or the sum was dropped from this expression: removing "
+                    "`+ self.MEASURED_MAX_POST_SAVE_SECONDS` leaves `real_work` alone, and that "
+                    "makes the assertion below re-admit a cap it rejects (measured: `deploy: 24` "
+                    "went GREEN). Change BOTH the expression and this literal, with a "
+                    "measurement, or not at all")
+                assert timeout * 60 >= worst_case, (
+                    f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), and the "
+                    f"worst measured composition is {real_work}s of real work PLUS the longest "
+                    f"healthy cache save ({self.MEASURED_MAX_POST_SAVE_SECONDS}s, run 37348573400) "
+                    f"= {worst_case}s. The post step is the object of this bound, so it is a term in "
+                    "the budget, not a footnote: this cap would cut a HEALTHY run's tail "
+                    "(#15069 post-merge review)")
 
     def test_the_declared_wait_census_matches_the_workflow(self) -> None:
         """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.

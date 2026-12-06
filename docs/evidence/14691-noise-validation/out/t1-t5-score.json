@@ -901,7 +901,7 @@
             "kind": "core:workflow"
           }
         ],
-        "note": "both conjuncts of RULE_T3 are graded; a row here has no exact or near document hit, so the corpus never says it"
+        "note": "both conjuncts of RULE_T3 are graded. A row here has no exact or >= 0.8 content-token hit in the corpus, which is what this conjunct requires - it does NOT mean the corpus never mentions the words. The band is T1's restatement band, not T5's 0.6 naming band, so a row here may still be traceable at the naming band; `best_overlap` carries the figure and is the number to quote"
       },
       "verdict": "FAIL"
     },

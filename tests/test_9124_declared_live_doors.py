@@ -448,7 +448,11 @@ _UNRESOLVED = {
     # is a resolved read.
     "_raise_update_point_status_error",
     "_window_closure",
-    "_expand_relationships",
+    # #15097: `_expand_relationships` LEFT this inventory — its Cypher moved into
+    # `navigation.walk` / `navigation.neighbour_facts` (the shared traversal and the
+    # batched neighbour read), so the function itself no longer holds a handle call
+    # the resolver cannot unfold. The census below scans the package, so it finds
+    # the statements where they now live.
     # f-string interpolates a computed fragment (`{_label}`, `{relationship_type}`,
     # `{_capture_passthrough_read_fields()}`, …) — the #9124 review's P1 shape,
     # which a placeholder substitution used to flatten into a false READ.

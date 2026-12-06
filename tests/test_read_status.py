@@ -892,7 +892,7 @@ def _per_test_timeout_s() -> float:
 
     Scoped to actual pytest invocations, and read from LOGICAL lines: the workflow
     wraps long commands with a trailing backslash, so a `--timeout=` can sit on a
-    continuation line that never mentions pytest — `python-ci.yml:2126` is exactly
+    continuation line that never mentions pytest — `python-ci.yml:4034` is exactly
     that shape and was invisible to a physical-line scan. Comments are stripped
     too, because the prose in this file discusses `--timeout=90`, and a comment
     must not be able to move a budget guard in either direction.

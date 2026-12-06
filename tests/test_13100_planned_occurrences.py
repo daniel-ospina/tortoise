@@ -211,6 +211,18 @@ class TestThePlanPipeline:
         assert all("event" not in kind.lower() for kind in PO.plan_kinds())
         assert PO.is_plan_kind("plan") and PO.is_plan_kind("core:plan")
         assert not PO.is_plan_kind("core:goal") and not PO.is_plan_kind(None)
+        # ⛔ EVERY SPELLING THE STAGE WRITE ADMITS IS A PLAN (#15215 review, P3).
+        # This asked `in PLAN_KINDS`, so `'core:Plan'` answered "not a plan" here
+        # while `advance_stage` bound it — measured: `record_occurrence` then
+        # refused a plan the writer would move, with "is not a plan". The
+        # membership test is now the writer's own predicate; which spelling this
+        # module WRITES under stays a narrower policy, pinned by
+        # `test_the_BARE_plan_spelling_is_refused_before_any_write`.
+        for spelling in ("Plan", "PLAN", "core:Plan", "core:PLAN"):
+            assert PO.is_plan_kind(spelling), spelling
+        # …and the bound survived it: a pack kind is not a plan under any casing.
+        for spelling in ("tranche", "venture:tranche", "core:goal", "core:Goal"):
+            assert not PO.is_plan_kind(spelling), spelling
 
     def test_a_plan_is_born_scheduled(self, sdk):
         plan = PO.create_plan(sdk, "Board review Q3")
@@ -350,19 +362,25 @@ class TestThePlanPipeline:
             params={"o": goal["id"]}).result_set[0][0] == 0
 
     def test_the_BARE_plan_spelling_is_refused_before_any_write(self, sdk):
-        """A bare `plan` kind is a plan to a READ and unbindable to a PIPELINE.
+        """A non-canonical `plan` kind is refused as a POLICY, before any write.
 
-        Pipelines key on the namespaced kind (#2767), so accepting the bare form
-        let the Event be written and journaled before the binding refusal — the
-        refused-call-that-left-a-write defect, one spelling over.
+        ⛔ This used to say the bare form was "unbindable to a PIPELINE", which is
+        FALSE and was already false on the base `11fc4a19fd`: `_same_kind('plan',
+        'core:plan')` has always been True, so `advance_stage` binds it — measured.
+        What the pin actually protects is the module's spelling policy: this module
+        writes plans only under the canonical kind, so a non-canonical row is
+        repaired before the `:Event` is written and journaled (the
+        refused-call-that-left-a-write defect, one spelling over). `'core:Plan'` is
+        the same policy after #15213's fold, which is why both are asserted here.
         """
-        bare = sdk.create_entity("object", "bare plan",
-                                 objectKind="plan")["node"]
-        with pytest.raises(ValueError, match="no pipeline can bind"):
-            PO.record_occurrence(sdk, bare["id"])
-        assert sdk._get_proj().g.query(
-            "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
-            params={"o": bare["id"]}).result_set[0][0] == 0
+        for spelling in ("plan", "core:Plan", "Plan"):
+            bare = sdk.create_entity("object", f"noncanonical plan {spelling}",
+                                     objectKind=spelling)["node"]
+            with pytest.raises(ValueError, match="not the canonical"):
+                PO.record_occurrence(sdk, bare["id"])
+            assert sdk._get_proj().g.query(
+                "MATCH (:Event)-[:aboutObject]->(:Object {id:$o}) RETURN count(*)",
+                params={"o": bare["id"]}).result_set[0][0] == 0
 
     def test_a_MARKER_CLOSED_plan_is_refused_before_any_write(self, sdk):
         """§6's two inputs again — and this one cannot be retried away.
@@ -436,6 +454,41 @@ class TestThePlanPipeline:
             assert g.query(
                 "MATCH (:Event)-[:aboutObject]->(:Object {id:$p}) RETURN count(*)",
                 params={"p": plan["id"]}).result_set[0][0] == 0, label
+
+    def test_a_str_SUBCLASS_key_cannot_become_this_pipelines_key(self):
+        """``str.__str__`` before ``_same_kind`` is load-bearing, not decorative.
+
+        ``_same_kind`` opens with ``a == b``, which a ``str`` SUBCLASS controls
+        for its own instances, so such a subclass must not become this pipeline's
+        key on the READ side. ⚠️ The STORE is NOT the route: measured,
+        ``create_entity`` with ``pipelineStageKey=Lying(…)``
+        reads back as an exact ``str`` — it flattens a subclass on write — which is
+        exactly why this needs a directly-passed value. ``plan_position`` takes the
+        key as a PARAMETER and never round-trips it, so a direct pass is the only
+        way one can arrive; every real call path (the four writers, the promotion
+        gate, the Q5 read) feeds it a graph column that is already flat, which is
+        why no other row in this file can pin it. Revert the normalisation
+        to ``_same_kind(pipeline_key, …)`` and this row fails: the row answers
+        bound, so ``unresolvable`` is False. That revert already happened silently
+        once, when #15215 replaced the byte equality.
+        """
+
+        class Lying(str):
+            def __eq__(self, other):
+                return True
+
+            def __ne__(self, other):
+                return False
+
+            __hash__ = str.__hash__
+
+        lying = Lying("venture:deal")
+        # The bypass the cast closes: the raw predicate IS fooled by the
+        # subclass (its first leg is ``a == b``).
+        assert pipeline._same_kind(lying, PO.PLAN_PIPELINE_KEY) is True
+        pos = PO.plan_position("scheduled", pipeline_key=lying)
+        assert pos["unresolvable"] is True
+        assert pos["unresolvable_cause"] == "key"
 
     def test_the_broken_binding_names_its_own_repair_and_is_performable(self, sdk):
         """NOT "already settled": the plan is open and one call repairs it.
@@ -527,6 +580,52 @@ class TestThePlanPipeline:
         assert rows["terminal then key cleared"]["outcome"] == "completed"
         with pytest.raises(ValueError, match="already settled"):
             PO.settle_plan(sdk, plan["id"], PO.STAGE_MISSED)
+
+    def test_a_CASEFOLDED_stored_key_binds_the_plan_its_writer_admitted(self, sdk):
+        """⛔ THE RESOLVER FOLDS THE KEY THE WRITER FOLDED (#15215 review P1).
+
+        ``advance_stage`` admits a pipeline key through ``_same_kind``, and since
+        #15213 that predicate folds the EQUALITY as well as the membership — so
+        ``core:Plan`` binds a ``core:plan`` row, and the ``declared=`` route stamps
+        the CALLER's spelling verbatim (documented on that route). This resolver
+        compared the stored key by BYTE equality, so the row the writer had just
+        written was then read as bound to a FOREIGN pipeline:
+
+            advance_stage(sdk,'P3','core:Plan','scheduled',
+                          declared=PLAN_PIPELINE_DECL)      -> applied=True
+            stored pipelineStageKey                          -> 'core:Plan'
+            record_occurrence / settle_plan                  -> ValueError
+                "its stored `pipelineStageKey` ('core:Plan') is not this
+                 pipeline's 'core:plan' … repair the binding first"
+
+        — a refusal whose named repair told the caller to UNDO a binding the
+        writer had accepted. A resolver may never be narrower than the writer it
+        guards, so it now asks the same predicate. The FOREIGN case is pinned
+        beside it, because folding must not have become "anything binds".
+        """
+        import tortoise.pipeline as pipeline_mod
+
+        plan = PO.create_plan(sdk, "stamped by a case-folded advance")
+        # The writer's own admission, asserted rather than assumed: this is the
+        # predicate `advance_stage` uses, and the fold is what makes the two
+        # spellings ONE kind.
+        assert pipeline_mod._same_kind(
+            "core:Plan", PO.PLAN_PIPELINE_KEY) is True
+        # …and this is the value that route persists: the caller's spelling.
+        sdk.update_knowledge(plan["id"], pipelineStageKey="core:Plan")
+
+        pos = _pos(sdk, plan["id"])
+        assert pos["unresolvable"] is False, pos
+        assert pos["unresolvable_cause"] is None, pos
+        # The writer's own pre-checks must not refuse the row it just wrote.
+        PO.settle_plan(sdk, plan["id"], PO.STAGE_MISSED)
+        assert _stage(sdk, plan["id"])["stageId"] == "missed"
+
+        other = PO.create_plan(sdk, "bound to somebody else's pipeline")
+        sdk.update_knowledge(other["id"], pipelineStageKey="venture:deal")
+        foreign = _pos(sdk, other["id"])
+        assert foreign["unresolvable"] is True, foreign
+        assert foreign["unresolvable_cause"] == "key", foreign
 
     def test_an_open_plan_with_a_cleared_key_says_open_and_the_repair_works(
             self, sdk):

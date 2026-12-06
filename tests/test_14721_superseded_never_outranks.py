@@ -33,12 +33,17 @@ claim's similarity 5.0 against its successor's 2.11), not a synthetic tie.
 
 from __future__ import annotations
 
+import math
 import os
+import random
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import tortoise.ranking as ranking
 from tortoise.ranking import StateRanker
 
 STALE = "pt_fc8b3e47bb7e0599328d968073671eef8c9cecbc376ca2bbd6e05476f2c078"
@@ -460,3 +465,649 @@ def test_the_evidence_probe_lands_on_the_row_it_names_not_a_quote_of_it():
             "_brief dropped the row's sessionId — `landed`'s source arm would "
             f"then see None and every verdict field would be null (row {row!r})")
     assert probe.landed(brief["rank_order"], *probe.STALE_EXPECT)["rank"] == 1
+
+
+# ─── #15076 — the same ORDER, at O(n) instead of O(n²) in PAGE WIDTH ──────────
+#
+# The placement used to re-derive the id list and scan it positionally on every
+# move (three `list.index` calls per row), so the widest REACHABLE page —
+# `_recall_state` reads `max(limit * 3, 30)` with `limit <= 10000` (`sdk.py`),
+# i.e. 30 000 rows — spent 160.96 s on a single chain against #3834's 10 s wait
+# bound. It now walks a doubly linked list over the row indices and compares
+# integer ORDER TAGS, with the page edge tracked as a ROW. These tests pin three
+# different things, and the difference matters:
+#
+#   * the ORDER is unchanged — a differential against the shipped body, kept
+#     here verbatim, because the production function can no longer be its own
+#     comparison target;
+#   * the two defects that are ORDER-SILENT are still caught: a tail insertion
+#     that reads `tag[-1]` instead of adding SPACE, and a build that ignores the
+#     gap-exhaustion signal. Measured in a mutated copy: the relabel-ignoring
+#     build keeps the SAME order on all 20 000 generated pages (0 mismatches)
+#     and the tail-branch mutant keeps it too (0 order mismatches over 2 000
+#     pages) — but the tail mutant raises on ~19% of those pages, because the
+#     exhausted retry trips a fail-closed guard. So no ORDER assertion pins
+#     either defect reliably; they are pinned by direct unit pins and by a
+#     relabel CALL COUNT, and that is deliberate;
+#   * the COST is gone at the width where it was spent — by wall clock at
+#     30 000 rows, and deterministically by two work bounds that no faster
+#     machine can satisfy.
+
+SPACE = 1 << 64
+RANDOM_SEED = 20261203
+RANDOM_PAGES = 20_000
+
+
+def _reference_placement(ann: list[dict], *, page_limit: int | None = None) -> list[dict]:
+    """The SHIPPED body verbatim (``tortoise/ranking.py`` at 6da99c4b8).
+
+    Kept in the test so the equivalence claim has a fixed authority: the
+    production function no longer contains this algorithm, so a differential
+    that compared it to itself would be vacuous.
+    """
+    n = len(ann)
+    if n < 2:
+        return ann
+    ids = [ranking._row_id(r) for r in ann]
+    counts: dict[str, int] = {}
+    for rid in ids:
+        counts[rid] = counts.get(rid, 0) + 1
+    where = {rid: i for i, rid in enumerate(ids) if rid and counts[rid] == 1}
+    succ_of: list[str | None] = []
+    for row, rid in zip(ann, ids, strict=True):
+        succ = row.get("superseded_by")
+        succ_id = str(succ.get("id")) if isinstance(succ, dict) and succ.get("id") else None
+        if (succ_id is None or succ_id == rid
+                or rid not in where or succ_id not in where):
+            succ_of.append(None)
+            continue
+        succ_of.append(succ_id)
+    depths, in_cycle = ranking._successor_depths(succ_of, where)
+    by_depth: dict[int, list[int]] = {}
+    for k, d in enumerate(depths):
+        if succ_of[k] is not None and k not in in_cycle:
+            by_depth.setdefault(d, []).append(k)
+    if not by_depth:
+        return ann
+    order = list(ann)
+    for depth in sorted(by_depth):
+        for k in by_depth[depth]:
+            now = [ranking._row_id(r) for r in order]
+            here = now.index(ids[k])
+            there = now.index(succ_of[k])
+            if here > there:
+                continue
+            if page_limit is not None and there >= page_limit:
+                continue
+            row = order.pop(here)
+            order.insert([ranking._row_id(r) for r in order].index(succ_of[k]) + 1, row)
+    return order
+
+
+def _page(n: int, *, shape: str) -> list[dict]:
+    """A page of ``n`` rows in one of the shapes the placement must agree on."""
+    rows: list[dict] = []
+    if shape == "chain":
+        for i in range(n - 1):
+            rows.append(_row(f"pt_c{i:04d}", float(n - i), status="superseded",
+                             outdated=True,
+                             superseded_by={"id": f"pt_c{i + 1:04d}",
+                                            "content_snippet": "…",
+                                            "created_at": f"t{i}"}))
+        rows.append(_row(f"pt_c{n - 1:04d}", 1.0))
+        return rows
+    if shape == "scattered":
+        pairs = n // 2
+        for i in range(pairs):
+            rows.append(_row(f"pt_a{i:04d}", float(n - i), status="superseded",
+                             outdated=True,
+                             superseded_by={"id": f"pt_b{i:04d}",
+                                            "content_snippet": "…",
+                                            "created_at": f"t{i}"}))
+            rows.append(_row(f"pt_b{i:04d}", 1.0))
+        return rows
+    if shape == "fan_in":
+        hub = "pt_hub"
+        rows = [_row(f"pt_r{i:04d}", float(n - i), status="superseded", outdated=True,
+                     superseded_by={"id": hub, "content_snippet": "…",
+                                    "created_at": f"t{i}"})
+                for i in range(n - 1)]
+        rows.insert(n // 2, _row(hub, 1.0))
+        return rows
+    raise AssertionError(shape)
+
+
+def _random_page(rng: random.Random) -> tuple[list[dict], int | None]:
+    """One adversarial page: chains, cycles, self-naming, absent, dup/empty ids."""
+    n = rng.randint(2, 40)
+    rows: list[dict] = []
+    for i in range(n):
+        roll = rng.random()
+        if roll < 0.06:
+            pid = None
+        elif roll < 0.12:
+            pid = "dup"
+        else:
+            pid = f"r{i}"
+        row: dict = {"content": f"row {i}"}
+        if pid is not None:
+            row["id"] = pid
+        rows.append(row)
+    ids = [str(r.get("id") or "") for r in rows]
+    shape = rng.random()
+    for i, row in enumerate(rows):
+        if not ids[i] or rng.random() < 0.30:
+            continue                              # terminal row
+        if shape < 0.25:
+            target = ids[i + 1] if i + 1 < n and ids[i + 1] else None
+        elif shape < 0.40:
+            target = ids[(i + 1) % n] if ids[(i + 1) % n] else None
+        elif shape < 0.50:
+            target = ids[i]                        # names ITSELF
+        elif shape < 0.60:
+            target = "absent"
+        else:
+            target = rng.choice(ids) or None
+        if target is None:
+            continue
+        roll = rng.random()
+        if roll < 0.04:
+            row["superseded_by"] = None           # carrier present but empty
+        elif roll < 0.07:
+            row["superseded_by"] = {}             # carrier with no id
+        else:
+            row["superseded_by"] = {"id": target, "content_snippet": "…"}
+    roll = rng.random()
+    page_limit = None if roll < 0.45 else rng.randint(-1, n + 1)
+    return rows, page_limit
+
+
+def test_the_new_placement_is_order_identical_on_random_pages():
+    """R1: the replacement produces the SAME sequence on every page shape.
+
+    The generator is fixed rather than sampled loosely — constant seed, `n`
+    capped at 40 (the authority is the shipped `O(n²)` loop), and a page-count
+    FLOOR asserted below — so a shrunken generator reds instead of quietly
+    weakening the only mechanical proof of order-equivalence.
+    """
+    rng = random.Random(RANDOM_SEED)
+    pages = 0
+    with_page_limit = 0
+    at_the_edge = 0
+    beyond_the_edge = 0
+    for _ in range(RANDOM_PAGES):
+        rows, page_limit = _random_page(rng)
+        if page_limit is not None:
+            with_page_limit += 1
+            if page_limit == len(rows):
+                at_the_edge += 1
+            elif page_limit > len(rows):
+                beyond_the_edge += 1
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+        pages += 1
+    # An ABSOLUTE floor, deliberately NOT `pages >= RANDOM_PAGES`: the loop runs exactly
+    # `RANDOM_PAGES` times, so comparing the counter against the constant it iterates
+    # could never fail and would not notice that constant being LOWERED — an inert
+    # assertion standing where this docstring promises a gate. A literal cannot be
+    # satisfied by shrinking the generator (#15107 review, P2).
+    assert pages >= 20_000, pages
+    assert with_page_limit > 1000, with_page_limit
+    # The two `page_limit` cases the first design got WRONG must be generated,
+    # not assumed: a sentinel at the edge mismatched only when a page was cut.
+    assert at_the_edge > 100, at_the_edge
+    assert beyond_the_edge > 50, beyond_the_edge
+
+
+def _tag_between_spy(real, seen: list, entered: list, at_tail: list, label: str):
+    """A passthrough around `_tag_between` that records the LIVE tag list.
+
+    Defined outside the loop that installs it: a closure built inside the loop
+    closes over the loop variables, which `ruff` (B023) reads as late binding.
+    `label` is a PARAMETER for the same reason — read from the failure message
+    below, it would otherwise be an unbound loop name.
+
+    ⛔ THE TAIL BRANCH IS GRADED HERE, AT THE CALL THAT TAKES IT — and the
+    final key set CANNOT do this job. The tail cause is TRANSIENT: `tag[-1]`
+    equals `tag[s]`, the duplicate trips the next bisection into that slot
+    (which answers `None`), `_relabel_tags` re-spaces the list, and the
+    collision is erased — so a final-state uniqueness check stays GREEN under a
+    literal `return tag[-1]` mutant (measured on THIS fixture at hub_at = n - 1:
+    the final-set check passes; only the assertion below reds). Grading it here
+    also makes the message name the branch that actually produced the value,
+    instead of sending the next debugger at code the fixture never entered.
+    """
+
+    def spy(tag: list[int], s: int, nx: int) -> int | None:
+        seen.append(tag)
+        entered.append(1)
+        if nx == -1:
+            at_tail.append(1)
+        new = real(tag, s, nx)
+        if nx == -1:
+            # `tag[-1]` answers `tag[s]` (a duplicate) and a skipped tail branch
+            # answers `None`; both fail HERE and nowhere else.
+            assert new is not None and new > tag[s], (
+                f"a tail insertion ({label}) answered {new!r} for tag[s] = "
+                f"{tag[s]}, not tag[s] + SPACE — reading tag[-1] re-uses the "
+                "LAST row's key, and None means the tail branch was exhausted "
+                "instead of taken")
+        return new
+
+    return spy
+
+
+def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
+    """R4: the tail branch and the relabel response, at page level.
+
+    A row inserted AFTER the list tail must take `tag[s] + SPACE`; reading
+    `tag[-1]` there silently re-uses the LAST row's key. Measured on a mutated
+    copy, that defect changes NO order (0 mismatches over 2 000 generated
+    pages) — it raises instead on ~19% of them, when the exhausted retry trips
+    the fail-closed guard. So the differential above cannot be relied on to pin
+    it; the two checks below can, and each is placed where it can SEE its cause:
+
+      * the TAIL branch is checked AT THE CALL THAT TAKES IT (`nx == -1`, in
+        `_tag_between_spy`): the key it returns must be strictly greater than
+        `tag[s]`. Reading `tag[-1]` returns `tag[s]` itself and an exhausted gap
+        returns `None`, so both fail THERE, with a message naming the branch.
+        THE FINAL KEY SET CANNOT PIN THIS: the tail duplicate is TRANSIENT —
+        `_relabel_tags` re-spaces the list and erases the collision — so a
+        literal `return tag[-1]` mutant leaves the final-set check GREEN
+        (measured on this fixture).
+      * the RELABEL response is checked on the FINAL key set: neutralising it
+        emits a duplicate key that survives to the end.
+
+    ⛔ WHY NOT CHECK GLOBAL UNIQUENESS AT EVERY INSTANT — it is a FALSE RED on
+    correct code, measured then reverted: a row being moved is UNLINKED before
+    it is re-tagged, so while `_relabel_tags` re-spaces the list that row still
+    holds its stale key and can collide with a node the relabel re-spaced onto
+    it (measured: duplicate at indices 35/64 after 65 placements on the
+    unmutated code, gone by the next call). The transient is legitimate; the
+    invariant is "unique once the placement COMPLETES", which is what the final
+    check reads.
+
+    ⛔ The fixture is PARAMETERISED over the successor's position, because with
+    the successor mid-page the tail branch is NEVER REACHED (measured: 0 of 101
+    `_tag_between` calls) — a mid-page-only fixture would leave this pin
+    vacuous for the very defect its name is about, and the plan's Task 2
+    requires BOTH positions. Each arm that reaches the tail RECORDS it, and the
+    assertion is made AFTER the loop over that accumulation — never inside the
+    arm it guards, where removing the arm would remove the assertion too.
+
+    The keys are read through a passthrough around `_tag_between`, which is
+    handed the LIVE tag list; the object survives the call, so its contents are
+    the final keys. (The relabel-path twin is pinned by the call count in the
+    next test, and the relabel's OWN effect by the unit pin after it.)
+    """
+    n = 200
+    # Accumulated ACROSS both arms and asserted after the loop: an `assert
+    # at_tail` nested inside `if hub_at == n - 1:` is removed TOGETHER with the
+    # arm it guards, so `for hub_at in (n // 2,)` — the edit that reverts the P2
+    # fix — left the suite GREEN (#15109 review F2). Accumulating here reds on
+    # that edit whichever order the arms are listed in.
+    tail_entered: list[int] = []
+    for hub_at in (n // 2, n - 1):
+        rows = [r for r in _page(n, shape="fan_in") if r["id"] != "pt_hub"]
+        rows.insert(hub_at, _row("pt_hub", 1.0))
+        assert next(i for i, r in enumerate(rows) if r["id"] == "pt_hub") == hub_at
+        real = ranking._tag_between
+        seen: list[list[int]] = []
+        entered: list[int] = []
+        at_tail: list[int] = []
+        ranking._tag_between = _tag_between_spy(real, seen, entered, at_tail, hub_at)
+        try:
+            out = ranking._superseded_below_successor([dict(r) for r in rows])
+        finally:
+            ranking._tag_between = real
+        tail_entered.extend(at_tail)
+        assert entered, "the placement never called _tag_between — nothing was pinned"
+        assert len(out) == n and {r["id"] for r in out} == {r["id"] for r in rows}
+        assert [r["content"] for r in out] == [
+            r["content"] for r in _reference_placement([dict(r) for r in rows])]
+        keys = seen[-1]
+        assert len(keys) == n, keys
+        assert len(set(keys)) == n, (
+            f"two rows share an order key with the successor at {hub_at} — the "
+            "final key set is unique only if the gap-exhaustion signal reaches "
+            "`_relabel_tags` (measured: an ARRAY-order relabel is what reds THIS "
+            "check), so a duplicate here means that signal was ignored rather "
+            "than acted on. The TAIL branch is graded at its own call, above. "
+            f"Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+    assert tail_entered, (
+        "the tail branch was never entered on any arm — with the successor LAST "
+        "it must be, so a fixture or arm that stopped covering it would "
+        "otherwise leave this pin vacuous for the very defect it names")
+
+
+
+def test_the_relabel_branch_is_entered_when_a_gap_closes():
+    """R4: ignoring the gap-exhaustion signal is ORDER-SILENT, so count calls.
+
+    `_tag_between` returns `None` when the midpoint equals `tag[s]`; the loop
+    must then call `_relabel_tags` and retry. A build that ignores the signal
+    and emits a duplicate key anyway produces the SAME order on 60 000 random
+    pages AND on the 200- and 30 000-row fan-in pages (measured), so the
+    differential cannot see it. The call count can: nothing but that branch
+    increments it.
+    """
+    n = 200
+    real = ranking._relabel_tags
+    calls: list[int] = []
+
+    def spy(tag: list[int], head: int, nxt: list[int]) -> None:
+        calls.append(1)
+        real(tag, head, nxt)
+
+    for hub_at, label in ((n // 2, "mid-page"), (n - 1, "as the list tail")):
+        rows = [r for r in _page(n, shape="fan_in") if r["id"] != "pt_hub"]
+        rows.insert(hub_at, _row("pt_hub", 1.0))
+        calls.clear()
+        ranking._relabel_tags = spy
+        try:
+            out = ranking._superseded_below_successor([dict(r) for r in rows])
+        finally:
+            ranking._relabel_tags = real
+        assert len(out) == n
+        assert [r["content"] for r in out] == [
+            r["content"] for r in _reference_placement([dict(r) for r in rows])]
+        assert len(calls) >= 1, (
+            f"no relabel with the common successor {label} — the gap-exhaustion "
+            "signal was ignored (its effect is order-silent)")
+
+
+def test_the_tail_branch_adds_space_instead_of_reading_the_last_tag():
+    """R4: the unit pin, on a fixture where the MUTANT CANNOT PASS.
+
+    ⛔ The obvious form — `_tag_between(tag, s, -1) > tag[s]` on any fixture —
+    does not discriminate: the mutant's `(tag[s] + tag[-1]) // 2` is ALSO
+    greater than `tag[s]` whenever `s` is not the last index (asserted below
+    with the real numbers). The fixture must therefore put `s` AT the tail, so
+    `tag[-1] is tag[s]`, and the pin must be an EQUALITY against `tag[s] +
+    SPACE`.
+    """
+    tag = [0, SPACE, 2 * SPACE]
+    s = len(tag) - 1                                # tag[-1] IS tag[s] here
+    assert ranking._tag_between(tag, s, -1) == tag[s] + SPACE
+    # What the mutant would answer with `s` NOT at the tail, and why the naive
+    # form `> tag[s]` would have missed it: it returns exactly the same value
+    # the correct branch does, which is trivially `> tag[s]`.
+    assert (tag[0] + tag[-1]) // 2 == tag[0] + SPACE == ranking._tag_between(tag, 0, -1)
+    assert (tag[0] + tag[-1]) // 2 > tag[0]
+
+
+def test_the_tag_arithmetic_bisects_and_signals_an_exhausted_gap():
+    """The other two branches of `_tag_between`, which the tail pin cannot see."""
+    tag = [0, SPACE, 2 * SPACE]
+    mid = ranking._tag_between(tag, 0, 2)
+    assert mid is not None and tag[0] < mid < tag[2]
+    # A gap of 1 cannot be bisected: signal (None), never a duplicate key.
+    tight = [0, 1]
+    assert ranking._tag_between(tight, 0, 1) is None
+
+
+def test_the_relabel_re_spaces_in_LIST_order_not_array_order():
+    """R4: WHAT the relabel writes — the property a call count cannot see.
+
+    `_relabel_tags` must walk `nxt` from `head`, not the tag array's own order.
+    After placements the two orders DIVERGE, and an array-order relabel leaves a
+    replaced row ABOVE its own successor on a page where they diverge enough —
+    while being invisible to every order assertion when they are close.
+
+    ⛔ Measured states, kept apart on purpose: BEFORE this round's two additions
+    the array-order mutant passed every pin (all 23 cases, the mid-page fan-in
+    permutation being close to identity: 0 duplicate keys there). At THIS head
+    the mutant reds **2** — this pin and the fan-in key pin's hub-LAST arm
+    (62 duplicate keys of 200). So this pin is not the only detector, but it is
+    the only one that names array-vs-list order directly, and the only one that
+    still reds on a fixture where the permutation is nearly identity.
+    """
+    tag = [0, 0, 0, 0]
+    nxt = [3, -1, 0, 1]                     # list order: 2 -> 0 -> 3 -> 1
+    ranking._relabel_tags(tag, 2, nxt)
+    assert tag == [SPACE, 3 * SPACE, 0, 2 * SPACE], (
+        f"relabel wrote {tag} — array order, not list order (the list walks "
+        "2 -> 0 -> 3 -> 1, so index 2 takes 0 and index 1 takes 3 * SPACE)")
+
+
+def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
+    """`page_limit` may be a REAL, and the route is in-process, NOT the MCP door.
+
+    The shipped guard compared a POSITION against `page_limit` (`there >=
+    page_limit`), so any real was accepted. `edge` is an INDEX, so a real must
+    be normalised with `ceil`, never truncated: for `2.5` the last SERVED
+    position is 2. Without that, the tagged loop raised `TypeError: list
+    indices must be integers or slices, not float` where the shipped code
+    answered.
+
+    ⛔ THE ROUTE IS THE IN-PROCESS ONE, not JSON-RPC: `tortoise_recall`
+    annotates `limit: int | None` and `FunctionTool.from_function` validates with
+    pydantic, which coerces `2.0` to `2` and REFUSES `2.5` (`int_from_float`).
+    Its gate is the `1 … 10000` range check, which admitted `2.5` until this
+    branch put `_whole_limit` (`sdk.py`) in front of that door: it now REFUSES a
+    non-integral limit, so `_recall_state(limit=2.5)` no longer reaches this
+    placement at all — the route whose behaviour this fix changes is a direct
+    `StateRanker.rerank(page_limit=…)` caller, and the float-slice crash that
+    used to sit ~30 lines later in that read is closed by the same door.
+    Defensive on today's call sites, and cheap; the alternative is a crash the
+    shipped code did not have.
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (0.5, 2.0, 2.5, 3.0, 5.5):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+
+
+def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
+    """`±inf` is a real the shipped guard ANSWERED, so it must not raise.
+
+    `math.ceil(inf)` raises `OverflowError` (and `math.ceil(nan)` a `ValueError`),
+    so normalising unconditionally is a regression AGAINST `origin/main` in the
+    very hunk that set out to accept any real: the shipped guard compares a
+    POSITION against the limit, so `inf >= n` served the WHOLE page and
+    `-inf <= 0` served NONE. Both arms are pinned against the shipped body, which
+    is this file's authority for the equivalence claim — a pin on our own new
+    guard would only restate it.
+
+    `nan` is NOT pinned HERE — it has its own pin,
+    `test_an_unordered_page_limit_is_refused_rather_than_served`, because it is a
+    stated DEVIATION from this file's own
+    reference: the shipped body's SINGLE `there >= page_limit` guard falls
+    through for `nan` (measured: `_reference_placement(page_limit=nan)` does not
+    raise and returns the SAME order as `page_limit=None` — the whole page
+    served), so its "whole page" answer is an accident of an unordered
+    comparison, not a rule. The pre-#15113 body (#15107's placement, measured at
+    `0e99134287d`) raised `TypeError` there instead (`tag[nan]`); `origin/main`
+    after #15113 and this branch both raise `ValueError`: an unordered limit is
+    REFUSED rather than given a meaning, so
+    no pin asserts a *meaning* for it — the separate pin asserts the refusal.
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (math.inf, -math.inf):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+
+
+def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
+    """An `int` of ANY magnitude is a limit the shipped guard answered.
+
+    ⛔ THE REGRESSION THIS PINS: a normalisation that converts the limit to a
+    float BEFORE comparing it against the page re-opens the `±inf` bug one value
+    class over. `math.isinf()`, `math.isfinite()` and `float()` convert through
+    `PyFloat_AsDouble`, so `10**400` — a perfectly ordinary `int`, and the
+    declared type of `StateRanker.rerank(page_limit=…)` — raises `OverflowError`
+    where the PRE-#15113 body's `page_limit >= n` (an int↔int comparison)
+    answered (measured at `0e99134287d`, #15107's placement; `origin/main` after
+    #15113 carries that `OverflowError`, which is the regression this branch
+    closes).
+
+    ⛔ `math.ceil()` IS NOT IN THAT FAMILY, and this docstring said it was in an
+    earlier revision — a false statement a reader would act on. Measured
+    (Python 3.12):
+
+        math.ceil(10**400)   -> 10**400 as an int, NO error (`int.__ceil__`)
+        math.isinf(10**400)  -> OverflowError
+        float(10**400)       -> OverflowError
+
+    So a `ceil`-ONLY body does NOT raise here — the round-2 head passed this pin,
+    and only the `±inf` pin reded on it. What breaks is `isinf`/`float`, which is
+    why a `float()` guard added "to protect `ceil`" is the exact way to
+    reintroduce the bug. The lesson is ORDERING (bounds first), not the choice of
+    normaliser.
+
+    Pinned against the shipped body (this file's reference), not against our own
+    guard — a pin on our own arithmetic would only restate it. The mutant that
+    reds this is "convert the limit with `float()`/`isinf()` before comparing the
+    bounds" (measured: 1 red, and this is the only pin that catches it).
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (10**400, -(10**400)):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+
+
+def test_an_unordered_page_limit_is_refused_rather_than_served():
+    """`nan` is REFUSED — a stated deviation, so it needs its own pin.
+
+    The deviation is stated in four places (`tortoise/ranking.py`'s comment, the
+    `±inf` pin's docstring above, the plan, and REPORT.md §5) and was enforced by
+    NO test: a later refactor that restored "whole page for `nan`" — by
+    reordering the guard arms, which is exactly the change
+    `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard`
+    invites — would pass every other test while silently reversing a decision.
+
+    The three behaviours, all measured:
+      * `_reference_placement(page_limit=nan)` does NOT raise and returns the SAME
+        order as `page_limit=None` — the whole page served. That is an accident of
+        an unordered comparison (`there >= nan` is False everywhere), not a rule;
+      * the pre-#15113 body (#15107's placement, `0e99134287d`) raised
+        `TypeError` from `tag[nan]`;
+      * this body raises `ValueError` from `math.ceil(nan)` — and so does
+        `origin/main` after #15113, which carries the same `ceil`.
+    Refusing is the documented choice; this pin is what makes it a choice rather
+    than a drift.
+    """
+    rows = _page(6, shape="chain")
+    with pytest.raises(ValueError):
+        ranking._superseded_below_successor([dict(r) for r in rows],
+                                            page_limit=math.nan)
+
+
+def test_the_widest_reachable_pool_resolves_within_the_wait_bound():
+    """R3: the perf pin at the WIDTH WHERE THE COST LIVES, not at n = 300.
+
+    `_recall_state` reads a pool of `max(limit * 3, 30)` and `limit <= 10000`,
+    so 30 000 rows is reachable and a single chain there spent **160.96 s**
+    (16× the #3834 bound) — while the previous pin stopped at 300, where the
+    quadratic term is invisible. All three worst shapes are measured, and each
+    must come out fully RESOLVED, not merely fast.
+    """
+    n = 30_000
+    for shape in ("chain", "scattered", "fan_in"):
+        rows = _page(n, shape=shape)
+        started = time.perf_counter()
+        out = _ids(StateRanker().rerank([dict(r) for r in rows]))
+        elapsed = time.perf_counter() - started
+        assert len(out) == n, (shape, len(out))
+        assert len(set(out)) == n, (shape, "a row was duplicated or dropped")
+        if shape == "chain":
+            assert out == [f"pt_c{i:04d}" for i in reversed(range(n))], out[:5]
+        else:
+            # The hub of a fan-in page is the only row no superseded row may
+            # lead, and a scattered pair must keep each successor above its own
+            # predecessor — checked through the position map, not by eye.
+            pos = {rid: i for i, rid in enumerate(out)}
+            for row in rows:
+                carrier = row.get("superseded_by")
+                if not carrier:
+                    continue
+                assert pos[carrier["id"]] < pos[row["id"]], (shape, row["id"])
+        assert elapsed < 10.0, (
+            f"a {n}-row {shape} page took {elapsed:.1f}s — the #3834 wait bound "
+            "is 10 s, and this shape used to spend it re-indexing per move")
+
+
+def test_the_id_spelling_is_derived_once_per_row_not_once_per_move():
+    """R3: a deterministic bound, so a fast box cannot hide the quadratic term.
+
+    The shipped loop derives the id list twice per placement — 19 801 calls for
+    a 100-row chain. The replacement derives it ONCE, up front, so the bound is
+    `3n` with room for the guard work. Asserted AFTER the ordering assertion so
+    a vacuous pass is impossible.
+    """
+    n = 100
+    rows = _page(n, shape="chain")
+    out = _ids(ranking._superseded_below_successor([dict(r) for r in rows]))
+    assert out == [f"pt_c{i:04d}" for i in reversed(range(n))], out[:5]
+    real = ranking._row_id
+    calls: list[int] = []
+
+    def spy(row: dict) -> str:
+        calls.append(1)
+        return real(row)
+
+    ranking._row_id = spy
+    try:
+        ranking._superseded_below_successor([dict(r) for r in rows])
+    finally:
+        ranking._row_id = real
+    assert calls, "no _row_id call was counted — the spy was never reached"
+    assert len(calls) <= 3 * n, (
+        f"{len(calls)} _row_id calls for {n} rows — the shipped loop made 19 801 "
+        "here (two id lists per placement); the bound is 3n")
+
+
+def test_the_placement_never_scans_the_list_positionally():
+    """R3: the structural bound the `_row_id` count alone cannot give.
+
+    The "hoist the re-derivation" variant makes `n` `_row_id` calls (passes
+    `3n`) and still spends 22.4 s at 30 000 rows, because it keeps
+    `index`/`pop`/`insert` per placement — and on a machine ~2.3× faster than
+    the measurement box that would ship green on wall clock alone. So count the
+    POSITIONAL calls: the shipped loop makes 995 for a 200-row chain (5.0 per
+    placement), the hoist-only variant 1 393 (7.0), the tagged design 0.
+    """
+    n = 200
+    rows = _page(n, shape="chain")
+    counts = {"index": 0, "pop": 0, "insert": 0}
+
+    def profiler(frame: object, event: str, arg: object) -> None:
+        # ⛔ A bound `list.index` call reports the BOUND METHOD as `arg`, not
+        # `list.index` — so an identity set of the descriptors matches NOTHING
+        # and the pin passes on the shipped loop (measured: 0 counted of 995
+        # actually made). Match on the name plus a list owner instead.
+        if event != "c_call":
+            return
+        name = getattr(arg, "__name__", "")
+        if name not in counts:
+            return
+        owner = getattr(arg, "__self__", None)
+        if owner is not None and not isinstance(owner, list):
+            return                       # a str/tuple/dict `.index`/.pop: not a page scan
+        counts[name] += 1
+
+    sys.setprofile(profiler)
+    try:
+        out = _ids(ranking._superseded_below_successor([dict(r) for r in rows]))
+    finally:
+        sys.setprofile(None)
+    assert out == [f"pt_c{i:04d}" for i in reversed(range(n))], out[:5]
+    assert sum(counts.values()) <= 5, (
+        f"{counts} — the placement still locates rows by POSITION; the bound is 5 "
+        "watched calls in total for a 200-row chain (shipped: 995)")

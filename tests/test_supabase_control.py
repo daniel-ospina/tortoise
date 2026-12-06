@@ -975,12 +975,19 @@ class TestTeamByID:
 class TestUpdateLastUsed:
     def test_sets_last_used_at_on_api_keys_row(self, fake):
         fake.seed("api_keys", [_key_row()])
-        update_last_used(fake, "key-001")
+        # ⛔ #10893: the RETURN VALUE IS THE RETRY SIGNAL. A landed write must
+        # report True or the detached writer releases the coalescing window after
+        # EVERY success — one PATCH per authenticated request, the defect this
+        # PR removes. Pinned here, where the contract is produced, because every
+        # other test fakes this helper out.
+        assert update_last_used(fake, "key-001") is True
         assert fake.tables["api_keys"][0]["last_used_at"] is not None
 
     def test_best_effort_never_raises(self):
         """Telemetry write must never gate auth — errors are swallowed."""
-        update_last_used(ErrorControlPlane(), "key-001")  # no raise
+        # NOT landed → False, so the caller retries instead of sitting out a
+        # window in which nothing was written (#10893).
+        assert update_last_used(ErrorControlPlane(), "key-001") is False
 
 
 # ── Env gating (plan Task 8 variable, minimal here) ─────────────────────────

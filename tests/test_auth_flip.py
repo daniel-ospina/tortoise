@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -83,6 +84,22 @@ def rest_client(monkeypatch, supabase_fake):
             yield tc, supabase_fake
 
 
+
+def _drain_last_used(timeout_s: float = 5.0):
+    """#10893: settle the detached telemetry writes before asserting on them.
+
+    ``hosted_api`` schedules the ``last_used_at`` bump and does not await it, so
+    a boundary test must wait for the SCHEDULING, not for a response. Bounded:
+    an unsettled write is a real failure of this change, and the bound is task
+    latency, not a network budget.
+    """
+    from tortoise import hosted_api as _ha
+
+    deadline = time.monotonic() + timeout_s
+    while _ha._DETACHED_TELEMETRY and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 # ── REST flip ───────────────────────────────────────────────────────────────
 
 class TestRestAuthFlip:
@@ -96,12 +113,23 @@ class TestRestAuthFlip:
         assert "keys" in r.json()
 
     def test_last_used_at_write_through(self, rest_client):
-        """#685: successful auth writes api_keys.last_used_at (best-effort)."""
+        """#685: successful auth writes api_keys.last_used_at (best-effort).
+
+        ⛔ #10893: the write is DETACHED — scheduled, never awaited by the
+        request — so the property to assert is "it LANDS", not "it landed before
+        the response". Asserting the latter would pin the very behaviour the
+        change removes (and raced it: the old assertion read the row one line
+        after the response, which the detached task is not obliged to have
+        beaten). The bound below is loop/task scheduling, not a network budget.
+        """
         tc, fake = rest_client
         fake.seed("api_keys", [_key_row()])
         r = tc.get("/v1/team/keys", headers={"Authorization": f"Bearer {TOKEN}"})
         assert r.status_code == 200
-        assert fake.tables["api_keys"][0]["last_used_at"] is not None
+        _drain_last_used()
+        assert fake.tables["api_keys"][0]["last_used_at"] is not None, (
+            "the detached last_used_at write never landed — a dropped bump is "
+            "the #1854 class (a live credential that reads as never-used)")
 
     def test_revoked_key_401(self, rest_client):
         """P1-2: api_keys.revoked_at rejects on REST."""
@@ -755,6 +783,83 @@ class TestMcpAuthFlip:
             assert r.status_code == 200, r.text
             assert supabase_fake.tables["api_keys"][0]["last_used_at"] is not None, (
                 "MCP resolution in Supabase mode must write last_used_at")
+
+    @pytest.mark.parametrize("outcome", ["refused", "raised"])
+    def test_mcp_write_failure_releases_the_coalescing_window(
+            self, monkeypatch, supabase_fake, outcome):
+        """#10893: the MCP lane's RELEASE arms, which had no witness at all.
+
+        MEASURED (review cycle 8, P2): deleting ``release_last_used`` from BOTH
+        ``mcp_auth`` arms reds ZERO tests. The admitting twins above and in
+        ``test_mcp_http.py`` only ever observe a write that LANDS, so the arms
+        whose entire purpose is "let the next resolution retry instead of
+        sitting out a window in which nothing was written" were unpinned.
+
+        The two arms are not redundant: ``update_last_used`` SWALLOWS its own
+        transport failure and returns ``False`` (so a degraded control plane
+        never raises — the ``is False`` arm is the one it actually takes), and a
+        raise from anywhere else in the block hits the ``except`` arm. Both are
+        driven here, and the property asserted is the observable one — the
+        credential is admitted AGAIN immediately, i.e. the window was released.
+
+        ⛔ NON-VACUITY IS ASSERTED, NOT INHERITED (#10893 review cycle 9, P2).
+        ``key_id not in _LAST_USED_SEEN`` is ALSO true when the key was never
+        marked, so with the telemetry block disabled entirely
+        (``if False and last_used_due(key_id)``) this test passed — measured:
+        both params green, only the sibling
+        ``test_mcp_supabase_resolution_writes_last_used_at`` red. The fake
+        therefore asserts the window is ARMED when it is called (the block only
+        runs once the gate has marked the key) and records the calls, so
+        "armed, then released" is the thing measured rather than "never armed".
+        """
+        import tortoise.auth as auth_mod
+        import tortoise.supabase_control as sc
+
+        auth_mod.reset_last_used_gate()
+        supabase_fake.seed("api_keys", [_key_row()])
+        _enable_supabase(monkeypatch, supabase_fake)
+        calls: list[str] = []
+
+        def _assert_armed(key_id):
+            assert key_id in auth_mod._LAST_USED_SEEN, (
+                "update_last_used ran without the coalescing window armed for "
+                f"{key_id!r} — this witness could not then tell a RELEASE from "
+                "a key that was never marked, so it would pass with the whole "
+                "telemetry block disabled")
+            calls.append(key_id)
+
+        if outcome == "refused":
+            def _refused(cp, key_id):
+                _assert_armed(key_id)
+                return False
+            monkeypatch.setattr(sc, "update_last_used", _refused)
+        else:
+            def _boom(cp, key_id):
+                _assert_armed(key_id)
+                raise RuntimeError("control plane unreachable")
+            monkeypatch.setattr(sc, "update_last_used", _boom)
+
+        mcp_app = create_http_app(allowed_origins=[])
+        tc = _mounted_test_client(mcp_app)
+        tc.headers.update(_mcp_headers(TOKEN))
+        with tc:
+            r = tc.post("/mcp", json={"jsonrpc": "2.0",
+                                      "method": "tools/list", "id": 1})
+            assert r.status_code == 200, (
+                f"a {outcome} telemetry write failed the REQUEST — telemetry "
+                f"must never gate auth: {r.text}")
+
+        key_id = supabase_fake.tables["api_keys"][0]["id"]
+        assert calls == [key_id], (
+            f"expected exactly one armed telemetry attempt for {key_id!r}, got "
+            f"{calls!r} — the write path did not run, so this witness would "
+            "pass vacuously")
+        assert key_id not in auth_mod._LAST_USED_SEEN, (
+            f"a {outcome} telemetry write left {key_id!r} marked as bumped, so "
+            "the next resolution sits out a whole window in which nothing was "
+            "written — the release arm did not fire")
+        assert auth_mod.last_used_due(key_id) is True, (
+            "the credential was not admitted again after a failed write")
 
     def test_mcp_registry_only_key_401(self, monkeypatch, supabase_fake):
         """E2E-7-negative: registry-only key → 401 JSON-RPC on MCP."""

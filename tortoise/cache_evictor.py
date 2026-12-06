@@ -1789,7 +1789,7 @@ def evict_selected(
             # pinned node whose predicate returned `1`.
             try:
                 is_pinned = bool(pinned(candidate))
-            except Exception:  # noqa: BLE001 — an unanswerable pin holds the node
+            except Exception:
                 is_pinned = None
             if is_pinned is None:
                 held_pin_unanswerable.append(candidate)
@@ -1813,7 +1813,7 @@ def evict_selected(
         # Gate 3 — asked immediately before deletion; only an explicit True passes.
         try:
             servable = record_probe(target) is True
-        except Exception:  # noqa: BLE001 — a probe that cannot answer holds
+        except Exception:
             servable = False
         if not servable:
             held_record.append(target)
@@ -1886,7 +1886,7 @@ def evict_selected(
         # keys on.
             snapshot_graph=(getattr(graph, "name", None)
                             or getattr(graph, "graph_name", None)))
-    except Exception as exc:  # noqa: BLE001 — a store fault aborts, never raises
+    except Exception as exc:
         return EvictionReport(
             verdict="UNVERIFIED",
             reason=(
@@ -1930,10 +1930,7 @@ def evict_selected(
     # ⚠️ NO `if not planned` HERE: every all-held cause already returned above, so
     # such a branch could never execute — it was dead code that made the composed
     # reason below look reachable when it was not (review P2).
-    if unverified:
-        verdict = "PARTIAL"
-    else:
-        verdict = "EVICTED"
+    verdict = "PARTIAL" if unverified else "EVICTED"
     return EvictionReport(
         verdict=verdict,
         reason=reason,

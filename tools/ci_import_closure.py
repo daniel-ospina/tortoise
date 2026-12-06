@@ -1444,7 +1444,7 @@ def _is_junit_member(name: str) -> bool:
 
     ⛔ `--junitxml` TAKES A CALLER-CHOSEN PATH (#10143 review P2). Matching only
     a member that `endswith("junit.xml")` made the d14 leg unreadable BY
-    CONSTRUCTION: `python-ci.yml:3266` runs it with `--junitxml=/tmp/junit-d14.xml`
+    CONSTRUCTION: `python-ci.yml:4034` runs it with `--junitxml=/tmp/junit-d14.xml`
     and uploads that file, so that leg's ground truth was never parsed — it read
     as "no junit in the artifact" (a permanent false PARTIAL) and its failures
     reached neither the residual arm nor the miss count, which is the opposite of

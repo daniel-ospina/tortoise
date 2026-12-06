@@ -375,8 +375,8 @@ READERS: tuple[dict[str, Any], ...] = (
                "EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is "
                "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
                "at `:647`), and the export endpoint's own whole-graph scan is "
-               "`hosted_api.py:38827` (`_export_graph_snapshot`; the `"
-               "\"GraphEvent\" in labels` branch is `:38857` and the append `:38865` — a "
+               "`hosted_api.py:39595` (`_export_graph_snapshot`; the `"
+               "\"GraphEvent\" in labels` branch is `:39625` and the append `:39633` — a "
                "SERVING reader under this census's own class rule, so the `serving: 1` "
                "count in this file excludes it). No row carries either (#14204). ⚠️ This "
                "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "
@@ -832,8 +832,8 @@ def superset(graph_rows: list[dict[str, Any]],
 #: `-[r]->` are one shape rather than two, and `` CALL `algo.pageRank`(…) `` is the
 #: same shape as `CALL algo.pageRank(…)` — the engine accepts all three spellings
 #: (this repo's own write gate documents the backticked procedure name as valid
-#: Cypher; `tortoise/projection/__init__.py:3626` carries the explicit `` `? ``
-#: in `_CALL_PROC_RE`, and `:3648` states that a backtick-quoted name is valid).
+#: Cypher; `tortoise/projection/__init__.py:3949` carries the explicit `` `? ``
+#: in `_CALL_PROC_RE`, and `:3971` states that a backtick-quoted name is valid).
 #:
 #: ⛔ THE BACKTICK IS THE FALSE-PASS DIRECTION, which is why it is STRIPPED rather
 #: than declared away (`#14183` round-8 review, P2/P3). A contiguous arm sees

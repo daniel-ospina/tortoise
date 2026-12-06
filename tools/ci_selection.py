@@ -1833,6 +1833,27 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # selected. Pinned by
              # tests/test_sdk_privatise_sweep.py::test_a_tool_only_diff_selects_this_suite.
              "tools/sdk_privatise.py",
+             # #13989 / PR #15135 review (round 8): the projection-eviction SHADOW
+             # instrument, `tools/projection_eviction_shadow.py`. Same silent-drop class
+             # as the rows above, and MEASURED before this entry:
+             # `--changed-files tools/projection_eviction_shadow.py --event pull_request`
+             # -> `surfaces: []`, `full: false`, with
+             # `test_13989_eviction_arming.py` ABSENT from the selected set — so a PR that
+             # changed ONLY this tool ran none of the ~1,300 lines of pins written for it:
+             # the `--execute` write gate, the port default, the `skip_health_check`/
+             # `ensure_indexes` flag PAIR and the failed-reading guards, i.e. exactly the
+             # defects review rounds 4-6 fixed. `tools/` is a flat `NON_PYTHON_PREFIXES`
+             # member, so `_keep_changed()` drops a tool-only path and `changed == []` takes
+             # the docs-only early return.
+             # ⛔ The suite's own registration comment says "every subject it reads ... is a
+             # `core`-selecting path" and names five of them — the tool itself is the sixth
+             # subject, and it was the only one with no row. `core`, not `eval`: the pins
+             # live in `tests/test_13989_eviction_arming.py`, registered `core` in
+             # config/ci-surfaces.yml, so an `eval` row would select a surface in which they
+             # do not run. With the entry: `surfaces=['core']` and the suite is selected.
+             # Pinned by
+             # tests/test_13989_eviction_arming.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/projection_eviction_shadow.py",
              # #9607: `tortoise/quadrature.py` is registered in `onboarding` (its
              # /docs formula guard lives there), and a SOURCE_PATTERNS match
              # REPLACES the `core` fallback (#2938) — so without this entry the
@@ -3935,7 +3956,21 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # while changing nothing. `CORE_ALSO` is the one mechanism both loops consult.
              # Pinned by
              # tests/test_14691_structure_evidence.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/14691-structure-validation/")
+             "docs/evidence/14691-structure-validation/",
+             # #15198 review: `tools/record_tenant_count.py` is the #15170 tenant-count
+             # artifact, and `tests/test_15170_record_tenant_count.py` (registered `core`)
+             # imports it and pins its source text. `tools/` is a flat
+             # `NON_PYTHON_PREFIXES` entry, so MEASURED before this entry:
+             # `--changed-files tools/record_tenant_count.py` -> `surfaces: []` and the pin
+             # ABSENT from `test_files` — the tool's scoped/raw count pair, its
+             # `EMPTY-SCOPE-UNJUDGED` state and its `RECORD-GAP` exit 3 could all be
+             # weakened on a tool-only diff with every falsifier asleep. That is the
+             # #1349/#3332/#3616 silent-drop class, and it is the fail-OPEN direction for
+             # THIS file: the tool's whole job is to decide whether a deployment's record
+             # is empty, so the diff most worth guarding is an edit to the deciding code.
+             # With the entry: `surfaces: ['core']` and the pin selected. Pinned by
+             # tests/test_15170_record_tenant_count.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/record_tenant_count.py")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",
@@ -5238,8 +5273,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # cannot run in a URI-SET leg; these cannot run in a URI-EMPTY one, and the
     # tier-2 PR legs ARE URI-empty BY DESIGN — both the URI and EXPECT_URI are
     # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape
-    # (it arms only when full==true, where both are set; python-ci.yml:1243-1245
-    # and 2516-2518; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
+    # (it arms only when full==true, where both are set; python-ci.yml:1254-1255
+    # and 2529-2530; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
     # a reversal of a recorded
     # decision, not an available fix. Handed to such a leg each of these
     # module-skips at import, so it collects ZERO tests and `pytest
@@ -5248,7 +5283,7 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # no `FAILED <nodeid>` for the merge rail to attribute — it refuses for want
     # of a failure identity (the #6798 shape; #6390 was clean-reviewed AT HEAD,
     # `mergeable=true`, `behind=0`, and still unlandable). A shard left with no
-    # files hits the empty-shard branch at python-ci.yml:1283 ('no selected files
+    # files hits the empty-shard branch at python-ci.yml:1298 ('no selected files
     # for this shard — no manifest (guard skips)') and greys out green having run
     # nothing — honest only because a tier-2 selection cannot get that small
     # (`tier1` is FAR larger than `fast_shards:` 10 — 73 rows at the commit that
@@ -6621,7 +6656,7 @@ def fast_matrix_include(shards: list[dict], routing: str | None = None) -> dict:
         # runner classes, which is the failure measured 2026-10-27..30: run
         # `40986603502` (head `5a2ae6aa1`) had `test (i)`, the canary, taken by
         # `pi-runner-vm-5` (ARM64), where the leg's own 27m watchdog fired (job wall 32m12s)
-        # (`docs/ops/ci-runner-x64.md:885`, `:926`).
+        # (`docs/ops/ci-runner-x64.md:1018`, `:1059`).
         # A fold gets priority on the nine legs that carry the wall (the fast
         # matrix's 10 shards minus the canary_producer row); the producer
         # stays where the streak expects it. `warn=(i == 0)` keeps ONE annotation for

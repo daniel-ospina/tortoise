@@ -10,7 +10,7 @@ from mcp.types import ToolAnnotations
 
 
 class TestFastMCPAddToolSpike:
-    """Gate 0: Validate FastMCP 3.4.6 add_tool(from_function(annotations=...))."""
+    """Gate 0: Validate FastMCP's add_tool(from_function(annotations=...))."""
 
     def test_from_function_with_annotations(self):
         """FunctionTool.from_function preserves annotations."""
@@ -29,9 +29,9 @@ class TestFastMCPAddToolSpike:
             ),
         )
         assert tool.name == "my_tool"
-        assert tool.annotations.readOnlyHint is True
-        assert tool.annotations.idempotentHint is True
-        assert tool.annotations.destructiveHint is False
+        assert tool.annotations.read_only_hint is True
+        assert tool.annotations.idempotent_hint is True
+        assert tool.annotations.destructive_hint is False
 
     def test_add_tool_registers_in_list(self):
         """add_tool() makes the tool appear in _list_tools()."""
@@ -48,7 +48,7 @@ class TestFastMCPAddToolSpike:
             assert "spike_echo" in tool_names
             # Verify annotations survive the round-trip
             spike = next(t for t in tools if t.name == "spike_echo")
-            assert spike.annotations.readOnlyHint is True
+            assert spike.annotations.read_only_hint is True
 
         asyncio.run(_check())
 
@@ -230,7 +230,11 @@ class TestRegistryEquivalence:
         # forwarding pointer, so it is neither live nor retired — that is the shape this
         # chain's every earlier step did not have, which is why the two counts now move
         # in the same direction instead of opposite ones.
-        assert len(TOOL_REGISTRY) == 28, f"Expected 28, got {len(TOOL_REGISTRY)}"
+        # ⛔ #14919: 28 -> 27 — `tortoise_ingest` ARCHIVED, after its destination was
+        # BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
+        # (`tools/curate_graph.py`) moved onto it. This is the owner's target count
+        # reached: 27 MCP tools, 40 SDK methods.
+        assert len(TOOL_REGISTRY) == 27, f"Expected 27, got {len(TOOL_REGISTRY)}"
         names = {t.name for t in TOOL_REGISTRY}
         # The 16 #3863 retirements, the 2 per-source switches #3540 ruling B
         # consolidated, the 5 #4282 container members, the 14 #11609 lane B
@@ -326,16 +330,38 @@ class TestRegistryEquivalence:
         # target spelling — `tortoise_delete_knowledge` (the kept entry, #9660) and
         # `tortoise_link_entities` (row 19) are the containers now, and both old names are
         # forward entries to them.
+        # ⛔ #14919: W4's `tortoise_ingest` LEFT this set, and NOT because the capability
+        # went away — it left the MCP surface entirely. Its destination is
+        # `POST /v1/graphs/{graph_id}/ingest` in `tortoise/hosted_api.py`, which calls
+        # `TortoiseSDK.write_knowledge_batch`; the door was ARCHIVED once its only caller
+        # (`tools/curate_graph.py`) moved onto that route. Asserting the NAME here would
+        # re-assert the surface shape the approved target removes, which is exactly the
+        # reason W1's `recall` and W2's `delete`/`create_edge` left this set the same way.
+        # The route leg below keeps the capability assertion honest — without it, "W4 is
+        # consolidated" would be a claim about a name nothing serves.
         w_consolidations = {"tortoise_check_confidence", "tortoise_delete_knowledge",
                             "tortoise_link_entities",
                             "tortoise_graph_overview", "tortoise_get_entity",
-                            "tortoise_ingest",
                             # #11609 lane B: W2's update/operator_action arms moved
                             # into the approved WRITE/MUTATE containers.
                             "tortoise_update_knowledge",
                             "tortoise_adjust_relationship"}
         assert w_consolidations <= names, (
             f"Missing W1–W4 tools: {w_consolidations - names}")
+        # …and W4's capability, which left the MCP surface for a REST route: assert the
+        # route EXISTS and still calls the approved method, so removing the name from the
+        # set above cannot quietly drop the capability this test is about.
+        from pathlib import Path as _Path
+
+        _hosted = (_Path(__file__).resolve().parent.parent
+                   / "tortoise" / "hosted_api.py").read_text()
+        assert "/v1/graphs/{graph_id}/ingest" in _hosted, (
+            "#888 W4's ingest capability is no longer on a route OR a tool — the door was "
+            "archived in #14919 ON the route existing, so this missing means the capability "
+            "was dropped, not moved")
+        assert "write_knowledge_batch" in _hosted, (
+            "the W4 ingest route no longer reaches `TortoiseSDK.write_knowledge_batch` — it "
+            "grew a second write implementation, which is the drift this leg exists for")
         # …and the arm that keeps W1's recall capability reachable by name.
         assert "recall=True" in _rui["tortoise_recall"], (
             "#888 W1's recall capability must name the arm that serves it — a pointer "
@@ -538,7 +564,7 @@ class TestCurationGroups:
         assert entry.group == "sessions", f"got {entry.group}"
         assert entry.http_policy is True, "must be exposed on HTTP surfaces"
         assert entry.annotations is not None \
-            and entry.annotations.readOnlyHint is False, \
+            and entry.annotations.read_only_hint is False, \
             "override writes are mutations (write-classified)"
         assert any(t.name == "tortoise_graph_set_recording"
                    for t in tools_by_group("sessions"))
@@ -953,9 +979,9 @@ class TestFastMCPAdapter:
             tools = await mcp._list_tools()
             by_name = {t.name: t for t in tools}
             cp = by_name["tortoise_register_source"]
-            assert cp.annotations.readOnlyHint is False
-            assert cp.annotations.idempotentHint is True
-            assert cp.annotations.destructiveHint is False
+            assert cp.annotations.read_only_hint is False
+            assert cp.annotations.idempotent_hint is True
+            assert cp.annotations.destructive_hint is False
 
             # Spot-check: a pure READ is readOnly=True. ⛔ #11609 lane P12: the
             # archived `tortoise_query` was this row, and neither of its successors
@@ -964,7 +990,7 @@ class TestFastMCPAdapter:
             # `readOnlyHint` is DELIBERATELY False on them (#4122). The spot-check moves
             # to a tool that really is `read`, which is the property this arm is about.
             q = by_name["tortoise_get_entity"]
-            assert q.annotations.readOnlyHint is True
+            assert q.annotations.read_only_hint is True
 
         asyncio.run(_check())
 
@@ -1228,7 +1254,7 @@ def _probe(name: str, sdk_method: str, *, annotations, http_policy: bool,
     """
     from tortoise.tool_registry import ToolDefinition
     if risk is None:
-        risk = "read" if annotations.readOnlyHint is True else "write"
+        risk = "read" if annotations.read_only_hint is True else "write"
     return ToolDefinition(
         name=name, id=f"surface.probe.{name.removeprefix('tortoise_')}",
         description="probe", annotations_override=annotations, risk=risk,
@@ -2381,7 +2407,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
                     if e.name == "tortoise_paginated_query")
         maint = dataclasses.replace(real, risk="maintenance")
         # the premise: the hint does NOT say read, and the permission says read
-        assert maint.annotations.readOnlyHint is False
+        assert maint.annotations.read_only_hint is False
         assert maint.writes is False
         violations = tsc.write_classification_violations([maint])
         assert any("out-of-boundary mutation" in v
@@ -2544,7 +2570,7 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
 
         entry = next(e for e in served_registry() if e.name == "tortoise_events_poll")
         assert entry.annotations is not None
-        assert entry.annotations.readOnlyHint is True, (
+        assert entry.annotations.read_only_hint is True, (
             "tortoise_events_poll must keep the read hint (#9576 ruling) — a "
             "confirmation prompt per poll is the cost of dropping it")
         assert entry.writes is False
@@ -2700,9 +2726,12 @@ class TestToolIdentity:
         # surface, and the two arrivals are one net new writer on each side. No
         # capability was added — every one of the four was already reachable through
         # the doors and the SDK.
-        assert len(WRITE_TOOL_NAMES) == 55, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        # ⛔ #14919: the SERVED census 55 -> 54 and the LIVE write half 18 -> 17 —
+        # `tortoise_ingest` is ARCHIVED, so it leaves BOTH: an archive has no forwarding
+        # pointer, so unlike a retirement it does not swap a live writer for a shim.
+        assert len(WRITE_TOOL_NAMES) == 54, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
-        assert len(live) == 18, f"live write census moved: {len(live)}"
+        assert len(live) == 17, f"live write census moved: {len(live)}"
 
     def test_gate_refuses_read_scope_for_every_writer_annotated_entry(self):
         """#4474: a `graphs:read`-only key is REFUSED for EVERY entry that writes.
@@ -2748,7 +2777,10 @@ class TestToolIdentity:
         # Pinned here so the derived loop below can never pass by covering nothing.
         # ⛔ #11609 lane P12: `tortoise_org_create` was ARCHIVED (not retired forward), so
         # it leaves the SERVED census outright — 56 -> 55 (and the LIVE write half 19 -> 18).
-        assert len(writers) == 55, writers
+        # ⛔ #14919: 55 -> 54, the same archive (`tortoise_ingest`) — it was a WRITER, so
+        # its departure leaves the derived case list one shorter; the loop below covers
+        # every remaining writer, and this pin is what stops the loop covering nothing.
+        assert len(writers) == 54, writers
         for name in ("tortoise_index_files", "tortoise_dream",
                      "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"
@@ -2778,7 +2810,7 @@ class TestToolIdentity:
 
         reads = sorted(
             e.name for e in TOOL_REGISTRY
-            if e.annotations is not None and e.annotations.readOnlyHint is True
+            if e.annotations is not None and e.annotations.read_only_hint is True
         )
         assert reads, "no read-annotated tool in the live registry"
 

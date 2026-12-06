@@ -2908,6 +2908,53 @@ def test_fetch_lock_rules_failure_modes(monkeypatch):
     with pytest.raises(LockVerificationError, match="Cloudflare API error"):
         fetch_r2_bucket_lock_rules("acct", "tok", "bucket")
 
+    # ⛔ THE PAYLOAD IS NOT ECHOED (#15352). Cloudflare's own error text names the route it
+    # failed on — `/accounts/<account_id>/r2/buckets/<bucket>/lock` — so raising with it puts
+    # both identifiers into the exception string. `security.redact_error` does NOT strip
+    # either one (measured: the route survives verbatim), so it is pinned at the SOURCE,
+    # which is the only place a guarantee can be made.
+    account_id = "9f2c1a4b8e7d6c5b4a3f2e1d0c9b8a7f"
+    bucket = "premise-dr-prod"
+    monkeypatch.setattr(
+        hb, "_lock_rules_http_get",
+        lambda url, headers, timeout: {"success": False, "errors": [{
+            "code": 7003,
+            "message": f"Could not route to /accounts/{account_id}/r2/buckets/{bucket}/lock",
+        }]})
+    with pytest.raises(LockVerificationError) as excinfo:
+        fetch_r2_bucket_lock_rules(account_id, "tok", bucket)
+    message = str(excinfo.value)
+    assert "7003" in message, (
+        f"the error CODE is what a human triages on and must survive: {message!r}"
+    )
+    assert account_id not in message, (
+        f"the CF account id reached the exception text: {message!r}"
+    )
+    assert bucket not in message, (
+        f"the bucket name reached the exception text: {message!r}"
+    )
+
+    # ⛔ An OFF-SCHEMA `code` must not become a new echo path. The extraction is
+    # deliberately `isinstance(..., int)`-only: a `str(code)` over arbitrary JSON
+    # re-echoes the payload if the vendor ever puts the route in `code` rather
+    # than `message` — which reproduces the exact leak this raise exists to
+    # remove. Measured: without the int guard this assertion fails.
+    monkeypatch.setattr(
+        hb, "_lock_rules_http_get",
+        lambda url, headers, timeout: {"success": False, "errors": [{
+            "code": f"Could not route to /accounts/{account_id}/r2/buckets/{bucket}/lock",
+            "message": "nested",
+        }]})
+    with pytest.raises(LockVerificationError) as excinfo:
+        fetch_r2_bucket_lock_rules(account_id, "tok", bucket)
+    off_schema = str(excinfo.value)
+    assert account_id not in off_schema and bucket not in off_schema, (
+        f"an off-schema `code` re-echoed the payload: {off_schema!r}"
+    )
+    assert "no error codes in the response" in off_schema, (
+        f"off-schema values must degrade to the stated arm, not vanish silently: {off_schema!r}"
+    )
+
     # unexpected payload shape (result without rules)
     monkeypatch.setattr(
         hb, "_lock_rules_http_get",

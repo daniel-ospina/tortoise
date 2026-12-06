@@ -16,16 +16,22 @@ ontology:
   - requirement
   - architecture
   - customerProblem
+  # Promoted from pointKinds (#15147 S11; the pack-mapping item ONTOLOGY §5
+  # queued). These are STATES, not claims: a use case, a journey, a job and a
+  # value proposition are things the business HAS and moves through a
+  # lifecycle — never beliefs that carry EP confidence of their own. The
+  # promotion is a DECLARATION change; stored `pointKind: product-strategy:<k>`
+  # Points are not rewritten and remain readable (see LEGACY_KIND_ALIASES'
+  # #7848 precedent in `tortoise/pack_registry.py`).
+  - jobToBeDone
+  - useCase
+  - userJourney
+  - valueProposition
   subclassOf:
     feature: WorkItem
     requirement: WorkItem
     architecture: Document
     customerProblem: Problem
-  pointKinds:
-  - jobToBeDone
-  - useCase
-  - userJourney
-  - valueProposition
   documentKinds:
   - competitiveAnalysis
   - marketResearch
@@ -197,9 +203,17 @@ extraction:
   - document
   enforcement:
     default: warn
-    kinds:
-      useCase: retry
-      userJourney: retry
+    # No `kinds:` map. `useCase` / `userJourney` declare `enforcement: retry`
+    # on their own kindDefs above — the WINNING rung
+    # (`PackManifest.enforcement_for`: kindDefs → kinds → default). Content v3
+    # (#988) also restated the same choice here, which was dead config on both
+    # rungs' account: `kinds` loses to kindDefs, and while these were point
+    # kinds FIX P kept them out of the index at all (#2030). #15150 (#15147
+    # S11) promoted them to objectKinds, which makes the KINDDEFS declaration
+    # the live one and is why the index-reachable retry pin had to re-read
+    # its set (#15234). The second copy is deleted here — the promotion never
+    # touched it, so it would have outlived the promotion as dead config —
+    # leaving the choice ONE home, as for `venture`'s asset/condition (#2725).
 connectors: []
 tools: []
 # #2781: `manifests: dev:incident -> ...:customerProblem` is a namespaced

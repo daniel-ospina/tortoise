@@ -88,6 +88,8 @@ Warn-not-block, which is why they survived. **The mechanical replacement is safe
 
 **So the gap is not a missing kind. It is that `goal` has no connections at all.** No shipped relation declares `goal` as an endpoint, in any pack. The commitment-state layer exists, is validated, and is unreachable — which is why the graph has a flat catalogue and no business spine.
 
+> ⚠️ **APPENDED LATER, not a rewrite of the decision above.** The row `dev:indicator --addresses--> core:goal` is now spelled **`dev:doraMetric --addresses--> core:goal`**: #7860 promoted `indicator` to a **core** Object kind, so the `dev` pack may no longer declare it and keeps its DORA/DRIVE scoping as the subclass `doraMetric: indicator`. The KIN-2 decision itself is unchanged — three declarations, no new kinds — and `core:indicator` (rather than any dev spelling) is the endpoint a **non**-engineering goal uses, via the declared `measuredBy` predicate added in ONTOLOGY §8 by the same change.
+
 **Research (converged):** SAFe calls strategic themes *"portfolio-level business objectives"* and portfolio epics *"large enterprise initiatives"*; open-okr separates objectives (qualitative, owned, time-bounded), key results (verifiable), and initiatives (planned work **linked to** key results, many-to-many); Viva Goals models the same three. Our vocabulary maps as **goal ≈ objective**, **indicator ≈ key result**, **epic ≈ initiative** — with one inconsistency the sources do not support: **`initiative` as a synonym of `theme`**. An initiative is *work*; a theme is an *objective*.
 
 ### KIN-1 · Where does the word "initiative" belong?

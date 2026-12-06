@@ -153,10 +153,11 @@ def _build(sdk: TortoiseSDK) -> None:
                 params={"rows": rows[s : s + 2_000]},
             )
     # The direct-edge ANCHOR endpoint carries TWO epistemic labels — the
-    # ``:Point:Object`` shape ``update_point``'s promote arm mints, and one the
-    # write path admits as a direct-edge endpoint. In Cypher a node matches a
-    # single-label pattern, so ``hub`` is admitted by BOTH the ``Point`` and the
-    # ``Object`` iteration of each per-label sweep. This is the ONLY shape in
+    # ``:Point:Object`` shape ``update_point`` probes and no production path
+    # mints, and one the write path admits as a direct-edge endpoint. In Cypher a
+    # node matches a single-label pattern, so ``hub`` is admitted by BOTH the
+    # ``Point`` and the ``Object`` iteration of each per-label sweep. This is the
+    # ONLY shape in
     # which one edge can come back twice, so without it a fixture cannot
     # distinguish an edge-keyed dedupe from no dedupe at all (#6211 review).
     proj.g.query(

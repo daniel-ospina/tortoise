@@ -1464,10 +1464,10 @@ def test_measure_e6_reports_an_unloadable_registry_as_a_named_gap(tmp_path, monk
 def test_e6_reads_the_population_from_the_packs_and_written_from_the_artifact(tmp_path):
     """The two halves come from DIFFERENT inputs, and the row must show both (#11695 F4e).
 
-    At this head the committed census artifact carries the same `declared` (45) the head
+    At this head the committed census artifact carries the same `declared` (48) the head
     re-derives, so an arm that compared the two could not tell a re-derivation from an artifact
     read. Here they are driven to DIVERGE: one pack is removed from the packs copy while the
-    artifact still declares 45, so the population can only come from the packs.
+    artifact still declares 48, so the population can only come from the packs.
     """
     packs = tmp_path / "packs"
     shutil.copytree(_REPO / "packs", packs)
@@ -1476,9 +1476,9 @@ def test_e6_reads_the_population_from_the_packs_and_written_from_the_artifact(tm
     assert e6["error"] is None, e6["error"]
     assert e6["packs"] == 6 and e6["declared"] == 31, (e6["packs"], e6["declared"])
     artifact = json.loads((_REPO / measure.E6_CENSUS).read_text())
-    assert artifact["population"]["declared"] == 45, (
+    assert artifact["population"]["declared"] == 48, (
         "this pin's non-vacuity rests on the artifact declaring more rows than the reduced "
-        "pack set — if the committed census stops carrying 45, re-derive it")
+        "pack set — if the committed census stops carrying 48, re-derive it")
     # The beside column covers the HEAD's rows only: the removed pack is not in the
     # population, so it is not counted (nor silently carried as an artifact cell).
     assert sum(e6["written"].values()) == e6["declared"], e6["written"]
@@ -12067,12 +12067,12 @@ _INDEX_ROW_ANCHORS: tuple[_IndexRowAnchor, ...] = (
     # document, so mutating THIS clause (`opens `:28598`` -> `:28597`) left `485 passed`
     # (MEASURED, round 3). The bare `is `:28635` at THIS head` had no reader at all.
     (
-        "the `_list_dedup_candidates` signature the row says opens `:28870`",
+        "the `_list_dedup_candidates` signature the row says opens `:29091`",
         r"`_list_dedup_candidates` opens `:(?P<n>\d+)`",
         "def _list_dedup_candidates(",
     ),
     (
-        "the `limit:` continuation line the row says is `:28871`",
+        "the `limit:` continuation line the row says is `:29092`",
         r"\(`:(?P<n>\d+)` is its `limit:` line\)",
         # ⛔ A TWO-LINE FRAGMENT, not the bare continuation: `limit: int = 50) ->
         # list[dict]:` also occurs at `:28235` (`def _belief_timeline(...)`), so as a single
@@ -12082,7 +12082,7 @@ _INDEX_ROW_ANCHORS: tuple[_IndexRowAnchor, ...] = (
         ("limit: int = 50) -> list[dict]:", '"""Review queue for dedup candidates'),
     ),
     (
-        "the filter`s ONLY-occurrence cite the row says is `:28907` at THIS head",
+        "the filter`s ONLY-occurrence cite the row says is `:29128` at THIS head",
         r"`dedup_reviewed IS NULL` is `:(?P<n>\d+)` at THIS head",
         "dedup_reviewed IS NULL",
     ),
@@ -12131,9 +12131,9 @@ _INDEX_ROW_ANCHOR_LABELS = frozenset({
     "the `_logger.warning(` line named beside the stale pair",
     "the `docs/00_index.md` capstone row's meta-fold `stats` cite",
     "the `docs/00_index.md` `#12296` row's dedup-filter cite",
-    "the `_list_dedup_candidates` signature the row says opens `:28870`",
-    "the `limit:` continuation line the row says is `:28871`",
-    "the filter`s ONLY-occurrence cite the row says is `:28907` at THIS head",
+    "the `_list_dedup_candidates` signature the row says opens `:29091`",
+    "the `limit:` continuation line the row says is `:29092`",
+    "the filter`s ONLY-occurrence cite the row says is `:29128` at THIS head",
     "the `sdk.py:147` `#14381` insert",
     "the `org_info` span's START",
     "the `org_info` span's END",

@@ -137,6 +137,12 @@ CORE_SEMANTICS = {
 UNDESCRIBED_CORE_KINDS = frozenset({
     "Problem", "tag", "user", "skill", "agent", "agreement",
     "strategy", "plan", "goal", "target",
+    # #7860 step 1 promoted `indicator` to a core Object kind. The probe leaves
+    # it undescribed here — writing its confusable-kind hints is rubric
+    # authoring (the calibration lane's work), and claiming it described while
+    # `CORE_SEMANTICS` carries no row would be the silent narrowing this sized
+    # exception exists to prevent.
+    "indicator",
 })
 NEAR_MISS_ENTITY_KINDS = (
     "product-strategy:useCase, product-strategy:userJourney, "

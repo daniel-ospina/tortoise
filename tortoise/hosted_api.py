@@ -79,7 +79,12 @@ from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op with
     tenant_provisioned,
 )  # E1–E8 session endpoints (D1)
 from tortoise.audit_events import AuditLogger
-from tortoise.auth import API_KEY_PREFIXES, hash_api_key
+from tortoise.auth import (
+    API_KEY_PREFIXES,
+    hash_api_key,
+    last_used_due,
+    release_last_used,
+)
 from tortoise.capture_receipts import (  # #3809: ONE key definition
     capture_last_error_key as _capture_last_error_key,
 )
@@ -5070,7 +5075,50 @@ async def _lifespan(app):
         # `submit()` with "cannot schedule new futures after shutdown".
         with suppress(Exception):
             await _stop_liveness(app)
-
+        # #10893: drain the detached telemetry writes. They are NOT awaited by
+        # the request that scheduled them, so a still-pending one would be
+        # destroyed with the loop — losing the last ``last_used_at`` bump before
+        # a deploy, which is the #1854 class (a live credential that looks
+        # never-used gets rotated first). A wedged write must not hold the
+        # shutdown open, and a telemetry drain must never become a shutdown
+        # FAILURE — hence the suppression, matching the step above.
+        with suppress(Exception):
+            # ⛔ ONLY THIS LOOP'S TASKS, RE-FILTERED INSIDE THE SUPPRESSION. A
+            # lifespan may run more than once in a process (this repo's own
+            # suite does), and a task from a closed loop makes ``asyncio.wait``
+            # raise "Event loop is closed" or pay its full timeout on every
+            # later shutdown. An entry on a CLOSED loop can never settle, so
+            # only that one is dropped; an entry on a LIVE foreign loop is left
+            # alone (see below) — this set is its only strong reference. The
+            # filter is applied here, immediately before the wait, because
+            # another thread's loop can add one between any earlier snapshot and
+            # this call.
+            _loop = asyncio.get_running_loop()
+            # ⛔ DROP ONLY UNFINISHABLE ENTRIES, AND BUILD THE WAIT LIST rather
+            # than filtering the SET: a foreign loop that is still RUNNING in
+            # another thread will settle on its own, and this set is the only
+            # strong reference keeping it from being collected before it runs —
+            # removing it would be exactly the silent drop the set exists to
+            # prevent. Only a task whose loop is CLOSED can never settle, so only
+            # that one lingers and only that one is discarded.
+            for _task in list(_DETACHED_TELEMETRY):
+                if _task.get_loop().is_closed():
+                    _DETACHED_TELEMETRY.discard(_task)
+            _waiting = [t for t in _DETACHED_TELEMETRY if t.get_loop() is _loop]
+            if _waiting:
+                _settled, pending = await asyncio.wait(_waiting, timeout=5.0)
+                if pending:
+                    _telemetry_logger.warning(
+                        "shutdown: %d detached telemetry write(s) still pending "
+                        "after 5 s — those last_used_at bumps may be lost. The "
+                        "window is NOT released here (a cancelled submission "
+                        "may still be running in its worker, so a release could "
+                        "double-submit): a CONTINUING process waits out the "
+                        "window, while a restarted one starts with an empty "
+                        "window and bumps on its first request",
+                        len(pending))
+                    for task in pending:
+                        task.cancel()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -5118,6 +5166,13 @@ _APP_BODY_CAP_EXEMPT_REGEXES = (
     # Handler-capped larger surfaces.
     re.compile(r"^/v1/sessions/commit/?$"),           # _COMMIT_SESSION_MAX_BYTES (8 MiB)
     re.compile(r"^/v1/packs/manifests/?$"),           # MANIFEST_WIRE_CAP_BYTES (~388 KiB)
+    # #14919: a curated bundle of ~100 points does not fit the 256 KiB
+    # small-surface default, and the path is parameterised (`{graph_id}`), which
+    # the middleware's EXACT `path_caps` table cannot express. The handler owns
+    # the larger streaming cap (`_ingest_wire_cap`, resolved from
+    # `TORTOISE_BATCH_MAX_INLINE_BYTES` at call time) — exempting here is what
+    # keeps that bound reachable instead of a dead setting.
+    re.compile(r"^/v1/graphs/[^/]+/ingest/?$"),
     re.compile(r"^/webhooks/stripe/?$"),              # _STRIPE_WEBHOOK_MAX_BYTES (1 MiB)
     re.compile(r"^/v1/organizations/[^/]+/import/?$"),  # _IMPORT_MAX_BYTES (64 MiB)
 )
@@ -11310,16 +11365,25 @@ async def get_current_org(request: Request) -> dict:
             await _audit_auth_failure(request, "parent_key_revoked")
             raise HTTPException(status_code=401, detail="Invalid API key")
         # #685: track last_used_at for key hygiene/rotation — write-through on
-        # every successful auth. The registry graph is small (orgs × keys) and
-        # a single indexed SET on an already-fetched node adds negligible overhead.
+        # use (NOT on every successful auth: #10893 coalesces it to one bump per
+        # key per window). The registry graph is small (orgs × keys) and a
+        # single indexed SET on an already-fetched node is cheap.
         # Best-effort only: a telemetry write must never gate authentication.
-        try:  # noqa: SIM105
-            sdk._get_registry().query(
-                "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
-                params={"id": key_id, "now": datetime.now(UTC).isoformat()},
-            )
-        except Exception:
-            pass
+        # #10893: the SET is SYNCHRONOUS on the event loop, so before this it
+        # stopped the loop for a round trip on every authenticated request (see
+        # ``auth.last_used_due``). ⚠️ It still stops the loop on the request
+        # that crosses the window — this gate removes the per-request cost, not
+        # the sync call. Threading it is a separate change.
+        if last_used_due(key_id):
+            try:
+                sdk._get_registry().query(
+                    "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
+                    params={"id": key_id, "now": datetime.now(UTC).isoformat()},
+                )
+            except Exception:
+                # #10893: the retry half — a failed bump must not sit out its
+                # window (``auth.last_used_due``'s contract for every caller).
+                release_last_used(key_id)
         # #528: activation telemetry — first successful API auth per org.
         # Dedup is in-process + thread-safe (single-worker caveat noted in
         # tortoise/analytics.py); distinct_id is the key creator's user UUID
@@ -11481,8 +11545,12 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         update_last_used,
     )
     try:
-        # #3498: the key resolution is 2-3 sequential PostgREST round-trips
-        # (api_keys + teams rung + the last_used_at PATCH) and is SYNCHRONOUS
+        # #3498: the key resolution is 3+ sequential PostgREST round-trips
+        # (api_keys, the orgs/teams row — up to six rungs — the default-graph
+        # row, plus a lineage read per ancestor; ``monitoring``'s seam docstring
+        # counts up to 8). The last_used_at PATCH is a SEPARATE, now detached
+        # write, so it is NOT part of this count — see the #685/#10893 block
+        # below. The resolution is SYNCHRONOUS
         # by construction — off the loop, or one slow dependency call delays
         # every request in the process (including /health). The unit of
         # offload is the RESOLUTION, not each round-trip: one thread hop keeps
@@ -11507,14 +11575,34 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # #685: last_used_at write-through on api_keys.id — best-effort
         # (telemetry must never gate auth). Membership-only resolutions have
         # no api_keys row (key_id=None) → no write.
-        if org.get("key_id"):
+        #
+        # ⛔ #10893: this used to ``await`` the offload. The helper is
+        # best-effort and the pool is not the auth one, but the AWAIT made the
+        # request resume only after the worker's PATCH had RETURNED — so every
+        # authenticated request paid one full control-plane round trip for
+        # telemetry before its handler ran. ⛔ SIZE IT HONESTLY: the 145–722 ms
+        # measured on production 2026-12-04 was a SATURATED host (``auth``'s
+        # rationale re-measured 2.8–135.7 ms once the host was replaced, and the
+        # ``/v1/points?limit=1`` path this issue is about came out SLOWER than
+        # the graph-free route there — 471 ms against 293 ms — so retrieval, not
+        # this preamble, is the larger term on a healthy host). The cost of the
+        # write is one round trip, not a fixed share of the request.
+        # The write is now SCHEDULED, never awaited, and coalesced per key by
+        # ``auth.last_used_due``, so the common request pays a dict lookup and
+        # the write still lands (on the request that crosses the window).
+        # ``best_effort=True`` is unchanged: a refused or bound-missed offload
+        # is swallowed rather than mapping onto the seam's fail-closed 503.
+        if last_used_due(org.get("key_id")):
             # #3498 review P1: best-effort by contract — an OFFLOAD failure
             # (pool saturated / bound missed) must NOT become a new way for
             # telemetry to gate auth. The helper already swallows its own
             # transport errors; best_effort swallows the seam's too.
-            await _cp_offload(
+            # #10893: SCHEDULED, never awaited — ``_detach_telemetry`` keeps a
+            # strong reference so the task is not collected mid-flight.
+            _detach_telemetry(asyncio.ensure_future(_cp_offload(
                 lambda: update_last_used(get_control_plane(), org["key_id"]),
-                op="update_last_used", best_effort=True)
+                op="update_last_used", best_effort=True)),
+                op="update_last_used", key_id=org["key_id"])
         # #528: activation telemetry — first successful API auth per org.
         # created_by (key creator's user UUID) joins web + server funnels,
         # with org_id fallback for keys that predate created_by.
@@ -14942,6 +15030,122 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
         raise _control_plane_unavailable() from None
 
 
+#: #10893: strong references to the telemetry tasks this process has scheduled
+#: and not yet settled. A bare ``asyncio.ensure_future`` may be garbage
+#: collected before it runs (the loop holds only a weak reference), which for a
+#: DETACHED write is a silent drop — the same class the #3498 seam exists to
+#: make visible. Discarded the moment its task settles; the number outstanding
+#: is one per credential ADMITTED by ``auth.last_used_due`` whose write has not
+#: finished, so it is bounded by live credentials per window rather than by
+#: request rate.
+_DETACHED_TELEMETRY: set[asyncio.Task] = set()
+#: ⛔ NOT ``_logger``: that name is the MODULE's logger ("tortoise.hosted_api",
+#: set at import near the top) and every call site in this file depends on the
+#: channel an operator filters and the suite asserts. Rebinding it to give three
+#: new lines a home would move every one of them to a different namespace (#10893
+#: review). ⛔ No count is stated here as CURRENT, on purpose — this file gains
+#: and loses lines constantly, so a live figure rots within a day. Two earlier
+#: cuts of this note did state one (269, then 260 lines measured) and both were
+#: out of date on arrival: recorded as superseded history, never carried forward.
+_telemetry_logger = logging.getLogger("tortoise.api")
+
+
+def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
+                      key_id: str | None = None) -> None:
+    """Keep a scheduled telemetry task alive until it settles (#10893).
+
+    ⛔ OWNING THE OUTCOME IS THE POINT. ``best_effort=True`` swallows the
+    *offload seam's* failures (a refused submission, a missed wait bound) — NOT
+    an exception raised by the helper itself, which ``_cp_offload``'s own
+    contract lets propagate. A detached task has no caller to raise into, so
+    without this callback a helper failure ends as "Task exception was never
+    retrieved" at GC, with no ``op`` to attribute it to, and nothing retries.
+
+    So the callback retrieves the result and, when the write did NOT land
+    (refused / raised / returned False), releases the coalescing
+    window so the next request for that credential tries again
+    (``auth.release_last_used``) instead of waiting out a window in which nothing
+    was written.
+
+    ⛔ FOUR OUTCOMES, AND THE BOUND MISS IS NOT A FAILURE: ``None`` is the seam's
+    "the bound expired while the callable was STILL RUNNING" — the write may
+    still land, so it is reported and NOT released (a release would let the next
+    request submit a second concurrent PATCH for the same key).
+    """
+    _DETACHED_TELEMETRY.add(task)
+
+    def _settle(finished: asyncio.Task) -> None:
+        _DETACHED_TELEMETRY.discard(finished)
+        #: Release the coalescing window so the next request retries. Set only
+        #: for outcomes where NOTHING is still in flight for this key.
+        release = False
+        if finished.cancelled():
+            # ⛔ CANCELLATION CANCELS THE AWAIT, NEVER A STARTED THREAD
+            # (CPython #87185, documented on the seam in ``monitoring``). So a
+            # cancelled submission may be a queued one (will never run) or a
+            # RUNNING one (may still land) — indistinguishable from here. NOT
+            # released, for the same reason the bound-miss arm is not: a release
+            # would let the next request submit a second concurrent PATCH for the
+            # same key. The cost of not releasing is at most one window of
+            # staleness, and the next process starts with an empty window.
+            _telemetry_logger.warning(
+                "detached telemetry %r was cancelled; the last_used bump for "
+                "key %r may or may not have landed (a started worker cannot be "
+                "cancelled)", op, key_id)
+        else:
+            exc = finished.exception()
+            if exc is not None:
+                _telemetry_logger.warning(
+                    "detached telemetry %r failed (%s: %s); the last_used bump "
+                    "for key %r did not land",
+                    op, type(exc).__name__, exc, key_id)
+                release = True
+            else:
+                result = finished.result()
+                if result is True:
+                    pass                      # the PATCH landed
+                elif result is OFFLOAD_REFUSED:
+                    _telemetry_logger.warning(
+                        "detached telemetry %r was REFUSED by a saturated pool; "
+                        "the last_used bump for key %r did not land", op, key_id)
+                    release = True
+                elif result is None:
+                    # ⛔ THE FOURTH OUTCOME, AND NOT A FAILURE: a bound miss
+                    # means the AWAIT was abandoned while the callable is STILL
+                    # RUNNING in its worker (``refused=False``), so the write may
+                    # still land. NOT released — a release would let the next
+                    # request submit a SECOND concurrent PATCH for the same key,
+                    # the duplicate-in-flight-work shape this repo avoids.
+                    # ⛔ THIS ARM READS ``None`` AS THE SEAM'S OWN SENTINEL, so
+                    # ``op``'s callable MUST NOT return ``None`` as a legitimate
+                    # success value: ``_cp_offload`` returns the callable's own
+                    # result on success and ``None`` only for the best-effort
+                    # non-refused bound miss, so a callable that legitimately
+                    # returned ``None`` would be reported as "the worker is still
+                    # running it" and its window would never be released on a
+                    # definite completion (#10893 review cycle 8, P3). Today's
+                    # only caller (``update_last_used``) returns ``bool``; a
+                    # future caller returns a bool or a distinct sentinel.
+                    _telemetry_logger.warning(
+                        "detached telemetry %r missed its wait bound; the worker "
+                        "is still running it, so the last_used bump for key %r "
+                        "may still land", op, key_id)
+                else:
+                    # The helper RAN and swallowed its own transport failure
+                    # (``update_last_used`` returns False). Reported here because
+                    # nothing else can see it: the seam counts a returned
+                    # callable as completed.
+                    _telemetry_logger.warning(
+                        "detached telemetry %r reported its write did not land "
+                        "(the helper swallowed a transport failure); the "
+                        "last_used bump for key %r will be retried", op, key_id)
+                    release = True
+        if release and key_id is not None:
+            release_last_used(key_id)
+
+    task.add_done_callback(_settle)
+
+
 def _graph_unavailable(_exc: object | None = None) -> HTTPException:
     """#3773: fail-closed 503 for a saturated / bound-missed GRAPH-lane offload
     (a data-plane helper or a registry read, #3718).
@@ -14994,6 +15198,37 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
     ``get_session_detail``). Retrying is safe for every one of them: the
     off-loaded unit is a CONSTRUCTION, and a submission that never ran did no
     work.
+
+    ``Retry-After`` (#10893, fresh-review finding): before this header the body
+    shipped a retryable error with NO advertised delay, while the transport 504
+    it substitutes for carries one (``_jsonrpc_error`` /
+    ``headers={"Retry-After": ...}``, from ``_mcp_auth``). That asymmetry was
+    latent while this body fired rarely — the graph pool needed 128 queued
+    submissions — but #10893 sizes that backlog to the caller's budget, which
+    makes THIS body the lane's PRIMARY saturation refusal. Returning it with no
+    delay would hand sixteen refusals per drain window to a population whose
+    documented behaviour is "treat any 5xx as retryable", i.e. immediate
+    re-entry into a lane that is by construction already at its ceiling. The
+    delay is the transport bound's own (``_TRANSPORT_WAIT_RETRY_AFTER_S``) for
+    the same one-source reason the 504 uses it: a capacity refusal says "this
+    lane is saturated NOW", and the caller's next attempt is worth making after
+    about the same patience budget, not in a tight loop.
+
+    ⛔ IT COVERS EVERY ARM THIS FACTORY SERVES, and the delay is chosen for the
+    one that is now the common one. The arms are THREE, not two: graph-lane
+    SATURATION (a full backlog — wants the transport delay, the lane is busy
+    NOW); a graph-lane BOUND MISS on a cold open (``graph_offload_timeout_s`` ≈
+    30 s, so 10 s is SHORTER than the bound that fired and a caller who obeys it
+    re-enters while the abandoned submission may still hold a slot); and the
+    READ lane, for which this is also the default refusal factory
+    (``_read_offload(..., unavailable=…)`` with no factory passed) at its own
+    8 s bound — where 10 s is LONGER than the bound that fired, the safe
+    direction, and also the arm a caller is most likely to actually see.
+    ⛔ Splitting the factory by arm is a separate change to a seam every graph
+    AND read caller shares, and the two cases where the delay does not match the
+    fired bound are both non-regressions: the graph bound-miss arm already
+    advertises exactly this delay on the same request's transport 504, and the
+    read arm's 10 s exceeds its 8 s bound.
     """
     return HTTPException(
         status_code=503,
@@ -15001,6 +15236,7 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
             "error_code": "graph_unavailable",
             "message": "The graph service is temporarily unavailable — try again in a moment.",
         },
+        headers={"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)},
     )
 
 
@@ -17699,9 +17935,12 @@ async def get_entity_relations(
     Delegates to
     :func:`tortoise.entity_reads.entity_relations` — see its docstring for why
     the two nearest existing reads (``navigation.entityProfile``, which follows
-    every edge but drops direction, and ``sdk._expand_relationships``, which
-    keeps direction but only for the epistemic predicates) cannot answer this,
-    and for the shared identity table it resolves the anchor through.
+    every edge but reports a HOP pair rather than a paginated edge list, and
+    ``sdk._expand_relationships``, which since #15097 walks provenance,
+    containment and entity links too but is still a walk from one root rather
+    than a page of this entity's own edges with their declaring packs) cannot
+    answer this, and for the shared identity table it resolves the anchor
+    through.
     """
     from tortoise import entity_reads
 
@@ -36039,6 +36278,535 @@ async def delete_graph(graph_id: str, org_id: str,
     return Response(status_code=204)
 
 
+# ── #14919: POST /v1/graphs/{graph_id}/ingest — the structured bundle ─────
+#
+# WHY THIS ROUTE EXISTS. `tortoise_ingest` was the last MCP door outside the
+# owner-approved 27 whose only product caller lived OUTSIDE the server:
+# `tools/curate_graph.py::_live_call_tool` reached it over the MCP wire. #11609's
+# 2026-11-12 ruling removes everything outside the 27, and its precondition was
+# measured in lane P17 (PR #15149): the door may only drop once its caller has a
+# destination. This route IS that destination (owner-authored #14919, option 1).
+#
+# WHAT IT PRESERVES — measured against `TortoiseSDK.write_knowledge_batch`, which
+# ⛔ is the SAME call the ARCHIVED `tortoise_ingest` door made (its body was
+# `_safe(_quota_gated(_get_org_sdk()._ingest, …))`). #14919 archived it once this route
+# gave its caller a destination — `archive/mcp-tools/b13-last-door/`:
+#   · BULK GRANULARITY — one coherent pass per call, and the SDK's aggregated
+#     `{granularity, batch_id, created, deduped, ids, nudges, warnings}` envelope
+#     crosses the wire verbatim (`granularity="granular"` is forwarded too, and
+#     adds its per-item `results`).
+#   · CONTENT-HASH DEDUP — inside `_ingest`, untouched: points fold by
+#     `(content_hash, kind)`, sources merge by url, Subject/Object
+#     resolve-or-mint by name, operator connections dedup by input set. The route
+#     normalises NOTHING in the bundle — a re-shaped payload is exactly where a
+#     caller's hash identity would drift.
+#   · PHASE-1 ATOMICITY (all-or-nothing VALIDATION) — `_validate_bundle` collects
+#     every violation with ZERO mutation before the first write.
+#   ⛔ IT IS NOT A DATABASE TRANSACTION, and this route does not claim one.
+#     `_ingest` writes nodes then connections, so a PHASE-2 failure is a PARTIAL
+#     COMMIT — answered here as 409 `INGEST_PARTIAL_COMMIT` carrying the batch_id,
+#     never as a clean 4xx (the SDK's own contract: "the agent audits the partial
+#     commit"). An all-or-nothing claim over a non-transactional writer would be
+#     the false-PASS this repo's own doctrine forbids.
+#   · QUOTA + METERING — the pre-write `points` gate, the post-write write-op
+#     record, AND the #308 R1 weighted `point_create` event. Three, not two: the
+#     MCP wrapper (`_quota_gated`) applied all three (its `abuse_weight` lambda
+#     counted the created points precisely for a bulk door like this one), so a
+#     route that recorded only the first two would let a bulk REST ingest bypass
+#     the R1 velocity rule the door fed. See the call site for the measurement.
+#
+# THE TENANT CONTRACT (#9188 / #14919 reason 4 — the P0 item). A per-graph write
+# must file the Postgres record under the SAME `(org_id, graph_id)` it wrote. Four
+# rules make that true and testable:
+#   1. NO TENANT IS READ FROM THE BODY. The org is the CREDENTIAL's; the graph is
+#      the PATH's, resolved ORG-SCOPED (OWASP API1:2023 — every endpoint that acts
+#      on an object id must authorise that object against the caller; the corpus
+#      of a request is never an authorisation input).
+#   2. A GRAPH-BOUND CREDENTIAL ANSWERS ONLY FOR ITS OWN GRAPH. A path naming any
+#      other graph — including a sibling in the same org — is 404, never a widened
+#      write (the `_assert_graph_owned` direction `_data_sdk` already enforces).
+#   3. THE `"default"` SENTINEL NEVER REACHES THE RECORD. `graph_metadata` mints
+#      the literal `"default"` in the `graph_id` field (its real id rides
+#      `stable_id`) and `record_tenant_for`'s sentinel refusal guards
+#      `default_graph_id` ONLY — so `record_tenant_for({"org_id": "o",
+#      "graph_id": "default"}, …)` returns `("o", "default")`, a pair the record's
+#      FK cannot satisfy. This route resolves the path to the row's REAL id first
+#      and refuses if it cannot.
+#   4. THE PAIR IS ONE READ. The id and the namespace come from the SAME resolved
+#      row, so a promotion committing between the two cannot file rows under a
+#      graph whose namespace was not opened (#10452's torn-pair lesson).
+# The resolution is then handed to `_data_sdk`'s GRAPH-BOUND branch — the ONE
+# tenancy resolver, so `_assert_graph_owned` and `record_tenant_for` stay the only
+# owners of ownership and of the record tenant. Nothing here re-implements them.
+
+
+def _ingest_wire_cap() -> tuple[int, str]:
+    """The ingest body cap + its refusal copy, resolved from ONE place.
+
+    A bundle of 100 curated points is legal curation output and does not fit the
+    256 KiB small-surface default, so this route carries its own cap — the #2032
+    "handler-capped larger surface" pattern (see
+    `_APP_BODY_CAP_EXEMPT_REGEXES`). It reuses `_batch_cap_bytes()` rather than
+    minting a second knob: both are inline bodies of a batch-shaped write, and two
+    env names for one concept is how an operator raises the wrong one.
+
+    Resolved at CALL time, not registration (the #14415 lesson): a static copy
+    made the env setting unreachable, and a static detail text told an org with a
+    raised cap that its body exceeded the old one.
+    """
+    cap = _batch_cap_bytes()
+    shown = (f"{cap // 1024} KiB" if cap < 1024 * 1024
+             else f"{cap // (1024 * 1024)} MiB")
+    return cap, (
+        "ingest request body exceeds the size cap "
+        f"({shown} — raise TORTOISE_BATCH_MAX_INLINE_BYTES, or "
+        "split the bundle into smaller POSTs; the target-side content-hash dedup "
+        "absorbs a re-send)"
+    )
+
+
+class GraphIngest(BaseModel):
+    """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
+
+    The SAME three fields the archived `tortoise_ingest` door took: `bundle` is the
+    structured `{points, entities, sources, connections}` payload `_ingest`
+    documents, `granularity` is `bulk`/`granular`, and `promotion_policy` is
+    `gated`/`auto`.
+
+    ⛔ ONE THING DOES MOVE, and it is named rather than glossed: the door took the
+    target as a BODY field (`graph`), this route takes it as the PATH segment. The
+    accepted SPELLINGS are the door's — id, `stable_id`, namespace, unique name, and
+    the `default` sentinel (see `_ingest_target_row`) — so the caller moves its
+    `--target` value into the URL and nothing else about it changes.
+
+    ⛔ `extra="forbid"` is load-bearing on THIS route: a caller that sends
+    `{"graph": …}` or `{"org_id": …}` — the shape the MCP door took or the tenant
+    a caller might try to name — must be REFUSED, not silently ignored. The
+    target is the path and the tenant is the credential; a body field that looks
+    like either is a wrong intent, and a 422 with a fixable third part is the only
+    honest answer.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    bundle: dict
+    granularity: str = "bulk"
+    promotion_policy: str = "gated"
+
+
+async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
+    """The target graph's `{id, namespace, kind}` row, scope-limited to `org_id`.
+
+    ⛔ THE REF SPELLINGS ARE THE DOOR'S, NOT A NEW SET. The MCP door resolves its
+    `graph` argument through `mcp_auth.resolve_graph_target`, which accepts the
+    row **id**, its `stable_id` (#10025 identity), its **namespace**, and a **unique
+    name** — and `tools/curate_graph.py --target` documents all of them. A route that
+    accepted only an id would make the caller's migration a `--target` semantics
+    change on top of a transport change, so the SAME refs resolve here, in the SAME
+    precedence order (id always wins over a name; a name resolves only when it is
+    unique):
+
+    ONE read returning id AND namespace: see rule 4 in the block above. It goes through
+    `_registry_graph_list` (`list_memory_graphs`), NOT a raw Cypher/control-plane query of
+    its own: that seam already answers BOTH modes in registry-shaped rows, and
+    `_resolve_graph_data_namespace` reads it for the same reason — a second resolution path
+    is a second answer about one graph. It is also what keeps this route off the #12901
+    privatisation ratchet: `tools/sdk_privatise.py --check` counts untyped
+    `.query(`/`.update(`/`.delete(` receivers and there is no pin to re-cut, so a route that
+    minted its own `cp.query(...)` / `sdk._get_registry().query(...)` here would red that
+    gate on every PR forever. The three such calls this row originally carried did exactly
+    that (measured: +3 in this module, +7 with the test file).
+
+    ⛔ THE ID IS `stable_id` FIRST, NOT `graph_id`. In the Supabase lane the DEFAULT row's
+    `graph_id` IS the historical literal `"default"` (deliberately: the delete guard, the
+    backup sweep and the dashboard compare it literally) and `stable_id` is the row id —
+    "the only field a caller may file record rows under" (`supabase_control.graph_metadata`).
+    Filing under `graph_id` here put the sentinel into the record tenant and this route's
+    own "the sentinel is not an ID" guard then refused every default-graph ingest with a
+    409 that said the org had no default row — measured, two tests red. Registry rows carry
+    no `stable_id`, and there `graph_id` IS the node id, so the fallback is the registry
+    answer rather than a guess.
+
+    THE PRECEDENCE ORDER, as the code below actually applies it:
+      1. the row's `graph_id` — exact; the storage/registry id.
+      2. its `stable_id`   — #10025's identity field (the ONLY id a derived default has).
+      3. its `namespace`   — the storage spelling `GET /v1/graphs` returns.
+      4. the `"default"` sentinel — resolved by KIND, and BEFORE any name match.
+      5. its `name`        — case-insensitive, and only when exactly ONE graph matches.
+
+    ⛔ ONE ARM DIVERGES FROM THE DOOR ON PURPOSE — AND AN EARLIER SPELLING OF THIS
+    PARAGRAPH CLAIMED THE WHOLE LADDER WAS "the door's", WHICH WAS FALSE (#15164 review
+    round 3, P2). The door (`mcp_auth.resolve_graph_target`) has NO kind arm: `default`
+    resolves there only as a `graph_id`. Here step 4 comes BEFORE the name arm, so a graph
+    literally NAMED `default` cannot hijack a caller who asked for the organization's
+    default graph — which is what asking for `default` means. The old spelling listed the
+    name arm as step 4 and the sentinel as step 5, i.e. the REVERSE of the code, so a
+    graph uniquely named `default` read as reachable by name and in fact was not; a silent
+    pick is a wrong-graph write the caller cannot detect, which is the exact class the
+    ambiguity refusal below exists to prevent. Pinned by
+    `test_a_graph_named_default_does_not_hijack_the_sentinel_request`.
+    """
+    wanted = (graph_ref or "").strip()
+    if not wanted:
+        return None
+    try:
+        rows = await asyncio.to_thread(_registry_graph_list, org_id)
+    except Exception as _exc:
+        _raise_503_if_cp_outage(_exc)
+        raise
+    # ⛔ THE FILTER IS `mcp_auth._active`, NOT A SECOND SPELLING OF IT. It owns the two
+    # rules a `graph` argument must obey — the row is ACTIVE
+    # (`(status or "active") == "active"`, which an archived or soft-deleted registry node
+    # fails) and it does not DECLARE another workspace (`org_id in (None, org_id)`, so a
+    # future reader change cannot turn this resolution into the IDOR that rule exists to
+    # deny). Re-spelling it here as `status != "deleted"` admitted archived/pending rows
+    # and trusted the reader's org scoping, which is the drift `_active`'s own docstring
+    # names (#15164 review round 2, P2). Imported rather than copied: one rule, one
+    # implementation.
+    from tortoise.mcp_auth import _active
+
+    candidates = _active(rows, org_id)
+
+    def _row(r: dict) -> dict:
+        # `stable_id` first: see the docstring. A registry row carries no
+        # `stable_id`, and there `graph_id` IS the node id — not a guess.
+        return {"id": r.get("stable_id") or r.get("graph_id"),
+                "namespace": r.get("namespace"),
+                "kind": r.get("kind")}
+
+    # 1/2. An id always wins over a name, and BOTH id spellings are ids.
+    for key in ("graph_id", "stable_id"):
+        for r in candidates:
+            if r.get(key) and wanted == r[key]:
+                return _row(r)
+    # 3. the storage namespace.
+    for r in candidates:
+        if r.get("namespace") and wanted == r["namespace"]:
+            return _row(r)
+    # 4. the published sentinel resolves by KIND, in both lanes.
+    if wanted == "default":
+        for r in candidates:
+            if r.get("kind") == "default":
+                return _row(r)
+        return None
+    # 5. a name — only when UNIQUE. Two matches is a refusal, never a guess: a
+    #    silent pick is a wrong-graph write the caller cannot detect.
+    folded = wanted.casefold()
+    by_name = [r for r in candidates if (r.get("name") or "").casefold() == folded]
+    if len(by_name) == 1:
+        return _row(by_name[0])
+    if len(by_name) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_AMBIGUOUS",
+                "message": (f"the graph name {wanted!r} matches {len(by_name)} graphs "
+                            "in this organization, so choosing one would be a "
+                            "wrong-graph write"),
+                "candidates": [_row(r)["id"] for r in by_name],
+                "fix": ("re-submit with the graph's id, its stable_id or its "
+                        "namespace — GET /v1/graphs lists all three for every "
+                        "graph this credential can write"),
+            })
+    return None
+
+
+async def _resolve_ingest_target(org_id: str, graph_id: str,
+                                 key_ctx: dict) -> tuple[str, str]:
+    """`(real_graph_id, graph_namespace)` for a per-graph ingest, or a refusal.
+
+    Returns only a pair that is BOTH org-scoped and caller-held; every refusal
+    carries the third part `docs/ax/ax-principles.md` rule 2 requires.
+    """
+    row = await _ingest_target_row(org_id, graph_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error_code": "GRAPH_NOT_FOUND",
+                "message": (f"no active graph {graph_id!r} in this organization "
+                            "that this credential may write"),
+                "fix": ("GET /v1/graphs lists the ids this credential can write; "
+                        "re-submit with one of them, or with `default` for the "
+                        "organization's current default graph"),
+            })
+    real_id = row.get("id")
+    if not (isinstance(real_id, str) and real_id) or real_id == "default":
+        # ⛔ THE SENTINEL IS NOT AN ID (rule 3). Filing under it produces a record
+        # row the `(org_id, graph_id) -> public.graphs` FK cannot satisfy, so the
+        # refusal is BEFORE the write rather than a `write_failed` after it.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_UNRESOLVED",
+                "message": (f"graph {graph_id!r} resolved to {real_id!r}, which is "
+                            "not a stable graph id — refusing rather than filing "
+                            "record rows under a tenant the record cannot hold"),
+                "fix": ("run `POST /v1/graphs/{id}/promote` once to mint the "
+                        "default graph row, then retry; if it persists, report it "
+                        "— an org whose default has no row cannot record writes"),
+            })
+    bound = key_ctx.get("graph_id")
+    if bound and real_id != bound:
+        # ⛔ RULE 2: a graph-bound credential is answered by ITS graph or not at
+        # all. Falling through would widen it onto a sibling graph the key was
+        # never minted for — the cross-graph class `_assert_graph_owned` exists
+        # to deny.
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error_code": "GRAPH_NOT_FOUND",
+                "message": ("this credential is bound to a different graph, so "
+                            f"{graph_id!r} is not a graph it may write"),
+                "fix": ("use a key bound to this graph, or an org-wide key; the "
+                        "graph id this key may write is on GET /v1/graphs"),
+            })
+    namespace = (key_ctx.get("graph_namespace") if bound else None) \
+        or row.get("namespace")
+    if not namespace:
+        # ⛔ NO FALLBACK. An earlier cut filled a namespace-less row from
+        # `_default_graph_name`, with a comment claiming parity with that helper's
+        # org-wide branch — but the value is handed to `_data_sdk`'s GRAPH-BOUND
+        # branch, and `_assert_graph_owned` compares it to the row's own namespace,
+        # which is EMPTY here: a guaranteed 403 GRAPH_MISMATCH whose copy tells the
+        # caller their credential drifted and to mint a fresh key, which cannot help
+        # (#15164 review). The honest answer is the missing row field, before the
+        # write.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_TARGET_UNRESOLVED",
+                "message": (f"graph {graph_id!r} has no storage namespace on its "
+                            "row, so there is no graph to open and no tenant the "
+                            "record can hold"),
+                "fix": ("create the graph again (POST /v1/graphs) — the row must "
+                        "carry a namespace before any write can target it; a "
+                        "default graph that has none is an org-state defect, "
+                        "report it rather than retrying"),
+            })
+    if bound and row.get("namespace") and row["namespace"] != namespace:
+        # Parity with `_assert_graph_owned`'s GRAPH_MISMATCH: a credential whose
+        # namespace drifted from its row must fail closed, never open a shifted
+        # graph. `_data_sdk` re-checks this; refusing here names the cause.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "GRAPH_MISMATCH",
+                "message": ("this credential's namespace no longer matches the "
+                            "graph row it is bound to"),
+                "fix": ("mint a fresh key for this graph (POST /v1/team/keys) — a "
+                        "bound key whose graph moved is dead, not demoted"),
+            })
+    return real_id, namespace
+
+
+@app.post("/v1/graphs/{graph_id}/ingest")
+async def ingest_graph_bundle(graph_id: str, request: Request,
+                              org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
+    """#14919 — write a structured bundle into ONE named graph.
+
+    The REST destination for the curated-bundle writer, so `tortoise_ingest` can
+    be archived without removing a shipped CLI's only call path. Body =
+    `{bundle, granularity, promotion_policy}`; the same write, granularity, dedup
+    and validation contract as `TortoiseSDK.write_knowledge_batch` (see the block
+    above for exactly what is and is NOT preserved — it is not a transaction).
+
+    AUTH is the data plane's, not the management plane's: a `graphs:write` key or a
+    session, via `get_current_org_session_ungated` — the same dependency
+    `/v1/points` uses, because this is the same kind of write. The ORG comes from
+    the credential and the GRAPH from the path; neither is accepted from the body,
+    and a graph-bound key can only ever name its own graph.
+
+    Response matrix: no/invalid credential → 401; key lacking `graphs:write` → 403
+    INSUFFICIENT_SCOPE; unknown / foreign / not-held graph → 404 GRAPH_NOT_FOUND;
+    credential namespace drift → 403 GRAPH_MISMATCH; body over the wire cap → 413;
+    malformed or out-of-vocabulary body → 422 with the failing field and a fix;
+    Phase-1 bundle violations → 422 ERR_BUNDLE_INVALID listing ALL of them;
+    quota gate → 402; a graph that resolved to the `"default"` SENTINEL rather than a
+    stable id → 409 INGEST_TARGET_UNRESOLVED (the record's `(org_id, graph_id)` FK
+    cannot hold the sentinel — `POST /v1/graphs/{id}/promote` mints the row; #15164
+    review finding 3); Phase-2 partial commit → 409 INGEST_PARTIAL_COMMIT with the
+    `batch_id`; a shape refusal the writer raised as a bare `ValueError` → 422
+    INGEST_REFUSED carrying `audit_required`.
+
+    ⛔ THREE 409s, NOT TWO, AND THEY ARE NOT INTERCHANGEABLE. The third is
+    INGEST_TARGET_AMBIGUOUS (the path named something that matches more than one row a
+    client could mean), which a caller must branch on separately from the other two:
+    INGEST_TARGET_UNRESOLVED wrote NOTHING (re-submitting is pointless until the target
+    is promoted), INGEST_TARGET_AMBIGUOUS wrote NOTHING and needs a disambiguating id,
+    and INGEST_PARTIAL_COMMIT wrote PART of the bundle (the caller audits it and re-sends
+    only the remainder). ⛔ AND A 422 IS NOT PROOF THAT NOTHING WROTE: Phase 1 is
+    deliberately not exhaustive — `sdk.py:32382-32385` says an ENTITY item's
+    caller-supplied `id`, or a belief prop the sanitizer refuses, "passes Phase 1 and
+    raises in step 3 with the earlier items committed" — which is why INGEST_REFUSED
+    carries `audit_required` rather than a "just re-submit" fix.
+    success → 200 with the SDK's own envelope.
+    """
+    _require_scope(org, "graphs:write", "ingest")
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    # ── the body: capped BEFORE parse, then validated with the model above ──
+    cap, cap_detail = _ingest_wire_cap()
+    raw = await _read_capped_body(request, cap, cap_detail)
+    try:
+        body = GraphIngest.model_validate(_json.loads(raw or b"{}"))
+    except ValidationError as exc:
+        # ⛔ NEVER echo str(ValidationError): pydantic v2 embeds the input VALUE
+        # (and its docs URL) in the message, which on this route is caller
+        # content. Name the field and what to send instead.
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_INGEST_BODY",
+                "message": (f"the ingest body is not valid ({', '.join(fields) or 'body'})"),
+                "fix": ("send {\"bundle\": {...}, \"granularity\": \"bulk\", "
+                        "\"promotion_policy\": \"gated\"} — the graph is the URL "
+                        "path, the tenant is the credential, and no other field is "
+                        "accepted"),
+            }) from None
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_INGEST_BODY",
+                "message": "the ingest body is not valid JSON",
+                "fix": "send a JSON object of the form {\"bundle\": {...}, "
+                       "\"granularity\": \"bulk\", \"promotion_policy\": \"gated\"}",
+            }) from None
+
+    from tortoise.sdk import INGEST_GRANULARITIES, INGEST_PROMOTION_POLICIES
+    if body.granularity not in INGEST_GRANULARITIES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_GRANULARITY",
+                "message": (f"granularity must be one of "
+                            f"{list(INGEST_GRANULARITIES)}, got {body.granularity!r}"),
+                "fix": ("use \"bulk\" for one coherent pass (the default), or "
+                        "\"granular\" for per-item results"),
+            })
+    if body.promotion_policy not in INGEST_PROMOTION_POLICIES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_PROMOTION_POLICY",
+                "message": (f"promotion_policy must be one of "
+                            f"{list(INGEST_PROMOTION_POLICIES)}, got "
+                            f"{body.promotion_policy!r}"),
+                "fix": ("use \"auto\" for a curated write that should arrive live, "
+                        "or \"gated\" to keep points draft (the default)"),
+            })
+
+    # ── the tenant: org-scoped, target-named, and handed to the ONE resolver ──
+    real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
+    # A graph-bound credential shape for `_data_sdk`'s GRAPH-BOUND branch. It is
+    # built from values BOTH derived from this org's own row or the credential, so
+    # no caller input reaches it: `_assert_graph_owned` re-checks the pair and
+    # `_bind_record_tenant` files the record under `(org_id, real_id)` — the real
+    # id, never the sentinel.
+    target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    sdk = await _data_sdk_offloaded(target_org)
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+
+    from tortoise.exceptions import BundleValidationError, Phase2Error
+
+    def _write() -> dict:
+        return sdk.write_knowledge_batch(
+            body.bundle, body.granularity,
+            promotion_policy=body.promotion_policy,
+        )
+
+    try:
+        result = await _graph_offload(_write, op="ingest_write")
+    except BundleValidationError as exc:
+        # Phase 1: NOTHING was written, so this is a clean 422 listing every
+        # violation — the caller fixes the whole bundle in one pass.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "ERR_BUNDLE_INVALID",
+                "message": (f"the bundle failed validation in {len(exc.violations)} "
+                            "place(s); nothing was written"),
+                "violations": exc.violations,
+                "fix": ("correct every entry above and re-submit — validation runs "
+                        "before any write, so a re-send cannot duplicate rows"),
+            }) from None
+    except Phase2Error as exc:
+        # Phase 2: the bundle was PARTIALLY applied. Say so, with the batch_id and
+        # the action that converges: re-send (dedup absorbs what landed).
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "INGEST_PARTIAL_COMMIT",
+                "message": (f"the bundle was partially applied: {str(exc)[:300]}"),
+                "batch_id": getattr(exc, "batch_id", None),
+                "fix": ("re-submitting the SAME bundle is absorbed for POINTS "
+                        "(content-hash dedup) and SOURCES (url) — ⛔ BUT NOT FOR "
+                        "`document`/`event` ENTITY ITEMS: those are APPEND-ONLY occurrence "
+                        "records, so a re-ingest mints a new occurrence with a new id and "
+                        "thus a new operator (`docs/INGEST_CONTRACT.md`). `subject`/`object` "
+                        "entity items do merge — they resolve-or-mint BY NAME — so the "
+                        "exception is the occurrence pair, not the whole entity section. "
+                        "Read the batch_id's rows and re-send only the remainder"),
+            }) from None
+    except ValueError as exc:
+        # ⛔ A VALUE ERROR IS NOT PROOF THAT NOTHING WAS WRITTEN (#8755). Phase 1 is
+        # deliberately not exhaustive: `sdk.py:32382-32385` states that an ENTITY
+        # item's caller-supplied `id`, or a belief prop the sanitizer refuses,
+        # "passes Phase 1 and raises in step 3 with the earlier items committed".
+        # So this arm keeps 422 — a bundle-SHAPE refusal is the common case and the
+        # right code for it — but it must NOT tell the caller to just re-submit:
+        # that is the false atomicity claim this door's own block forbids, and on
+        # the `document`/`event` entity leg a blind re-send mints duplicate rows.
+        # `audit_required` is the disclosure that makes the 422 honest.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INGEST_REFUSED",
+                "message": str(exc)[:400],
+                "audit_required": True,
+                "fix": ("audit the graph (and the target's batch rows) BEFORE re-sending: "
+                        "this refusal is raised on bundle SHAPE, and the writer can raise "
+                        "it AFTER earlier items committed (#8755), so a blind re-send can "
+                        "duplicate `document`/`event` occurrence records. Correct the field "
+                        "the message names, then verify what landed; see "
+                        "docs/INGEST_CONTRACT.md"),
+            }) from None
+
+    created = (result or {}).get("created") or {}
+    points_created = int(created.get("points") or 0)
+    try:
+        _record_write_op(org, nodes_written=points_created)
+    except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
+        _alert_unmetered("ingest_write_op", org_id, e)
+    # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
+    # event per call — `_quota_gated(... abuse_weight=lambda r, a, k: int(((r or
+    # {}).get("created") or {}).get("points") or 0))` — so dropping it here
+    # would be a capability loss the archiving rests on not having. The REST
+    # siblings for the same class of write do the same (`/v1/points`,
+    # `_abuse_record_points(request, org, 1)`, and the capture path, weighted by
+    # conversation length); `record_point_create` itself no-ops under
+    # `abuse_disabled()` and for `n <= 0`, so the dedup-only re-send records
+    # nothing and this stays best-effort on the write path.
+    await _abuse_record_points(request, org, points_created)
+    await _async_audit(
+        request, org_id, "graph_ingest",
+        resource_type="graph", resource_id=real_id,
+        detail={"batch_id": (result or {}).get("batch_id"),
+                "created": created,
+                "deduped": (result or {}).get("deduped")},
+    )
+    # The target echoes the REAL id and namespace — a caller can verify, from the
+    # response alone, that the write landed where it asked and that the record
+    # tenant is the pair the FK holds (never the displayed sentinel).
+    return {**(result or {}), "target_graph_id": real_id,
+            "target_namespace": namespace}
+
+
 # ── #2304 trash surface (delete = quarantine → restore within grace) ───────
 # Owner Option C: a deleted custom graph sits in the org's TRASH for a
 # disclosed recovery window (default _TRASH_GRACE_DAYS — the purge grace), then is
@@ -51786,7 +52554,41 @@ def _lock_status_block(cfg) -> dict | None:
             cfg.r2_account_id, cfg.cf_api_token, cfg.r2_bucket)
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        out.update({"status": "unverifiable", "detail": str(e)})
+        # #15352: the exception text used to carry the bucket name, the CF account id
+        # and the failing route. ⛔ This field has TWO sinks, and the first version of
+        # this comment named only the wrong one:
+        #   (1) the internal-key-gated response itself, and
+        #   (2) the DR driver's `log "raw status: $(redact_truncate "$STATUS" 600)"`
+        #       (`.github/scripts/registry-cron.sh:2070`) — a PUBLIC Actions log on
+        #       this public repo.
+        #
+        # ⛔ HOW FAR (2) ACTUALLY REACHES — stated as measured, because the obvious
+        # version of this sentence was wrong. `lock` is the body's FIFTH key, so it
+        # precedes the large blocks (`per_team`, `graph_totals`, analytics,
+        # telemetry); but `config_error` and `storage_error` precede IT and are
+        # app-controlled and unbounded. Measured on the real endpoint with both null:
+        # body 835, `"lock"` at 103, `"detail"` at 188 — inside the 600-char window.
+        # Measured with `storage_error` set to exactly 700 chars (the shape a real R2
+        # outage makes, since the storage reads fail alongside the lock read): body
+        # 1533, `"lock"` at 801, `"detail"` at 886 — OUTSIDE the window entirely. So
+        # the field reaches the public log only when the body ahead of it is small,
+        # and the outage that produces this text is also what pushes it out. The
+        # scrub below is correct either way; the reachability, not the scrub, is what
+        # is conditional.
+        #
+        # ⛔ And `redact_error` is MEASURED to leave
+        # `/accounts/<32hex>/r2/buckets/<name>/lock` byte-identical
+        # (`_redact_message`'s three rules — URI userinfo, a closed file-extension
+        # list, `/<...>/{tortoise|data|tmp}` paths — match none of it). What it
+        # actually adds here is the exception-CLASS prefix (`"LockVerificationError: "`,
+        # which is what tells a reader witnessing a public log that this is a lock
+        # failure and not an auth or storage one), a 200-char cap, and the
+        # filesystem-path / URI-userinfo rules. The log's own scrub catches the account
+        # id only incidentally, via its generic 20+-char run rule — the very incidental
+        # catch this PR argues is not a guarantee. So this scrub is defence in depth,
+        # NOT the control: the guarantee is upstream and only upstream, in
+        # `hosted_backup.fetch_r2_bucket_lock_rules`.
+        out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
 
@@ -53009,7 +53811,12 @@ async def backups_verify_lock(request: Request):
             str(account_id), cfg.cf_api_token, str(bucket))
         out.update(verify_bucket_lock(rules, expected_days=cfg.lock_days))
     except LockVerificationError as e:
-        out.update({"status": "unverifiable", "detail": str(e)})
+        # #15352: same shape and same reasoning as `_lock_status_block` above — this
+        # scrub is defence in depth (a 200-char cap, filesystem paths, URI userinfo), NOT
+        # a control for the account-id/bucket shape, which it is measured to pass through
+        # unchanged. The guarantee is upstream, in
+        # `hosted_backup.fetch_r2_bucket_lock_rules`.
+        out.update({"status": "unverifiable", "detail": redact_error(e)})
     return out
 
 
@@ -53025,12 +53832,24 @@ async def backups_status(request: Request):
         cfg = load_config()
     except ConfigError as e:
         cfg = None
-        config_error = str(e)
+        # #15352: a ConfigError names the env var it wanted, and often the value shape it
+        # found. This field is NOT internal-only: the DR driver reads
+        # `/status.config_error`, scrubs it with its own `redact`, and puts it in the BODY of
+        # a public GitHub issue (`SWEEP_CONFIG_ERROR`, in `.github/scripts/registry-cron.sh`
+        # — its `file_alert`; the Telegram message for that alert carries only the alert
+        # kind and the issue number, not this text). `redact` strips a 32-hex account id only
+        # incidentally, through its generic 20+-character token rule, and leaves a bare short
+        # bucket name, so it is not a guarantee. Hence the scrub HERE, at the boundary the
+        # text is actually published from. `redact_paths=False` keeps the field an incident
+        # exists to carry (which key/file failed); the query-string credential rule and the
+        # vendor-token table still apply.
+        config_error = redact_for_publication(str(e), redact_paths=False)
     try:
         storage = _backup_storage()
     except RuntimeError as e:
         return {"enabled": False, "app_time": datetime.now(UTC).isoformat(),
-                "storage_error": str(e), "per_team": {}, "no_teams": False,
+                "storage_error": redact_for_publication(str(e), redact_paths=False),
+                "per_team": {}, "no_teams": False,
                 # #3944: the analytics heartbeat is in-process state and needs
                 # no storage, so it is reported on the DEGRADED path too. An
                 # R2 misconfig must not blind the sink-absence check (the
@@ -53053,7 +53872,7 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # not-yet-written heartbeat is benign, not an error
     except Exception as e:  # R2 hiccup must never 500 /status (live-E2E fix)
-        storage_error = f"heartbeat read: {e}"
+        storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
     # #2372: surface the SWEEP's own run roll-up (ops/state.json — written
     # every run) so an operator sees per-graph totals/failures/streaks, not
     # just the watcher's archive-age tri-state.
@@ -53065,7 +53884,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # sweep never ran yet — benign
     except Exception as e:
-        storage_error = f"{storage_error}; ops-state read: {e}" if storage_error else f"ops-state read: {e}"
+        _sub = f"ops-state read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
     last_sweep = {
         key: sweep_state.get(key)
         for key in ("last_sweep_at", "last_team_count", "graph_totals",
@@ -53099,7 +53919,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # not-yet-written driver heartbeat is benign
     except Exception as e:
-        storage_error = f"{storage_error}; driver-heartbeat read: {e}" if storage_error else f"driver-heartbeat read: {e}"
+        _sub = f"driver-heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
     # #2317: surface the last drill record (ops/drills/last.json — pass/fail
     # + measured restore time vs the committed RTO) so scheduled-restore-drill
     # outcomes are REPORTED, not just logged in the workflow.
@@ -53111,7 +53932,8 @@ async def backups_status(request: Request):
     except KeyError:
         pass  # no drill ever ran — benign
     except Exception as e:
-        storage_error = f"{storage_error}; drill-record read: {e}" if storage_error else f"drill-record read: {e}"
+        _sub = f"drill-record read: {redact_for_publication(str(e), redact_paths=False)}"
+        storage_error = f"{storage_error}; {_sub}" if storage_error else _sub
 
     watcher_age_min = None
     if hb.get("last_poll_at"):
@@ -53162,6 +53984,16 @@ async def backups_status(request: Request):
             # `last_poll_at` fresh. Published so the DR driver's scope gate can
             # require it instead of trusting a cached classification (#14981).
             "eligible_degraded": watcher_status.get("eligible_degraded"),
+            # #15104 (raised by this change's cycle-3 review): whether the
+            # `departed` keys in `per_team` were CERTIFIED by this poll or
+            # CARRIED from an earlier certified one because this poll's census
+            # could not support a claim. `eligible_degraded` exists for exactly
+            # this "an exclusion derived from a cached classification" hazard,
+            # and a carried population is the same shape — possibly hours old if
+            # the census has been unreadable for a while — so it is published on
+            # the same seam rather than left inferable. The DR driver labels the
+            # population `CONFIRMED` only when `departed_carried` is false.
+            "departed_carried": watcher_status.get("departed_carried"),
         },
         "driver": {"last_heartbeat_at": driver_hb.get("ran_at"), "age_minutes": driver_age_min},
         # #3944: the analytics heartbeat the external DR driver reads to detect
@@ -53538,7 +54370,7 @@ def _drill_execute(
             _drill_record(
                 run=run, status="rejected", org_id=org_id, graph_id=graph_id,
                 backup_key=backup_key, duration_s=time.monotonic() - start,
-                detail={"error": str(e)},
+                detail={"error": redact_for_publication(str(e), redact_paths=False)},
             ),
         )
         raise
@@ -53548,7 +54380,7 @@ def _drill_execute(
             _drill_record(
                 run=run, status="failed", org_id=org_id, graph_id=graph_id,
                 backup_key=backup_key, duration_s=time.monotonic() - start,
-                detail={"error": str(e)},
+                detail={"error": redact_for_publication(str(e), redact_paths=False)},
             ),
         )
         raise
@@ -56993,7 +57825,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 213 tracked files (498 distinct
+# ABSOLUTE line number from 222 tracked files (512 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

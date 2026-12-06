@@ -488,7 +488,7 @@ def apply_stage_fold(cur: dict, pipeline_key: str, decl: dict | None,
     cur_id = cur.get("stageId")
     cur_key = cur.get("pipelineKey")
     if cur_id:
-        if cur_key and cur_key != pipeline_key:
+        if cur_key and not _same_kind(cur_key, pipeline_key):
             # A stage id from ANOTHER pipeline must not be read as this one's
             # current stage: silently skipping the guards is the resurrection
             # vector `advance_stage` refuses as a cross-pipeline move.
@@ -1032,6 +1032,251 @@ def _binds_core_work_item(cur: dict, pipeline_key: str) -> bool:
             and cur.get("pipelineKey") == CORE_WORK_ITEM_PIPELINE_KEY)
 
 
+def _same_kind(a: object, b: object) -> bool:
+    """Are ``a`` and ``b`` the SAME kind under the engine's own alias rule?
+
+    A core kind is stored BARE (``goal``) and the engine also spells it
+    ``core:goal`` — ``pack_registry.expand_kind`` declares the two forms ONE
+    kind (``CORE_ALIASED_KINDS``, #11000), which is why the extraction gate and
+    the write doors accept either. The kind BINDING must agree, or a pipeline
+    declared for a core kind is unreachable by the verb that can reopen it:
+    ``advance_stage(<goal>, 'core:goal', …, reopen=True)`` would compare
+    ``'goal' != 'core:goal'`` and raise, leaving a terminal stage on a core kind
+    with no documented way back — the same class of defect
+    :func:`_binds_core_work_item` documents for the built-in folds (#11824 S0
+    review P2, #11927).
+
+    ⛔ THE ALIAS IS BOUNDED BY THE CORE KIND VOCABULARY, and that bound is the
+    whole correctness argument. Stripping ``core:`` from BOTH sides would be too
+    wide: a bare spelling is a first-class stored form of a PACK kind too
+    (``status_folds`` registers ``venture:tranche`` AND ``tranche``, which is why
+    the fold index is form-widened), so the naive rule says
+    ``tranche`` == ``core:tranche`` — and then a caller could bind the pipeline
+    key ``core:tranche`` to a venture Object, stamp
+    ``pipelineStageKey='core:tranche'``, and permanently inert that kind's own
+    folds (they resolve as ``cross-pipeline`` afterwards). A bare/``core:`` pair
+    is therefore ONE kind only when the bare name IS a core kind —
+    ``pack_registry.CORE_ALIASED_KINDS``, the very set the registry registers
+    ``k ≡ core:k`` for, so this binding agrees with ``expand_kind`` by
+    construction instead of by a second, independently-drifting rule.
+
+    ⛔ WHAT THAT AGREEMENT COVERS, so the sentence above cannot be read wider than
+    it is: ``expand_kind`` implements the registry's DECLARED spellings only, so
+    ``registry.expand_kind('workitem')`` is ``['workitem']`` and
+    ``registry.expand_kind('core:workitem')`` is ``['core:workitem']`` — two
+    DISJOINT lists — while this function answers ``True`` for the same pair. (It
+    is a :class:`~tortoise.pack_registry.PackRegistry` METHOD, not a module-level
+    function; ``from tortoise.pack_registry import expand_kind`` is an
+    ``ImportError``.) The case-folded legs below are therefore a BINDING-ONLY
+    enlargement: they decide whether one pipeline key may bind one row, and they
+    widen no READ door. Do not "fix" ``expand_kind`` to match this: a read filter
+    that folded case would start returning rows whose stored kind differs only in
+    casing, which is ``read_filter_kinds``' question and not this one (#11679,
+    #15213 review).
+
+    ⛔ NOT ``CORE_KIND_STATE_DECLS``, which is what this function consulted first
+    and which asks the WRONG question. A declaration answers "does this kind have
+    a pipeline", not "is this spelling the same kind" — so bounding on it made
+    the alias 0 kinds wide while the table ships EMPTY, and
+    ``advance_stage(<goal>, 'core:goal', …, declared=<pipeline>)`` began raising
+    ``pipeline 'core:goal' does not apply to …`` on input that works on main. The
+    ``declared=`` and graph-override routes serve a pipeline the table never saw,
+    which is why the alias cannot depend on the table at all.
+
+    It is deliberately local rather than an import of
+    ``pack_registry.expand_kind``: ``status_folds`` imports THIS module, so a
+    module-level import of ``pack_registry`` here would close the cycle. The
+    function-local import below reads a module-level FROZENSET, not the
+    registry's lazily-built index, so it needs no instance and no build.
+
+    ⛔ THE EQUALITY IS CASE-FOLDED TOO, NOT ONLY THE MEMBERSHIP, and the two
+    spellings of ONE kind must agree in every direction they can be compared.
+    Folding only the membership left the alias False for the MIXED pair
+    ``('WorkItem', 'core:workitem')`` — the registry casing on the bare side
+    against this module's own lowercase connector key — which is exactly the
+    situation this docstring motivates the fold with (measured on
+    ``82abff163863``; #15213). All four forms therefore name one kind:
+    ``kind``, ``kind.lower()``, ``core:kind``, ``core:kind.lower()``, in both
+    directions. The bound is untouched: the pair must still name a member of
+    ``CORE_ALIASED_KINDS``, so ``tranche``/``investment``/``contract`` stay
+    refused under every casing (a pack kind is never a member).
+
+    ⛔ SAME NAME, BARE, DIFFERENT CASING is the second leg (``'WorkItem'`` vs
+    ``'workitem'``). It is bounded the same way — the name must BE a core kind —
+    so a pack kind's casings stay refused (``'Tranche'`` vs ``'tranche'`` is
+    ``False``). What it removes is the BINDING refusal for a caller who passes a
+    bare pipeline key for a row stored in the other casing; whether a core
+    declaration is then FOUND is ``_core_declared_pipeline``'s case-SENSITIVE
+    lookup, so the caller's spelling still has to match
+    ``CORE_KIND_STATE_DECLS``'s key — a mismatch fails closed with ``no pipeline
+    is configured`` rather than binding something else.
+
+    ⛔ THAT LAST SENTENCE DESCRIBES THE TABLE ROUTE ONLY, and there are TWO
+    routes it does not cover. The first is ``declared=`` (measured on this head:
+    with the table empty,
+    ``advance_stage(sdk, 'G1', 'Goal', 'achieved', declared=GOAL_PIPELINE)``
+    applies and stamps ``pipelineStageKey='Goal'`` — the caller's spelling — where
+    before this fold it raised ``pipeline 'Goal' does not apply``). That is not a
+    new widening: the ``declared=`` route has ALWAYS stamped the caller's key
+    verbatim, which is why the tested intended form of it is the non-canonical
+    ``core:goal`` (see
+    ``test_a_core_kind_binds_under_the_core_spelling_with_no_declaration``). The
+    second is a graph ``:Pipeline`` override, which ``effective_pipeline`` reads
+    FIRST and keys on the caller's EXACT ``pipeline_key`` (``_read_override``,
+    ``MATCH (p:Pipeline {pipelineKey:$k})``) — so a row stored ``'Goal'`` resolves
+    an override spelled ``'Goal'`` with no ``declared=`` at all. The fold admits
+    every casing of the KIND NAME under the canonical lowercase ``core:`` prefix,
+    not "one more" (``'goal'``/``'GOAL'``/``'core:Goal'`` all reach them;
+    ``'Core:Goal'`` does not — the prefix itself is not folded), so the PERSISTED
+    key is the caller's, not the registry's — a caller that cares about the stored
+    spelling must pass it.
+
+    ⛔ WHERE THAT ROUTES. Every comparison the STORED ``pipelineStageKey`` takes
+    part in routes through this predicate, with ONE exception — the exemption
+    described next. ``pipeline.py`` holds four such comparisons (measured, and no
+    more): three folded — ``apply_stage_fold``'s binding guard, ``advance_stage``'s
+    cross-pipeline refusal, and ``advance_stage``'s current-stage resolution — and
+    the one exact comparison in ``_binds_core_work_item``. Outside it, two more,
+    both folded by #15215's review: ``planned_occurrence``'s plan resolver (a byte
+    equality until #15215's review P1 measured that the writer could stamp
+    ``'core:Plan'`` and the resolver then refuse the plan it had just admitted),
+    and ``github_indexer``'s ``_declared_stage_slot`` (a byte-exact ``.get(key)``
+    until #15215 measured that the fold could CLOSE a row the reader then resolved
+    as "no opinion", silently dropping every transition on it).
+
+    ⛔ AND THE EXCEPTION IS NOT A SECOND OPINION ABOUT THE KEY.
+    ``_binds_core_work_item`` grants the core pipeline to a row ALREADY STAMPED
+    with the exact key, WHATEVER THE ROW'S KIND — so it ADMITS rows this function
+    REFUSES (measured: a ``dev:issue`` row the connector fold stamped
+    ``core:workitem`` has ``_same_kind('dev:issue', 'core:workitem')`` False and
+    ``_binds_core_work_item`` True, and the move applies), and refuses none that
+    this function admits. Read it that way round, because the opposite reading is
+    the dangerous one: this is the route back out of a terminal stage for the
+    whole connector-folded population (#11824 S0), NOT dead code that
+    ``_same_kind`` "already covers".
+
+    ⛔ WHICH IS NOT THE SAME AS "the persisted spelling is free". Comparing a
+    persisted key against the DECLARATION TABLE or a GRAPH OVERRIDE is still
+    EXACT — ``_core_declared_pipeline``'s ``CORE_KIND_STATE_DECLS.get(kind)`` is
+    case-SENSITIVE and ``_read_override`` matches ``pipelineKey`` byte for byte —
+    so a declared-less move under a non-canonical persisted spelling fails closed
+    with ``no pipeline is configured``. Measured on this head: with the table
+    seeded ``{"goal": GOAL_DECL}``, the ``declared=`` move that stamps
+    ``pipelineStageKey='Goal'`` is followed by a declared-less move under that
+    SAME spelling which raises, while ``'goal'`` applies. The BINDING is accepted
+    either way; what the caller's spelling costs is the lookup that follows it.
+
+    ⛔ BOTH SIDES PREFIXED IS A THIRD LEG, not a variant of the loop below. The
+    loop's ``":" not in bare`` guard exists to keep a NAMESPACED operand from
+    being read as a bare name, so two ``core:`` spellings match neither
+    orientation and fall through to ``False``. That is the pair a caller hits
+    with a row STORED as ``core:WorkItem`` (the canonical prefixed spelling, 159
+    rows in #5202's production census) advanced under this module's connector
+    key ``core:workitem``: it answered False on ``82abff163863`` and the move was
+    refused as ``does not apply``, i.e. the same stranded route by a different
+    leg. Decision, recorded rather than left implicit: the two prefixed forms of
+    one core kind ARE the same kind, folded exactly as the bare forms are and
+    bounded by the same vocabulary.
+    """
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    if a == b:
+        return True
+    prefix = "core:"
+    # SECOND LEG — same name, bare, different casing. Bounded by the vocabulary
+    # exactly as the alias is, so a pack kind's casings stay refused.
+    if a.lower() == b.lower() and _is_core_kind_name(a):
+        return True
+    for prefixed, bare in ((a, b), (b, a)):
+        if prefixed.startswith(prefix) and bare and ":" not in bare:
+            if prefixed[len(prefix):].lower() != bare.lower():
+                return False
+            return _is_core_kind_name(bare)
+    if a.startswith(prefix) and b.startswith(prefix):
+        # BOTH PREFIXED — see the third leg in the docstring. The bound is the
+        # same vocabulary, so ``core:tranche`` vs ``core:Tranche`` stays False.
+        stripped = a[len(prefix):]
+        if stripped.lower() != b[len(prefix):].lower():
+            return False
+        return _is_core_kind_name(stripped)
+    return False
+
+
+def _is_core_kind_name(name: str) -> bool:
+    """Is ``name`` one of the CORE kinds the ``core:`` alias applies to?
+
+    ``pack_registry`` registers ``_equivalent(kind, f"core:{kind}")`` for every
+    member of ``CORE_ALIASED_KINDS``, unconditionally — that constant is
+    therefore the ONE home of "is this spelling a core kind", and reading it is
+    what makes :func:`_same_kind` agree with ``expand_kind``.
+
+    The import is function-local for the same reason
+    :func:`_core_declared_pipeline`'s is: ``pack_registry`` imports
+    ``status_folds``, which imports THIS module, so the edge exists only at call
+    time. It reads a module-level frozenset, so there is no index to go stale.
+
+    ⛔ THE TEST IS CASE-INSENSITIVE, AND THAT IS NOT LENIENCY. ``CORE_ALIASED_KINDS``
+    records the kind the way the REGISTRY declares it — ``WorkItem``, capitalised —
+    while an Object stores the kind the way the extractor writes it, BARE AND
+    LOWERCASE (``workitem``, ``tortoise/extractor.py``'s GitHub issue/PR mint), and
+    this module's own connector key is the lowercase ``core:workitem``. A
+    case-SENSITIVE membership therefore answered ``False`` for the ONE core kind
+    that ships a pipeline: ``advance_stage(sdk, 'W1', 'core:workitem', 'in_progress')``
+    applied on ``main`` (``0802c9836a``) and raised
+    ``pipeline 'core:workitem' does not apply to 'W1'`` on ``f3a50447c7`` — a
+    regression this bound introduced, measured before and after. Case-folding
+    admits nothing new about a PACK kind: ``tranche`` is not a member under any
+    casing, which is the half the bound exists for.
+
+    FAILS CLOSED on an import failure: the alias is an ENLARGEMENT of what binds
+    a pipeline, so a binding rule that cannot load its vocabulary must refuse the
+    enlargement rather than grant it. (Unreachable in practice — anything that can
+    import this module can import the registry.)
+    """
+    try:
+        from tortoise.pack_registry import CORE_ALIASED_KINDS
+    except Exception:  # pragma: no cover - import-cycle guard, never expected
+        return False
+    if name in CORE_ALIASED_KINDS:
+        return True
+    # Case-folded: see the docstring — the registry spells ``WorkItem``, the graph
+    # stores ``workitem``, and the connector key is ``core:workitem``.
+    lowered = name.lower()
+    return any(kind.lower() == lowered for kind in CORE_ALIASED_KINDS)
+
+
+def _core_declared_pipeline(pipeline_key: str) -> dict | None:
+    """The CORE-OWNED pipeline declared for ``pipeline_key``, or ``None``.
+
+    #11927 makes a core kind able to declare a state surface, and a ``pipeline``
+    on that surface has no pack to resolve it through —
+    ``declared_pipeline_for`` reads ``registry.packs`` and would answer ``None``
+    for every core kind. Without this lookup a core-declared pipeline would be
+    writable by a fold (which passes the declaration explicitly from the index)
+    and UNREACHABLE by ``advance_stage``, i.e. exactly the no-route-back shape
+    :func:`_binds_core_work_item` was written to close.
+
+    The import is function-local because ``status_folds`` imports this module at
+    module level (it re-exports ``CORE_WORK_ITEM_PIPELINE``); a module-level
+    import here would close the cycle. ``pipeline_key`` is either
+    ``core:<kind>`` or the bare ``<kind>`` — both spellings resolve to the one
+    declaration, and the bare form is the one a caller is most likely to type.
+    """
+    if not isinstance(pipeline_key, str) or not pipeline_key:
+        return None
+    try:
+        from tortoise.status_folds import CORE_KIND_STATE_DECLS
+    except Exception:  # pragma: no cover - import-cycle guard, never expected
+        return None
+    kind = pipeline_key[len("core:"):] if pipeline_key.startswith("core:") \
+        else pipeline_key
+    spec = CORE_KIND_STATE_DECLS.get(kind)
+    if not isinstance(spec, dict):
+        return None
+    decl = spec.get("pipeline")
+    return decl if isinstance(decl, dict) else None
+
+
 def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
 
                   at: str | None = None, source: str = "", reopen: bool = False,
@@ -1099,7 +1344,8 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
         raise ValueError(
             f"{object_ref!r} carries no namespaced objectKind, so no pipeline "
             f"can be bound to it (refusing {pipeline_key!r})")
-    if kind != pipeline_key and not _binds_core_work_item(cur, pipeline_key):
+    if not _same_kind(kind, pipeline_key) and not _binds_core_work_item(
+            cur, pipeline_key):
         raise ValueError(
             f"pipeline {pipeline_key!r} does not apply to {object_ref!r}: its "
             f"kind is {kind!r} (a pipeline keys on the namespaced kind)")
@@ -1114,6 +1360,12 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
     # on write, or renamed its stages, keeps that declaration.
     if declared is None and pipeline_key == CORE_WORK_ITEM_PIPELINE_KEY:
         declared = CORE_WORK_ITEM_PIPELINE
+    # #11927: a CORE-OWNED declaration is the one case no registry can answer —
+    # `declared_pipeline_for` reads `registry.packs`, and a core kind has no
+    # pack. Read AFTER the built-in default so the connector pipeline keeps
+    # winning for `core:workitem` (it is not in the core table).
+    if declared is None:
+        declared = _core_declared_pipeline(pipeline_key)
 
     pipe = effective_pipeline(graph, pipeline_key, declared=declared)
     if not pipe.stages:
@@ -1142,7 +1394,7 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
         return StageMove(applied=False, reason="unknown-stage", pending=raw)
 
     cur_key = cur.get("pipelineKey")
-    if cur.get("stageId") and cur_key and cur_key != pipeline_key:
+    if cur.get("stageId") and cur_key and not _same_kind(cur_key, pipeline_key):
         # Reached only for an Object whose kind could not bind it: a stage id
         # from another pipeline must not be read as this one's current stage,
         # and silently skipping the guards is the resurrection vector.
@@ -1151,7 +1403,7 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
             f"{pipeline_key!r}; a cross-pipeline move cannot be guarded")
     cur_stage = None
     if cur.get("stageId"):
-        if cur_key == pipeline_key:
+        if _same_kind(cur_key, pipeline_key):
             cur_stage = pipe.by_id(cur["stageId"])
         if cur_stage is None:
             # FAIL CLOSED. An unresolvable current stage (declaration drift:

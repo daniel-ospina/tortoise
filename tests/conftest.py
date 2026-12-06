@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import tempfile
+from contextlib import suppress
 
 import httpx
 import pytest
@@ -666,6 +667,106 @@ def _isolate_process_env():
     for k, v in before.items():
         if os.environ.get(k) != v:
             os.environ[k] = v
+
+
+# ⛔ NO process-global reset for `#10893`'s shared graph connection here.
+#
+# A per-test autouse `reset_shared_server_clients()` lived at this spot from
+# review cycle 4 (`e2b43b0`-era, head `e2efb13c4353`) until it was removed here.
+# THE RECORD OF WHY, because an earlier cut of this comment got it wrong:
+#
+#  * ⛔ CI's `test (a)` and `test-carve-out` reds were **NOT** this fixture, and
+#    an earlier revision of this comment claimed they were. Measured from the run
+#    logs at the parent head `3875a1b8a3a8`: shard `a` failed exactly the three
+#    tests that base `82abff163863` also fails (`test_curation_11469`'s census,
+#    and two in `test_status_as_reported_single_declaration_10524` — `ONTOLOGY.md:1181`
+#    and `audit.py:582` pointer drift), and `test-carve-out` failed
+#    `test_12067_three_mechanisms::test_the_mechanism_never_reaches_the_cypher_rel_position`
+#    (`TypeError: …_spy_write() got an unexpected keyword argument 'raw'`), which
+#    also reproduced at base `82abff163863` (its `_spy_write` took no `**kwargs`).
+#    ⛔ It is NOT red on the head this branch now stands on: `main` has since given
+#    that spy `**kwargs`, so `pytest tests/test_12067_three_mechanisms.py` is 67
+#    passed here (measured). Base-owned, all.
+#  * The LOCAL observation that motivated the removal, stated as what it is: two
+#    full shard-`a` runs WITH the fixture each failed ONE extra test, a DIFFERENT
+#    one each time (`test_6110_key_identity`'s key-index seek; then
+#    `test_w4_why_enrichment`'s bounded batch read), while the same pool without
+#    the fixture failed exactly the three base-owned ones. ⚠️ UNATTRIBUTED: a
+#    later attempt to reproduce it by re-injecting the identical fixture produced
+#    only the three, so this is an intermittent local observation, not a law —
+#    and neither of those two files references the cache seam at all.
+#  * What IS reproducible is the MECHANISM the fixture risks: a client the cache
+#    published can be held by a handle outside the test that reset it, and
+#    closing it under that handle surfaces as
+#    `RuntimeError: Connection closed` on the next query (measured). A teardown
+#    that runs after EVERY test is the wrong place to own that.
+#
+# ⛔ AND THE PROTECTION THE FIXTURE GAVE WAS REAL, so it is now LOAD-BEARING in
+# the two places it is needed and must stay there: a test that counts
+# `guarded_client`/`ConnectionPool` constructions is VACUOUS if an earlier test
+# published a client for the same endpoint (`built == 0`, and the count assertion
+# passes over nothing — the same shape `tests/test_bounded_raw_clients_3065.py`
+# documents for `session_indexer`). `tests/test_10893_shared_graph_connection.py`
+# resets in its own autouse fixture, and
+# `tests/test_13722_projection_open_round_trips.py` resets before measuring a
+# stamped pool. ANY NEW test of that kind must reset first.
+
+
+@pytest.fixture(autouse=True)
+def _isolate_last_used_gate():
+    """⛔ THE #10893 COALESCING WINDOW MUST NOT CROSS TESTS.
+
+    ``auth.last_used_due`` is process-global by design (one throttle per
+    credential per process), so without this a test that authenticates a
+    credential leaves it "already bumped" for the next test — which then
+    observes NO ``api_keys.last_used_at`` write and reads as the #685
+    write-through being broken. That is order-dependent state deciding a
+    result, the same class ``_isolate_process_env`` and
+    ``_isolate_record_health_registry`` exist for.
+    """
+    from tortoise.auth import reset_last_used_gate
+
+    _drain_detached_telemetry()
+    reset_last_used_gate()
+    yield
+    _drain_detached_telemetry()
+    reset_last_used_gate()
+
+
+def _drain_detached_telemetry():
+    """Settle/cancel the telemetry tasks a test scheduled and did not wait for.
+
+    ⛔ THE OTHER PROCESS-GLOBALS #10893 INTRODUCES (the detached-task set, and
+    via ``reset_last_used_gate`` also the env-warning latch). ``hosted_api._DETACHED_TELEMETRY``
+    holds tasks whose lambda resolves ``get_control_plane()`` at EXECUTION time,
+    so a task still pending when a test ends would call the NEXT test's
+    monkeypatched control plane with the PREVIOUS test's key id — order-dependent
+    state deciding a result, and a later write-through assertion could pass for
+    the wrong reason. A cancelled bump may or may not land (cancellation cancels
+    the await, never a started worker), so the ``reset_last_used_gate()`` that
+    follows this drain — not the cancel — is what makes the next test start
+    clean; a task from a closed loop is skipped rather than raised over.
+    """
+    try:
+        from tortoise import hosted_api as _ha
+    except Exception:
+        return
+    for task in list(_ha._DETACHED_TELEMETRY):
+        _ha._DETACHED_TELEMETRY.discard(task)
+        loop = task.get_loop()
+        if loop.is_closed():
+            # Its loop is gone: nothing can wait for it, and cancelling from
+            # here would raise into the fixture. Skipped, not raised over.
+            continue
+        if loop.is_running():
+            # ⛔ ANOTHER THREAD'S LOOP IS NOT SAFE TO TOUCH DIRECTLY — a
+            # TestClient/portal app runs its loop in its own thread while this
+            # fixture body runs on the test thread; hop onto it instead.
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(task.cancel)
+            continue
+        with suppress(Exception):
+            task.cancel()
 
 
 @pytest.fixture(autouse=True)
@@ -2596,10 +2697,15 @@ def _isolated_audit_fallback_dir(monkeypatch, tmp_path):
 # tests/_github_mock.py:MockGitHubTransport) are different classes and are
 # never touched — they are already hermetic.
 #
-# SCOPE: the httpx transports only. Product egress that goes through
-# `requests` or `urllib.request` (tortoise/session_indexer.py,
-# tortoise/model_adapters.py, tortoise/github_issue.py, tortoise/models.py,
-# tortoise/connectors/linear.py) is NOT intercepted, so for those callers the
+# SCOPE: BOTH HTTP stacks the product can reach — `httpx`'s transports and (since
+# fastmcp 4 / mcp 2) the `httpx2` fork's. The fork is a SEPARATE class hierarchy
+# (`httpx2.HTTPTransport is not httpx.HTTPTransport`), so patching only `httpx`
+# left every `tortoise/mcp_client` call — which is `httpx2` end to end under
+# fastmcp 4 — leaving the process unguarded, silently (#15311 review). Product
+# egress that goes through `requests` or `urllib.request`
+# (tortoise/session_indexer.py, tortoise/model_adapters.py,
+# tortoise/github_issue.py, tortoise/models.py, tortoise/connectors/linear.py)
+# is NOT intercepted, so for those callers the
 # suite is still hermetic by accident of DNS. Extending the guard to them is a
 # scope decision recorded on #4387, not part of this change.
 #
@@ -2726,6 +2832,25 @@ _HERMETIC_EGRESS = _HermeticEgress()
 _ORIGINAL_SYNC_HANDLE_REQUEST = httpx.HTTPTransport.handle_request
 _ORIGINAL_ASYNC_HANDLE_ASYNC_REQUEST = httpx.AsyncHTTPTransport.handle_async_request
 
+# fastmcp 4 moved its whole HTTP stack to `httpx2`, a top-level FORK of httpx with
+# its own transport classes — so the MCP client's egress does NOT pass through the
+# `httpx` methods patched above. Guarding only one of the two stacks is the
+# silent-coverage-loss this file's SCOPE paragraph exists to prevent, so both are
+# patched with the SAME policy and record into the SAME recorder. Optional import:
+# a box without fastmcp 4 has no `httpx2`, and there is nothing to guard there.
+try:  # pragma: no cover - the guard test exercises the installed branch
+    import httpx2 as _httpx2
+except ImportError:  # pragma: no cover
+    _httpx2 = None
+
+# The fork's own pristine methods, captured (like the httpx pair above) so the
+# uninstall is an exact restore rather than a re-import.
+_ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST = (
+    _httpx2.HTTPTransport.handle_request if _httpx2 is not None else None)
+_ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST = (
+    _httpx2.AsyncHTTPTransport.handle_async_request
+    if _httpx2 is not None else None)
+
 
 def _hermetic_is_loopback(host):
     if not host:
@@ -2744,14 +2869,21 @@ def _hermetic_is_loopback(host):
         return False
 
 
-def _hermetic_canned_response(request):
-    """(kind, response) for an endpoint the suite stubs; (None, None) else."""
+def _hermetic_canned_response(request, lib=httpx):
+    """(kind, response) for an endpoint the suite stubs; (None, None) else.
+
+    ``lib`` is the stack the request arrived on. The response must be built by
+    THAT library: the transport hands it straight back to its own client, and the
+    fork's client validates against its own classes — synthesising an
+    ``httpx.Response`` for an ``httpx2`` transport would be a stub that answers in
+    the wrong type, which the fork's client may accept today and reject tomorrow.
+    """
     method = request.method.upper()
     path = request.url.path
     if method == "POST" and path.endswith(_HERMETIC_ANALYTICS_PATH):
-        return "analytics", httpx.Response(201, content=b"", request=request)
+        return "analytics", lib.Response(201, content=b"", request=request)
     if method == "GET" and path.endswith(_HERMETIC_JWKS_PATH):
-        return "jwks", httpx.Response(
+        return "jwks", lib.Response(
             503,
             json={"message": "no JWKS upstream in the hermetic test suite "
                              "(#4387)"},
@@ -2760,7 +2892,7 @@ def _hermetic_canned_response(request):
     return None, None
 
 
-def _hermetic_blocked(request, transport):
+def _hermetic_blocked(request, transport, lib=httpx):
     message = (
         "hermetic egress guard (#4387): blocked a real network request to "
         f"{request.url} from {transport} — the test suite allows only "
@@ -2770,10 +2902,10 @@ def _hermetic_blocked(request, transport):
     )
     _HERMETIC_EGRESS._record("blocked", request, transport)
     _hermetic_logger.warning(message)
-    return httpx.ConnectError(message, request=request)
+    return lib.ConnectError(message, request=request)
 
 
-def _hermetic_dispatch_sync(request, transport, delegate):
+def _hermetic_dispatch_sync(request, transport, delegate, lib=httpx):
     # `allow_live` is checked BEFORE the loopback test so a live item's real
     # (non-loopback) egress is never recorded as `loopback` (#4387 review).
     if _HERMETIC_EGRESS.allow_live:
@@ -2781,25 +2913,25 @@ def _hermetic_dispatch_sync(request, transport, delegate):
     if _hermetic_is_loopback(request.url.host):
         _HERMETIC_EGRESS._record("loopback", request, transport)
         return delegate()
-    kind, response = _hermetic_canned_response(request)
+    kind, response = _hermetic_canned_response(request, lib)
     if response is not None:
         _HERMETIC_EGRESS._record(kind, request, transport)
         return response
-    raise _hermetic_blocked(request, transport)
+    raise _hermetic_blocked(request, transport, lib)
 
 
-async def _hermetic_dispatch_async(request, transport, delegate):
+async def _hermetic_dispatch_async(request, transport, delegate, lib=httpx):
     # Same split as the sync arm: `loopback` must mean loopback.
     if _HERMETIC_EGRESS.allow_live:
         return await delegate()
     if _hermetic_is_loopback(request.url.host):
         _HERMETIC_EGRESS._record("loopback", request, transport)
         return await delegate()
-    kind, response = _hermetic_canned_response(request)
+    kind, response = _hermetic_canned_response(request, lib)
     if response is not None:
         _HERMETIC_EGRESS._record(kind, request, transport)
         return response
-    raise _hermetic_blocked(request, transport)
+    raise _hermetic_blocked(request, transport, lib)
 
 
 def _hermetic_handle_request(self, request):
@@ -2812,6 +2944,22 @@ async def _hermetic_handle_async_request(self, request):
     return await _hermetic_dispatch_async(
         request, "httpx.AsyncHTTPTransport",
         lambda: _ORIGINAL_ASYNC_HANDLE_ASYNC_REQUEST(self, request))
+
+
+# The `httpx2` fork's handlers. Separate module-level functions (not a factory)
+# so their `__qualname__` stays a stable pin — `tests/test_hermetic_egress_guard.py`
+# asserts at COLLECTION time that the guard is installed, and a closure would
+# give it `_hermetic_handlers.<locals>.…` instead of a name it can name.
+def _hermetic_handle_httpx2_request(self, request):
+    return _hermetic_dispatch_sync(
+        request, "httpx2.HTTPTransport",
+        lambda: _ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST(self, request), _httpx2)
+
+
+async def _hermetic_handle_httpx2_async_request(self, request):
+    return await _hermetic_dispatch_async(
+        request, "httpx2.AsyncHTTPTransport",
+        lambda: _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST(self, request), _httpx2)
 
 
 # #4387 review: the guard is installed at CONFIGURE time, not from the
@@ -2830,13 +2978,17 @@ _HERMETIC_GUARD_DEPTH = 0
 
 
 def _install_hermetic_egress_guard():
-    """Patch the two concrete httpx transports; idempotent, ref-counted."""
+    """Patch the concrete transports of BOTH HTTP stacks; idempotent, ref-counted."""
     global _HERMETIC_GUARD_DEPTH
     _HERMETIC_GUARD_DEPTH += 1
     if _HERMETIC_GUARD_DEPTH > 1:
         return
     httpx.HTTPTransport.handle_request = _hermetic_handle_request
     httpx.AsyncHTTPTransport.handle_async_request = _hermetic_handle_async_request
+    if _httpx2 is not None:
+        _httpx2.HTTPTransport.handle_request = _hermetic_handle_httpx2_request
+        _httpx2.AsyncHTTPTransport.handle_async_request = (
+            _hermetic_handle_httpx2_async_request)
 
 
 def pytest_configure(config):
@@ -2853,6 +3005,11 @@ def pytest_unconfigure(config):
     httpx.HTTPTransport.handle_request = _ORIGINAL_SYNC_HANDLE_REQUEST
     httpx.AsyncHTTPTransport.handle_async_request = (
         _ORIGINAL_ASYNC_HANDLE_ASYNC_REQUEST)
+    if _httpx2 is not None:
+        _httpx2.HTTPTransport.handle_request = (
+            _ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST)
+        _httpx2.AsyncHTTPTransport.handle_async_request = (
+            _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST)
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -4799,7 +4799,7 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:4354-4358` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    `:4688-4692` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader);
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
@@ -4812,7 +4812,35 @@ operator who read the line above as "CI defends this" would never run it.
 > resolves each cite above by NAME↔NUMBER **and requires the cited span to CALL the reader** — an
 > import or a comment that spells the identifier is not a flag read (entry 4 above cited exactly such
 > a span while the real gate had moved below it, and every other check passed) — so a merge that
-> moves the code reds instead of rotting it silently. The manifest used to carry a sibling copy and
+> moves the code reds instead of rotting it silently. The CALL rule is an AST check and applies to the
+> Python cites, which must make a **DECIDING** call — a bare log/print statement, and a definition-time call
+> (a decorator argument, a parameter default, an annotation, a return type, a class base, a class keyword)
+> only report the flag; entry 5 is a shell read (`_flag` assigned from the variable, then dispatched by `case`
+> on it), so it is held to the needle on lines that neither comment on it nor print it at line start
+> (optionally behind leading `NAME=value` assignments, a wrapper — `command`/`builtin`/`exec`/`sudo`/`env`/
+> `nohup`/`nice`/`time`, **with or without its own options** — or any path). The resolver's own cite (the
+> `def`) has no call site inside it, so it is held to the read the resolver performs — the flag's NAME
+> handed as the FIRST argument to a declared environment accessor (`env_flag` — bare or on any receiver,
+> since the name is unambiguous; `getenv`/`os.getenv`; and the mapping form `environ.get`/`os.environ.get`).
+> The last two are matched on the RECEIVER as well as the callee, because both are ordinary method names —
+> which is why a resolver that stopped reading the variable reds instead of
+> passing on its `def` line's name. (The CALLEE is checked, because a call that merely CARRIES the name
+> is not a resolution of it: `str(NAME)`, `_HELP.get(NAME)` and `raise E(NAME)` all received the literal
+> and read no environment, so an argument-only rule let a resolver with no env access in it stay green.)
+> A span that only spells the
+> variable in a comment, an import, a log line or an `echo` no longer satisfies the arm (#15335).
+> Residual, on both arms — named so it cannot be read as a stronger promise than the code makes: a line that
+> mentions the variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes
+> the needle; so does a shell print that is not at line start (`… && echo …`, `if …; then echo …; fi`,
+> `{ echo …; }`) or that is another command (`cat <<<`, `logger`), one behind a wrapper **outside the closed
+> set above** (`timeout`, `setsid`, `bash -c`, a leading `!`) or behind an option that CARRIES the command
+> (`env -S "echo …"`, `env --split-string=…`), and a TRAILING comment on a line of code
+> (only whole-line comments are dropped); and on the Python arm a call inside a
+> LAMBDA BODY counts, a call in a DECIDING position whose value is only reported (`if _logger.debug(…)`)
+> counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
+> same direction as an aliased/`getattr` dispatch), a flag name passed by KEYWORD is not read, and a name
+> supplied INDIRECTLY (a constant or variable holding it) over-blocks too — the literal must be inline.
+> The manifest used to carry a sibling copy and
 > its own pin; **this change** deletes the
 > `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that
 > block landed on top of it seven minutes later — which is what produced the duplicate), so there is

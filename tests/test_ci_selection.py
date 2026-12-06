@@ -4476,6 +4476,28 @@ def test_tmpdir_sweep_tool_change_selects_core_not_tier1():
     assert set(r["test_files"]) != _tier1()
 
 
+def test_record_tenant_count_tool_change_selects_core_not_tier1():
+    # #15209 review F3: `tools/record_tenant_count.py` owns
+    # tests/test_15170_record_tenant_count.py. Registering the SUITE in `core`
+    # fixed `--integrity` and made the suite run when a *record* module moves —
+    # but `tools/` is a flat NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row
+    # matches the tool, so a census-tool-only diff filtered to `changed == []`,
+    # took the docs-only early return and fell back to tier-1 smoke, where the
+    # suite is NOT registered. The instrument's own 27 pins — the exit-code
+    # contract the eviction precondition is read from, the data-table verdict, the
+    # scan bound — therefore ran on no PR that edits only the instrument.
+    #
+    # Measured before the CORE_ALSO entry (pre-fix state, not a guess):
+    # `select(["tools/record_tenant_count.py"])` -> surfaces=[], full=False, and
+    # `test_15170_record_tenant_count.py` ABSENT from `test_files`. Mutation check:
+    # removing the entry restores exactly that and fails the asserts below.
+    r = _sel(["tools/record_tenant_count.py"])
+    assert r["full"] is False, r
+    assert "core" in r["surfaces"], r
+    assert "test_15170_record_tenant_count.py" in r["test_files"], r
+    assert set(r["test_files"]) != _tier1()
+
+
 def test_ram_window_census_tool_change_selects_core_not_tier1():
     # #13102 review F1: `tools/ram_window_census.py` is ADDED by #13084 and owns
     # tests/test_13084_ram_window_census.py — the 12 pins for the census's ONE
@@ -9754,7 +9776,34 @@ def _emission_block_header(manifest_text: str) -> str:
         "file rather than the block this guard claims to read — fail closed here instead of "
         "silently widening the subject a renamed key would hand it.")
     header = manifest_text[:key.start()]
-    return re.sub(r"\n\s*#\s?", " ", header)
+    # ⛔ THE SEPARATOR IS `[ \t]`, NOT `\s`. `\s` includes the newline, so on a BARE `#` line
+    # (the idiom this block uses 14 times to space its paragraphs) the `\s?` ate the newline that
+    # terminated the bare marker and the NEXT line's `#` survived in the joined text as a literal
+    # token: `… at 11. # Raising this trades …`. The joined string is what every arm in this family
+    # READS, so a stray `#` mid-sentence is a defect in the subject, not only in a message.
+    # ⚠️ CORRECTED TWICE — read both, because the FIRST correction was itself wrong.
+    # (1) An earlier spelling claimed the stray `#` was what made
+    # `test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical` red, i.e. a FALSE
+    # BLOCK on TRUE prose. MEASURED AND FALSE: a `#` cannot move paren balance
+    # (`_unbalanced_parenthetical` counts only `(` and `)`).
+    # (2) The replacement spelling claimed the block's real unbalance was "a missing CLOSER in the
+    # `test_11609_p12_query_destination` paragraph". ALSO WRONG, and this is the failure mode the
+    # repo's doctrine names — a `⚠️ CORRECTED` marker steers the next reader TO the replacement, so
+    # a wrong correction propagates where a plain omission would not have. MEASURED on the head
+    # that correction named (`76f477571c`), with the file's own detector: `final depth: -1`, an
+    # ORPHAN CLOSER at the `surfaces`/`durations` (`#14858`) paragraph —
+    #
+    #   … what this lane adds is two `durations` rows, both at the flat default) — `main`'s
+    #   `#14858` triple `durations` row, so the header default applies). ⛔ A DELTA IS NAMED ONLY …
+    #
+    # — i.e. the damage class is a deleted OPENER (the docstring's "its CLOSER behind and its
+    # opener gone"), not a missing closer, and the paragraph is `#14858`'s, not
+    # `test_11609_p12_query_destination`'s. What IS supported about the join change: both joins
+    # report that same fragment at that head (0 divergences), and on the head this lane builds both
+    # joins are GREEN — so the change fixes the SUBJECT TEXT and alters no verdict. It is kept
+    # because `[ \t]` is the correct spelling and it stops the join injecting a stray token into
+    # the text every arm in this family READS.
+    return re.sub(r"\n[ \t]*#[ \t]?", " ", header)
 
 
 #: `merge=union` (#5373) applies BOTH parents' hunks with NO conflict marker, so a fold of two
@@ -13259,13 +13308,181 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 #: read as the live claim it corrects.
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
-    r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+    # ⛔ THE SPELLINGS THIS BLOCK ACTUALLY USES (#15163 review F9, MEASURED). The two
+    # alternatives above recognised only `zero differing` and `compare EQUAL to `main`'s`, while
+    # the live block spelled the same claim `zero KEYS differing`, `IDENTICAL row for row` and
+    # `both maps hold the same keys` — none of which the matcher read, so a block that was
+    # provably not identical to `main` stayed GREEN over the exact contradiction this arm names.
+    # A matcher that recognises a spelling the block no longer uses is a no-op gate.
+    r"|zero\s+keys?\s+differ(?:ing|s)?"
+    r"|compare\s+EQUAL\s+to\s+`main`'s"
+    # ⛔ THE TWO MAPPING-BLIND SPELLINGS ARE DELIBERATELY **NOT** HERE (#15163 review F9/P3 and
+    # round-3 F5, both MEASURED): `IDENTICAL row for row` and `both maps hold the same keys` name no
+    # map, and the collections this head leaves identical ARE identical to `main`'s
+    # (`durations_floors`, `tier1`,
+    # `slow_files`, `carve_out`) — so reading them unconditionally reds TRUE prose about a map that
+    # really is identical. They are read by `_zero_delta_claim` below, which requires the claim's OWN
+    # SENTENCE to name a map that is NOT identical here.
+    , re.IGNORECASE)
+
+#: The MAPPING-BLIND zero-delta spellings.
+_ZERO_DELTA_MAPPED_CLAIM_RE = re.compile(
+    r"IDENTICAL\s+row\s+for\s+row"
+    # ⛔ `both HOLD the same keys` is the same claim without the noun, and round 3 shipped the
+    # narrower `both maps hold` only — so `the `durations` map and `tier1` both hold the same keys`
+    # was read by NOTHING and stayed GREEN over a false claim (#15163 review round-4 F3).
+    r"|both\s+(?:maps\s+)?hold\s+the\s+same\s+keys", re.IGNORECASE)
+
+#: ⛔ THE MAPPED CLAIM IS GRADED AGAINST THE MAPS THAT ACTUALLY DIFFER (#15163 reviews round-3 F5
+#: and round-4 F3, both MEASURED), INCLUDING THE PROSE SPELLINGS. Round 2 gated the mapping-blind
+#: pair on `durations` ALONE, so a false claim about `surfaces` escaped; round 3 added `surfaces` and
+#: then skipped any sentence naming an identical map — so `tier1` is unchanged; the surface map
+#: compares IDENTICAL row for row` named `surfaces` only as ``the surface map``, missed this token,
+#: was passed over as a claim about `tier1`, and stayed GREEN over a false claim. The prose spelling
+#: is therefore part of the token, and the SKIP is ordered after it: a sentence that names a
+#: differing map is READ whatever else it mentions.
+_DIFFERING_MAP_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:durations|surfaces?|surface\s+maps?)(?![A-Za-z0-9_])",
+    re.IGNORECASE)
+
+#: The manifest collections this head measures as IDENTICAL to `main`'s, so a zero-delta claim ABOUT
+#: one of them is TRUE and must not be refused (#15163 review round-4 F2: round 3 named four and
+#: implied that list was complete; the parse measures EVERY collection-shaped key as equal —
+#: `durations_floors`,
+#: `tier1`, `slow_files`, `carve_out`, `durations_held_equal`, plus the lists `on_demand`,
+#: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
+#: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
+#: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
+#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES. ⛔ THE
+#: RESIDUAL IS REAL AND NOW MEASURED, not "no such spelling appears in this block": a paraphrase of
+#: the claim verb or the map noun is OUTSIDE the class, and `#15287` shipped EIGHT of them green;
+#: the six quoted here are —
+#: "THIS head's manifest contribution is NONE", "The delta THIS head carries is NONE", "the SET
+#: DIFFERENCE against `origin/main` is EMPTY in both directions", "BOTH directions are `[]`", "the
+#: pool difference IS empty", "the delta against `main` is EMPTY" — every one of them FALSE at its
+#: head (the forward difference there was that lane's own added `core` registration) and read by
+#: NOTHING here, because this family matches only the three spellings in `_ZERO_DELTA_CLAIM_RE`.
+#: They were found by a fresh-context REVIEW, not by this arm. Widening is not a one-line change:
+#: `_ZERO_DELTA_CLAIM_RE` is matched against the WHOLE block with no sentence scoping (unlike the
+#: mapped pair above), so a broad pattern reads this block's many HISTORICAL zero-delta sentences —
+#: true of the trees that measured them — as live claims and false-blocks them. That redesign is
+#: tracked at `#15232` (siblings: `#14903`, `#15169`, `#15225`); until it lands, a survivor must be
+#: corrected at the source.
+#: ⚠️ A collection that STOPS being identical must be
+#: removed from here, or a true-prose red follows.
+_IDENTICAL_MAP_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
+    r"|on_demand|push_extra|uri_requiring)(?![A-Za-z0-9_])",
+    re.IGNORECASE)
+
+
+#: A sentence boundary for `_enclosing_sentence`: end punctuation followed by whitespace, or a
+#: newline. ⛔ A COLON IS NOT A BOUNDARY: `both maps hold the same keys: `tier1` and `slow_files`` is
+#: ONE sentence, and splitting at the colon scoped the claim to the part that names no map — the
+#: guard then treated a TRUE claim about two identical collections as a blanket one and refused it
+#: (#15163 round-6, measured on the fixture below).
+_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.;!?])\s+|\n")
+
+
+def _enclosing_sentence(text: str, start: int, end: int) -> str:
+    """The SENTENCE of *text* that contains ``text[start:end]`` — never the whole of a long line.
+
+    ⛔ WHY THIS EXISTS (#15163 round-6 F1, MEASURED): a newline scope is the whole subject when the
+    subject is a comment block JOINED into one line (`_emission_block_header` does exactly that), so
+    a claim's scope silently became every sentence in the block. Boundaries are found from the text
+    itself, so a claim is scoped by what it says rather than by how the file happens to be wrapped.
+    """
+    _lo = 0
+    for _b in _SENTENCE_BOUNDARY_RE.finditer(text, 0, start):
+        _lo = _b.end()
+    _hi = len(text)
+    _next = _SENTENCE_BOUNDARY_RE.search(text, end)
+    if _next is not None:
+        _hi = _next.start()
+    return text[_lo:_hi]
+
+
+def _zero_delta_claim(text: str):
+    """The zero-delta family in *text*, or ``None`` — narrowed to what is actually gradeable.
+
+    ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 reviews F9/P3 and round-3 F5,
+    both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and several
+    collections this head leaves unchanged compare equal to `main`'s — so reading them
+    unconditionally reds TRUE
+    prose. Reading them only where `durations` is named lets a FALSE claim about `surfaces` through.
+    So the mapping-blind pair is read when the claim's OWN SENTENCE names a map the block measures as
+    DIFFERING (`durations`, `surfaces`, or the prose spelling ``the surface map``), **or names no map
+    at all** — the blanket form F9 was filed about. The sentence, not a character window, is the
+    scope: a proximity window leaked a neighbouring sentence's `durations` into a `durations_floors`
+    claim. The ONLY case passed over is a sentence naming an identical collection and no differing
+    one — measured TRUE, and refusing it would push the repair onto correct prose (#15163 F9/P3).
+    """
+    # ⛔ THE SCOPE IS A SENTENCE OF THE TEXT IT IS GIVEN, NOT A LINE OF IT (#15163 round-6 F1,
+    # MEASURED). Round 3 scoped the claim by newline, and `_emission_block_header` JOINS the whole
+    # comment block into ONE line — so on the artifact this guard actually grades `_sentence` was the
+    # entire 66 KB block, which always names `durations` and `surfaces`: the accept branch could
+    # never fire there, and a TRUE per-collection sentence written into the block RED the required
+    # leg. A sentence boundary is derived from the text, so the same code scopes a wrapped comment
+    # block and a one-line fixture identically.
+    for _m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text):
+        _sentence = _enclosing_sentence(text, _m.start(), _m.end())
+        if _DIFFERING_MAP_NAME_RE.search(_sentence):
+            return _m
+        # ⛔ A BLANKET CLAIM THAT NAMES NO MAP IS THE FORM F9 WAS FILED ABOUT, so it is READ. What is
+        # passed over is ONLY a sentence that names an identical collection and names NO differing
+        # one (the branch above) — that claim is TRUE here, and refusing it would push the repair onto
+        # correct prose (#15163 round-3 F5). ⚠️ The skip is a statement about THIS sentence, not a
+        # licence: a false claim that names a differing map is read above whichever identical
+        # collection it also mentions (#15163 round-4 F3, which shipped a false claim through the
+        # other order).
+        if not _IDENTICAL_MAP_NAME_RE.search(_sentence):
+            return _m
+    return _ZERO_DELTA_CLAIM_RE.search(text)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
+#: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
+#: `64b80cef57`): the block states its delta as "the pool gains ONE `core` registration over
+#: `origin/main`", which matched NONE of the three alternatives below — so `_zero_delta_contradiction`
+#: returned `None` with a zero-delta claim INJECTED into the live block
+#: (`…compare EQUAL to `main`'s, zero differing` → None), i.e. this arm could not red over the very
+#: sentence the block ships. A matcher that recognises a spelling the block no longer uses is a
+#: no-op gate, and it stays a no-op until the LIVE spelling is the one it reads.
 _DELTA_CLAIM_RE = re.compile(
     r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
     r"|returns\s+exactly\s+ONE\s+entry"
-    r"|the\s+row\s+this\s+lane\s+registers", re.IGNORECASE)
+    r"|the\s+row\s+this\s+lane\s+registers"
+    # the fold paragraph: "the pool gains ONE `core` registration over `origin/main`" — the count is
+    # spelled as a word, and the noun may be bare or in backticks. ⛔ THE NEGATED COUNT IS EXCLUDED:
+    # "the pool gains NO `core` registration" is a ZERO-delta sentence, and matching it here made the
+    # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
+    # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
+    # omits the `gains …` clause, so it could not have caught this).
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration"
+    # ⛔ THE SPELLINGS THIS BLOCK ACTUALLY USES (#15163 round-3 review F5, MEASURED — and this is the
+    # SAME no-op-gate class F9 named, one family over): every alternative above is a spelling the
+    # block no longer carries, so `_DELTA_CLAIM_RE.search(<live block>)` returned `None`, `_zero_
+    # delta_contradiction` returned `None` for EVERY input, and the arm was GREEN over a live block
+    # that states its delta — i.e. it could not fire at all. These six are the phrasings the block
+    # ships today, one per clause that states the delta:
+    #   :170 "THIS lane's POOL delta is TWO added rows"
+    #   :240 "the forward difference is TWO members"
+    #   :314 "the same operation returns TWO members and THREE head-only `durations` keys"
+    #   :244 "the two `durations` maps differ by exactly THREE head-only keys"
+    #   :507 "`surfaces` DIFFERS FROM `main`'s BY TWO ROWS"
+    #   :272 "EXCEPT FOR THIS LANE'S OWN ROWS: TWO registrations"
+    # A count spelled as a word or digits is accepted; the number is NOT graded here (the delta's
+    # SIZE is graded by the set-difference arms), only the CLAIM that it is non-empty.
+    r"|the\s+forward\s+difference\s+is\s+\w+\s+members?"
+    r"|pool\s+delta\s+is\s+\w+\s+added"
+    r"|returns\s+\w+\s+members?\s+and\s+\w+\s+head-only"
+    r"|differ\s+by\s+exactly\s+\w+\s+head-only\s+`?durations`?\s+keys"
+    r"|DIFFERS\s+FROM\s+`main`'s\s+BY\s+\w+\s+ROWS"
+    r"|EXCEPT\s+FOR\s+THIS\s+LANE'S\s+OWN\s+ROWS:\s+\w+\s+registrations", re.IGNORECASE)
+
+#: ⛔ THE DELTA FAMILY MUST READ THE **LIVE** BLOCK, or the contradiction arm cannot fire at all
+#: (#15163 round-3 review F5). This is asserted in the test below rather than trusted, because the
+#: failure is silent: a matcher bound to retired spellings returns `None`, and `None` is also the
+#: arm's CLEAN verdict.
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13277,11 +13494,18 @@ def _zero_delta_contradiction(header: str) -> str | None:
     regression … would leave assertion 1 GREEN`).
     """
     text = _unquoted_block(header)
-    zero = _ZERO_DELTA_CLAIM_RE.search(text)
+    zero = _zero_delta_claim(text)
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
-    return text[max(0, zero.start() - 60): delta.end() + 60]
+    # ⛔ THE WINDOW SPANS BOTH CLAIMS IN EITHER ORDER. Slicing from ``zero.start()`` to
+    # ``delta.end()`` returned the EMPTY STRING whenever the delta spelling PRECEDED the zero one
+    # and the two sat more than 120 characters apart — and ``""`` is falsy, so a consumer writing
+    # ``if _zero_delta_contradiction(...)`` reads the contradiction as ABSENT: the same no-op-gate
+    # class this arm exists to close, one line over (measured 2026-12-04).
+    lo = max(0, min(zero.start(), delta.start()) - 60)
+    hi = max(zero.end(), delta.end()) + 60
+    return text[lo:hi]
 
 
 def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
@@ -13304,6 +13528,35 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     either alone — which is why the acceptance directions below are part of the arm and not a note.
     """
     header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    # ⛔ FIRST: both families must READ the live block (#15163 round-3 review F5). A family bound to a
+    # retired spelling makes the arm return `None` for every input — green over the one block it
+    # exists to grade — and `None` is also the CLEAN verdict, so nothing else can catch it.
+    _live_text = _unquoted_block(header)
+    assert _DELTA_CLAIM_RE.search(_live_text) is not None, (
+        "`_DELTA_CLAIM_RE` does not read this block's own delta sentence — the contradiction arm "
+        "can then never fire, which is the no-op-gate class this test exists to close")
+    # ⛔ DECLARED RESIDUAL — the ZERO half of this pair is still a no-op over the block it
+    # grades, and #15242's review measured it rather than inheriting the note: the block ships
+    # `EMPTY IN BOTH DIRECTIONS` (five sites) and `BOTH directions are `[]``, and NEITHER is read
+    # by `_ZERO_DELTA_CLAIM_RE` or `_ZERO_DELTA_MAPPED_CLAIM_RE`, so `_zero_delta_claim(<live
+    # block>)` is `None` and `_zero_delta_contradiction` returns `None` for every
+    # self-contradiction spelled in the block's OWN vocabulary (five probed, all green).
+    # ⚠️ THE SPELLINGS ARE QUOTED FROM `grep -F` OVER `config/ci-surfaces.yml`, not remembered:
+    # an earlier cut of this note listed four and THREE of them (`both return []`, `differ by
+    # NOTHING in either direction`, `there is NO registration this head has`) occur nowhere in the
+    # file or in its history — invented exemplars beside a real measurement, which is the
+    # carried/unmeasured-prose class this PR spends its commits correcting.
+    # The delta half is pinned above; the zero half is NOT, and pretending otherwise would be
+    # the no-op gate this test is named for.
+    # ⛔ IT IS NOT FIXED BY WIDENING THE REGEX HERE, and that is measured too: the block
+    # legitimately states an EMPTY delta against THIS tip AND a non-empty one over the
+    # pre-`#15214` base `b6b1ad2a`, so a zero family that reads the live spellings would pair
+    # those two TRUE sentences and RED — the fix has to scope the two claims by BASE, which is
+    # a redesign of this arm, not a spelling addition.
+    # ⛔ ROOT (do not file a peer): #15232 — "test_ci_selection's zero-delta arm is a no-op over
+    # the block it grades — it misses every spelling the fast_shards header ships", with the
+    # sibling matcher gap on #15169. #15242 relays its measurement there instead of growing this
+    # PR into a grader rewrite.
     residue = _zero_delta_contradiction(header)
     assert residue is None, (
         "the `fast_shards` block states BOTH that this tree's surface map and weights are "
@@ -13324,13 +13577,140 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     assert _zero_delta_contradiction(_emission_block_header(pre_fix)) is not None, (
         "the contradiction checker does not read the SHIPPED pre-fix block, so it is grading "
         "something other than this class — a recurrence would ship GREEN")
-    # …and NEITHER family alone is refused, which is what stops the arm being solved by deleting the
-    # block's delta sentence (a true reading) instead of its zero-delta one. The zero-only direction
-    # is a real tree: a lane that registers nothing has a genuinely identical map.
+    # ⛔ AND IT MUST READ THIS TREE'S OWN SECTION OF THAT CLASS — the FOLD paragraph's spelling,
+    # which none of the three alternatives above matched (measured 2026-12-04 at `64b80cef57`: the
+    # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH
+    # families). Driven in both directions, like the pre-fix fixture: the pair must be REFUSED …
+    live_spelling = (
+        "the pool gains ONE `core` registration over `origin/main` — this lane's "
+        "`tests/test_13989_eviction_arming.py` — and the reverse difference is EMPTY, and every "
+        "surface list compares EQUAL to `main`'s, zero differing.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(_emission_block_header(live_spelling)) is not None, (
+        "the checker does not read the FOLD paragraph's delta spelling (`the pool gains ONE "
+        "`core` registration`), so injecting a zero-delta claim beside it stays GREEN — the "
+        "no-op gate this widening exists to close (#5373 class): a matcher bound to a spelling "
+        "the block no longer uses grades nothing")
+    # ⛔ AND THE RESIDUE IS NON-EMPTY WHEN THE DELTA SPELLING COMES FIRST — the window used to run
+    # from `zero.start()` to `delta.end()`, which is the EMPTY STRING once the two sit more than
+    # 120 characters apart in that order, and `""` is falsy: a consumer writing
+    # `if _zero_delta_contradiction(...)` would read the contradiction as absent (measured
+    # 2026-12-04, the same no-op-gate class one line over).
+    far_apart = (
+        "the pool gains ONE `core` registration over `origin/main`. "
+        + " ".join(["filler"] * 40)
+        + " every surface list compares EQUAL to `main`'s, zero differing.\nfast_shards: 11\n"
+    )
+    residue = _zero_delta_contradiction(_emission_block_header(far_apart))
+    assert residue, (
+        "the contradiction window returned a FALSY residue for a block stating both families "
+        "with the delta first — the window must span BOTH claims in EITHER order")
+    assert "EQUA" in residue.upper()[:200] or "gains ONE" in residue, residue
+    injected_live_spellings = (
+        "the pool gains ONE `core` registration over `origin/main` — and the two `durations` "
+        "maps are IDENTICAL row for row, zero keys differing.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(
+        _emission_block_header(injected_live_spellings)) is not None, (
+        "the checker does not read the SPELLINGS this block actually uses (`zero keys "
+        "differing` / `IDENTICAL row for row` / `both maps hold the same keys`), so a "
+        "zero-delta claim injected beside a stated delta stays GREEN — the no-op gate the "
+        "review measured at this head (#15163 F9)")
+    # …and each spelling is READ ON ITS OWN, so narrowing the reader back to one of them reds here
+    # rather than silently re-opening the gap.
+    for spelling in ("zero keys differing", "IDENTICAL row for row",
+                     "both maps hold the same keys"):
+        assert _zero_delta_claim(f"the two `durations` maps are {spelling}") is not None, (
+            f"the reader no longer reads the live spelling {spelling!r} where the sentence "
+            "names `durations` — a zero-delta claim spelled that way is ungraded, which is "
+            "#15163 F9 itself")
+    # ⛔ AND THE MAPPING-BLIND PAIR IS NOT READ WHERE NO MAP IS NAMED (#15163 review F9/P3): several
+    # collections this head leaves unchanged compare equal to `main`'s, so a blanket alternative reds
+    # TRUE prose.
+    for true_sentence in ("`durations_floors` and `tier1` are IDENTICAL row for row",
+                          "both maps hold the same keys: `tier1` and `slow_files`"):
+        assert _zero_delta_claim(true_sentence) is None, (
+            f"the reader refuses a TRUE sentence about a map that really is identical to "
+            f"`main`'s: {true_sentence!r} — a matcher that reds true prose pushes the repair "
+            "onto the wrong sentence")
+    # ⛔ AND IT MUST READ THE MAPS THAT **DO** DIFFER, not just `durations` (#15163 review round-3
+    # F5, MEASURED): gating on `durations` alone let a FALSE zero-delta claim about `surfaces` — also
+    # a differing map — escape. Both directions are pinned, so narrowing back to one map reds here.
+    for differing in ("`surfaces` compares IDENTICAL row for row to `main`'s",
+                      "the two `durations` maps are IDENTICAL row for row",
+                      "this tree's delta against `main` is IDENTICAL row for row"):
+        assert _zero_delta_claim(differing) is not None, (
+            f"the reader does not read a mapping-blind zero-delta claim about a map this head "
+            f"measures as DIFFERING, or the blanket form that names none: {differing!r}")
+    # …and the arm FIRES on each of them injected beside this block's own delta sentence — the
+    # end-to-end property, not just the matcher's. ⛔ THE LAST THREE SHIPPED GREEN AT ROUND 3
+    # (#15163 review round-4 F3): a false claim that MENTIONED an identical collection while denying
+    # a differing one, spelled `the surface map` rather than `surfaces`, and the `both hold` spelling
+    # without the noun. Each is pinned here so the skip branch cannot be re-ordered or re-narrowed
+    # without reding.
+    for injected in (
+            "NOTE: `surfaces` compares IDENTICAL row for row to `main`'s.\n",
+            "NOTE: this tree's delta against `main` is IDENTICAL row for row.\n",
+            "NOTE: `tier1` is unchanged; the surface map compares IDENTICAL row for row to "
+            "`main`'s.\n",
+            "NOTE: `tier1` and the surface map both hold the same keys.\n",
+            "NOTE: the `durations` map and `tier1` both hold the same keys.\n"):
+        assert _zero_delta_contradiction(header + injected) is not None, (
+            f"a zero-delta claim injected beside the live delta sentence stays GREEN: "
+            f"{injected!r}")
+    # …and a claim ABOUT a collection this head really does leave identical is still accepted, so the
+    # widening above cannot be satisfied by reding true prose (#15163 round-4 F2: the accept list is
+    # a convenience, and `durations_held_equal` is one of the collections measured equal).
+    for accepted_true in ("`durations_held_equal` compares IDENTICAL row for row to `main`'s",
+                          "`tier1` and `slow_files` both hold the same keys"):
+        assert _zero_delta_claim(accepted_true) is None, (
+            f"the reader refuses a TRUE claim about a collection that really is identical to "
+            f"`main`'s: {accepted_true!r}")
+    # ⛔ AND THE ACCEPT BRANCH MUST FIRE ON THE SUBJECT THIS GUARD GRADES (#15163 round-6 F1 and
+    # round-7 F1, MEASURED): `_emission_block_header` JOINS the block into ONE line, so a
+    # newline-scoped claim was scoped by the WHOLE ~66 KB block — which always names `durations` and
+    # `surfaces`. The accept path was then unreachable on the real artifact and a TRUE per-collection
+    # sentence written into the block RED the required leg.
+    #
+    # ⛔ THE SUBJECT MUST BE THE BLOCK's OWN LINE, AND THE EXTRACTED HEADER ENDS WITH A NEWLINE — so
+    # `header + claim` puts the claim on a SECOND line and a pre-fix newline scope ACCEPTS it, i.e.
+    # the pin would not bite. Measured (round 7): with `header + claim` the whole test passed on the
+    # pre-fix graders; with the newline stripped it reds there and passes here. `rstrip` is what makes
+    # this a pin rather than decoration.
+    _block_line = header.rstrip("\n")
+    for true_in_block in (" `tier1` and `slow_files` are IDENTICAL row for row.",
+                          " `durations_floors` compares IDENTICAL row for row to `main`'s.",
+                          " `tier1` and `slow_files` both hold the same keys."):
+        assert _zero_delta_contradiction(_block_line + true_in_block) is None, (
+            f"a TRUE sentence written into the block reds the required leg: {true_in_block!r} — "
+            "the claim's scope must be its own sentence, not the whole joined block")
+    for false_in_block in (
+            " `tier1` is unchanged; the surface map compares IDENTICAL row for row to `main`'s.",
+            " `surfaces` compares IDENTICAL row for row to `main`'s.",
+            " This tree's map state is IDENTICAL row for row."):
+        assert _zero_delta_contradiction(_block_line + false_in_block) is not None, (
+            f"a FALSE sentence written into the block stays green: {false_in_block!r}")
+    # …and a `durations` mention in a NEIGHBOURING sentence must not lend its scope to a claim about
+    # an identical map (the proximity-window leak round 2 shipped).
+    leaky = ("the `durations` keys differ.\n"
+             "`durations_floors` and `tier1` are IDENTICAL row for row.\n")
+    assert _zero_delta_claim(leaky) is None, (
+        "a `durations` mention in the PREVIOUS sentence lent its scope to a claim about "
+        "`durations_floors`, which really is identical to `main`'s")
+    # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
+    # satisfied by reding on the block's own delta sentence.
     for accepted in (
         "This lane registers one `core` row, which puts ONE more file in `fast_pool()`.\nfast_shards: 11\n",
+        live_spelling.replace(
+            ", and every surface list compares EQUAL to `main`'s, zero differing", ""),
         "On this tree the pool and the parse compare EQUAL to `main`'s, value by value, zero "
         "differing.\nfast_shards: 11\n",
+        # ⛔ A NEGATED count is a ZERO-delta sentence, not a delta one: matching it as a delta made
+        # the widening red self-consistent TRUE prose — the spelling a lane that registers nothing
+        # would naturally write (measured 2026-12-04; the fixture above omits the `gains …` clause,
+        # so it could not have caught this).
+        "the pool gains no `core` registration over `origin/main` — every surface list compares "
+        "EQUAL to `main`'s, value by value, zero differing.\nfast_shards: 11\n",
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
@@ -14948,7 +15328,7 @@ def test_the_changes_job_carries_no_job_scope_env():
     `env: {CI_SHARD_ROUTING: ...}` and NEITHER emitter step carried it, so both
     assertions below fail on that tree.
 
-    ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:907`
+    ⛔ THE NAME IS A REFERENCE SURFACE, not decoration. `docs/ops/ci-runner-x64.md:1040`
     and the capstone pin's re-cut history (in `tests/test_capstone_preregistration_9075.py`,
     the comment ending "… and job scope is now forbidden by
     `test_the_changes_job_carries_no_job_scope_env`.") both send an operator here by name, and
@@ -15541,6 +15921,12 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs, so a
     # file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
     "test_14904_pi_loader_path.py",
+    # #15284 (review round 2, P2) — the pip-constraint drift gate's own suite. A
+    # file THIS lane ADDED, so it cannot have a row from anywhere else; named here
+    # so the ENTRY-RULE pin sees it and a later edit cannot drop its `durations:`
+    # row silently (the defect `#13110`/`#13422`/`#13826`/`#14086` each shipped).
+    "test_pip_constraints_gate.py",
+    "test_install_cpu_torch_constraint_15284.py",
 )
 
 
@@ -18312,8 +18698,8 @@ def test_the_cache_family_citation_lands_on_the_setup_python_input_it_names():
     is exactly the "resolves, but to the wrong construct" shape the window's other citation
     pins exist to prevent (`tests/test_ci_runner_x64_install.py::_WALL_CLOCK_CITATION_ANCHORS`
     pins the same `cache:` line, so one construct had two locations in the tree and only one
-    of them was under a pin). At THIS head that construct is `3239-3242`, and the citation in
-    the comment below was re-cut to `3239-3242` for it — the span was re-derived from the
+    of them was under a pin). At THIS head that construct is `3248-3251`, and the citation in
+    the comment below was re-cut to `3248-3251` for it — the span was re-derived from the
     workflow, not shifted by hand.
 
     Three arms, because the sentence makes three claims:
@@ -18633,7 +19019,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     #   (a) a `cache:`-family input on a `setup-*` action installs that action's own
     #       post step — `actions/setup-python@v5` + `cache: 'pip'` saves `~/.cache/pip`,
     #       the 3.6 GB half, in a post step with no timeout. It is used one job away
-    #       (`python-ci.yml:3239-3242`, `test-track-b` — the ONLY `cache:`-family input in
+    #       (`python-ci.yml:3248-3251`, `test-track-b` — the ONLY `cache:`-family input in
     #       this workflow), so this is a live shape, not a hypothetical;
     #   (b) a LOCAL composite action is a second `uses:` indirection whose body can
     #       call `actions/cache`, arm a `cache:` input, or use a cache-capable setup
@@ -18714,7 +19100,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # arming unless the step states an explicit off (#11065 cycle 8 review, P2).
     # ⚠️ `auto` resolves to OFF when `RUNNER_ENVIRONMENT !== "github-hosted"`
     # (`src/utils/inputs.ts:61-66`, at the **v7** ref this repo actually uses), and
-    # `python-ci.yml:858-861` records that
+    # `python-ci.yml:867-870` records that
     # `scripts/ci_runner_gate.sh` attaches `ubuntu-latest` to the SELF-HOSTED pool — which is
     # the runner class the measured incident ran on. So on this repo's own pool the bare
     # form is inert, and this arm is CONSERVATIVE there rather than derived; it is derived
@@ -19131,7 +19517,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "distributions\" — the dev-group registry wheels that `uv sync --frozen` "
         "re-resolves cold on every shard are what this cache exists to keep (NOT "
         "the torch set: that is `pip`'s cache, which this job restores read-only). "
-        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1024-1031 records "
+        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1033-1040 records "
         "why this job departs from the vendor's CI recommendation; use plain "
         "`uv cache prune`.")
 
@@ -21578,10 +21964,25 @@ def test_drift_gate_cannot_skip_the_test_matrix():
     assert registry_validator_steps, (
         "the drift job must also run the union registry validator (#5373): the "
         "unioned registries are only safe while a validator fails closed on them")
+    # #15284 review round 2 (P2): the pip-constraint drift gate is the THIRD
+    # fail-closed gate in this job and it was outside this contract entirely — it
+    # matches neither selector above, so it could be deleted outright, given
+    # `continue-on-error: true`, or handed a `|| true` tail with every check in the
+    # tree staying green ("an inert enforcer", the shape the two peers are pinned
+    # against). It is a SEPARATE STEP rather than chained onto the integrity gate
+    # precisely so this exact-invocation rule can hold it.
+    pip_constraints_steps = [s for s in drift.get("steps", [])
+                             if ".github/scripts/pip-constraints-check.py" in _code(s)]
+    assert pip_constraints_steps, (
+        "the drift job must run the pip-constraint drift gate (#15284): without "
+        "it the constraint file can stop agreeing with the lock, or stop being "
+        "exported, while every leg reads green")
     # Each step is paired with the EXACT non-comment invocation it must make.
     checked_gate_steps = [
         *((s, "python3 tools/ci_selection.py --integrity") for s in drift_gate_steps),
         *((s, "python3 tools/registry_integrity.py") for s in registry_validator_steps),
+        *((s, "python3 .github/scripts/pip-constraints-check.py")
+          for s in pip_constraints_steps),
     ]
     for step, expected in checked_gate_steps:
         run = step["run"].replace("\\\n", " ")
@@ -23257,7 +23658,7 @@ def test_integrity_prints_a_promoted_stamp_once_with_red_wording(
 # the second diff's flag, so a flagless `--name-status` read clean (#4378).
 _SHELL_SEPARATORS = re.compile(r"\|\||&&|;|\||&")
 
-# The spellings that make a `git diff` a changed-set computation. `--name-only` is
+# The spellings that make a `git diff`/`git log` a changed-set computation. `--name-only` is
 # the one `changed_set_git_diff_commands` parses; the other two are listed so the
 # raw-line cross-check (`unparsed_changed_set_diff_lines`) reports a future site
 # that uses them as UNPARSED — a loud failure — instead of letting it pass.
@@ -23463,18 +23864,30 @@ def _shell_tokens(command: str) -> list[str]:
 
 
 def changed_set_git_diff_commands(text: str) -> list[tuple[int, str]]:
-    """The changed-set diff invocations in `text`.
+    """The changed-set path-listing invocations in `text`.
 
-    A command qualifies when its tokens contain `git` AND `diff` AND
+    A command qualifies when its tokens contain `git` AND (`diff` or `log`) AND
     `--name-only`. Token-based, not `"git diff" in command`, so
     `git -c <cfg> diff ...` is recognised, as is a diff living in a command
     substitution — both the unquoted `CHANGED=$(git diff ...)` form and the
     quoted `CHANGED="$(git diff ...)"` house style.
+
+    ⛔ `git log --name-only` IS A CHANGED-SET SELECTION TOO, and it needs the same
+    flag for the same reason: on a RANGE it enumerates every path any commit in
+    that range touched, so without `--no-renames` a rename reports only its
+    DESTINATION and the moved file's guard silently never runs — #4378 in the
+    `log` spelling. It was unparsed until `security.yml` began enumerating its
+    gitleaks policy-probe paths this way, where the fail-closed net below
+    reported a CORRECT change as "unparsed" rather than grading its flag.
     """
     found: list[tuple[int, str]] = []
     for lineno, command in iter_shell_commands(text):
         tokens = _shell_tokens(command)
-        if "git" in tokens and "diff" in tokens and "--name-only" in tokens:
+        if (
+            "git" in tokens
+            and ("diff" in tokens or "log" in tokens)
+            and "--name-only" in tokens
+        ):
             found.append((lineno, command))
     return found
 
@@ -23504,7 +23917,8 @@ def changed_set_git_diff_offenders(text: str) -> list[tuple[int, str]]:
     """Changed-set diff commands that do NOT actually disable rename detection.
 
     An offender is a parsed command where `--no-renames` is ABSENT, or present
-    only after the first `--` (where git ignores it).
+    only after the first `--` (where git ignores it). Applies to the `git log` spelling as
+    well — see `changed_set_git_diff_commands`.
     """
     return [
         (lineno, command)
@@ -23539,8 +23953,8 @@ def unparsed_changed_set_diff_lines(text: str) -> list[tuple[int, str]]:
     """Comment-stripped raw lines that carry a changed-set spelling the parser MISSED.
 
     This is the pin's fail-closed net. `changed_set_git_diff_commands` recognises
-    exactly one spelling (`git diff … --name-only`); any other way of writing a
-    changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
+    two spellings (`git diff … --name-only` and `git log … --name-only`); any other
+    way of writing a changed-set diff (`--name-status`, `--diff-filter`, an `eval`/`sh -c` whose
     quoted argument names the command, a spelling added after this file was
     written) yields no parsed command, so before this check it passed silently —
     the failure mode every review cycle of #4378 kept re-closing one spelling at a
@@ -23765,6 +24179,31 @@ def test_changed_set_parser_reads_commands_not_lines():
         '|| git diff --no-renames --name-only "$BASE" HEAD)\n'
     )
     assert changed_set_git_diff_offenders(both_flagged) == []
+
+
+def test_changed_set_parser_reads_git_log_enumerations():
+    """#4378 in the `git log` spelling: a range enumeration needs `--no-renames` too.
+
+    `git log --name-only A..B` lists every path any commit in the range touched,
+    so a rename without `--no-renames` reports only its DESTINATION and the moved
+    file's guard never runs — the same defect as the `git diff` spelling, reached
+    through a command the parser did not recognise until `security.yml` enumerated
+    its gitleaks policy-probe paths this way. Unrecognised, a CORRECT line reached
+    the fail-closed net as "unparsed" (a red on a good change) instead of having
+    its flag graded. Both directions are pinned here.
+    """
+    flagged = (
+        "changed=$(git log --name-only --no-renames --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagged)) == 1, flagged
+    assert changed_set_git_diff_offenders(flagged) == []
+    flagless = (
+        "changed=$(git log --name-only --diff-merges=first-parent "
+        '--pretty=format: "${range}" | awk \'NF\')\n'
+    )
+    assert len(changed_set_git_diff_commands(flagless)) == 1, flagless
+    assert len(changed_set_git_diff_offenders(flagless)) == 1, flagless
 
 
 def test_changed_set_parser_splits_on_every_documented_separator():

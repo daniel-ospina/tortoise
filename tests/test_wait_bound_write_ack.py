@@ -215,10 +215,16 @@ def test_retry_safe_is_derived_from_the_registry_not_a_second_list():
         "create_point is idempotent (dedup=True, content-hash identity), so a "
         "SEQUENTIAL repeat converges — refusing to retry it costs a caller a write "
         "that would have converged")
-    assert safe("tortoise_ingest") is False, (
-        "ingest is NOT advertised safe: its bundle is open-ended (append-only "
-        "entities, a JSON-string spelling, and flat `props` beside `kind`), so "
-        "no finite predicate proves it — see the ingest test below")
+    # ⛔ `tortoise_ingest` LEFT THE WRITE SET IN #14919 (ARCHIVED — its destination is
+    # `POST /v1/graphs/{graph_id}/ingest`), so the refusal envelope above no longer
+    # carries a `retry_safe` key for it at all: `_wait_bound_refusal_result` only
+    # decorates a name in `WRITE_TOOL_NAMES`. What the seam must still do for the
+    # name is the FAIL-CLOSED half, and that is what is asserted here — an archived
+    # or unknown name is never advertised as safe to repeat.
+    assert ms._write_retry_safety("tortoise_ingest", {"bundle": {}}) is False, (
+        "an unresolvable name must never be advertised as repeat-safe — that is the "
+        "fail-closed rule, and it is the whole reason this seam reads the registry "
+        "instead of a hand-kept list")
     assert safe("tortoise_create_operator") is False, (
         "create_operator has NO dedup — a retry writes a second IMPL/NAND and "
         "double-counts the claim's EP weight (#10849)")
@@ -584,6 +590,13 @@ def test_the_write_message_names_both_homes_of_the_payload():
 def test_an_ingest_bundle_with_append_only_entities_is_not_repeatable():
     """POINTS converge in `ingest`; `entities` of type document/event do NOT.
 
+    ⛔ Still true, and now true of the REST route (`POST /v1/graphs/{graph_id}/ingest`)
+    rather than of the MCP door, which #14919 ARCHIVED. The route does NOT advertise
+    retry-safety: it de-dups on the content hash and answers
+    `409 INGEST_PARTIAL_COMMIT` with the `batch_id` if a failure lands between its two
+    write phases (`tests/test_14919_rest_ingest.py`). The seam below still answers the
+    question for the name, and its answer must never be "retry is safe".
+
     The SDK shape-validates the entity leg but DEDUPS nothing on it: "Document
     records are append-only — never deduped", same for `event`
     (`docs/INGEST_CONTRACT.md` row 1 `append_only_items`). So a retry mints a
@@ -600,9 +613,31 @@ def test_an_ingest_bundle_with_append_only_entities_is_not_repeatable():
     are kept as the record of WHY: each is a concrete input that a bundle-reading
     predicate had to grow a branch for.
     """
+    # ⛔ THE SEAM IS ASKED DIRECTLY (`_write_retry_safety`), not through the refusal
+    # envelope. The envelope only decorates a name in `WRITE_TOOL_NAMES`, and #14919
+    # ARCHIVED `tortoise_ingest`, so the refusal now answers the plain non-write shape
+    # for it. The seam itself still has to answer the QUESTION — "can this call's
+    # retry be advertised as converging?" — and for an open-ended bundle the answer
+    # must never be yes. What each case below records is unchanged: every one is an
+    # input a bundle-reading predicate had to grow a branch for.
     def data(bundle):
-        return _error(ms._wait_bound_refusal_result(
-            "tortoise_ingest", {"bundle": bundle}))["data"]
+        return {"retry_safe": ms._write_retry_safety(
+            "tortoise_ingest", {"bundle": bundle})}
+
+    # ⛔ WHAT THESE CASES CAN AND CANNOT PROVE (#15164 review, P2 — measured VACUOUS).
+    # `#14919` ARCHIVED `tortoise_ingest`, so `get_tool_by_name()` resolves NO entry for
+    # it and `_write_retry_safety` returns at its `entry is None` fail-closed default
+    # (`mcp_server.py:1503-1505`) BEFORE it ever consults the arguments. Every case below
+    # is therefore true for the REGISTRY reason, not because a bundle was read: they would
+    # also hold with the argument arms deleted. The historical record above still explains
+    # why no bundle-reading predicate was ever viable, so the cases are kept — but the
+    # DISCRIMINATION is pinned where it now lives. If the name is ever re-registered, the
+    # question returns with the bundle arm that refused it, and this trips instead of the
+    # cases passing quietly.
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+    assert not any(e.name == "tortoise_ingest" for e in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)), (
+        "tortoise_ingest is resolvable again — the bundle cases below become LIVE, and the "
+        "argument arm that refused an open-ended bundle must be restored with the name")
 
     # ⛔ Even the innocent-looking points-only bundle reports UNSAFE, and that is
     # the RESOLUTION rather than an oversight: three review rounds each closed ONE
@@ -847,8 +882,7 @@ def slow_dispatch(monkeypatch):
     """
     finished: list = []
 
-    async def _slow(name, arguments, *, version=None, run_middleware=True,
-                    task_meta=None):
+    async def _slow(name, arguments, *, version=None, run_middleware=True):
         await asyncio.sleep(0.3)
         finished.append(name)
         return ms.ToolResult(content="{}", structured_content={"ok": True})
@@ -876,7 +910,7 @@ async def test_the_seam_returns_the_write_contract_and_still_abandons(slow_dispa
     consequence, which is what this change does.
     """
     result = await ms._await_under_mcp_wait_bound(
-        "tortoise_create_point", {}, version=None, task_meta=None)
+        "tortoise_create_point", {}, version=None)
 
     err = _error(result)
     assert err["code"] == ERR_TIMEOUT

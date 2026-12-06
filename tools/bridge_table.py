@@ -216,7 +216,6 @@ DESTINATION = {
     "tortoise_index_files": "index_sources_from_directory",
     "tortoise_index_sessions": "index_sources_from_directory",
     "tortoise_ingest_corpus": "index_sources_from_directory",
-    "tortoise_ingest": "sdk:write_knowledge_batch",
     "tortoise_session_capture": "mine_knowledge_from_session",
     "tortoise_mine_conversations": "mine_knowledge_from_directory",
     # #4282 Phase 2 — the SIX containers that landed as approved rows 14-18 and 40.
@@ -385,15 +384,15 @@ REMOVED_IN_BATCH_1: dict[str, str] = {
     ),
 }
 
-#: The two of the batch's THREE doors #11609 lane P12 REMOVED with no destination at
-#: all (the third, `tortoise_ingest`, is STILL LIVE — its precondition is #14919) — the
+#: The batch's #11609 lane P12 doors removed with no MCP destination at all — the
 #: residue where the approved destination is not an MCP door, so no pointer inside
 #: `TOOL_REGISTRY` could name it. Same contract as `REMOVED_IN_BATCH_1`: NOT read by
 #: the validator (the names are gone from the registry, so there is nothing left to
 #: validate) and kept because the reason a name left is what "why can't I call X?"
 #: has to find. Each is ARCHIVED under `archive/mcp-tools/b12-last-three/<tool>.py`
 #: (owner ruling 2026-11-12: everything outside the approved 27 is removed, not
-#: forwarded).
+#: forwarded). ⛔ `tortoise_ingest` was the third of that batch and LEFT in #14919,
+#: once its caller had a destination — see `REMOVED_IN_LAST_DOOR`.
 REMOVED_IN_LAST_THREE: dict[str, str] = {
     "tortoise_org_create": (
         "account tenancy is not on the MCP (settled 2026-09-22) and this door was "
@@ -411,6 +410,26 @@ REMOVED_IN_LAST_THREE: dict[str, str] = {
         "whole call. The canonical row 2 (`list_knowledge`) already absorbed this "
         "container, which is why no capability leaves with it. ARCHIVED in #11609 "
         "lane P12"
+    ),
+}
+
+#: The last door outside the approved 27, removed in #14919. NOT read by the
+#: validator, for the same reason as the tables above — and kept for the same
+#: reason: the answer to "why can't I call `tortoise_ingest`?" is that the
+#: STRUCTURED BUNDLE's only caller (the curation CLI) posts it to
+#: `POST /v1/graphs/{graph_id}/ingest` now, that the approved SDK spelling
+#: (`write_knowledge_batch`) never left, and that the door was outside the owner's
+#: 27 so #11609's 2026-11-12 ruling REMOVES it rather than forwarding it. Archived
+#: at `archive/mcp-tools/b13-last-door/tortoise_ingest.py`.
+REMOVED_IN_LAST_DOOR: dict[str, str] = {
+    "tortoise_ingest": (
+        "outside the approved 27 (#11609 2026-11-12: removed, not forwarded). Its "
+        "only product caller — the curation CLI's bundle writer — now POSTs the "
+        "SAME bundle/granularity/promotion_policy triple to "
+        "`POST /v1/graphs/{graph_id}/ingest`, which performs the same write "
+        "(`TortoiseSDK.write_knowledge_batch` -> `_ingest`) with the same bulk "
+        "granularity and content-hash dedup; no capability left with the door. "
+        "ARCHIVED in #14919"
     ),
 }
 
@@ -1584,7 +1603,21 @@ def _registry_rows() -> list[dict]:
             "sdk_method": declared,
             # The only resolution test that matters: is there a real method?
             "resolves": bool(declared) and hasattr(TortoiseSDK, declared),
-            "read_only": bool(getattr(entry.annotations, "readOnlyHint", False)),
+            # ⛔ READ THE v2 FIELD NAME, AND LET A RENAME RAISE (fastmcp 4.2.6 / mcp 2.3.0).
+            # MCP Python SDK v2 renamed the model field `readOnlyHint` → `read_only_hint`
+            # and kept camelCase only as the WIRE alias (`model_dump(by_alias=True)` still
+            # emits `readOnlyHint`, which is what clients see and what the prose above
+            # names). The previous `getattr(entry.annotations, "readOnlyHint", False)`
+            # therefore returned its DEFAULT `False` for every tool under v2 — because
+            # `fastmcp._compat` installs the camelCase property shims only when `fastmcp`
+            # has been IMPORTED, and this generator imports neither `fastmcp` nor
+            # `tortoise.mcp_server`, so the shim was absent here while present in the
+            # server (`tortoise/mcp_server.py` imports `FastMCP` at module load). The
+            # result was not a red generator: it was a doc that claimed all 109 tools are
+            # `Read-only: no` — a falsehood that only the `--check` digest noticed, as a
+            # stale-artifact drift red on `docs` (PR #15311). Fail LOUD on the next rename
+            # instead: an absent attribute must crash the generator, never default to `no`.
+            "read_only": bool(entry.annotations.read_only_hint),
             # The tool the retirement warning actually sends the caller to.
             "use_instead": (
                 m.group(1)
