@@ -771,7 +771,9 @@ def test_staleness_hint_ignores_non_symbol_failures(monkeypatch):
 @pytest.fixture
 def served_tool():
     import contextlib
+
     from fastmcp.tools import FunctionTool
+
     from tortoise import mcp_server
 
     def body(note: str = "") -> dict:
@@ -851,7 +853,9 @@ async def test_a_stale_refusal_keeps_its_message_and_its_meta_exact(
     equality. Pinned so the scope is deliberate rather than re-derived later.
     """
     import contextlib
+
     from fastmcp.tools import FunctionTool
+
     from tortoise import mcp_server
 
     module, path = _probe_module(tmp_path)
@@ -945,7 +949,7 @@ class _FakeClient:
 
 @pytest.fixture
 def _probe_client(monkeypatch):
-    from tortoise import mcp_client, mcp_selfcheck
+    from tortoise import mcp_client
 
     def install(client):
         monkeypatch.setattr(mcp_client, "_client", lambda *_a, **_k: client)
@@ -1069,7 +1073,8 @@ def test_mcp_status_says_not_measured_when_the_server_has_no_stamp(_probe_client
 
 def test_the_json_surface_carries_the_stamp_and_its_reason(monkeypatch, capsys):
     """`--json` is what a script reads: the stamp must not live only in prose."""
-    from tortoise import __main__ as cli, mcp_selfcheck
+    from tortoise import __main__ as cli
+    from tortoise import mcp_selfcheck
 
     verdict = mcp_selfcheck.Verdict(
         status=mcp_selfcheck.OK, detail="live call succeeded — 27 tools registered",
