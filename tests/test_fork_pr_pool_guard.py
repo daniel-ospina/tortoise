@@ -68,6 +68,7 @@ REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
 
 from tests._fork_guard import (  # noqa: E402
+    FORK_GUARD,
     FORK_GUARD_CORE,
     admits_pull_request,
     is_guard,
@@ -82,30 +83,52 @@ from tests._fork_guard import (  # noqa: E402
 #: recorded CONTRACT (a pin or a scheduling fact), never a convenience — there is no entry
 #: here whose only argument is "the job would otherwise go red".
 RECORDED_EXEMPTIONS: dict[str, str] = {
-    # ── the five the #15408 census names ────────────────────────────────────────────────
-    "ci.yml:agent-infra-ci": "`uses:` a reusable workflow — the calling job has no steps, "
-                             "no checkout and no code of this repo to run",
-    "ci.yml:drift-check": "`uses:` a reusable workflow — same shape as agent-infra-ci",
-    "ci.yml:dashboard-js-tests": "`uses:` a reusable workflow — same shape as agent-infra-ci",
-    "python-ci.yml:python-ci-gate": "the REQUIRED aggregate: `needs:` and `-` selectors only, "
-                                    "no checkout and no repo code",
-    "ai-review-gate.yml:ai-review-gate": "`pull_request_target` + REST only: runs the DEFAULT "
-                                         "branch's code, never the PR's",
-    "inbound-relay.yml:relay": "`pull_request_target` + REST only: same boundary as the gate",
     # ── measured additions: each one a pin that would otherwise be reversed ─────────────
     "security.yml:secrets": "`tests/test_15251_security_baseline.py` pins this job REACHABLE on "
                             "pull_request (its resolver refuses a compound `if:`), and it runs "
                             "nothing from the checkout — a checksum-pinned gitleaks binary SCANS it",
     "security.yml:dependencies": "same pin, and it runs only the pinned dependency-review action "
                                  "over the API diff — no repo code is executed",
-    "python-ci.yml:canary-streak": "push-only by its OWN predicate (`github.event_name == "
-                                   "'push'`), so no `pull_request` event can reach it — the same "
-                                   "reason python-ci-gate leaves it out of `needs:`",
     "python-ci.yml:ci-introduced-failure": "pinned to a LITERAL `if: always()` by "
                                            "`tests/test_ci_new_failure_gate.py`: a skipped verdict "
                                            "job REDs the required aggregate (#10911), so guarding "
                                            "it would give every fork PR a red X — the opposite of A",
 }
+
+#: `file:job` → why this job is NOT in `_checkout_population()` — the boundary DECLARED rather
+#: than implied. Kept SEPARATE from `RECORDED_EXEMPTIONS` because the two make different claims:
+#: an exemption says "the scan sees this job and it is safe", an entry here says "the scan does
+#: not see it at all". Only the second kind is a fact about the scan, and it must stay TRUE: if one
+#: of these ever lands in the population the reason has gone stale and the job must be graded as a
+#: real gap, so the liveness test asserts membership in both directions.
+OUT_OF_POPULATION: dict[str, str] = {
+    # ── the #15408 census's `uses:` trio: visible to GitHub, invisible to the scan ──────
+    "ci.yml:agent-infra-ci": "`uses:` a reusable workflow, so `_has_checkout` cannot see its "
+                             "`actions/checkout` — and `needs: changes` (guarded) is what skips "
+                             "the cascade on a fork PR, pinned by the cascade test below",
+    "ci.yml:drift-check": "`uses:` a reusable workflow — same cascade pin as agent-infra-ci",
+    "ci.yml:dashboard-js-tests": "`uses:` a reusable workflow — same cascade pin as "
+                                 "agent-infra-ci",
+    "python-ci.yml:python-ci-gate": "the REQUIRED aggregate: `needs:` and `-` selectors only, "
+                                    "no steps and so nothing to check out",
+    "ai-review-gate.yml:ai-review-gate": "`pull_request_target` only, so no `pull_request` event "
+                                         "reaches it and it runs the DEFAULT branch's code",
+    "inbound-relay.yml:relay": "`pull_request_target` only — the same boundary as the gate",
+    "python-ci.yml:canary-streak": "its OWN predicate is `github.event_name == 'push'`, so a "
+                                   "`pull_request` event cannot reach it — the same reason "
+                                   "python-ci-gate leaves it out of `needs:`",
+}
+
+#: The `uses:` jobs whose `actions/checkout` happens INSIDE the reusable workflow, where
+#: `_has_checkout` cannot see it — so the scan is BLIND to them, not reassured about them. What
+#: keeps fork code off the pool is the `needs: changes` cascade, and `changes` carries the guard,
+#: so a fork PR skips the whole chain. Pinned as data so that reason is MEASURED by
+#: `test_each_reusable_workflow_job_is_skipped_by_the_guarded_cascade` rather than resting on prose.
+REUSABLE_WORKFLOW_CASCADE: tuple[str, ...] = (
+    "ci.yml:agent-infra-ci",
+    "ci.yml:drift-check",
+    "ci.yml:dashboard-js-tests",
+)
 
 #: The jobs that named the pool LITERALLY before #15408. Pinned by NAME so a rename cannot make
 #: the self-hosted scan below vacuous, and so the three the earlier decision reviewed stay
@@ -316,14 +339,19 @@ def test_every_pull_request_reachable_checkout_job_carries_the_skip_guard():
 
 
 def test_recorded_exemptions_are_live_and_none_is_a_stale_gap():
-    """Every exemption names a real job, gives a reason, and is still a gap.
+    """Every exemption names a real job, gives a reason, and is a gap THIS SCAN SEES.
 
     An exemption whose job vanished (rename, moved file) is a hole nobody can see; an
     exemption for a job that DOES carry the guard is worse — it reads as a recorded decision to
-    let outsider code onto the fleet when the guard is in fact in place.
+    let outsider code onto the fleet when the guard is in fact in place. And an exemption for a
+    job the scan never reports is not an exemption at all: it is a boundary, and it belongs in
+    `OUT_OF_POPULATION` where the claim being made is "the scan cannot see this", not "this is
+    safe". That direction is asserted too, because a job that ENTERS the population makes its
+    recorded boundary reason stale — silently, since nothing else reads it.
     """
     docs = _workflow_docs()
     guarded = _guarded_jobs()
+    population = _checkout_population()
     problems: list[str] = []
     for key, reason in RECORDED_EXEMPTIONS.items():
         file, _, job = key.partition(":")
@@ -337,8 +365,64 @@ def test_recorded_exemptions_are_live_and_none_is_a_stale_gap():
             problems.append(f"{key}: no reason recorded")
         if key in guarded:
             problems.append(f"{key}: exempted but it DOES carry the guard — drop the exemption")
+        if key in population:
+            continue
+        problems.append(
+            f"{key}: NOT in the checkout population, so it is not a gap this exemption covers — "
+            "move it to OUT_OF_POPULATION (or, if the scan should be seeing it, fix the scan)"
+        )
+    for key, reason in OUT_OF_POPULATION.items():
+        file, _, job = key.partition(":")
+        if file not in docs:
+            problems.append(f"{key}: no workflow file named {file!r}")
+        elif job not in (docs[file].get("jobs") or {}):
+            problems.append(f"{key}: {file} defines no job {job!r}")
+        if not reason.strip():
+            problems.append(f"{key}: no reason recorded")
+        if key in population:
+            problems.append(
+                f"{key}: declared OUT of the population but the scan now SEES it — the recorded "
+                "reason has gone stale, so grade it as a real gap instead"
+            )
     assert not problems, (
-        "RECORDED_EXEMPTIONS is out of date:\n  " + "\n  ".join(problems))
+        "RECORDED_EXEMPTIONS / OUT_OF_POPULATION is out of date:\n  " + "\n  ".join(problems)
+    )
+
+
+def test_each_reusable_workflow_job_is_skipped_by_the_guarded_cascade():
+    """The `uses:` jobs: the reason they are safe is a `needs:` chain, so pin the chain.
+
+    Their `actions/checkout` lives inside the reusable workflow, where `_has_checkout` cannot
+    see it, so the scan is BLIND to them rather than reassured — and the exemption's job is to
+    say so. What actually keeps fork code off the pool is `needs: changes`: `changes` carries the
+    guard, a skipped `needs:` skips the dependent job, and the whole cascade is therefore never
+    dispatched on a fork PR. Asserted piece by piece, because a `needs:` removed in a refactor
+    would leave three jobs whose recorded reason reads as satisfied while nothing gates them.
+    """
+    docs = _workflow_docs()
+    problems: list[str] = []
+    for key in REUSABLE_WORKFLOW_CASCADE:
+        file, _, job_id = key.partition(":")
+        job = (docs[file].get("jobs") or {}).get(job_id)
+        if job is None:
+            problems.append(f"{key}: no such job")
+            continue
+        needs = job.get("needs") or []
+        if isinstance(needs, str):
+            needs = [needs]
+        if "changes" not in needs:
+            problems.append(
+                f"{key}: does not `needs: changes`, so nothing skips it on a fork PR and the "
+                f"reusable workflow's checkout runs fork code on the pool (needs: {needs!r})"
+            )
+            continue
+        changes = (docs[file].get("jobs") or {}).get("changes") or {}
+        if not is_guard(changes.get("if")):
+            problems.append(
+                f"{key}: `needs: changes`, but `changes` no longer carries the guard — the "
+                "cascade no longer skips this job on a fork PR"
+            )
+    assert not problems, "reusable-workflow cascade is broken:\n  " + "\n  ".join(problems)
 
 
 def test_a_push_only_job_still_runs_and_every_first_arm_admits_every_non_pull_request_event():
@@ -401,9 +485,16 @@ def test_the_guard_cannot_be_outranked_by_an_or_in_the_existing_predicate():
     guarded = _guarded_jobs()
     offenders: list[str] = []
     for key, predicate in guarded.items():
-        first_arm = predicate.find(f" && {FORK_GUARD_CORE}")
-        if first_arm == -1:
+        # BOTH spellings: a guard ANDed into an existing predicate is `(existing) && (guard)`,
+        # which is what the tree uses, so searching only ` && <bare core>` matched nothing and
+        # this pin could never fire.
+        offsets = [
+            predicate.find(spelling) for spelling in (f" && {FORK_GUARD}", f" && {FORK_GUARD_CORE}")
+        ]
+        offsets = [offset for offset in offsets if offset != -1]
+        if not offsets:
             continue  # a bare guard: nothing to be outranked
+        first_arm = min(offsets)
         core = predicate[:first_arm].strip()
         if "||" not in core:
             continue

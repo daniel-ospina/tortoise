@@ -466,6 +466,42 @@ _FORK_GUARD = re.compile(
     r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository")
 
 
+def _guard_position(condition: str) -> tuple[str, str]:
+    """Where does #15408's fork guard sit, and what is the predicate WITHOUT it?
+
+    Returns `(position, remainder)`:
+
+    * `only` — the guard IS the whole `if:`; the job runs on everything.
+    * `or` — a `||` operand. The guard admits every member PR by itself, so the other
+      operand can only widen the predicate: still producible.
+    * `negated` — `!(guard)`, which runs on the FORK PRs ONLY: the inverse of the guard.
+    * `and` — a `&&` conjunct (or any other embedding). The guard can only SUBTRACT the fork
+      PRs, so producibility is decided by the remainder, which the caller classifies again.
+
+    This is what stops a bare `search` from certifying `github.event_name == 'push' &&
+    (guard)` as reachable on a PR: a false GREEN in the direction these checks must never
+    fail in (a real deadlock reported as producible).
+    """
+    text = re.sub(r"\s+", " ", condition).strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    pattern = _FORK_GUARD.pattern
+    if _FORK_GUARD.fullmatch(text):
+        return "only", ""
+    if re.search(r"!(\s*\()?\s*" + pattern, text):
+        return "negated", ""
+    for joined in (r"\|\|\s*\(?\s*" + pattern, pattern + r"\s*\)?\s*\|\|"):
+        if re.search(joined, text):
+            return "or", ""
+    # `&&`: strip the guard AND the conjunction it was ANDed with, then hand the rest back.
+    for joined in (r"&&\s*\(\s*" + pattern + r"\s*\)", r"\(\s*" + pattern + r"\s*\)\s*&&",
+                   r"&&\s*" + pattern, pattern + r"\s*&&"):
+        stripped = re.sub(joined, "", text, count=1).strip()
+        if stripped != text:
+            return "and", stripped
+    return "and", ""
+
+
 def _is_a_zero_number(text: str) -> bool:
     """A numeric literal that is exactly zero — including exponent forms PyYAML
     leaves as STRINGS.
@@ -549,6 +585,16 @@ def _gated_off_pr_refs(job: dict[str, Any]) -> bool:
     required checks at once, and the exception is narrow on purpose: BOTH arms are
     required, so a lone `!= 'pull_request'` is still classified push-only.
 
+    And it is matched by CONTEXT, not by `search` alone (`_guard_position`). A bare `search`
+    treats any predicate that CONTAINS the guard as PR-producible, which is a false GREEN in
+    the one direction these checks must never fail in: under `&&` the guard cannot widen
+    anything, so `github.event_name == 'push' && (guard)` can never run on a PR ref. So the
+    guard is honoured as the WHOLE `if:`, as a `||` operand (where it admits every member PR
+    on its own), or as a `&&` conjunct whose REMAINDER is classified by the ordinary rules
+    below; a negated guard (`!(guard)`) is classified push-only. That is the fail-closed
+    direction: a missed exemption costs a false LANDED verdict, while a false exemption means
+    a real deadlock reports as reachable.
+
     LIMIT, stated so it is not over-trusted: the POSITIVE comparisons classified
     here are `== 'push'` and `== '<any other non-PR event>'`. An `if:` we cannot
     classify at all — an arbitrary expression, a `contains()`, a comparison against
@@ -569,7 +615,16 @@ def _gated_off_pr_refs(job: dict[str, Any]) -> bool:
     if not isinstance(condition, str):
         return False
     if _FORK_GUARD.search(condition):
-        return False  # #15408's guard: `!= 'pull_request'` || THIS repo's PR
+        position, remainder = _guard_position(condition)
+        if position in ("only", "or"):
+            return False  # #15408's guard: `!= 'pull_request'` || THIS repo's PR
+        if position == "negated":
+            return True  # `!(guard)` runs on the FORK PRs only
+        # `&&`: the guard only subtracts fork PRs, so the remainder decides — and it cannot
+        # still carry the guard, so this recurses at most once.
+        if remainder and _FORK_GUARD.search(remainder) is None:
+            return _gated_off_pr_refs({"if": remainder})
+        return False
     if _PR_IS_PULL_REQUEST.search(condition):
         return False  # names a PR event positively; it CAN run on a PR ref
     if _PR_IS_OTHER_EVENT.search(condition):

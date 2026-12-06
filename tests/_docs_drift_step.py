@@ -23,7 +23,7 @@ no `--check` flag (this one verifies by default), which is precisely how the
 duplication went stale.
 """
 
-from tests._fork_guard import without_fork_guard  # #15408, see `gate_scope_violations`
+from tests._fork_guard import gates_a_mergeable_pr  # #15408, see `gate_scope_violations`
 
 # Every invocation the step's `run:` block must carry, in order. The `pip
 # install` is first because the siblings after it need the package installed;
@@ -186,8 +186,10 @@ def gate_scope_violations(workflow: dict, docs_job: dict) -> list[str]:
         # ⛔ #15408 EXCEPTION, and it is not a loosening: an `if:` that can skip the job on a
         # MEMBER PR is still refused. The fork guard skips FORK PRs only — its first arm is true
         # on `push`/`schedule`/`workflow_call` and on every member PR — so the scope is graded
-        # with it stripped. A guard that could skip a real PR would fail this arm.
-        if without_fork_guard(scope.get("if")):
+        # with it stripped. A guard that could skip a real PR would fail this arm. Note the
+        # question is asked of the JOB, not of `scope.get("if")`: a falsy `if:` (`false`, null,
+        # empty) SKIPS the job, and the stripper maps every falsy value to `""`.
+        if gates_a_mergeable_pr(scope):
             violations.append(
                 f"an `if:` on {label} can skip the guard entirely — the `docs` job is a REQUIRED "
                 "context and a skipped job never runs the `--check`s (#2656). The ONLY accepted "

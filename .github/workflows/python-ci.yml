@@ -4588,8 +4588,8 @@ jobs:
     # revision of this comment claimed that and it was wrong. No new required
     # check is needed: `ci.yml` is triggered on `pull_request`, so it still
     # runs when GitHub refuses this file, and its `docs`, `pricing-artifact`,
-    # `test-isolation` and `license-surface` jobs are always-on (no `if:`/
-    # `needs:`) and ALREADY enforced by `.mergify.yml` `queue_conditions` as
+    # `test-isolation` and `license-surface` jobs are always-on (#15408's fork
+    # guard is their only `if:`) and ALREADY enforced by `.mergify.yml` as
     # `check-success=…`. The same actionlint step placed in any of them would
     # lint this file and red an already-required check with no branch-
     # protection change at all.

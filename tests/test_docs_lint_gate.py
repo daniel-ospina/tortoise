@@ -52,7 +52,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests._fork_guard import without_fork_guard
+from tests._fork_guard import gates_a_mergeable_pr
 
 REPO = Path(__file__).resolve().parent.parent
 CI = REPO / ".github" / "workflows" / "ci.yml"
@@ -214,7 +214,9 @@ def test_docs_job_keeps_the_required_check_shape():
     )
     # #15408: the fork guard is the ONE accepted `if:` — it skips FORK PRs only, and a member
     # PR (the path this pin protects) still always runs the job. Any other gate is the defect.
-    assert not without_fork_guard(job.get("if")), (
+    # Asked of the JOB: a falsy `if:` (`false`, null, empty) SKIPS it, and the stripper maps
+    # every falsy value to `""` — so `job.get("if")` would read a disabled job as ungated.
+    assert not gates_a_mergeable_pr(job), (
         "`docs` is a required check — an `if:` can skip the job, and a skipped "
         "required job reports Success (#2386/#2149); the only accepted `if:` is "
         "#15408's fork-PR guard"

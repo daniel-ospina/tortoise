@@ -42,6 +42,11 @@ SPELLINGS = (f" && {FORK_GUARD}", f" && {FORK_GUARD_CORE}", FORK_GUARD, FORK_GUA
 
 _EVENT_ARM = re.compile(r"github\.event_name\s*(!=|==)\s*'([^']*)'")
 
+#: A NEGATED guard (`!(…)` / `! (…)`) runs on the FORK PRs only — the exact inverse of what the
+#: guard means — so `is_guard` must refuse it. The `!` is the only operator that can appear here
+#: without a second operand.
+_NEGATED_GUARD = re.compile(r"!\s*[(\s]*" + re.escape(GUARD_ARMS[0]))
+
 
 def normalise(predicate: object) -> str:
     """Whitespace-fold an `if:` value so a folded scalar and a one-liner compare equal."""
@@ -49,9 +54,41 @@ def normalise(predicate: object) -> str:
 
 
 def is_guard(predicate: object) -> bool:
-    """True only when BOTH arms are present — see the module docstring."""
+    """True only when BOTH arms are present, POSITIVELY — see the module docstring.
+
+    A substring test alone accepted the guard's NEGATION: `!(<guard>)` runs on exactly the fork
+    PRs the guard exists to skip, and it contains both arms, so it certified a job whose pool
+    exposure is the inverse of the one this file measures (`test_a_guard_with_a_swapped_operator
+    _does_not_count` shows the same class was already meant to be refused).
+    """
     text = normalise(predicate)
+    if _NEGATED_GUARD.search(text):
+        return False
     return all(arm in text for arm in GUARD_ARMS)
+
+
+def gates_a_mergeable_pr(job: dict) -> bool:
+    """Does this JOB's `if:` gate it on something OTHER than #15408's fork guard?
+
+    The pins that assert a REQUIRED job is unconditional (`docs`, `license-surface`,
+    `pricing-artifact`, `test-isolation`, the capstone's `changes`) all ask this question, and
+    each one used to spell it as a key-presence test (`"if" not in job`) before the guard made
+    that too strict. Re-spelling it as `not without_fork_guard(job.get("if"))` silently moved the
+    boundary the other way: `without_fork_guard` maps EVERY falsy input to `""`, so
+    `if: false`, `if: 0`, `if: ''` and an explicit `if:` (YAML null) — all of which SKIP the job —
+    read as "ungated" and a disabled required context passed.
+
+    Key presence is therefore checked FIRST, and only a STRING can be a guard. Anything that is
+    not ``None`` and strips to nothing is a gate; so is any non-empty remainder.
+    """
+    if "if" not in job:
+        return False
+    expr = job["if"]
+    if not isinstance(expr, str):
+        return True  # None / false / 0 / true: not the guard, so it gates the job
+    if not expr.strip():
+        return True  # `if:` with an empty value SKIPS the job, exactly like `if: false`
+    return bool(without_fork_guard(expr))
 
 
 def without_fork_guard(condition: object) -> str:
