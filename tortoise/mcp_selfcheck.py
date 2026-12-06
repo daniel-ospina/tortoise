@@ -1529,6 +1529,19 @@ class Verdict:
     #: is the answer to "is this file the one that RUNS", which the endpoint probe
     #: can never supply (#14904).
     loader: str = ""
+    #: #9494: what the SERVING PROCESS says about the code it is serving —
+    #: `code_freshness.check()` read back from a live call, i.e. the stamp the
+    #: process computed about ITSELF. `None` means the call was not made or was
+    #: refused, and `server_code_reason` says which; it never means "fresh".
+    #:
+    #: This is the ONLY staleness signal available to `mcp-status`: the command
+    #: runs in a process that just started, so its own `code_freshness` baseline
+    #: is fresh by construction and can never notice that the SERVER is old.
+    server_code: dict | None = None
+    #: Why `server_code` is `None`, in the fixable form the AX rule requires
+    #: (#10183) — e.g. a key that lacks the `graphs:write` scope the health tool
+    #: needs. Empty when the stamp was measured.
+    server_code_reason: str = ""
 
     @property
     def ok(self) -> bool:
@@ -1572,9 +1585,48 @@ class Verdict:
         # a separate fact; only the promise is gated.
         if self.tier == TIER_LAZY and self.status in (OK, RESOLVES_UNPROBED):
             line += f" — ⚠️ {self.tier_note()}"
+        # #9494: A GREEN IS NOT "THIS SERVER SERVES THE REPO". `ok` proves a tool
+        # surface exists; it says nothing about WHICH REVISION is behind it, and a
+        # process started before a fix keeps answering from the code it imported
+        # at start (measured: four live servers, the oldest 2d4h older than a
+        # symbol every call then failed to import). Said on the OK line because
+        # that is the line the reader believes, and said as NOT MEASURED rather
+        # than left blank when the call could not be made — an absence is not a
+        # verdict, and silence here would read as "fresh".
+        #
+        # Only on a LOADABLE line: a DOWN verdict already has the reader's
+        # attention and a remedy, and its two facts must not compete.
+        code = self.server_code
+        if self.status in (OK, RESOLVES_UNPROBED):
+            if isinstance(code, dict) and code.get("stale"):
+                line += (f" — ⚠️ SERVER CODE IS STALE: this server is serving the "
+                         f"module graph it imported at start and "
+                         f"{code.get('changed_count', '?')} file(s) changed on disk "
+                         f"since ({self._stale_modules(code)}); restart it so it "
+                         f"serves the repo's current code")
+            elif code is None and self.server_code_reason:
+                line += (f" — server code NOT measured ({self.server_code_reason}), "
+                        f"so this green says the endpoint answers, not that it "
+                        f"serves the repo's code")
         if self.fix and not self.ok:
             line += f" — {self.fix}"
         return line
+
+    @staticmethod
+    def _stale_modules(code: dict) -> str:
+        """Which drifted modules to NAME, without growing with the drift.
+
+        `code_freshness.check()` already caps its `changed` list and its hint; this
+        reads the same capped list so the CLI line and the served stamp agree
+        about which modules they name.
+        """
+        names = [row.get("module") for row in (code.get("changed") or [])
+                 if isinstance(row, dict) and row.get("module")]
+        if not names:
+            return "its files"
+        listed = ", ".join(names[:3])
+        total = code.get("changed_count") or len(names)
+        return listed if total <= 3 else f"{listed} and {total - 3} more"
 
     def tier_note(self) -> str:
         """The one clause a LAZY verdict must carry. Empty for every other tier."""
@@ -4056,9 +4108,11 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
             provider.auth_flow = _declared_only_flow.__get__(provider)
         async with _client(provider) as client:
             tools = await client.list_tools()
+            _read_server_code[0] = await _server_code_from(client)
             return list(tools or [])
 
     graded = target or "the client-resolved endpoint"
+    _read_server_code: list = [None]
     try:
         with _as_the_child(target):
             tools = mcp_client._run(_call())
@@ -4096,7 +4150,83 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
     return Verdict(
         status=OK,
         detail=f"live call succeeded — {len(tools)} tools registered (graded {graded})",
-        transport="http")
+        transport="http",
+        **(_server_code_fields(_read_server_code[0])))
+
+
+#: The tool whose payload IS the #9494 stamp. `tortoise_health` is the tool an
+#: agent (and the issue's own acceptance criteria) call first, so asking it is the
+#: cheapest question that can be answered about the PROCESS rather than the
+#: endpoint. It is `admin` risk in the registry, i.e. it needs `graphs:write`; a
+#: scoped read-only key is refused and that refusal is reported as NOT MEASURED —
+#: never as fresh.
+_SERVER_CODE_TOOL = "tortoise_health"
+
+#: Bounded so a status command cannot hang on a slow health probe. The tool's own
+#: budget is larger (it probes the graph); this bound exists so `mcp-status` fails
+#: as an abstention instead of hanging when the server is wedged — which is one of
+#: the states this command is run to diagnose.
+_SERVER_CODE_TIMEOUT_S = 20.0
+
+
+def _server_code_fields(stamp: dict | None) -> dict:
+    """The `Verdict` fields for a measured (or unmeasured) served stamp."""
+    if isinstance(stamp, dict):
+        return {"server_code": stamp, "server_code_reason": ""}
+    reason = stamp if isinstance(stamp, str) else ""
+    return {"server_code": None, "server_code_reason": reason}
+
+
+def _stamp_from_payload(payload: object) -> dict | None:
+    """The served stamp, read from EITHER channel the server puts it on.
+
+    `tortoise_health`'s payload carries `server_code` (#9538) and since #9494 every
+    successful tool reply carries the same object in `_meta.tortoise.server_code`.
+    Both are read, payload first: a server that predates the `_meta` arm still
+    answers the payload.
+    """
+    if not isinstance(payload, dict):
+        return None
+    for candidate in (payload, payload.get("server_code")):
+        if isinstance(candidate, dict) and "stale" in candidate:
+            return candidate
+    inner = payload.get("result")
+    if isinstance(inner, dict) and isinstance(inner.get("server_code"), dict):
+        return inner["server_code"]
+    return None
+
+
+async def _server_code_from(client) -> dict | str | None:
+    """Ask the live server what code it is serving; never raise.
+
+    Returns the stamp, or a STRING naming why it could not be measured (the
+    `server_code_reason`). Every failure mode is one of those two outcomes — there
+    is no path that returns "fresh" by default, which is the whole point: the
+    command must not be able to green a server it never asked.
+    """
+    try:
+        result = await client.call_tool(_SERVER_CODE_TOOL, {},
+                                        timeout=_SERVER_CODE_TIMEOUT_S,
+                                        raise_on_error=False)
+    except TimeoutError:
+        return (f"`{_SERVER_CODE_TOOL}` did not answer within "
+                f"{_SERVER_CODE_TIMEOUT_S:.0f}s")
+    except Exception as exc:
+        return (f"`{_SERVER_CODE_TOOL}` was refused or failed "
+                f"({type(exc).__name__}); a key without `graphs:write` cannot "
+                f"read it — re-run with one, or call `tortoise_health` yourself")
+    meta = getattr(result, "meta", None) or {}
+    tortoise_meta = meta.get("tortoise") if isinstance(meta, dict) else None
+    if isinstance(tortoise_meta, dict):
+        stamp = tortoise_meta.get("server_code")
+        if isinstance(stamp, dict) and "stale" in stamp:
+            return stamp
+    stamp = _stamp_from_payload(getattr(result, "structured_content", None))
+    if stamp is not None:
+        return stamp
+    return (f"`{_SERVER_CODE_TOOL}` answered without a `server_code` stamp — the "
+            f"server predates the measurement or refused the call; this is NOT a "
+            f"fresh verdict")
 
 
 @contextlib.contextmanager
