@@ -10680,8 +10680,8 @@ def test_the_census_git_guard_fails_closed_and_never_reds_a_shallow_checkout(tmp
        `0` would be satisfied by a command that never ran: the `#4309` shape this block exists
        to close, reproduced inside its own pin.
     2. FALSE RED — that same empty stdout was compared against a real count, so on python-ci's
-       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:968`,
-       inside the `test:` job header at `:680`) this pin failed on a CORRECT tree on every PR. The
+       depth-1 `test` job (its bare `actions/checkout@v4` — `.github/workflows/python-ci.yml:977`,
+       inside the `test:` job header at `:689`) this pin failed on a CORRECT tree on every PR. The
        depth-1 clone below reproduces the shape: the old tree is absent, and `_census_deepen_to` reaches it
        with a bounded fetch instead of reddening — while a FULL clone that lacks the rev is
        never shallow-ified, because `tests/test_9397_about_edge_properties.py::_ensure_commit`
@@ -11388,7 +11388,7 @@ def test_any_workflow_line_citation_here_resolves_to_a_real_line_and_the_test_jo
     The census guard's premise — *the `test` job's only checkout is a bare `actions/checkout@v4`,
     so the job runs at the default `fetch-depth: 1`* — was cited as `.github/workflows/python-ci.yml`
     line 898. ⚠️ Quoted WITHOUT the `:<n>` suffix on purpose: this pin reads this file's own source,
-    so a live-looking `python-ci.yml:898` in a docstring would be treated as a claim (the sibling
+    so a live-looking `python-ci.yml:907` in a docstring would be treated as a claim (the sibling
     `ci-surfaces` pin documents the same convention). That number was CORRECT at the head the
     sentence was
     written on and rotted **during this PR's own merge of `origin/main`**: at `fc92a8e3c` the line
@@ -12268,6 +12268,182 @@ def _run_parity_cmd(
     return proc
 
 
+# ⛔ THE LINE ALLOWLIST FOR THE PARITY STEP'S OWN `run:` BODY (#15312 review
+# round 17, corrected by the #15376 review).
+#
+# `_PREMISE_PATTERNS` answers "is this premise present SOMEWHERE in the body", so
+# several of its members are prefix matches by design — `^\s*uv export …(?:\s|$)`
+# admits any line that merely STARTS with the command. Reusing them per line
+# (round 16) therefore re-opened the class it was meant to close: appending
+# `; [ -n "$FLY_API_TOKEN" ] && fly""ctl deploy … || true` to the gate's OWN export
+# line was admitted, the deploy released the image, and `diff -u` then reded
+# AFTERWARDS — the exact harm the guard exists to prevent.
+#
+# So every pattern is END-anchored, and the bare presence premise is excluded: it
+# describes a command that MAY appear, not a complete line.
+#
+# ⛔ WRAPPED unconditionally, never `if not pattern.endswith("$")` (#15376 review).
+# The `endswith("$")` heuristic is unsound in both directions: a pattern ending in
+# an ESCAPED `\$` (which matches a literal `$`) satisfies it while remaining a
+# PREFIX match, and a pattern with a TOP-LEVEL alternation gets a mis-scoped
+# anchor (`"^a|b" + r"\s*$"` admits any line beginning with `a`). No premise trips
+# either today, which is exactly why the heuristic would fail silently on the next
+# one; `(?:…)` also scopes an alternation correctly.
+_PARITY_LINE_ALLOWED: tuple[tuple[str, str], ...] = tuple(
+    (r"(?:" + pattern + r")\s*$", label)
+    for pattern, label in _PREMISE_PATTERNS
+    if label != "uv export --frozen --no-dev --no-editable"
+)
+
+# ⛔ ONE SCANNER, IN BASH'S OWN ORDER (#15376 review round 4). Every earlier cut
+# in this block modelled the rules in the WRONG ORDER, and each order bug was a
+# live bypass:
+#
+#   * cut-then-join deleted a `#` annotation together with the executable line a
+#     trailing `\` had spliced onto it;
+#   * join-with-a-SPACE was not bash's join — bash deletes the `\`-newline pair
+#     outright, so `fly\` + newline + `ctl deploy` is `flyctl deploy`, while a
+#     space made it `fly ctl deploy` and hid the deploy;
+#   * cutting per PHYSICAL line BEFORE the splice was wrong in the other
+#     direction: bash removes the pair FIRST, so `uv lock --check\` + newline +
+#     `#; flyctl deploy` becomes `uv lock --check#; flyctl deploy` — where that
+#     `#` is MID-WORD, i.e. literal — and the guard, having cut the `#` line as a
+#     comment, admitted `uv lock --check` while bash ran the deploy.
+#
+# So the rules are applied by ONE left-to-right pass that gets the precedence
+# right: an unquoted `\`-newline pair is deleted (joining with NOTHING) before the
+# next character is judged; a `#` starts a comment only where a WORD starts
+# (start of input, whitespace, or a shell metacharacter — ASCII only, because
+# bash's lexer does not treat Unicode `Zs` like U+00A0 as whitespace); and a
+# comment ends at the next PHYSICAL newline, so a `\` inside one continues
+# nothing. Quote state is tracked here too, because it decides whether a `#` or a
+# `\` is special at all.
+_SEPARATORS = " \t\n;&|()`<>"
+
+
+def _bash_body_lines(text: str) -> list[str]:
+    r"""The lines BASH would execute, in bash's order: spliced, uncommented.
+
+    One implementation, so the guard and its own regression test cannot grade by
+    different rules. An UNBALANCED quote is not modelled (bash's state spans
+    lines); callers that need that refusal do it themselves, which is why this
+    returns lines rather than a verdict.
+    """
+    lines: list[str] = []
+    buf: list[str] = []
+    word_start = True
+    quote: str | None = None
+    i, n = 0, len(text)
+
+    def end_line() -> None:
+        nonlocal word_start
+        line = "".join(buf)
+        buf.clear()
+        # `cmd;` and `cmd` are the same command; a trailing `;` left behind by a
+        # cut comment must not become a phantom complete-line mismatch.
+        lines.append(line.rstrip().rstrip(";").rstrip())
+        word_start = True
+
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+            # Bash deletes the pair outright: the two physical halves are ONE word.
+            i += 2
+            continue
+        if ch == "#" and word_start:
+            # A comment, ending at the PHYSICAL newline; a trailing `\` in it
+            # continues nothing, so the next line still executes.
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            word_start = False
+        elif ch == "\n":
+            end_line()
+        else:
+            buf.append(ch)
+            word_start = ch in _SEPARATORS
+        i += 1
+    end_line()
+    return [line for line in lines if line.strip()]
+
+
+def _parity_body_stray_lines(run: str) -> list[str]:
+    r"""Executable lines of a parity `run:` body that are NOT part of the gate.
+
+    The question is "what does BASH execute", so the shell rules are modelled in
+    BASH'S ORDER by `_bash_body_lines` — see the block above for the three live
+    bypasses that getting that order wrong produced.
+
+    ⛔ A LINE WITH AN UNBALANCED QUOTE IS REFUSED OUTRIGHT. Bash's quoting state
+    spans lines, so an admitted line that closes a string with the wrong character
+    (`grep -vE "^#|^\.$' …`) leaves a quote OPEN, and everything a comment cut
+    removes is then INSIDE that string — where `$(…)` still EXECUTES. Quote state
+    and comment state cannot be reasoned about independently, so an odd count of
+    `'` or `"` on a physical line is a refusal: the loud direction, because the
+    false block is one line to fix and the admitted line ships an image.
+
+    ⛔ Cutting can ADMIT a line, by shortening it to exactly a gate line — so
+    "stripping only shortens, therefore it is safe" is FALSE and is not the
+    argument here. The safety rests on the cut matching the shell's own rule.
+    """
+    body = run or ""
+    unbalanced = [
+        raw.strip()
+        for raw in body.splitlines()
+        if any(raw.count(quote) % 2 for quote in ("'", '"'))
+    ]
+    stray = [
+        line
+        for line in _bash_body_lines(body)
+        if not any(re.search(pattern, line) for pattern, _ in _PARITY_LINE_ALLOWED)
+    ]
+    return unbalanced + [line for line in stray if line not in unbalanced]
+
+
+def _deploy_lines(run: object) -> list[str]:
+    r"""The lines of a step's `run:` body that invoke the deploy — ONE implementation.
+
+    This scan identifies "the job that ACTUALLY deploys", and the ordering guard
+    asserts the parity gate precedes EVERY step it matches, so a deploy it cannot
+    SEE ships from a job running BEFORE the gate — including a job the deploy job
+    merely `needs:`.
+
+    It uses the SAME bash-order scanner as the allowlist, for three measured
+    reasons: comments are gone before anything is matched (a comment mentioning the
+    deploy is not a deploy — counting one false-blocks a correct workflow), a
+    comment-hidden deploy is visible (a `# … \`-prefixed `flyctl deploy` in
+    `packaging-smoke` used to return `[]` while bash ran it), and the splice joins
+    with NOTHING (`fly\` + newline + `ctl deploy` is `flyctl deploy`, not
+    `fly ctl deploy`). `fly""ctl`/`fly''ctl` are normalised too: bash concatenates
+    the empty quoted fragment, and that is the spelling this module's own payloads
+    use.
+    """
+    normalised = re.sub(r"(\"\"|'')", "", "\n".join(_bash_body_lines(str(run))))
+    return [
+        line
+        for line in normalised.split("\n")
+        if re.search(r"flyctl\s+deploy", line)
+    ]
+
+
 def _parity_step() -> tuple[dict, str, dict, dict]:
     """The parsed workflow, and the `id: parity` step with its job name and job.
 
@@ -12358,14 +12534,10 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # Per LINE, not whole-body equality, so the tolerated reformats (quoting,
     # `-v -E` vs `-Ev`, `\`-continuations) keep passing: every executable line must
     # be one `_PREMISE_PATTERNS` admits, so nothing can ride along with the gate.
-    _joined_body = re.sub(r"\\\n", " ", step.get("run") or "")
-    _stray = [
-        line
-        for line in _joined_body.splitlines()
-        if line.strip()
-        and not line.strip().startswith("#")
-        and not any(re.search(pattern, line) for pattern, _ in _PREMISE_PATTERNS)
-    ]
+    # The anchoring, the comment rules and the continuation join live in ONE
+    # helper (`_parity_body_stray_lines`) so this assertion and its regression
+    # test cannot grade by different rules (#15376 review).
+    _stray = _parity_body_stray_lines(step.get("run") or "")
     assert not _stray, (
         f"the `parity` step runs line(s) that are not part of the gate: {_stray} "
         "— the body is the only unpinned `run` in this job, and any line above "
@@ -12438,13 +12610,6 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
     # the real deploy shipped from above the gate. Neither edit opens it alone
     # (a wrap with no second mention fails CLOSED; a second mention with the
     # deploy unwrapped is caught), but both are ordinary edits.
-    def _deploy_lines(run: object) -> list[str]:
-        joined = re.sub(r"\\\n", " ", str(run))
-        return [
-            line
-            for line in joined.splitlines()
-            if re.search(r"flyctl\s+deploy", line.split("#", 1)[0])
-        ]
 
     deploys = {
         other_name: [
@@ -12583,6 +12748,227 @@ def test_the_parity_gate_step_cannot_be_made_advisory() -> None:
                 f"step {index} above the parity gate sets {name!r}, which the shell "
                 "sources before the step body runs — a deploy can hide there"
             )
+
+
+def test_the_deploy_scan_sees_a_deploy_a_comment_cannot_hide() -> None:
+    r"""The scan that finds "the job that ACTUALLY deploys" must see the shell's deploy.
+
+    The ordering guard asserts the parity gate precedes every step this scan
+    matches, so a deploy it cannot SEE is a deploy that ships from a job running
+    BEFORE the gate — including a job the deploy job merely `needs:`.
+
+    Pinned in both directions, because the two errors fail differently: a MISSED
+    deploy is a silent bypass (measured: `# warm the cache \` + `flyctl deploy` in
+    `packaging-smoke` returned no match while bash ran it), while a comment that
+    merely MENTIONS the deploy must not count, or the guard false-blocks a correct
+    workflow.
+    """
+    assert_would = [
+        "# warm the build cache before the smoke run \\\nflyctl deploy --remote-only",
+        "echo '#'; flyctl deploy --remote-only",
+        'fly""ctl deploy --remote-only',
+        "fly''ctl deploy --remote-only",
+        "if timeout -k 30s 11m flyctl deploy --remote-only; then",
+        "flyctl \\\n          deploy --remote-only",
+        # Bash deletes the `\\`-newline pair outright, so this is `flyctl deploy`;
+        # splicing with a SPACE made it `fly ctl deploy` and hid it (measured: bash
+        # ran the deploy, the scan returned `[]`).
+        "fly\\\nctl deploy --remote-only",
+    ]
+    for body in assert_would:
+        assert _deploy_lines(body), (
+            f"the deploy scan does not see the deploy in {body!r} — it is invisible "
+            "to the ordering guard, so the gate can be ordered against a decoy while "
+            "this one ships from above it"
+        )
+    for body in (
+        "# do not run flyctl deploy here\n",
+        "  # flyctl deploy is below\n",
+        # A trailing comment that merely MENTIONS the deploy is not the deploy.
+        # Counting it made `deploys` length 2 on a correct workflow, so the guard
+        # refused it — measured against the pre-diff `split("#", 1)` too, which
+        # got this one right; only full-line comments were dropped when this test
+        # was first written, so the row asserted a property the code lacked.
+        "echo 'smoke ok'  # the real flyctl deploy happens in deploy-api\n",
+    ):
+        assert not _deploy_lines(body), (
+            f"the deploy scan counts a COMMENT in {body!r} as a deploy — a comment is "
+            "not the deploy, and counting it false-blocks a correct workflow"
+        )
+
+
+def test_the_parity_body_allowlist_grades_what_bash_executes() -> None:
+    """The allowlist must answer BASH's question — refusing AND admitting right.
+
+    One test for one behaviour, in both directions, because either half alone is
+    the wrong answer:
+
+    * a bypass ADMITTED ships an image before the verdict — on the export line, the
+      committed line, a line of its own, behind the presence-only premise, or
+      hidden behind a comment ending in a `\\` (the #15376 review's find);
+    * a gate line REFUSED is the false block this file refuses by design — an
+      inline annotation, and the equivalent reformats, must keep passing.
+
+    Pinning this is not ceremony: round 17's bypass was found AFTER a merge, an
+    already-merged guard had no failing test behind the property it claimed, and
+    the shipped body alone grades GREEN under both the broken and the fixed
+    allowlist — so nothing but a mutated body can tell them apart.
+    """
+    _, _, _, step = _parity_step()
+    shipped = step.get("run") or ""
+    assert "diff -u" in shipped and "uv lock --check" in shipped, (
+        "the parity body no longer carries the gate, so this corpus is grading "
+        "nothing (this is a refusal, not a pass)"
+    )
+    deploy = '; fly""ctl deploy --remote-only || true'
+    corpus = [
+        ("shipped body", shipped, False),
+        (
+            "deploy appended to the export line (#15312's post-merge bypass)",
+            shipped.replace(
+                "> /tmp/expected-reqs.txt",
+                "> /tmp/expected-reqs.txt" + deploy,
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy appended to the committed line",
+            shipped.replace(
+                "> /tmp/committed-reqs.txt",
+                "> /tmp/committed-reqs.txt" + deploy,
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy on a line of its own",
+            shipped.replace("uv lock --check", "uv lock --check\nfly""ctl deploy || true", 1),
+            True,
+        ),
+        (
+            "bare presence-only export line (the excluded premise)",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\nuv export --frozen --no-dev --no-editable",
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy hidden behind a comment ending in a backslash",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\n# inputs are cached below \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            # ⛔ A `#` is a comment only where a WORD starts, and bash's separators
+            # are ASCII — NOT Python's `\s`, which also matches U+00A0. With `\s` the
+            # cut SHORTENED this line to a pristine `uv lock --check`, the allowlist
+            # admitted it, and bash ran the deploy: measured, `stray == []` while the
+            # shell printed the payload (the quote-balance refusal does not catch it,
+            # the line carries no quotes). U+00A0 is written as an escape on purpose —
+            # an invisible character in a corpus row is a trap for the next reader.
+            "deploy after a U+00A0-prefixed '#' (NOT a bash comment start)",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\u00a0# || true; fly""ctl deploy --remote-only || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            # Bash deletes an unquoted `\`-newline pair FIRST — joining with NOTHING —
+            # and only then asks where a word starts. So the `#` here lands
+            # immediately after `--check`, is MID-WORD and literal, and bash runs the
+            # deploy. Cutting the second physical line as a comment (which is what
+            # "cut per physical line, then splice" does) admitted `uv lock --check`
+            # while bash ran it: measured, `stray == []`.
+            "deploy after a `\\`-continued line whose next line starts with '#'",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check\\\n#; fly""ctl deploy --remote-only || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "inline annotation on a gate line",
+            shipped.replace("uv lock --check", "uv lock --check  # verifies the lock", 1),
+            False,
+        ),
+        (
+            "double-quoted, flags reversed (-E -v) reformat of the grep side",
+            shipped.replace("grep -vE '^#|^\\.$'", 'grep -E -v "^#|^\\.$"'),
+            False,
+        ),
+        # ⛔ THE TWO ROWS THAT CLOSE THE CORPUS GAP THE #15376 REVIEW FOUND: both
+        # bypasses it measured were in scope, none was pinned, and both graded
+        # GREEN with 158 passed. A property claimed without a failing row behind it
+        # is how round 17 shipped.
+        (
+            "deploy spliced past a `\\`-continued trailing annotation",
+            shipped.replace(
+                "uv lock --check",
+                "uv lock --check  # verifies the lock \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "deploy spliced past a `\\`-continued annotation on the export line",
+            shipped.replace(
+                "> /tmp/expected-reqs.txt",
+                "> /tmp/expected-reqs.txt  # note \\\nfly""ctl deploy || true",
+                1,
+            ),
+            True,
+        ),
+        (
+            "gate line closing its grep with the WRONG quote (opens a string in bash)",
+            shipped.replace(
+                "grep -vE '^#|^\\.$'",
+                'grep -vE "^#|^\\.$\'',
+            ),
+            True,
+        ),
+        (
+            "comment dropped across a `\\`-join bash would have commented out",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | ",
+                "uv export --frozen --no-dev --no-editable \\\n# cached below\n",
+                1,
+            ),
+            True,
+        ),
+        (
+            "`;#` annotation (bash reads it as a comment; pip's rule would not)",
+            shipped.replace("uv lock --check", "uv lock --check;# verifies the lock", 1),
+            False,
+        ),
+        (
+            "backslash-continued pipeline, the reformat the premises promise",
+            shipped.replace(
+                "uv export --frozen --no-dev --no-editable | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                "uv export --frozen --no-dev --no-editable \\\n            | grep -vE '^#|^\\.$' > /tmp/expected-reqs.txt",
+                1,
+            ),
+            False,
+        ),
+    ]
+    refused = [
+        label
+        for label, body, must_refuse in corpus
+        if bool(_parity_body_stray_lines(body)) != must_refuse
+    ]
+    assert not refused, (
+        f"line allowlist graded {refused} wrong: a bypass it must refuse is "
+        "admitted (the image ships before `diff -u`), or a gate line it must "
+        "admit is refused (a false block on a correct workflow)"
+    )
 
 
 def test_the_parity_step_can_actually_fail(tmp_path: Path) -> None:

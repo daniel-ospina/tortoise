@@ -2147,11 +2147,13 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4667`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38632` and `_file_human_approval`'s `:38674`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4559` is the `# prop named "error"` comment, the prose is at `:4667`;
+    re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
+    (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
+    (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
     the two `:Document` docstring lines are `:38632` / `:38674` — ⛔ and these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
@@ -2422,6 +2424,24 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     ("tortoise/sdk.py", 38674, "``:Document`` node).", "`_file_human_approval`'s `:38674`"),
     ("tortoise/live.py", 1390, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1390`"),
     ("tortoise/live.py", 1400, "for what a ``:Document``/", "`:1400`"),
+    # ⛔ THE `mcp_server.py` PAIR, added by `#15326` (review round 3, P2). The two
+    # rows above grade this copy's `sdk.py`/`live.py` addresses; the `:Document`
+    # retirement pair beside them was UNGRADED, and that is not a hypothetical: it
+    # was stale at `#15109`, and stale AGAIN at `#15326` (the merges between that
+    # cut and its head moved both anchors by one line, so the pair is `:4560` /
+    # `:4668`). ⛔ #15348's `_violates_wrap_envelope` docstring then inserted 8 lines
+    # above BOTH anchors, moving the pair to `:4568` / `:4676` — re-derived BY
+    # CONTENT at that head, not by adding a constant. Measured, not assumed: reverting
+    # ONLY the docstring's `:4668` back
+    # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
+    # at 64 passed — the exact stale state this commit repairs, green, because
+    # `test_12184_shifted_cites` grades the DOCUMENT's copy and nothing graded
+    # this one. Both statements occur exactly once in this docstring.
+    ("tortoise/mcp_server.py", 4568,
+     '# prop named "error" must not suppress the onboarding observation.',
+     "`mcp_server.py:4568` is the"),
+    ("tortoise/mcp_server.py", 4676, "D10 retires :Document —",
+     "`tortoise/mcp_server.py:4676`"),
 )
 
 
@@ -2680,10 +2700,10 @@ def test_every_cited_line_in_this_section_still_carries_the_prose_it_describes()
 
 
 #: §5 introduces some of its evidence with the SYMBOL the line declares:
-#: `` `_DOC_RETIRED_KEYS` (`projection/entities.py:2288`) ``. Those pointers rot the
+#: `` `_DOC_RETIRED_KEYS` (`projection/entities.py:2379`) ``. Those pointers rot the
 #: same way the `:Document` ones did — and one already had: §5 cited
 #: `projection/entities.py:1584` for `_DOC_RETIRED_KEYS`, which was right when the
-#: map was cut at `438a8924d1` and is at **2288** at this head, so the citation
+#: map was cut at `438a8924d1` and is at **2379** at this head, so the citation
 #: pointed at an unrelated comment about `_ingestedAtStored`. No pin noticed, because
 #: the guard above reads only `cache_eviction.py` citations.
 _SYMBOL_POINTER = re.compile(r"`([A-Za-z_][\w.]*)`\s*\(\s*`([\w./-]+\.py):(\d+(?:,\d+)*)`")
@@ -2694,7 +2714,7 @@ def test_every_symbol_citation_in_section5_lands_on_the_symbol_it_names() -> Non
 
     Reachable — and it WAS the shipped state: §5's D10 evidence cited
     `projection/entities.py:1584` as `_DOC_RETIRED_KEYS`, whose declaration sat at
-    1974 when this pin was written and 2288 at this head (it was 1584 when the map
+    1974 when this pin was written and 2379 at this head (it was 1584 when the map
     was cut; that module has grown since). The citation therefore sent a reader
     re-examining the retirement mechanism to a comment about `_ingestedAtStored` —
     the exact class of stale evidence pointer the `:Document` pin next door closes

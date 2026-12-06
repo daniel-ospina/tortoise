@@ -181,7 +181,7 @@ def _opts_in(value: object) -> bool:
       `deploy-pages.yml`, `evals-on-demand.yml` and `perf-lane.yml` set it;
     * a non-empty EXPRESSION — `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}`,
       which is how `python-ci.yml`'s two matrix legs set it at step scope
-      (`:1542` in `test`, `:2380` in `test-slow`): the variable is exported at
+      (`:1789` in `test`, `:2730` in `test-slow`): the variable is exported at
       step scope and is EMPTY on the docker lane, so the expression is all a text
       scan ever sees. (The JOIN-WIDEST embedded jobs are `test` and
       `evals-on-demand.yml::evals`, and `evals` opts in with a literal — so this
@@ -374,8 +374,8 @@ def test_an_expression_valued_carve_out_is_admitted(tmp_path):
     """NON-VACUOUS: reds if `_opts_in` falls back to literal spellings only.
 
     `python-ci.yml`'s two matrix legs opt in the way a text scan cannot spell:
-    `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}` (`python-ci.yml:1542` in
-    `test`, `:2380` in `test-slow`). They are admitted today by the
+    `TORTOISE_TEST_CARVE_OUT: ${{ env.CARVE_OUT }}` (`python-ci.yml:1789` in
+    `test`, `:2730` in `test-slow`). They are admitted today by the
     reaper-invocation half, so this hole is INVISIBLE on the real tree — which is
     exactly why it needs its own fixture: a job that sets the expression and does
     not run the reaper would otherwise be admitted by nothing (or by a

@@ -694,7 +694,7 @@ def test_the_run_head_is_a_commit_that_could_have_produced_this_artifact():
     time must not be AFTER `generated_at`.
 
     ⛔ **The never-later half is checked WITHOUT git, on purpose** (#14162 review round 4):
-    CI checks out at depth 1 (`python-ci.yml:968`), so no historical commit is in
+    CI checks out at depth 1 (`python-ci.yml:977`), so no historical commit is in
     the clone, and a pin whose only home is a git probe SKIPS on the one surface
     that runs it — measured: with the record's run head replaced by `0`*40 the
     git-only version still reported `1 skipped`. So `provenance.run_committed_at`
@@ -1830,8 +1830,8 @@ def test_the_probe_reads_the_exact_leg_fts_rows_runs():
     the ground that ``query()``'s docstring claims *"EXACTLY the leg ``_fts_rows``
     runs, at width ``k``"* — it passes the same two lever flags the capture leg
     passes and omits ``_rerank_candidates`` because ``_fts_rows`` omits it (the
-    capture path keeps the rerank deliberately: the ``OVERRIDES:`` record at
-    ``tortoise/extractor_v2.py:2931``, cited by ``tortoise/sdk.py`` beside its
+    capture path keeps the rerank deliberately: the ``OVERRIDES:`` record on
+    ``_fts_rows``' ``_valid_time_rerank`` keyword, cited by ``tortoise/sdk.py`` beside its
     ``_rerank_candidates`` parameter, and #12297's measured recall@3). That row can
     only say the file is ALLOWED to run the lever, so the contract it cites is
     ASSERTED here against the leg it names: without this, adding
@@ -2080,7 +2080,7 @@ def test_the_capture_leg_hands_the_read_no_rerank_opt_out():
 
     ⛔ WHY THIS IS NOT ANOTHER AST SCAN. The census grant says the probe mirrors the
     capture leg, and the capture leg is recorded as KEEPING the lever (its
-    ``OVERRIDES:`` record at ``extractor_v2.py:2931``). An AST scan cannot hold that
+    ``OVERRIDES:`` record on ``_fts_rows``' ``_valid_time_rerank`` keyword). An AST scan cannot hold that
     line: the leg builds a ``**extra`` mapping, so the lever can reach the read as a
     dict key, a nested ``**{...}``, a subscript assignment, or a SPLIT literal
     (``"_rerank" "_candidates"`` / ``extra.update({"_rerank" + "_candidates": False})``)

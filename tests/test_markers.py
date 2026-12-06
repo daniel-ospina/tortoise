@@ -1243,6 +1243,12 @@ def test_no_redirect_stems_registry_exact():
         # set in two homes, and the file is a carve-out member because the URI-unset leg is its
         # natural home (it needs no graph). Not an embedded-construction claim — there is none.
         "test_runner_tool_contract",
+        # #15267 A: THE FORK-PR POOL GUARD — same shape as the two lines above, so the same honest
+        # reason. It parses `.github/workflows` with PyYAML and constructs no projection, so the
+        # exemption is INERT here; the entry exists because `carve_out:` and this tuple are ONE set
+        # in two homes, and the file is a carve-out member because the URI-unset leg is its natural
+        # home (it needs no graph). Not an embedded-construction claim — there is none.
+        "test_fork_pr_pool_guard",
         # CLI-extraction lane (#9915): the suite's `TestWriterContract` builds
         # per-test embedded SDKs from `TORTOISE_DB_PATH` in namespace
         # `cliex-contract` — not guard-passing — so the load-bearing reason is
