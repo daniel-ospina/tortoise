@@ -260,13 +260,17 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   treated as a path literal) and the JOIN is tried before any single literal, which corrected 11 rows
   off the root `README.md`. The name-held residual is #15400.
 - **The scanned population is the test tree minus five directories.** `repo_files()` globs
-  `tests/test_*.py` / `tests/*_test.py`, and git's wildmatch does not cross `/` before the prefix, so
-  `tests/e2e/`, `tests/bench/`, `tests/eval/`, `tests/longmem_eval/` and `tests/mini_beir/` are never
+  `tests/test_*.py` / `tests/*_test.py`. The first is PREFIX-anchored at `tests/`, so it never reaches
+  `tests/<subdir>/test_x.py`; the second does cross directories (git's wildmatch lets a `*` span `/` —
+  measured: `git ls-files 'tests/*e2e*'` returns 83 files from inside `tests/e2e/`), but no file in a
+  subdirectory is named `*_test.py`, so it contributes nothing there. That leaves `tests/bench/` (4),
+  `tests/e2e/` (48), `tests/eval/` (28), `tests/longmem_eval/` (19) and `tests/mini_beir/` (1) never
   opened — **100 test-shaped tracked files outside the scan set**, holding **11 rows, 5 of them
   doc-tier** (measured by running the scanner over the widened globs at this head: 609 → 620 rows).
   The named `tests/integration/` a previous revision of this paragraph listed does not exist at this
   head, so that list named a directory the tree does not have, and the excluded count it stated was
-  one short of the 100 the widened globs actually open.
+  one short of the 100 the widened globs actually open; the "wildmatch does not cross `/`" reason it
+  gave is wrong too — neither glob reaches those files, for the reason stated above.
   The `609 / 256` figures above are therefore the population this tool scans, not the whole test tree,
   and the candidate primitive printed above counts more files than it opens. Tracked on #15400, which
   also records why the wider glob is not shipped alone: those 5 rows would all be mis-credited to the
