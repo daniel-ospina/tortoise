@@ -5402,9 +5402,10 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # carries a `:` must be one of the parsed filters. ⛔ The property-map
     # (`[r:… {idx: 0}]`) and length-suffix (`[r:…*1..2]`) spellings DO parse — the
     # regex accepts `\s*(?:[*{][^\]]*)?\]` — so they are graded by `covered == tokens`
-    # below, not by this count; a spelling neither knows still REDS here (#15187 review,
-    # P3: this comment said "NOT a property map or a length suffix" for three commits
-    # after the regex learned both, which reads as a protection this line does not give).
+    # below, not by this count; a spelling THE PARSER does not know still REDS here
+    # (#15187 review P3: this comment said "NOT a property map or a length suffix" for
+    # three commits after the regex learned both, which reads as a protection this line
+    # does not give).
     assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", values_blanked)) \
         == len(_TYPE_FILTER.findall(values_blanked)), (
             f"a type filter in `get_relationships`' query is spelled in a form "
@@ -5975,8 +5976,10 @@ def _query_literals(path: str, name: str) -> str:
     fragment leg carries no clause and a clause-only gate graded it as ordinary text
     (measured). So a single UNUSED literal is enough to alibi a deleted leg: deleting
     `_hop_query`'s reverse `MATCH …<-[r]-(m)` AND planting `_arrow_note = "<-[r]-"`
-    leaves the D1 arrow arm GREEN (measured; the deletion alone reds it, and 16 rows
-    elsewhere red at runtime). That is not closable textually — separating an unused
+    leaves the D1 arrow arm GREEN (measured; the deletion alone reds that arm, and the
+    16 rows the sibling suite reds are the mutant's DANGLING `UNION`, not the missing
+    direction — a CLEAN whole-leg deletion leaves that suite at 19 passed, measured).
+    That is not closable textually — separating an unused
     literal from the composed query needs dataflow, and pinning the exact set of
     assignments would re-pin the design, which the owner ruling on test grain forbids.
     It is stated here so the next reader does not take this arm for a proof against a
