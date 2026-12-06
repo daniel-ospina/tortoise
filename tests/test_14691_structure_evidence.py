@@ -4681,11 +4681,18 @@ def _hop_query_range() -> tuple[int, int]:
         states the range in PROSE (`:204-222`, no path prefix) — measured: that sentence is
         the carrier, and it is the only place that can be one, because the review log's
         `### 8.x` sections are stripped wholesale before the scan.
-      * the numbers are FREE unless something derives them: stubbing this derivation out of
-        `_supported_numbers()` REDs `test_no_FIGURE_in_the_two_documents_is_free` with
-        `['204', '222']`, and growing the comment block above `return (` so the literal becomes
-        206-224 REDs it again — so a citation gone stale against a moved literal cannot ride an
-        artifact integer any more.
+      * the numbers are FREE unless something derives them. ⛔ MEASURED, AND IT
+        CONTRADICTS WHAT THIS PARAGRAPH USED TO CLAIM: stubbing this derivation out of
+        `_supported_numbers()` does NOT red `test_no_FIGURE_in_the_two_documents_is_free`
+        (1-2 passed), and neither does growing the comment block above `return (` so the
+        literal moves to 273-298. The arm is alive (appending `98765 units.` to
+        `REPORT.md` reds it with `unsupported ['98765']`), so the greens are about THIS
+        term only: since #15193 the two `:272-297` citations are path-prefixed, and the
+        source-line-reference pattern in `_PROSE_ALLOWED` strips them before tokenising,
+        so no scanned figure needs `{271, 296}`. The term is therefore DORMANT — kept
+        because it supports the true range if a citation is ever graded verbatim again,
+        and because the derive-vs-re-point follow-up on #15187 will consume it — and it
+        is recorded as unexercised on that issue rather than silently trusted.
 
     Stated costs, not hidden: a fabricated count of exactly 204 or 222 would now pass (inherent
     to one global allow-list), and a start-only drift inside `_CITATION_WIDEN_BOUND` stays green —
@@ -5395,7 +5402,16 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     assert covered == tokens, (
         f"D4 says the read is typed to {sorted(tokens)}; its filters carry "
         f"{sorted(covered)}")
-    assert "tortoise/entity_reads.py" in d4["evidence"]["code_path"]
+    # ⛔ THE CITATION'S FILE IS GRADED TOO, AND IT IS NOT THE FILE THE QUERY IS READ
+    # FROM (#15187 review, P2). D4's sentence is about `expand_relationships` being the
+    # leg `entity_reads` NAMES, so its `code_path` must keep naming `entity_reads.py`;
+    # the query this arm then grades is composed in `search_engine.py`. The pair is the
+    # claim. Re-pointing the citation at `search_engine.py:6917-6945` — the truthful
+    # home of the query — is refused here on purpose (measured): it would still say
+    # "the read covers … only" while the module that names the read is gone.
+    assert "tortoise/entity_reads.py" in d4["evidence"]["code_path"], (
+        "D4's code_path no longer names `tortoise/entity_reads.py` — the module that "
+        "names `search_engine.get_relationships` as the expand leg this arm grades")
     assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
         "D4's code_path names a file this tree does not have")
 
@@ -5892,13 +5908,20 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     inside the range. The arm that actually reddened `main` is its sibling's
     quoted-`MATCH` check, deleted in
     `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
-    A citation names a FILE and a range. The FILE is graded here — the citation must
-    still name the module that holds the read, exactly as D4's `code_path` file is —
-    while the ORDINALS are deliberately NOT: they belong to the frozen bundle from a
-    measured head, and pinning a live test to them is the drift class behind #15187,
-    #15411 and #15412. What each claim is ABOUT is graded against the SYMBOL
-    (`_query_literals`), never against a committed ordinal and never against prose
-    (#15187).
+    A citation names a FILE and a range. The FILE is graded here — it must still name
+    the module the claim is ABOUT (D1: `navigation.py`, which holds `_hop_query`; D4:
+    `entity_reads.py`, the docstring that NAMES `search_engine.get_relationships` as the
+    expand leg) — while the ORDINALS are deliberately NOT: they belong to the frozen
+    bundle from a measured head, and pinning a live test to them is the drift class
+    behind #15187, #15411 and #15412. What each claim is ABOUT is graded against the
+    SYMBOL (`_query_literals`), never against a committed ordinal and never against
+    prose (#15187). ⛔ So the two files are DELIBERATELY DIFFERENT and the pair is the
+    claim: `entity_reads.py` is where the read is named, `search_engine.py` is where
+    the query is composed and graded. Re-pointing D4's `code_path` at
+    `search_engine.py:6917-6945` is REFUSED on purpose (measured) even though that
+    range holds the query, because the finding is about `expand_relationships` being
+    the leg `entity_reads` names — drop the `entity_reads` citation and the sentence
+    still says "the read covers … only" about a module that no longer names any read.
     """
     score = _score()
     readback = _readback()
