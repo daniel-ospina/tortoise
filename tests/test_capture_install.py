@@ -7111,7 +7111,7 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
 _EXPECTED_INSTALL_CONTRACT = {"claude": 12, "codex": 4, "cursor": 5,
-                             "pi": 37}
+                             "pi": 38}
 
 
 @pytest.mark.parametrize("harness", sorted(_EXPECTED_INSTALL_CONTRACT))
@@ -7233,7 +7233,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
     artifact, move the generation, update this pair — all three in one commit").
     What is never rewritten is a SHIPPED entry in ``_GENERATION_DIGESTS``.
     """
-    assert hook_install.read_hook_version(_PI_SRC) == 37
+    assert hook_install.read_hook_version(_PI_SRC) == 38
     assert hook_install.count_canonical_markers(_PI_SRC) == 1, (
         "the Pi seam must carry exactly ONE column-0 marker (a second one is a "
         "site marker that would be mistaken for the contract)")
@@ -7414,8 +7414,16 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: passes `blocking=False`). So every Pi install made from `main` would read as a
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
+#: Generation 38 (#14359, this PR): BEHAVIOUR moved on the shipped bytes, so the
+#: number moves with them — a generation-37 copy still silently overwrites a turn
+#: log it could not use (no `.orphan`), still counts one entry once per META
+#: naming it in both `saturatedForMetas` and `pruneSpool`, and does not put the
+#: bytes back when the rewrite it staged them for fails. An installed gen-37
+#: copy must read STALE ("reinstall"), never the user's `modified-artifact`
+#: ("local edit"). The READ half carries the same number: `contract_version_for("pi")`
+#: grades the pair as ONE contract.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    37, "bada8ec3a7ac46d0161821d48a0e3a024c3306d3cd6568d2726e4d62c9e68321")
+    38, "7a9782ebc990cb9fbf7a0543d04de9c39a005dab039a19ccf50609c6f7411886")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7442,6 +7450,41 @@ _GENERATION_DIGESTS = {
     # None when the two markers disagree, so this half carries the same number.
     # A new byte set still needs a NEW entry (the sha256 moves on a comment).
     24: "8e736a10aec5fea9665138de9b17313efaea0d32aea28c7445d97a85b6cc241e",
+    # Generation 25 (#14359): the spool keeps the bytes it could not use. A
+    # non-extending rewrite of a turn log whose WHOLE content is unparseable (or
+    # whose tail is torn) moves it aside as an `.orphan` instead of overwriting
+    # it, a failed rewrite puts those bytes back, and both byte ceilings count
+    # one entry once per DISTINCT session_id (this leg and the Python leg share
+    # one spool directory). Behaviour moved on shipped bytes, so the generation
+    # moved with it.
+    25: "7ca239336edc59a5654e551bf3c08a317c9599a0858bb986b35a9844b24d04c5",
+    # Generation 26 (#14359 review): the quarantine moves AFTER the two refusal
+    # returns (a refused write used to leave a meta with no log, which the drain
+    # deleted as `transcript_empty`), and the drain now reads "no log + a sibling
+    # `.orphan`" as `transcript_torn` instead of provably empty — so a process
+    # killed between the rename and the replacement no longer loses the bytes.
+    26: "6657cc16462b7c7be81c6a23a2403a5d9b406a4d63085bf5c4e80e1f31f05ed9",
+    # Generation 27 (#14359 review cycle 4): the Pi drain now ADOPTS a same-key
+    # orphan back as the turn log instead of keeping the entry while its bytes sit
+    # in the class `pruneSpool` byte-evicts; the failed-write restore is
+    # `linkSync` (a `stat`-then-`renameSync` could overwrite a log the Python leg
+    # landed in between); and the torn ledger splits its two arms so no record
+    # claims "turn log has bytes" when none exists. Gen 26 kept a husk and could
+    # clobber live bytes, so it must read STALE.
+    27: "09e4ff18b21f04f4723d8602f015819a6b33e085e13674c37e64271bd5c08e03",
+    # Generation 28 (#14359 review cycle 5): the orphan pass now SKIPS an orphan
+    # that is the only copy of a capture (its key has a readable meta and no log, or
+    # it is the session being written), so a write can no longer move bytes aside
+    # and spend them in the same call. Gen 27 promised to keep those bytes and then
+    # deleted them — it must read STALE.
+    28: "1b4be368725292b60cc3e283f912107c3ab68a54a8caa861db12519040625d0a",
+    # Generation 29 (#14359 review cycle 6): the quarantine picks its suffix slot
+    # with `linkSync` instead of `existsSync`-then-`renameSync` (two quarantines for
+    # one key could both pick `.orphan2` and one silently replaced the other's
+    # bytes), the drain's adoption takes the NEWEST orphan, and `orphanIsOnlyCopy`
+    # no longer throws on `undefined`. Gen 28 could destroy orphan bytes and adopt
+    # the stale ones, so it must read STALE.
+    29: "ead6ee38e84b1f4be5d623e33bd6153a0404f8604ea835acc5e3b0d9224e5548",
     # Generation 23 (#12603): the PI leg can STAMP the marker it could only ever
     # CLEAR. The confirm-on-refusal read (`GET /v1/sessions/<id>` + a turn match
     # + an explicit `extraction.outcome_known: false`) is the stamp's first live
@@ -7877,6 +7920,13 @@ _GENERATION_DIGESTS = {
     # generation-19 copy still erases the marker, and a byte change under an
     # unchanged generation would read as a user's `modified-artifact`.
     20: "bf1a5b39a0b1433aa6b7e3e9a2231aed974e56f2133cb8f321cdb4de2a00ce9a",
+    # Generation 38 (#14359, this PR): the write path QUARANTINES the bytes a
+    # non-extending rewrite cannot use — including a READABLE meta over a log that
+    # parses to zero turns or ends torn, which gen-37 overwrote silently — puts
+    # them back if the replacement fails, adopts a moved-aside log back in the
+    # drain, refuses to SPEND an orphan that is the only copy of a capture, and
+    # counts each session ONCE in both ceilings and in the prune.
+    38: "7a9782ebc990cb9fbf7a0543d04de9c39a005dab039a19ccf50609c6f7411886",
 }
 
 #: The READ half of the same Pi seam (#2119) — a SECOND shipped artifact of the
@@ -7920,6 +7970,26 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # later byte change to a SHIPPED generation is a BUMP (25 in BOTH Pi
     # artifacts, a new entry here, the paired pin below moved with it).
     24: "c2ca381fb7032049a67a1063d23eaa4979621983f1591e64973c57d2b683503d",
+    # Generation 25 (#14359): only the header line moves — the read half's
+    # behaviour is untouched, but the pair grades as ONE contract, so it carries
+    # the capture half's number (exactly the bump the generation-24 note above
+    # prescribes: "25 in BOTH Pi artifacts, a new entry here, the paired pin
+    # moved with it").
+    25: "6755920e63660716dbe538b2734291c417f89330363afc4a7dd729bbdb6b6a6e",
+    # Generation 26 (#14359 review): the read half's BEHAVIOUR is untouched — only
+    # the marker moves, because `contract_version_for("pi")` grades the pair as ONE
+    # contract and answers None when the two markers disagree.
+    26: "67768e816492f6549ab4d9e993a488e624776c08b01bf7b4a97397cfecd3f6cb",
+    # Generation 27 (#14359 review cycle 4): marker-only — the read half's
+    # behaviour is untouched, but the pair is ONE contract and
+    # `contract_version_for("pi")` answers None when the markers disagree.
+    27: "177e63412de8aa70cc78a5d88b4ad2b849a2d05b10fd46b006041a9c7a78c412",
+    # Generation 28 (#14359 review cycle 5): marker-only — the read half's behaviour
+    # is untouched, but the pair is ONE contract.
+    28: "a74b5f43f7878aa3604d96407f94331767a5b741d1381dc11ec125c74b68a45d",
+    # Generation 29 (#14359 review cycle 6): marker-only — the read half's behaviour
+    # is untouched, but the pair is ONE contract.
+    29: "09d28db7e084f4f90cb245d434fa94842071759f826cbd747b0b8eca06212975",
     # Generation 23 (#12603): only the header line moves — the read half's
     # behaviour is untouched, but `contract_version_for('pi')` grades the PAIR as
     # one contract and answers None when the two markers disagree, so the read
@@ -8013,13 +8083,18 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # Generation 37 (#14965): the #14509 budget carry — attempt 1 gets exactly
     # `cfg.timeoutMs` and each later attempt what REMAINS, so these bytes moved.
     37: "56e923f63593b326fe5ff7c4e25ebfed89e4fbae60d801b5a363b1a29bbc8708",
+    # Generation 38 (#14359, this PR): MARKER-ONLY on the read half — the behaviour
+    # lives in the capture half — but `contract_version_for("pi")` grades the PAIR
+    # as one contract and answers None when the two markers disagree, so the read
+    # seam carries the capture half's number.
+    38: "4acbfb08dbd75b25abc0a92a34ddcc649f96be35e57321af8d8f36191668c3cd",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    37, "56e923f63593b326fe5ff7c4e25ebfed89e4fbae60d801b5a363b1a29bbc8708")
+    38, "4acbfb08dbd75b25abc0a92a34ddcc649f96be35e57321af8d8f36191668c3cd")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
@@ -9002,14 +9077,14 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # 33 is `main`'s, not this branch's: the markers moved past it and the entry is
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
-    assert hook_install.read_hook_version(_PI_SRC) == 37, (
-        "the capture artifact must be a NEW generation, because 34, 35 AND 36 already shipped")
-    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 37, (
+    assert hook_install.read_hook_version(_PI_SRC) == 38, (
+        "the capture artifact must be a NEW generation, because 34, 35, 36 AND 37 already shipped")
+    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 38, (
         "the read seam moved with it")
     # ⛔ THE COMPARISON MUST BE AGAINST THE LIVE GENERATION. Comparing two FROZEN
     # entries (34 vs 36, 35 vs 36) is a pin that cannot see this branch's bytes at
     # all: both operands are historical constants, so no re-cut under the live
-    # number can ever red it. Retargeted to 37 when the bump landed (#14965 review,
+    # number can ever red it. Retargeted to 37 when that bump landed, and to 38 with this one (#14965 review,
     # measured: the 36-operand form stayed green under every re-cut mutant).
     # ⛔ EVERY EARLIER GENERATION, NOT JUST 34/35/36 (review at `bf4bafdd`, measured).
     # This used to enumerate three literal pairs, so the mutation contract printed in
@@ -9020,13 +9095,13 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # hand is how a freeze gate grows a hole at the oldest end, so the invariant is
     # stated instead: the live digest may appear under the live number and NOWHERE else.
     assert [g for g, d in _GENERATION_DIGESTS.items()
-            if d == _GENERATION_DIGESTS[37]] == [37], (
-        "a generation other than 37 carries this branch's digest, so a shipped "
+            if d == _GENERATION_DIGESTS[38]] == [38], (
+        "a generation other than 38 carries this branch's digest, so a shipped "
         "generation has been re-cut: every install made from `main` then grades as a "
         "blocking `modified-artifact` (33 is the case this row was written for)")
     assert [g for g, d in _READ_SEAM_GENERATION_DIGESTS.items()
-            if d == _READ_SEAM_GENERATION_DIGESTS[37]] == [37], (
-        "a READ-seam generation other than 37 carries this branch's digest — the "
+            if d == _READ_SEAM_GENERATION_DIGESTS[38]] == [38], (
+        "a READ-seam generation other than 38 carries this branch's digest — the "
         "same re-cut on the read half, which blocks installs exactly as the write "
         "half does")
     # ⛔ AND THE ENTRY COUNT, or the two rows above are satisfied by ERASURE
@@ -9036,14 +9111,14 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # the only fingerprint of a shipped generation, so its next re-cut becomes
     # undetectable, which is exactly the `modified-artifact` accusation against every
     # `main`-installed user that this row exists to prevent. The ranges are LITERAL on
-    # purpose: a bump is meant to have to touch this line, like the four `37`s around
+    # purpose: a bump is meant to have to touch this line, like the five live-number literals around
     # it. Do NOT derive them from `min(...)` — deleting the minimum moves the minimum
     # and stays green, which is the same hole one level down.
-    assert set(_GENERATION_DIGESTS) == set(range(3, 38)), (
+    assert set(_GENERATION_DIGESTS) == set(range(3, 39)), (
         "a shipped WRITE-seam generation is missing from `_GENERATION_DIGESTS` — its "
         "bytes are then unrecorded, so re-cutting that generation is undetectable and "
         f"every install made from `main` grades as modified-artifact: {sorted(_GENERATION_DIGESTS)}")
-    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 38)), (
+    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 39)), (
         "a shipped READ-seam generation is missing from "
         "`_READ_SEAM_GENERATION_DIGESTS` — same consequence on the read half: "
         f"{sorted(_READ_SEAM_GENERATION_DIGESTS)}")
