@@ -2351,10 +2351,13 @@ def test_direct_edge_repoint_delete_only_deletes_rather_than_upserts():
 # §4.4 pass-2b — a STRUCTURAL `DirectEdgeRepoint` is a MOVE (#9972 + #9973)
 # ════════════════════════════════════════════════════════════════════════════
 # The DOC half of this pin (ONTOLOGY §3.1 + the INGEST supersede row vs this
-# plan) lives in `tests/test_10191_record_move_doc_pin.py`: a
-# `docs/INGEST_CONTRACT.md`-only diff selects no surface and runs `tier1` only,
-# which does not include this file, so a pin inside this docker-lane module
-# would sleep on the exact edit it guards (#8474's shape).
+# plan) USED to live in `tests/test_10191_record_move_doc_pin.py` — a
+# document-shape pin deleted by `#14924` — because a `docs/INGEST_CONTRACT.md`-only
+# diff selects no surface and runs `tier1` only, which does not include this
+# file, so a pin inside this docker-lane module would sleep on the exact edit it
+# guards (#8474's shape). ⛔ NOTHING GRADES THE DOC HALF NOW: the ONTOLOGY/INGEST
+# agreement is a claim about a document, and a drift in it is fixed in the
+# document, not re-homed into a test.
 
 
 def _structural_repoint(src="p1", tgt="Acme Corp", edge_type="aboutObject",

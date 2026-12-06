@@ -30,12 +30,13 @@ assertion is NOT weakened to "the file exists") and the repair becomes mechanica
 copy the line the message names. The next lane does not read `sdk.py` at all.
 
 ⚠️ THE LIMIT, stated so no reader over-reads this. A doc that stores a number can
-still go stale; making it structurally impossible is the SYMBOL form, which this repo
-already implements for a document that made the same journey —
+still go stale; making it structurally impossible is the SYMBOL form, which the repo
+implemented for a document that made the same journey —
 `tests/test_extractor_v4_citation_rot.py`'s `_SYMBOL_CITATION`
 (`module.py::symbol`) plus its AST `_symbol_span` resolver, adopted for
 `EXTRACTOR-V4-ARCHITECTURE.md` §13/§13.8 and `STORAGE-ARCHITECTURE.md` §9.1 after
-their line cites rotted twice. That is the end state for a document whose every cite
+their line cites rotted twice. That file was deleted by `#14924` as a document-shape
+pin, so the two documents now state the rule and a reader resolves the symbol. That is the end state for a document whose every cite
 names a symbol; it is NOT a mechanical substitution here, because (a) ~100 of the
 capstone bundle's cites name a LINE OF CODE rather than a binding (`"stats":
 _capture_stats_with_step_witness(...)`, a `proj.link_source_to_event(` call, a range
