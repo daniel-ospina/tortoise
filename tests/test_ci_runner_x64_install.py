@@ -7082,7 +7082,7 @@ def test_the_work_dir_mode_is_set_on_the_branch_that_actually_sets_it(tmp_path: 
 def test_status_reports_the_units_actual_User_not_the_one_a_rerun_would_request(tmp_path: Path):
     """B1's ACCEPTANCE CRITERION: `--status` prints systemd's own `User=`, never `--user`'s.
 
-    The ISSUE's step 3 is "`--status` shows the new `User=`" — the runbook's step 4 — so this line is the
+    The ISSUE's step 3 is "`--status` shows the new `User=`" (the runbook's step 4 proves it), so this line is the
     PROOF the migration happened. Re-deriving it from the requested `--user` would answer a
     different question (what the next install would set) and would stay green on a box where
     the migration never ran — with several arms red-green on nothing. Non-vacuity: replace
