@@ -90,3 +90,30 @@ CREATE INDEX IF NOT EXISTS subject_text_fts_13103
     ON public.subject
     USING gin (to_tsvector('simple',
         coalesce(name, '') || ' ' || coalesce(canonical_name, '')));
+
+-- ── ANALYZE, and it is LOAD-BEARING rather than tidiness ──────────────────
+--
+-- MEASURED on 30,003 `public.point` rows, one tenant, one query
+-- (`'zanzibari dhow nungwi'`, 1 matching row, warm connection pool):
+--
+--   | plan                                     |      time |
+--   |------------------------------------------|-----------|
+--   | no index                                 | 139.7 ms  |
+--   | index present, tables NOT analysed        | 146.8 ms  |  ⛔
+--   | index present, tables analysed            |  0.7 ms   |
+--
+-- ⇒ **the index without statistics is SLOWER THAN NO INDEX.** With stale
+-- statistics the planner costs the GIN bitmap scan at 2159 and prefers the
+-- primary-key index on `(org_id, graph_id)` — which matches every row of the
+-- tenant and filters 30,001 of them — so the read pays a sequential scan WHILE
+-- HOLDING the index it should have used. `CREATE INDEX` does not make that
+-- planner's estimate honest; `ANALYZE` does. Left to autovacuum the read is
+-- 200× slower until the first autoanalyze, which is exactly the window a fresh
+-- deployment reads in.
+--
+-- The read stays bounded either way (the leg is budget-bound and declines rather
+-- than hanging), but a 140 ms tail on a 500 ms read is a tail that eats the
+-- read. So the statistics are built here, once, with the index.
+ANALYZE public.point;
+ANALYZE public.object;
+ANALYZE public.subject;
