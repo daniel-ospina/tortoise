@@ -467,6 +467,68 @@ def test_the_drain_separates_transient_conditions_from_permanent_verdicts():
         assert ha._capture_intake_fault_is_a_condition(exc) is False, exc
 
 
+def test_the_settle_router_sends_a_5xx_to_fail_not_park(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """⛔ THE PREDICATE BEING RIGHT IS NOT THE ROUTER BEING RIGHT (#14707 merge review).
+
+    `_capture_intake_fault_is_a_condition` already said a 5xx is not a
+    condition, and the arm above pins that — which is exactly why the mis-route
+    survived: `_capture_intake_settle_sync` sent `fail` ONLY when the exception
+    carried no `status_code`, so every HTTP 5xx fell through to `park` for the
+    full `CAPTURE_INTAKE_REARM_AFTER_S` (1800 s) and `CAPTURE_INTAKE_MAX_ATTEMPTS`
+    was unreachable for the faults it exists for. Measured: reverting the router
+    to `status is None` left this file green, so the MAPPING is pinned here.
+
+    Fixed router: 5xx -> fail, a 4xx verdict about the item -> park, a condition
+    -> defer, a non-HTTP fault -> fail.
+    """
+    calls: list[str] = []
+
+    async def _fail(org, item, exc):  # noqa: ANN001 - test double
+        calls.append("fail")
+        return "failed"
+
+    async def _park(org, item, error):  # noqa: ANN001 - test double
+        calls.append("park")
+        return "parked"
+
+    async def _defer(org, item, error):  # noqa: ANN001 - test double
+        calls.append("defer")
+        return "queued"
+
+    monkeypatch.setattr(ha, "_capture_intake_fail_sync", _fail)
+    monkeypatch.setattr(ha, "_capture_intake_park_sync", _park)
+    monkeypatch.setattr(ha, "_capture_intake_defer_sync", _defer)
+
+    org = {"org_id": "org-settle"}
+    item = object()
+    cases = [
+        (ha.HTTPException(status_code=503, detail="upstream boom"), "fail"),
+        (ha.HTTPException(status_code=500, detail="upstream boom"), "fail"),
+        (ha.HTTPException(status_code=502, detail="bad gateway"), "fail"),
+        (ha.HTTPException(status_code=504, detail="gateway timeout"), "fail"),
+        (ha.HTTPException(status_code=409,
+                          detail="Session recording is disabled"), "park"),
+        (ha.HTTPException(status_code=402,
+                          detail={"code": "quota_exceeded"}), "park"),
+        (ha.HTTPException(status_code=422, detail="blank transcript"), "park"),
+        (ci.StagedBodyUnavailable("body gone"), "fail"),
+        (RuntimeError("store blew up"), "fail"),
+        (ha.HTTPException(status_code=429,
+                          detail={"code": ha._CAPTURE_CAPACITY_CODE}), "defer"),
+        (ci.IntakeStoreUnavailable("graph down"), "defer"),
+    ]
+    for exc, want in cases:
+        calls.clear()
+        state = asyncio.run(ha._capture_intake_settle_sync(org, item, exc))
+        assert calls == [want], (
+            f"{type(exc).__name__}({getattr(exc, 'status_code', '-')}) routed to "
+            f"{calls}, expected {[want]} — a 5xx that PARKS is the attempt bound "
+            f"being unreachable, which is the defect this pins")
+        assert state, "the router must return the settled state for the log line"
+
+
 def test_a_permanently_unreadable_store_does_not_leave_an_immortal_drainer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

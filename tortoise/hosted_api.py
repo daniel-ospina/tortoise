@@ -4458,6 +4458,24 @@ async def _stop_liveness(app) -> None:
     if pending:
         with suppress(Exception):
             await asyncio.gather(*pending, return_exceptions=True)
+    # ⛔ THE PER-TENANT DRAINS TOO (#14707 merge review, P2). `_capture_intake_drain`
+    # documents that its loop ends "when the drain is cancelled at shutdown", and
+    # its `CancelledError` arm re-raises "so the task ends cancelled, as the lifespan
+    # expects" — but `_CAPTURE_INTAKE_TASKS` is NOT in `_LIVENESS_TASK_ATTRS` (that
+    # tuple holds the SWEEP), and nothing else cancelled them, so both arms were
+    # inert: they described a shutdown path that did not exist. Cancelling here
+    # makes the documented contract real. A mid-item row is left `extracting` on
+    # purpose — the queue's own lease (`reclaim_stale`) returns it on the tenant's
+    # next drain, which is the drain's stated drop-free contract. The drainer set
+    # is cleared so a same-process re-entry kicks cleanly instead of being skipped
+    # for a key whose task is gone.
+    drains = list(_CAPTURE_INTAKE_TASKS)
+    for task in drains:
+        task.cancel()
+    if drains:
+        with suppress(Exception):
+            await asyncio.gather(*drains, return_exceptions=True)
+    _CAPTURE_INTAKE_DRAINERS.clear()
 
 
 def _watcher_expected_on_this_host() -> bool:
