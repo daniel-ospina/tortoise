@@ -1343,26 +1343,28 @@ class TestWritesAreReadableBack:
         second identical call is `created is True` while the edge count stays
         one). So a NO-OP passes here — this arm does not catch it, and a
         docstring saying it did was measured false in #15367's review cycle 3.
-        ⚠️ Do NOT widen that to the whole tool. For a `produces`-SHAPED call there are
-        three destinations, and only the first two hand back a `created` key:
-        (1) a scalar `to_id` + `produces` → `create_edge`, above; (2) a scalar
-        `IMPL`/`NAND` → `_create_direct_edge`, where `created = (pre[0][0] == 0)` IS a
-        genuine creation flag and a re-link answers `created=False`, `deduped=True`;
-        (3) a LIST target (`target_ids=`, or a list `to_id`) → the operator arm at any
-        count, where the relation is mapped through
-        `pack_registry.SEMANTICS_MECHANISMS` (`produces` → `IMPL`) into
-        `sdk._create_operator`, whose reply carries NO `created` key — and no `node`
-        envelope either (`id`, `is_operator`, `op_type`, `direction`,
-        `direction_basis`, `status`; the operator arm above reads
-        `out.get("node") or out` for exactly that reason).
-        ⛔ The LIST shape is not the only route to that arm: a scalar EPISTEMIC MEANING
-        (`supports`, `refutes`, …) mints a carrying operator too
-        (`sdk.link_entities`'s `_EPISTEMIC_RELATION_MEANINGS`), as does an explicit
-        `operator=true`. And this arm never reaches the SDK's other writers
-        (`wasDerivedFrom` → the derivation writer, `references` + `entity_label` → the
-        provenance writer), none of which hand back `created` either. So `produces`
-        alone does not name a writer, and `created` is meaningful on the structural
-        two only — which is the whole reason this docstring warns instead of asserting.
+        ⚠️ Do NOT widen that to the whole tool. The door picks its writer from the
+        relation AND the target shape, and only two of those writers hand back a
+        `created` key AT ALL:
+        (1) a scalar `to_id` + `produces` → the structural plain-edge writer
+        `create_edge`, above — whose `created` reports RESOLUTION, not creation;
+        (2) a scalar `IMPL`/`NAND` → `_create_direct_edge` ("OPERATOR-LESS direct
+        IMPL/NAND **epistemic** edge"), the only one here whose
+        `created = (pre[0][0] == 0)` IS a genuine CREATION flag and whose re-link
+        answers `created=False`, `deduped=True`;
+        (3) anything that mints a CARRYING OPERATOR → `sdk._create_operator`, whose
+        reply has no `created` key at all: a LIST target (`target_ids=`, or a list
+        `to_id`) at ANY count, a scalar EPISTEMIC MEANING (`supports`, `refutes`, … —
+        `sdk.link_entities`'s `_EPISTEMIC_RELATION_MEANINGS`), or an explicit
+        `operator=true`.
+        ⛔ The operator reply is the operator's own point, not an envelope —
+        `{id, is_operator, op_type, direction, direction_basis, status}` — which is why
+        the NAND arm above reads `out.get("node") or out`. And this test never reaches
+        the SDK's other writers (`wasDerivedFrom` → the derivation writer;
+        `references` + `entity_label` → the provenance writer); neither returns
+        `created` either. So `produces` alone does not name a writer, and `created` is a
+        CREATION flag on (2) alone — on (1) it reports resolution, which is the whole
+        reason this docstring warns instead of asserting.
 
         ⛔ It cannot catch a WRONGLY-DIRECTED edge: the reply's `edge` is a
         function of the tokens THIS CALL passed — the ids as given, and the door's
