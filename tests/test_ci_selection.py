@@ -16770,6 +16770,53 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
         "distinguish that state from the one it guards")
 
 
+def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
+    """#15434 review P2-2, the value half: the row's VALUE is graded, not just its existence.
+
+    The membership + presence arms for this file live in `ROWED_BY_THIS_FOLD`'s own
+    comment and the set-wide pins above; neither of those can grade the WEIGHT. That is
+    the gap this PR's review found: the row read
+    `test_mcp_surface_eval.py: 25.2` — a one-off LOCAL reading for a file **this PR
+    adds**, so no push-to-main junit sweep can have measured it (the refresher samples
+    those runs only, `#3400`/`#4348`). The reviewer re-ran the same command minutes
+    later and got **28.80 s** against the row's 25.22 s: a 14 % move, and the weight is
+    a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
+    partition on a number nobody sampled — which is exactly the mechanism
+    `test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722` above records, one
+    row over.
+
+    MEASURED: mutating the row back to `25.2` reds this arm ("carries 25.2 s, not the
+    flat `DEFAULT_FAST_WEIGHT`"), while `ci_selection.py --integrity` and all the
+    membership pins stay GREEN — `--integrity`'s coverage check is a 0.90 RATIO with
+    headroom, and none of the other arms read a value.
+
+    ⛔ THE VALUE ARM EXPIRES WITH ITS OWN PREMISE, exactly as #13722's does: "a file a
+    PR ADDS takes the flat default" holds only UNTIL the `durations` refresher has swept
+    it. A measured figure is then the correct one, so a non-default value is accepted
+    when the row states an adopted-sweep tail in the refresher's own `ci-timing
+    junit-census+top-15 <date> (run …)` shape — and nothing else is, so a note that
+    merely MENTIONS or PROMISES the refresher cannot carry a hand-picked weight.
+    """
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
+
+    name = "test_mcp_surface_eval.py"
+    real = load_manifest()["durations"]
+    assert name in real, (
+        f"#15434 put {name} in a fast surface but ships no `durations:` row, so it "
+        "packs at the flat default with nothing recording what the weight covers")
+    assert real[name] == DEFAULT_FAST_WEIGHT or _ADOPTED_SWEEP_BASIS_RE.search(
+        _durations_row_comment(name)), (
+        f"{name} carries {real[name]!r} s, not the flat `DEFAULT_FAST_WEIGHT` "
+        f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
+        "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
+        "hand-picked shard-layout input, and the packer re-packs every bin around it "
+        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "are the flat default and an adopted-sweep BASIS in the refresher's own "
+        "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
+        f"promises a future sweep is not one. The row says: "
+        f"{_durations_row_comment(name)[:160]!r}")
+
+
 def test_the_14357_pins_run_on_the_diffs_they_guard_14362():
     """#14362 review (P2): the suite's TWO surface rows must be pinned by a SELECTION.
 
