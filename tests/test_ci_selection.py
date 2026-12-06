@@ -16432,6 +16432,16 @@ ROWED_BY_THIS_FOLD = (
     # row silently (the defect `#13110`/`#13422`/`#13826`/`#14086` each shipped).
     "test_pip_constraints_gate.py",
     "test_install_cpu_torch_constraint_15284.py",
+    # #13036 surface-eval (PR #15434) — the one-table MCP surface assertion: one
+    # `CASES` line per live tool, each grading the seeded ANSWER rather than the
+    # status code. A file this lane ADDED and registered on `api` + `core` (both
+    # rows carry their own reason in the manifest), so it cannot have a
+    # `durations:` row from anywhere else; named here so the ENTRY-RULE pin sees it
+    # and a later edit cannot drop that row silently (the defect
+    # `#13110`/`#13422`/`#13826`/`#14086` each shipped). The row's value is the flat
+    # `DEFAULT_FAST_WEIGHT` — a file a PR adds cannot carry a junit reading yet
+    # (`#3400/#4348`).
+    "test_mcp_surface_eval.py",
 )
 
 
@@ -16753,6 +16763,89 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
     assert _ADOPTED_SWEEP_BASIS_RE.search(held), (
         "the adopted-sweep escape does not recognise this map's own HELD tail "
         f"({held[-120:]!r}), so a correct `kept` refresh would red this pin")
+    holed = {k: v for k, v in real.items() if k != name}
+    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
+        "dropping THIS row from the live map must name exactly this file as rowless; "
+        "if another member of the guarded set is missing a row this pin cannot "
+        "distinguish that state from the one it guards")
+
+
+def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
+    """#15434 review P2-2, the value half: the row's VALUE is graded, not just its existence.
+
+    ⛔ THE MEMBERSHIP HALF IS GRADED HERE TOO, and it has to be: the entry above is a
+    COMMENT, and a comment pins nothing. MEASURED on the review head by deleting
+    `test_mcp_surface_eval.py` from `ROWED_BY_THIS_FOLD` while KEEPING its `durations:`
+    row — every arm stayed green (`9 passed, 0 failed`), because
+    `test_every_fast_file_this_fold_rows_carries_a_durations_row` ITERATES the tuple (a
+    removed member is out of its scope) and the set-wide pins are tuple-relative. So
+    without the two asserts below, the row could be dropped again with nothing red,
+    which is precisely the P2-2 defect. Both arms therefore mirror
+    `test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722` above.
+
+    The VALUE arm covers the other half of P2-2's finding: the row read
+    `test_mcp_surface_eval.py: 25.2` — a one-off LOCAL reading for a file **this PR
+    adds**, so no push-to-main junit sweep can have measured it (the refresher samples
+    those runs only, `#3400`/`#4348`). The reviewer re-ran the same command minutes
+    later and got **28.80 s** against the row's 25.22 s: a 14 % move, and the weight is
+    a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
+    partition on a number nobody sampled.
+
+    MEASURED at this head (row mutated `2.0` → `25.2`, no other edit): SIX arms red —
+    this one plus `test_the_fast_shards_header_block_states_the_measured_emission`,
+    `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`,
+    `test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading`,
+    `test_no_durations_row_claims_the_flat_default_at_a_measured_value` and
+    `test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt` — while
+    `ci_selection.py --integrity` stays GREEN. ⛔ The six NAMES are the figure; the
+    pass/skip integers an earlier cut quoted (`6 failed, 505 passed, 1 skipped`) are
+    already stale by one skip-vs-pass split — the same run measures
+    `6 failed, 506 passed` — which is this file's own reason for not quoting counts.
+    A narrower `-k` selection shows five, which is where that cut got its `FIVE`; a
+    full-file run is the only one that sees the sixth. ⛔ THE EARLIER CUT ALSO SAID "every other
+    arm stays GREEN … no other arm reads a value", and that was true only on the
+    PRE-FIX head: there the row was outside `ROWED_BY_THIS_FOLD`, so the generic value
+    arm could not see it. The membership entry this same PR adds is what brings it into
+    that population.
+
+    ⛔ WHAT THAT MEANS FOR THE VALUE ARM: once the MEMBERSHIP half is in,
+    `test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading` already
+    grades this row's value generically (it iterates `ROWED_BY_THIS_FOLD` through
+    `_added_files_off_the_flat_default`), so the value assert below is REDUNDANT with
+    a `main`-side arm. It is kept deliberately rather than dropped: this arm states
+    the `#15434` reason for the weight at the row it is about, and the membership
+    assert above is the half that is NOT redundant — MEASURED, deleting the tuple
+    entry while keeping the `durations:` row reds exactly this arm and nothing else.
+
+    ⛔ THE VALUE ARM EXPIRES WITH ITS OWN PREMISE, exactly as #13722's does: "a file a
+    PR ADDS takes the flat default" holds only UNTIL the `durations` refresher has swept
+    it. A measured figure is then the correct one, so a non-default value is accepted
+    when the row states an adopted-sweep tail in the refresher's own `ci-timing
+    junit-census+top-15 <date> (run …)` shape — and nothing else is, so a note that
+    merely MENTIONS or PROMISES the refresher cannot carry a hand-picked weight.
+    """
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
+
+    name = "test_mcp_surface_eval.py"
+    assert name in ROWED_BY_THIS_FOLD, (
+        f"#15434 registers {name} in two fast surfaces, but it is not in "
+        "ROWED_BY_THIS_FOLD — nothing then grades its `durations:` row, so dropping it "
+        "(or re-introducing a hand-picked weight) would be silent")
+    real = load_manifest()["durations"]
+    assert name in real, (
+        f"#15434 put {name} in a fast surface but ships no `durations:` row, so it "
+        "packs at the flat default with nothing recording what the weight covers")
+    assert real[name] == DEFAULT_FAST_WEIGHT or _ADOPTED_SWEEP_BASIS_RE.search(
+        _durations_row_comment(name)), (
+        f"{name} carries {real[name]!r} s, not the flat `DEFAULT_FAST_WEIGHT` "
+        f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
+        "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
+        "hand-picked shard-layout input, and the packer re-packs every bin around it "
+        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "are the flat default and an adopted-sweep BASIS in the refresher's own "
+        "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
+        f"promises a future sweep is not one. The row says: "
+        f"{_durations_row_comment(name)[:160]!r}")
     holed = {k: v for k, v in real.items() if k != name}
     assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
         "dropping THIS row from the live map must name exactly this file as rowless; "
