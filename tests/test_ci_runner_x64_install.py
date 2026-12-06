@@ -7661,6 +7661,7 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
     """
     env = _dropin_env(tmp_path, unit_present=False)
     unit_dir = Path(env["CI_RUNNER_UNIT_DIR"])
+    bin_dir = Path(env["PATH"].split(":")[0])
     _svc_stub(Path(env["CI_RUNNER_BASE"]), unit_dir, _unit_for(), log=tmp_path / "sudo.log")
 
     r = _run("--count", "1", "--fallback", "off", env={**env, "GITHUB_ACTOR": "the-login-user"})
@@ -7705,6 +7706,20 @@ def test_the_pool_runs_as_a_dedicated_service_user_and_never_as_the_login_user(t
         f"{planned.stderr}"
     )
 
+    # ⛔ AND THE ENSURE IS IDEMPOTENT — the half a REPAIR hits. On a box where the GROUP exists but
+    # the account does not (a partial earlier run: group created, `useradd` failed; or an account
+    # removed by hand) an unconditional `groupadd` exits 9 and the install dies before anything is
+    # registered, so the repair re-run fails. `getent` answers PRESENT here and the privileged work
+    # must be `useradd` alone.
+    before = (tmp_path / "sudo.log").read_text()
+    _stub_tool(bin_dir, "getent", "exit 0")
+    again = _run("--count", "1", "--fallback", "off", env=env)
+    assert again.returncode == 0, again.stderr
+    tail = (tmp_path / "sudo.log").read_text()[len(before):]
+    assert "useradd " in tail and "groupadd" not in tail, (
+        f"an existing group must not be re-created — a second `groupadd` fails the install:\n{tail}"
+    )
+
 
 def test_a_reused_account_must_have_its_group_before_anything_is_downloaded(tmp_path: Path):
     """⛔ The REUSE branch's precondition is the GROUP, not the account's primary group (#15407 P3).
@@ -7713,9 +7728,14 @@ def test_a_reused_account_must_have_its_group_before_anything_is_downloaded(tmp_
     account's primary group. An account whose primary group is legitimately elsewhere (an
     admin-configured service account, an LDAP one) is therefore HEALTHY, and refusing it would
     block the very drop-in this change ships — a gate refusing a good box. What must be refused is
-    the account-with-no-group shape, BEFORE the download, because the chown that follows
-    `config.sh` would otherwise fail with the runner already REGISTERED (a registered runner with
-    no unit). GUARD (2): nothing was attempted. The healthy shape must still install.
+    the account-with-no-group shape, BEFORE anything privileged runs, because the chown that
+    follows `config.sh` would otherwise fail with the runner already REGISTERED (a registered runner
+    with no unit). GUARD (2): nothing was attempted. The healthy shape must still install.
+
+    ⚠️ STATED LIMIT: this fixture pre-writes `.runner`, so the download/`config.sh` branch never runs
+    here and no assertion below can WATCH it be skipped. What is measured is that NO privileged
+    action at all ran (an empty `sudo` log — a refusal placed after the chown or after `svc.sh` reds
+    it), plus the control-flow order `ensure_service_user` BEFORE the per-instance loop.
     """
     env = _dropin_env(tmp_path, unit_present=False)
     bin_dir = Path(env["PATH"].split(":")[0])
@@ -7746,8 +7766,9 @@ def test_a_reused_account_must_have_its_group_before_anything_is_downloaded(tmp_
     )
     sudo_log = tmp_path / "sudo.log"
     ran = sudo_log.read_text() if sudo_log.exists() else ""
-    assert "config.sh" not in ran and "chown" not in ran and "svc.sh" not in ran, (
-        f"the refusal must come BEFORE the download/registration/chown — sudo was asked to:\n{ran}"
+    assert ran.strip() == "", (
+        f"the refusal must come before ANY privileged action (download dir, chown, config.sh, "
+        f"svc.sh) — sudo was asked to:\n{ran}"
     )
 
     _account_exists_and_group(True)                      # the healthy shape: reuse must proceed

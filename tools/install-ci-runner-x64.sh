@@ -1851,8 +1851,8 @@ ensure_service_user() {
 }
 
 # ⛔ `need gh` BEFORE the fallback read, on the non-dry path only: `resolve_labels`' `auto` branch asks
-# `fallback_engaged` first, and `gh`'s absent command-not-found text was captured as an unreadable state — so a MISSING TOOL refused with exit 2 where the EXIT contract promises 3. A dry run keeps working with no gh (its label path short-circuits before any read).
-if [ "$DRY" != 1 ]; then need gh; fi
+# `fallback_engaged` first, and `gh`'s absent command-not-found text was captured as an unreadable state — so a MISSING TOOL refused with exit 2 where the EXIT contract promises 3. A dry run keeps working with no gh (its label path short-circuits before any read). ⛔ `need getent` is here for the same class of reason: it is the service GROUP precondition's only reader, and when it is missing the reuse branch would read "group absent" and refuse a HEALTHY box with a false premise.
+if [ "$DRY" != 1 ]; then need gh; need getent; fi
 # The account is created ONCE, before the per-instance loop (every instance runs as it, so it must exist before the first `chown`/`svc.sh install`), and a dry run creates NOTHING (B1).
 if [ "$DRY" != 1 ]; then ensure_service_user; fi
 resolve_labels
