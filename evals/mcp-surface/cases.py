@@ -1,0 +1,193 @@
+"""The MCP surface eval — one line per live tool, asserting the ANSWER, not a status.
+
+The product surface is settled at 27 tools (owner ruling 2026-09-18, `pr=4120`).
+`tests/test_mcp_surface_eval.py` drives every line here over the authenticated
+transport against the existing seeded fixture and asserts the `expect` fields;
+a tool with no line fails that suite, so a 28th tool cannot arrive unmeasured.
+
+`args` is a VALID request. `@name@` is a placeholder for a seeded value — the
+fixture's own ids, so the expectation pins the thing the seed wrote rather than
+"something came back". `expect` maps a dotted path into the answer (a list index,
+or `#` for its length) to the value the contract states.
+
+`why` says what the line proves. Where a tool's contract is genuinely narrower
+than a happy path, the `why` says which arm this is and why the others are not
+reachable on a fresh graph (see `ARM_GAPS` in `tests/test_13036_capstone_v2.py`).
+"""
+
+CASES = [
+    {
+        "tool": "tortoise_approve_merge",
+        "args": {"candidate_id": "@claim@", "action": "reject"},
+        "expect": {"error": "Point '@claim@' is not a dedup/temporal candidate"},
+        "why": "a non-candidate must be REFUSED by name — the success arm needs an ambiguity pair the seed cannot mint (ARM_GAPS).",
+    },
+    {
+        "tool": "tortoise_poll_events",
+        "args": {"limit": 3},
+        "expect": {"events.0.seq": 1, "events.0.type": "PointAdded"},
+        "why": "the cursor stream starts at the seed's first write, and each event carries a sequence and a type.",
+    },
+    {
+        "tool": "tortoise_graph_set_recording",
+        "args": {"recording": True},
+        "expect": {"recording": True},
+        "why": "the override is stored and echoed — reading it back, not merely accepting the call.",
+    },
+    {
+        "tool": "tortoise_get_entity",
+        "args": {"id": "@claim@"},
+        "expect": {"id": "@claim@", "pointKind": "statement"},
+        "why": "the seeded claim is returned BY IDENTITY, with the kind it was written as.",
+    },
+    {
+        "tool": "tortoise_create_entity",
+        "args": {
+            "type": "point",
+            "name": "A surface-eval point",
+            "props": {"statement": "The surface eval wrote this statement."},
+        },
+        "expect": {
+            "node.statement": "The surface eval wrote this statement.",
+            "node.pointKind": "statement",
+        },
+        "why": "the write path applies the props it was handed, not a default or an empty node.",
+    },
+    {
+        "tool": "tortoise_delete_knowledge",
+        "args": {"id": "@claim2@"},
+        "expect": {"found": True, "deleted": False, "kind": "Point"},
+        "why": "the first call is a PREVIEW: it finds the node and destroys nothing until the token is returned.",
+    },
+    {
+        "tool": "tortoise_get_historical_knowledge",
+        "args": {"point_id": "@calibrated@", "at_date": "2030-01-01"},
+        "expect": {"found": True, "status": "found", "valid_point.id": "@calibrated@"},
+        "why": "a live point resolves to ITSELF as the valid point at a future date, through the chain walk.",
+    },
+    {
+        "tool": "tortoise_link_entities",
+        "args": {"relation": "IMPL", "from_id": "@claim@", "to_id": "@object@"},
+        "expect": {"created": True, "direct_edge": "IMPL", "from": "@claim@", "to": "@object@"},
+        "why": "the edge is created between the two endpoints ASKED FOR, under the relation asked for.",
+    },
+    {
+        "tool": "tortoise_graph_overview",
+        "args": {"section": "structure_check"},
+        "expect": {"0.type": "orphan_use_case", "0.id": "@use_case@"},
+        "why": "the chain validator reports the seeded orphan by RULE — an empty list would mean it never ran.",
+    },
+    {
+        "tool": "tortoise_search_knowledge",
+        "args": {"query": "orphaned capstone useCase", "mode": "hybrid"},
+        "expect": {"0.content": "An orphaned capstone useCase, seeded so the chain validator has something to report.", "0.point_kind": "useCase"},
+        "why": "the best hit for a distinguishing query is the seeded node it describes, not merely a non-empty list.",
+    },
+    {
+        "tool": "tortoise_list_knowledge",
+        "args": {"kind": "source"},
+        "expect": {"0.url": "@source@", "0.sourceKind": "web"},
+        "why": "the source collection returns the seeded source with its kind — the query kept its WHERE.",
+    },
+    {
+        "tool": "tortoise_check_confidence",
+        "args": {"topic": "@topic@"},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3."},
+        "why": "a topic resolves as an ENTITY and walks `aboutObject` to the seeded decision.",
+    },
+    {
+        "tool": "tortoise_explore_connections",
+        "args": {"node_id": "@claim@", "hops": 1},
+        "expect": {"entity.id": "@claim@", "connected.operators.0.op_type": "IMPL"},
+        "why": "the BFS starts at the requested node and walks the seeded IMPL operator off it.",
+    },
+    {
+        "tool": "tortoise_review_link_candidates",
+        "args": {"kind": "connections"},
+        "expect": {"add.0.similarity": 1.0, "prune": []},
+        "why": "the engineered unconnected pair is proposed at full similarity; the connected pair is skipped (`prune` empty).",
+    },
+    {
+        "tool": "tortoise_update_knowledge",
+        "args": {"id": "@claim@", "props": {"statement": "The surface eval rewrote this statement."}},
+        "expect": {"id": "@claim@", "statement": "The surface eval rewrote this statement."},
+        "why": "the revise verb applies the new field and answers with the node it changed.",
+    },
+    {
+        "tool": "tortoise_supersede_knowledge",
+        "args": {"old_id": "@claim2@", "new_id": "@review_pair.0@"},
+        "expect": {"invalidated": True, "corrected_by": "@review_pair.0@"},
+        "why": "the old node is invalidated and points at the successor ASKED FOR, not an arbitrary one.",
+    },
+    {
+        "tool": "tortoise_adjust_relationship",
+        "args": {"id": "@operator@", "reason": "surface eval", "strength": 0.25},
+        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.25, "pointKind": "statement"},
+        "why": "the mitigation arm files a MITIGATION node carrying the stated reason and strength.",
+    },
+    {
+        "tool": "tortoise_refresh_confidence",
+        "args": {"scope": "dirty"},
+        "expect": {"error.code": -32004},
+        "why": "the refresh family is served by the hosted REST / stdio lane — the tenant door must REFUSE it, not answer.",
+    },
+    {
+        "tool": "tortoise_write_question",
+        "args": {"options": ["JSON", "YAML"], "evidence": ["JSON is already parsed here"], "choice": 0},
+        "expect": {"option_ids.#": 2, "evidence_ids.#": 1},
+        "why": "one option Point per option and one per evidence statement — the counts are the contract.",
+    },
+    {
+        "tool": "tortoise_record_decision",
+        "args": {
+            "approver_id": "@subject@",
+            "artifact_id": "@object@",
+            "point_ids": ["@claim@"],
+            "decision_content": "The surface eval approved this.",
+        },
+        "expect": {"impl_operator_ids.#": 1},
+        "why": "one `approvedBy` IMPL edge per covered claim — the fan-out is what the approval IS.",
+    },
+    {
+        "tool": "tortoise_manage_sources",
+        "args": {"action": "list"},
+        "expect": {"sources.github_issues.enabled": True, "sources.agent_sessions.scope": "source"},
+        "why": "the configured source set is returned with its enablement, not an empty envelope.",
+    },
+    {
+        "tool": "tortoise_register_source",
+        "args": {"url": "https://surface-eval.test/a", "sourceKind": "web"},
+        "expect": {"id": "https://surface-eval.test/a", "url": "https://surface-eval.test/a", "sourceKind": "web"},
+        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint.",
+    },
+    {
+        "tool": "tortoise_manage_source_trust",
+        "args": {"url": "@source@", "tier": "T1"},
+        "expect": {"url": "@source@", "credibilityTier": "T1"},
+        "why": "the tier is set on the source named by url and read back in the answer.",
+    },
+    {
+        "tool": "tortoise_index_sources_from_directory",
+        "args": {"directory": "/tmp"},
+        "expect": {"error.code": -32004},
+        "why": "a HOST filesystem walk is excluded from the tenant door by design — the refusal IS the contract.",
+    },
+    {
+        "tool": "tortoise_mine_knowledge_from_session",
+        "args": {"items": [{"wing": "surface", "room": "eval", "content": "A mined surface-eval fact."}]},
+        "expect": {"filed": 1, "duplicates": 0},
+        "why": "the item is filed ONCE — a re-send reporting a duplicate is the only other correct answer.",
+    },
+    {
+        "tool": "tortoise_mine_knowledge_from_directory",
+        "args": {"directory": "/tmp"},
+        "expect": {"error.code": -32004},
+        "why": "same HOST filesystem walk as indexing — the tenant door refuses it, and the refusal is asserted by code.",
+    },
+    {
+        "tool": "tortoise_check_connection",
+        "args": {},
+        "expect": {"connected": True, "graph.namespace": "@org@"},
+        "why": "the credential resolves to the tenant graph the fixture provisioned — the namespace, not just `connected`.",
+    },
+]
