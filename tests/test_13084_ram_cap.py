@@ -981,9 +981,12 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 # The gap: the BYTES arm is reachable only because `quota.enforce_org_limit`
 # calls `enforce_allowances` before the count, so a seam that is still CALLED
 # but no longer binds — an early return, a `truth_carried` arm that serves, a
-# reorder, a door routed around it — leaves every guard above satisfied while
-# the storage cap stops refusing. The pin below is what observes the STORAGE
-# dimension refusing at the door itself.
+# reorder — leaves every guard above satisfied while the storage cap stops
+# refusing. A door ROUTED AROUND the seam is a different shape and is caught
+# already (#8906's tests red on a door that stops refusing); the exception is
+# `ingest_graph_bundle`, the one door #8906 does not drive — see SCOPE below.
+# The pin below is what observes the STORAGE dimension refusing at the door
+# itself.
 #
 # SCOPE, stated rather than implied: the three doors below are the ones this
 # fixture can drive. The FOURTH restored door, `ingest_graph_bundle`
