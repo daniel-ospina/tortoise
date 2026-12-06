@@ -51,7 +51,9 @@ layer holds (Subject +0, Object +1, no duplicate names) and the relation leg wri
 re-ingestion (15 → 10) while still minting 4 edges pass 1 never wrote — 18 distinct edges across the two
 passes against pass 1's 14 — but the Point layer grows 162 → 299 (+137, +85%), **22 of the 54** newly minted pass-2 Points
 re-state a pass-1 Point at the 0.8 band (40.7 % — and the other **9** of the 63 rows are not new at all: they
-resolved to the existing pass-1 node and minted nothing), every event-kind Point is minted twice (40 → 80), no
+resolved to the existing pass-1 node and minted nothing), the graph's event-kind Point count doubles (40 → 80 —
+that a given sentence's event is re-minted is an **inference from the doubling, not a per-Point match**; D8 says
+why the artifact cannot count it), no
 decision is minted as a decision-kind entity, and two of the six orphans and the single unsupported relation
 are names the extractor coined rather than words the business used.**
 
@@ -130,8 +132,12 @@ Three mechanisms, each measured in this run:
    `remeasure-0187bd5791/`: `stats.search_queries` is **exactly 15 in all 12 captures** — the `max_queries`
    ceiling — and the legs are iterated `object → event → point`, so the dedup leg only ever gets the
    remainder.
-3. **Event-kind Points re-mint in lockstep.** `points_by_kind.event` **40 → 80**, exactly double. A re-reading
-   of the same sentence mints the same event again; that is the cleanest single witness of the defect.
+3. **Event-kind Points double.** `points_by_kind.event` **40 → 80**, exactly double — that is **measured**. ⛔ That
+   a *given sentence's* event is re-minted is an **inference from the count doubling, not a per-Point match**:
+   `tests.T1.rule` states in the artifact's own words that "an event-kind Point re-minted for an already-stated
+   sentence CANNOT be counted from this artifact, and this rule does not claim to count it", and D2 (the typed
+   full scan does not enumerate Events, `unresolved.event` 25 of 25) means no match can be checked through the
+   doors either. The doubling is the witness; the per-Point claim is not.
 
 ⛔ **D8 still stands, unreconciled:** the receipt's `stats.points` sums to **65** (pass 1) and **58** (pass 2),
 the receipt's `points[]` rows number **63** (pass 2), and the graph's taxonomy delta is **137** with
@@ -188,8 +194,10 @@ Three of four legs pass (flat distribution non-degenerate, documents 6/6, roles 
 The **decision leg fails**: `decisions_stated: 3`, `decision_point_kinds: ["statement"]`,
 `decision_entities: []`. The corpus says *"Decision: we choose ColdPath Logistics as our delivery partner"* and *"Decision: we revert to
 NordicFreight as our delivery partner and we stop using ColdPath Logistics"* — both land as `statement`
-Points, and no `core:decision` node exists anywhere in the graph. `entity_kinds_seen` is 8 kinds and
-`core:decision` is not one of them.
+Points, and no `core:decision` node exists among the **24** entities the typed full
+scan resolves (`readback.json → population_coverage.resolved`, `14` Object + `10` Subject),
+nor in `entity_kinds_seen` (8 kinds; `core:decision` is not one of them). ⛔ The Events are outside that
+population (D2), so this is a statement about the resolved entity layer, not about every node in the graph.
 
 **Classification: wrong kind / missing producer for the decision entity** — the decision is narrated, not
 structured. This is not a regression of one commit: across the **five** committed samples T4 reads
@@ -203,7 +211,7 @@ appears or does not.
 ## 7. T5 — 24 supported, 1 flagged, and that one is stated in the text
 
 Sampling rule: every relation either pass's write receipt says it wrote — 15 + 10 rows, **18 distinct edges**
-(the last three lines of §3's table derive the same population). Tiers: **14 verbatim**
+(the last two rows of §3's table derive the same population). Tiers: **14 verbatim**
 (both endpoint names in one document), **10 paraphrase** (an endpoint is the extractor's own re-wording at
 ≥ 0.6), **1 `none`**.
 
@@ -276,10 +284,17 @@ drops" would read as no operator loss at all. This report does not measure their
   their predicate's wording in a co-stated document.
 - **D7 — "one thing, two sources" cannot be asked.** The `sources` door answers per-Source point counts, not
   point→Source links. T2's second target is therefore ungraded, not passed.
-- **D8 — four Point totals for one window** (§3). Unreconciled.
+- **D8 — four Point totals for one window** (§3). Unreconciled. It is also why no section claims a **per-Point**
+  event re-mint: the graph's `pointkinds` count is visible, the event-kind Points themselves are not (§3.3).
+- **D9 — T3 grades ENTITIES, so the orphan share of POINTS is unmeasured.** 299 Points end up in a graph whose
+  typed full scan resolves **24** entities, and T3's population is the 24 (`t1-t5-score.json →
+  tests.T3.population.note`). ⛔ That note cross-references "REPORT §8" for this gap, and §8 is the hold/veto
+  mechanism — the gap list is here, §9 — so the pointer is stale, recorded rather than silently patched in the
+  artifact. The Point layer is where T1 fails worst, so this is the largest unmeasured axis in the bundle, not
+  a footnote.
 - **NEW · the decision has no door.** Nothing in `graph_overview` / `search_knowledge` / `get_entity` /
   `explore_connections` answers *"what was decided, and why"* for a decision that is not a `core:decision`
-  entity — which is every decision in this graph. The decision sentences are findable as text and carry no
+  entity — which is every decision this run found. The decision sentences are findable as text and carry no
   structure. Recorded as a gap; ⛔ not filed as a new issue (this issue's own instruction).
 
 ## 10. What this does NOT establish
