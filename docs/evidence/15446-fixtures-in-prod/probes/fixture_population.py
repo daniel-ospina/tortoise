@@ -36,8 +36,37 @@ USAGE
     uv run python docs/evidence/15446-fixtures-in-prod/probes/fixture_population.py \
         --out docs/evidence/15446-fixtures-in-prod/population-before.json
 
-Exit codes: 0 = a census was produced · 2 = the record or the graph could not be
-read (the two are separate verdicts and the JSON keeps them apart).
+⛔ THE AFTER-CENSUS MUST NAME ITS POPULATION, OR IT MEASURES NOTHING. The graph
+is where the BEFORE population comes from (one `session:<id>` Source per
+fixture), and retirement is what EMPTIES that graph — so an after-census that
+derives its id list from the graph again probes **zero** ids and reports every
+record column as `0` by arithmetic rather than by measurement (#15446 review,
+P1). `--ids-from <earlier census>` closes that: the after-run probes the ids the
+BEFORE census named, whether or not their Sources still exist.
+
+    uv run python .../fixture_population.py \
+        --ids-from docs/evidence/15446-fixtures-in-prod/population-before.json \
+        --out docs/evidence/15446-fixtures-in-prod/population-after.json
+
+PROBES
+
+    uv run python .../fixture_population.py \
+        --ids-from docs/evidence/15446-fixtures-in-prod/population-before.json \
+        --verify-retirement docs/evidence/15446-fixtures-in-prod/retirement.json \
+        --out docs/evidence/15446-fixtures-in-prod/population-after.json
+
+`--verify-retirement` re-reads every operator and entity stub the retirement
+report names, so the evidence table's operator/stub after-cells are READINGS
+instead of inferences (#15446 review, P1). It carries a positive control: an id
+from this same run that the record answered `present`. If the control does not
+resolve, the read door is not working and the verification is reported as
+UNVERIFIABLE (exit 2) rather than as "everything was removed" — an absent node
+and a door that cannot answer must never read the same (§7952).
+
+Exit codes: 0 = a census was produced and every probed id ANSWERED (200 present
+/ 404 gone — both are answers) · 2 = the record or the graph could not be read,
+or some id answered with a status that is neither (auth/5xx `unreadable`, which
+is NOT an absence — #7952), or the retirement verification had no working control.
 """
 from __future__ import annotations
 
@@ -72,13 +101,78 @@ def _key() -> str:
     return k
 
 
-def _get(path: str, key: str) -> dict:
+def _try_get(path: str, key: str) -> tuple[int, dict, str | None]:
+    """GET one path, returning `(status, payload, error)` — and NEVER exiting.
+
+    ⛔ The status is returned rather than collapsed (#15446 review, P2): the
+    per-id loop used to turn *every* non-2xx into `absent`, so a 401/403/500/504
+    was indistinguishable from a row that is genuinely gone — the
+    conflate-`could-not-ask`-with-`gone` shape #7952 forbids, in the census that
+    decides what "retired" means. Only 404 is an absence; everything else is
+    `unreadable`, and it keeps its status.
+    """
     req = urllib.request.Request(f"{API}{path}", headers={"Authorization": f"Bearer {key}"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 — fixed https origin
-            return json.loads(r.read().decode())
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read().decode() or "{}"), None
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"fixture_population: GET {path} -> HTTP {e.code}") from e
+        return e.code, {}, (e.read().decode()[:300] or f"HTTP {e.code}")
+    except Exception as e:
+        return 0, {}, f"{type(e).__name__}: {e}"
+
+
+def _get(path: str, key: str) -> dict:
+    """Strict GET for the window read: a failed enumeration is a verdict, not a row."""
+    status, payload, err = _try_get(path, key)
+    if status != 200:
+        # `SystemExit(<str>)` exits **1**; these files document 2 for a door that
+        # could not be read, so the code is raised explicitly.
+        print(f"fixture_population: GET {path} -> HTTP {status} {err or ''}".strip(),
+              file=sys.stderr)
+        raise SystemExit(2)
+    return payload
+
+
+def _rpc(name: str, arguments: dict, key: str):
+    """One READ-ONLY MCP tool call, returning the parsed tool payload.
+
+    ⛔ Read verbs only — this probe holds no delete path on purpose (the driver is
+    `retire_fixtures.py`). The surface is reached over the same HTTP endpoint the
+    MCP server serves, so the probe needs no MCP client dependency.
+    """
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": arguments}}).encode()
+    req = urllib.request.Request(
+        f"{API}/mcp/", data=body,
+        headers={"Authorization": f"Bearer {key}",
+                 "Content-Type": "application/json",
+                 "Accept": "application/json, text/event-stream"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        raw = r.read().decode()
+    payload = json.loads(raw.split("data: ", 1)[1]) if raw.startswith("event: ") else json.loads(raw)
+    if "error" in payload:
+        print(f"fixture_population: MCP {name} -> {payload['error']}", file=sys.stderr)
+        raise SystemExit(2)
+    return json.loads(payload["result"]["content"][0]["text"])
+
+
+def _ids_from_census(path: str) -> list[str]:
+    """The ids an earlier census named — the AFTER population, independent of the graph.
+
+    Every id the before-census recorded is included (probed rows, the graph's
+    Source list), so an id whose Source has since been retired is still asked
+    about in the record. That is what makes a `0` a reading instead of a
+    subtraction from an empty set.
+    """
+    with open(path) as f:
+        prior = json.load(f)
+    rec = prior.get("record") or {}
+    ids = {row["id"] for row in rec.get("per_id") or [] if row.get("id")}
+    ids.update(rec.get("fixture_session_ids") or [])
+    for row in (prior.get("graph") or {}).get("fixture_sources") or []:
+        if row.get("session_id"):
+            ids.add(row["session_id"])
+    return sorted(ids)
 
 
 def _classify(session: dict) -> list[str]:
@@ -100,8 +194,16 @@ def _classify(session: dict) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="write the census JSON here")
+    ap.add_argument("--ids-from", default=None, metavar="CENSUS.json",
+                    help="also probe every id this earlier census named, INDEPENDENTLY of "
+                         "the graph — the after-census needs it, because retirement empties "
+                         "the graph the population would otherwise be read from")
+    ap.add_argument("--verify-retirement", default=None, metavar="retirement.json",
+                    help="re-read every operator and entity stub that retirement report names, "
+                         "so the after-values are readings rather than inferences")
     args = ap.parse_args()
     key = _key()
+    ids_from = _ids_from_census(args.ids_from) if args.ids_from else []
 
     # ── the RECORD, row window ────────────────────────────────────────────
     # `GET /v1/sessions` is capped at 50 rows and exposes NO pagination
@@ -137,12 +239,12 @@ def main() -> int:
             headers={"Authorization": f"Bearer {key}",
                      "Content-Type": "application/json",
                      "Accept": "application/json, text/event-stream"})
-        with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=120) as r:
             raw = r.read().decode()
         payload = json.loads(raw.split("data: ", 1)[1]) if raw.startswith("event: ") else json.loads(raw)
         inner = payload["result"]["content"][0]["text"]
         sources = json.loads(inner)
-    except Exception as e:  # noqa: BLE001 — a graph read that failed is a verdict, not a crash
+    except Exception as e:
         graph_error = f"{type(e).__name__}: {e}"
 
     graph_rows = []
@@ -159,16 +261,24 @@ def main() -> int:
     # time. A 404 here means the row is genuinely GONE from the record (the
     # retirement path already ran, or a partial delete), which is exactly the
     # reading a re-run must be able to tell apart from "not in the window".
+    graph_ids = {r["session_id"] for r in graph_rows}
+    probed_ids = sorted(graph_ids | set(ids_from))
     record_rows = []
-    for row in sorted(graph_rows, key=lambda r: r["session_id"]):
-        sid = row["session_id"]
-        try:
-            d = _get(f"/v1/sessions/{sid}", key)
-        except SystemExit:
-            record_rows.append({"id": sid, "record": "absent"})
+    for sid in probed_ids:
+        status, d, err = _try_get(f"/v1/sessions/{sid}", key)
+        from_ = "both" if sid in graph_ids and sid in ids_from else (
+            "graph" if sid in graph_ids else "ids-from")
+        if status == 404:
+            record_rows.append({"id": sid, "record": "absent", "http_status": 404, "from": from_})
+            continue
+        if status != 200:
+            # A door that could not answer is NOT an absence (#7952): keep the
+            # status so a 401 is readable as "we could not ask", not as "gone".
+            record_rows.append({"id": sid, "record": "unreadable", "http_status": status,
+                                "error": err, "from": from_})
             continue
         record_rows.append({
-            "id": sid, "record": "present",
+            "id": sid, "record": "present", "http_status": status, "from": from_,
             "created_at": d.get("created_at"),
             "turns": d.get("turns"), "extracted": d.get("extracted"),
             "machine_id": d.get("machine_id"), "harness": d.get("harness"),
@@ -190,9 +300,12 @@ def main() -> int:
             "rows_in_window": len(listed),
             "fixture_rows_in_window": window_rows,
             "per_id": record_rows,
-            "fixture_session_ids": sorted(r["session_id"] for r in graph_rows),
+            "fixture_session_ids": sorted(graph_ids),
+            "probed_ids": probed_ids,
+            "ids_from": args.ids_from,
             "present_in_record": sum(1 for r in record_rows if r.get("record") == "present"),
             "absent_from_record": sum(1 for r in record_rows if r.get("record") == "absent"),
+            "unreadable_in_record": sum(1 for r in record_rows if r.get("record") == "unreadable"),
             "fixture_turns": sum(r.get("turns") or 0 for r in record_rows),
             "fixture_extracted_points": sum(r.get("extracted") or 0 for r in record_rows),
         },
@@ -204,12 +317,67 @@ def main() -> int:
             "fixture_points": sum(r["points"] or 0 for r in graph_rows),
         },
     }
-    census["in_record_not_in_graph"] = sorted(
-        set(census["record"]["fixture_session_ids"])
-        - {r["session_id"] for r in graph_rows})
-    census["in_graph_not_in_record"] = sorted(
-        {r["session_id"] for r in graph_rows}
-        - {r["id"] for r in record_rows if r.get("record") == "present"})
+    # ⛔ `in_record_not_in_graph` used to subtract the graph's own id set from
+    # itself, so it was empty by construction and could never flag the one row
+    # this evidence file is about (#15446 review, P2). It is now computed from
+    # the RECORD side — the ids that answered present — against the graph.
+    graph_ids_now = {r["session_id"] for r in graph_rows}
+    present_ids = {r["id"] for r in record_rows if r.get("record") == "present"}
+    census["in_record_not_in_graph"] = sorted(present_ids - graph_ids_now)
+    census["in_graph_not_in_record"] = sorted(graph_ids_now - present_ids)
+
+    # ── the RETIREMENT's own claims, re-read ──────────────────────────────
+    # ⛔ `retirement.json` records what each delete RETURNED, which is not the
+    # same as what survives (#15446 review, P1): the table's "operators 8 -> 0"
+    # and "stubs 8 -> 0" had no after-census behind them, and the JSON itself
+    # said 6 removed / 2 KEPT. Re-read every id the report names, with a control.
+    verification = None
+    verify_failed = False
+    if args.verify_retirement:
+        with open(args.verify_retirement) as f:
+            rep = json.load(f)
+        control_id = next((r["id"] for r in record_rows if r.get("record") == "present"), None)
+        control_resolved = False
+        if control_id:
+            ctrl = _rpc("tortoise_explore_connections",
+                        {"node_id": control_id, "hops": 1}, key)
+            control_resolved = bool((ctrl or {}).get("entity"))
+
+        def _reread(ids: list[tuple[str, str]]) -> list[dict]:
+            rows = []
+            for nid, label in ids:
+                conn = _rpc("tortoise_explore_connections", {"node_id": nid, "hops": 1}, key)
+                entity = (conn or {}).get("entity") or {}
+                connected = (conn or {}).get("connected") or {}
+                rows.append({
+                    "id": nid, "label": label,
+                    "resolves": bool(entity),
+                    "attached": sum(len(connected.get(b) or []) for b in connected),
+                })
+            return rows
+
+        ops = _reread([(o["id"], "operator") for o in rep.get("operators") or [] if o.get("id")])
+        removed = _reread([(o["id"], o.get("label") or "stub")
+                           for o in rep.get("entity_stubs_removed") or [] if o.get("id")])
+        kept = _reread([(o["id"], o.get("label") or "stub")
+                        for o in rep.get("entity_stubs_kept") or [] if o.get("id")])
+        verification = {
+            "source": args.verify_retirement,
+            "control": {"id": control_id, "resolved": control_resolved},
+            "operators": ops, "entity_stubs_removed": removed, "entity_stubs_kept": kept,
+            "operators_named": len(ops),
+            "operators_resolving": sum(1 for r in ops if r["resolves"]),
+            "stubs_removed_named": len(removed),
+            "stubs_removed_resolving": sum(1 for r in removed if r["resolves"]),
+            "stubs_kept_named": len(kept),
+            "stubs_kept_resolving": sum(1 for r in kept if r["resolves"]),
+            "verifiable": control_resolved,
+        }
+        # A control that does not resolve means the door cannot answer, so every
+        # "does not resolve" below is UNVERIFIABLE rather than evidence of removal.
+        verify_failed = not control_resolved
+
+    census["retirement_verification"] = verification
 
     text = json.dumps(census, indent=1, sort_keys=False)
     if args.out:
@@ -221,10 +389,13 @@ def main() -> int:
     r_ = census["record"]
     g_ = census["graph"]
     print(f"fixture_population: graph={g_['fixture_source_count']} sources / {g_['fixture_points']} points; "
-          f"record={r_['present_in_record']} present / {r_['absent_from_record']} absent "
+          f"record={r_['present_in_record']} present / {r_['absent_from_record']} absent / "
+          f"{r_['unreadable_in_record']} unreadable of {len(r_['probed_ids'])} probed "
           f"({r_['fixture_turns']} turns / {r_['fixture_extracted_points']} extracted points)",
           file=sys.stderr)
-    return 0 if g_["read_ok"] else 2
+    # An `unreadable` id is a door that did not answer, never a zero: it must not
+    # be able to exit 0 and read as a clean census (#7952).
+    return 0 if (g_["read_ok"] and not r_["unreadable_in_record"] and not verify_failed) else 2
 
 
 if __name__ == "__main__":

@@ -38,8 +38,9 @@ USAGE
     uv run python docs/evidence/15446-fixtures-in-prod/probes/retire_fixtures.py \
         --population docs/evidence/15446-fixtures-in-prod/population-before.json --apply
 
-Exit codes: 0 = dry run (nothing written) or every retirement confirmed · 1 = a
-retirement was refused/failed (the JSON names which) · 2 = input/environment.
+Exit codes: 0 = dry run (nothing written) or every retirement CONFIRMED · 1 = a
+retirement was refused, failed, or is UNCONFIRMED (a non-2xx the report does not
+name as an outcome — #15446 review, P2: the 504 run exited 0) · 2 = input/environment.
 """
 from __future__ import annotations
 
@@ -68,7 +69,7 @@ def _rpc(name: str, args: dict, key: str):
         f"{API}/mcp/", data=body,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  "Accept": "application/json, text/event-stream"})
-    with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 — fixed https origin
+    with urllib.request.urlopen(req, timeout=120) as r:
         raw = r.read().decode()
     payload = json.loads(raw.split("data: ", 1)[1]) if raw.startswith("event: ") else json.loads(raw)
     if "error" in payload:
@@ -81,10 +82,46 @@ def _delete_http(path: str, key: str) -> tuple[int, dict]:
     req = urllib.request.Request(f"{API}{path}", method="DELETE",
                                  headers={"Authorization": f"Bearer {key}"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
         return e.code, {"detail": e.read().decode()[:300]}
+    except Exception as e:
+        return 0, {"detail": f"{type(e).__name__}: {e}"}
+
+
+#: The statuses that mean "the server did not finish deciding" — `0` is a
+#: transport failure and 5xx is the server's own wait budget expiring. A 504 on
+#: this verb explicitly promises *"the work may still complete on the server"*,
+#: so it is the one status a retry must be journalled for rather than reported.
+RETRY_STATUSES = {0, 502, 503, 504}
+
+
+def _retire_session(sid: str, key: str) -> dict:
+    """DELETE one session, journalling a retry of the status that may have applied.
+
+    ⛔ The evidence file used to SAY "the retry returned 404, i.e. it applied"
+    while neither this script nor the committed JSON contained a retry (#15446
+    review, P1). Both responses are now recorded, and `404` on the retry is named
+    for what it is — `applied_gone`, a confirmed outcome — instead of being
+    folded into a bare status nobody re-reads.
+    """
+    attempts = []
+    status, body = _delete_http(f"/v1/sessions/{sid}", key)
+    attempts.append({"status": status, "body": body})
+    if status in RETRY_STATUSES:
+        retry_status, retry_body = _delete_http(f"/v1/sessions/{sid}", key)
+        attempts.append({"status": retry_status, "body": retry_body})
+    row = {"id": sid, "attempts": attempts, "status": attempts[-1]["status"]}
+    if 200 <= row["status"] < 300:
+        row["outcome"] = "deleted"
+    elif row["status"] == 404 and len(attempts) > 1:
+        row["outcome"] = "applied_gone"  # the retry found it already gone
+    else:
+        row["outcome"] = "unconfirmed"
+        row["error"] = (f"DELETE {sid} -> HTTP {row['status']} unconfirmed after "
+                        f"{len(attempts)} attempt(s)")
+    return row
 
 
 def _explore(pid: str, key: str) -> dict:
@@ -99,7 +136,8 @@ def main() -> int:
                     help="actually retire; default is a dry run that writes nothing")
     args = ap.parse_args()
     key = _key()
-    pop = json.load(open(args.population))
+    with open(args.population) as f:
+        pop = json.load(f)
 
     sessions = []
     for row in pop["record"]["per_id"]:
@@ -113,7 +151,7 @@ def main() -> int:
         for pid in s["points"]:
             try:
                 conn = _explore(pid, key).get("connected") or {}
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 print(f"retire_fixtures: explore {pid} failed: {e}", file=sys.stderr)
                 continue
             for op in conn.get("operators") or []:
@@ -148,15 +186,14 @@ def main() -> int:
                         _rpc("tortoise_delete_knowledge", {"id": pid, "confirmation": tok}, key)
                     report["sessions"].append({"id": s["id"], "record_absent": True,
                                                "deleted_point": pid})
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     report["sessions"].append({"id": s["id"], "record_absent": True,
                                                "error": f"{type(e).__name__}: {e}"})
             continue
         if not args.apply:
             report["sessions"].append({"id": s["id"], "would_delete": True})
             continue
-        status, body = _delete_http(f"/v1/sessions/{s['id']}", key)
-        report["sessions"].append({"id": s["id"], "status": status, "body": body})
+        report["sessions"].append(_retire_session(s["id"], key))
 
     # ── 2) operators minted between fixture Points ────────────────────────
     for oid, touched in sorted(operators.items()):
@@ -169,14 +206,14 @@ def main() -> int:
             res = _rpc("tortoise_delete_knowledge", {"id": oid, "confirmation": tok}, key) if tok else pre
             report["operators"].append({"id": oid, "deleted": True,
                                         "result": str(res)[:200]})
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             report["operators"].append({"id": oid, "error": f"{type(e).__name__}: {e}"})
 
     # ── 3) entity stubs: only the ones nothing is attached to any more ────
     for nid, label in sorted(entity_stubs.items()):
         try:
             conn = _explore(nid, key).get("connected") or {}
-        except Exception:  # noqa: BLE001
+        except Exception:
             conn = {}
         still = sum(len(conn.get(b) or []) for b in
                     ("points", "operators", "documents", "objects", "subjects"))
@@ -195,7 +232,7 @@ def main() -> int:
                 _rpc("tortoise_delete_knowledge", {"id": nid, "confirmation": tok}, key)
             report["entity_stubs_removed"].append({"id": nid, "label": label,
                                                   "deleted": True})
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             report["entity_stubs_removed"].append({"id": nid, "label": label,
                                                   "error": f"{type(e).__name__}: {e}"})
 
@@ -212,7 +249,8 @@ def main() -> int:
           f"stubs_kept={len(report['entity_stubs_kept'])} "
           f"(apply={args.apply})", file=sys.stderr)
     failed = [r for group in ("sessions", "operators", "entity_stubs_removed")
-              for r in report[group] if r.get("error")]
+              for r in report[group]
+              if r.get("error") or r.get("outcome") == "unconfirmed"]
     return 0 if (not args.apply or not failed) else 1
 
 

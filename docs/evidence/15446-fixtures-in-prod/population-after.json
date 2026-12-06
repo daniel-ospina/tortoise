@@ -1,6 +1,6 @@
 {
  "api": "https://api.premiselabs.co",
- "measured_at_utc": "2026-12-06T17:19:25.502761+00:00",
+ "measured_at_utc": "2026-12-06T20:45:23.318631+00:00",
  "prefixes_checked": [
   "det-",
   "ctrl-",
@@ -16,11 +16,183 @@
  "record": {
   "rows_in_window": 50,
   "fixture_rows_in_window": [],
-  "per_id": [],
+  "per_id": [
+   {
+    "id": "ctrl-Datadog-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Datadog-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Kubernetes-a-1796573569",
+    "record": "present",
+    "http_status": 200,
+    "from": "ids-from",
+    "created_at": "2026-12-06T16:15:40.787879+00:00",
+    "turns": 2,
+    "extracted": 0,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Kubernetes, the default pod restart policy is Always."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Kubernetes-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-PostgreSQL-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-PostgreSQL-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Sentry-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Sentry-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Stripe-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Stripe-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Aldergate-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Aldergate-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Vexmoor-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Vexmoor-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Wexbridge-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Wexbridge-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Yardley-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Yardley-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Zenworth-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Zenworth-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   }
+  ],
   "fixture_session_ids": [],
-  "present_in_record": 0,
-  "absent_from_record": 0,
-  "fixture_turns": 0,
+  "probed_ids": [
+   "ctrl-Datadog-a-1796573569",
+   "ctrl-Datadog-b-1796573569",
+   "ctrl-Kubernetes-a-1796573569",
+   "ctrl-Kubernetes-b-1796573569",
+   "ctrl-PostgreSQL-a-1796573569",
+   "ctrl-PostgreSQL-b-1796573569",
+   "ctrl-Sentry-a-1796573569",
+   "ctrl-Sentry-b-1796573569",
+   "ctrl-Stripe-a-1796573569",
+   "ctrl-Stripe-b-1796573569",
+   "det-Aldergate-a-1796570902",
+   "det-Aldergate-b-1796570902",
+   "det-Vexmoor-a-1796570902",
+   "det-Vexmoor-b-1796570902",
+   "det-Wexbridge-a-1796570902",
+   "det-Wexbridge-b-1796570902",
+   "det-Yardley-a-1796570902",
+   "det-Yardley-b-1796570902",
+   "det-Zenworth-a-1796570902",
+   "det-Zenworth-b-1796570902"
+  ],
+  "ids_from": "docs/evidence/15446-fixtures-in-prod/population-before.json",
+  "present_in_record": 1,
+  "absent_from_record": 19,
+  "unreadable_in_record": 0,
+  "fixture_turns": 2,
   "fixture_extracted_points": 0
  },
  "graph": {
@@ -30,6 +202,124 @@
   "fixture_source_count": 0,
   "fixture_points": 0
  },
- "in_record_not_in_graph": [],
- "in_graph_not_in_record": []
+ "in_record_not_in_graph": [
+  "ctrl-Kubernetes-a-1796573569"
+ ],
+ "in_graph_not_in_record": [],
+ "retirement_verification": {
+  "source": "docs/evidence/15446-fixtures-in-prod/retirement.json",
+  "control": {
+   "id": "ctrl-Kubernetes-a-1796573569",
+   "resolved": true
+  },
+  "operators": [
+   {
+    "id": "1a24bfb76f5-d60407e8f58d",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c21fdfc-bddbceddb317",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c231809-5e71d407a843",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c23835b-82e0add920ca",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c238524-8b1f0e09197e",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c244d35-810af17a3534",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c2522b4-169e67fdc888",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c252460-7395bc8fff10",
+    "label": "operator",
+    "resolves": false,
+    "attached": 0
+   }
+  ],
+  "entity_stubs_removed": [
+   {
+    "id": "1a24bf8a441-13c06eec1d26",
+    "label": "objects:Vexmoor",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24bf96269-b1a9e2b1b922",
+    "label": "objects:Wexbridge",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24bfa33d0-39ebe92b04b1",
+    "label": "objects:Yardley",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24bfbdbc6-752e4a8ca3c3",
+    "label": "objects:Aldergate",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c22342a-77e25793040b",
+    "label": "objects:Sentry",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c230eff-7111bccb7690",
+    "label": "objects:Datadog",
+    "resolves": false,
+    "attached": 0
+   }
+  ],
+  "entity_stubs_kept": [
+   {
+    "id": "1a24c24ada1-2ce737526be7",
+    "label": "objects:Stripe",
+    "resolves": false,
+    "attached": 0
+   },
+   {
+    "id": "1a24c24b14f-dc15a470c53d",
+    "label": "objects:Stripe webhook retry window",
+    "resolves": false,
+    "attached": 0
+   }
+  ],
+  "operators_named": 8,
+  "operators_resolving": 0,
+  "stubs_removed_named": 6,
+  "stubs_removed_resolving": 0,
+  "stubs_kept_named": 2,
+  "stubs_kept_resolving": 0,
+  "verifiable": true
+ }
 }

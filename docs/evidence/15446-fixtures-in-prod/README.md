@@ -16,8 +16,9 @@ written by an **ad-hoc capture probe run outside pytest**, from this box, with t
 production team credential — the `det-*`/`ctrl-*` corpus is the A/B from `#15428` ("invented
 subjects" vs "real subjects"), posted 33 minutes and 25 minutes after that issue's measurements.
 The pytest path was already isolated; the *probe* path was not. 20 sessions, 35 Points, 8
-operators, 6 synthetic entity stubs were retired; one session row could not be retired through
-either door and is reported below rather than forced.
+operators, 8 synthetic entity stubs (6 in the first pass, the last 2 once their final edge went)
+were retired; one session row could not be retired through either door and is reported below
+rather than forced.
 
 ## 1. The writer, with its call chain
 
@@ -132,24 +133,61 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 |---|---|---|
 | fixture sessions in the graph (`session:<id>` Sources) | **20** | **0** |
 | fixture Points attached to those Sources | **35** | **0** |
-| fixture session rows in the record | **19 present / 1 absent** | **0 / 0** |
-| turns | 38 | 0 |
-| extracted points (record detail) | 37 | 0 |
-| operators minted between fixture Points | **8** | **0** |
-| synthetic / fixture-invented entity stubs | **8** | **0** |
+| fixture session rows in the record | **19 present / 1 absent** | **1 present / 19 absent (404)** |
+| turns | 38 | **2** |
+| extracted points (record detail) | 37 | **0** |
+| operators minted between fixture Points | **8** | **8 named; re-read: 0 resolve** |
+| synthetic / fixture-invented entity stubs | **8** | **6 pass 1 + 2 pass 2; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
+
+⛔ **Every `after` cell above is a READING, and the first version of this table was not.** The
+before-population is enumerated from the graph, and retirement is what empties that graph — so an
+after-census that derives its ids from the graph again probes **zero** ids and reports `0` by
+arithmetic. That is what the first commit did (`record 0/0`, `turns 0`), and it contradicted the
+finding recorded further down this section, which reports the surviving row and its two turns. The
+after-census now takes
+its population from `--ids-from population-before.json`, so it asks the record about all 20 ids
+whether or not their Sources still exist; `--verify-retirement retirement.json` re-reads every
+operator and stub the retirement report names. Both legs carry a positive control (an id this run
+answered `present`), and a control that does not resolve makes the run exit 2 as **unverifiable**
+rather than printing a clean zero.
+
+Re-measured **2026-12-06T20:41:51Z** with (read-only, no `--apply`):
+
+```bash
+uv run python docs/evidence/15446-fixtures-in-prod/probes/fixture_population.py \
+    --ids-from docs/evidence/15446-fixtures-in-prod/population-before.json \
+    --verify-retirement docs/evidence/15446-fixtures-in-prod/retirement.json \
+    --out docs/evidence/15446-fixtures-in-prod/population-after.json
+```
 
 Retirement used the product's own verb — `DELETE /v1/sessions/{id}`, which is apply-first: it
 removes the Session/Source/turn+extracted Points/provenance Events and *then* appends
 `EntityMutated op=delete` per removed Point and `SessionDeleted` for the container. 18 of 19 rows
 returned `200 {"deleted": true}` on the session leg; the 19th (`ctrl-Datadog-a-…`) returned **504**
-(the server's own wait budget expired *after* the work) and the retry returned **404 Session not
-found** — i.e. it applied. The 8 operators were **not** CONTAINS'd by any Session, so they were
-gathered *before* the delete (while the edges still existed) and removed through
-`tortoise_delete_knowledge`; one further mitigation (`1a24bfb78dc-…`, "[MITIGATION] … Zenworth
-production deployment") was found only after the points were gone and was removed the same way.
-Entity stubs were deleted only when nothing remained attached (6 of 8); the two `Stripe*` stubs
-survived the first pass and were removed in the second when their last edge went.
+(the server's own wait budget expired *after* the work). **The retry that followed was not captured
+by `retirement.json`** — the driver at that commit had no retry path — so this file does not claim
+what that retry returned. What it claims now is measured: that row answers **404** on a fresh read
+(`population-after.json`), i.e. it is gone from the record. The driver now journals a retry for the
+statuses that mean "the server did not finish deciding" (`0`/`502`/`503`/`504`) and records
+`404`-after-retry as its own outcome, `applied_gone`, so the next run produces the transcript this
+one lacks.
+
+The 8 operators were **not** CONTAINS'd by any Session, so they were gathered *before* the delete
+(while the edges still existed) and removed through `tortoise_delete_knowledge`; all 8 report
+`deleted: true` and none of the 8 ids resolves on a re-read. One further mitigation
+(`1a24bfb78dc-…`, "[MITIGATION] … Zenworth production deployment") was removed through the same
+door **after** the points were gone, and is therefore **not in `retirement.json`'s operator list** —
+this file records it as a removal that happened outside the committed report, not as one the report
+supports. Entity stubs were deleted only when nothing remained attached: 6 went in the first pass,
+the two `Stripe*` stubs were KEPT with `attached: 1` in `retirement.json`, and both are absent on
+the re-read (`attached: 0`) — the second pass the earlier text asserted, now with an artifact.
+
+⛔ **The scope of that re-read, exactly.** Its control is a live `:Session` (`ctrl-Kubernetes-a-…`,
+which resolved), so it proves the read door answers for a Session. It has **no live `:Object`
+control**, so "does not resolve" for the 8 stubs is consistent with removal and is the reading
+the door gives, but it is not proof that the same door would resolve an Object that still exists.
+The stub row above says `re-read: 0 resolve`, not `0 exist`, for that reason.
 
 ### ⛔ The one row that could not be retired — `ctrl-Kubernetes-a-1796573569`
 
