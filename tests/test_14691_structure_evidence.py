@@ -5745,12 +5745,13 @@ def _query_literals(path: str, name: str) -> str:
     string-valued `Assign`/`Return` in the function, measured by total literal length.
     Every bare string statement is an `ast.Expr` and is therefore never a candidate —
     the docstring is dropped by NODE KIND, not by position or by a line range, which
-    is also why an f-string docstring cannot sneak in. `_hop_query` returns its
-    statement (14 parts); `get_relationships` builds `template` (~1 KB) and the
-    fallbacks beside it are single short literals, so the query wins by two orders of
-    magnitude. A refactor that stops composing the query as one wide expression reds
-    loudly at the callers (`assert filters` / the arrow check) rather than silently
-    grading less — fail-closed, and the message says to re-derive.
+    is also why an f-string docstring cannot sneak in. Margin, measured rather than
+    asserted: `get_relationships`' `template` is 868 chars and its nearest
+    `Assign`/`Constant` rival is `_related_kind` at 88 (10x), while the named
+    fallbacks are single short strings; `_hop_query` has exactly one candidate. A
+    refactor that stops composing the query as one wide expression reds loudly at the
+    callers (`assert filters` / the arrow check) rather than silently grading less —
+    fail-closed, and the message says to re-derive.
 
     ⛔ #15187, the reason this derives from the SYMBOL rather than a line range: a
     citation is a claim about a range, and a range drifts. The artifact's
@@ -5768,8 +5769,20 @@ def _query_literals(path: str, name: str) -> str:
         value = getattr(node, "value", None)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return)) \
                 and isinstance(value, (ast.Constant, ast.JoinedStr)):
-            parts = [n.value for n in ast.walk(value)
-                     if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            # ⛔ THE EXPRESSION'S OWN CHUNKS, NOT ITS ARGUMENTS (#15187 review, P2):
+            # `ast.walk(value)` descends into every `FormattedValue` subexpression, so a
+            # string ARGUMENT to an interpolated helper (`epistemic_disjunction('other')`,
+            # `_is_claim.format(a='other')`) was spliced into the graded text — the real
+            # output ended `...other\nother\nother\nother\nn`, and a diagnostic helper given
+            # `"type filters were [r:IMPL|NAND|hasPart]"` satisfied both arms while the
+            # query itself carried only `[r2:IMPL]` (measured). A helper's argument is not
+            # the query. Read only the literal chunks the expression itself contributes.
+            if isinstance(value, ast.Constant):
+                parts = [value.value] if isinstance(value.value, str) else []
+            else:                                   # ast.JoinedStr: its own chunks
+                parts = [node.value for node in value.values
+                         if isinstance(node, ast.Constant)
+                         and isinstance(node.value, str)]
             if parts:
                 candidates.append(parts)
     assert candidates, (
