@@ -148,10 +148,27 @@ class TestSubjectUnavailableMarker:
         # The marker never fabricates a subject.
         assert "subject" not in d
 
-    def test_reason_names_the_tracked_producers(self):
-        # Actionable by construction: the message must point somewhere.
-        for token in ("#4934", "#4938", "#1370", "#1509", "aboutSubject"):
-            assert token in SUBJECT_BINDING_UNAVAILABLE
+    def test_reason_names_the_LIVE_producer_and_no_closed_issues(self):
+        # Actionable by construction: the message must point somewhere that can
+        # still be acted on. #1370 and #1509 were named as the "tracked
+        # producers" but BOTH ARE CLOSED (2026-09-26, 2026-10-10), while the
+        # producer they described — `subject_binding.bind_point_subjects`,
+        # which docs/ONTOLOGY.md §3.2 names as the only confidence-gated
+        # aboutSubject producer — is on main and is called on both capture
+        # lanes. The marker must name the producer and the REASON nothing was
+        # bound, not two dead tickets.
+        for token in ("bind_point_subjects", "#4934", "#4938", "aboutSubject",
+                      "Subject kinds", "aboutObject"):
+            assert token in SUBJECT_BINDING_UNAVAILABLE, (
+                f"the marker must name {token!r} so a reader can act on it")
+        for dead in ("#1370", "#1509"):
+            assert dead not in SUBJECT_BINDING_UNAVAILABLE, (
+                f"{dead} is CLOSED — naming it sends the reader to a ticket "
+                "that tracks nothing, which is the misdiagnosis this marker "
+                "must not carry")
+        assert "no reachable producer" not in SUBJECT_BINDING_UNAVAILABLE, (
+            "the producer IS reachable and HAS run — the probe measures an "
+            "EMPTY edge set, not a missing writer")
 
 
 # ── search path: the marker actually reaches the wire ────────────────────

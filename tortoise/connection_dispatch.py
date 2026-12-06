@@ -126,6 +126,7 @@ __all__ = [
     "containment_declarations",
     "dispatch_connections",
     "part_of_candidates",
+    "stated_opposition",
     "triage_pairs",
 ]
 
@@ -2035,6 +2036,44 @@ def _localised_refutation(answer_a: frozenset[str],
     if (answer_a - cues) != (answer_b - cues):
         return False, frozenset()
     return True, cues
+
+
+def stated_opposition(text_a: object, text_b: object) -> tuple[bool, frozenset[str]]:
+    """Whether TWO STATEMENTS assert incompatibility — the ONE decider, in public.
+
+    Returns ``(fired, cues)``. ``fired`` is true only when the two statements are
+    one statement with a refutation on exactly one side: each side's negation cues
+    are removed and the REMAINDERS MUST BE EQUAL (:func:`_localised_refutation`,
+    :data:`NEGATION_CUES`). *"the battery is replaceable"* / *"the battery is not
+    replaceable"* leaves ``{}`` on both sides ⇒ ``True``.
+
+    ⛔ WHY THIS EXISTS AS A SEAM RATHER THAN A BOOLEAN IN ONE CALLER (``#15452``).
+    The write door carried its OWN, second contradiction rule — a substring test
+    for a marker word (``_NEGATION_MARKERS``) with an XOR across the pair — which
+    meant that any claim sharing one 4+ character token with a stored row and
+    differing on the presence of "not" was announced as a ``NAND``. Measured on
+    the ``#14924`` audit population (94 counted operators, both runs): **52 were
+    labelled ``NAND``, 49 of them spurious**, including 9 of the 10 ``T-mitigation``
+    rows and every row of ``T-portfolio-reuse``. The two rules had to be ONE rule,
+    on the shipped decider, or the next contract change lands in whichever copy its
+    author happened to read — the ``#14910`` integrate-not-append defect.
+
+    ⛔ AND IT IS NOT A THRESHOLD: no score is compared anywhere below. What decides
+    is whether the TEXT asserts incompatibility; token overlap is only what makes
+    two statements candidates for the question at all. ⛔ ``False`` is NOT "no
+    contradiction" — it is "this rule cannot decide", which is why the write door
+    files such a pair as a shared-term candidate instead of a relation.
+
+    The inputs are the raw STATEMENTS, not pre-tokenised sets, because whether a
+    token is a cue depends on the token after it (:data:`NON_REFUTING_COLLOCATIONS`,
+    :data:`CUE_PARTNERS`) and a set cannot see adjacency.
+    """
+    seq_a = _content_tokens(text_a)
+    seq_b = _content_tokens(text_b)
+    fired, cues = _localised_refutation(
+        frozenset(seq_a), frozenset(seq_b),
+        _refutation_cues_in(seq_a), _refutation_cues_in(seq_b))
+    return fired, cues
 
 
 def _triage_one(

@@ -2108,6 +2108,46 @@ class TestCommittedRepoMcpJson:
                     f"${{VAR}} expression or an allow-listed non-secret knob -- "
                     f"got {value!r}")
 
+    def test_the_documented_credential_names_are_the_ones_the_client_reads(self):
+        """#5200: the entry's own fix pointer must name EVERY accepted name.
+
+        The shipped config carries no `${VAR}` at all (the test above pins that),
+        so the ONLY thing a reader can learn from the entry about the credential
+        is its `_comment` — and that is the text the reporting box read on its
+        way to "a valid `tt_` key is present and the server still rejects it".
+        `mcp_client._ENV_KEY_NAMES` accepts two names in precedence order; a
+        comment naming one of them tells an operator whose box exports the other
+        that their key is unsupported.
+
+        CONTAINMENT, in the direction that prevents #5200: every accepted name
+        must be named by the entry. The reverse arm (a documented name the client
+        does not read) is deliberately NOT asserted here: the scan matches any
+        mention in prose, so a comment explaining a RETIRED name — "`…` is no
+        longer read" — would red for a true sentence and the only repair would be
+        prose surgery. It also cannot red at the right owner: the list that has to
+        change is `mcp_client._ENV_KEY_NAMES`, and `mcp_selfcheck` DERIVES from it
+        rather than keeping a second copy.
+
+        Both artifacts are checked because the committed file and the installer's
+        template can drift apart independently.
+        """
+        from tortoise.harness_onboard import bridge_entry
+        from tortoise.mcp_client import _ENV_KEY_NAMES
+
+        pattern = re.compile(r"\bTORTOISE_[A-Z0-9_]*API_KEY\b")
+        accepted = set(_ENV_KEY_NAMES)
+        for label, entry in (
+                ("committed .mcp.json", self._tortoise()),
+                ("the entry `tortoise onboard` writes",
+                 bridge_entry(harness="pi"))):
+            documented = set(pattern.findall(str(entry.get("_comment", ""))))
+            missing = accepted - documented
+            assert not missing, (
+                f"{label}: the entry's `_comment` names {sorted(documented)} but not "
+                f"{sorted(missing)} — a reader whose box exports one of those is "
+                f"told their valid key is unsupported (#5200)"
+            )
+
     def test_no_literal_api_key_in_committed_config(self):
         # This file ships to users -- a literal credential leaks one. Resolve
         # the servers FIRST: an absent file must fail with this class's
