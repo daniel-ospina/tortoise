@@ -415,14 +415,14 @@ what it returns.
 scope line are untouched — M5 measures the input to the tier and does not choose it, and the windows are read
 from `product/pricing.json` and asserted equal to it in `tests/test_miss_rate_m5.py`.
 
-**Neither label's curve has a knee.** `:Object` is near-log-linear — a near-constant 10.4–12.0 pp removed per
-DOUBLING of the window **after the first** (whose `0.05→0.10` step removes 15.5 pp) — and `:Point` decays faster (from its peak **24.6 pp** at
-`0.15→0.30`, 24.2 pp at `0.20→0.40`, down to 5.6 pp at `0.50→1.00`) without reaching a 2 pp-per-doubling
+**Neither label's curve has a knee.** `:Object` is near-log-linear — a near-constant 10.2–13.8 pp removed per
+DOUBLING of the window — and `:Point` decays faster (from its peak **27.2 pp** at
+`0.15→0.30`, 25.8 pp at `0.20→0.40`, down to 6.8 pp at `0.50→1.00`) without reaching a 2 pp-per-doubling
 bar. So "good enough" has to be a DECLARED miss bar rather
 than a discovered knee, which is why the record publishes the covered-tenant size at five bars (1/2/5/10/20 %).
 The two labels still do not share a shape, so an aggregate across them averages two different laws — which
-`#13989` forbids. And the residency POLICY is worth 34.8–36.0 pp at `F ≈ 0.5` against 10.4 pp (`:Object`)
-/ 5.6 pp (`:Point`) from doubling the window, which is why `#13989` criterion 1 is load-bearing rather
+`#13989` forbids. And the residency POLICY is worth 34.4–37.6 pp at `F ≈ 0.5` against 10.2 pp (`:Object`)
+/ 6.8 pp (`:Point`) from doubling the window, which is why `#13989` criterion 1 is load-bearing rather
 than a refinement. ⚠️ The policy deltas are arm readings and the doubling figures are curve readings, and
 the arms sample the query set without replacement so they run ~2× the curve — take the direction and the
 sign, not the ratio; `#14196` carries the sampler fix and the re-cut.
