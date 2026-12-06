@@ -20608,10 +20608,8 @@ def _script_of(ch: str) -> str | None:
 # ⛔ AND THE OFFSET IS NOT ONE NUMBER, which is the trap in "+33" read as a
 # blanket: a cite BELOW `_UNIT_EQUIV` but ABOVE `_UNIT_WORDS` moved by +21.
 # Exactly two sites sit in that window — `_value_verbatim_span`'s definition
-# (`:4887` → `:4908`) and the `_carries_value` gate (`:4927` → `:4948`) — and
-# both are pinned at their +21 values rather than the +33 a hunk total suggests
-# (`_VALUE_FREE_GATE` in `tests/eval/write_path/test_value_span_census_2684.py`,
-# and the runbook's published `:4948-4949`). Every cite BELOW `_UNIT_WORDS`
+# and the `_carries_value` gate — and both were re-cut at their +21 values
+# rather than the +33 a hunk total suggests. Every cite BELOW `_UNIT_WORDS`
 # moved by +33.
 #
 # ⛔ HOW TO CHECK IT, and why this note quotes NO running total. An earlier cut

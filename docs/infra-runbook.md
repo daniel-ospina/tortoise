@@ -4897,7 +4897,7 @@ violation reds here instead of leaving the runbook quoting a sentence no operato
 ⛔ **And the transition must be PERFORMED AND VERIFIED — but it cannot START from `main`, and that is
 the requirement the LANDING satisfies.** While the manifest is
 unparseable (`main`'s duplicate pair) every `deploy-hosted` run dies at exit **2**, and exit 2 has no
-bypass at all (`deploy-hosted.yml:743` gates RC=1 only) — so no release can carry `[env]` to the box
+bypass at all (`deploy-hosted.yml` gates RC=1 only) — so no release can carry `[env]` to the box
 and #13923's steps 2–4 cannot begin. Its own status comment states it: *"Steps 2-4 are
 blocked until the duplicate is removed."* Removing the duplicate is therefore the PRECONDITION of the transition,
 not a substitute for it: follow the manifest's route-(b) block for the four steps (the deploy must be the
