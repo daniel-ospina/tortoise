@@ -66,8 +66,8 @@ from typing import Any
 #: composes for the REST doors while ``sdk._get_entity`` and ``mcp_server``'s
 #: ``_get_auto_detect`` compose it INLINE (⛔ grep the PREDICATE, not
 #: ``publishable_payload``: that name occurs ZERO times in ``sdk.py`` or
-#: ``mcp_server.py``, so searching for it reads as "these doors are unguarded" —
-#: the very premise #14659 was filed on). A node
+#: ``mcp_server.py``, so searching for the COMPOSER finds no guard where one
+#: exists and sends the reader looking for a filter that is not there). A node
 #: whose label set is not entirely publishable — ``(:Object:Source)``,
 #: ``(:Subject:Source)`` — takes the ``filter_source_props`` arm, whose allowlist
 #: (``_SOURCE_NODE_PROP_NAMES``) carries neither ``objectKind`` nor
