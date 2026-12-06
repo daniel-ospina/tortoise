@@ -31597,6 +31597,38 @@ class TortoiseSDK:
             if mode == "tag" and filters:
                 dropped.append("filters")
             dropped += [k for k in ("text", "page") if k in filters]
+            # ⛔ #15429 SAME CLASS, SAME GUARD, and `query` was not the only hole.
+            # Every ARM-SPECIFIC argument below was also accepted-and-dropped on
+            # these two arms (probed: 20 of them), which is exactly what this
+            # block exists to forbid — "an argument that the door REFUSED, or
+            # turned into a PROPERTY, must not be accepted-and-dropped here". A
+            # caller who sends `traversal_path=` or `relationship_filter=` and is
+            # served an UNFILTERED population has the wrong-FULL page again, one
+            # argument over; a caller who sends `title=` to `mode="tag"` asked an
+            # issue-insight question and was handed a tag's Points.
+            #
+            # Only the NOT-SET spellings stay served (falsy: ``0.0``/``None``/
+            # ``""``/``[]``), the same convention as `min_confidence`/`order_by`
+            # above — so a migrated caller whose argument list carries a default
+            # keeps its read.
+            for _name, _value in (
+                    ("threshold", threshold),
+                    ("relationship_filter", relationship_filter),
+                    ("traversal_path", traversal_path),
+                    ("agent", agent),
+                    ("topics", topics),
+                    ("after", after),
+                    ("before", before),
+                    ("title", title),
+                    ("body", body),
+                    ("repo", repo),
+                    # The two arms' own DISCRIMINATORS: `tag=` selects the tag
+                    # arm and `kind=` filters the exact read, so each arm drops
+                    # the other's.
+                    ("tag", tag if mode == "full_text" else None),
+                    ("kind", kind if mode == "tag" else None)):
+                if _value:
+                    dropped.append(_name)
             if dropped:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
@@ -31604,7 +31636,11 @@ class TortoiseSDK:
                     f"it (#12500/#12372/#12455/#15429). `page=` -> `offset=`; `text=` -> hybrid "
                     f"`query=`; `query=` -> `mode='hybrid'` (the text mode — this arm is the exact "
                     f"population read, not a search, so it cannot answer a question); "
-                    f"`filters=` -> `full_text`; rest -> hybrid (`min_confidence`: point).")
+                    f"`threshold=`/`relationship_filter=`/`traversal_path=` -> hybrid; "
+                    f"`agent=`/`topics=`/`after=`/`before=` -> `mode='sessions'`; "
+                    f"`title=`/`body=`/`repo=` -> `mode='issue_insight'`; `tag=` -> `mode='tag'`; "
+                    f"`kind=` -> `mode='full_text'`; `filters=` -> `full_text`; "
+                    f"rest -> hybrid (`min_confidence`: point).")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
