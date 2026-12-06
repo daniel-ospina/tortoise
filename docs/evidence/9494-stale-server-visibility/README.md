@@ -80,7 +80,7 @@ So the residual work was, precisely:
 | door | shape | why that shape |
 |---|---|---|
 | `tortoise_health` payload (`server_code`) | `code_freshness.check()` | already on main (#9538); the tool an agent calls first |
-| `_meta.tortoise.server_code` on **every successful tool reply** | the same object | the only PUSH path: no new tool (the surface is frozen at 27/40), no prose in the payload, and `stale: false` is served explicitly so an ABSENT key keeps meaning "this process cannot say" |
+| `_meta.tortoise.server_code` on **every successful tool reply** | `code_freshness.stamp()` — `check()`'s dict, reused for ≤ `STAMP_TTL_S` (1 s) | the only PUSH path: no new tool (the surface is frozen at 27/40), no prose in the payload, and `stale: false` is served explicitly so an ABSENT key keeps meaning "this process cannot say". The cadence is the difference from the health door (see the cost note below) |
 | `tortoise mcp-status` (`server_code`, `server_code_reason`, `--json`) | one live `tortoise_health` call, read back | the command runs in a fresh process, so it can only learn the SERVER's revision by asking |
 
 One stamp, one shape, three doors: a reader never has to learn a second
@@ -108,11 +108,21 @@ key carrying a graph data scope (`graphs:read` is enough); re-run with one), so 
 green says the endpoint answers, not that it serves the repo's code
 ```
 
-**Cost of the per-reply stamp, measured on this tree:** `check()` = **0.55 ms**
-for 80 tracked modules, five consecutive runs, and it *stats* those files rather
-than reading them (digests are computed only for a mismatched stat). Bound for the
-`mcp-status` health call: 20 s, so a wedged server cannot hang the command that is
-run to diagnose it.
+**Cost of the stamp.** `check()` itself = **0.55 ms** for 80 tracked modules on a
+laptop, five consecutive runs, and it *stats* those files rather than reading them
+(digests are computed only for a mismatched stat). That is what the PULL doors pay
+(health, `mcp-status`), once per probe.
+
+The per-reply door does **not** pay it: `check()` on every successful reply was
+measured at **1.695 ms** against `test_mcp_telemetry.py`'s 0.5 ms wrapper budget
+and **3.353 ms** against `test_transport_wait_bound.py`'s 1.5 ms seam budget on
+CI — it took both standing guards over their limit. The seam therefore calls
+`code_freshness.stamp()`, which republishes `check()`'s dict at most once per
+`STAMP_TTL_S` (1 s), keyed on when the measurement STARTED so a reader's content
+is never older than the TTL. A reply's cost is then a dict copy (~0.001 ms) and
+the guards measure **0.02 ms** and **0.08 ms** — see the residual on staleness
+below. Bound for the `mcp-status` health call: 20 s, so a wedged server cannot
+hang the command that is run to diagnose it.
 
 ## The stronger arm — self-healing — is DECLINED, with the mechanism
 
@@ -215,3 +225,11 @@ mistaken for coverage of the fix.
    docstring by #9538) is unchanged and is not closed here.
 4. **The operator remediation #9494 records** (restarting shared servers) is still a
    coordination act, not a code change.
+5. **A published stamp may be up to `STAMP_TTL_S` (1 s) old.** The push door
+   reuses one measurement per second instead of sweeping per reply, so between
+   two replies a file change can go unreported for that long. It is invisible for
+   what is being reported (a module changes when a human or git touches the tree,
+   not between adjacent calls) and it is what keeps a file-stat sweep off the
+   per-call path — but it IS a bound, and it is the price of the two guards
+   above. The pull doors stay exact: `tortoise_health` and `mcp-status` call
+   `check()`.
