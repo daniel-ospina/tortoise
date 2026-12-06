@@ -5916,7 +5916,14 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # note behind -> the arm stayed GREEN with the branch GONE. `_cypher_code` cuts them
     # first; the literal carries neither form in a value today.
     compact = re.sub(r"\s+", "", union_lines)
-    assert "-[r]->" in compact and "<-[r]-" in compact, (
+    # ⛔ THE CLAIM IS THE DIRECTION, NOT THE VARIABLE'S SPELLING (#15187 review, P3).
+    # `"-[r]->" in compact and "<-[r]-" in compact` pinned the name `r`: renaming the
+    # reverse leg's variable (`<-[rel]-(m)`, `type(rel)`) is behaviour-identical and
+    # left the arrow arm RED with both directions still merged (measured). Match the
+    # arrow, not the identifier.
+    forward = re.search(r"-\[[^\]]*\]->", compact)
+    reverse = re.search(r"<-\[[^\]]*\]-", compact)
+    assert forward and reverse, (
         f"D1 says {d1['explore_connections']!r}; `_hop_query`'s literal does not "
         f"merge both directions: {union_lines[:160]!r}")
     # ⛔ THE CITATION'S FILE IS STILL GRADED — ONLY ITS ORDINALS ARE NOT (#15187
