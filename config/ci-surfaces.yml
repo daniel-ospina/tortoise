@@ -111,9 +111,9 @@ version: 1
 # takes the header default). ⛔ This change's own delta is stated by the
 # SET DIFFERENCE below, not by a possessive — and at THIS head it is ONE member ADDED and nothing
 # retired: `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
-# `test_15147_participation_predicate.py`, this lane's own (dual `core`+`sdk`, TWO registrations,
-# ONE pool member), while the reverse returns `[]`; ONE `durations` key moves with it (the row this
-# lane adds at 9.0 s) and no existing key does — stated once, in the head-delta
+# `test_mcp_surface_eval.py`, this lane's own (dual `api`+`core`, TWO registrations,
+# ONE pool member), while the reverse returns `[]`; ONE `durations` key moves with it (the flat
+# `DEFAULT_FAST_WEIGHT` row this lane adds) and no existing key does — stated once, in the head-delta
 # paragraph below. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -140,8 +140,8 @@ version: 1
 # tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
 # can measure attributes it to this change. ⛔ The row `#15135` landed on `main` — the `#13989`
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
-# head's manifest contribution is ONE member ADDED (`test_15147_participation_predicate.py`, dual
-# `core`+`sdk`, ONE pool member, with its own `durations` row), stated ONCE in the head-delta
+# head's manifest contribution is ONE member ADDED (`test_mcp_surface_eval.py`, dual
+# `api`+`core`, ONE pool member, with its own `durations` row), stated ONCE in the head-delta
 # paragraph below: the two `#15147` rows this sentence once credited here
 # (`test_15147_decision_state_table.py` and `test_15147_event_lifecycle.py`) landed on `main` with
 # `#15179` (`5f5b7ab`), so they sit in BOTH pools and are no longer this delta's; the `#15170`
@@ -206,13 +206,13 @@ version: 1
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is ONE member ADDED
-# (`test_15147_participation_predicate.py`, this lane's own suite) with an EMPTY reverse
+# (`test_mcp_surface_eval.py`, this lane's own suite) with an EMPTY reverse
 # difference — the two `#15147` rows (`test_15147_decision_state_table.py`,
 # `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
 # registration this lane once added is `main`'s now (`#15198`,
 # `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
 # on `durations` this delta adds ONE key of its own while no existing key changes value (measured:
-# the keys-only-head set is `['test_15147_participation_predicate.py']`, while the
+# the keys-only-head set is `['test_mcp_surface_eval.py']`, while the
 # keys-only-main and VALUE-diff sets are both `[]`).
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS ONE ADDED member and ONE added `durations` key (the
 # reverse is empty), so this
@@ -447,7 +447,7 @@ version: 1
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and FALSE HERE for a second reason as well: `#15198` (`ea5ba926f28a`) took
 # the ONE `core` registration this lane then carried (`test_15170_record_tenant_count.py`), but this
-# head adds ONE of its own (`test_15147_participation_predicate.py`, dual `core`+`sdk`),
+# head adds ONE of its own (`test_mcp_surface_eval.py`, dual `api`+`core`),
 # so the forward difference returns that one and the reverse returns `[]` (measured). That is the same rot in the other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -662,7 +662,7 @@ version: 1
 # where a lane that registered a row carried it. ⛔ On THIS head the note is not restated at all,
 # because it is not true here: `core` carries `test_15170_record_tenant_count.py` on BOTH sides now
 # (`#15198`), but the pool difference is NOT empty — this delta adds ONE member
-# (`test_15147_participation_predicate.py`) beside ONE `durations` key, stated once, in the
+# (`test_mcp_surface_eval.py`) beside ONE `durations` key, stated once, in the
 # head-delta paragraph above, and deliberately not restated here — which is precisely why the word
 # is the defect, since the same sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,

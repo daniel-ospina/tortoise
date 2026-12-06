@@ -16773,22 +16773,28 @@ def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
 def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     """#15434 review P2-2, the value half: the row's VALUE is graded, not just its existence.
 
-    The membership + presence arms for this file live in `ROWED_BY_THIS_FOLD`'s own
-    comment and the set-wide pins above; neither of those can grade the WEIGHT. That is
-    the gap this PR's review found: the row read
+    ⛔ THE MEMBERSHIP HALF IS GRADED HERE TOO, and it has to be: the entry above is a
+    COMMENT, and a comment pins nothing. MEASURED on the review head by deleting
+    `test_mcp_surface_eval.py` from `ROWED_BY_THIS_FOLD` while KEEPING its `durations:`
+    row — every arm stayed green (`9 passed, 0 failed`), because
+    `test_every_fast_file_this_fold_rows_carries_a_durations_row` ITERATES the tuple (a
+    removed member is out of its scope) and the set-wide pins are tuple-relative. So
+    without the two asserts below, the row could be dropped again with nothing red,
+    which is precisely the P2-2 defect. Both arms therefore mirror
+    `test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722` above.
+
+    The VALUE arm covers the other half of P2-2's finding: the row read
     `test_mcp_surface_eval.py: 25.2` — a one-off LOCAL reading for a file **this PR
     adds**, so no push-to-main junit sweep can have measured it (the refresher samples
     those runs only, `#3400`/`#4348`). The reviewer re-ran the same command minutes
     later and got **28.80 s** against the row's 25.22 s: a 14 % move, and the weight is
     a greedy shard-packer input, so a figure that unstable re-packs the `fast_shards`
-    partition on a number nobody sampled — which is exactly the mechanism
-    `test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722` above records, one
-    row over.
+    partition on a number nobody sampled.
 
     MEASURED: mutating the row back to `25.2` reds this arm ("carries 25.2 s, not the
-    flat `DEFAULT_FAST_WEIGHT`"), while `ci_selection.py --integrity` and all the
-    membership pins stay GREEN — `--integrity`'s coverage check is a 0.90 RATIO with
-    headroom, and none of the other arms read a value.
+    flat `DEFAULT_FAST_WEIGHT`"), while `ci_selection.py --integrity` and every other
+    arm stay GREEN — `--integrity`'s coverage check is a 0.90 RATIO with headroom, and
+    no other arm reads a value.
 
     ⛔ THE VALUE ARM EXPIRES WITH ITS OWN PREMISE, exactly as #13722's does: "a file a
     PR ADDS takes the flat default" holds only UNTIL the `durations` refresher has swept
@@ -16800,6 +16806,10 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
     from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
 
     name = "test_mcp_surface_eval.py"
+    assert name in ROWED_BY_THIS_FOLD, (
+        f"#15434 registers {name} in two fast surfaces, but it is not in "
+        "ROWED_BY_THIS_FOLD — nothing then grades its `durations:` row, so dropping it "
+        "(or re-introducing a hand-picked weight) would be silent")
     real = load_manifest()["durations"]
     assert name in real, (
         f"#15434 put {name} in a fast surface but ships no `durations:` row, so it "
@@ -16815,6 +16825,11 @@ def test_the_surface_eval_suite_is_rowed_at_the_flat_default_15434():
         "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
         f"promises a future sweep is not one. The row says: "
         f"{_durations_row_comment(name)[:160]!r}")
+    holed = {k: v for k, v in real.items() if k != name}
+    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
+        "dropping THIS row from the live map must name exactly this file as rowless; "
+        "if another member of the guarded set is missing a row this pin cannot "
+        "distinguish that state from the one it guards")
 
 
 def test_the_14357_pins_run_on_the_diffs_they_guard_14362():
