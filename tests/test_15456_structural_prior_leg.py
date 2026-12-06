@@ -130,14 +130,21 @@ class _Graph:
         return eid
 
     def claim(self, content: str, *, status: str = "live", attached_to: str | None = None,
-              rel: str = "aboutObject", created_at: str = "2026-01-01T00:00:00Z") -> str:
+              rel: str = "aboutObject") -> str:
         pid = f"{self.tag}-p{len(self.point_ids)}"
-        created_at = created_at[:-10] + f"2026-01-{len(self.point_ids) + 1:02d}T00:00:00Z"
+        # ⛔ A distinct, MONOTONIC ISO timestamp per claim — the leg orders
+        # newest-first on ``coalesce(p.createdAt, '')``, so this is the value the
+        # ordering reads. An earlier cut KEPT the caller's date prefix and
+        # appended a second one to it, producing ``2026-01-012026-01-02T…``, which
+        # is not a timestamp at all — it sorted only because the malformed prefix
+        # was constant. Built whole, so a future ISO-parsing consumer is not
+        # handed a fixture that lies about its own type.
+        created = f"2026-01-{len(self.point_ids) + 1:02d}T00:00:00Z"
         self.proj.g.query(
             "CREATE (p:Point {id:$id, content:$content, pointKind:'statement', "
             "status:$status, createdAt:$created})",
             params={"id": pid, "content": content, "status": status,
-                    "created": created_at})
+                    "created": created})
         self.point_ids.append(pid)
         if attached_to:
             self.proj.g.query(
