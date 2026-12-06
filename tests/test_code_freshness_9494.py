@@ -229,6 +229,60 @@ def test_the_hot_path_stamp_buys_one_measurement_per_ttl(tmp_path, monkeypatch):
     assert code_freshness.stamp()["stale"] is True
 
 
+def test_the_stamp_ages_from_the_measurement_start_not_its_finish(tmp_path,
+                                                                 monkeypatch):
+    """The bound is ``STAMP_TTL_S``, NOT ``TTL + one sweep``.
+
+    Keying the cache on when the sweep FINISHED would let a reader just inside
+    the TTL receive content that was already ``TTL + duration(check())`` old — a
+    wider promise than ``stamp``'s docstring makes, and the whole justification
+    for keying it on the start. Completion-keying is a one-line mutant, so this
+    pins it with a fake clock rather than sleeping: the sweep is made to take 5 s
+    of clock time, and the next call arrives just past the TTL measured from the
+    START. Completion-keying sees a negative age there (start = finish + 5 s) and
+    reuses; start-keying re-measures. Measured, not inferred.
+    """
+    module, _path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    class _Clock:
+        """``time`` with a controllable ``monotonic``; everything else is real
+        (``_iso`` needs ``gmtime``/``strftime``)."""
+
+        def __init__(self) -> None:
+            self.now = 100.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def __getattr__(self, item):
+            return getattr(time, item)
+
+    clock = _Clock()
+    monkeypatch.setattr(code_freshness, "time", clock)
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 1.0)
+
+    measured: list[int] = []
+    real_check = code_freshness.check
+
+    def _slow_check():
+        measured.append(1)
+        clock.now += 5.0  # the sweep costs 5 s of clock time
+        return real_check()
+
+    monkeypatch.setattr(code_freshness, "check", _slow_check)
+
+    code_freshness.stamp()  # measured at t=100, finished at t=105
+    assert len(measured) == 1
+
+    clock.now = 101.01  # just past the TTL, counted from the START
+    code_freshness.stamp()
+    assert len(measured) == 2, (
+        "the cached report was reused after its TTL — the cache is keyed on when "
+        "the sweep FINISHED, which serves content up to `TTL + one sweep` old "
+        "against a promise of `TTL`")
+
+
 def test_a_published_stamp_is_not_shared_with_the_next_caller(tmp_path,
                                                               monkeypatch):
     """A reused report must not be the object two replies both hold.
@@ -253,13 +307,17 @@ def test_a_published_stamp_is_not_shared_with_the_next_caller(tmp_path,
     assert code_freshness.stamp()["stale"] is False  # baseline, clean
     _rewrite(path)
 
-    measured = code_freshness.stamp(fresh=True)  # a caller may demand a measurement
-    assert measured["stale"] is True
-    assert len(measured["changed"]) == 1
+    fresh = code_freshness.stamp(fresh=True)  # a caller may demand a measurement
+    assert fresh["stale"] is True
+    assert len(fresh["changed"]) == 1
+    fresh["changed"].clear()  # mutates ITS copy ...
+    fresh["stale"] = False
+    assert code_freshness.stamp()["stale"] is True, (
+        "the `fresh=True` caller was handed the report the cache now holds")
 
     hot = code_freshness.stamp()  # THE REUSE BRANCH — the overwhelmingly common path
     assert hot["stale"] is True
-    hot["changed"].clear()  # a caller is free to mutate ITS copy
+    hot["changed"].clear()  # ... and the same on this arm
     hot["stale"] = False
 
     again = code_freshness.stamp()  # a second reply, same TTL window
