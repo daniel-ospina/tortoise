@@ -862,7 +862,8 @@ def _superseded_below_successor(ann: list[dict], *,
 
     ⛔ WHICH DOORS THIS REACHES — AN INVENTORY, NOT A GUARANTEE. A call site is
     only meaningful where the row CARRIES ``superseded_by`` **as this function
-    reads it** (a dict with an ``id``), so both halves are listed.
+    reads it** — a dict with an ``id``, or, since ``#15184``, a NAME string this
+    function resolves against the served page — so both halves are listed.
 
     Servants where the constraint RUNS and the carrier is there:
       * ``StateRanker.rerank`` (the pool pass, with ``page_limit``);
@@ -888,27 +889,31 @@ def _superseded_below_successor(ann: list[dict], *,
         confidence sort both re-lead a replaced claim, so the call runs after
         every re-sorter (including ``graph_ranker.rerank``). That surface's row
         contract is ``{id, name, kind, confidence}``, so the carrier is read for
-        the ORDER and removed again before the rows are returned.
+        the ORDER and removed again before the rows are returned (the pop is
+        ``sdk.py:45930-45931``, after the call at ``45929``);
+      * ``_tortoise_fts_query``'s ``entity_type="subject"`` page (``sdk.py``) —
+        the SUBJECT branch of the entity fetch reads ``n.status,
+        n.supersededBy`` and writes the same two keys the object arm does
+        (``sdk.py:49827-49853``), so its carrier is the successor's NAME and the
+        NAME arm below resolves it. Added by ``#15217``; before it, a replaced
+        Subject was served with no status and no successor. Both families are
+        page-scoped, so their names cannot collide; two same-named Subjects
+        collapse to a count of 2 and fail closed.
     So the invariant holds for ``recall(mode="state")`` and for
     ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")``/
     ``search_knowledge(mode="entry_points")`` **on the arms named above**.
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
-    as exhaustive without checking the carrier:
-      * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
-        (``sdk.py:49826-49829``) reads ``id, name, subjectKind`` and no
-        ``status``/``supersededBy`` at all, so there is no carrier to resolve:
-        that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
-        arm below. (``entity_type="object"`` rows USED to be here for the same
-        reason a lane kept re-deriving — their carrier is a NAME string — and are
-        now covered by that NAME arm.)
+    as exhaustive without checking the carrier. (Two former residents are CLOSED:
+    the ``:Subject`` arm, which has its own bullet above, and the ``:Object``
+    NAME carrier — those rows ride the ``_tortoise_fts_query`` served-page bullet.)
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
-        ``_tortoise_fts_query`` (``sdk.py:47748`` and ``sdk.py:47859``, the
-        ``#13557`` routing DECISIONS being ``sdk.py:47270-47279`` /
-        ``sdk.py:47300-47302``; ``sdk.py:47337`` is the ended-scope REFUSAL gate,
+        ``_tortoise_fts_query`` (``sdk.py:47985`` and ``sdk.py:48096``, the
+        ``#13557`` routing DECISIONS being ``sdk.py:47507-47529`` /
+        ``sdk.py:47530-47573``; ``sdk.py:47574`` is the ended-scope REFUSAL gate,
         not a served page) — not reached by any call site, and inert on
         today's data for the ``kind=`` reason, but they are the two pages of the
         SAME function this inventory would otherwise read as complete. The ended
@@ -943,7 +948,7 @@ def _superseded_below_successor(ann: list[dict], *,
         counts[rid] = counts.get(rid, 0) + 1
     where = {rid: i for i, rid in enumerate(ids)
              if rid and counts[rid] == 1}
-    # NAME carriers (#14853, the last #14721 door): an :Object row's
+    # NAME carriers (#14853): an :Object row's
     # ``superseded_by`` is the successor's NAME stored verbatim (§4.2/§4.3), so
     # the dict arm above finds no ``id`` and the row used to be skipped — measured
     # on the object door, replaced Object at index 0 above its successor. Resolve

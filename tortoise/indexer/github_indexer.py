@@ -332,7 +332,8 @@ def _row_is_frozen(status, outdated) -> bool:
     ⚠️ The invariant is "the CLOSING direction has no live holder", NOT "no
     writer can clear it" — the stronger claim is false. A coherent un-supersede
     (``update_entity(obj, status='live', supersededBy=None, supersededAt=None)``,
-    admitted at ``sdk.py:57614-57623`` — the NOT MONOTONE exception, documented
+    admitted by ``sdk.py``'s ``_update_entity`` at its
+    ``_np_dead == [_SUPERSEDED_STATUS]`` arm — the NOT MONOTONE exception, documented
     at ``cache_projection.py:811``) DOES clear ``superseded``, and this read
     resumes the moment it does because the answer is derived from the stored row
     and never cached. What ``_upsert_object`` guarantees is narrower and is the
@@ -361,15 +362,17 @@ def _row_is_frozen(status, outdated) -> bool:
     # is simply not a vocabulary word.
     #
     # ⚠️ A non-string `status` is a LEGACY shape, not a current one: the lifecycle doors
-    # refuse it at intake (`lifecycle_vocabulary.py:279-286`, reached from S0's
+    # refuse it at intake (`lifecycle_vocabulary.py`'s `read_caller_status`, reached from S0's
     # `_read_caller_status` on both the update and create paths). It is kept readable
-    # because rows persist — `lifecycle_vocabulary.py:263-264` records the history
-    # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py:57462-57464`
+    # because rows persist — the ``A NON-STRING IS REFUSED`` section of
+    # `lifecycle_vocabulary.py`'s ``read_caller_status`` docstring records the history
+    # ("`status=['live']` *used to be* STORED on an `:Object`") and `sdk.py`'s
+    # ``_update_entity`` non-scalar refusal (*"A row that ALREADY holds a non-scalar"*)
     # enumerates the routes from the other side (a pre-fix SDK, a raw Cypher producer, a
     # JSONL replay of either) — and this repo deliberately keeps readers wider than its
     # doors (`live.py:100-108`). ⛔ Deliberately NOT citing the individual `sdk.py` call
     # sites here: two earlier cuts named the wrong hop, and a prose justification does
-    # not need them. `lifecycle_vocabulary.py:279-286` is the refusal.
+    # not need them. `lifecycle_vocabulary.py`'s `read_caller_status` is the refusal.
     return bool(outdated) or _is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)
 
 
@@ -452,7 +455,7 @@ def _declared_stage_slot(pipeline_key, stage_id) -> str | None:
         # ⛔ THE LOOKUP ASKS THE WRITER'S PREDICATE, NOT BYTE EQUALITY (#15215). A
         # stored `core:WorkItem` (or `WorkItem`, or `workitem`) IS the connector
         # pipeline to `apply_stage_fold`, which guards with `_same_kind`
-        # (`pipeline.py:1381`) — so a byte-exact `.get(key)` answered `None` for a
+        # (`pipeline.py`'s `apply_stage_fold`) — so a byte-exact `.get(key)` answered `None` for a
         # row the fold had just CLOSED, and the caller's "no opinion" arm silently
         # dropped every transition on it, for ever. That is the same `[0,0,0]`
         # shape this function exists to remove (#13289 F4), one casing over: a
@@ -1367,7 +1370,8 @@ class GitHubIndexer:
         and `"closed"` where there is no position unless the word maps to `open`
         (`_row_is_frozen` — the close fold is unreachable for them, the reopen fold
         is not). "Written once and never cleared" was the earlier, WRONG summary:
-        a coherent un-supersede does clear `superseded` (`sdk.py:57614-57623`). Answering `"closed"` there was the fix's own regression:
+        a coherent un-supersede does clear `superseded` (`sdk.py`'s `_update_entity`,
+        `_np_dead == [_SUPERSEDED_STATUS]`). Answering `"closed"` there was the fix's own regression:
         it is a SUPERSET of the fold's guard set, and a superset re-fires exactly
         as a subset does.
         """
@@ -1419,7 +1423,8 @@ class GitHubIndexer:
         # `deprecated`) on an issue that stays OPEN on GitHub: `[1, 1, 1]` before
         # this arm.
         # ⚠️ "While set", not "for ever": a coherent un-supersede DOES clear
-        # `superseded` (`sdk.py:57614-57623`; the NOT-MONOTONE bullet at
+        # `superseded` (`sdk.py`'s `_update_entity`, `_np_dead == [_SUPERSEDED_STATUS]`;
+        # the NOT-MONOTONE bullet at
         # `cache_projection.py:811`), so the earlier "permanent" wording was one claim
         # too strong. It does not weaken the answer: this read derives from the
         # STORED row, so it resumes on the write that clears the word, and until
@@ -1643,7 +1648,7 @@ class GitHubIndexer:
         # ⛔ SO IT WITHHOLDS THE `"open"` ANSWER ONLY, never a `"closed"` one. A
         # position-less LEGACY row whose `status` word says `closed`
         # (`status='completed'`, `_STATUS_TO_STATE` — a pre-S0 write: today's doors
-        # refuse the word, `lifecycle_vocabulary.py:313`) keeps that answer, and must:
+        # refuse the word, `lifecycle_vocabulary.py`'s `read_caller_status`) keeps that answer, and must:
         # it is not an assertion this arm may improve on but the reading the REOPEN
         # fold reaches and REPAIRS — `_reopen_targets_closed` is True for an
         # Integer-`0` row exactly as for a truthy one, and with no `cur_id`
@@ -1664,10 +1669,9 @@ class GitHubIndexer:
         # arm is `False`, so narrowing costs that fix nothing.
         # Cost, stated: the shape the bug was measured on (a falsy marker on a LIVE
         # position, the row every props door can produce — `update_knowledge(id,
-        # isClosed=0)` stores the integer verbatim: `update_knowledge`
-        # (`sdk.py:23361-23536`) relays through `_update_entity_any` to
-        # `_update_entity`, whose per-label `SET n += $props` (`sdk.py:58129`)
-        # applies the caller's props unchanged — `isClosed` is no reserved name, so
+        # isClosed=0)` stores the integer verbatim: ``sdk.py``'s `update_knowledge`
+        # relays through `_update_entity_any` to `_update_entity`, whose per-label
+        # `SET n += $props` applies the caller's props unchanged — `isClosed` is no reserved name, so
         # nothing coerces it) then records NO transition at all: `prev_state is None`
         # gates the mint off and nothing repairs the marker, so nothing re-fires.
         # Bounded and inspectable —
