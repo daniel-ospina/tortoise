@@ -264,7 +264,7 @@ retirement rests on.
 #       no upload, no manifest, no encryption, no read-back, and its own counts are
 #       "never the reference for whether the dump is complete" (:810).
 #    ⛔ **AND `graph_name=` IS ONLY A LABEL — `proj.g` IS WHAT GETS READ.** Every byte comes
-#       from `dump_graph(proj.g, graph_name=graph_name)` (:2402), and inside it `graph_name`
+#       from `dump_graph(proj.g, graph_name=graph_name)` (:2433), and inside it `graph_name`
 #       is used solely for error messages and the returned label (:701-803) — no query is
 #       scoped by it. The sweep is self-consistent by construction (`proj =
 #       SimpleNamespace(g=g)` where `g = db.select_graph(graph_name)`, backup_sweep.py:2189,

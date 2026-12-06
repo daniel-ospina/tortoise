@@ -112,6 +112,9 @@ _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: It carried THREE unpinned `file:line` cites and went stale by the commit that wrote it, which is
 #: why its rows carry pins now.
 _BLOCKERS = "docs/architecture/11609-STRUCTURAL-BLOCKERS.md"
+#: `#15138`'s graph-retirement plan — a `doc_status: live` ops doc whose `hosted_backup.py` cites
+#: `tortoise#15383`'s +31-line shift orphaned en masse while nothing graded them.
+_OPS_RETIRE = "docs/ops/graph-retirement-plan-15138.md"
 
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
@@ -394,6 +397,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # function had moved to `2763`). Re-derived: `grep -n 'def _index_has_is_operator() -> bool:'
     # tortoise/hosted_backup.py` -> `2763`.
     (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
+    # --- docs/ops/graph-retirement-plan-15138.md — a `doc_status: live` ops doc. #15383 added +31
+    # lines above line 2097 of `hosted_backup.py`, which moved EVERY cite into that file below 2097
+    # and nothing reddened: this doc's cites were entirely unpinned. Nine of them were correct before
+    # the shift and wrong after it. These two are pinned because the content they name is the
+    # DESTRUCTIVE verb — following a stale `:2993`/`:2409` lands on unrelated code in the section
+    # that explains what an owner-session import will replace wholesale.
+    # ⛔ RE-DERIVED BY CONTENT (`grep -n`), never by adding 31 to the old number.
+    (_OPS_RETIRE, "hosted_backup.py:3024", _HB, 3024, "live_g.delete()"),
+    (_OPS_RETIRE, "hosted_backup.py:2409", _HB, 2409, "def create_backup("),
     # --- docs/evidence/13083-capability-census/README.md — the PROBE's two `file:line` cites.
     # ⛔ Added 2026-11-23: deleting the census document rewrote `probe_shape_bytes.py`'s docstring,
     # which was one line SHORTER than the rewrite, so both of the README's cites into that file
@@ -541,8 +553,11 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # document set widens by that source file rather than by a new `docs/` path.
     # `_BLOCKERS` joins in the P12 review round 2: its `tortoise_ingest` record carried three
     # `file:line` cites with NO pin at all, and two were stale at the head that wrote them.
+    # `_OPS_RETIRE` joins at `tortoise#15383`'s repair: its `hosted_backup.py` cites were ALL
+    # unpinned, so the +31-line shift orphaned nine of them silently — the destructive
+    # `live_g.delete()` verb among them.
     assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV,
-                    _BLOCKERS}
+                    _BLOCKERS, _OPS_RETIRE}
     # 119 -> 21 at the test-bureaucracy cut: 101 of the 119 rows held at `origin/main`
     # `0fbfbb5b210c` pinned the deleted
     # `CAPABILITY-PLACEMENT-AUDIT.md` (counted BY DOCUMENT, which is why the number is larger than
@@ -586,8 +601,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # line), and neither row was a duplicate of a pair that survived, so both were restored and the
     # count is `main`'s again. What MAY be dropped is a second row for a pair that is already graded;
     # what may not is a row only `main` carried.
-    assert len(_PINS) == 39, (
-        f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 41, (
+        f"_PINS carries {len(_PINS)} rows, not 41 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 
