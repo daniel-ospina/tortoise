@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15446-fix-1796575840-p1156728-53353b4d",
+  "_sha": "045e2b5d60bdffb8c41f80e8f59ec00c82b55e2c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15446-fix.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15446-fixtures-out-of-prod"
+    },
+    {
+      "kind": "sha",
+      "value": "4d4310dcbd4cf096316cd6e8f633c4dbba89eb3d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15446-fix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2717,
+  "ended_at": 1796578557,
+  "exit_code": 0,
+  "heartbeat_at": 1796578557,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15446-fix-1796575840-p1156728-53353b4d",
+  "lease_until": 1796615157,
+  "pid": 1156728,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796575840,
+  "state": "DONE",
+  "tag": "15446-fix",
+  "worktree": "/home/cmux/tortoise/.worktrees/15446-fix"
+}
