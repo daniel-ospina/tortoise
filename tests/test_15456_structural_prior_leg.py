@@ -76,9 +76,30 @@ class _NoProjectionSDK:
     """The shape most of this suite's other callers use: a lightweight double."""
 
 
+class _MintResult:
+    """What the WRITE verb hands back here: no rows, and no error either."""
+
+    result_set: list = []
+
+
 class _BrokenGraph:
-    def query(self, *_a, **_kw):
+    """A graph handle whose READS raise, and whose MINTING verb quietly answers.
+
+    `ro_query` is the leg's verb (`query` is GRAPH.QUERY — the verb that CREATES
+    the named graph). A double that only knew `ro_query` would green this arm even
+    if the leg regressed to `query`: the leg's own `except Exception` turns the
+    resulting `AttributeError` into the very `error` this arm asserts, so the arm
+    would pass for the wrong reason. The minting verb is therefore PRESENT and
+    returns no rows, so a regressed leg reports `rows: 0, error: None` and the
+    assertions below red — the arm pins the read verb, not just "something
+    failed".
+    """
+
+    def ro_query(self, *_a, **_kw):
         raise RuntimeError("graph blip")
+
+    def query(self, *_a, **_kw):
+        return _MintResult()
 
 
 class _BrokenProjection:
@@ -123,7 +144,12 @@ class _Graph:
     def entity(self, label: str, name: str, kind: str) -> str:
         eid = f"{self.tag}-{label.lower()}-{name}"
         kind_prop = "objectKind" if label == "Object" else "subjectKind"
-        self.proj.g.query(
+        # `_query`, not `query`: the private spelling is already the post-sweep
+        # name, so it is not an untyped residue receiver and the privatisation
+        # ratchet does not red on it (`tests/test_14592_read_parity.py` and
+        # `test_13826_write_gate.py` seed the same way). A WRITE keeps the
+        # GRAPH.QUERY verb — this is a node creation, not a read.
+        self.proj.g._query(
             f"CREATE (e:{label} {{id:$id, name:$name, {kind_prop}:$kind}})",
             params={"id": eid, "name": name, "kind": kind})
         self.entity_ids.append(eid)
@@ -140,17 +166,19 @@ class _Graph:
         # was constant. Built whole, so a future ISO-parsing consumer is not
         # handed a fixture that lies about its own type.
         created = f"2026-01-{len(self.point_ids) + 1:02d}T00:00:00Z"
-        self.proj.g.query(
+        self.proj.g._query(
             "CREATE (p:Point {id:$id, content:$content, pointKind:'statement', "
             "status:$status, createdAt:$created})",
             params={"id": pid, "content": content, "status": status,
                     "created": created})
         self.point_ids.append(pid)
         if attached_to:
-            self.proj.g.query(
-                "MATCH (p:Point {id:$pid}), (e {id:$eid}) "
-                f"MERGE (p)-[:{rel}]->(e)",
-                params={"pid": pid, "eid": attached_to})
+            # The canonical attachment door, not a hand-rolled MERGE: it
+            # validates the rel name against the declared about* set, so a
+            # misspelt `_STRUCTURAL_REL_BY_LABEL` entry fails here instead of
+            # seeding an edge the leg could never traverse.
+            assert self.proj.create_about_edge(pid, attached_to, rel), (
+                f"could not wire {pid} -[:{rel}]-> {attached_to}")
         return pid
 
     def cleanup(self) -> None:
@@ -158,7 +186,7 @@ class _Graph:
                            ("Subject", self.entity_ids)):
             if not ids:
                 continue
-            self.proj.g.query(
+            self.proj.g._query(
                 f"MATCH (n:{label}) WHERE n.id IN $ids DETACH DELETE n",
                 params={"ids": ids})
 
@@ -276,6 +304,9 @@ def test_a_failed_traversal_keeps_the_other_legs_priors(monkeypatch, live_backen
     assert search["structural_prior"]["error"], (
         "the failure must be REPORTED — silently returning zero rows would read "
         "downstream as 'nothing is attached to this entity'")
+    assert "graph blip" in search["structural_prior"]["error"], (
+        "the failure must come from the READ verb the leg calls — `query` is "
+        "GRAPH.QUERY, the minting verb, and it answers here instead of raising")
 
 
 # ── 4. a client with no projection issues no traversal ────────────────────
