@@ -13790,18 +13790,30 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
 #: `embedding_text_hash`) — meaningless without the array and no answer to any
 #: question the read is asked.
 #:
-#: ⛔ The ledger counts do NOT move when this is applied: `_ledger_record` runs on
-#: the RAW rows at every site below, so `f` still measures the read of the
-#: population. Projecting before the record would lower `f` for keys a caller can
-#: no longer read — a measurement drift inside a leak fix.
+#: ⚠️ The last four are a SUPERSET, not a claim about the storage shape: they are
+#: the journal's SERVER-MANAGED embedding metadata (`api.py`'s marker set), and
+#: `projection/entities.py` states they must NEVER become node properties — so
+#: ``properties(n)`` cannot currently yield them. They stay listed anyway: one
+#: unused deny-list entry costs a membership test, while a missing one puts a
+#: vector on the wire, and those two mistakes are not symmetric. Named so a
+#: reader does not conclude the graph carries them.
+#:
+#: ⛔ The ledger is NOT disturbed by where this is applied: `_ledger_record` keys
+#: on the row's IDENTITY field (`read_ledger.row_key("Point")` is ``id``), which
+#: this projection never removes — so `f` moves in neither direction, at any site
+#: below. (An earlier draft of this comment said the ordering mattered "because
+#: projecting first would lower `f`"; a fresh-context review checked `row_key` and
+#: that mechanism does not exist.)
 _ROW_VECTOR_PROPS = (
-    "embedding", "embeddingText", "embedding_width", "embedding_verbatim",
-    "embedding_preserved", "embedding_revision", "embedding_text_hash",
+    "embedding", "embeddingText", "embedding_verbatim",
+    # defensive superset — journal-only markers, never node properties
+    "embedding_width", "embedding_preserved", "embedding_revision",
+    "embedding_text_hash",
 )
 
 
 def _drop_vector_props(row: dict) -> dict:
-    """#15429: the WIRE shape of a Point row — raw vectors never leave a read door.
+    """#15429: the WIRE shape of a Point row — no stored vector reaches a caller.
 
     A Point row is ``properties(n)``: the internal storage shape. Shipping it
     verbatim made every search reply carry the stored vectors, which is (a) a
@@ -31481,6 +31493,34 @@ class TortoiseSDK:
         "issue_insight",
     )
 
+    #: What each `mode=` arm ACTUALLY applies, by argument (#15429).
+    #:
+    #: ⛔ Not documentation of intent — the forward list of each arm, and the ONE
+    #: source the refusal guard reads. `limit` is applied by every arm and so is
+    #: named nowhere here. Everything a caller can pass that is NOT in its arm's
+    #: set is REFUSED by :meth:`search_knowledge` when it carries a non-default
+    #: value, because served it would answer as if the argument had applied.
+    #:
+    #: The entries were verified by probing the door, one argument per arm, and
+    #: `tests/test_15429_search_wire_shape.py` re-derives the correspondence: a
+    #: name added here without the arm forwarding it re-opens the silent drop, and
+    #: a name removed refuses a read that works.
+    SEARCH_ARM_ARGUMENTS = {
+        # `query` is refused on `full_text`/`tag`: they are enumeration arms.
+        "hybrid": frozenset({
+            "query", "kind", "entity_type", "min_confidence", "order_by",
+            "threshold", "relationship_filter", "traversal_path",
+            "include_retracted",
+        }),
+        "full_text": frozenset({"kind", "offset", "include_retracted", "filters"}),
+        "tag": frozenset({"tag", "offset", "include_retracted"}),
+        "sessions": frozenset({
+            "query", "agent", "topics", "after", "before", "offset",
+        }),
+        "entry_points": frozenset({"query", "kind"}),
+        "issue_insight": frozenset({"query", "title", "body", "repo"}),
+    }
+
     def search_knowledge(self, query: str | None = None, mode: str = "hybrid", *,
                          kind: str | None = None,
                          tag: str | None = None,
@@ -31545,102 +31585,105 @@ class TortoiseSDK:
         the owner's), so the read is implemented ONCE and both approved names
         reach it.
 
-        ⛔ EVERY served row is the WIRE shape, not ``properties(n)``: the stored
-        vector family never leaves the door (#15429). A caller asked for text and
-        got 384 floats per row on every search — a token cost on every reply and
-        a disclosure of a derived representation of the stored text, which is
-        also the field that made a wrong-answer page unreadable. `list_knowledge`
-        and both row-serving search arms share :func:`_drop_vector_props`.
+        ⛔ EVERY row these containers serve is the WIRE shape, not
+        ``properties(n)``: the stored vector family never leaves THEM (#15429). A
+        caller asked for text and got 384 floats per row on every search — a token
+        cost on every reply and a disclosure of a derived representation of the
+        stored text, which is also the field that made a wrong-answer page
+        unreadable. `list_knowledge` (claim AND diary), both row-serving search
+        arms and the deprecated tag alias share :func:`_drop_vector_props`.
+        ⚠️ NOT every read in this SDK does: the point-by-id read keeps the vector
+        deliberately (read-modify-write needs it) and the hosted ``GET /v1/points``
+        list route is a separate door with its own wire shape — a narrower claim,
+        because the absolute one was false.
         """
         mode = (mode or "hybrid").strip().lower()
         if mode not in self.SEARCH_KNOWLEDGE_MODES:
             raise ValueError(
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
-        # ⛔ #12500 / #12372 / #12455 CARRIED FROM THE ARCHIVED `tortoise_query` (#11609
-        # lane P12): an argument that door REFUSED, or turned into a PROPERTY, must not
-        # be accepted-and-dropped here. `min_confidence`/`order_by` are hybrid-only;
-        # `entity_type` is taken by neither exact accessor; `filters=` is forwarded only
-        # on `full_text`; and the door's `text=`/`page=` spellings land in `**filters` as
-        # property filters that match nothing — an authoritative empty page (#6146).
-        # Served, each answers as if it applied (`entity_type="operator"` → the POINTS
-        # population with a real `total` (#12372); `status=` → the whole tag (#12455)).
-        # The "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
-        if mode in ("full_text", "tag"):
-            dropped = []
-            # ⛔ #15429: `query` is the argument this guard was MISSING, and the
-            # miss is the whole defect. `full_text` is a delegation to
-            # `list_knowledge` (see the docstring), so a `query` sent here was
-            # accepted and never applied: the call enumerated the kind's WHOLE
-            # population and paged from the start, presenting a plausible page of
-            # unrelated rows as the answer to a question that was never asked
-            # (measured 2026-12-06 on the hosted graph: `total: 39360` for a
-            # two-hit question, `hasMore: true` as the only hint). The wrong-FULL
-            # page is the wrong-EMPTY class inverted, and neither is recoverable
-            # by the caller because nothing says the question was discarded.
-            # The `tag` arm drops text the same way, so it refuses too.
-            #
-            # ANY non-empty text is refused, whitespace-only included: a caller
-            # who sends "  " sent something and would be served the whole
-            # population — the identical defect one character further away. The
-            # NOT-SET spellings (`None`, `""`) stay served, because an empty
-            # string carries no text at all and this arm is the paged walk the
-            # retired `tortoise_paginated_query` sends callers to.
-            if query is not None and str(query) != "":
-                dropped.append("query")
-            if min_confidence:
-                dropped.append("min_confidence")
-            if order_by not in (None, "", "relevance"):
-                dropped.append("order_by")
-            if entity_type not in (None, "", "point"):
-                dropped.append("entity_type")
-            if mode == "tag" and filters:
-                dropped.append("filters")
-            dropped += [k for k in ("text", "page") if k in filters]
-            # ⛔ #15429 SAME CLASS, SAME GUARD, and `query` was not the only hole.
-            # Every ARM-SPECIFIC argument below was also accepted-and-dropped on
-            # these two arms (probed: 20 of them), which is exactly what this
-            # block exists to forbid — "an argument that the door REFUSED, or
-            # turned into a PROPERTY, must not be accepted-and-dropped here". A
-            # caller who sends `traversal_path=` or `relationship_filter=` and is
-            # served an UNFILTERED population has the wrong-FULL page again, one
-            # argument over; a caller who sends `title=` to `mode="tag"` asked an
-            # issue-insight question and was handed a tag's Points.
-            #
-            # Only the NOT-SET spellings stay served (falsy: ``0.0``/``None``/
-            # ``""``/``[]``), the same convention as `min_confidence`/`order_by`
-            # above — so a migrated caller whose argument list carries a default
-            # keeps its read.
-            for _name, _value in (
-                    ("threshold", threshold),
-                    ("relationship_filter", relationship_filter),
-                    ("traversal_path", traversal_path),
-                    ("agent", agent),
-                    ("topics", topics),
-                    ("after", after),
-                    ("before", before),
-                    ("title", title),
-                    ("body", body),
-                    ("repo", repo),
-                    # The two arms' own DISCRIMINATORS: `tag=` selects the tag
-                    # arm and `kind=` filters the exact read, so each arm drops
-                    # the other's.
-                    ("tag", tag if mode == "full_text" else None),
-                    ("kind", kind if mode == "tag" else None)):
-                if _value:
-                    dropped.append(_name)
-            if dropped:
-                raise ValueError(
-                    f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
-                    f"asked — this arm does not apply {'/'.join(dropped)}, so it would not honour "
-                    f"it (#12500/#12372/#12455/#15429). `page=` -> `offset=`; `text=` -> hybrid "
-                    f"`query=`; `query=` -> `mode='hybrid'` (the text mode — this arm is the exact "
-                    f"population read, not a search, so it cannot answer a question); "
-                    f"`threshold=`/`relationship_filter=`/`traversal_path=` -> hybrid; "
-                    f"`agent=`/`topics=`/`after=`/`before=` -> `mode='sessions'`; "
-                    f"`title=`/`body=`/`repo=` -> `mode='issue_insight'`; `tag=` -> `mode='tag'`; "
-                    f"`kind=` -> `mode='full_text'`; `filters=` -> `full_text`; "
-                    f"rest -> hybrid (`min_confidence`: point).")
+        # ⛔ #12500 / #12372 / #12455 / #15429 — THE ARM-ARGUMENT GUARD.
+        #
+        # Carried from the archived `tortoise_query` (#11609 lane P12): an argument
+        # that door REFUSED, or turned into a PROPERTY, must not be
+        # accepted-and-dropped here.
+        #
+        # #15429 measured one instance of that rule — `mode="full_text"` ACCEPTED
+        # `query` and never applied it, because that arm is a delegation to
+        # `list_knowledge`. The call enumerated the kind's WHOLE population and
+        # paged from the start, presenting a plausible page of unrelated rows as
+        # the answer to a question that was never asked (measured 2026-12-06 on the
+        # hosted graph: `total: 39360` for a two-hit question, `hasMore: true` as
+        # the only hint). The wrong-FULL page is the wrong-EMPTY class inverted, and
+        # neither is recoverable by the caller: nothing says the question was
+        # discarded.
+        #
+        # `query` was not the only one, and `full_text`/`tag` were not the only
+        # arms. Probing the door found the same silent drop everywhere — `hybrid`
+        # drops `offset` (a paging caller re-receives page 1 forever:
+        # `_tortoise_fts_query` has no `offset` parameter), `tag` drops `kind`,
+        # `sessions`/`entry_points`/`issue_insight` drop `include_retracted` (the
+        # tombstone contract the door DECLARES on every mode), and every arm-foreign
+        # ranking/filter knob was dropped wherever it landed. So the guard is
+        # TABLE-DRIVEN — :data:`SEARCH_ARM_ARGUMENTS` is what each arm actually
+        # forwards — rather than a hand-picked list per arm, which is how it drifted
+        # into missing `query` in the first place.
+        #
+        # A refusal carries a fixable THIRD PART naming the mode that applies the
+        # argument (docs/ax/ax-principles.md): silence is never acceptable, and
+        # serving the whole population as if an argument had applied is the same
+        # silence with better manners.
+        applied = self.SEARCH_ARM_ARGUMENTS.get(mode, frozenset())
+        dropped = [
+            name for name, value, default in (
+                ("query", query, None),
+                ("kind", kind, None),
+                ("tag", tag, None),
+                ("entity_type", entity_type, "point"),
+                ("offset", offset, 0),
+                ("include_retracted", include_retracted, False),
+                ("min_confidence", min_confidence, 0.0),
+                ("order_by", order_by, "relevance"),
+                ("threshold", threshold, 0.0),
+                ("relationship_filter", relationship_filter, None),
+                ("traversal_path", traversal_path, None),
+                ("agent", agent, None),
+                ("topics", topics, None),
+                ("after", after, None),
+                ("before", before, None),
+                ("title", title, None),
+                ("body", body, None),
+                ("repo", repo, None),
+            )
+            # `value != default and value`: the NOT-SET spellings stay served
+            # (`0`/`0.0`/`None`/`""`/`[]` and the shipped default), so a migrated
+            # caller whose argument list carries a default keeps its read. Any text
+            # that is not EMPTY (`"   "` included) was SENT, and refusing it is the
+            # point: served, it answers the whole population instead.
+            if name not in applied and value != default and value
+        ]
+        # The archived door's `text=`/`page=` spellings are NEVER property names:
+        # left to `**filters` they are applied as `n.`text` = $text` and match
+        # nothing — an authoritative EMPTY page (#6146), which is worse than the
+        # drop the rest of this guard refuses. Refused on EVERY arm, `full_text`
+        # included, where `filters` itself IS forwarded.
+        dropped += [k for k in ("text", "page") if k in filters]
+        # `**filters` is a property filter only where the arm forwards it; on any
+        # other arm it is accepted and dropped.
+        if filters and "filters" not in applied:
+            dropped.append("filters")
+        if dropped:
+            raise ValueError(
+                f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
+                f"asked — this arm does not apply {'/'.join(dropped)}, so it would not honour "
+                f"it (#12500/#12372/#12455/#15429). The mode that applies each: text "
+                f"(`text=`/`query=`) and the ranking/filter knobs (`min_confidence=`/`order_by=`/"
+                f"`threshold=`/`relationship_filter=`/`traversal_path=`/`entity_type=`) -> "
+                f"`mode='hybrid'`; a property filter (`filters=`/`status=`/…) -> "
+                f"`mode='full_text'`; `agent=`/`topics=`/`after=`/`before=` -> "
+                f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
+                f"`tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
+                f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`.")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
@@ -45550,7 +45593,10 @@ class TortoiseSDK:
                 "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $lim",
                 params={"agent": agent_name, "lim": last_n},
             ).result_set
-        return [r[0] for r in rows]
+        # #15429 (review F1): diary rows are `:Point` rows, so they carried the
+        # same vector family the search arms did — and `list_knowledge(kind="diary")`
+        # is served by the SAME container. The helper is label-agnostic on purpose.
+        return [_drop_vector_props(r[0]) for r in rows]
 
     def _status(self) -> dict:
         """Graph health + entity counts + FalkorDB connectivity.

@@ -44,7 +44,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 #: A 384-float vector — the width #15429 measured on the hosted graph.
 VECTOR = [round(0.001 * i, 6) for i in range(384)]
 
-#: One row in the shape `properties(n)` returns, vectors and all.
+#: One row in the shape `properties(n)` returns, vectors and all. Only real NODE
+#: properties are here — `embedding_width` and friends are journal-only metadata
+#: that `projection/entities.py` forbids on a node, so asserting them would grade a
+#: shape the graph never produces.
 ROW = {
     "id": "p-15429",
     "content": "Fenwicklow deploys staging to production every Tuesday.",
@@ -53,7 +56,6 @@ ROW = {
     "createdAt": "2026-12-06T09:00:00Z",
     "embedding": VECTOR,
     "embeddingText": "Fenwicklow deploys staging to production every Tuesday.",
-    "embedding_width": "f32",
     "embedding_verbatim": True,
 }
 
@@ -153,7 +155,7 @@ def test_the_exact_read_serves_no_vector(door):
     _assert_wire_row(exact["results"][0], "search_knowledge(mode='full_text')")
 
 
-def test_the_tag_reads_serve_no_vector(door):
+def test_the_tag_reads_serve_no_vector(door, monkeypatch):
     """The tag PAGE and the deprecated tag alias read the same accessor, so a leak
     fixed on one of them is not fixed."""
     page = door.search_knowledge(mode="tag", tag="staging")
@@ -165,3 +167,118 @@ def test_the_tag_reads_serve_no_vector(door):
     alias = tortoise_query_points_by_tag("staging")
     assert alias, "the tag alias served nothing, so it grades nothing"
     _assert_wire_row(alias[0], "tortoise_query_points_by_tag")
+
+
+def test_the_diary_read_serves_no_vector(door, monkeypatch):
+    """#15429 review F1: `list_knowledge(kind="diary")` is the SAME container and
+    its rows are `:Point` rows, so it leaked the same family."""
+    listed = door.list_knowledge(kind="diary", agent="pi")
+    assert listed, "the diary read served nothing, so it grades nothing"
+    _assert_wire_row(listed[0], "list_knowledge(kind='diary')")
+
+
+# ── the guard and the arm table must agree (the class, not one spelling) ──────
+
+#: A NON-DEFAULT probe value for every argument the door declares (bar `limit`,
+#: which every arm applies). These are the values #15429's probe found being
+#: silently dropped; they are also what proves each table entry means something.
+PROBE_VALUES = {
+    "query": "Fenwicklow deploys staging production",
+    "kind": "statement",
+    "tag": "t",
+    "entity_type": "operator",
+    "offset": 40,
+    "include_retracted": True,
+    "min_confidence": 0.5,
+    "order_by": "date",
+    "threshold": 0.5,
+    "relationship_filter": "IMPL",
+    "traversal_path": "p",
+    "agent": "a",
+    "topics": ["t"],
+    "after": "2026-01-01",
+    "before": "2026-02-01",
+    "title": "x",
+    "body": "y",
+    "repo": "o/r",
+}
+
+#: The discriminator each arm NEEDS to reach its body at all.
+ARM_NEEDS = {
+    "hybrid": {}, "full_text": {}, "tag": {"tag": "t"},
+    "sessions": {"query": "q"}, "entry_points": {"query": "q"},
+    "issue_insight": {"title": "x"},
+}
+
+
+def test_no_declared_argument_is_silently_dropped_on_any_arm(monkeypatch):
+    """#15429's class, pinned for EVERY arm and EVERY declared argument.
+
+    The defect was not "`query` is ignored on full_text" — it was "the door
+    accepts arguments it does not apply". This walks the whole declared set across
+    all six arms and requires, for each, one of exactly two outcomes: the arm
+    applies it (`SEARCH_ARM_ARGUMENTS`), or the call REFUSES. A third outcome —
+    accepted and dropped — is the defect, and it is what this reds on.
+
+    ⚠️ It reads the table the guard reads, so it cannot tell whether a table entry
+    is TRUE of the arm; that direction is pinned by
+    `test_hybrid_really_has_no_offset_to_offer` and by the suite that owns each
+    arm's own forwarding.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    table = TortoiseSDK.SEARCH_ARM_ARGUMENTS
+    assert set(table) == set(TortoiseSDK.SEARCH_KNOWLEDGE_MODES), (
+        "every declared mode needs a row — a missing one would refuse EVERYTHING "
+        f"on that arm: {sorted(table)} vs {sorted(TortoiseSDK.SEARCH_KNOWLEDGE_MODES)}")
+
+    sdk = object.__new__(TortoiseSDK)
+    # Every arm stubbed to a no-op READ: the guard must decide before any of them
+    # runs, so an arm that is reached at all proves the argument was accepted, and
+    # none of them needs a graph.
+    sdk._query_points_by_tag = lambda *a, **kw: []  # type: ignore[method-assign]
+    sdk.list_knowledge = lambda *a, **kw: {  # type: ignore[method-assign]
+        "results": [], "total": 0, "hasMore": False}
+    for _arm in ("_tortoise_fts_query", "_search_sessions",
+                 "_suggest_entry_points"):
+        setattr(sdk, _arm, lambda *a, **kw: [])  # type: ignore[method-assign]
+    sdk._issue_insight = lambda *a, **kw: {}  # type: ignore[method-assign]
+    monkeypatch.setattr("tortoise.sdk._ledger_record", lambda *a, **kw: None)
+
+    silently_dropped = []
+    for mode, applied in table.items():
+        for arg, value in PROBE_VALUES.items():
+            kwargs = {"mode": mode, **ARM_NEEDS[mode], arg: value}
+            try:
+                sdk.search_knowledge(**kwargs)
+            except ValueError:
+                if arg in applied:
+                    silently_dropped.append(
+                        f"mode={mode!r} REFUSES {arg}= although its table says it "
+                        "applies it (an over-block)")
+                continue
+            if arg not in applied:
+                silently_dropped.append(
+                    f"mode={mode!r} ACCEPTS {arg}= and its table says it does not "
+                    "apply it (the #15429 drop)")
+    assert not silently_dropped, "\n".join(silently_dropped)
+
+
+def test_hybrid_really_has_no_offset_to_offer():
+    """The TABLE ENTRY that matters most, pinned to the reason it exists.
+
+    `hybrid` refuses `offset` because `_tortoise_fts_query` has no such parameter —
+    so a paging caller was re-receiving page 1 forever. If offset is ever
+    implemented on that arm, this reds and the table entry goes with it; the
+    entry must never be "helpfully" added back without the parameter.
+    """
+    import inspect
+
+    from tortoise.sdk import TortoiseSDK
+
+    params = inspect.signature(TortoiseSDK._tortoise_fts_query).parameters
+    assert "offset" not in params, (
+        "`_tortoise_fts_query` now takes `offset` — either wire it through the "
+        "`hybrid` arm and drop it from SEARCH_ARM_ARGUMENTS['hybrid']'s absent "
+        "set, or the refusal above is now a false block")
+    assert "offset" not in TortoiseSDK.SEARCH_ARM_ARGUMENTS["hybrid"]
