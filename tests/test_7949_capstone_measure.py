@@ -22,10 +22,12 @@ test could see it; ``test_the_import_claim_is_what_importing_actually_does`` now
 measures BOTH halves in a subprocess and requires this docstring to agree with the
 measurement, so the claim cannot re-stale silently. The files it reads are the shipped
 pre-registration, the landed E1/E2 log, the log the probe itself wrote, and —
-for the cite-resolution legs — the documents that print the bundle's
-``file:line`` cites (`README.md`, both probes, the `docs/00_index.md` row) plus
-the three sources those cites name (`sdk.py`, `projection/edges.py`,
-`extractor_v2.py`), read as TEXT only.
+for the surviving per-surface cite leg — the documents whose numbers it derives
+(`README.md`, the `docs/00_index.md` row) and the source they are derived from
+(`extractor_v2.py`). It also reads `sdk.py` as TEXT, for the seam-cause pin
+(`SDK_SOURCE`) — a different leg from the per-surface one. ⛔ `projection/edges.py`
+was read here until 2026-12-06, when the bundle's cite sweep was deleted with the
+rest of the `file:line` pins.
 """
 from __future__ import annotations
 
@@ -47,8 +49,6 @@ import yaml
 _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
-
-from tests._cite_resolution import locate_hint as _locate_hint  # noqa: E402
 
 #: The RECORD's own required-row set (`REQUIRED_CRITERIA`), imported as its own module: the
 #: table must carry what the RECORD must carry, and the CLOSE reads `cvc.CRITERIA`. Two
@@ -4906,8 +4906,9 @@ def test_the_not_established_section_quotes_the_s5_operator_counts_the_log_measu
 # now COMPLETE (`test_a_completed_run_is_reachable_now_that_the_seam_landed`). A
 # reader who trusts them re-runs the probe expecting 8/8, gets 7/8, and
 # mis-attributes it — exactly the misattribution the G5 three-state split exists to
-# prevent. The bundle sweeps its `file:line` cites and pins its vocabulary
-# (REFUSED is not RED), but nothing read its STATE, which is why the five survived
+# prevent. The bundle's `file:line` cites WERE swept until that sweep was deleted on
+# 2026-12-06, and its vocabulary is still pinned (REFUSED is not RED), but nothing
+# read its STATE, which is why the five survived
 # ten review rounds and a green CI.
 
 README_DOC = _REPO / "docs/evidence/7949-capstone/README.md"
@@ -5223,41 +5224,38 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
         "dropping the claim")
 
 
-# ── the bundle's OWN `file:line` cites must RESOLVE (not merely be spelled) ──
+# ── the row-scoped documents `_cited_spans` reads ─────────────────────────────
 #
-# The literal-string assertions above pin the SPELLING of a cite, so they pass on
-# a number that has moved under it — twice now (#9835's sdk.py insertion moved the
-# entry point, and the same commit moved the meta fold and the capture path).
+# ⛔ The bundle's OWN `file:line` cite sweep lived here and was DELETED on
+# 2026-12-06 with the rest of the `file:line` pins (AGENTS.md: a pin on an
+# absolute line number measures the artifact ABOUT the product, and its only
+# repair is a re-typed number — #15330/#15350/#15411/#15412/#15422). Three review
+# rounds of that deletion each found the same defect in the prose left behind:
+# a present-tense claim advertising a check that no longer runs. So, stated as
+# the tree is:
 #
-# ⚠️ The first version of this leg hardcoded the numbers into a third copy and
-# compared that copy against the tree, so it never read the bundle: reverting the
-# README's `12487` to the stale `12401` left it green (PR #9850 review, P1). The
-# numbers below are therefore read OUT of the documents — the same shape as
-# `test_7949_capstone_verdict_check`'s entry-point pins, which are the legs that
-# actually caught this drift on `main`. What is fixed here is the RULE: for each
-# cite, the phrase the document itself uses to name the line (`"stats": out.get`,
-# `the meta fold`, `link_source_to_event`, …) decides what the cited line must
-# carry. A cite whose line names nothing this table knows about FAILS rather than
-# passing unchecked, so a re-derived number cannot slip in unverified.
+#   * KEPT — `_BUNDLE_CITE`, `_BARE_CITE`, `_BUNDLE_ROW_FILTER` and
+#     `_bundle_in_scope`. They only collect spans and select rows: `_cited_spans`
+#     uses them to answer "does this document print this number", which is the
+#     question `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+#     asks. They resolve NOTHING and check nothing on their own.
+#   * KEPT for a DIFFERENT leg — `_BUNDLE_DOCS` (below). Its live reader is the E2
+#     retracted-phrase check, a CONTENT check; it is not a `_cited_spans` input.
+#   * GONE — the rule-parsing sweep (`_BUNDLE_RULES`, `_bundle_sweep`,
+#     `_bundle_missing`, `_bundle_rule`, `_paragraph_spans`, `_BUNDLE_HISTORICAL`).
+#     It resolved the capstone documents' `sdk.py` / `edges.py` /
+#     `extractor_v2.py` cites against the tree and reported any it could not
+#     `unmatch`. It is gone; cite-resolving legs elsewhere are not this cut's
+#     business and were not touched by it.
+#   * UNCHECKED — the README's bare `` `symbol` `:NNN` `` step table. The symbol
+#     each row names is the claim; the number beside it is a convenience that may
+#     lag `main`.
 #
-# ⚠️ Coverage is every cite that NAMES ITS FILE (`sdk.py`, `edges.py`,
-# `extractor_v2.py` — the three sources the bundle prints numbers for), in all
-# SIX documents a reader is sent into: the README, both probes, the E-row audit
-# (`E1-E5-PROOFS.md`, the sixth and newest — `#10108`), the
-# `docs/00_index.md` row that is the entry point to this bundle, and the
-# extractor's shared design doc `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`
-# (two row-scoped documents, not whole: the index routes 142 table rows and the
-# architecture doc carries ~15 cites belonging to other epics, so another epic's
-# `sdk.py` cite must not be told to add a phrase for a line it is not about). A bare `:NNNN`
-# continuation (the docs write `` `extractor_v2.py:8816` and `:8616` ``) is NOT a
-# cite this leg can resolve, because the file is named only once for several
-# numbers; the README's bare `` `symbol` `:NNN` `` step table is owned by
-# `test_7949_capstone_verdict_check.py`. `extractor_v2.py` was the first gap: its
-# 15 cites (`8288-8292`, `8278-8284`, `7928-7932`, `7912`, `7881`, `7781-7801`,
-# `7804`) matched no pattern at all, so they were neither resolved nor reported
-# `unmatched` — the leg stayed green over numbers it never read. The index row
-# was the second: nothing but a hand re-derivation stood between it and the same
-# silent staleness.
+# ONE document is row-scoped: `docs/00_index.md` is a shared ledger of many epics'
+# rows, so another epic's `sdk.py` cite there is not about these numbers. The extractor's
+# architecture doc was row-scoped too until 2026-12-06, when its filter was
+# deleted with the sweep. It is unscoped now, and it is read as TEXT by the E2
+# content check — never for its cites.
 
 _BUNDLE_DOCS = (
     ("README.md", _REPO / "docs/evidence/7949-capstone/README.md"),
@@ -5275,53 +5273,13 @@ _BUNDLE_DOCS = (
      _REPO / "docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md"),
 )
 
-_BUNDLE_SOURCES = {
-    "sdk": _REPO / "tortoise/sdk.py",
-    "edges": _REPO / "tortoise/projection/edges.py",
-    "extractor_v2": _REPO / "tortoise/extractor_v2.py",
-    # The two `projection/` modules the bundle also cites by number. They are NOT
-    # reachable through `_BUNDLE_CITE` (`__init__`/`entities` are not in its
-    # alternation), so they get `_BUNDLE_SIBLING_CITE` below — a cite no pattern
-    # can even SEE is verified by nothing (round-4 review, F4).
-    "projection_init": _REPO / "tortoise/projection/__init__.py",
-    "projection_entities": _REPO / "tortoise/projection/entities.py",
-}
-
-# `projection/__init__.py` and `projection/entities.py` are cited by NUMBER in the
-# bundle, and the sweep above could not see either: `_BUNDLE_CITE` matches
-# `sdk|edges|extractor_v2` and a basename of `__init__`/`entities` is not in that
-# alternation. That invisibility is exactly how `__init__.py:13613-13615` sat on a
-# `# ── :Batch marker` comment while every gate stayed green — the cite had even
-# been RE-DERIVED in the commit that broke it (round-4 review, F4: `main` said
-# `:13591-13593`, also wrong, off by −9). `(tortoise/)?projection/<mod>.py:<n>` is
-# now a cite the sweep resolves, with the module mapped to its own source key.
-_BUNDLE_SIBLING_CITE = re.compile(
-    r"(?<![\w.])(?:tortoise/)?projection/(__init__|entities)\.py:(\d+)(?:-(\d+))?")
-_BUNDLE_SIBLING_SOURCES = {
-    "__init__": "projection_init",
-    "entities": "projection_entities",
-}
-
-
-# `docs/00_index.md` is a shared router of ~140 table rows, so only the ROW that
-# names this bundle is swept: another epic's row citing `sdk.py` must not red the
-# #7949 pin (it would be told to add a phrase for a line it is not about). The
-# paragraph is the wrong unit — the whole §5 table is ONE paragraph, so a
-# paragraph-scoped filter matches every row in it. The filter is applied to the
-# CITE'S OWN LINE (see `_bundle_in_scope`), and
-# `test_the_index_sweep_keeps_to_the_row_that_names_this_bundle` holds it there.
+# `docs/00_index.md` is a shared router of many epics' table rows, so only the ROW that
+# names this bundle is this bundle's to read: another epic's row citing `sdk.py`
+# is not about these numbers. The paragraph is the wrong unit — the whole §5 table
+# is ONE paragraph, so a paragraph-scoped filter matches every row in it. The
+# filter is applied to the CITE'S OWN LINE (see `_bundle_in_scope`).
 _BUNDLE_ROW_FILTER = {
     "docs/00_index.md": re.compile(r"#7949"),
-    # `EXTRACTOR-V4-ARCHITECTURE.md` is the shared design doc for the whole
-    # extractor, and it carries 15 cites into `sdk.py` / `edges.py` /
-    # `extractor_v2.py` that belong to other epics (so most name no phrase in
-    # `_BUNDLE_RULES` and would land in `unmatched`). Only the S2.1 FINDING row
-    # this bundle owns is swept — the row that carries the `run_s2(...)` call.
-    # Without this entry the doc was swept by NOTHING: its D3 cite was
-    # re-derived from `:7776` to `:7804`, a comment about the source-turn map,
-    # and no gate read it (a false PASS — the sweep reported OK over a number
-    # that was never the call).
-    "docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md": re.compile(r"run_s2\("),
 }
 
 
@@ -5330,464 +5288,21 @@ def _bundle_in_scope(doc_name: str, line: str) -> bool:
 
     Only for a scoped document, and only by the ROW the cite sits on: the unit is
     the line, never the paragraph (which is the whole markdown table for the
-    index). An unscoped document is swept whole.
+    index). A document with no filter is in scope whole.
     """
     scope = _BUNDLE_ROW_FILTER.get(doc_name)
     return scope is None or bool(scope.search(line))
 
 # Shapes this matches, ILLUSTRATIVE ONLY — the live cites are in the bundle docs, so
 # a number quoted here is not pinned by anything and would drift with the next
-# insertion above it (the exact failure mode the sweep exists to catch):
+# insertion above it (the exact failure mode the line-number sweep was built to
+# catch — that sweep is DELETED, 2026-12-06, because its repair was always a
+# re-derived number):
 # `tortoise/sdk.py:<line>`, ``tortoise/projection/edges.py:<start>-<end>``,
 # `edges.py:<line>`, ``tortoise/extractor_v2.py:<start>-<end>``.
 _BUNDLE_CITE = re.compile(
     r"(?<![\w.])(?:tortoise/)?(?:projection/)?"
     r"(sdk|edges|extractor_v2)\.py:(\d+)(?:-(\d+))?")
-
-# A paragraph that is ABOUT numbers which no longer resolve is not a live cite:
-# the README discloses the frozen log's stale set on purpose, and the supersession
-# history names the old stamps' cites. Each such paragraph says so in its own
-# words, and what it is allowed to skip is pinned below it — frozen numbers by
-# definition, so a LIVE cite landing in one of these paragraphs reds instead of
-# vanishing into the exclusion.
-_BUNDLE_HISTORICAL = {
-    r"no longer\s+resolve": (
-        "sdk.py:12401", "sdk.py:12682", "sdk.py:2367", "edges.py:467",
-        "edges.py:494-503", "edges.py:2168-2192",
-        "tortoise/extractor_v2.py:8278-8285", "tortoise/extractor_v2.py:8288-8292"),
-    r"SUPERSEDED and its file is gone": ("sdk.py:12196",),
-}
-
-# (label, source, phrases the DOCUMENT uses to name the line, what the line must
-#  carry, how to check it, how the cited END must read). No numbers: those are read
-#  out of the document.
-#   line        — every anchor appears IN the cited line
-#   def         — the cited line, stripped, STARTS WITH the anchor
-#   span        — every anchor appears somewhere in the cited line or range
-#   method-span — the cited line is the `def`, and the range stays inside it
-# The end spec bounds a RANGE (`None` when the cite is a single line):
-#   ("exact", "}")     — the cited end line, stripped, is exactly this; a range
-#                        that grows one line past the block it names reds
-#   ("contains", tok)   — the cited end line carries this token
-_BUNDLE_RULES = (
-    # The fold that now CALLS the #9116 seam. Before the seam landed this rule
-    # named `"stats": out.get("stats")` (the line that dropped the block); the
-    # cite is the same fold and a different claim, so the anchors moved with it.
-    ("the meta fold that calls the #9116 seam", "sdk",
-     ('"stats": _capture_stats_with_step_witness', "meta fold", "same fold"),
-     ('"stats": _capture_stats_with_step_witness(out, len(extracted))',),
-     "line", None),
-    ("the call that writes the references edge", "sdk",
-     ("proj.link_source_to_event(",),
-     ("proj.link_source_to_event(",), "line", None),
-    ("the capture path's turn writer", "sdk",
-     ("_TURN_WRITE_CYPHER",), ("_TURN_WRITE_CYPHER = (",), "line", None),
-    ("the entry point", "sdk",
-     ("_extract_session_v2",), ("def _extract_session_v2(",), "def", None),
-    ("the references target labels", "edges",
-     ("_DERIVATION_REFERENCES_LABELS",),
-     ("_DERIVATION_REFERENCES_LABELS = frozenset",), "line", None),
-    ("the #5199 anchor expression and the set the writers concatenate", "edges",
-     ("_anchor_on_create",),
-     ("def _anchor_on_create(", "_DERIVATION_ANCHOR_SET = _anchor_on_create("),
-     "span", ("contains", "_DERIVATION_ANCHOR_SET = _anchor_on_create(")),
-    ("the references writer", "edges",
-     ("link_source_to_event",), ("def link_source_to_event(",), "method-span",
-     ("exact", ")")),
-    # `extractor_v2.py` — the surfaces whose ABSENCE is #9116. Two cites per
-    # surface: the block it EMITS (the `result[...] = {` assignment, a range)
-    # and the FLAG computed earlier (a single line). The surface rule comes
-    # first so a two-cite line names the surface it prints, not a phrase the
-    # neighbouring cite happens to share.
-    ("the classify-later surface the extractor emits", "extractor_v2",
-     ('result["classify_later"]', "result['classify_later']"),
-     ('result["classify_later"] = {',), "span", ("exact", "}")),
-    ("the vet surface the extractor emits", "extractor_v2",
-     ('result["vet"]', "result['vet']"),
-     ('result["vet"] = {',), "span", ("exact", "}")),
-    ("the classify-later flag, computed before the passed step is reached",
-     "extractor_v2", ("classify_later",),
-     ("classify_later = kind_classifier is not None",), "line", None),
-    ("the vet flag, computed before the pass is reached", "extractor_v2",
-     ("vet_enabled",), ("vet_enabled = (",), "line", None),
-    ("the vet pass's fail-open exception path", "extractor_v2",
-     ("_run_vet_pass",),
-     ("except Exception as e:", "return embed_list, {}, ["), "span",
-     ("contains", '], {}')),
-    ("the early-return block that emits both OFF surfaces", "extractor_v2",
-     ("early-return path",),
-     ('"classify_later": {"enabled"', '"vet": {"enabled"'), "span",
-     ("contains", '"vet": {"enabled"')),
-    ("the extractor entry point", "extractor_v2",
-     ("extract_session_v2",), ("def extract_session_v2(",), "def", None),
-    # #10988: A4's per-layer census attributes the typed claim population partly by
-    # ELIMINATION — `extractor_v2`'s write gate repairs every point kind not in the
-    # master vocabulary to `statement`, so no typed claim came from that lane. The cite
-    # names the repair, so a refactor that moves it reds here instead of silently
-    # widening the claim.
-    # ⛔ A RANGE (`10419-10422`), so the rule is `span` WITH an end spec: on `line`
-    # `_bundle_missing` reads `source_lines[start - 1]` and never touches `end`, which
-    # is the same unchecked-end defect that function's own comment names for `span`
-    # ("A RANGE's end is a claim too"). The end here is the REPAIR ITSELF — the branch's
-    # `pkind = _POINT_FALLBACK["kind"]`, one of two byte-identical lines in this gate,
-    # so the anchor is the `elif` and the end token is what closes the block.
-    ("the v2 write gate's statement repair (A4's attribution)", "extractor_v2",
-     ("write gate repairs every point kind",),
-     ('elif pkind.lower() not in {k.lower() for k in master["points"]}:',), "span",
-     ("contains", 'pkind = _POINT_FALLBACK["kind"]')),
-    # The S2.1 FINDING in `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`: the
-    # call that hands extraction the raw alongside the story. A RANGE, because
-    # the claim is the ARGUMENTS — `edus=edus` sits one line below the call and
-    # the block closes on `core_only=classify_later)`, so a cite that lands on
-    # a neighbouring comment carries neither anchor and reds.
-    ("the S2 call that hands extraction the raw alongside the story",
-     "extractor_v2", ("run_s2(model, story, master",),
-     ("run_s2(model, story, master,", "edus=edus,"), "span",
-     ("contains", "core_only=classify_later)")),
-    # The two `projection/` cites the bundle prints (round-4 review, F4 — the
-    # class the sweep could not see). Each names the doc phrase beside it, so the
-    # rule is chosen by DISTANCE like every other, and the anchors are the code
-    # the sentence says is there — a blank-`pointKind` synthesis in the #548
-    # rebuild path, and the live write that leaves the property ABSENT.
-    ("the #548 rebuild's blank-pointKind synthesis", "projection_init",
-     ("#548 rebuild SNAPSHOT synthesis",),
-     ("# Ensure pointKind is present (operators often lack it)",
-      'clean["pointKind"] = ""'), "span",
-     ("contains", 'clean["pointKind"] = ""')),
-    ("the live write that leaves pointKind ABSENT", "projection_entities",
-     ("the live write is",),
-     ("n.pointKind=coalesce($pk, n.pointKind)",), "line", None),
-    # Two more `entities.py` cites the sibling pattern made VISIBLE (they were
-    # invisible before it, like the `__init__.py` one): the alias derivation the
-    # write path reads the identifier flag through, and the Object writer's
-    # `objectKind` default that the edge-kind query must read instead of `kind`.
-    ("the alias derivation the write path reads the flag through",
-     "projection_entities", ("read through",),
-     ("identifier_tokens_enabled()",), "line", None),
-    ("the Object writer's objectKind default", "projection_entities",
-     ("the writer stamps",),
-     # ⛔ The anchor is the FULL ON CREATE default, not the `coalesce($ok` prefix
-     # (#12342 review). `entities.py` carries the prefix TWICE — `:5086` is the
-     # `ON CREATE SET` that writes `'other'`, `:5102` is the `ON MATCH SET` that
-     # keeps `o.objectKind` — so `coalesce($ok` alone passes on EITHER, and a
-     # re-derivation of this cite onto `:5102` would stay GREEN while the
-     # sentence's claim (the writer stamps the `'other'` DEFAULT) goes false.
-     # That is a false PASS in the one guard whose job is to catch a cite that
-     # moved, so the anchor names what the sentence actually claims.
-     ("o.objectKind=coalesce($ok, 'other')",), "line", None),
-    # A THIRD `entities.py` cite the pattern surfaced, and its rule must be its
-    # own: `:2740` is the `is_episodic` write, not the `pointKind` one `:2602`
-    # carries, so a shared "the live write" phrase would bind it to the wrong
-    # rule and red on CORRECT code.
-    ("the is_episodic write that makes an explicit false a claim",
-     "projection_entities", ("really writes the property",),
-     ('set_clauses.append("n.is_episodic=$episodic")',), "line", None),
-)
-
-
-def _paragraph_spans(text: str) -> list[tuple[int, int]]:
-    """Blank-line-delimited paragraph offsets — the unit a cite's claim lives in."""
-    spans, start = [], 0
-    for sep in re.finditer(r"\n[ \t]*\n", text):
-        spans.append((start, sep.start()))
-        start = sep.end()
-    spans.append((start, len(text)))
-    return spans
-
-
-def _bundle_historical(paragraph: str) -> str | None:
-    """The historical marker this paragraph carries, or None (its own words)."""
-    for pattern in _BUNDLE_HISTORICAL:
-        if re.search(pattern, paragraph, re.IGNORECASE):
-            return pattern
-    return None
-
-
-def _bundle_rule(source: str, paragraph: str, base: int, cite_pos: int):
-    """The rule whose naming phrase sits NEAREST this cite — distance, not order.
-
-    A document names a line with the phrase right beside it (`` `vet_enabled` is
-    computed at `extractor_v2.py:8816` ``), so the closest phrase is the one that
-    names THIS cite. Table order cannot decide it: `docs/00_index.md`'s #7949 row
-    names the CLASSIFY pass and then the VET flag on one line, and taking the first
-    table match bound the VET cite to the classify phrase ~40 characters away (a
-    false RED). Distance is measured to the phrase's END, because a naming phrase
-    precedes the number it names, and the longer phrase wins an overlap —
-    `result["classify_later"]` and its `classify_later` substring end one
-    character apart, and the surface must win over the flag.
-    """
-    best = None
-    for order, rule in enumerate(_BUNDLE_RULES):
-        if rule[1] != source:
-            continue
-        for phrase in rule[2]:
-            for found in re.finditer(re.escape(phrase), paragraph):
-                key = (abs((base + found.end()) - cite_pos), -len(phrase), order)
-                if best is None or key < best[0]:
-                    best = (key, rule)
-    return best[1] if best else None
-
-
-def _bundle_missing(kind: str, anchors, source_lines, start: int, end,
-                    end_spec=None):
-    """[] when the cite resolves, else what is missing AND where it actually is.
-
-    ⛔ Each description is RESOLVED, not merely negative (#12989). The sweep knows
-    the anchor the rule claims and the file it claims it in, so the old message —
-    `sdk.py:19326 reads '# #4716 Part 1: …', which carries none of
-    ['"stats": _capture_stats_with_step_witness(…)']` — told a fixer what was wrong
-    and made them grep `sdk.py` to find what was right. That grep IS the
-    re-derivation this whole exercise keeps paying for (#12877 re-derived these;
-    #12882/#12904/#12959/#12915 moved them again). `locate_hint` answers it from the
-    bytes already in hand: one message, both lines, one edit.
-    """
-    stop = int(end) if end else start
-    # ⛔ THE SAME BLANK-ANCHOR REFUSAL `cite_holds` makes (#13033 review P3). The two
-    # grading paths in this file must not disagree on the one input the guard exists
-    # for: `a not in got` is FALSE for `''` on EVERY line (and `any(a in ln …)` is TRUE),
-    # so a blank anchor here is a vacuous PASS, not a miss.
-    blank = [a for a in anchors if not a.strip()]
-    if blank:
-        raise ValueError(
-            f"anchor(s) {blank!r} are empty or whitespace — `'' in text` is true on "
-            "EVERY line, so a blank anchor would pass every rule it was handed")
-    # ...and the EMPTY tuple too (#13033 review P2). `cite_holds` refuses `()` because
-    # `all(...)` over it is vacuously True; this path disagreed on the same input — it
-    # returned `[]` (a vacuous PASS) for `line`/`span` and raised `IndexError` reaching
-    # `anchors[0]` for `def`/`method-span`. One contract, both paths.
-    if not anchors:
-        raise ValueError(
-            "a cite needs at least one anchor — an empty tuple reports the cite as "
-            "RESOLVED here (`[]`) and raises IndexError on the `def` kinds")
-    # ⛔ A NUMBER PAST THE END IS A MISS, NOT A CRASH (#13033 review, measured): every
-    # branch below indexes `source_lines[start - 1]` (and the range arm indexes
-    # `stop - 1`), so a swept document citing a line this file does not have raised
-    # `IndexError` out of the sweep instead of producing the PAST THE END diagnostic
-    # `cite_failure` already owns. `end` is a claim too — a range that closes one line
-    # into the next block is a miss, not a license to crash.
-    # ⛔ EACH FRAGMENT STARTS WITH A SUBJECT (#13033 review P3): `_bundle_sweep`
-    # composes these with the fixed lead-in "…where that is: ", so a fragment that
-    # began with a verb produced "where that is: is cited at :40" — not a sentence.
-    if not 1 <= start <= len(source_lines):
-        return [f"there is no line :{start} — the number is PAST THE END of a file "
-                f"with {len(source_lines)} lines, so it counts a different revision, "
-                f"or it names the wrong file"]
-    if end and not 1 <= stop <= len(source_lines):
-        return [f"there is no line :{stop} — the END of the range is PAST THE END of "
-                f"a file with {len(source_lines)} lines, so the range counts a "
-                f"different revision, or it names the wrong file"]
-    if kind == "line":
-        got = source_lines[start - 1]
-        return [f"{a!r} {_locate_hint(source_lines, a, 'line', start)}"
-                for a in anchors if a not in got]
-    if kind == "def":
-        got = source_lines[start - 1]
-        return ([] if got.lstrip().startswith(anchors[0]) else
-                [f"{anchors[0]!r} {_locate_hint(source_lines, anchors[0], 'def', start)}"])
-    if kind == "span":
-        span = source_lines[start - 1:stop]
-        missing = [f"{a!r} {_locate_hint(source_lines, a, 'line', start)}"
-                   for a in anchors if not any(a in ln for ln in span)]
-        # A RANGE's end is a claim too: `8278-8284` that closes one line into the
-        # next block still carries its start anchor and would otherwise pass, so
-        # the end line has to read what the rule says it reads.
-        if end and end_spec:
-            how, token = end_spec
-            got = source_lines[stop - 1]
-            hint = _locate_hint(source_lines, token,
-                                "exact" if how == "exact" else "line", stop)
-            if how == "exact" and got.strip() != token:
-                missing.append(
-                    f"an end line reading {token!r} (it reads {got.strip()!r}; the "
-                    f"block's end {hint})")
-            elif how == "contains" and token not in got:
-                missing.append(
-                    f"an end line carrying {token!r} (it reads {got.strip()!r}; that "
-                    f"line {hint})")
-        return missing
-    # method-span: the def is HERE, the range must not run into the next `def`,
-    # and the cited END is a claim too (it must read what the rule says it reads).
-    assert kind == "method-span", kind
-    if not source_lines[start - 1].lstrip().startswith(anchors[0]):
-        return [f"{anchors[0]!r} {_locate_hint(source_lines, anchors[0], 'def', start)}"]
-    next_def = next(
-        (i + 1 for i in range(start, len(source_lines))
-         if re.match(r" {0,4}def ", source_lines[i])), len(source_lines))
-    if stop >= next_def:
-        return [f"a range ending at {stop}, which runs past the next def at {next_def}"]
-    if end and end_spec:
-        how, token = end_spec
-        got = source_lines[stop - 1]
-        hint = _locate_hint(source_lines, token,
-                            "exact" if how == "exact" else "line", stop)
-        if how == "exact" and got.strip() != token:
-            return [f"an end line reading {token!r} (it reads {got.strip()!r}; that "
-                    f"line {hint})"]
-        if how == "contains" and token not in got:
-            return [f"an end line carrying {token!r} (it reads {got.strip()!r}; that "
-                    f"line {hint})"]
-    return []
-
-
-def _bundle_sweep(docs, sources) -> dict:
-    """Read every LIVE cite out of `docs` and resolve it against `sources`.
-
-    Returns the collected state (`fired`, `checked`, `unmatched`, `failures`,
-    `skipped`) and asserts nothing, so a test can drive the SAME sweep over
-    synthetic documents — `test_the_index_sweep_keeps_to_the_row_that_names_this_
-    bundle` does, because the row scoping cannot be falsified against the real
-    index (only the #7949 row carries a swept cite today).
-    """
-    source_lines = {name: path.read_text(encoding="utf-8").splitlines()
-                    for name, path in sources.items()}
-    fired, checked, unmatched, failures = set(), 0, [], []
-    skipped: dict[str, list[str]] = {}
-    for doc_name, doc_path in docs:
-        text = doc_path.read_text(encoding="utf-8")
-        doc_lines = text.splitlines()
-        paragraphs = _paragraph_spans(text)
-        # Both patterns feed ONE pass, in document order: `_BUNDLE_CITE` carries
-        # its source in group 1, the sibling pattern maps its module. Group 2/3
-        # are the start/end in both, which is what keeps this a single loop.
-        matches = [(m, m.group(1)) for m in _BUNDLE_CITE.finditer(text)]
-        matches += [(m, _BUNDLE_SIBLING_SOURCES[m.group(1)])
-                    for m in _BUNDLE_SIBLING_CITE.finditer(text)]
-        for match, source in sorted(matches, key=lambda pair: pair[0].start()):
-            paragraph = next((s, e) for s, e in paragraphs
-                             if s <= match.start() < e)
-            line_no = text.count("\n", 0, match.start()) + 1
-            # a scoped document is swept ROW by row: only the row (line) that
-            # names this bundle is ours, not the whole markdown-table paragraph.
-            if not _bundle_in_scope(doc_name, doc_lines[line_no - 1]):
-                continue
-            marker = _bundle_historical(text[paragraph[0]:paragraph[1]])
-            if marker:
-                skipped.setdefault(marker, []).append(match.group(0))
-                continue
-            start, end = int(match.group(2)), match.group(3)
-            rule = _bundle_rule(source, text[paragraph[0]:paragraph[1]],
-                                paragraph[0], match.start())
-            cite = f"{doc_name}:{line_no} `{match.group(0)}`"
-            if rule is None:
-                unmatched.append(cite)
-                continue
-            label, _, _, anchors, kind, end_spec = rule
-            fired.add(label)
-            checked += 1
-            missing = _bundle_missing(kind, anchors, source_lines[source],
-                                      start, end, end_spec)
-            if missing:
-                shown = (source_lines[source][start - 1].strip()
-                         if 1 <= start <= len(source_lines[source])
-                         else "<past the end of the file>")
-                # ⛔ TOLERANT label: `_bundle_sweep` is also driven over SYNTHETIC
-                # documents by the tests (its docstring promises it asserts nothing),
-                # and a temp-path source is not under `_REPO`, so a bare `relative_to`
-                # would raise ValueError out of the failure path and turn a reportable
-                # miss into a traceback. ⛔ THE GUARD IS INTRODUCED HERE (#13033 review
-                # P2): `main` built this label from the source KEY (`{source}.py`),
-                # which cannot raise, so "it has been here throughout" was a provenance
-                # claim this same hunk refutes — the switch to a real repo-relative path
-                # is what needs the guard, and nothing on `main` ever took it.
-                _src_path = sources[source]
-                source_label = (
-                    _src_path.relative_to(_REPO) if _src_path.is_relative_to(_REPO)
-                    else _src_path
-                ).as_posix()
-                failures.append(
-                    f"{cite} ({label}): {source_label}:{start} reads {shown!r}, so the "
-                    f"cite does not hold what it names — and the tree already says "
-                    f"where that is: " + "; ".join(missing))
-    return {"fired": fired, "checked": checked, "unmatched": unmatched,
-            "failures": failures, "skipped": skipped}
-
-
-def test_the_bundles_cites_resolve_where_the_bundle_says_they_do():
-    """Every live `file.py:line` cite that names its file → the code it names there.
-
-    Covers all the sources the bundle prints numbers for (`sdk.py`, `edges.py`,
-    `extractor_v2.py`, and — through the sibling pattern — `projection/__init__.py`
-    and `projection/entities.py`) across `README.md`, both probes, the E-row audit
-    (`E1-E5-PROOFS.md`), the `docs/00_index.md` rows that are the bundle's entry
-    point, and the `docs/architecture/
-    EXTRACTOR-V4-ARCHITECTURE.md` S2.1 FINDING row this bundle owns — five of them
-    the `projection/*.py` ones the sibling pattern made visible (`#10108` added the
-    sixth document). ⛔ NO TOTAL IS QUOTED HERE (#11837 review round 2, P2): this
-    sentence said `47`, and the sweep reports `checked` 48 at the head that review
-    read — this PR adds exactly one cite over that `47`, its own
-    `extractor_v2.py:10419-10422` (⛔ over `47`, not "the 48th": the sweep's doc order
-    puts the architecture doc last, so a probe cite is never the final one). A
-    hand-written total re-stales on every cite a later round adds, which is the rule
-    the `config/ci-surfaces.yml` durations rows already state, so read `checked` from
-    the sweep instead of a number in this docstring.
-
-    The architecture doc was the LAST unread one, and it hid a false PASS: its D3
-    cite (`run_s2(...)` passing `edus=edus`) was re-derived onto `:7804` — a
-    comment about the source-turn map — while no leg read that file at all, so the
-    sweep reported OK over a number that was never the call. It is row-scoped like
-    `docs/00_index.md` (the array of 15 cites it carries into these three sources
-    belongs to other epics) and `the S2 call that hands extraction the raw
-    alongside the story` pins the call as a RANGE, because the claim is the
-    ARGUMENTS: `edus=edus,` is one line below the call and the block closes on
-    `core_only=classify_later)`.
-
-    Non-vacuity: re-staling a LIVE cite reds this test (measured: putting
-    `00_index.md`'s fold cite back to `12401` reds it). The RED COUNT is a
-    property of the base, not of the rule set, so it is stamped with the commit it
-    was measured at rather than asserted about `main`: 17 of the 44 cites red
-    across three rules at `0c7062af1` (`sdk.py:12679` for the meta fold, `12960`
-    for the call that writes the references edge, `11851` for the entry point — a
-    supersession comment, an ORDER comment and a counters line instead of the
-    symbols), and 26 of the 44 red at `f86ae965b` (`52e2be157^`), the base #9850
-    repaired. An earlier round quoted `26` and `five rules` as a standing fact
-    about `main`; both went stale the moment the pins were repaired, which is why
-    the numbers here name their base.
-    The `extractor_v2.py` cites are correct at this head, so those rules cannot red
-    on `main`; they are the tripwire for the NEXT insertion above the live cites
-    (the entry point, the classify flag, the vet flag — named by SYMBOL, never by
-    a number: a number quoted here would be the very drift this paragraph is
-    about, and it was, twice). They bite: with the README's vet-flag cite moved
-    to `7913`, `the vet flag` reds, naming the line the anchor really lives on
-    (the line the mutated cite reads, by its own text) and where `vet_enabled = (` is
-    instead — measured at a head on which 7913 was that comment. ⛔ THE READ LINE'S
-    NUMBER IS NOT QUOTED HERE EITHER — AND NO NUMBER REPLACES IT: `7953` was quoted
-    for it and was the wrong line, so the number was unsupported under either reading
-    (the same rot, one clause over) and quoting a corrected one would only restart the
-    clock. The anchor is the `vet_enabled = (` line, which this file's own
-    `_BUNDLE_CITE` row for the README's `i.e. BEFORE the` sentence resolves BY CONTENT
-    — that row is the pin, this paragraph is the prose (#13033 round-8 review, P3: a
-    number typed into prose is unpinnable, and a mutation of it stayed green).
-    ⛔ THE FAILURE TAIL IS
-    NOT QUOTED HERE any more: an earlier cut quoted its literal text (`…, which carries
-    none of […]`), and the message was re-worded under it (#12989), so the quote rotted
-    into a claim the tree refutes — this paragraph's own subject, applied to itself.
-    The index row's cites are pinned by the same sweep: re-staling `00_index.md`'s
-    fold cite to `12401` reds it, and before this leg nothing read that row.
-    """
-    result = _bundle_sweep(_BUNDLE_DOCS, _BUNDLE_SOURCES)
-    fired, checked = result["fired"], result["checked"]
-    unmatched, failures, skipped = (result["unmatched"], result["failures"],
-                                    result["skipped"])
-    assert {marker: tuple(cites) for marker, cites in skipped.items()} \
-        == {marker: tuple(cites) for marker, cites in _BUNDLE_HISTORICAL.items()}, (
-        "the historical exclusion dropped cites this pin does not know about, and a "
-        "cite inside an excluded paragraph is verified by NOTHING — move the live "
-        "cite out of the historical paragraph, and update this pin only together "
-        f"with the paragraph it names: skipped={skipped}")
-    assert not unmatched, (
-        "these cites name a line no rule in _BUNDLE_RULES can verify, so nothing "
-        "checked them — add the phrase the document uses for the new line, do not "
-        "leave the cite unverified: " + "; ".join(unmatched))
-    assert not failures, (
-        "the bundle points at lines that do not carry the code it names — re-derive "
-        "the number (and the range) from the tree before changing this pin:\n  "
-        + "\n  ".join(failures))
-    assert fired == {rule[0] for rule in _BUNDLE_RULES}, (
-        f"rules that checked no cite at all: {sorted({r[0] for r in _BUNDLE_RULES} - fired)}"
-        " — the bundle's cites for those symbols moved or were dropped; re-derive them")
-    assert checked >= 20, (
-        f"only {checked} live cites were resolved — the sweep is not reading the bundle")
-
 
 #: A LINE CITE bound to the tool-maintained manifest. ⛔ THE SPELLING SET IS `_SEP`
 #: ABOVE; THIS LIST IS A READING AID, NOT THE CONTRACT. It used to say it was
@@ -5991,13 +5506,22 @@ class _ManifestShapeError(RuntimeError):
     """
 
 
-#: The epic bundle's documents and the sources its re-derived cites name.
-#: ⛔ NEITHER side is in the bundle sweep: `_BUNDLE_DOCS` carries the bundle's own six
-#: documents, so `00-plan.md`, `03-test-design.md` and `RECONCILE-A1-A2-A5.md` were
-#: swept by NOTHING, and `search_engine.py` is in neither `_BUNDLE_SOURCES` nor
-#: `_BUNDLE_TOOL_SOURCES` — the first is still LIVE (the second argument of
-#: `_bundle_sweep(_BUNDLE_DOCS, _BUNDLE_SOURCES)` in
-#: `test_the_bundles_cites_resolve_where_the_bundle_says_they_do`); the second was
+#: The epic bundle's documents registered here by name.
+#: ⛔ `_BUNDLE_DOCS` carries the bundle's own six documents, so `00-plan.md`,
+#: `03-test-design.md` and `RECONCILE-A1-A2-A5.md` are not in it — they are
+#: registered here instead. ⚠️ REGISTRATION IS NOT COVERAGE: a row is where a
+#: document this bundle edits gets an entry, and only the rows a live leg actually
+#: reads are covered. The independent registry that carried the other source keys
+#: was DELETED in #15439 (it had no reader once its arm went), so those keys are
+#: read by nothing now — a row is evidence of a claim's home, never proof that a
+#: leg reads it.
+#: ⚠️ The `file.py:line` citation sweep that used to be the other caller is GONE
+#: (2026-12-06, `main` red): a pin on an ABSOLUTE LINE NUMBER measures the artifact
+#: ABOUT the product, so its only repair is a re-derived number — every insertion
+#: above a cite reddened `main` for nothing. AGENTS.md: *"Measuring the artifact is
+#: not measuring the product — delete it"* (the family `#15330`/`#15350` deleted);
+#: the cites themselves stay in the documents. `_BUNDLE_SOURCES` went with it.
+#: `_BUNDLE_TOOL_SOURCES` was
 #: ORPHANED by the B4 test-volume cut (2026-11-23, #14439 — that diff deleted its
 #: only reader, `*_BUNDLE_TOOL_SOURCES.items()`) and then DELETED by #14482's
 #: orphan sweep (2026-11-24, "delete the 81 names the volume cut orphaned") —
@@ -6009,8 +5533,8 @@ class _ManifestShapeError(RuntimeError):
 #: not-verifiable-at-the-point-of-reading failure the named CALL removes. The CALL
 #: is named rather than pointed at with a direction word (#14493 review, P2): it
 #: sits ABOVE this block, so "below" would send a reader the wrong way, and one who
-#: then found no sweep would conclude `_BUNDLE_SOURCES` is unconsumed — the "both
-#: were CUT" error this sentence exists to remove.
+#: then found no table would conclude it is unconsumed — the "both were CUT" error
+#: this sentence exists to remove.
 #: Every number below was verified by READING, which is why
 #: four of them were still wrong when the commit that re-derived them landed.
 _EPIC_CITE_DOCS = {
@@ -6058,7 +5582,11 @@ _EPIC_CITE_DOCS = {
     # ⛔ REGISTERED BY THE REVIEW THAT FOUND IT UNPINNED (#12462). `05-verify.md` D5 states
     # NINE this-head `file:line` measurements in that paragraph, and the reviewer
     # measured that reverting them left the suite GREEN — so the paragraph whose whole subject
-    # is "numbers rot" was itself the one block in this PR nothing read. ⛔ NINE IS A CELL
+    # is "numbers rot" was itself the one block in this PR nothing read. ⛔ AND THE CLAUSES
+    # BELOW THAT SAY A NUMBER IS PINNED ON A ROW OR A SOURCE KEY ARE HISTORY: the pin rows
+    # went in the B4 cut (#14439, 2026-11-23) and the source keys in #15439, so a present-tense
+    # verb in them describes the head those pins stood at, never a live check. Everything else
+    # below is current prose about the documents. ⛔ NINE IS A CELL
     # COUNT, NOT A SENTENCE COUNT: eight are in the `Measured at` sentence and `:1194` is in the sentence
     # BEFORE it on the same markdown line ("…is STAMP-bound (`:1186` is the `corpus = {…}`
     # line here; the frozen literal is at `:1194`)"). Three are pinned on the two rows
@@ -6082,25 +5610,24 @@ _EPIC_CITE_DOCS = {
     # `_BUNDLE_TOOL_SOURCES`' phrase sweep (CUT in the B4 cut) read `_BUNDLE_DOCS`, which does not contain
     # this file, so none of them could read it). MEASURED at `8e86c7e108` (413 collected there): mutating all three at once left this file 413
     # GREEN. They are pinned on the three rows below; the nine above are the nine-cell
-    # population and the whole paragraph states twelve. A document this bundle EDITS is a document this
-    # bundle READS — the convention the `_EPIC_CITE_DOCS` comment above states; registering the
-    # file is what makes the next insertion red instead of silent.
+    # population and the whole paragraph states twelve.
     "05-verify.md":
         _REPO / "docs/epics/2026-11-04-7949-extractor-v4-capstone/05-verify.md",
 }
 
 #: A BARE line cite — `` `:NNNN` `` / `` `:NNNN-NNNN` `` with no file in front of
 #: it. `_BUNDLE_CITE` cannot match it (a bare number names no tree to look in), so
-#: the sweep below cannot resolve it: that is the blind spot this leg covers from
-#: the other side, and it is how 20 bare cites rotted at `7b6b2180f` — the commit
-#: set out to re-derive this bundle's cites, re-derived the ones with a `file.py:`
-#: prefix, and left the continuations pointing at unrelated code while the cite
-#: gate stayed green.
+#: the (since DELETED, 2026-12-06) sweep could not resolve it either: that is the
+#: blind spot this leg covers from the other side, and it is how 20 bare cites rotted
+#: at `7b6b2180f` — the commit set out to re-derive this bundle's cites, re-derived
+#: the ones with a `file.py:` prefix, and left the continuations pointing at unrelated
+#: code while the cite gate stayed green.
 _BARE_CITE = re.compile(r"(?<![\w:./])`(:\d+(?:-\d+)?)`")
 
 #: The documents whose prose prints the per-surface numbers. `E1-E5-PROOFS.md`,
 #: the probes and `EXTRACTOR-V4-ARCHITECTURE.md` do not restate the flag/gate set,
-#: so they are not this leg's business (their own cites are swept above).
+#: so they are not this leg's business (nothing sweeps their cites any more — see the
+#: KEPT/GONE note above `_BUNDLE_DOCS`).
 _BARE_CITE_DOCS = (
     ("README.md", _REPO / "docs/evidence/7949-capstone/README.md"),
     ("docs/00_index.md", _REPO / "docs/00_index.md"),

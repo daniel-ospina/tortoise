@@ -454,6 +454,12 @@
         "report"
       ]
     ],
+    "ruff": [
+      [
+        "python-ci.yml",
+        "ruff"
+      ]
+    ],
     "schema-drill": [
       [
         "ci.yml",
@@ -585,7 +591,7 @@
       ]
     ]
   },
-  "gate_digest": "813a86774c32afa3a17709aac6ea46dda0bd30d0e02eaa9c49e71c03c155082c",
+  "gate_digest": "d3717cdc5429aae472874a4e2dc2821084dfaa1106a7c35cf34635059445b989",
   "live_checked_at": "2026-09-29T02:35:26Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -609,5 +615,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-04T18:25:39Z"
+  "verified_at": "2026-12-06T21:40:21Z"
 }

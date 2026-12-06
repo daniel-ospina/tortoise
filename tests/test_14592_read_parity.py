@@ -827,6 +827,167 @@ def test_the_MCP_auto_detect_arm_grades_the_label_SET_too(tmp_path, monkeypatch)
         "the filter withheld a DECLARED field — a false block, not a fix", plain)
 
 
+def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypatch):
+    """#14659: the PARITY the doors owe each other, on a hybrid `(:Object:Source)`.
+
+    #14659 was filed as a divergence — *"`GET /v1/objects/{id}` echoes a hybrid's
+    `objectKind`; `tortoise_get_entity` withholds it"* — on the reading that
+    `hosted_api._layer_payload` re-attached the layer kind with
+    `LAYER_KIND_PROP`. **That reading was TRUE OF A REVISION and false of the
+    tree it merged as**, so it is measured on both sides rather than assumed:
+    `git show 9c42c8ded470` (`fix(14592): … the list, by-id and MCP doors
+    published a hybrid :Source's denied payload`) adds exactly that echo in
+    `_layer_payload` and `entity_reads`, and it survives only on unmerged
+    #14621 refs, and ⛔ **that list is a COMMAND's answer, never a name typed
+    here**: run `git for-each-ref --contains 9c42c8ded470` and read what it
+    prints. Two lanes measuring this on two checkouts named disjoint ref sets,
+    and the names rot as lanes are reaped — a typed name becomes an
+    unfalsifiable claim, and a lane that cannot resolve it reads a live risk as
+    retired. The reconciled squash that landed
+    (`bbef0b8840d7`) carries none of it. ⛔ The `-S` check is stated PER FILE,
+    because the two halves of that commit use DIFFERENT spellings and one
+    command cannot see both: `hosted_api` re-attached via `_kind_prop`
+    (`git log -S"_kind_prop" origin/main -- tortoise/hosted_api.py` is EMPTY),
+    while `entity_reads` re-attached via `kind_name` — so
+    `-S"_kind_prop"` over that file is VACUOUS, and `-S"kind_name"` is not a
+    substitute either (it hits an unrelated `kind_namespace_is_approved`
+    comment, `e952a6c6a6fe6`). The half that spelling defeats is proven
+    POSITIVELY instead: `origin/main`'s `list_layer` returns
+    `publishable_payload(dict(r[0]), …)` (`entity_reads.list_layer`) and
+    `hosted_api._layer_payload` returns `publishable_payload(...)` — no
+    re-attach arm exists in either. So this arm
+    pins the state of MAIN, and a resurrected #14621 review branch SHOULD red it: that
+    branch reintroduces the very divergence #14659 reports. What it removes is
+    the possibility of a SILENT one, which is the only shape this defect class
+    closes in (a divergence stays invisible until someone diffs two payloads by
+    hand, which is how #14592/#14593 kept finding single-door leaks).
+
+    ⛔ AND THE WITHHELD `objectKind` IS THE RULING, NOT A BUG — so this test asserts
+    the absence deliberately, and its docstring is where the next reviewer finds
+    out why. `objectKind` is **RETIRED** on the document surface
+    (`docs/architecture/STORAGE-ARCHITECTURE.md` §Q3, the *document-fields* table:
+    *"a document is not an Object"*, D10/ONTOLOGY v3.15 §4.4), enforced on the
+    WRITE side by `_DOC_RETIRED_KEYS` (#5135 — a raw `update_entity` that forged it
+    was closed) and on the READ side by `_SOURCE_NODE_PROP_NAMES`. This fixture
+    seeds the shape with a raw write because no shipped door mints a two-label
+    node, and `sdk.py` names it as undeclared data on the way out — the WARNING,
+    quoted for THIS fixture rather than from memory: *"carries 2 undeclared
+    property name(s) ['objectKind', 'text'] — WITHHELD from the read … Run
+    `rebuild_all` to scrub them"*. Re-attaching the kind on one door re-opens a
+    recorded decision; that is a reopen, not a fix (see
+    `entity_reads.LAYER_KIND_PROP`'s docstring).
+
+    Both DIRECTIONS are pinned, because a rule that redacts everything would pass
+    the first half: a PLAIN `:Object` still answers its `objectKind`, so the
+    withholding is the `:Source` half of the label set doing its job.
+    """
+    from tortoise import mcp_server, record_serve
+
+    # ⛔ THIS ARM GRADES THE OFF MODE, so it PINS that mode rather than assuming it.
+    # `sdk.get_entity` is one of the graded doors and it is also the entry point of
+    # the armed `prefer`/`record` arm, which merges `servedFrom`/`fallbackReason`
+    # into the payload. Declaring that arm an out-of-scope residual in prose does
+    # not keep it out: `serve_mode()` reads the env directly, so on any box that
+    # sets `TORTOISE_RECORD_SERVE=prefer` the by-value parity reds with "the doors
+    # disagree … which is the #14659 defect shape" — a false red that blames the
+    # exact defect class under review. Measured, not theorised. Same pattern as
+    # `tests/test_read_routes_loop_responsiveness.py`.
+    monkeypatch.delenv("TORTOISE_RECORD_SERVE", raising=False)
+    assert record_serve.serve_mode() == record_serve.MODE_OFF, (
+        "this arm grades the record-DISARMED doors; something re-armed the seam "
+        f"after the pin ({record_serve.serve_mode()!r})")
+
+    hybrid_id = "hybrid-door-parity-14659"
+    secret = "HYBRID BODY THAT MUST NOT REACH ANY DOOR"
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        created = client.post("/v1/objects", json={"name": "PLAIN-14659",
+                                                    "objectKind": "goal"})
+        assert created.status_code == 200, created.text
+        plain_id = created.json()["id"]
+        sdk = _sdk(ha)
+        try:
+            # No SDK door mints a two-label node (`_create_object` writes `:Object`
+            # alone), which is the issue's own "below the write door" note.
+            sdk._get_proj().g._query(
+                "CREATE (n:Object:Source {id:$i, url:$u, name:'HYBRID', "
+                "text:$t, objectKind:'goal'})",
+                params={"i": hybrid_id, "u": "https://example.test/parity-14659",
+                        "t": secret}, read_only=False)
+            monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda *a, **k: sdk)
+            # ⛔ BOTH `sdk.get_entity` AND `sdk._get_entity`. The public `get_entity`
+            # is the method `tortoise_get_entity` actually calls
+            # (`mcp_server` -> `_get_org_sdk().get_entity`), and it routes through
+            # `_get_entity_served`, a DIFFERENT function whose DEFAULT record-disarmed
+            # arm is the one that reaches `_get_entity`. Pinning only the accessor
+            # left the door #14659 NAMES ungraded: a key added in `_get_entity_served`'s
+            # off arm would have left this parity pin green. The armed
+            # `prefer`/`record` arm stays a DECLARED residual (`get_entity`'s own
+            # docstring, and `_layer_payload`'s: the served row carries no label set to
+            # grade and adds `servedFrom`/`fallbackReason`), so it is not pinned here —
+            # it would red on a deployment mode the code declares out of scope.
+            doors = {
+                "sdk.get_entity (the method behind tortoise_get_entity, record disarmed)":
+                    sdk.get_entity(hybrid_id),
+                "sdk._get_entity (its cache accessor)":
+                    sdk._get_entity(hybrid_id),
+                "mcp_server._get_auto_detect (the tortoise_get(id) arm)":
+                    mcp_server._get_auto_detect(hybrid_id),
+            }
+            plain_by_id = sdk._get_entity(plain_id)
+        finally:
+            sdk.close()
+        for door, path in (("REST GET /v1/objects/{id}", "/v1/objects/{}"),
+                           ("REST GET /v1/sources/{id}", "/v1/sources/{}")):
+            r = client.get(path.format(hybrid_id))
+            assert r.status_code == 200, r.text
+            doors[door] = r.json()
+        page = client.get("/v1/objects", params={"limit": 100}).json()
+        rows = [o for o in page["objects"] if o.get("id") == hybrid_id]
+        assert rows, f"the LIST door dropped the hybrid rather than redacting it: {page}"
+        doors["REST GET /v1/objects (list row)"] = rows[0]
+        # …and the OTHER half of the docstring's claim, which nothing else pins: the
+        # `?kind=` filter still SELECTS the same redacted row rather than dropping
+        # it. A change that filtered the PUBLISHED payload instead of the node would
+        # drop hybrid rows from every kind-filtered page with this file still green.
+        filtered = client.get("/v1/objects",
+                              params={"kind": "goal", "limit": 100}).json()
+        assert any(o.get("id") == hybrid_id for o in filtered["objects"]), (
+            "the `?kind=` filter DROPPED the redacted hybrid instead of selecting "
+            f"it — the row is redacted, never dropped: {filtered}")
+
+    for door, payload in doors.items():
+        assert payload, (
+            f"{door} answered nothing — this arm would grade nothing for that door")
+        assert "objectKind" not in payload, (
+            f"{door} published the RETIRED `objectKind` for a hybrid — a document is "
+            f"not an Object (D10/v3.15 §4.4), and the door that does this re-opens "
+            f"#5135's retirement: {payload}")
+        assert secret not in repr(payload), (
+            f"{door} published the :Source half's body: {payload}")
+    # The #14659 class itself: one node, N doors, ONE published payload — VALUES,
+    # not just keys, because a key-set comparison leaves two doors free to publish
+    # different values under the same names while this arm stays green.
+    # ⛔ WHAT THIS LOOP BUYS IS **NOT** THE KIND, and saying otherwise invites a
+    # maintainer to loosen the per-door `objectKind` assertion above on the belief
+    # that this loop still holds it. The loop ABOVE runs PER DOOR and reds on a
+    # single-door re-attach before this comparison is reached
+    # (measured: re-attaching in `_get_entity`'s redacted arm fails with the
+    # "published the RETIRED `objectKind`" message, not this one). This loop pins
+    # everything the three assertions above do not NAME — a door publishing a
+    # different `name`, or an extra key (measured: one added key in
+    # `_layer_payload` reds here and nowhere else).
+    reference_door = next(iter(doors))
+    for door, payload in doors.items():
+        assert payload == doors[reference_door], (
+            f"the doors disagree about what a hybrid publishes — {door} vs "
+            f"{reference_door}, which is the #14659 defect shape: {doors}")
+    # …and the false-block direction: the rule redacts the `:Source` half, it does
+    # not blanket-drop the layer's kind discriminator.
+    assert plain_by_id.get("objectKind") == "goal", (
+        "a PLAIN :Object lost its objectKind — that is a false block, not the "
+        f"retirement: {plain_by_id}")
+
+
 def test_the_belief_routes_provenance_chain_also_honours_the_source_rule(
         tmp_path):
     """#14593 review P1 (data disclosure, #3998): the SAME rule, a FOURTH door.
