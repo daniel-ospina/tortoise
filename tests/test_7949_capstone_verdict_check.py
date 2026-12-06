@@ -1417,8 +1417,13 @@ def test_the_production_capture_path_puts_the_witness_on_the_receipt(monkeypatch
         "the production capture path does not put stats['step_witness'] on the "
         f"receipt — the #9116 seam is not wired into _extract_session_v2's meta "
         f"fold (stats keys: {sorted(stats)})")
-    assert set(witness) == set(probe.WITNESS_KEYS), (
-        sorted(set(probe.WITNESS_KEYS) ^ set(witness)))
+    # ⛔ ONE-WAY, not equality (#15428): ``probe.WITNESS_KEYS`` is the set
+    # ``observe_steps`` READS, and the seam may carry evidence blocks no step of
+    # the census grades — the ``consolidation`` diagnostic is one. Every declared
+    # block must be produced (the direction that catches a seam that stopped
+    # emitting one); a produced block the census does not read is not a defect.
+    assert set(probe.WITNESS_KEYS) <= set(witness), (
+        sorted(set(probe.WITNESS_KEYS) - set(witness)))
 
     seen = probe.observe_steps(receipt)
     searchable, why = probe.backend_is_searchable()
