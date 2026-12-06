@@ -253,9 +253,11 @@ number measures the artifact ABOUT the product, and its only repair is a re-type
 Two of them are still re-checked, because a surviving pin derives them from the tree:
 `test_7949_capstone_measure.py::test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
 reads the S2.2 and S2.3 `extractor_v2.py` spans out of `_EXTRACTOR_SITES` and reds if this
-table stops printing them. The rest — the nine bare `:NNNN` step cites — are re-checked by
-nothing: the symbol each row names is the claim, and the number beside it is a convenience
-that may lag `main`.
+README stops carrying them ANYWHERE. ⚠️ That is a whole-file membership check, not a
+table-scoped one: the same two spans also print elsewhere in this document, so a step-table
+row alone dropping or misprinting them would NOT red it. The rest — the nine bare `:NNNN`
+step cites — are re-checked by nothing: the symbol each row names is the claim, and the
+number beside it is a convenience that may lag `main`.
 The `8278-8285` END was already one
 line long at that stamp (`8284` closes the block; `8285` opens the next one) and is corrected to
 the `result["classify_later"]` block at `:16171-16177` here, not in the log. The `8288-8292` cite is

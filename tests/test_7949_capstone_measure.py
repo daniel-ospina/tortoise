@@ -22,10 +22,11 @@ test could see it; ``test_the_import_claim_is_what_importing_actually_does`` now
 measures BOTH halves in a subprocess and requires this docstring to agree with the
 measurement, so the claim cannot re-stale silently. The files it reads are the shipped
 pre-registration, the landed E1/E2 log, the log the probe itself wrote, and —
-for the cite-resolution legs — the documents that print the bundle's
-``file:line`` cites (`README.md`, both probes, the `docs/00_index.md` row) plus
-the three sources those cites name (`sdk.py`, `projection/edges.py`,
-`extractor_v2.py`), read as TEXT only.
+for the surviving per-surface cite leg — the documents whose numbers it derives
+(`README.md`, the `docs/00_index.md` row) and the sources they are derived from
+(`sdk.py`, `extractor_v2.py`), read as TEXT only. ⛔ `projection/edges.py` was read
+here until 2026-12-06, when the bundle's cite sweep was deleted with the rest of
+the `file:line` pins; nothing but prose mentions it now.
 """
 from __future__ import annotations
 
@@ -4904,8 +4905,9 @@ def test_the_not_established_section_quotes_the_s5_operator_counts_the_log_measu
 # now COMPLETE (`test_a_completed_run_is_reachable_now_that_the_seam_landed`). A
 # reader who trusts them re-runs the probe expecting 8/8, gets 7/8, and
 # mis-attributes it — exactly the misattribution the G5 three-state split exists to
-# prevent. The bundle sweeps its `file:line` cites and pins its vocabulary
-# (REFUSED is not RED), but nothing read its STATE, which is why the five survived
+# prevent. The bundle's `file:line` cites WERE swept until that sweep was deleted on
+# 2026-12-06, and its vocabulary is still pinned (REFUSED is not RED), but nothing
+# read its STATE, which is why the five survived
 # ten review rounds and a green CI.
 
 README_DOC = _REPO / "docs/evidence/7949-capstone/README.md"
@@ -5221,41 +5223,33 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
         "dropping the claim")
 
 
-# ── the bundle's OWN `file:line` cites must RESOLVE (not merely be spelled) ──
+# ── the row-scoped documents `_cited_spans` reads ─────────────────────────────
 #
-# The literal-string assertions above pin the SPELLING of a cite, so they pass on
-# a number that has moved under it — twice now (#9835's sdk.py insertion moved the
-# entry point, and the same commit moved the meta fold and the capture path).
+# ⛔ The bundle's OWN `file:line` cite sweep lived here and was DELETED on
+# 2026-12-06 with the rest of the `file:line` pins (AGENTS.md: a pin on an
+# absolute line number measures the artifact ABOUT the product, and its only
+# repair is a re-typed number — #15330/#15350/#15411/#15412/#15422). Three review
+# rounds of that deletion each found the same defect in the prose left behind:
+# a present-tense claim advertising a check that no longer runs. So, stated as
+# the tree is:
 #
-# ⚠️ The first version of this leg hardcoded the numbers into a third copy and
-# compared that copy against the tree, so it never read the bundle: reverting the
-# README's `12487` to the stale `12401` left it green (PR #9850 review, P1). The
-# numbers below are therefore read OUT of the documents — the same shape as
-# `test_7949_capstone_verdict_check`'s entry-point pins, which are the legs that
-# actually caught this drift on `main`. What is fixed here is the RULE: for each
-# cite, the phrase the document itself uses to name the line (`"stats": out.get`,
-# `the meta fold`, `link_source_to_event`, …) decides what the cited line must
-# carry. A cite whose line names nothing this table knows about FAILS rather than
-# passing unchecked, so a re-derived number cannot slip in unverified.
+#   * KEPT — `_BUNDLE_DOCS` (below), `_BUNDLE_CITE`, `_BUNDLE_ROW_FILTER` and
+#     `_bundle_in_scope`. They only collect spans and select rows: `_cited_spans`
+#     uses them to answer "does this document print this number", which is the
+#     question `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+#     asks. They resolve NOTHING and check nothing on their own.
+#   * GONE — the rule-parsing sweep (`_BUNDLE_RULES`, `_bundle_sweep`,
+#     `_bundle_missing`, `_bundle_rule`, `_paragraph_spans`, `_BUNDLE_HISTORICAL`).
+#     Nothing resolves a cite against `sdk.py` / `edges.py` / `extractor_v2.py` any
+#     more, and nothing reports a cite it could not `unmatch`.
+#   * UNCHECKED — the README's bare `` `symbol` `:NNN` `` step table. The symbol
+#     each row names is the claim; the number beside it is a convenience that may
+#     lag `main`.
 #
-# ⚠️ Coverage is every cite that NAMES ITS FILE (`sdk.py`, `edges.py`,
-# `extractor_v2.py` — the three sources the bundle prints numbers for), in all
-# SIX documents a reader is sent into: the README, both probes, the E-row audit
-# (`E1-E5-PROOFS.md`, the sixth and newest — `#10108`), the
-# `docs/00_index.md` row that is the entry point to this bundle, and the
-# extractor's shared design doc `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`
-# (two row-scoped documents, not whole: the index routes 142 table rows and the
-# architecture doc carries ~15 cites belonging to other epics, so another epic's
-# `sdk.py` cite must not be told to add a phrase for a line it is not about). A bare `:NNNN`
-# continuation (the docs write `` `extractor_v2.py:8816` and `:8616` ``) is NOT a
-# cite this leg can resolve, because the file is named only once for several
-# numbers; the README's bare `` `symbol` `:NNN` `` step table is owned by
-# `test_7949_capstone_verdict_check.py`. `extractor_v2.py` was the first gap: its
-# 15 cites (`8288-8292`, `8278-8284`, `7928-7932`, `7912`, `7881`, `7781-7801`,
-# `7804`) matched no pattern at all, so they were neither resolved nor reported
-# `unmatched` — the leg stayed green over numbers it never read. The index row
-# was the second: nothing but a hand re-derivation stood between it and the same
-# silent staleness.
+# The two row-scoped documents stay row-scoped for the reason they always were:
+# the index routes 142 table rows and the extractor's architecture doc carries
+# ~15 cites belonging to other epics, so another epic's `sdk.py` cite must not be
+# told to add a phrase for a line it is not about.
 
 _BUNDLE_DOCS = (
     ("README.md", _REPO / "docs/evidence/7949-capstone/README.md"),

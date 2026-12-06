@@ -3675,8 +3675,9 @@ def test_every_MEASUREMENT_key_the_emitter_writes_is_in_the_exemption_set():
 #: carry the claim (a markdown/code comment WRAPS, so the fragment is matched on any one line —
 #: the symbols and their order are what the assertion holds).
 #:
-#: ⛔ WHY A PIN AT ALL: `_BUNDLE_CITE` resolves `sdk|edges|extractor_v2` only, so the BUNDLE
-#: sweep never reads a `capstone_measure.py:<n>` cite — but that is NOT "nothing reads them":
+#: ⛔ WHY A PIN AT ALL: the BUNDLE's cite sweep is GONE (deleted 2026-12-06 with the rest of the
+#: `file:line` pins, AGENTS.md) and `_BUNDLE_CITE` survives only as a span COLLECTOR, so nothing
+#: resolves a `capstone_measure.py:<n>` cite against the tree — but that is NOT "nothing reads them":
 #: `tests/test_7949_capstone_measure.py`'s `_CROSS_FILE_PROBE_CITES` reads both paragraphs OUT of
 #: `tools/capstone_verdict_check.py` (a cite TARGET) and asserts the pair number → symbol on that
 #: line of the probe. What it never does is RE-DERIVE the number, so the pair stays green only
