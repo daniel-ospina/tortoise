@@ -19,7 +19,7 @@
 
 > **Findings date:** 2026-09-25
 
-**Library docs (preflight) —** no third-party deps introduced. The only engine surface touched is `CALL db.indexes()` (already used at `tortoise/projection/__init__.py:6112`). No new library, no version change.
+**Library docs (preflight) —** no third-party deps introduced. The only engine surface touched is `CALL db.indexes()` (already used at `tortoise/projection/__init__.py:22441`). No new library, no version change.
 
 > **Gate skipped: zero third-party dependencies in the plan.** Per `writing-plans` §Skip Rules the multi-call Perplexity gate does not apply — no library, no proprietary SDK, in-repo `self.g.query` exclusively. **Step A ran**: the scoping artifact's `### Axis Research` / `### Integration Docs` blocks were consumed (the architecture axis was deduplicated against `docs/architecture/STORAGE-ARCHITECTURE.md` §12.1b/§12.1c and `docs/research/2026-09-23-vector-index-ram-model/research-brief.md`), and the engine facts below are **measured**, not researched.
 
@@ -37,11 +37,11 @@
 
 | reader | what it reads | why this plan's differs |
 |---|---|---|
-| `tortoise/projection/__init__.py:6112` (embedded composite repair) | `_row[0]` label + `_row[1]` properties, substring match | **cannot** tell VECTOR from FULLTEXT — it never looks at column 2 |
-| `tortoise/hosted_backup.py:2763` `_index_has_is_operator()` | `_row[1]`, **exact field name, never substring** (its docstring: substring *"would also match an unrelated property such as `is_operator_flag`"*) | needs no type discrimination |
-| `tests/test_indexes.py:82-99` `_range_indexes()` | normalizes **both** 3.x flat rows and 4.x dict rows to `{label: {field: [types]}}` | test-only; the 3.x path is unreachable here (see the gate below) |
+| `tortoise/projection/__init__.py:22427-22450` (embedded composite repair) | `_row[0]` label + field names from the `_row[1]`/`_row[2]` entries, **exact** membership | **cannot** tell VECTOR from FULLTEXT — it reads column 2 only for field NAMES (via `index_catalogue_has_field`), never for its type values |
+| `tortoise/hosted_backup.py:2763` `_index_has_is_operator()` | `_row[1]`'s props **and `_row[2]`'s keys** — `index_catalogue_has_field` → `indexed_field_names` extends from `kinds` when it is a dict (`index_catalogue.py:101,114-115`) — **exact field name, never substring** (its docstring: substring *"would also match an unrelated property such as `is_operator_flag`"*) | needs no type discrimination |
+| `tests/test_indexes.py:95-111` `_range_indexes()` | normalizes **both** 3.x flat rows and 4.x dict rows to `{label: {field: [types]}}` | test-only; the 3.x path is unreachable here (see the gate below) |
 | `tests/test_divergence_conformance.py:133-146` | a second copy of the above | test-only |
-| **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | it is the only reader that must discriminate index TYPE, which is why it reads a column none of the others touch |
+| **this plan** `_record_vector_index_inventory()` | label + **column 2 `types`**, VECTOR membership | among the readers **in this table** it is the only one that decides VECTOR vs FULLTEXT on one field; the two test helpers above pass `types` through into `{field: [types]}` and ask only membership questions about a single kind |
 
 **Verdict recorded: `unify-contract-keep-drivers`.** The five readers do not share a shape today and are not unified by this plan (that would touch `hosted_backup.py` plus two test helpers — outside this lane). The contract they *do* share — column 0 = label, column 1 = properties, **column 2 = types**, where the 3.x shape is flat — is written down in this table and in the implementation's docstring. ⚠️ **`#5407` does NOT cover this**: its scope is label *sets*, not the engine's row shape.
 

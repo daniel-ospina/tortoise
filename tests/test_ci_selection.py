@@ -16436,6 +16436,12 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs, so a
     # file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
     "test_14904_pi_loader_path.py",
+    # #15284 (review round 2, P2) — the pip-constraint drift gate's own suite. A
+    # file THIS lane ADDED, so it cannot have a row from anywhere else; named here
+    # so the ENTRY-RULE pin sees it and a later edit cannot drop its `durations:`
+    # row silently (the defect `#13110`/`#13422`/`#13826`/`#14086` each shipped).
+    "test_pip_constraints_gate.py",
+    "test_install_cpu_torch_constraint_15284.py",
 )
 
 
@@ -19207,8 +19213,8 @@ def test_the_cache_family_citation_lands_on_the_setup_python_input_it_names():
     is exactly the "resolves, but to the wrong construct" shape the window's other citation
     pins exist to prevent (`tests/test_ci_runner_x64_install.py::_WALL_CLOCK_CITATION_ANCHORS`
     pins the same `cache:` line, so one construct had two locations in the tree and only one
-    of them was under a pin). At THIS head that construct is `3239-3242`, and the citation in
-    the comment below was re-cut to `3239-3242` for it — the span was re-derived from the
+    of them was under a pin). At THIS head that construct is `3248-3251`, and the citation in
+    the comment below was re-cut to `3248-3251` for it — the span was re-derived from the
     workflow, not shifted by hand.
 
     Three arms, because the sentence makes three claims:
@@ -19528,7 +19534,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     #   (a) a `cache:`-family input on a `setup-*` action installs that action's own
     #       post step — `actions/setup-python@v5` + `cache: 'pip'` saves `~/.cache/pip`,
     #       the 3.6 GB half, in a post step with no timeout. It is used one job away
-    #       (`python-ci.yml:3239-3242`, `test-track-b` — the ONLY `cache:`-family input in
+    #       (`python-ci.yml:3248-3251`, `test-track-b` — the ONLY `cache:`-family input in
     #       this workflow), so this is a live shape, not a hypothetical;
     #   (b) a LOCAL composite action is a second `uses:` indirection whose body can
     #       call `actions/cache`, arm a `cache:` input, or use a cache-capable setup
@@ -19609,7 +19615,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # arming unless the step states an explicit off (#11065 cycle 8 review, P2).
     # ⚠️ `auto` resolves to OFF when `RUNNER_ENVIRONMENT !== "github-hosted"`
     # (`src/utils/inputs.ts:61-66`, at the **v7** ref this repo actually uses), and
-    # `python-ci.yml:858-861` records that
+    # `python-ci.yml:867-870` records that
     # `scripts/ci_runner_gate.sh` attaches `ubuntu-latest` to the SELF-HOSTED pool — which is
     # the runner class the measured incident ran on. So on this repo's own pool the bare
     # form is inert, and this arm is CONSERVATIVE there rather than derived; it is derived
@@ -20026,7 +20032,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "distributions\" — the dev-group registry wheels that `uv sync --frozen` "
         "re-resolves cold on every shard are what this cache exists to keep (NOT "
         "the torch set: that is `pip`'s cache, which this job restores read-only). "
-        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1024-1031 records "
+        "The `OVERRIDES:` line at .github/workflows/python-ci.yml:1033-1040 records "
         "why this job departs from the vendor's CI recommendation; use plain "
         "`uv cache prune`.")
 
@@ -22473,10 +22479,25 @@ def test_drift_gate_cannot_skip_the_test_matrix():
     assert registry_validator_steps, (
         "the drift job must also run the union registry validator (#5373): the "
         "unioned registries are only safe while a validator fails closed on them")
+    # #15284 review round 2 (P2): the pip-constraint drift gate is the THIRD
+    # fail-closed gate in this job and it was outside this contract entirely — it
+    # matches neither selector above, so it could be deleted outright, given
+    # `continue-on-error: true`, or handed a `|| true` tail with every check in the
+    # tree staying green ("an inert enforcer", the shape the two peers are pinned
+    # against). It is a SEPARATE STEP rather than chained onto the integrity gate
+    # precisely so this exact-invocation rule can hold it.
+    pip_constraints_steps = [s for s in drift.get("steps", [])
+                             if ".github/scripts/pip-constraints-check.py" in _code(s)]
+    assert pip_constraints_steps, (
+        "the drift job must run the pip-constraint drift gate (#15284): without "
+        "it the constraint file can stop agreeing with the lock, or stop being "
+        "exported, while every leg reads green")
     # Each step is paired with the EXACT non-comment invocation it must make.
     checked_gate_steps = [
         *((s, "python3 tools/ci_selection.py --integrity") for s in drift_gate_steps),
         *((s, "python3 tools/registry_integrity.py") for s in registry_validator_steps),
+        *((s, "python3 .github/scripts/pip-constraints-check.py")
+          for s in pip_constraints_steps),
     ]
     for step, expected in checked_gate_steps:
         run = step["run"].replace("\\\n", " ")

@@ -7587,7 +7587,32 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
                  predicate, source_id, target_id)
 
 
-def tortoise_get_governance(subject_id: str) -> list:
+# ⛔ THE ANNOTATION IS PARAMETRIZED (`list[dict]`, not bare `list`) AND THAT IS THE
+# WIRE SHAPE, not style. This door is a pass-through whose rows are dicts
+# (`TortoiseSDK._get_owned_entities` returns `[{**dict(row), "direction": …}]`), and
+# FastMCP derives the `x-fastmcp-wrap-result` envelope from THIS annotation.
+# MEASURED: on fastmcp 3.4.6 a BARE `-> list` still got the envelope
+# (`{"result": {"type": "array", "items": {}}}`), and on fastmcp 4.2.6 — the pin this
+# tree carries since #15311 — it derives NO output schema at all, so the door shipped
+# a bare text block instead of `{"result": [...]}`: the #10085 shape, where a caller
+# has to parse JSON twice and the failure arms lose the envelope the seam repairs.
+# `tests/test_mcp_wrap_envelope_error_8482.py`'s class sweep is what caught it (typed
+# carriers 15 against the floor 16).
+# ⛔ SCOPE — this restores ONE door's ENVELOPE, and its declared item type is narrower than
+# the pre-bump one (`items: {}` under 3.4.6 against `{type: object, additionalProperties:
+# true}` here — every row IS a dict, so no real payload can fail it). It does not close the class.
+# The nine `-> Any` container doors (`get`, `get_entity`, `overview`, `graph_overview`,
+# `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`,
+# `review_link_candidates`) all derive no output schema under fastmcp 4, but only THREE of
+# them ship a bare text block for a list return — `get`, `get_entity` and
+# `review_link_candidates`. SIX build `{"result": …}` by hand at the container boundary
+# (`_row_section_envelope`: `overview` — which `graph_overview` delegates to —
+# `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`), so
+# they are already correct on the wire and typing them would REPLACE a working
+# hand-built envelope on live contract doors. Typing any of them is an
+# ADVERTISED-output-schema change without an owner approval behind it, so the scope here
+# is stated as three doors, not nine: it is not a tidy-up for this lane.
+def tortoise_get_governance(subject_id: str) -> list[dict]:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.
 
     Alias → get(id, type='governance') (epic #888 W3). Each row carries

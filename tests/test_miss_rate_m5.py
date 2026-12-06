@@ -694,7 +694,7 @@ def test_the_run_head_is_a_commit_that_could_have_produced_this_artifact():
     time must not be AFTER `generated_at`.
 
     ⛔ **The never-later half is checked WITHOUT git, on purpose** (#14162 review round 4):
-    CI checks out at depth 1 (`python-ci.yml:968`), so no historical commit is in
+    CI checks out at depth 1 (`python-ci.yml:977`), so no historical commit is in
     the clone, and a pin whose only home is a git probe SKIPS on the one surface
     that runs it — measured: with the record's run head replaced by `0`*40 the
     git-only version still reported `1 skipped`. So `provenance.run_committed_at`

@@ -119,6 +119,45 @@ def test_admin_get_user_404_returns_none(monkeypatch) -> None:
     assert api._gotrue_admin_get_user("u-123") is None
 
 
+def test_the_admin_user_id_cannot_be_aimed_at_a_sibling_path(monkeypatch) -> None:
+    """#15262: the GoTrue admin URL carries the SERVICE-ROLE key, so the id must
+    not be able to name a different endpoint.
+
+    `urllib.parse.quote` does not encode `.` (unreserved), so encoding alone
+    leaves `..` intact and a normaliser collapses it — MEASURED with httpx:
+    `httpx.URL("https://x/auth/v1/admin/users/..").path == "/auth/v1/admin"`.
+    The fix is to refuse the shape (plus quote everything that could end the
+    segment early), which is what this pins: a refused id never reaches httpx at
+    all.
+    """
+    import httpx
+
+    import tortoise.hosted_api as api
+
+    calls: list[str] = []
+
+    def _spy(url, **kwargs):
+        calls.append(url)
+        return httpx.Response(200, json={}, request=httpx.Request("GET", url))
+
+    # `setattr(os.environ, ...)` (the shape the tests above use for brevity) does
+    # NOT reach the mapping `os.environ.get` reads, so this test uses `setenv`:
+    # the full URL is what it asserts on.
+    monkeypatch.setenv("SUPABASE_URL", "https://proj.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-key")
+    monkeypatch.setattr(httpx, "get", _spy)
+    for hostile in (".", "..", "../users", "u-1/../..", ""):
+        with pytest.raises(RuntimeError):
+            api._gotrue_admin_get_user(hostile)
+    assert calls == [], f"a refused id still issued a request: {calls}"
+    # Non-vacuity: an ordinary id still goes through, and a query character is
+    # percent-encoded into the segment rather than ending it.
+    api._gotrue_admin_get_user("u-123")
+    assert calls == ["https://proj.supabase.co/auth/v1/admin/users/u-123"], calls
+    api._gotrue_admin_get_user("u-123?admin=1")
+    assert calls[-1].endswith("/auth/v1/admin/users/u-123%3Fadmin%3D1"), calls
+
+
 # ── _gotrue_admin_mint_session (hosted_api.py) ──────────────────────────────
 
 def _fake_mint(gen_link_status: int, gen_link_body: dict, verify_status: int, verify_body: dict):

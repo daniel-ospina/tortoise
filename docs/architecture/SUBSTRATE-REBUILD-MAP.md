@@ -193,8 +193,8 @@ Taken from the import graph, not from prose.
 | component | depends on | the interface it exposes | issues that change it |
 |---|---|---|---|
 | `projection/__init__.py` | `projection.entities` · `projection.edges` · `projection.grounding` · `projection.propagation` · `config` · `ids` · `live` | **the replay entrypoint + `_ensure_indexes`** | #5026 · #4997 · #4240 · #5004 (all closed) |
-| `projection/entities.py` | `ids` · `live` · `source_identity` | the source/entity writers; `_SOURCE_HANDLED` (`entities.py:2198`) | #5026 · #5025 · #5024 · #5038 (all closed) |
-| `projection/edges.py` | `source_identity` | `STRUCTURAL_REL_LABELS` (`:55`) + `stub_key` (`:84`) — **the replay keys** | #5026 · #5025 (closed) |
+| `projection/entities.py` | `ids` · `live` · `source_identity` | the source/entity writers; `_SOURCE_HANDLED` (`entities.py:2280`) | #5026 · #5025 · #5024 · #5038 (all closed) |
+| `projection/edges.py` | `source_identity` | `STRUCTURAL_REL_LABELS` (`:97`) + `stub_key` (`:126`) — **the replay keys** | #5026 · #5025 (closed) |
 | `source_identity.py` | *leaf* | canonical source identity (the dedup key) | #5038 |
 | `fanout.py` | *leaf* | the fan-out cap | #4999 |
 | `vet_gate.py` | `value_gate` | the S2.2 VET decision | E1's remaining steps |
@@ -202,6 +202,15 @@ Taken from the import graph, not from prose.
 | `consistency.py` | `projection` | divergence detection | #5011 |
 | `assembly.py` · `subgraph.py` | `fanout` | traversal + assembly | #5010 |
 | `quota.py` | *leaf* | the capped resources — `documents` re-pointed at `:Source` | #5026 · #1726 |
+
+⛔ **The `:line` addresses in the table above are symbol-graded, not line-pinned.**
+`tools/substrate_map_check.py::check_interface_symbols` asserts that each named symbol's
+declaration still exists in the file the row names, and that the symbol is still named in
+this document — it compares neither the line number nor the surrounding text. So a line
+in this table can rot while the gate stays green; re-derive it by content
+(`grep -n 'def <symbol>' <file>`) when touching one, and do not read a green gate as a
+line-level guarantee. The `:Document`-retirement pins are the exception: those DO have
+line pins, in `tests/test_12184_shifted_cites.py` (`_SUBSTRATE`).
 
 **The "clean LEAF" claim, re-measured** (files under `tortoise/` importing
 each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
@@ -318,7 +327,12 @@ is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
 DELETED, re-measured at this head: `mcp_server.py:4602` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4710`; `sdk.py:38132` is a
+`:Document` retirement prose is at `:4710` (both moved `+1` at `#15311`'s landing,
+`f234aa32d3` — one commit inside PR #15311, merged at `8893cfacc4` — then a net `+8` at
+`#15348` (`9b4e18787d153`, +12/−4), and then `+34` on THIS merged tree from this branch's own
+`tortoise/mcp_server.py` insert, which `git diff --numstat $(git merge-base HEAD origin/main) HEAD --
+tortoise/mcp_server.py` prints as `35 1` and which sits above both anchors; re-derived BY CONTENT at
+each move rather than by adding a constant); `sdk.py:38132` is a
 ``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:38163`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 `:Document` docstring lines are `:38632` in `record_decision` (opening `:38612`;

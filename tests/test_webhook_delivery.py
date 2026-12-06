@@ -123,6 +123,51 @@ def test_secret_is_encrypted_at_rest(sdk_factory):
     assert decrypt_token(stored) == created["secret"]
 
 
+def test_minted_secret_carries_256_bits_and_no_timestamp(sdk_factory):
+    """#15262: the webhook secret is an HMAC-SHA256 KEY — its entropy is the
+    entire guarantee.
+
+    The previous mint was `"whsec_" + ulid().replace("-", "")[:32]`, and
+    `ulid()` is 11 hex chars of MILLISECOND TIMESTAMP + 12 hex chars (48 bits)
+    of randomness = 23 chars — so the `[:32]` slice never truncated anything and
+    the secret was 48 bits, inside single-GPU reach for an attacker holding one
+    observed delivery. This asserts the SHAPE that carries the guarantee:
+    `secrets.token_hex(32)` = 256 bits = 64 hex chars, and — the half a length
+    check alone cannot see — nothing in it is a timestamp, so rapidly minted
+    secrets share no prefix (the ULID form shared its leading 11 chars, because
+    those WERE the clock).
+
+    ⛔ Hex, not url-safe: the capture redactor's rule is `whsec_[A-Za-z0-9]{16,}`,
+    so a `-`/`_` in the body would truncate redaction mid-value. The alphabet is
+    asserted here for that reason — relaxing it is a redaction change, not a
+    cosmetic one (`tests/test_capture_secret_redaction_4911.py` now registers
+    this mint site so the two cannot drift).
+    """
+    import string
+
+    sdk = _seed(sdk_factory, n=0)
+    proj = sdk._get_proj()
+    bodies = [
+        wd.create_subscription(proj, url=f"https://hooks.example.com/cb{i}")["secret"]
+        [len("whsec_"):]
+        for i in range(4)
+    ]
+    hexdigits = set(string.hexdigits.lower()[:16])
+    for body in bodies:
+        assert len(body) == 64, (
+            f"secret body is {len(body)} chars ({body!r}) — token_hex(32) is 64; "
+            "a shorter one is fewer than 256 bits"
+        )
+        assert set(body) <= hexdigits, (
+            f"secret body {body!r} is not hex — a wider alphabet (`-`/`_`) falls "
+            "outside the redactor's `[A-Za-z0-9]` class and truncates it mid-value"
+        )
+    assert len({b[:8] for b in bodies}) == len(bodies), (
+        f"minted secrets share a prefix ({bodies}) — the value is derived from "
+        "the clock, not from a CSPRNG"
+    )
+
+
 @pytest.mark.parametrize("url", [
     "http://localhost/cb",
     "http://localhost./cb",              # trailing dot: an FQDN spelling of loopback
