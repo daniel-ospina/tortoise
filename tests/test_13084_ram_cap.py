@@ -957,3 +957,52 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
     # ...and no declared dimension counts nodes or graphs
     assert not any("node" in k.lower() or "graph_count" in k.lower()
                    for k in declared)
+
+
+# ── the DOOR-LEVEL pin (#15431 review) ────────────────────────────────────
+# Every `graph_storage` assertion above exercises the gate DIRECTLY
+# (`enforce_allowances(...)`). None drove a REST write door into a refusal, so
+# deleting a door's `_check_org_limit_off_loop(org, "points", sdk=sdk)` left
+# the whole suite green: the BYTES allowance — the cap the ruling names as the
+# replacement for the node count — silently stopped binding four write doors
+# while the suite still reported full storage coverage. A cap that can be
+# deleted with every storage assertion green is a cap with no guard, so the
+# guard is the door's own reach to the gate, pinned here.
+#
+# The fixture is imported for its `client` (the authenticated TestClient over a
+# temp DB) — the same pattern `test_graph_write_loop_responsiveness.py` uses.
+from tests.test_hosted_api import client as client  # noqa: E402, F401
+
+
+@pytest.mark.parametrize("path,payload", [
+    ("/v1/points", {"content": "over the storage allowance"}),
+    ("/v1/objects", {"name": "over-the-storage-allowance"}),
+    ("/v1/subjects", {"name": "over-the-storage-allowance"}),
+])
+def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
+        client, monkeypatch, path, payload):
+    """Each points door must reach the BYTES gate and surface its refusal as 402.
+
+    The gate is replaced by one that raises the ruled-dimension refusal, so the
+    assertion is about the DOOR: a door that never calls the seam answers 200
+    (writes through an over-cap tenant), and one that calls it answers 402
+    naming the storage dimension. That is the property four doors lost in
+    #15431 while every test in this file stayed green.
+    """
+    from tortoise import allowance_gate
+
+    def _over_the_storage_cap(_limits, **_kwargs):
+        raise QuotaExceededError(
+            "graph storage at the hard stop: 153 MB measured of a 102 MB "
+            "allowance",
+            resource="graph_storage", used=153.0, limit=102.0)
+
+    monkeypatch.setattr(allowance_gate, "enforce_allowances",
+                        _over_the_storage_cap)
+
+    r = client.post(path, json=payload)
+    assert r.status_code == 402, (
+        f"{path} never reached the storage allowance gate — it answered "
+        f"{r.status_code}: {r.text[:200]}")
+    assert "storage" in r.text.lower(), (
+        f"{path} refused, but not for the storage dimension: {r.text[:300]}")

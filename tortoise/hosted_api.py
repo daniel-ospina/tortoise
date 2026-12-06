@@ -15459,11 +15459,7 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # off-loop twin takes the same `sdk=` and forwards it to the count (a second
     # `_check_org_limit` beside it would count twice and open two 402 paths).
     sdk = await _data_sdk_offloaded(org)
-    # ⛔ NO points cap (#15183, owner ruling 2026-12-06): the customer-facing unit is
-    # BYTES (storage), not a node count. `allowance_gate` carries that decision;
-    # the points dimension was replaced by the storage allowance and this call was
-    # the last enforcement of the retired cap. It refused real captures with
-    # "Team points limit reached: 24956 in use + 48 estimated ... exceeds 25000".
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
     # #5475: the kind must not widen the graph's own approval set. #9572: only a
     # NAMED kind is checked — an absent one is not a kind, and the fold supplies
     # the ``'other'`` default ON CREATE. #9572 review P2: BLANK is not a kind
@@ -15539,11 +15535,7 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     # writes (`_check_org_limit`'s `sdk:` doc) — and the ONE gate is the
     # off-loop twin, forwarding that same `sdk=` to the count.
     sdk = await _data_sdk_offloaded(org)
-    # ⛔ NO points cap (#15183, owner ruling 2026-12-06): the customer-facing unit is
-    # BYTES (storage), not a node count. `allowance_gate` carries that decision;
-    # the points dimension was replaced by the storage allowance and this call was
-    # the last enforcement of the retired cap. It refused real captures with
-    # "Team points limit reached: 24956 in use + 48 estimated ... exceeds 25000".
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
     # #5475: the same input constraint as /v1/objects, on the subject door
     # (#9572: only a NAMED kind — see CreateObjectRequest; BLANK is not a kind,
     # per ``kind_fallbacks.named_kind``).
@@ -15588,11 +15580,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
-    # ⛔ NO points cap (#15183, owner ruling 2026-12-06): the customer-facing unit is
-    # BYTES (storage), not a node count. `allowance_gate` carries that decision;
-    # the points dimension was replaced by the storage allowance and this call was
-    # the last enforcement of the retired cap. It refused real captures with
-    # "Team points limit reached: 24956 in use + 48 estimated ... exceeds 25000".
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
         # I/O — both run in ONE worker thread (a single hand-off keeps the
@@ -35704,11 +35692,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     # id, never the sentinel.
     target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
     sdk = await _data_sdk_offloaded(target_org)
-    # ⛔ NO points cap (#15183, owner ruling 2026-12-06): the customer-facing unit is
-    # BYTES (storage), not a node count. `allowance_gate` carries that decision;
-    # the points dimension was replaced by the storage allowance and this call was
-    # the last enforcement of the retired cap. It refused real captures with
-    # "Team points limit reached: 24956 in use + 48 estimated ... exceeds 25000".
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
 
     from tortoise.exceptions import BundleValidationError, Phase2Error
 
