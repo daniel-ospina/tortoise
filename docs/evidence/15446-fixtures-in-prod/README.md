@@ -17,8 +17,8 @@ production team credential — the `det-*`/`ctrl-*` corpus is the A/B from `#154
 subjects" vs "real subjects"), posted 33 minutes and 25 minutes after that issue's measurements.
 The pytest path was already isolated; the *probe* path was not. **19 of the 20 sessions** were
 retired (the 20th is the row §4 records, whose census datum was bad rather than whose row is
-impossible), together with **34 of the 35 graph Points** (the ids re-read, §4), 8 operators and 6
-of the 8 synthetic entity stubs; the last
+impossible), together with **34 of the 35** graph Points, 8 operators and 6 of the 8 synthetic
+entity stubs; the last
 2 stubs were KEPT at retirement time and no committed artifact records their later removal — see §4
 for what the artifact does and does not support.
 
@@ -166,14 +166,18 @@ Probes: `probes/fixture_population.py` (read-only census, both legs) and
 | synthetic / fixture-invented entity stubs | **8** | **6 report `deleted` + 2 kept; re-read: 0 resolve** |
 | `GET /v1/sessions` rows still matching a fixture leg | 0 (outside the 50-row window) | 0 |
 
-⛔ **The re-read's own shortfall — and it IS in the committed JSON.** The re-read population is
-derived from `per_id[*].points`, so it sees **34 distinct** ids: `37` is 37 *entries* over those 34
-(three ids sit under two sessions), while `graph.fixture_points` is **35** — the extra one is the
-graph-attached Point of the record-absent row, whose record row has no `points` key and which
-therefore appears in no re-read. `population-after.json` → `points_recheck` carries all of it:
-`named: 34`, `source_fixture_extracted_points: 37`, `source_graph_fixture_points: 35`,
-`duplicate_entries: 3`, `unread_by_this_recheck: 1`. That reads as **34 of the 35** graph Points;
-the missing one is the same row §4 records below, and it is **not** claimed retired.
+⛔ **The re-read's own shortfall, and why the committed `points_recheck` does not carry it.** The
+re-read population is derived from `per_id[*].points`, so it sees **34 distinct** ids: `37` is 37
+*entries* over those 34 (three ids sit under two sessions), while `graph.fixture_points` is **35** —
+the extra one is the graph-attached Point of the record-absent row, whose record row has no
+`points` key and which therefore appears in no re-read. The probe now records that distinction
+(`duplicate_entries` / `unread_by_this_recheck`, the latter measured against the GRAPH's count), and
+the committed `population-after.json` carries those counts: `source_graph_fixture_points: 35`,
+`duplicate_entries: 3`, `unread_by_this_recheck: 1`. ⛔ That last value was **3** for a while — the
+superseded `fixture_extracted_points - named` arithmetic, which counts duplication as silence — so
+the derived counts were recomputed from the same committed inputs the probe reads, leaving the raw
+readings (`named`, `resolving`, `rows`, `control`) untouched. It is read here as 34 of the 35 graph
+Points; the missing one is the same row §4 records below, and it is **not** claimed retired.
 
 The operator and stub `before` counts are the **report's** population, gathered from the 19
 readable record rows (the `record_absent` row contributes no Points to walk, so no neighbourhood),
