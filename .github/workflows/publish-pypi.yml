@@ -34,7 +34,14 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  id-token: write  # PyPI trusted publishing (OIDC)
+  # #15262: `id-token: write` is NOT granted here. At WORKFLOW scope it applied to
+  # `build` and `build-client` too — the two jobs that execute the build backend
+  # (`python -m build`, `client/build_client.sh`), so any code that ran there could
+  # mint a token PyPI trusts for THIS repo's projects. The two publishing jobs
+  # already declare the grant themselves (job-level `permissions` REPLACES the
+  # workflow block, so nothing about them changes), and this block is narrowed to
+  # what the OTHER jobs need: reading the checkout.
+  contents: read
 
 jobs:
   build:
@@ -153,7 +160,10 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      # PINNED to the release commit (#15262): `release/v1` is a MUTABLE branch, so
+      # its owner could run arbitrary code in the job that holds this job's
+      # PyPI-trusted OIDC token. v1.14.3 was `release/v1`'s head on 2026-10-20.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: dist/
 
@@ -189,6 +199,7 @@ jobs:
         with:
           name: dist-client
           path: dist-client/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      # PINNED to the release commit (#15262) — same reason as `publish` above.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: dist-client/
