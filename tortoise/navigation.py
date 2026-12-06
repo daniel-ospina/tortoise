@@ -305,7 +305,7 @@ def _hop_query(label: str, key: str = "id", *,
 #:   semantic    → `objects`, `subjects`, `documents`  (a document IS a `:Source`,
 #:                                                       D10 / §4.4)
 #:   epistemic   → `points` (a claim) and `operators` (a RELATION, not a claim)
-#:   procedural  → `events` (§2; an `:Event` carries no lifecycle, #13100)
+#:   procedural  → `events` (§2; an `:Event` carries a lifecycle since #15147)
 #:   episodic    → `sessions` (the container the capture path `CONTAINS` points in)
 #:
 #: `other` is the ONE honest home for a label this walk does not know. Before
@@ -399,7 +399,11 @@ def neighbour_facts(g: Any, ids: Any) -> dict[Any, dict]:
 
     ``status`` goes through ``live.status_as_reported``, so a `:Source` or a
     `:Session` reports ``""`` (its layer has no ``status`` family) rather than a
-    fabricated ``live``, and an `:Event` reports ``""`` (#13100).
+    fabricated ``live``. An `:Event` joined the status-carrying layers at #15147
+    (a deliberation's states read through one id — the reversal of #13100), so an
+    UNWORDED Event reports ``live`` like any other carrying peer. ``""`` keeps its
+    own meaning — "this layer exposes no ``status`` family" — and is now carried
+    by ``:Source``/``:Session``.
 
     A label leg that RAISES is logged and skipped, never folded into an empty
     answer for every neighbour: the sweep only ever adds (the same isolation

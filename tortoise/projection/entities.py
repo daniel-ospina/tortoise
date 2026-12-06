@@ -2082,10 +2082,14 @@ class _EntityHandlers:
         # carry them onto the node (its skip is `_META_KEYS |
         # _EVENT_HANDLED`). This is a PROP lane, never a projection-owned STATE
         # lane: an Event is a dated fact (§4.5), so no fold reads any of the
-        # three back into Event state. `status` is still not in this skip set,
-        # but since #13100 the write DOORS refuse it on an :Event (a legacy or
-        # out-of-tree row can still carry one; the consistency gate compares
-        # `status` only for the Object/Subject families). Of the three omitted
+        # three back into Event state. `status` is still not in this skip set —
+        # and since #15147 (which reverses #13100) it is PROJECTION-OWNED STATE
+        # that rides this lane by DESIGN: the record's `event` table has no
+        # `status` column, so the extras lane is the only place a projection-owned
+        # Event field can land. The write DOORS enforce it (the four words plus the
+        # decision state table, `live.refuse_event_lifecycle_state`) and the
+        # consistency gate compares it (`consistency._STATUS_COMPARED_LABELS` now
+        # names `Event`). Of the three omitted
         # keys, only `name` has a reader (what `sdk.backfill_about_entities` did
         # — that reader was deleted by #4282, so today nothing reads it);
         # `eventStatus` is an INGEST marker

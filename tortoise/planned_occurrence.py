@@ -1,7 +1,18 @@
-"""#13100 (S7) — a planned occurrence is a PLAN; an ``:Event`` is what happened.
+"""#13100 (S7) → reshaped by #15147 — a planned OCCURRENCE is a PLAN; a PROCESS
+carries its own lifecycle on its own ``:Event``.
 
-The model (``docs/plans/2026-11-15-state-lifecycle-and-pipelines.md`` §8, the
-approved design of record for #11824):
+⚠️ **Read the second paragraph before you reason from this one.** The model
+below is #13100's, approved for #11824 (``docs/plans/2026-11-15-state-lifecycle-and-pipelines.md``
+§8) and then PARTLY REVERSED by the owner on 2026-12-03 (#15147): an ``:Event``
+DOES now carry a lifecycle, so "has not happened yet" is no longer the only thing
+a ``status`` can say, and a plan is no longer the only home for a scheduled
+record. What #13100 got right and what survives here is narrower and still
+true — **occurrence is proved by the graph, never by a word**, and a plan is the
+right record for a scheduled occurrence with no deliberation attached. The
+reversal, its two ``OVERRIDES`` and the decision state table live on #15147 and
+in ``tortoise/lifecycle_vocabulary.py``; see the reshape paragraph below.
+
+The #13100 model (superseded in the one respect named above):
 
     an event is a dated fact, and a thing that has not happened yet is not an
     event — it is a **plan**: an ordinary record with a lifecycle and, where its
@@ -14,9 +25,28 @@ Before this module there WAS a third case, twice over: an ``:Event`` carried a
 writer-supplied non-terminal ``status`` (``scheduled`` / ``draft`` / ``live``)
 as well as the ``eventStatus`` ingest marker, so "will happen" and "did happen"
 shared a mutable field — and the ``status`` half was load-bearing for operator
-promotion (``sdk._promote_incident_operators``). Both halves are retired:
-``live.refuse_event_lifecycle_state`` refuses ANY ``status`` on an ``:Event``
-at every write door, and "will happen" has the home below.
+promotion (``sdk._promote_incident_operators``). Those two halves are still
+retired, and how they were retired changed once — read this paragraph before
+reasoning from the code:
+
+* **#13100 retired the ``status`` half by REFUSING it.** `live.refuse_event_lifecycle_state`
+  rejected ANY ``status`` on an ``:Event`` at every write door, so "a thing that
+  has not happened yet" had only the plan home.
+* **#15147 (owner ruling 2026-12-03) REVERSED that refusal.** An ``:Event`` now
+  carries the ordinary four-word lifecycle, because a **deliberation is one
+  record whose pre-open, open, concluded and called-off states must read through
+  the same id** — and this module's plan+event pair splits a deliberation at
+  exactly the state that matters. The lifecycle is now a *state machine with a
+  table* (``lifecycle_vocabulary.read_decision_state``), not an absent field.
+
+**What that means for THIS module — the reshape, stated plainly.** The plan path
+stays valid and stays the right home for a **scheduled occurrence with no
+deliberation attached** (an offsite, a release, a court date: something that will
+happen, whose happening is proved by a linked ``occurrence`` Event). It simply
+stops being the ONLY home for "scheduled": a *process* — a decision, and anything
+else that opens and closes as one record — carries its own lifecycle on its own
+Event and needs no plan at all. ⛔ Do not route a decision through a plan to satisfy
+an assumption that events cannot carry state; that assumption is gone.
 
 ## What a plan IS here
 
