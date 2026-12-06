@@ -32,6 +32,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tortoise.connection_dispatch import stated_opposition
 from tortoise.sdk import TortoiseSDK
 
 TEST_GRAPH = "tortoise_test_15144_filing"
@@ -139,7 +140,7 @@ def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
     # ⛔ THE SEED CARRIES THE MARKER ON PURPOSE. A "no NAND" assertion whose two
     # sides contain NO marker word passes on the pre-fix tree as well — the deleted
     # rule required exactly one side marked, so such a fixture discriminates nothing
-    # (measured: both halves of this test were green at `HEAD~1` before the seed
+    # (measured: both halves of this test were green at `8af6e1845c` (the base) before the seed
     # gained its `not`). With the marker on one side, the old substring XOR emits a
     # NAND here and the assertion reds.
     sdk.create_entity(
@@ -165,6 +166,14 @@ def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
              for row in claim["connections"]["stored"]["contradicts"]]
     assert (twin["identity"]["id"], "NAND") in pairs, (
         f"a stated opposition must still be announced: {pairs}")
+
+    # ⛔ The decider itself, on the input that has no assertion in it at all: two
+    # statements that reduce to nothing but cues were `∅ == ∅` by the equality test
+    # and returned True, announcing a NAND between claims that say nothing. The
+    # seam's own callers cannot reach it; the write door and any SDK caller can.
+    assert stated_opposition("the battery is replaceable",
+                             "the battery is not replaceable")[0] is True
+    assert stated_opposition("not", "") == (False, frozenset())
 
 
 def test_two_marked_claims_agree_rather_than_contradict(sdk):

@@ -32,7 +32,10 @@ runs sharing a namespace scan each other's seeds and the second run's counts
 describe a different population. Both legs below ran on a namespace of their own
 (`rows_scanned=4` in both).
 
-**Before** (`HEAD~1`, i.e. the tree the issue was filed against):
+**Before** (`8af6e1845c` — the base this branch forked from; the LAST commit whose
+`tortoise/sdk.py` still carries `_NEGATION_MARKERS`. ⛔ Name the sha, never
+`HEAD~N`: the offset moves with every commit added here, and after merge `HEAD~1`
+on `main` is an unrelated commit):
 
 ```text
 namespace=before-…  rows_scanned=4
@@ -71,8 +74,8 @@ the door announces as `relation: NAND`:
 
 ```bash
 uv run python docs/evidence/15452-write-door-nand/replay_rate.py
-# and, from a checkout of the tree BEFORE this change:
-#   git worktree add --detach /tmp/t15452-before HEAD~1
+# and, from a checkout of the tree BEFORE this change (the sha, not HEAD~N):
+#   git worktree add --detach /tmp/t15452-before 8af6e1845c
 #   cd /tmp/t15452-before && uv run python \
 #       /home/cmux/tortoise/.worktrees/15452-nand/docs/evidence/15452-write-door-nand/replay_rate.py \
 #       --repo /tmp/t15452-before
