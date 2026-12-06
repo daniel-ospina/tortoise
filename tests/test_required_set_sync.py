@@ -1846,6 +1846,51 @@ def test_an_explicit_null_if_is_gated_off(guard, job):
     assert guard._gated_off_pr_refs(job) is True, job
 
 
+#: #15408's fork guard, as `ci.yml`/`python-ci.yml` spell it on the five required
+#: jobs. Its FIRST arm is `!= 'pull_request'`, which the classifier reads as
+#: push-only; its second is a positive test on THIS repo's PR.
+_FORK_GUARD = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+@pytest.mark.parametrize("cond", [
+    _FORK_GUARD,
+    f"({_FORK_GUARD})",  # the folded `if: >-` form after a YAML parse
+    # the shipped ANDed form, on a diff-gated job
+    f"needs.changes.outputs.python == 'true' && ({_FORK_GUARD})",
+])
+def test_the_fork_guard_is_producible_on_a_pr_ref(guard, cond):
+    """#15408's guard reports on the PR head and the queue branch, so it is producible.
+
+    This is the false-RED that cost five deadlock violations on a healthy tree the
+    moment the guard reached the five required jobs: the classifier sees
+    `!= 'pull_request'` and concludes push-only, while the guard's other arm is
+    `head.repo.full_name == github.repository` — true for a member PR head and for
+    `mergify/merge-queue/<sha>` by construction. A false red here blocks queue
+    ENTRY, so it is the direction that must be fixed, not tolerated.
+    """
+    assert guard._gated_off_pr_refs({"if": cond}) is False, cond
+
+
+@pytest.mark.parametrize("cond", [
+    "github.event_name != 'pull_request'",  # the guard's first arm ALONE
+    "github.event_name == 'push'",
+    "github.event_name != 'pull_request' && github.event_name == 'push'",
+])
+def test_a_lone_event_negation_stays_gated_off(guard, cond):
+    """Fail-closed control: the exception is the TWO-ARM guard, not the negation.
+
+    `!= 'pull_request'` on its own is exactly as push-only as `== 'push'`, which is
+    what `_gated_off_pr_refs`' docstring says the classifier exists to keep. If the
+    exception were written as a bare substring test on the negation, every
+    push-gated job would become "producible" — a false GREEN in the direction the
+    deadlock check must never fail in.
+    """
+    assert guard._gated_off_pr_refs({"if": cond}) is True, cond
+
+
 def test_an_empty_string_if_is_gated_off_through_yaml(guard, tmp_guard_env):
     """`if: ''` must reach the falsy set through a real YAML parse.
 

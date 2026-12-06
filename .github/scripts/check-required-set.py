@@ -449,6 +449,22 @@ _PR_IS_NOT_PULL_REQUEST = re.compile(
 _PR_IS_PULL_REQUEST = re.compile(
     r"github\.event_name\s*==\s*['\"]pull_request(?:_target)?['\"]")
 
+#: #15408's fork-PR skip guard, which carries `!= 'pull_request'` and so matches
+#: `_PR_IS_NOT_PULL_REQUEST` — but the negation is NOT what it means. Its second arm
+#: is a POSITIVE PR test (`head.repo.full_name == github.repository`), and every ref
+#: this guard is evaluated against is this repository: a member PR head, and a
+#: `mergify/merge-queue/<sha>` ref whose head repo is this repo by construction. A
+#: job gated by it therefore DOES report on the queue branch and on the PR head, so
+#: classifying it push-only is a false RED — measured as five deadlock violations on
+#: a healthy tree the moment #15408 guarded the five required jobs.
+#:
+#: Matched on BOTH arms and in this order, so the fail-closed direction is intact:
+#: `github.event_name != 'pull_request'` ALONE still classifies push-only, which is
+#: the property `_gated_off_pr_refs`' docstring says the classifier exists to keep.
+_FORK_GUARD = re.compile(
+    r"github\.event_name\s*!=\s*['\"]pull_request['\"]\s*\|\|\s*"
+    r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository")
+
 
 def _is_a_zero_number(text: str) -> bool:
     """A numeric literal that is exactly zero — including exponent forms PyYAML
@@ -525,6 +541,14 @@ def _gated_off_pr_refs(job: dict[str, Any]) -> bool:
     `"pull_request" in condition` test also swallowed the NEGATED form
     (`!= 'pull_request'`), which is just as push-only as `== 'push'`.
 
+    ⛔ ONE EXCEPTION, matched first: #15408's fork guard (`_FORK_GUARD`). It is the
+    one predicate in the tree that carries `!= 'pull_request'` and still reaches a
+    PR ref — because its other arm is `head.repo.full_name == github.repository`,
+    which is true for every ref this guard meets (a member PR head; the
+    `mergify/merge-queue/<sha>` ref). Reading it as push-only reds all five
+    required checks at once, and the exception is narrow on purpose: BOTH arms are
+    required, so a lone `!= 'pull_request'` is still classified push-only.
+
     LIMIT, stated so it is not over-trusted: the POSITIVE comparisons classified
     here are `== 'push'` and `== '<any other non-PR event>'`. An `if:` we cannot
     classify at all — an arbitrary expression, a `contains()`, a comparison against
@@ -544,6 +568,8 @@ def _gated_off_pr_refs(job: dict[str, Any]) -> bool:
         return True  # decidable: the job never runs, so it produces no check
     if not isinstance(condition, str):
         return False
+    if _FORK_GUARD.search(condition):
+        return False  # #15408's guard: `!= 'pull_request'` || THIS repo's PR
     if _PR_IS_PULL_REQUEST.search(condition):
         return False  # names a PR event positively; it CAN run on a PR ref
     if _PR_IS_OTHER_EVENT.search(condition):

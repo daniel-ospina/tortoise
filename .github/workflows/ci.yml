@@ -2535,6 +2535,13 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/preview-server.sh" stop-all
 
   legal-e2e:
+    # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
+    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
+    # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # REQUIRED context, no cap → the 360m default, which also covered a
     # `wrangler pages dev` preview this job starts below. Measured

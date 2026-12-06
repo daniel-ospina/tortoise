@@ -98,8 +98,6 @@ RECORDED_EXEMPTIONS: dict[str, str] = {
                             "nothing from the checkout — a checksum-pinned gitleaks binary SCANS it",
     "security.yml:dependencies": "same pin, and it runs only the pinned dependency-review action "
                                  "over the API diff — no repo code is executed",
-    "ci.yml:legal-e2e": "`tests/test_e2e_wrangler_prewarm.py` requires one UNGATED ci.yml job "
-                        "carrying the wrangler install-and-verify step; this is the only one",
     "python-ci.yml:canary-streak": "push-only by its OWN predicate (`github.event_name == "
                                    "'push'`), so no `pull_request` event can reach it — the same "
                                    "reason python-ci-gate leaves it out of `needs:`",
