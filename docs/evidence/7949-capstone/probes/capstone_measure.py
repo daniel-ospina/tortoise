@@ -70,31 +70,31 @@ first attributed: ``extract_session_v2`` built the surfaces
 (``result["classify_later"]`` at ``tortoise/extractor_v2.py:17257-17263`` and
 ``result["vet"]`` at ``:17267-17271``) while the meta fold dropped them with
 ``"stats": out.get("stats") or {}``. The fold now calls
-``_capture_stats_with_step_witness`` (``tortoise/sdk.py:22434``), which copies each
+``_capture_stats_with_step_witness`` (in ``tortoise/sdk.py``, by SYMBOL — this cite is deliberately symbol-only), which copies each
 stage's own counts onto ``stats["step_witness"]`` and drops no candidate text — so
 this module READS that seam (:func:`_witness_block`) instead of citing the gap. A
 run measured at a stamp BEFORE the seam still reports S2.2/S2.3 unobserved, and
 that is the run's own answer, not a workaround: reading a wrapper's state instead
 is the instrumentation E4's row forbids.
 
-⛔ THAT FOLD LINE IS TYPED HERE IN PROSE ONLY (which the bundle's cite sweep
-re-resolves), never in a cause this probe PRINTS. Every ``sdk.py`` number a cause
+⛔ THIS DOCSTRING NAMES THE FOLD BY SYMBOL, never by a line number, because nothing re-resolves a
+number typed here now (the cite sweep was DELETED 2026-12-06). Every ``sdk.py`` number a cause
 emits is read off the tree at import as ``META_FOLD_CITE`` / ``LINK_SOURCE_CITE`` /
 ``TURN_WRITE_CITE``, because a line cite is the one number no reader can keep true
 by hand: any commit that inserts a line above it moves it, and a stale one sends
 #9116's fixer to the wrong line. A cite that will not resolve to exactly ONE line
 makes the probe REFUSE rather than print it.
 
-📌 CITE CONVENTION (this bundle). Every ``file:line`` is re-derived from the tree
-at the head the bundle is stamped at, and is paired with the SYMBOL it names —
-plus, for the ``sdk.py`` cites, a short quote of the line — so a number that
-stops resolving is self-detecting. The SYMBOL is authoritative and the number is
-a convenience; where a cite cannot be pinned without drift it is symbol-only on
-purpose. ``tests/test_7949_capstone_measure.py`` pins the cite each cause string
-and the composition line carry, so one cannot be dropped or silently re-worded;
-the number's RESOLUTION is checked against the tree at the moment it is
-re-derived (``grep -n`` at the stamped head), which is the only check that can be
-made without pinning a line that ``main`` is free to move.
+📌 CITE CONVENTION (this bundle). Every ``file:line`` here was re-derived from the tree
+at the head the bundle was stamped at, paired with the SYMBOL it names — and NOTHING
+re-resolves it now: the bundle's cite sweep was DELETED 2026-12-06 with the rest of the
+address pins (``AGENTS.md``: a pin on an absolute line number measures the artifact about
+the product). So the SYMBOL is authoritative and the number is a convenience that MAY BE
+STALE; where a cite cannot be pinned without drift it is symbol-only on purpose, which is
+why the fold above is named by symbol rather than by a line number.
+``tests/test_7949_capstone_measure.py`` pins the cite each cause string carries, so one
+cannot be dropped or silently re-worded — that is a pin on the emitter, NOT on these
+numbers — and the only resolution is a reader's ``grep -n`` at the head they care about.
 
 ⛔ WHERE THE LOG GOES. NOT over ``capstone.log``. That file is the shipped REFUSAL
 record, its add-commit predates the pre-registration, and

@@ -1,0 +1,518 @@
+{
+ "api": "https://api.premiselabs.co",
+ "measured_at_utc": "2026-12-06T21:26:06.341113+00:00",
+ "prefixes_checked": [
+  "det-",
+  "ctrl-",
+  "test-",
+  "seed-",
+  "e2e-",
+  "fixture-"
+ ],
+ "synthetic_machine_ids": [
+  "ctrl-box",
+  "det-box"
+ ],
+ "record": {
+  "rows_in_window": 50,
+  "fixture_rows_in_window": [],
+  "per_id": [
+   {
+    "id": "ctrl-Datadog-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Datadog-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Kubernetes-a-1796573569",
+    "record": "present",
+    "http_status": 200,
+    "from": "ids-from",
+    "created_at": "2026-12-06T16:15:40.787879+00:00",
+    "turns": 2,
+    "extracted": 0,
+    "machine_id": "ctrl-box",
+    "harness": "pi",
+    "model": null,
+    "capture_lane": "hook",
+    "extraction": {
+     "status": "stored-and-processed",
+     "extractor": "v2",
+     "outcome_known": true
+    },
+    "matched": [
+     "machine_id=ctrl-box",
+     "id-prefix=ctrl-"
+    ],
+    "points": [],
+    "turns_detail": [
+     {
+      "role": "user",
+      "content": "For Kubernetes, the default pod restart policy is Always."
+     },
+     {
+      "role": "assistant",
+      "content": "Noted."
+     }
+    ]
+   },
+   {
+    "id": "ctrl-Kubernetes-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-PostgreSQL-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-PostgreSQL-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Sentry-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Sentry-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Stripe-a-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "ctrl-Stripe-b-1796573569",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Aldergate-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Aldergate-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Vexmoor-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Vexmoor-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Wexbridge-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Wexbridge-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Yardley-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Yardley-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Zenworth-a-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   },
+   {
+    "id": "det-Zenworth-b-1796570902",
+    "record": "absent",
+    "http_status": 404,
+    "from": "ids-from"
+   }
+  ],
+  "fixture_session_ids": [],
+  "probed_ids": [
+   "ctrl-Datadog-a-1796573569",
+   "ctrl-Datadog-b-1796573569",
+   "ctrl-Kubernetes-a-1796573569",
+   "ctrl-Kubernetes-b-1796573569",
+   "ctrl-PostgreSQL-a-1796573569",
+   "ctrl-PostgreSQL-b-1796573569",
+   "ctrl-Sentry-a-1796573569",
+   "ctrl-Sentry-b-1796573569",
+   "ctrl-Stripe-a-1796573569",
+   "ctrl-Stripe-b-1796573569",
+   "det-Aldergate-a-1796570902",
+   "det-Aldergate-b-1796570902",
+   "det-Vexmoor-a-1796570902",
+   "det-Vexmoor-b-1796570902",
+   "det-Wexbridge-a-1796570902",
+   "det-Wexbridge-b-1796570902",
+   "det-Yardley-a-1796570902",
+   "det-Yardley-b-1796570902",
+   "det-Zenworth-a-1796570902",
+   "det-Zenworth-b-1796570902"
+  ],
+  "ids_from": "docs/evidence/15446-fixtures-in-prod/population-before.json",
+  "present_in_record": 1,
+  "absent_from_record": 19,
+  "unreadable_in_record": 0,
+  "fixture_turns": 2,
+  "fixture_extracted_points": 0
+ },
+ "graph": {
+  "read_ok": true,
+  "error": null,
+  "fixture_sources": [],
+  "fixture_source_count": 0,
+  "fixture_points": 0
+ },
+ "in_record_not_in_graph": [
+  "ctrl-Kubernetes-a-1796573569"
+ ],
+ "in_graph_not_in_record": [],
+ "retirement_verification": {
+  "source": "docs/evidence/15446-fixtures-in-prod/retirement.json",
+  "control": {
+   "id": "bf7ba774-9867-43b2-890b-23c306e0ed16",
+   "resolved": true,
+   "kind": "session"
+  },
+  "rechecked_kinds": [
+   "operator",
+   "object"
+  ],
+  "control_kind_covers_rechecked_kinds": false,
+  "caveat": "an empty `entity` is what this door returns both for an absent node and for a degraded walk; `empty_entity` marks those rows and `resolves: false` must be read as 'did not resolve', never 'does not exist'",
+  "operators": [
+   {
+    "id": "1a24bfb76f5-d60407e8f58d",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c21fdfc-bddbceddb317",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c231809-5e71d407a843",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c23835b-82e0add920ca",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c238524-8b1f0e09197e",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c244d35-810af17a3534",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c2522b4-169e67fdc888",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c252460-7395bc8fff10",
+    "label": "operator",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   }
+  ],
+  "entity_stubs_removed": [
+   {
+    "id": "1a24bf8a441-13c06eec1d26",
+    "label": "objects:Vexmoor",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24bf96269-b1a9e2b1b922",
+    "label": "objects:Wexbridge",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24bfa33d0-39ebe92b04b1",
+    "label": "objects:Yardley",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24bfbdbc6-752e4a8ca3c3",
+    "label": "objects:Aldergate",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c22342a-77e25793040b",
+    "label": "objects:Sentry",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c230eff-7111bccb7690",
+    "label": "objects:Datadog",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   }
+  ],
+  "entity_stubs_kept": [
+   {
+    "id": "1a24c24ada1-2ce737526be7",
+    "label": "objects:Stripe",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   },
+   {
+    "id": "1a24c24b14f-dc15a470c53d",
+    "label": "objects:Stripe webhook retry window",
+    "resolves": false,
+    "empty_entity": true,
+    "attached": 0
+   }
+  ],
+  "operators_named": 8,
+  "operators_resolving": 0,
+  "stubs_removed_named": 6,
+  "stubs_removed_resolving": 0,
+  "stubs_kept_named": 2,
+  "stubs_kept_resolving": 0,
+  "verifiable": true
+ },
+ "points_recheck": {
+  "source": "docs/evidence/15446-fixtures-in-prod/population-before.json",
+  "named": 34,
+  "source_fixture_extracted_points": 37,
+  "unread_by_this_recheck": 1,
+  "resolving": 0,
+  "unreadable": 0,
+  "control": {
+   "id": "pt_35db3004eb5eb0c685ef87f26f9c666e36d7a569605121011b8738c1deab34",
+   "resolved": true,
+   "reason": null
+  },
+  "verifiable": true,
+  "rows": [
+   {
+    "id": "pt_0044877c65847d05f40dbe8482de73708be4f5b9e7420c741042370a6f34db",
+    "resolves": false
+   },
+   {
+    "id": "pt_004b021178cd1dce43892d95dbdebfe730f707aca68176d4313170ead9c0d2",
+    "resolves": false
+   },
+   {
+    "id": "pt_0a64b2c78c23310975ec8a650394629405a7150c40f3ace39eb2ab50d8c1dc",
+    "resolves": false
+   },
+   {
+    "id": "pt_0baa3c2fce87b89329d19770302603210c6922092cc827d0c1835f3b13a65e",
+    "resolves": false
+   },
+   {
+    "id": "pt_11df3f9d79109e0cb3dbd6404edddff80515341fc9dfff3f15d2cdc655e195",
+    "resolves": false
+   },
+   {
+    "id": "pt_17b09ec2b99aebe3c1119e90761ed0376d7febd572dbbc775eac322f5ea261",
+    "resolves": false
+   },
+   {
+    "id": "pt_19cbd34f3310578261f966229754f7142559170a5c67b32abaa9050cf237e9",
+    "resolves": false
+   },
+   {
+    "id": "pt_280e350bbddd6d6ad40413a4f661c1e401f00147cc19217de72149825519ba",
+    "resolves": false
+   },
+   {
+    "id": "pt_2a1c18d13202d91aa7a4b8d3b3751844cb2bc81030e482c2712d0b06c095c2",
+    "resolves": false
+   },
+   {
+    "id": "pt_3249e57b7b86deebf7f8c3acfe55c6ae6e0305f15b16ec0f04dcf179663b04",
+    "resolves": false
+   },
+   {
+    "id": "pt_409342e0931d43bdeb0b76fb276d236b4fee9f10470eb67d13eb0af357606e",
+    "resolves": false
+   },
+   {
+    "id": "pt_44e63cbdaf60741ae16694bb59344234936bde5540e343d6cbaececaa47237",
+    "resolves": false
+   },
+   {
+    "id": "pt_532c212d8f287b5edef0cd8bddb2130bde84f03a45a9c716802a056dde4518",
+    "resolves": false
+   },
+   {
+    "id": "pt_53c75b7bf488e49ca2e4eaa7717da111a4ed67936d5eb109bb8450af2dcbc2",
+    "resolves": false
+   },
+   {
+    "id": "pt_5a1eb1d7b3fe6c6113bfa682888d5872d34c013a71d40400c388c0e298cf7c",
+    "resolves": false
+   },
+   {
+    "id": "pt_60a0d47dd860e5f5821e74f499c6092afd6a8ed7945328e10e7d94419a2bed",
+    "resolves": false
+   },
+   {
+    "id": "pt_65583e4d544c209f31becdd478b1de3048c9a392ea6108b88b72459d30f92c",
+    "resolves": false
+   },
+   {
+    "id": "pt_6819c354dd49631d46fce606b4aff4af8589ec81a73ecdd8f69e82502037cc",
+    "resolves": false
+   },
+   {
+    "id": "pt_6f1e113c26f2748a153fbac91041c5abb452a2ea8e35f9db7e19880a5fc528",
+    "resolves": false
+   },
+   {
+    "id": "pt_7607d2f069b85def9f37823a958c75495d8f6703f1860933f92901e8b4ac84",
+    "resolves": false
+   },
+   {
+    "id": "pt_91d11eb2930ae1d2caad2f983a777bdf5efcd5c90eae27e25ef4302dd1069b",
+    "resolves": false
+   },
+   {
+    "id": "pt_a16ca54454ef5ea390f1b6c7adc13ef38ce60709e8f4085fae2da58624dfa1",
+    "resolves": false
+   },
+   {
+    "id": "pt_ab54f40978274103ea3f4c64d1bdcb21cd0a06fadd24b8ad75c73265c906ec",
+    "resolves": false
+   },
+   {
+    "id": "pt_b40873f8342425c9dd89df7070c9860e3b2ce616e3c2b63585b275477ac189",
+    "resolves": false
+   },
+   {
+    "id": "pt_b4bd93fb4c78d90167bd1d4a1e9e7c192535d1f3cfb59f4c36d174aa8b6ea7",
+    "resolves": false
+   },
+   {
+    "id": "pt_b5aaaa8aac1e08fc7efbe194bd62e853ec0340d31c24281cba4878dab4b6c6",
+    "resolves": false
+   },
+   {
+    "id": "pt_bc69037d10a738ab1799badad3bb10b761f5e9179f1971075092afea006957",
+    "resolves": false
+   },
+   {
+    "id": "pt_c07cb12d31e5197b99285cec9d8fd0d53e751ff65119af329e83799dceccc8",
+    "resolves": false
+   },
+   {
+    "id": "pt_c5f46bf2059e95fbeffd2e6f5d88633924f2596ecb7484144d747473a31e9a",
+    "resolves": false
+   },
+   {
+    "id": "pt_c86e96b9bad95adedea481b9e00e3fb4a4468e29f0a8c5aeb0ce22979c4a23",
+    "resolves": false
+   },
+   {
+    "id": "pt_d7b7ad25ea499f00dd1bb25b256179b8dd17301131f572142b7a4d726bb651",
+    "resolves": false
+   },
+   {
+    "id": "pt_e245c46031b5b184c5994dadc68cd087ff24267f292c21e67d74694e91b7f3",
+    "resolves": false
+   },
+   {
+    "id": "pt_fc433496068031cf7c612e3dce63da9c907c10e98d50b7fedd05d5e992b637",
+    "resolves": false
+   },
+   {
+    "id": "pt_fe2c1784a9046bdbb7fc3414d3ed2067f7a91cb5ee924403b831f725dfeb6b",
+    "resolves": false
+   }
+  ],
+  "source_graph_fixture_points": 35,
+  "duplicate_entries": 3
+ },
+ "residual_cache_reads": [
+  {
+   "id": "ctrl-Kubernetes-a-1796573569",
+   "cache_resolves": true,
+   "connected": {
+    "points": 0,
+    "operators": 0,
+    "documents": 0,
+    "events": 0,
+    "subjects": 0,
+    "objects": 0,
+    "sessions": 0,
+    "other": 0
+   }
+  }
+ ]
+}

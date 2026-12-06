@@ -179,6 +179,152 @@ def test_a_content_identical_rewrite_is_not_drift_and_re_arms(tmp_path, monkeypa
     assert code_freshness.check()["stale"] is True
 
 
+def test_the_hot_path_stamp_buys_one_measurement_per_ttl(tmp_path, monkeypatch):
+    """The cadence the MCP seam pays for: bounded cost AND bounded staleness.
+
+    ``mcp_server._disclose_server_code`` rides EVERY successful tool reply, so it
+    calls :func:`code_freshness.stamp`, not :func:`check`. Measured on CI, the
+    per-call sweep took two standing fast-path budgets over their limit — the
+    telemetry wrapper's incremental median (budget 0.5 ms, measured 1.695 ms) and
+    the wait-bound seam's (budget 1.5 ms, measured 3.353 ms).
+
+    Asserted as a COUNT of measurements, never a clock reading: how many sweeps N
+    stamps buy is deterministic, while a timing assertion here would measure the
+    host. What must stay true is the trade — one measurement per
+    ``STAMP_TTL_S`` (the cost bound), and a stale process reported no later than
+    one TTL after the files moved (the staleness bound).
+    """
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    measured: list[int] = []
+    real_check = code_freshness.check
+
+    def _counting_check():
+        measured.append(1)
+        return real_check()
+
+    monkeypatch.setattr(code_freshness, "check", _counting_check)
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 3_600.0)
+
+    first = code_freshness.stamp()
+    assert set(first) == set(real_check()), (
+        "the hot-pass stamp must keep `check()`'s shape — one stamp, one "
+        "vocabulary, whichever door serves it")
+    for _ in range(50):
+        assert code_freshness.stamp()["stale"] is False
+    assert len(measured) == 1, (
+        f"51 stamps bought {len(measured)} measurements — the per-call sweep is "
+        "back on the dispatch path")
+
+    # The MEASUREMENT stays exact: `check()` measures now, which is what the
+    # pull doors (`tortoise_health`, `serve_health`) and this file rely on.
+    _rewrite(path)
+    assert len(measured) == 1
+    assert real_check()["stale"] is True
+    # ... while inside its TTL the published stamp is still the earlier verdict,
+    # and past it (or on demand) the drift is reported.
+    assert code_freshness.stamp()["stale"] is False
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 0.0)
+    assert code_freshness.stamp()["stale"] is True
+
+
+def test_the_stamp_ages_from_the_measurement_start_not_its_finish(tmp_path,
+                                                                 monkeypatch):
+    """The bound is ``STAMP_TTL_S``, NOT ``TTL + one sweep``.
+
+    Keying the cache on when the sweep FINISHED would let a reader just inside
+    the TTL receive content that was already ``TTL + duration(check())`` old — a
+    wider promise than ``stamp``'s docstring makes, and the whole justification
+    for keying it on the start. Completion-keying is a one-line mutant, so this
+    pins it with a fake clock rather than sleeping: the sweep is made to take 5 s
+    of clock time, and the next call arrives just past the TTL measured from the
+    START. Completion-keying sees a negative age there (start = finish + 5 s) and
+    reuses; start-keying re-measures. Measured, not inferred.
+    """
+    module, _path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    class _Clock:
+        """``time`` with a controllable ``monotonic``; everything else is real
+        (``_iso`` needs ``gmtime``/``strftime``)."""
+
+        def __init__(self) -> None:
+            self.now = 100.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def __getattr__(self, item):
+            return getattr(time, item)
+
+    clock = _Clock()
+    monkeypatch.setattr(code_freshness, "time", clock)
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 1.0)
+
+    measured: list[int] = []
+    real_check = code_freshness.check
+
+    def _slow_check():
+        measured.append(1)
+        clock.now += 5.0  # the sweep costs 5 s of clock time
+        return real_check()
+
+    monkeypatch.setattr(code_freshness, "check", _slow_check)
+
+    code_freshness.stamp()  # measured at t=100, finished at t=105
+    assert len(measured) == 1
+
+    clock.now = 101.01  # just past the TTL, counted from the START
+    code_freshness.stamp()
+    assert len(measured) == 2, (
+        "the cached report was reused after its TTL — the cache is keyed on when "
+        "the sweep FINISHED, which serves content up to `TTL + one sweep` old "
+        "against a promise of `TTL`")
+
+
+def test_a_published_stamp_is_not_shared_with_the_next_caller(tmp_path,
+                                                              monkeypatch):
+    """A reused report must not be the object two replies both hold.
+
+    Inside the TTL one report is handed to many replies, so a caller that
+    appended to ``changed`` (or a transport assembling ``_meta`` in place) would
+    poison every later reply in the window — including the drift rows.
+
+    ⛔ THE MUTATION HAPPENS ON THE **REUSE** BRANCH, not on ``fresh=True``'s
+    return value. ``fresh=True`` has no production caller; the reuse branch is
+    ~all of the traffic, and a copy that survived only on the fresh arm would
+    leave the hazard this docstring names completely uncovered by the version of
+    this test that mutated the fresh object (found in review, reproduced: with
+    the cache hit returning ``cached[1]`` directly and the fresh arm still
+    copying, the earlier test stayed GREEN while the second caller read a
+    corrupted report).
+    """
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 3_600.0)
+
+    assert code_freshness.stamp()["stale"] is False  # baseline, clean
+    _rewrite(path)
+
+    fresh = code_freshness.stamp(fresh=True)  # a caller may demand a measurement
+    assert fresh["stale"] is True
+    assert len(fresh["changed"]) == 1
+    fresh["changed"].clear()  # mutates ITS copy ...
+    fresh["stale"] = False
+    assert code_freshness.stamp()["stale"] is True, (
+        "the `fresh=True` caller was handed the report the cache now holds")
+
+    hot = code_freshness.stamp()  # THE REUSE BRANCH — the overwhelmingly common path
+    assert hot["stale"] is True
+    hot["changed"].clear()  # ... and the same on this arm
+    hot["stale"] = False
+
+    again = code_freshness.stamp()  # a second reply, same TTL window
+    assert again["stale"] is True, "the cached report was mutated by a caller"
+    assert len(again["changed"]) == 1
+
+
 def test_the_startup_graph_is_baselined_at_import_not_at_first_health_call():
     """The design rests on the baseline being taken when the process is young.
 
@@ -771,7 +917,9 @@ def test_staleness_hint_ignores_non_symbol_failures(monkeypatch):
 @pytest.fixture
 def served_tool():
     import contextlib
+
     from fastmcp.tools import FunctionTool
+
     from tortoise import mcp_server
 
     def body(note: str = "") -> dict:
@@ -851,7 +999,9 @@ async def test_a_stale_refusal_keeps_its_message_and_its_meta_exact(
     equality. Pinned so the scope is deliberate rather than re-derived later.
     """
     import contextlib
+
     from fastmcp.tools import FunctionTool
+
     from tortoise import mcp_server
 
     module, path = _probe_module(tmp_path)
@@ -945,7 +1095,7 @@ class _FakeClient:
 
 @pytest.fixture
 def _probe_client(monkeypatch):
-    from tortoise import mcp_client, mcp_selfcheck
+    from tortoise import mcp_client
 
     def install(client):
         monkeypatch.setattr(mcp_client, "_client", lambda *_a, **_k: client)
@@ -1069,7 +1219,8 @@ def test_mcp_status_says_not_measured_when_the_server_has_no_stamp(_probe_client
 
 def test_the_json_surface_carries_the_stamp_and_its_reason(monkeypatch, capsys):
     """`--json` is what a script reads: the stamp must not live only in prose."""
-    from tortoise import __main__ as cli, mcp_selfcheck
+    from tortoise import __main__ as cli
+    from tortoise import mcp_selfcheck
 
     verdict = mcp_selfcheck.Verdict(
         status=mcp_selfcheck.OK, detail="live call succeeded — 27 tools registered",

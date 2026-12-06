@@ -124,7 +124,12 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #:            reached before the runner's. Measured: the main-rate sweep exceeded 300 s on
 #:            run 44308191683 attempt 2 and red'd the REQUIRED check over a tree it could
 #:            certify.
-_GATE_MODULE_SHA256 = "590a4dfce2c418029f6526f70eb04f0f156ee5773f1310646f385e40364424d0"
+#:   #15431 follow-up (ruff gate) — re-cut IN THE SAME COMMIT: `_UNCONDITIONAL_LEGS`
+#:            gained `ruff`, the always-on lint leg added to the required aggregate. The
+#:            verdict DIRECTION is untouched (fail-closed, exit 2 unchanged); the constant
+#:            is re-cut because a leg joined the set the green-run shortcut may credit.
+#:            Why that leg exists is in `python-ci.yml`'s `ruff` job header.
+_GATE_MODULE_SHA256 = "b34f9583892d276f09eb8ec0346aecca8fed0ecb0c34b12f1bca419445db5d4c"
 
 #: The shared decision, reached through the machine-local `scripts/` pointer
 #: (`$AGENT_INFRA_PATH`, gitignored, NOT tracked — #9475). Missing off a developer box
