@@ -5626,7 +5626,7 @@ jobs:
     # ::test_both_jobs_stay_literal_always, and behaviourally by
     # ::test_the_required_aggregate_must_not_be_skippable_on_a_cancelled_run.
     if: always()
-    needs: [changes, manifest-integrity, workflow-lint, test, test-slow, test-carve-out, test-concurrency-falkor, packs-compile, test-track-b, test-d14-hosted-api, test-record-postgres, surface-guard, ci-introduced-failure]
+    needs: [changes, manifest-integrity, workflow-lint, ruff, test, test-slow, test-carve-out, test-concurrency-falkor, packs-compile, test-track-b, test-d14-hosted-api, test-record-postgres, surface-guard, ci-introduced-failure]
     runs-on: ubuntu-latest
     # #3239 shape, and the most expensive instance of it: this IS the required
     # check (`merge_conditions` in .mergify.yml), and it carried no cap at all.
@@ -5711,6 +5711,7 @@ jobs:
           test-d14-hosted-api|${{ needs.test-d14-hosted-api.result }}|-
           test-record-postgres|${{ needs.test-record-postgres.result }}|-
           surface-guard|${{ needs.surface-guard.result }}|-
+          ruff|${{ needs.ruff.result }}|-
           ci-introduced-failure|${{ needs.ci-introduced-failure.result }}|-
           LEGS
 
@@ -5868,3 +5869,49 @@ jobs:
               echo "✅ every declared leg ran to success, or was declined by the selector"
             fi
           fi
+
+  # ── RUFF: the lint gate that can actually BLOCK a merge ──────────────────────
+  #
+  # WHY THIS JOB EXISTS (measured 2026-12-06, #15431). `agent-infra-ci / lint`
+  # runs `ruff check .` on a PR and it was **RED on #15431's head** — the PR
+  # merged anyway, because that check is not in this aggregate and therefore not
+  # in the required verdict. `main` then carried 4 ruff findings (all in
+  # `tests/test_code_freshness_9494.py`: three I001 blocks and one F401), which
+  # reddened `main-lint` for four consecutive commits and, by the mechanism
+  # `main-lint.yml`'s own header documents, reddened every open PR that touched
+  # nothing near it.
+  #
+  # ⛔ IT CANNOT SIMPLY BE MADE A REQUIRED CONTEXT. `agent-infra-ci` carries
+  # `if: needs.changes.outputs.python == 'true'`, so on a docs/config-only PR it
+  # is SKIPPED — and `check-success` in `.mergify.yml` deliberately does not read
+  # a skipped check as a pass (its own comment: "a skipped or neutral check must
+  # not read as a pass"). Naming it required would therefore deadlock the queue
+  # on exactly the docs PRs this repo merges most often. So the gate has to be a
+  # leg that ALWAYS runs, which is this job: no `if:`, no paths filter, because
+  # ruff reads the whole tree and any tree can redden it.
+  #
+  # WHY IT DUPLICATES NOTHING: `ci.yml`'s `agent-infra-ci` no longer runs a lint
+  # command at all (`lint-command: ''`), so ruff runs EXACTLY ONCE per PR — here,
+  # pinned to the repo's recorded version — instead of once in a job that cannot
+  # block. Net CI cost is unchanged; the verdict is not.
+  #
+  # ⛔ PLACED AT THE END OF THE FILE ON PURPOSE. Several docs cite this workflow
+  # by LINE (`python-ci.yml:5629` is the aggregate's `needs:`, the load-bearing
+  # surface I5 names), and `tests/test_ci_new_failure_gate.py` asserts every cite
+  # LANDS on the line it names. Appending here shifts nothing above it; inserting
+  # beside the other gate jobs would renumber all of them.
+  ruff:
+    runs-on: ubuntu-latest
+    # A network install that feeds the REQUIRED aggregate, so it carries a bound:
+    # without one a stalled PyPI would hold `python-ci-gate` red for the 360m
+    # default on every PR.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ruff (CI-pinned == the version the baseline was measured on)
+        run: pip install ruff==0.16.4
+      - name: ruff check . (repo config — E/F/B/UP/I/SIM/RUF, #1503 baseline)
+        run: ruff check .
