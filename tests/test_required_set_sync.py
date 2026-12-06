@@ -1860,6 +1860,16 @@ _FORK_GUARD = (
     f"({_FORK_GUARD})",  # the folded `if: >-` form after a YAML parse
     # the shipped ANDed form, on a diff-gated job
     f"needs.changes.outputs.python == 'true' && ({_FORK_GUARD})",
+    # ⛔ THE SHAPE THE PAREN UNWRAP EXISTS FOR (#15408 review). `_unwrap_parens`'s own
+    # docstring names `(A) || (B)` as "the same trap from the other side": a blind
+    # `text[1:-1]` turns it into `A) || (B`, the guard still matches, and the predicate
+    # flips from `'or'` (producible — the guard admits every member PR) to push-only, i.e.
+    # a FALSE DEADLOCK, the one direction this classifier must never fail in. Measured:
+    # mutating the unwrap back to the blind form reds these two rows and nothing else, so
+    # without them that half of the fix was unpinned. Both operand orders, because the
+    # mangling only bites the parenthesis at each END.
+    f"(github.event_name == 'push') || ({_FORK_GUARD})",
+    f"({_FORK_GUARD}) || (github.event_name == 'push')",
 ])
 def test_the_fork_guard_is_producible_on_a_pr_ref(guard, cond):
     """#15408's guard reports on the PR head and the queue branch, so it is producible.
@@ -1884,14 +1894,15 @@ _GUARD = (
     "github.event_name != 'pull_request'",  # the guard's first arm ALONE
     "github.event_name == 'push'",
     "github.event_name != 'pull_request' && github.event_name == 'push'",
-    # ⛔ THE PARENTHESISED AND NESTED SPELLINGS (#15408 review). These four were the whole
-    # reason `_guard_position`'s paren unwrap had to become DEPTH-CHECKED, and none of them
-    # was pinned: undoing that fix left 448 passed across the three classifier suites while
-    # `push && ((G) || needs.x)` classified PRODUCIBLE — a real deadlock reported as reachable,
-    # the one direction this classifier must never fail in. The MANDATED spelling
-    # `(existing) && (G)` is the first row, because a blind `text[1:-1]` mangles exactly it
-    # into `existing) && (G`, which still carries the guard, so the remainder went
-    # unclassified and the predicate fell through as producible.
+    # ⛔ THE PARENTHESISED AND NESTED SPELLINGS (#15408 review). None of these was pinned:
+    # undoing the position classifier left 448 passed across the three classifier suites
+    # while `push && ((G) || needs.x)` classified PRODUCIBLE — a real deadlock reported as
+    # reachable, the one direction this classifier must never fail in. The `true`
+    # substitution (not a strip) is what makes the nested and duplicated spellings safe, and
+    # these rows are what keeps it: mutating the substitution to `count=1` reds the duplicate
+    # row alone. The paren-unwrap half is pinned from the OTHER side, in
+    # `test_the_fork_guard_is_producible_on_a_pr_ref`, on the `(A) || (B)` shape its own
+    # docstring names — NOT by the first row here, which the substitution rescues.
     f"(github.event_name == 'push') && ({_GUARD})",
     f"(github.event_name == 'push' || github.event_name == 'schedule') && ({_GUARD})",
     # A guard nested in a `||` the caller cannot subtract: the guard only ever ADDS a way to
