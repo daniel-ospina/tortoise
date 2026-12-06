@@ -1619,15 +1619,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "full-text + vector + structural, EP-annotated (omit query and set "
                     "kind to enumerate a kind); full_text = exact pointKind/property "
                     "matching with NO ranking, paged over a total order and returning "
-                    "{results,total,hasMore}; tag = the Points reachable through one "
+                    "{results,total,hasMore} (`query` is REFUSED here, #15429); tag = "
+                    "the Points reachable through one "
                     "Tag (page sliced from a full scan — approximate when walked); "
                     "sessions = indexed agent sessions (agent/topics/after/before); "
                     "entry_points = natural-language query → matching entities; "
                     "issue_insight = 'there is more in the graph' for a would-be issue "
-                    "(title/body/repo), call BEFORE filing. ⛔ Each mode APPLIES only its "
-                    "own arguments: a text query on full_text/tag, an offset on hybrid, a "
-                    "tag on full_text… is REFUSED with the mode that applies it named "
-                    "(#15429) — never silently ignored. For a single known id use "
+                    "(title/body/repo), call BEFORE filing. For a single known id use "
                     "tortoise_get_entity.\n\n"
                     # ⛔ #14033: the state-question routing table is part of the SERVED
                     # description, on the LIVE door. `mode="hybrid"` forwards to
