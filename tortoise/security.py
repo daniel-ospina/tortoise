@@ -89,6 +89,17 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
     "hasMember", "holdsRole", "memberOf", "reportsTo", "participatesIn",
     "related", "dependsOn",
+    # #15147 S4: the decision menu (`(entity)-[:consideredIn]->(:Event)`).
+    # ⛔ THIS ROW IS LOAD-BEARING AND IS NOT CAUGHT BY THE INVENTORY SCAN BELOW.
+    # The scan greps literal `-[:TYPE]` spellings, and `create_edge` interpolates
+    # its type (`MERGE (s)-[:{predicate}]->(t)`), so a predicate added to
+    # `edges._VALID_EDGE_PREDICATES` and NOT here is invisible to it — while the
+    # replay fold calls this validator (`projection._replay_created_edge` →
+    # `validate_rel_type(etype)`), so the live write succeeds and `rebuild_all`
+    # RAISES on the journal it is supposed to restore. Measured here before the
+    # row was added. `tests/test_security.py` now asserts the writable set is a
+    # SUBSET of this allowlist, which is the half the inventory scan cannot see.
+    "consideredIn",
     # Organisational / registry / session
     "BELONGS_TO", "FOR_TEAM", "CONTAINS", "SUPPORTS",
     "INFORMED_BY", "PRODUCES",

@@ -4799,7 +4799,7 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:4799-4803` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    `:4847-4851` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader);
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
@@ -4918,7 +4918,7 @@ violation reds here instead of leaving the runbook quoting a sentence no operato
 ⛔ **And the transition must be PERFORMED AND VERIFIED — but it cannot START from `main`, and that is
 the requirement the LANDING satisfies.** While the manifest is
 unparseable (`main`'s duplicate pair) every `deploy-hosted` run dies at exit **2**, and exit 2 has no
-bypass at all (`deploy-hosted.yml:743` gates RC=1 only) — so no release can carry `[env]` to the box
+bypass at all (`deploy-hosted.yml` gates RC=1 only) — so no release can carry `[env]` to the box
 and #13923's steps 2–4 cannot begin. Its own status comment states it: *"Steps 2-4 are
 blocked until the duplicate is removed."* Removing the duplicate is therefore the PRECONDITION of the transition,
 not a substitute for it: follow the manifest's route-(b) block for the four steps (the deploy must be the

@@ -1724,7 +1724,7 @@ def test_a_refused_point_shim_does_not_leave_the_verdict_set(journal_sdk):
 
     `tortoise_create_point`'s MCP name is retired forward (#11609) but the #3883
     shim still answers and still declares `truth_carried=True`
-    (`mcp_server.py:4538` → `sdk._create_point`), and `_create_point` validates
+    (`mcp_server.py:4599` → `sdk._create_point`), and `_create_point` validates
     BEFORE its fold: `_refuse_invisible_kind`, `_refuse_unapproved_kind`,
     `_coerce_props`, `_refuse_unpaired_narrative` and the `story_arc` pairing all
     run above the journal append. A refused point write therefore leaked the

@@ -149,6 +149,20 @@ def test_an_absent_Object_status_still_reads_live(label):
 
 # --- the changelog's consumer pointer (review at `22a448f3d`, ISSUE 1 P3) -----
 #
+# ⛔ One pin, not two. The sibling that asserted the pointer's `ONTOLOGY.md:NNNN`
+# citation resolved to the idiom's exact line was deleted: it measured the
+# DOCUMENT, so any commit that inserted a line above the landmark reddened it and
+# its only repair was re-cutting the number (AGENTS.md, "Tests prove the product
+# works … Measuring the artifact is not measuring the product — delete it";
+# the same family as #15330/#15350). The guarantee that survives is the one that
+# is about the READER: `test_the_point_idiom_pointer_names_the_section_that_
+# prints_it` follows the §-pointer and asserts the idiom is INSIDE that section,
+# so the pointer cannot rot into pointing at the wrong place without a red.
+#
+# That is not hypothetical: #15179 inserted a block into `ONTOLOGY.md`, the
+# landmark the ordinal named moved, and `main` went red on push. Keep the pointer
+# cited by SECTION — do not reintroduce a line ordinal here.
+#
 # The v3.31 build record publishes a consumer TRAP (a literal `status:'live'`
 # filter now drops every status-less birth) and closes it with a scope carve-out
 # pointing at the Point idiom: "`MATCH (p:Point {status:'live'})` idiom printed
@@ -158,10 +172,9 @@ def test_an_absent_Object_status_still_reads_live(label):
 # pre-change `ObjectRegistered→live` cell, and does not find the Filter it was
 # told was there — the exact failure the preceding paragraph exists to prevent.
 #
-# Non-vacuity, against the pre-fix text (both legs red on it):
-#   * the section leg — pre-fix named `§4.3`, whose span is §4's (:385–:956),
-#     while the idiom is at :1149 inside §5 and that assertion reds;
-#   * the line leg — pre-fix carried no `ONTOLOGY.md:NNNN` citation at all.
+# Non-vacuity, against the pre-fix text (the surviving leg reds on it):
+#   * the section leg — pre-fix named `§4.3`, which resolves into §4, while the
+#     idiom is printed in §5 and that assertion reds.
 
 _DOCS = Path(__file__).resolve().parent.parent / "docs"
 _CHANGELOG = _DOCS / "ONTOLOGY-CHANGELOG.md"
@@ -173,8 +186,8 @@ def _pointer_text() -> str:
     """The changelog passage that tells a consumer where the Point idiom lives.
 
     Taken as a window from the idiom forward, because the sentence wraps: the
-    section name and the `ONTOLOGY.md:NNNN` citation can sit on either side of
-    the line break.
+    section pointer can sit on either side of the line break. The window is
+    deliberately prose-shaped — there is no line ordinal to narrow it around.
     """
     text = _CHANGELOG.read_text(encoding="utf-8")
     start = text.index(_POINT_IDIOM)
@@ -203,7 +216,7 @@ def test_the_point_idiom_pointer_names_the_section_that_prints_it():
     """The named § must actually CONTAIN the idiom it points at.
 
     Section numbers drift; the claim that matters is "go here and you will find
-    it". Pre-fix this named §4.3 and red; §5 is where `:1149` lives.
+    it". Pre-fix this named §4.3 and red; §5 is where the idiom is printed.
     """
     window = _pointer_text()
     named = re.search(r"§(\d+(?:\.\d+)?)", window)
@@ -225,29 +238,6 @@ def test_the_point_idiom_pointer_names_the_section_that_prints_it():
         f"`ONTOLOGY.md` prints it at {idiom_lines} — outside §{section.split('.')[0]} "
         f"({span.start}–{span.stop - 1}). A lane following the pointer lands in the "
         "wrong section and does not find it (#10524 review ISSUE 1)")
-
-
-def test_the_point_idiom_pointer_line_number_lands_on_the_idiom():
-    """A `ONTOLOGY.md:NNNN` citation must resolve to a line carrying the idiom.
-
-    The line number is what makes the pointer actionable; pre-fix the sentence
-    cited no line at all, and a later edit can silently move it.
-    """
-    window = _pointer_text()
-    cited = re.search(r"ONTOLOGY\.md:(\d+)", window)
-    assert cited, (
-        "the Point-idiom pointer carries no `ONTOLOGY.md:NNNN` citation, so the "
-        f"consumer has a section number and no landmark: {window[:200]!r}")
-
-    line_no = int(cited.group(1))
-    lines = _ONTOLOGY.read_text(encoding="utf-8").splitlines()
-    assert 1 <= line_no <= len(lines), (
-        f"the changelog cites `ONTOLOGY.md:{line_no}`, but the file has "
-        f"{len(lines)} lines")
-    assert _POINT_IDIOM in lines[line_no - 1], (
-        f"the changelog cites `ONTOLOGY.md:{line_no}` for the Point idiom, but "
-        f"that line reads {lines[line_no - 1].strip()!r} — the landmark moved "
-        "and the pointer was not updated with it")
 
 
 # --- the changelog's READ-SURFACE SWEEP cites (review at `85c7b0198`, ISSUE 1 P3) ---

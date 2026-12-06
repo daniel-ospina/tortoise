@@ -105,12 +105,16 @@ version: 1
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
-# `durations` row, so the header default applies). ⛔ This change's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive — and at THIS head it is TWO ADDED `core` ROWS:
-# `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
-# `tests/test_capture_intake.py` and `tests/test_14342_capture_intake_door.py`, this lane's own, while
-# the reverse returns `[]` and TWO `durations` rows are ADDED (each at the flat default, since
-# neither file can carry a CI reading yet) and none removed — stated once, in the head-delta
+# `durations` row, so the header default applies), and `main`'s rows ALSO include the two `#15147`
+# registrations `#15179` (`5f5b7ab`) landed (`tests/test_15147_decision_state_table.py` and
+# `tests/test_15147_event_lifecycle.py`, both `core`, neither holding a `durations` row, so each
+# takes the header default). ⛔ This change's own delta is stated by the
+# SET DIFFERENCE below, not by a possessive — and at THIS head it is TWO pool members ADDED and nothing
+# retired: `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
+# `test_14342_capture_intake_door.py` (dual `api`+`core`, TWO registrations, ONE pool member) and
+# `test_capture_intake.py` (`core`, ONE pool member), this lane's own, while the reverse returns
+# `[]`; TWO `durations` keys move with it (each row this lane adds, both at the flat `2.0`) and no
+# existing key does — stated once, in the head-delta
 # paragraph below. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -137,10 +141,14 @@ version: 1
 # tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
 # can measure attributes it to this change. ⛔ The row `#15135` landed on `main` — the `#13989`
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
-# head's manifest contribution is TWO ADDED `core` ROWS (`tests/test_capture_intake.py` and
-# `tests/test_14342_capture_intake_door.py`), stated ONCE in the head-delta paragraph below: the `#15170`
-# registration this lane once added is `main`'s since `#15198`, sits in BOTH pools, and is not part
-# of that delta, and the only `durations` movement is those two rows' ADDITION — the two rows an earlier cut credited here belong to
+# head's manifest contribution is TWO pool members ADDED (`test_14342_capture_intake_door.py`, dual
+# `api`+`core`, ONE pool member, and `test_capture_intake.py`, `core`, ONE pool member, each with its
+# own flat-`2.0` `durations` row), stated ONCE in the head-delta
+# paragraph below: the two `#15147` rows this sentence once credited here
+# (`test_15147_decision_state_table.py` and `test_15147_event_lifecycle.py`) landed on `main` with
+# `#15179` (`5f5b7ab`), so they sit in BOTH pools and are no longer this delta's; the `#15170`
+# registration this lane once added is `main`'s since `#15198`, also in BOTH pools and not part
+# of that delta — the two rows an earlier cut credited here belong to
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
@@ -155,10 +163,8 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# TWO ADDED pool members — `tests/test_capture_intake.py` and
-# `tests/test_14342_capture_intake_door.py` (the latter registered on BOTH `api` and `core`, so ONE
-# pool member) — with their TWO `durations` rows at the flat `DEFAULT_FAST_WEIGHT`, and it is stated
-# ONCE, there: the forward difference returns exactly those two and the reverse is empty.
+# TWO pool members and TWO `durations` keys, and it is stated ONCE, there: the forward difference
+# returns exactly those two files and the reverse is empty.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -175,11 +181,16 @@ version: 1
 # tenant-count artifact: the file had no classification at all, which is the
 # `manifest-integrity` drift the registration repairs) and `main`'s
 # `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
-# pin; it holds NO `durations` entry, so it takes the header default) — the verb
-# packs twelve shards at 794.6 s (a, b, c, d, e, f, g, h, i, j, k, l), so
-# `ceil(794.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# pin; it holds NO `durations` entry, so it takes the header default) and, this delta's own,
+# `tests/test_14342_capture_intake_door.py` (dual `api`+`core`, ONE pool member) beside
+# `tests/test_capture_intake.py` (`core`, ONE pool member, and `main`'s
+# `tests/test_15147_participation_predicate.py` — dual `core`+`sdk`, ONE pool member, carrying its
+# own `durations` row at 9.0 s — arrived with `main`'s `#15179` landing, so it sits in BOTH pools and
+# is NOT this delta's) — the verb
+# packs ten shards at 795.5 s (a, c, d, e, f, h, i, j, k, l) and two at 795.6 s (b, g), so
+# `ceil(795.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 794.6 = 2.0388) on every one of the twelve shards, so the two agree by construction
+# (1620 / 795.6 = 2.0362) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
@@ -194,19 +205,27 @@ version: 1
 # polices. ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is TWO ADDED `core` ROWS
-# (`tests/test_capture_intake.py`, `tests/test_14342_capture_intake_door.py`) with an EMPTY reverse
-# difference — the `#15170` registration this lane once added is `main`'s now (`#15198`,
-# `ea5ba926f28a`) and sits in BOTH pools, so it is NOT one of the two — with nothing retired, and
-# `durations` differs by exactly those TWO added keys (measured: the keys-only-head set is the two
-# files, the keys-only-main set is `[]` and the VALUE-diff set is `[]`).
-# ⛔ THE SET DIFFERENCE AT THIS DELTA IS TWO ADDED `core` ROWS (the reverse is empty), so this
-# tree's emission is re-derived from ITS OWN pool rather than carried: those two rows are packed
-# into the existing hulls, and `--emit-push-matrix` on THIS tree prints twelve shards at
-# 794.6 s — measured here, not read off another tree. ⛔ THE RE-PACK IS ATTRIBUTED, NOT
-# ASSUMED: removing exactly those two rows from this manifest and re-packing reproduces
-# `origin/main`'s own `eight at 794.3 / four at 794.2` split, so the move to `twelve at 794.6`
-# IS this delta's. `six at 793.7 / six at 793.8` is the
+# `set(fast_pool(head)) - set(fast_pool(main))`, THIS head's POOL delta is TWO pool members ADDED
+# (`test_14342_capture_intake_door.py`, dual `api`+`core`, and `test_capture_intake.py`, `core` — both
+# this lane's own) with an EMPTY reverse
+# difference — the two `#15147` rows (`test_15147_decision_state_table.py`,
+# `test_15147_event_lifecycle.py`) arrived with `main`'s `#15179` landing and the `#15170`
+# registration this lane once added is `main`'s now (`#15198`,
+# `ea5ba926f28a`), so all three sit in BOTH pools and are NOT this delta's — with nothing retired, and
+# on `durations` this delta adds TWO keys of its own while no existing key changes value (measured:
+# the keys-only-head set is `['test_14342_capture_intake_door.py', 'test_capture_intake.py']`, while the
+# keys-only-main and VALUE-diff sets are both `[]`).
+# ⛔ THE SET DIFFERENCE AT THIS DELTA IS TWO ADDED pool members and TWO added `durations` keys (the
+# reverse is empty), so this
+# tree's emission is re-derived from ITS OWN pool rather than carried: those two members and their
+# weights are packed into the existing hulls, and `--emit-push-matrix` on THIS tree prints ten
+# shards at 795.5 s and two at 795.6 s — measured here, not read off another tree. ⛔ THE RE-PACK IS
+# ATTRIBUTED, NOT ASSUMED: deleting exactly this delta's five lines from this manifest (its three
+# registration entries — the door's on `api` and `core`, the queue's on `core` — and its two
+# `durations` rows) and re-packing reproduces the
+# eight-at-794.4 / four-at-794.5 split `origin/main` `b0c304f4a9` emits (the same eight names at the
+# same 794.4 s and the same four at 794.5 s, measured on both trees), so the move to
+# ten-at-795.5 / two-at-795.6 IS this delta's. `six at 793.7 / six at 793.8` is the
 # split at `82abff1638` (and unchanged at `f4e40147fcbb6`, `#15198`'s own parent), which is where
 # `#15198` cut its base; the step up to `794.1 / 794.0` is `#15214`'s and the one after it to
 # `794.8 / 794.7` is `#15164`'s, where `#15144` left it is stated above, and `main`'s `#15355`
@@ -217,8 +236,10 @@ version: 1
 # row", its "the bins differ from `main`'s"); each was true only on the pre-fold head, before
 # `#15125` registered those rows on `main`. The `#10893` row that arrived meanwhile is `#15081`'s
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
-# includes" either. A bin DOES move at this delta: the two added rows re-pack the pool from the
-# `8/4` `origin/main` carries to `twelve at 794.6` here (attributed above by removing them),
+# includes" either. A bin DOES move at this delta: its two added members (and the two
+# `durations` keys that come with them) re-pack the pool from the
+# `8/4` `origin/main` carries (`794.4 / 794.5`) to ten-at-795.5 / two-at-795.6 here (attributed above by
+# deleting its five lines),
 # while an earlier
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the same 27 m watchdog. ⛔ THIS
@@ -227,7 +248,8 @@ version: 1
 # paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here — what re-packs it is this
-# delta's OWN two rows, and `--emit-push-matrix` on both trees is where that is settled — not
+# delta's OWN two added members together with the two new weights they carry, and
+# `--emit-push-matrix` on both trees is where that is settled — not
 # restated here. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
@@ -269,7 +291,7 @@ version: 1
 #
 # ⛔ THIS HEAD STANDS ON `origin/main`, AND THE PASSAGES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
-# delta over `origin/main` is the TWO added `core` rows the head-delta clause above names
+# delta over `origin/main` is the TWO added members the head-delta clause above names
 # (`set(fast_pool(head)) - set(fast_pool(main))` returns exactly those two), and the reverse
 # direction is `[]`. (`tests/test_15170_record_tenant_count.py`, the `core` registration this
 # lane once carried, is `main`'s now — `#15198`, `ea5ba926f28a`; and
@@ -281,14 +303,14 @@ version: 1
 # no registration left for this lane to add. That the required `manifest-integrity` was red through a
 # missing classification rather than a code failure is still the class #11978 records, and it is why
 # this lane's registration commits existed at all — they were overtaken by `main`'s own repair,
-# and the pool delta over `origin/main` at this head is THIS LANE'S TWO ADDED `core` ROWS, with the
+# and the pool delta over `origin/main` at this head is THIS LANE'S TWO ADDED members, with the
 # reverse EMPTY — `#15081`'s
 # `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`, so ONE pool
 # member) arrived on `main`, not here. ⛔ `tests/test_13989_eviction_arming.py` — the pins for
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured here is those two rows and nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# delta measured here is those two added members and nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -303,7 +325,8 @@ version: 1
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is the one the head-delta clause states
-# (the reverse is empty), and the only `durations` movement is those two ADDED rows — the `core` registration of
+# (the reverse is empty), and the only `durations` keys that move are the TWO this delta adds beside
+# those members — no row `main` carries moves at all, the `core` registration of
 # `tests/test_15170_record_tenant_count.py`
 # included, which is `main`'s since `#15198` (`ea5ba926f28a`). The three
 # `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
@@ -316,13 +339,12 @@ version: 1
 # `tests/test_15144_filing_discipline.py` (`#15144`), both of which `main` landed while this PR
 # sat — with an empty backward direction at that time. ⛔ THAT READING DOES NOT DESCRIBE THIS HEAD
 # and is not presented as one: measured on this tree against the same base, the forward difference
-# is TWELVE members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
-# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `#15179`'s
-# `tests/test_15147_decision_state_table.py` and `tests/test_15147_event_lifecycle.py`, and this
-# delta's own two rows —
+# is ELEVEN members — those two plus `#15251`'s, `#15316`'s, `#15284`'s pair,
+# `test_http_fixture_seam.py`, `#4336`'s `test_audit_doc_pins.py`, `main`'s two `#15147` rows
+# (`#15179`) and this delta's own ONE row —
 # and the backward direction is FOURTEEN (the eleven document-shape pins `#14924` deletes, plus
 # `test_8920_harness_pointer.py`, `test_13634_9063_pointer_resolves.py` and
-# `test_docs_citation_refs.py`). Against the older base `189d8831` those read TEN forward and
+# `test_docs_citation_refs.py`). Against the older base `189d8831` those read NINE forward and
 # FOURTEEN back on this tree, not the empty pair an earlier cut of this paragraph claimed. The base
 # alone does not identify a reading; the head does, so a base-bound sentence that does not name its
 # head is a fact about the past stated as one about now.
@@ -346,15 +368,16 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `twelve at 794.6` here against `origin/main`'s `eight at 794.3 /
-# four at 794.2` — each measured with the verb rather than one of them restated from the other — and the
+# they read `ten at 795.5 / two at 795.6` here against `origin/main`'s `eight at 794.4 /
+# four at 794.5` — each measured with the verb rather than one of them restated from the other — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S: the ONE `core` registration
+# `fast_shards:` IS `main`'S PLUS THIS DELTA'S FIVE LINES: the ONE `core` registration
 # (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
 # at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
-# BOTH sides, which is why the `durations` delta is empty rather than because no row exists; nothing is
+# BOTH sides, so it is not this delta's — what moves in `durations` here is this delta's OWN TWO new
+# rows (stated above), nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -406,7 +429,7 @@ version: 1
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
 # pools here, and the delta at THIS head is stated ONCE — in the head-delta paragraph above, where
-# it is measured as TWO ADDED `core` ROWS with an EMPTY reverse. (The "three added
+# it is measured as TWO added members (plus the two `durations` keys they carry) with an EMPTY reverse. (The "three added
 # `core` rows, reverse difference empty" that an earlier parenthetical carried was true only on the
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
@@ -422,7 +445,8 @@ version: 1
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and FALSE HERE for a second reason as well: `#15198` (`ea5ba926f28a`) took
 # the ONE `core` registration this lane then carried (`test_15170_record_tenant_count.py`), but this
-# head adds TWO of its own (`tests/test_capture_intake.py`, `tests/test_14342_capture_intake_door.py`),
+# head adds TWO of its own (`test_14342_capture_intake_door.py`, dual `api`+`core`, and
+# `test_capture_intake.py`, `core`),
 # so the forward difference returns those two and the reverse returns `[]` (measured). That is the same rot in the other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -468,7 +492,8 @@ version: 1
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
-# `main`'s rows as well, which is WHY the delta is empty rather than because no row exists. The
+# `main`'s rows as well, so neither is this delta's — the TWO `durations` keys that move here are this
+# delta's own new rows. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
@@ -633,12 +658,12 @@ version: 1
 # `durations` rewrite on either side moves no member of the pool. ⛔ THE IDENTICAL-TO-`main` CLAIM
 # THIS NOTE USED TO CARRY IS DELETED, not re-pointed, because a BLANKET word about a whole-tree
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
-# where a lane that registered a row carried it. On THIS head the per-key reading is the EQUAL
-# one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`), so the pool
-# difference IS empty; it is stated once, in the head-delta paragraph above, and is
-# deliberately not restated here — which is precisely why the word is the defect, since the same
-# sentence is true on one head and false on the next, and this head is the TRUE one for a third,
-# independent reason (a landing took the row). It read "this PR adds no test file and leaves the selector untouched, so the pool
+# where a lane that registered a row carried it. ⛔ On THIS head the note is not restated at all,
+# because it is not true here: `core` carries `test_15170_record_tenant_count.py` on BOTH sides now
+# (`#15198`), but the pool difference is NOT empty — this delta adds TWO members
+# (`test_14342_capture_intake_door.py`, `test_capture_intake.py`) beside TWO `durations` keys, stated once, in the
+# head-delta paragraph above, and deliberately not restated here — which is precisely why the word
+# is the defect, since the same sentence is true on one head and false on the next. It read "this PR adds no test file and leaves the selector untouched, so the pool
 # and the parse on this tree compare EQUAL to `main`'s — every surface list, every `durations` row,
 # every `durations_floors` entry and `tier1`, value by value, zero differing". That was TRUE of the
 # fold whose delta it measured (a two-sentence prose repair, which touched neither the surface map
@@ -651,7 +676,7 @@ version: 1
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
 # with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
 # head-delta paragraph above — ⛔ measured on this tree: the FORWARD direction is the TWO added
-# `core` rows this delta brings and the reverse is `[]`; the ELEVEN `#14924` retirements are
+# members this delta brings and the reverse is `[]`; the ELEVEN `#14924` retirements are
 # `main`'s `#15355` landing, so they move no set difference here (`#15198`, `ea5ba926f28a`, had
 # already landed that row on `main`). It is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
@@ -662,8 +687,7 @@ version: 1
 # on no surface and in no other pool list at either revision, so `fast_pool()` holds none of them,
 # while the one added row
 # is in both — either way no set difference at this delta is theirs.
-# `durations` on this tree is NOT `main`'s: TWO keys are added (the intake pair), none removed and
-# no shared value re-cut — measured, and stated once in the head-delta paragraph above;
+# `durations` on this tree is `main`'s, MEASURED and stated once in the head-delta paragraph above;
 # `tests/test_15147_ep_scenario.py`'s row is in BOTH maps, so it is not this lane's — and that
 # reading REPLACES an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
@@ -709,8 +733,9 @@ version: 1
 # `main` itself re-derived it five times after that — `12c589ca0ba9c` -> `794.4 / 794.5`, then
 # `8fd80ed441aa1` -> `794.4 / 794.5`, `4ca9bc751e642` -> `794.6 / 794.7`, `70e909be857e9` ->
 # `795.0 / 794.9`, then `a6604af99bcd6` -> `795.1 / 795.2`, and `#15355`'s landing -> `793.9 /
-# 794.0` — and `#15179`'s -> `794.3 / 794.2`, which IS the partition the head-delta clause quotes
-# as this delta's input, with
+# 794.0`, which `#15179`'s landing then carried to `794.3 / 794.2`, and `#15141`'s landing
+# (`b0c304f4a9`) then took to `794.4 / 794.5`; THAT is the partition the
+# head-delta clause quotes as this delta's input, with
 # `4d1cf139c849c` re-packing the bins between the first
 # two without re-emitting this block at all, the same defect one landing on — and
 # this delta then takes it to the graded clause's split (stated once, above). ⛔ NONE OF THOSE IS
@@ -727,9 +752,13 @@ version: 1
 # (`6524b41a38c0a`) then took it to `794.8 / 794.7`, adding the `tests/test_14919_rest_ingest.py`
 # row in `durations` (`api`); and `#15144`'s landing (`4926b9f369f51`, `#15163`) took it on to
 # `795.2 / 795.3`, adding `tests/test_15144_filing_discipline.py` on `sdk`. ⛔ THIS HEAD AND
-# `origin/main` do NOT emit the same partition: `origin/main` `f999d92e721a` emits `eight at 793.9 /
-# four at 794.0` and this head the split the graded clause above states — each of the two
-# re-derived on its own tree, neither restated here.
+# `origin/main` do NOT emit the same partition: `f999d92e721a` (a PAST tip of `main`) emitted
+# `eight at 793.9 /
+# four at 794.0`, `0fd000dc01810` (also a PAST tip — this branch's merge base) emitted
+# `eight at 794.3 / four at 794.2`, `origin/main` `b0c304f4a9` emits `eight at 794.4 / four at
+# 794.5`, and this head
+# the split the graded clause above states — each of these
+# re-derived on its own tree, none restated here.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
@@ -764,12 +793,14 @@ version: 1
 # (`tests/test_15144_filing_discipline.py`; the flat `2.0` keys this and
 # `tests/test_15170_record_tenant_count.py` carry, and the local `5.2` on
 # `tests/test_10893_last_used_not_in_the_path.py`) is `main`'s OWN landing and sits on BOTH sides, so
-# none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
-# passage was measured at (every per-surface set identical in both directions, and no shared
-# `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
-# tree's delta is the TWO added `core` rows its own head-delta
-# clause names above plus their TWO `durations` rows, so NEITHER `surfaces` NOR `durations` is
-# equal to `main`'s here (measured: two keys added, none removed, no value re-cut);
+# none of them is a delta at all. ⛔ The earlier cut ALSO presented the maps as `main`'s, at the head
+# that passage was measured at — a per-map equality claim this block DELETES rather than re-points,
+# for the reason it deletes the whole-tree one: nothing grades a per-map equality, so the next
+# landing would leave it as stale as that predecessor. This head's delta
+# is the TWO added members its own head-delta
+# clause names above, beside the TWO `durations` keys they carry, so NEITHER `surfaces` NOR
+# `durations` is equal to `main`'s here (measured: the forward set is exactly those two files, the reverse
+# `[]`, and the `durations` value-diff `[]` with those two keys-only sets differing);
 # while `durations_floors`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ `tier1` IS EQUAL HERE (99 on both sides) — the paragraph that stood in this
@@ -886,7 +917,7 @@ version: 1
 # BECAUSE A FOLD CARRIES THIS LANE'S ROW: the fold DOES carry it — `origin/main` already carries
 # `tests/test_14582_creation_hook.py`'s `durations` row, so the row is not this branch's gift — and
 # what the same measurement refutes is the INFERENCE drawn from it, "so its pool is strictly
-# larger" — the delta against `main` is EMPTY, and the growth over the pre-fold base was `main`'s own
+# larger" — the delta against `main` is those TWO members, and the growth over the pre-fold base was `main`'s own
 # advance. Neither copy was picked; the re-derivation above is a third fresh one. ⛔ WHICH ONE IT COUNTS AS IS NOT STATED, and neither
 # copy's figures are quoted inline: that ordinal is a window the NEXT fold renumbers, and restating
 # a fold's numbers here is the carry the paragraph above refuses — the measurement lives on the
@@ -1342,6 +1373,9 @@ surfaces:
   # DUAL-REGISTERED with `core`, where the mechanism half (`capture_install.py`,
   # no SOURCE_PATTERN) is the subject. DB-free, so NOT carve_out-registered.
   - test_record_verb.py
+  - test_15138_graph_topology.py
+  # #14342: the intake door's suite (dual `core`, where `tortoise/capture_intake.py`
+  # falls through with no SOURCE_PATTERN).
   - test_14342_capture_intake_door.py
   # #10663 review (P2): DUAL-REGISTERED with `core` for the #9556 reason exactly
   # — two of its tests pin `tortoise/__main__.py` (the `PlacementTableUnavailable`
@@ -4041,6 +4075,10 @@ surfaces:
   # (`TORTOISE_DB_URI=""`, every path under `tmp_path`), so deliberately NOT
   # carve_out-registered.
   - test_record_verb.py
+  - test_15138_graph_topology.py
+  # #14342: the intake door and its queue — the door's suite is dually registered
+  # on `api` (a `tortoise/__main__.py`-shaped diff would otherwise replace this
+  # row); the queue's own suite is `core` only.
   - test_14342_capture_intake_door.py
   - test_capture_intake.py
 
@@ -5880,6 +5918,7 @@ surfaces:
   # rglobs every `tests/test_*.py` and redded `manifest-integrity`, while
   # `select()` never chose the file -- so its legs ran in NO CI leg at all.
   - test_9553_class4_structural_edge_records.py
+  - test_15147_participation_predicate.py
   - test_7951_create_point_outbox.py
   # #9124 (the THIRD door): the projection's WRITE HANDLE (`proj.g`,
   # `_GuardedGraph`) refuses a mutating statement outside a declared scope, on
@@ -12303,6 +12342,7 @@ surfaces:
   # rglobs every `tests/test_*.py` and redded `manifest-integrity`, while
   # `select()` never chose the file -- so its legs ran in NO CI leg at all.
   - test_9553_class4_structural_edge_records.py
+  - test_15147_participation_predicate.py
   - test_7951_create_point_outbox.py
   # #7951 (increment 2, the revision door): `update_point` appends its
   # `PointRevised` record BEFORE the cache write. Same subjects as the
@@ -14557,6 +14597,9 @@ durations_floors:
 durations:
   test_11609_p12_query_destination.py: 0.2  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority.
   test_5058_provider_silent_cost.py: 2.0  # new in #5058 (this PR) — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only), so it takes the header's flat `DEFAULT_FAST_WEIGHT` and NOT a local reading, which this map forbids as a SHARD-LAYOUT input (#2818/#3419/#4348). The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
+  test_15138_graph_topology.py: 2.0  # new in #15138 (the ONE graph-locator resolver), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row
+  test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
+  test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14721_superseded_never_outranks.py: 0.1  # new in #14721 (PR #14737); The row must EXIST, not merely default ("a default is not a reading"): the `ep` registration above is what puts the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. Hermetic: it imports `tortoise.ranking` only — no DB, no graph, no docker, no network, no model call. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0 Runtime grew with #15076's pins (a 20 000-page differential plus three 30 000-row pages); no local seconds figure is written here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it from the junit sweep
   test_14853_search_door.py: 2.0  # new in #14853 (this PR, the #14721 remainder); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green over an absent row, so only this row records the weight. It takes the flat weight, not a local reading (a file a PR ADDS cannot carry a CI junit reading yet, and this map forbids a local number as a SHARD-LAYOUT input). `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers: the supersede order on the served page of the search door (both rival pairs), the label's survival through the reorder, TWO premise controls that read the same door with the constraint monkeypatched to identity (so an ordering test cannot pass vacuously), the untouched current read, the `GraphRanker` return, the gaps door's `query=` arm and the `order_by="confidence"` inversion, and the page-edge control. It is `embedded_only` — it opens an in-process FalkorDB (no docker, no network, no model call, no provider key), which is why it is not on the hermetic-only surfaces. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority).
   test_relation_orientation_14304.py: 2.3  # new in #14304 (PR #14790); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way (the coverage check is a 0.90 RATIO with headroom), so only this row records the weight; it is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because that ENTRY-RULE pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no network, no model call — every case is a pure function of `(relations, entity_index, declared)` plus a recording fake writer): the ORIENTATION leg's verdict (BOTH premises: the exact declared pair asked in REVERSE — `reversed_orientation` with `evidence="declared-pair"`, pinned by `test_a_KIND_only_declared_pair_reversed_carries_the_DECLARED_PAIR_evidence`, and the THREE landing arms each declare it — including the hierarchy arm, pinned by `test_the_HIERARCHY_arm_declares_the_correction_it_applied` (whose absence let `orientation=orientation` be deleted from that arm with the suite still green, found by this PR's mutation-attribution pass) — and `reversed_orientation` when the label-spelled end — `Subject`, the label-spelled end and NOT "the owner": it is a PLACEMENT, not an ownership claim, and on `packs/venture`'s `holds` (`venture:investment -> Subject`, `<-`) the `:Subject` is the OWNED end — is on the SOURCE side, `as_asked` when it is already where the declaration spells it, and ABSTENTION only where NEITHER premise answers: a declared pair asked for different kinds with no label end, an undeclared predicate, an unresolved endpoint (`None` kind), both ends the labelled class, and an unreadable declaration set), the plan and write path (the declared orientation is what `link_entities` is handed, a correct statement is planned unchanged, the correction is DECLARED on the receipt row and on `warnings` and counted in `reoriented`, two statements of one fact become ONE edge, and no record PROSE can reach the payload), and the pin that `managedBy`/`authoredBy` abstain until a pack declares them rather than being hard-coded. ⛔ The CASE COUNT is deliberately not quoted: it moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.0
@@ -15109,6 +15152,7 @@ durations:
   test_9079_onboarding_declared_lane.py: 1.4  # #9079: **15 tests**, 6.12 s wall at the #9256 review-fix head (embedded carve-out lane, `--junitxml` sum of `testcase/@time` 5.85 s; warm re-reads 6.25 / 6.63 s wall, max single test 2.44 s) — the count is 14 when the row was written and this PR's `test_a_peer_projection_opening_mid_walk_is_not_attributed_to_this_lane` is the +1, a second embedded SDK the fixture now builds. WEIGHT WAS raised 3.6 -> 6.2 to that coldest reading and never corrected downward at the time (same convention as the rows above: an under-weight starves a loaded shard leg); the 2026-11-16 census replaced that declaration with 0.7, and the 2026-11-23 census re-based it to `0.5` — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.5
   test_9553_class4_structural_edge_carrier.py: 2.9  # Count RE-DERIVED at the #9827 review head (`--collect-only` is the authority): 9 test functions / 11 collected cases -- an earlier revision of this note said "9 tests", and the third #9553 review round (P3) measured that drift. The 12.0 weight WAS unchanged at the time of that derivation and was NOT the reading: this file's local pytest session is dominated by the once-per-session embedded-fixture cost, which `#3400` attributes to no file (measured in the carve-out lane, 11 passed in 140.92 s of which 130.13 s is the FIRST test's `call` -- the session's first-graph setup -- leaving ~4.4 s across the other ten). Re-derive both from the first post-merge CI run that includes it — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 12.0 — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 1.6
   test_9553_class4_structural_edge_records.py: 9.1  # Count RE-DERIVED at the #9835 fix head (`--collect-only` is the authority): 21 test functions / 21 collected cases (no parametrized legs). The 14.0 weight it carried was a PLACEHOLDER, not a reading: like its carrier sibling above, this file's local session is dominated by the once-per-session embedded-fixture cost (`#3400` attributes that to no file), so the wall clock here is not this file's work. The 2026-11-16 junit-census sweep has since replaced it with the reading beside this note — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 9.3
+  test_15147_participation_predicate.py: 9.0  # #15147 S4 — 7 test functions / 7 collected, no parametrization. A floor, not a cap: local reading 8.93 s wall at this head (the suite's first `create_point` pays the once-per-process lazy embedding load, #3429, so a warmer or colder box moves it). One case drives `rebuild_all`, which dominates. ⚠️ Do NOT read this as a measurement of other boxes — re-derive from the first post-merge CI run that includes it.
   test_9079_edge_lane_declared.py: 2.0  # Local embedded-lane wall readings at this head: 15.3 s, 22.4 s, 12.2 s and 6.7 s over four runs (12 test functions / 13 collected when this row was written — `test_a_read_on_this_path_is_not_declared` is parametrized over BOTH declared mints; fleet load varies). ⚠️ COUNT re-derived at the #9256 review-fix head: **13 test functions / 14 collected**, the +1 being this PR's `test_a_peer_projection_opening_mid_walk_is_not_attributed_to_this_lane`, which builds a SECOND embedded SDK. The 18.0 WEIGHT WAS not re-derived from this box: a re-read here gave 82.99 / 90.19 s of testcase/@time with ONE test, `test_every_edge_mint_declares_its_lane`, at 76.32-86.13 s — ~5x the 18 s this row recorded for the same walk — which is the lazy embedding-model fetch/load the note below already names (the run logs an unauthenticated HF Hub request), i.e; the #3429 rule. Re-derive BOTH the count and the weight from the first post-merge CI run that includes it. ⚠️ The testcase/@time sum is ~18 s on a host with a warm model cache, NOT the wall clock — the first `create_point` in a process pays the one-time lazy embedding load (the same weight the #9123 row documents), and the fixture is per-test — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 4.6
   test_write_op_reachability.py: 1.4  # #8135: 43 tests + 1 xfail, 3.25s wall (same convention) — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 3.3 — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 3.0
   test_capture_loop_responsiveness.py: 60.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 37.4
@@ -17365,8 +17409,6 @@ durations:
   # round adds a pin (`tools/ci_selection.py --integrity` is the authority).
   test_core_state_decls_11927.py: 2.0  # ⚠️ NOT hermetic, stated rather than glossed: the SDK/graph
   test_15170_record_tenant_count.py: 2.0  # #15170. ⛔ THE `core` REGISTRATION ABOVE IS `main`'s (`#15198`), NOT THIS LANE'S — an earlier cut of this row said "registered by #15163 because `main` landed the file unregistered (#15176)", which was true only before #15198 landed; what THIS lane adds here is the `durations` ROW, and `main` had none. ⛔ THE ROW OPENED AT THE FLAT DEFAULT, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on `core` above puts it in `fast_pool()`, and a file in no surface reds the required `manifest-integrity` leg besides running in no leg at all. What the weight covers: DB-free and network-free — the module drives `tools/record_tenant_count.py` against a STUBBED connection and asserts the scoped/unscoped ordering, the `EMPTY-SCOPE-UNJUDGED` / `RECORD-GAP` exit codes and that `scope_connection` is the only scoper; no embedded server, no Postgres, no model. `tools/ci_timing.py --refresh-durations` replaces it from junit once a push-to-main sweep includes it.
-  test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
-  test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_15144_filing_discipline.py: 2.0  # new in #15144 (this PR); ⛔ THE ROW OPENED AT THE FLAT DEFAULT, so it records EXISTENCE, not a CI reading ("a default is not a reading"): registering the file on the `sdk` surface above puts it in `fast_pool()`, and a file in no surface reds the required `manifest-integrity` leg besides running in no leg at all (#15163 review P1-1). What the weight covers: GRAPH-TOUCHING — the module's own `sdk` fixture builds a throwaway embedded FalkorDB per test (`TortoiseSDK(<tmp>/filing.db, …)`), which a lane with `TORTOISE_DB_URI` + `TORTOISE_TEST_MODE=1` redirects to that server (`tests/_embedded.py`), plus one document case that reads the edge back out of the graph on purpose (a receipt nobody verifies is how the false-link class survives). No network, no model, no `gh`. ⚠️ A LOCAL whole-file reading is quoted as CONTEXT FOR A HUMAN, deliberately NOT as the weight (a shard-layout input taken from a contended fixer box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_15144_filing_discipline.py -q` → 23 passed in 138.32 s in the embedded carve-out lane, where every case pays its own daemon start. ⛔ The CASE COUNT is deliberately not quoted as an input — this file gained cases in its review rounds, which is exactly how a hand-written count re-stales (`tools/ci_selection.py --integrity` is the authority). `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it.
   test_10893_last_used_not_in_the_path.py: 5.2  # #10893 (third cycle): `main` registered the SURFACE rows (#15178's selection-map repair) and left this map's OTHER half missing — the file would answer only through the flat default. ⚠️ A LOCAL whole-file reading, quoted as CONTEXT FOR A HUMAN and not as the weight (a shard-layout input taken from a contended fixer box is what #2818/#3419 forbid): `TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest tests/test_10893_last_used_not_in_the_path.py -q` -> 21 passed in 5.18 s. `tools/ci_timing.py --refresh-durations` replaces it from junit once a push-to-main sweep includes it.
   # half (`_fresh_sdk()`, `_stage_state`, `_object_status`) opens a REAL EMBEDDED FalkorDB

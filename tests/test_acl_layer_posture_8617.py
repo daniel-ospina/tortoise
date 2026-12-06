@@ -281,7 +281,11 @@ def test_the_hook_forwards_the_reason_it_was_given(monkeypatch, caplog):
                                reason=acl.REASON_LAYER_DOWN,
                                detail="the server vanished"),
     ])
-    monkeypatch.setattr(acl, "create_acl_user", lambda gid, org: next(seq))
+    # #15138: the hook now also passes the graph row's declared namespace
+    # (`create_acl_user(..., namespace=…)`); the stub accepts it and this test's
+    # subject — that `result.reason` is FORWARDED — is unchanged.
+    monkeypatch.setattr(acl, "create_acl_user",
+                        lambda gid, org, **kw: next(seq))
 
     ha_mod._acl_user_create_hook("g_one", "team_x", strict=True)
     ha_mod._acl_user_create_hook("g_two", "team_x", strict=True)
@@ -313,7 +317,8 @@ def test_the_reconcile_breaks_absent_down_by_reason(monkeypatch):
         _result(acl.REASON_LAYER_DOWN),
         _result(acl.REASON_LAYER_DOWN),
     ])
-    monkeypatch.setattr(acl, "create_acl_user", lambda gid, org: next(sequence))
+    monkeypatch.setattr(acl, "create_acl_user",
+                        lambda gid, org, **kw: next(sequence))
     monkeypatch.setattr(ha_mod, "_backup_config_safe", lambda: {})
     monkeypatch.setattr(ha_mod, "_control_plane_source", lambda: object())
     import tortoise.backup_sweep as bs

@@ -107,6 +107,19 @@ STRUCTURAL_REL_LABELS = {
     'aboutDocument': 'Source',
     'extractedFrom': 'Source',
 }
+# ⛔ `consideredIn` (#15147 S4) is deliberately NOT a row here, and this is a
+# decision rather than an omission. This map is `rel -> ONE label addressed by
+# that label's NATURAL key` — `stub_key` reads it to emit a supersede
+# `DirectEdgeRepoint`, and the name/handle about-seam reads it to scope a
+# resolution. `consideredIn` is written by `create_edge` (id/eventId-addressed)
+# and is carried by a `DirectEdgeCreated` descriptor whose label the producer
+# OBSERVED (`_record_structural_edge`), so replay resolves its endpoints through
+# the fold's `EPISTEMIC_LABELS` id sweep — `RECORD_ADDRESSABLE_EDGE_LABELS` — and
+# never through this map. A row here would claim a natural-key resolution and a
+# supersede transfer that do not exist for it: it is not in
+# `SUPERSEDE_STRUCTURAL_RELS`, so no repoint descriptor is ever emitted. The
+# target label it does have (`:Event`) is a property of the writer, not of this
+# vocabulary.
 
 #: The about* rels an ``EventRecorded`` record may carry replay links for
 #: (#8398). A subset of ``STRUCTURAL_REL_LABELS`` — ``extractedFrom`` is not an
@@ -719,6 +732,29 @@ _VALID_EDGE_PREDICATES = frozenset({
     'hasMember', 'holdsRole', 'memberOf', 'reportsTo',
     'participatesIn', 'hasPart', 'related', 'dependsOn', 'references',
     'wasDerivedFrom',
+    # #15147 S4 — THE DECISION MENU. `(any entity)-[:consideredIn]->(:Event)`,
+    # one edge per weighed option, NO properties. The option may be a `:Point`,
+    # `:Subject`, `:Object` or `:Event` (all four are epistemic endpoints,
+    # #7813/#7902), which is why the menu is its OWN predicate rather than one
+    # of the label-typed `about*` rels: a decision whose menu holds a Point and
+    # an Object cannot be expressed by `aboutObject` without mis-typing one
+    # (#15147 review, measured at `decide.py:386`).
+    #
+    # ⛔ NOT `participatesIn`. That rel is `Subject -> Event`, means
+    # `schema:attendee`, and is written AUTOMATICALLY by the event write path
+    # from the event's own participant list (ONTOLOGY §3.6/:203) — reusing it
+    # would say an option ATTENDED the decision and would let that writer mint
+    # these edges itself.
+    #
+    # ⛔ AND NO ROLE ATTRIBUTE, on purpose. The role (considered / selected /
+    # rejected) is DERIVED from the decision's outcome slot, never stored: the
+    # structural-edge verbs take no property parameter (§9.6, pinned by
+    # `tests/test_references_boundary_5213.py`) and `_record_structural_edge`
+    # declines to journal properties, so a role written here would be lost by
+    # the next `rebuild_all`. One predicate + the outcome slot is strictly
+    # stronger: it cannot disagree with itself. `decide_wiring.participation_roles`
+    # is the ONE derivation.
+    'consideredIn',
     # #391: about* edges (ONTOLOGY §3.2/§3.3) were only creatable via
     # create_about_edge — the generic create_edge set missed them.
     'aboutSubject', 'aboutObject', 'aboutEvent', 'aboutDocument',
@@ -1288,6 +1324,13 @@ RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
     "hasPart", "related", "dependsOn", "references", "wasDerivedFrom",
     "aboutSubject", "aboutObject", "aboutEvent", "aboutPoint", "aboutAction",
     "aboutDocument", "aboutSource",
+    # #15147 S4: the decision menu MUST be here or it is live-only — the edge
+    # would exist until the next `rebuild_all` and then vanish, taking "what did
+    # we weigh" with it. Registered in the same change that made it writable
+    # (the rule this set's docstring states: "adding a predicate to either mint
+    # must classify it here, by hand"). Its target is always an `:Event`, which
+    # is addressable by the fold's id sweep, so the emission is never declined.
+    "consideredIn",
 })
 
 #: The lane predicates whose CANONICAL target is a `:Source`, and which are

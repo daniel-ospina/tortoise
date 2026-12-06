@@ -444,12 +444,12 @@ artifact's **eight of eight**, with `steps_unobserved` empty.)
 ## E3 — the census, and the contradiction it measures
 
 The anchor is a property of the **derivation link**, not of the node
-(`tortoise/projection/edges.py:870-878` `_anchor_on_create` / `_DERIVATION_ANCHOR_SET`), and the
-derivation target labels are `_DERIVATION_REFERENCES_LABELS` (`edges.py:843`: `Event`,
+(`tortoise/projection/edges.py:906-914` `_anchor_on_create` / `_DERIVATION_ANCHOR_SET`), and the
+derivation target labels are `_DERIVATION_REFERENCES_LABELS` (`edges.py:879`: `Event`,
 `Document`). ⛔ **The two directions are not interchangeable**, and the first stamp of this bundle
 got one of them backwards: `extractedFrom` points FROM the derived node
 (`(Point)-[:extractedFrom]->(GraphEvent|Event)`), while `references` points AT it
-(`(Source)-[:references]->(Event|Document)` — `link_source_to_event`, `edges.py:3058-3083`,
+(`(Source)-[:references]->(Event|Document)` — `link_source_to_event`, `edges.py:3101-3126`,
 reached from the capture path at `sdk.py:22845` (`proj.link_source_to_event(source_key,
 event_id)`)). So the rule now applied — printed in the log,
 applied by one Cypher query per label — is:

@@ -37,6 +37,7 @@ from tests._docs_drift_step import (  # noqa: E402
     gate_env_violations,
     gate_scope_violations,
 )
+from tests._fork_guard import gates_a_mergeable_pr  # noqa: E402
 
 
 def run_check(name, json=None, **opts):
@@ -3912,7 +3913,13 @@ def test_the_five_required_jobs_always_run_and_are_not_name_shadowed():
         # skipped required job reports SUCCESS (#2055) — a green signal that
         # never ran. The main-health call relies on these always running.
         assert "needs" not in job, f"{ctx} must not be needs-gated"
-        assert "if" not in job, f"{ctx} must not be if-gated"
+        # ⛔ #15408's fork guard is the ONE accepted `if:`: it skips FORK PRs only, so a member
+        # PR — the path this pin protects — still always runs. Any OTHER gate is the #2055
+        # defect. Asked of the JOB: a falsy `if:` (`false`, null, empty) SKIPS it, and the
+        # stripper maps every falsy value to `""`.
+        assert not gates_a_mergeable_pr(job), (
+            f"{ctx} must not be if-gated (the only accepted `if:` is #15408's fork-PR guard)"
+        )
         # A `name:` changes the emitted check-run name away from the required
         # context (emitter-map rule: `name` wins over job id).
         assert job.get("name") in (None, ctx), (

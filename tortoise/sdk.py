@@ -15688,7 +15688,7 @@ class TortoiseSDK:
             # every path that reaches the projection THROUGH `_get_proj`,
             # without naming any of them. It does NOT reach a caller that
             # assigns `_proj` directly and never calls this method: the
-            # docker-URI MCP lane at `mcp_server.py:3493`
+            # docker-URI MCP lane at `mcp_server.py:3547`
             # (`_sdk._proj = _proj`) is journal-less by construction, so a bind
             # there is a provable no-op (its own comment records this), and the
             # `_projection_for(target)` assignments in `__main__.py` hand the
@@ -64716,10 +64716,16 @@ class TortoiseSDK:
 
         ``relation`` must be one of the typed structural relations:
         performs, produces, uses, authoredBy, ownedBy, managedBy, hasMember,
-        holdsRole, memberOf, reportsTo, participatesIn, hasPart, related,
-        dependsOn, references, wasDerivedFrom, aboutSubject, aboutObject,
-        aboutEvent, aboutDocument, aboutSource, aboutAction
+        holdsRole, memberOf, reportsTo, participatesIn, consideredIn, hasPart,
+        related, dependsOn, references, wasDerivedFrom, aboutSubject,
+        aboutObject, aboutEvent, aboutDocument, aboutSource, aboutAction
         (``from``/``to`` are Python keywords — mapped to from_id/to_id).
+
+        ``consideredIn`` (#15147 S4) is the decision menu —
+        ``(any entity)-[:consideredIn]->(:Event)``, one edge per weighed option,
+        no properties. Its role (selected / rejected / considered) is DERIVED
+        from the decision's ``outcome`` slot, never stored
+        (``decide_wiring.participation_roles``).
 
         Returns {edge: {relation, from, to}, created: bool, nudges: [...]} — plus
         ``relation_declaration`` and ``warnings`` when the pair leg has a
