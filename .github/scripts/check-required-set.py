@@ -261,6 +261,23 @@ REQUIRED_SET: dict[str, tuple[str, str]] = {
         "the config did not name it, and the config did. Live protection lists SEVEN "
         "contexts and this is the seventh (#6144)",
     ),
+    "secrets (gitleaks)": (
+        "queue",
+        "a credential committed in a PR (`.github/workflows/security.yml`). Added as "
+        "ADVISORY with the workflow (#15287) and promoted to a required ENTRY condition "
+        "here (#15291) — until then a red gitleaks did not block a merge, which made the "
+        "check a dashboard. Entry, not merge: the workflow is declared on "
+        "`pull_request` only, so the QUEUE BRANCH never reports it and a "
+        "`merge_conditions` entry would deadlock the queue for every PR",
+    ),
+    "dependencies (dependency-review)": (
+        "queue",
+        "a high-severity vulnerable dependency merged in a PR. Promoted with gitleaks "
+        "for the same reason and with the same entry-not-merge constraint (#15291). "
+        "`dependency-audit (pip-audit, scheduled)` is deliberately NOT here: it is "
+        "`schedule`-only, so it is a permanent `skipped` on PRs and a required entry "
+        "condition on it would deadlock every PR",
+    ),
 }
 
 

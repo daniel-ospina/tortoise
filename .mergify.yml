@@ -215,6 +215,22 @@ queue_rules:
       - check-success=license-surface
       - check-success=legal-e2e
       - check-success=ai-review-gate
+      # ⛔ THE TWO SECURITY CHECKS ARE ENTRY CONDITIONS, NOT MERGE CONDITIONS (#15291).
+      # They are declared on `pull_request` only, so the QUEUE BRANCH never reports them —
+      # and a check named in `merge_conditions` that the queue branch never reports on
+      # DEADLOCKS THE QUEUE (contract point 1, above). Entry is evaluated against the PR
+      # head, where both do run.
+      #
+      # They were added as ADVISORY when the workflow landed (#15287): green on the PR,
+      # non-blocking at merge, because promotion changes the merge gate for every PR and
+      # a brand-new required check that misbehaves stalls the fleet. Both have since run
+      # green on real PRs (`secrets (gitleaks)` ~59 s, `dependencies (dependency-review)`
+      # ~19 s), which is the condition this promotion was waiting on.
+      #
+      # NOT added: `dependency-audit (pip-audit, scheduled)`. It is `schedule`-only, so it
+      # is a permanent `skipped` on every PR and would deadlock entry forever.
+      - check-success=secrets (gitleaks)
+      - check-success=dependencies (dependency-review)
     # Re-asserted against the *queue branch*, immediately before the merge.
     # This is the whole point of the queue: the check that gates the merge ran
     # on the tree being merged, not on a stale head.
