@@ -77,7 +77,19 @@ class TestCommitPathForbidsTheLane:
         assert _valid_commit_event().eventKind == "meeting"
 
 
-class TestTheLaneIsNotAStateCarrier:
+class TestTheLaneIsAStateCarrier:
+    """⛔ RENAMED BY #15147, AND THE INVERSION IS THE POINT (this class was
+    ``TestTheLaneIsNotAStateCarrier``). #13100 read an ``:Event`` ``status`` as a
+    prop the model disowned, refused at every write door; the owner REVERSED that
+    on 2026-12-03 — a deliberation is one record whose planned / open / concluded
+    / called-off states read through the same id — so the field IS
+    projection-owned state now, and the door ENFORCES it (the four words plus the
+    decision state table) instead of refusing it. What this class still pins, and
+    still gets to pin, is the MECHANISM: the field rides the extras/props lane
+    (the record's ``event`` table has no ``status`` column), never the creation
+    field set — so a lenient door and a lying fold remain distinguishable.
+    """
+
     def test_event_handled_omits_the_prop_lane_keys(self):
         """The omission IS the mechanism: ``_persist_extra_props`` skips
         ``_META_KEYS | _EVENT_HANDLED``, so a key absent here is carried onto
@@ -85,17 +97,22 @@ class TestTheLaneIsNotAStateCarrier:
         for key in _PROP_LANE_KEYS:
             assert key not in _EntityHandlers._EVENT_HANDLED
 
-    def test_no_event_state_column_exists(self):
-        """The projection declares no Event ``status`` column: ``status`` is
-        not projection-handled (``_EVENT_HANDLED``) and is not a belief field
-        the consistency gate compares. It is absent from ``_EVENT_HANDLED``
-        for the same reason the three ``_PROP_LANE_KEYS`` are — the extras
-        lane carries it as a prop — so this is a statement about the DECLARED
-        surface, never a claim that an Event's ``status`` is inert. It is not:
-        ``_promote_incident_operators`` (``tortoise/sdk.py``, #7853) reads an
-        Event endpoint's ``status`` as a live/draft gate, pinned by
-        ``tests/test_7853_confidence_label_propagation.py::
-        test_promote_incident_operators_gates_on_non_point_endpoint_status``.
+    def test_the_record_table_has_no_event_status_column(self):
+        """``status`` is projection-owned STATE that rides the props lane, and
+        that is a SCHEMA fact, not a model one — the record's ``event`` table has
+        no ``status`` column (``record_vector._STATUS_COLUMN["event"]`` answers
+        the folded sentinel for exactly this reason), so there is nothing to put
+        in a SQL predicate and the cage is applied from the journal fold.
+
+        ⛔ REWRITTEN BY #15147: this used to be ``test_no_event_state_column_exists``
+        and read the absence from ``_EVENT_HANDLED`` as "the projection declares
+        no Event status". It declares one now (§4.5's ``status`` row). The absence
+        from ``_EVENT_HANDLED`` still holds and still means something different:
+        the field is not in the creation FIELD SET, it is carried by the extras
+        lane — which is how a projection-owned Event field has to be stored at
+        all. ``_promote_incident_operators`` (``tortoise/sdk.py``, #7853) still
+        reads an Event endpoint's ``status`` as its live/draft gate, now from a
+        supported state value rather than from a prop the model disowned.
         """
         assert "status" not in _EntityHandlers._EVENT_HANDLED
         assert "status" not in _ENTITY_BELIEF_FIELDS
@@ -135,7 +152,7 @@ class TestTheLaneIsNotAStateCarrier:
         try:
             ev = sdk._create_event("Board review", "meeting")
             eid = ev.get("eventId") or ev.get("id")
-            props = sdk._get_proj().g.query(
+            props = sdk._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
                 params={"e": eid},
             ).result_set[0][0]
@@ -145,31 +162,46 @@ class TestTheLaneIsNotAStateCarrier:
             sdk.close()
             shutil.rmtree(os.path.dirname(db), ignore_errors=True)
 
-    def test_a_writer_supplied_status_is_refused(self):
-        """The declared surface has no Event ``status`` column, and since #13100
-        no write door will put one there either.
+    def test_a_writer_supplied_lifecycle_word_is_stored_and_vetted(self):
+        """The door ACCEPTS the four lifecycle words and STORES the one it is
+        given; a word outside them is still refused.
 
-        ⛔ This replaces #2788's "accepted, and read as a live/draft gate" pin.
-        The prop lane is still open (``eventStatus`` and any tenant prop ride
-        it); what closed is the LIFECYCLE word, which is the conflation S7
-        removes. The gate that read it is re-homed onto the plan's position.
+        ⛔ FLIPPED BY #15147 — this test read ``…_is_refused`` and asserted the
+        ValueError. The reversal is the owner's (recorded on #15147, with the
+        ``OVERRIDES`` line that names #13100 and ``ONTOLOGY.md`` §4.5), so the
+        refusal half moved to the VOCABULARY: ``status="scheduled"`` is refused
+        (not a lifecycle word) while ``status="draft"`` lands on the node — and
+        the pin's real subject, that the two fields stay distinguishable, is
+        unchanged: ``eventStatus`` still reads ``pending`` beside it.
         """
         db = os.path.join(tempfile.mkdtemp(prefix="tortoise_2788_"), "t.db")
         sdk = TortoiseSDK(db)
         try:
-            with pytest.raises(ValueError, match=":Event"):
+            with pytest.raises(ValueError):
                 sdk.create_entity(
                     "event", "StatusCarrier", eventKind="meeting",
-                    status="draft")
+                    status="scheduled")
             node = sdk.create_entity(
-                "event", "StatusCarrier", eventKind="meeting")["node"]
+                "event", "StatusCarrier", eventKind="meeting",
+                status="draft")["node"]
             eid = node.get("eventId") or node.get("id")
-            props = sdk._get_proj().g.query(
+            props = sdk._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
                 params={"e": eid},
             ).result_set[0][0]
-            assert "status" not in props
+            assert props.get("status") == "draft"
             assert props.get("eventStatus") == "pending"
+            bare = sdk.create_entity(
+                "event", "StatusCarrierBare", eventKind="meeting")["node"]
+            bid = bare.get("eventId") or bare.get("id")
+            bare_props = sdk._get_proj().g.ro_query(
+                "MATCH (e:Event {eventId:$e}) RETURN properties(e)",
+                params={"e": bid},
+            ).result_set[0][0]
+            assert "status" not in bare_props, (
+                "an unstated word must stay ABSENT (it reads live), so a caller "
+                "cannot tell a fabricated default from a written one")
+            assert bare_props.get("eventStatus") == "pending"
         finally:
             sdk.close()
             shutil.rmtree(os.path.dirname(db), ignore_errors=True)

@@ -33,6 +33,62 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.40 (2026-12-04 — an `:Event` carries a lifecycle, and the decision state table is the model — #15147):**
+>
+> **Owner approval of the exact changes:** the ruling is recorded on **#15147**, comment `7396045737`
+> (*"Decision record — the two reversals this issue makes"*), written to be read where the work is done
+> rather than only in a plan doc. It reverses two earlier owner-approved decisions; neither adoption is a
+> lane's judgement, and the reason in each case is stated so a later reader can argue with it:
+>
+> **OVERRIDES:** the lifecycle model's *"an event has no lifecycle"*
+> (`docs/plans/2026-11-15-state-lifecycle-and-pipelines.md` §2, §3, §8; **#11824**, owner-approved
+> 2026-11-16, with #11825 / #12108) **and #13100 (S7)**, owner-approved 2026-11-17, **and this document's
+> §4.5** — because a deliberation is **one record whose pre-open, open, concluded and called-off states must
+> read through the same id**, and the shipped plan + event pair splits it at exactly the state that matters:
+> #13100 routes a planned occurrence to a `core:plan` and then *creates a second object* when it happens, so
+> the conclusion, the selection and the reasons land on a different id from the deliberation that produced
+> them.
+>
+> **OVERRIDES:** the read rule *"a dated fact is corrected by a later fact, never by a status flip on an
+> earlier one"*, applied without exception — **supersession** writes the word (and `endedAt`, if it had not
+> ended) on the EARLIER event, because a replaced decision must be findable **as replaced**, and a later
+> reader cannot tell a superseded decision from a current one otherwise.
+>
+> **What the model now says.** §4.5 declares the Event `status` field (the closed four words of
+> §4.1/§4.2/§4.3) and the `outcome` field, and states the **decision state table**: `planned` = no `endedAt`,
+> no `outcome`, `draft`; `open` = no `endedAt`, no `outcome`, `live`; `concluded` = `endedAt` set with an
+> option id **or the literal `none`** as `outcome`, word `live` (or `superseded` once replaced); `called off`
+> = `endedAt` set, no `outcome`, word `deprecated`; `replaced before concluding` = `endedAt` set, no
+> `outcome`, word `superseded`. Any other combination is **refused at the write door**
+> (`lifecycle_vocabulary.read_decision_state`), not classified. `none` is a VALUE — concluded without
+> choosing anything — never an absence, so "did it conclude?" never reads a missing field.
+>
+> **What was wrong.** The Event was the one knowledge kind the lifecycle vocabulary could not describe. The
+> refusal was enforced at every door that imports `refuse_event_lifecycle_state`, so the state of a
+> deliberation had to live on a *second* record, and two ids answered one question. The vocabulary itself
+> never needed a fifth word: the four words already cover planned, open, concluded and called off.
+>
+> **What survives as a rule, not as a refusal.** A dated fact is corrected by a later fact; a revised
+> decision is a NEW decision event, and a status word never edits what a past event recorded. And the
+> residual the reversal must not lose: **the lifecycle word says whether the record is current, never that
+> the occurrence did not happen** — a `deprecated` decision is still a dated fact about a deliberation that
+> ended without a conclusion.
+>
+> > **A dated fact is corrected by a later fact, never by a status flip on an earlier one.** A revised
+> > decision is a new decision event that supersedes the old one; a status word never edits what a past
+> > event recorded.
+>
+> **What else moved, so a reader is not surprised.** `consistency._STATUS_COMPARED_LABELS` admits `Event`
+> (the parity gate now compares the field), `search_engine._status_vocab_for` gained an `Event` arm with
+> `_STATUS_FILTERED_LABELS`, and hiding an ended decision is a **call option** (a by-name read returns it
+> unconditionally; a search returns it when the caller asks for ended records) rather than a field. The
+> `eventStatus` ingest marker is untouched and still outside every comparison — it is not a lifecycle word.
+> The reversal serves a decision model that is NOT in this document yet: options and ranking are #15147's
+> later slices, and the design of record is
+> `docs/plans/2026-12-03-decision-process-and-options.md` (commit `f315c6f421`).
+
+---
+
 > **Changelog v3.39 (2026-12-03 — `indicator` joins the core Object vocabulary; the goal-measurement spine is declared):**
 >
 > **Owner approval of the exact changes:** §5's Object-kind block is the **exact diff the owner approved** on
@@ -144,7 +200,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > - **One remaining §5 vocabulary restatement** — the problem-family note at `docs/ONTOLOGY.md:1044`
 >   ("the claim point is superseded/retracted") — now reads `superseded/deprecated`. A one-word correction
 >   inside the same section the table governs, not a new rule.
-> - **§10.5's decision row** (`docs/ONTOLOGY.md:1529`, the "potentially invalidated" comparison) no longer
+> - **§10.5's decision row** (`docs/ONTOLOGY.md:1665`, the "potentially invalidated" comparison) no longer
 >   restates the six-word set; it names the four and marks the other three as read-side legacy. Its original
 >   point — belief is measured by posterior variance, not by a status word — is unchanged.
 >
@@ -223,7 +279,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 >   rather than rewriting it.
 >
 > **Three residues this edit leaves, named so the owner sees them rather than inheriting them silently:**
-> §5's *Point Status Vocabulary* table and a §10.5 decision row (`docs/ONTOLOGY.md:1529`) still present the retired six words as the
+> §5's *Point Status Vocabulary* table and a §10.5 decision row (`docs/ONTOLOGY.md:1665`) still present the retired six words as the
 > model vocabulary. They fall outside the six approved hunks, and the CRITICAL RULE at
 > `docs/ONTOLOGY.md:41` forbids editing them without the owner's approval of that exact text, so
 > they are left untouched here and apply only once that approval is given on #11824.

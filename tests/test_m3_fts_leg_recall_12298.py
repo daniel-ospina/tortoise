@@ -1400,8 +1400,8 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # ⛔ AND `#15136` (`7fb3b0a913`) moved ALL FOUR AGAIN — its `search_engine.py` hunk sits above
     # every one of them — and re-derived none, so this suite was RED on `main` at that head while
     # §1 had already been moved. Re-grepped per row at this head, per the rule above.
-    ("tortoise/search_engine.py", 2981, "def run_fts_query(",
-     "`tortoise/search_engine.py:2981`"),
+    ("tortoise/search_engine.py", 2999, "def run_fts_query(",
+     "`tortoise/search_engine.py:2999`"),
     # #11609 Phase 2 (PR #12951) repaired two comments inside this file, which
     # moves the two LATE rows and only them: the FTS call +1 and the rank loop
     # +2. Re-derived against the live file after the forward-merge, not nudged
@@ -1410,19 +1410,13 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # below are the only place this block may state one — the historical
     # numbers in the rows ABOVE are the record of a drift, not a locator to
     # trust.
-    ("tortoise/search_engine.py", 3193, "CALL db.idx.fulltext.queryNodes",
-     "`:3193-3202`"),
-    ("tortoise/search_engine.py", 2823, "def recency_tie_clause(",
-     "`search_engine.py:2823`"),
-    # ⛔ AND +144 AT #15326 (`#13911`): the dense leg's INDEX branch gained the
-    # `collect`/`UNWIND` window measurement in `_sig_cypher` (plus `_query_window`,
-    # `_window_size` and the widening loop) ABOVE `rrf_fusion`, and its review round 1
-    # added the guard that keeps the window when a widened attempt fails — so this row
-    # — and §1 of the brief — moved to 5254 together, at the FINAL head. Re-derived
-    # with `sed -n "5254p"` on the live file, never nudged by a constant.
-    ("tortoise/search_engine.py", 5254,
+    ("tortoise/search_engine.py", 3211, "CALL db.idx.fulltext.queryNodes",
+     "`:3211-3220`"),
+    ("tortoise/search_engine.py", 2841, "def recency_tie_clause(",
+     "`search_engine.py:2841`"),
+    ("tortoise/search_engine.py", 5272,
      "for rank, (pid, _score) in enumerate(ranked):",
-     "`tortoise/search_engine.py:5254`"),
+     "`tortoise/search_engine.py:5272`"),
     # The three `projection/__init__.py` rows were stale on `main` too (both the
     # brief and this pin still named the pre-#13290 lines), and this branch's own
     # seam work moves them a further +23. Re-derived against the live file, so
