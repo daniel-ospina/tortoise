@@ -110,7 +110,7 @@ version: 1
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
 # `test_15138_filing_quality.py` and `test_15138_retirement_gates.py`, this lane's own, while
 # the reverse returns `[]` and no `durations` row moves either (neither file holds one, so each
-# takes the header default) — stated once, in the head-delta
+# takes the header default) — set out, in the head-delta
 # paragraph below. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -155,7 +155,7 @@ version: 1
 # row with it), so on THIS tree those are `main`'s. So is every row the `#15125`, `#10893` and
 # `#13989` landings added — all three merged before this head was cut — and the head-delta
 # paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is
-# TWO ADDED `core` ROWS, and it is stated ONCE, there: the forward difference returns exactly those
+# TWO ADDED `core` ROWS, and it is set out, there: the forward difference returns exactly those
 # two and the reverse is empty, while no `durations` row moves.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
@@ -222,7 +222,7 @@ version: 1
 # +0.2 s re-pack was `#15198`'s landing (`six at 793.7 / six at 793.8` at `82abff1638` ->
 # `ten at 793.9 / two at 794.0`), and the worst shard stays on the same 27 m watchdog. ⛔ THIS
 # CLAUSE IS GRADED BY
-# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is stated ONCE — in the head-delta
+# `set(fast_pool(head)) - set(fast_pool(main))`, and the reading is set out — in the head-delta
 # paragraph above, because a second statement of the same span is the splice this block polices.
 # ⛔ What that means for the emission is narrower than it used to read: every `main` row either
 # landing named is on both sides now, so none of THEM re-packs a bin here — what re-packs it is this
@@ -361,7 +361,7 @@ version: 1
 # off 27 m — the headroom ratio was 2.05 there against 2.04 here (measured with
 # `--emit-push-matrix` on all three trees).
 # ⛔ NEITHER PARENT'S SPELLING HAS TO BE RECONCILED HERE (the sentence above is a fresh
-# re-derivation on THIS tree, not a carried figure), and the SPAN is stated ONCE — above, in the
+# re-derivation on THIS tree, not a carried figure), and the SPAN is set out — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
 # `main`'s `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) — the sentence is deliberately
@@ -378,7 +378,7 @@ version: 1
 # ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
 # splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
 # `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) is among the rows those paragraphs
-# name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
+# name, and it is registered on this tree; ⛔ the SPAN is set out, above, because the
 # `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
 # which `test_the_fast_shards_header_block_states_no_span_twice` reds (#5373). #14723 measured seven-and-four,
 # #14790 measured five-and-six (`git show 671bf806d2af0:config/ci-surfaces.yml`), and this branch's
@@ -452,7 +452,7 @@ version: 1
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
 # fold's reading, NOT this head's: at THIS head the pool delta and the `durations` delta are both
-# stated ONCE, in the head-delta paragraph above, and neither is re-derived here. The two
+# set out, in the head-delta paragraph above, and neither is re-derived here. The two
 # `durations` rows this clause used to credit to the PR — `tests/test_15097_one_walk.py` and
 # `tests/test_core_state_decls_11927.py`, both at the flat `DEFAULT_FAST_WEIGHT` worth 2.0 — are
 # `main`'s (`#15125` added the two `surfaces.core` ENTRIES; the `durations` rows are later still,
@@ -463,7 +463,7 @@ version: 1
 # the one graded place and this clause does not restate them.
 # `#14916`'s added row and its four retirements are
 # that fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
-# (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
+# (set out above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
 # `main`'s rows as well, which is WHY the delta is empty rather than because no row exists. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
@@ -632,7 +632,7 @@ version: 1
 # comparison is exactly what a reader cannot check — and because it was FALSE on `#14855`'s branch,
 # where a lane that registered a row carried it. On THIS head the per-key reading is the EQUAL
 # one — `core` carries `test_15170_record_tenant_count.py` on BOTH sides now (`#15198`), so the pool
-# difference IS empty; it is stated once, in the head-delta paragraph above, and is
+# difference IS empty; it is set out, in the head-delta paragraph above, and is
 # deliberately not restated here — which is precisely why the word is the defect, since the same
 # sentence is true on one head and false on the next, and this head is the TRUE one for a third,
 # independent reason (a landing took the row). It read "this PR adds no test file and leaves the selector untouched, so the pool
@@ -646,7 +646,7 @@ version: 1
 # `ep` key alone was identical — the row there is `main`'s
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
-# with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
+# with an EMPTY reverse difference; at THIS head the same set difference is set out, in the
 # head-delta paragraph above — ⛔ measured on this tree: the FORWARD direction is the TWO added
 # `core` rows this delta brings and the reverse is `[]`; the ELEVEN `#14924` retirements are
 # `main`'s `#15355` landing, so they move no set difference here (`#15198`, `ea5ba926f28a`, had
@@ -659,7 +659,7 @@ version: 1
 # on no surface and in no other pool list at either revision, so `fast_pool()` holds none of them,
 # while the one added row
 # is in both — either way no set difference at this delta is theirs.
-# `durations` on this tree is `main`'s, MEASURED and stated once in the head-delta paragraph above;
+# `durations` on this tree is `main`'s, MEASURED and set out in the head-delta paragraph above;
 # `tests/test_15147_ep_scenario.py`'s row is in BOTH maps, so it is not this lane's — and that
 # reading REPLACES an earlier claim that five rows
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
@@ -708,7 +708,7 @@ version: 1
 # 794.0`, which IS the partition the head-delta clause quotes as this delta's input, with
 # `4d1cf139c849c` re-packing the bins between the first
 # two without re-emitting this block at all, the same defect one landing on — and
-# this delta then takes it to the graded clause's split (stated once, above). ⛔ NONE OF THOSE IS
+# this delta then takes it to the graded clause's split (set out above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
 # cut of this clause spelled `#13989`'s step as `792.5 / 792.6` -> `792.8 / 792.7`, which is not
@@ -938,7 +938,7 @@ version: 1
 # figure, and a weight re-read is a packing input rather than the membership change this paragraph is
 # about.
 #
-# ⛔ THIS SENTENCE IS A MERGE MAGNET, and that is why the partition is stated ONCE, above, in ONE
+# ⛔ THIS SENTENCE IS A MERGE MAGNET, and that is why the partition is set out, above, in ONE
 # form. The repair is mechanical: re-derive with `--emit-push-matrix` on the tree you are merging
 # INTO, then keep ONE sentence.
 #
@@ -17286,20 +17286,17 @@ durations:
   # halves of the same sentence duplicated in sequence, each carrying a DIFFERENT scope: the first
   # said "not a claim about this head", the second said "measured both ways on this tree", so a
   # reader had no way to tell which copy was authoritative). It said "on this tree", and it is not:
-  # the partition this head packs is stated ONCE, above, in the `fast_shards` header clause — the
+  # the partition this head packs is set out, above, in the `fast_shards` header clause — the
   # authority for it, re-derived with `--emit-push-matrix` and graded by
   # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block
   # records why this map's prose refuses to carry one (`_emission_block_claims` merges a repeat at
   # the same `est` into a claim larger than either sentence makes). The claim this row must make is
   # the WEIGHT, and that is above — plus that the row moves NO shard: MEASURED by deleting the row's
-  # weight while keeping its registration, the partition is IDENTICAL (measured both ways on its own
-  # tree), so the `core` registration is what puts the file in the pool. ⛔ One claim, stated ONCE.
-  # default, adding this row moves no shard: `push_legs` packs the SAME partition with the row,
-  # with the row deleted but the registration kept, and is unchanged in both
-  # — re-measured on THIS tree by deleting this row's weight while keeping its `core` registration:
-  # the partition is IDENTICAL, so the row still moves no shard and the `core` registration is what
-  # puts it in the pool. ⛔ NO PARTITION FIGURE IS QUOTED HERE, on purpose: the block's graded clause
+  # weight while keeping its registration, the partition is IDENTICAL on its own tree AND
+  # re-measured on THIS tree the same way, so the row moves no shard and the `core` registration
+  # is what puts the file in the pool. ⛔ One claim, set out.
+  # ⛔ NO PARTITION FIGURE IS QUOTED HERE, on purpose: the block's graded clause
   # at the top of this file is the ONE place the emission is stated, and a second figure 16k lines
   # below it is a claim no guard reads — measured, not argued: the figures this note carried in turn
   # (`791.1/791.2`, then `791.3/791.2`) were each superseded by the next fold that re-packed the leg
