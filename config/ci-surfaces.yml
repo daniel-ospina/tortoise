@@ -224,7 +224,9 @@ version: 1
 # CREDIT TO "this delta" IS THE FOLD THAT WROTE THIS BLOCK (`#15147`, at its base
 # `b0c304f4a9`), kept with the head it was read at rather than restated as this tree's —
 # while the `10/2 at 795.2 / 795.1` an earlier cut called `origin/main` at THIS head is
-# `ecc80bbb39`, THIS FOLD'S OWN BASE: the base this head now stands on (`571700e9`) packs
+# `ecc80bbb39`, the `origin/main` tip THIS FILE's three-way replay was run against (NOT the base of
+# the fold that wrote this block, which is `b0c304f4a9`): the base this head now stands on
+# (`571700e9`) packs
 # `6/6 at 795.4 / 795.3`
 # because its own `test_mcp_surface_eval.py` landing is what took it there from that `10/2`. A
 # figure bound to "THIS head" is true only on the head that measured it.
@@ -771,8 +773,9 @@ version: 1
 # `origin/main` do NOT emit the same partition: `f999d92e721a` (a PAST tip of `main`) emitted
 # `eight at 793.9 /
 # four at 794.0`, `0fd000dc01810` (a PAST tip of `main`) emitted
-# `eight at 794.3 / four at 794.2`, `ecc80bbb39` (this head's OWN fold base — `origin/main` at
-# that time) emits `ten at 795.2 / two at 795.1`, and this head
+# `eight at 794.3 / four at 794.2`, `ecc80bbb39` (the `origin/main` tip this branch's `1f741f5e`
+# conflict resolution was folded against — a PAST tip two landings behind `571700e9`) emits
+# `ten at 795.2 / two at 795.1`, and this head
 # packs the split the graded clause above states — each of these
 # re-derived on its own tree, none restated here.
 # ⛔ NO MEASURED WEIGHT IS QUOTED FOR THE ADDED
