@@ -6075,7 +6075,7 @@ _EPIC_CITE_DOCS = {
     # it, so it is stated with the head it was read at or not at all: D5's own rule). ⛔ AND NINE WAS STILL NOT THE WHOLE PARAGRAPH (round 7,
     # P1): D5 also states three more this-head numbers, in the composition clauses EARLIER on
     # the same markdown line — `:191`, `:4201-4208`, `:4209-4230` — in two files that no row
-    # scoped to THIS document, and no `_EPIC_CITE_SOURCES` key, named at all (`capstone_verdict_check`
+    # scoped to THIS document, and no registered source key, named at all (`capstone_verdict_check`
     # DID have a source key and rows — in `E1-E5-PROOFS.md` and `docs/00_index.md` — but
     # `_BUNDLE_TOOL_SOURCES`' phrase sweep (CUT in the B4 cut) read `_BUNDLE_DOCS`, which does not contain
     # this file, so none of them could read it). MEASURED at `8e86c7e108` (413 collected there): mutating all three at once left this file 413
@@ -6086,104 +6086,6 @@ _EPIC_CITE_DOCS = {
     "05-verify.md":
         _REPO / "docs/epics/2026-11-04-7949-extractor-v4-capstone/05-verify.md",
 }
-_EPIC_CITE_SOURCES = {
-    "sdk": _REPO / "tortoise/sdk.py",
-    "search_engine": _REPO / "tortoise/search_engine.py",
-    # ⛔ Registered by `#12587`'s round-3 review: the two `extractor_v2` repairs this
-    # PR makes (`A4-PER-LAYER.md:146`, `00-plan.md:179`) had no way to be pinned at
-    # ALL, because a row's `sources[source_key]` lookup KeyErrors on an unregistered
-    # key and every row in this table names its source explicitly. Measured before
-    # adding it: reverting either repair left the whole file green (776 passed).
-    "extractor_v2": _REPO / "tortoise/extractor_v2.py",
-    # `00-align.md`'s A-d row cites the fleet's real capture transport OUTSIDE every
-    # sweep `_BUNDLE_CITE` can see (it resolves `sdk|edges|extractor_v2` only), so its
-    # two `.ts` numbers had no reader at all and were stale: the row named `:948`/`:938`
-    # for the plain `postCapture` and its `install-probe` sibling while the tree carried
-    # those two `def`s at `:955`/`:947`. Registered because a repaired cite that nothing
-    # pins is a repair the next move of the symbol undoes silently. ⛔ AND IT ALREADY
-    # HAS: measured at `6916a6cd89` — an EARLIER round's base, NOT the `origin/main` head
-    # it merged into then, which WAS `d05688df5990` — those two `def`s were at `:1007`/`:999`
-    # (`#12507` landed above them) while both the row and the document still said
-    # `:955`/`:947`. ⚠️ The head is named because the measurement was taken there, and the
-    # pair holds at `d05688df5990` too; nothing else here is claimed about any head. ⛔ It
-    # moved ONCE MORE since: `#12695` (`3893603b07`) took the pair to `:1023`/`:1015` at
-    # `origin/main` `5843fdf234` and re-derived no cite, so `main` was red for this row
-    # until that number was re-measured in the tree this head merges — and the `#12295`
-    # de-conflict re-derived the row to the same pair. Measured in THIS merged tree
-    # (`grep -n 'export function postCapture(\|export function postInstallProbe('
-    # tortoise/pi-hooks/tortoise-capture.ts` -> `:1030`/`:1022`). That is this source key's case in one
-    # line: the pin is what turned an invisible re-stale into a red; a name is pinned,
-    # its line is re-opened.
-    "pi_hooks": _REPO / "tortoise/pi-hooks/tortoise-capture.ts",
-    # ⛔ `03-test-design.md:82` cites the 402 quota guard and its refusal payload by
-    # NUMBER, and that row was in NO pin: #12369 re-pointed a CORRECT
-    # `hosted_api.py:18503`/`:18528` to `:18493`/`:18518` (both comments) while
-    # deleting the provenance section that said "do not re-point in passing", and
-    # nothing red-ed — the regression was found by a reviewer reading the tree, not
-    # by a test. A source key is the only way `_pin_row_failures` can resolve a
-    # `hosted_api` number at all, so its absence was the hole.
-    "hosted_api": _REPO / "tortoise/hosted_api.py",
-    # ⛔ THE RESIDUAL THIS-HEAD NUMBERS IN `05-verify.md` D5 (#12462 review cycle 2, then a
-    # later cycle that counted the population at NINE, not seven). The first cut registered
-    # the DOCUMENT and pinned three of its seven cites, and a fresh reviewer measured the
-    # residual the honest way — mutating `capstone_run.py:1186` and
-    # `EXTRACTOR-V4-ARCHITECTURE.md:1400` in the sentence left 413 GREEN; the same method then
-    # found `:1194` and `:1418` green too. All are probe / architecture-document paths, so
-    # none is under `tortoise/`; registering them is what gives the D5 sentence its full set
-    # of readers.
-    "capstone_run":
-        _REPO / "docs/evidence/7949-capstone/probes/capstone_run.py",
-    "extractor_v4_arch":
-        _REPO / "docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md",
-    # `03-test-design.md` cites the manifest's OWN `carve_out:` block — by BLOCK and
-    # filename now, not by line number: `surfaces:` sits ABOVE `carve_out:` in the
-    # manifest, so every registration `tools/ci_selection.py::register_tests` splices
-    # into a surface block inserts lines above this entry and shifts it down (measured:
-    # 9943 -> 9949 -> 9965 -> 9973 -> 9987, the last move 26 seconds later, by #12302)
-    # — the `carve_out:` block itself is hand-curated and that tool never writes it.
-    # The entry is read off the block by
-    # `_section_entries`;
-    # `#11837`'s point stands — nothing read it at all before that — but a reader that
-    # has to be re-derived by hand on every landing PR is a reader that reds `main`
-    # between landings.
-    "ci_surfaces": _REPO / "config/ci-surfaces.yml",
-    # `00-align.md` pins the `hierarchies` VALIDATOR by range and nothing read it,
-    # which is how a guessed +15 survived where the tree's real offset is +42.
-    "pack_registry": _REPO / "tortoise/pack_registry.py",
-    # ⛔ `relation_write.py`'s `plan_hierarchy_edges` call is cited by two documents
-    # (and by an artifact row that talks about the same seam) and by NOTHING else in
-    # this file. Measured commit-by-commit across ALL 36 of #12112's commits — every
-    # object confirmed PRESENT (`git cat-file -e`) before it was read. That check is
-    # the whole lesson: `git show <sha>:<path>` exits **128** on an object the clone
-    # lacks, so `git show … 2>/dev/null | grep -c …` prints `0` and reports GREP's
-    # status — an unreadable tree reads exactly like an absent call. That pipeline,
-    # not `git show`, is what let a draft of this comment count unreadable commits as
-    # "pre-dating the call". Correct distribution: `:631` (8 commits), `:687` (22),
-    # `:695` (4), `:700` (2) = 36 — **four** VALUES and **three** moves. (`:687` is
-    # the move the first draft dropped, and dropping it was the same error the comment
-    # is about. `:631` is where `main` already had it, so it is the starting value,
-    # not a move.) The documents trailed by ONE step at two of the three moves and by
-    # TWO at the middle one — measured, not uniform, so "one behind at each step"
-    # would have been a second wrong number in the comment about wrong numbers.
-    # ⛔ Do not mix denominators: restricted to the 30 SINGLE-PARENT commits the split
-    # is 8 / 18 / 3 / 1, and a draft of this comment took `:631` and `:687` from the
-    # 36-commit population but `:695` and `:700` from the 30-commit one — the
-    # arithmetic closed only because it then asserted two commits predated the call,
-    # which no commit does. One population, or the numbers mean nothing.
-    # ⛔ ONE TREE, ONE NUMBER: `:631` is the call at `aebf91352bfd` and is
-    # `declared=None,` at the branch's forward merge `5b17de24de42` (that merge is what
-    # made the number wrong). Quoting either tree's reading as if it described both is
-    # the same error one layer up, so the row binds the SYMBOL, never a remembered
-    # offset.
-    "relation_write": _REPO / "tortoise/relation_write.py",
-    # ⛔ THE TWO `tools/` SOURCES D5 CITES BY NUMBER (#12569 review round 7, P1). Neither is
-    # reachable through `_BUNDLE_TOOL_SOURCES`' phrase arm (CUT in the B4 cut): that arm read the `_BUNDLE_DOCS`
-    # population, which does not contain `05-verify.md` at all — so a `tools/` number stated in
-    # THIS paragraph had no reader of any kind, which is what the round-7 mutation measured.
-    "capstone_verdict_check": _REPO / "tools/capstone_verdict_check.py",
-    "capstone_preregistration": _REPO / "tools/capstone_preregistration_check.py",
-}
-
 
 #: A BARE line cite — `` `:NNNN` `` / `` `:NNNN-NNNN` `` with no file in front of
 #: it. `_BUNDLE_CITE` cannot match it (a bare number names no tree to look in), so
@@ -11964,7 +11866,7 @@ def test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name():
 #: entry, and each of these clauses asserts TWO numbers in one sentence, so a per-entry row
 #: could grade at most half of it — and a half-graded pair is exactly the state that let both
 #: of these ship unread. Each entry is (label, a pattern naming `a` and `b`, the
-#: `_EPIC_CITE_SOURCES` key, the fragment `a`'s line must carry, the fragment `b`'s): the
+#: registered source key, the fragment `a`'s line must carry, the fragment `b`'s): the
 #: number and the anchor it denotes are read by the same regex, so a re-point that moves one
 #: number onto the other's slot reds here instead of passing.
 #:
