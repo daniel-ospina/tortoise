@@ -11621,6 +11621,19 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # a merge creates none). This list is the merge's whole evidence trail: the
     # survivor, the union it must carry, and the losing candidate's provenance.
     merges: list[dict] = []
+    # #15428: the consolidation DECISION trail — one bounded row per candidate
+    # that reached `classify_consolidation` on the point path. It exists because
+    # the two states a silent contradiction pair leaves behind are the SAME
+    # observable: two live points with `relationships: []`, whether the prior was
+    # never retrieved or was retrieved and the value test declined. Everything
+    # needed to tell them apart is computed here — the prior set the classifier
+    # was handed (`idx["points"]`) and this record per candidate — and every
+    # lane that investigated #15428 had to re-derive it by guesswork.
+    #
+    # ⛔ No candidate text and no prior text rides these rows: the decision, its
+    # reason code, the overlap and the matched id are what a receipt can carry
+    # (`sdk._capture_step_witness` forwards them; see its bound).
+    consolidation_decisions: list[dict] = []
     # #2552 (op_04, F2): point-level supersede refs collected from the
     # embed points (a NEW point whose ``supersedes`` names an EARLIER-session
     # claim surfaced by the S3 search) — resolved after the loop against the
@@ -11880,6 +11893,17 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             merge_flagged=bool(_merge_verdict_keys(
                 str(p.get("name") or _raw_content).strip()) & merge_flagged),
             current_date=when_valid or session_date)
+        # #15428: the decision RECORD — see `consolidation_decisions` above. One
+        # row per adjudicated candidate, whichever way it went (ADD included: a
+        # silent pair is an ADD, and "ADD over N priors" is the answer the
+        # diagnostic exists to give).
+        consolidation_decisions.append({
+            "surface": "point",
+            "decision": decision.decision,
+            "reason": decision.reason,
+            "overlap": round(float(decision.overlap or 0.0), 3),
+            "prior_id": decision.prior_id or "",
+        })
         pid = _content_id("pt", content)
         if decision.decision == "NOOP":
             # D4: no payload point — the record rides result["noops"] and
@@ -12320,6 +12344,16 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             {"content": content, "about_entities": [], "search_keys": [],
              "when": None, "tier": ""},
             idx["points"], entity_mentions=None, current_date=session_date)
+        # #15428: same record, same reasons — the mint is a second
+        # `classify_consolidation` caller and a diagnostic that covered only one
+        # of them would report a partial decision set as the whole one.
+        consolidation_decisions.append({
+            "surface": "operator_endpoint",
+            "decision": _decision.decision,
+            "reason": _decision.reason,
+            "overlap": round(float(_decision.overlap or 0.0), 3),
+            "prior_id": _decision.prior_id or "",
+        })
         if _decision.decision == "NOOP":
             pid = _decision.prior_id or _content_id("pt", content)
             noops.append({
@@ -13487,6 +13521,21 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "supersessions": supersessions,
         "chain_notes": llm_chain_notes + chain_notes,
         "link_before_create": link_before_create,
+        # #15428: the consolidation DIAGNOSTIC. `priors` counts the rows
+        # `classify_consolidation` actually receives — the same `idx` lists both
+        # of its call sites pass, never the raw search hits (a row without
+        # content is filtered out by `_index_search`, so it is not a prior any
+        # candidate could have matched) — and `candidates` is one bounded record
+        # per adjudication. Together they are the only way to tell
+        # "the prior was never retrieved" from "the prior was retrieved and the
+        # value test declined": identical to every other observable, which is
+        # why #15428 cost several investigations and two wrong conclusions.
+        "consolidation": {
+            "priors": {"points": len(idx["points"]),
+                       "entities": len(idx["entities"]),
+                       "events": len(idx["events"])},
+            "candidates": consolidation_decisions,
+        },
         "warnings": warnings,
         "minted_kinds": minted,
         "relations": payload_relations,   # #10999 — RESULT-level (see above)
@@ -16822,6 +16871,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   # #10999: no relations when S5 itself failed — the channel
                   # is S5's output and nothing upstream can stand in for it.
                   "relations": [],
+                  # #15428: no adjudication happened — the block is present and
+                  # EMPTY rather than absent, so a reader of this exit cannot
+                  # mistake "S5 never ran" for "S5 adjudicated against no
+                  # priors". `priors: {}` is the not-reported shape the receipt
+                  # seam grades; it is never a fabricated zero.
+                  "consolidation": {"priors": {}, "candidates": []},
                   "batch_normalisation": batch_norm,
                   "admission": admission,
                   "connection_dispatch": connection_dispatch,
@@ -16978,6 +17033,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     result["embed_list"] = complete_list
     result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop
     result["search"] = search
+    # #15428: `result["consolidation"]` — the consolidation DIAGNOSTIC (the prior
+    # set `classify_consolidation` was handed, and one record per candidate it
+    # judged) is produced by S5 and rides `execute_embed`'s return, which IS this
+    # dict. It lives there because that is where `idx` — the very prior set both
+    # `classify_consolidation` call sites pass — is in scope, so the count is read
+    # from the classifier's own input rather than re-derived one layer up.
+    # Always present and additive: an empty `candidates` is a real, reportable
+    # answer (the run adjudicated nothing), and the block is what makes a silent
+    # contradiction pair answerable after the fact — the two shapes it separates
+    # (`priors=0`: the prior was never retrieved; `priors=N, decision=ADD`: it was
+    # in front of the classifier and the decision declined) are otherwise the SAME
+    # observable, which is why every investigation of #15428 had to guess.
     # #5095 (§4.4 G3): the identity surface — always present, additive. It says
     # which candidates the run committed WITHOUT ever checking them against the
     # graph, so nothing about an unrun lookup is silent (I2). The held/averted
