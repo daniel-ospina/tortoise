@@ -210,12 +210,16 @@ The one that passes pre-change is `test_a_stale_refusal_keeps_its_message_and_it
 mistaken for coverage of the fix.
 
 **Added by #15478** — the stamp's cadence and its caller isolation. Each is red
-under the mutant named in its row, which restores the pre-fix behaviour — mutation,
-not reading (the mutants live in that PR). Where a row quotes a failure message, it
-is verbatim. Two of the three encode a behaviour that shipped and was then corrected
-(`12032c91d0` keyed the cache on completion; `9af0649ad3` started copying on the
-reuse branch), so for those the red is against real prior code; the cadence test's
-red exists only as a mutant, because it arrived with the cache it guards.
+under the mutant named in its row — mutation, not reading (the mutants live in that
+PR). Where a row quotes a failure message, it is verbatim.
+
+Only ONE of the three reds against real prior code: `12032c91d0` keyed the cache on
+the completion time and `9af0649ad3` re-keyed it on the measurement start, so the
+aging test fails on that earlier head. The other two encode behaviour that shipped
+WITH its guard — the cadence test arrived with the cache it guards, and the
+reuse-branch copy shipped in that same commit (what `9af0649ad3` corrected there was
+the TEST, which had mutated only the `fresh=True` object) — so their reds exist only
+as mutants.
 
 | test | what it reds on |
 |---|---|
