@@ -52,6 +52,16 @@ from collections import namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
 
+#: The credential env names are ASKED OF THE CLIENT, never re-listed here — see
+#: `CREDENTIAL_ENV_NAMES` below for why a second copy is the #5200 fail-open.
+#: ⛔ IT IS NOT FREE: `mcp_client` imports `httpx2` (the fork fastmcp validates
+#: `Client(auth=…)` against) at MODULE scope, so this costs ~45 ms on the
+#: config-only `mcp-status` path — measured, and accepted because both are declared
+#: engine dependencies and this module is not in the client dist
+#: (`client/shared_modules.sh`). (An earlier revision of this comment claimed
+#: "stdlib-only, no heavy import"; it was false.)
+from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_ENV_KEY_NAMES
+
 #: The server name the harness must declare. One name, everywhere.
 SERVER_NAME = "tortoise"
 
@@ -1496,7 +1506,15 @@ def inactive_layers(harness: str, project_dir: Path | None = None) -> tuple[str,
                  if rel not in active)
 
 #: The credential stores, in the product's own documented order (#1708 D5).
-CREDENTIAL_ENV_NAMES = ("TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY")
+#:
+#: ⛔ THE ENV NAMES ARE DERIVED, never re-listed. This module used to carry its
+#: own copy of the pair, and that is the fail-open #5200 grew once already: a
+#: third name added to `mcp_client._ENV_KEY_NAMES` would be accepted by the wire
+#: path while this verdict — the only thing that tells the user what to fix — kept
+#: naming two, so the reader with a valid key under the new name is told what they
+#: LACK and nothing else. Importing the tuple makes the drift impossible rather
+#: than asserted.
+CREDENTIAL_ENV_NAMES: tuple[str, ...] = tuple(_CLIENT_ENV_KEY_NAMES)
 CREDENTIAL_FILES = ("./.tortoise", "~/.tortoise/credentials.json")
 
 
@@ -2866,6 +2884,26 @@ def _project_layer(project_dir: Path, rel: str, *,
     return None
 
 
+def _sibling_credential_names(unset: set[str]) -> list[str]:
+    """Accepted credential names that ARE set while a different one is unset.
+
+    The #5200 shape, answered mechanically: an entry interpolates `${VAR_A}`,
+    `VAR_A` is blank, and `VAR_B` — a name the client also accepts — holds a
+    value. Names only; a value is never read into the message (this module never
+    prints, hashes or length-leaks one).
+
+    Restricted to `CREDENTIAL_ENV_NAMES`: an ordinary unset variable (a working
+    directory, a model name) must not be told a credential is "present", which
+    is the false-cause class this file's `env-unset` guard already had to be
+    narrowed for twice.
+    """
+    wanted = {n for n in unset if n in CREDENTIAL_ENV_NAMES}
+    if not wanted:
+        return []
+    return [n for n in CREDENTIAL_ENV_NAMES
+            if n not in wanted and (os.environ.get(n) or "").strip()]
+
+
 def credentials_present(project_dir: Path | None = None) -> list[str]:
     """Which credential sources resolve to a NON-BLANK value (names only).
 
@@ -3614,6 +3652,17 @@ def _classify(harness: str, *, project_dir: Path | None = None
         blank_credential = any(
             "author" in p.lower() and set(_expand(v)[1]) & set(unset)
             for p, v in leaves)
+        # Which unset names the BEARER itself interpolates. `blank_credential` is
+        # per-ENTRY ("some unset name sits in an Authorization leaf"); prescribing
+        # `export <credential>=…` needs per-CREDENTIAL, or the fix is aimed at a
+        # variable that is not what left the bearer empty. Measured
+        # (`{"Authorization": "Bearer ${PROXY_TOKEN}", "X-Org-Tag":
+        # "${TORTOISE_API_KEY}"}`, alias set, `PROXY_TOKEN` unset): the per-entry
+        # form prescribed an export that leaves `Authorization: Bearer ` still
+        # empty — a remedy that cannot fix the failure it is attached to, which is
+        # the false-cause class this change exists to delete.
+        bearer_names = {n for p, v in leaves if "author" in p.lower()
+                        for n in _expand(v)[1]}
         detail = (f"the entry interpolates {names}, which the harness "
                   f"environment does not set — an unset variable expands to an "
                   f"empty string")
@@ -3622,12 +3671,76 @@ def _classify(harness: str, *, project_dir: Path | None = None
                        "(empty), which a server can only answer `-32001 invalid "
                        "or missing Bearer token` — the message names the "
                        "credential's VALUE while the fault is the CAPTURE")
+        # ⛔ #5200's THIRD PART: the credential IS present, under the OTHER
+        # accepted name. Without this sentence the verdict says "the environment
+        # does not set $TORTOISE_API_KEY" to an operator who has just exported a
+        # valid `tt_` key as `TORTOISE_MCP_API_KEY` — true, and useless: it reads
+        # as "no key here" when the key is one line away, and that misdirection
+        # is exactly why #5200 sat open while every reader was told the server
+        # had rejected their credential. The client (`mcp_client._ENV_KEY_NAMES`)
+        # accepts both names in precedence order, so the fix is nameable.
+        alias = _sibling_credential_names(set(unset))
+        missing_cred = [n for n in unset if n in CREDENTIAL_ENV_NAMES]
+        # The credential name(s) the BEARER itself lost. The one-liner must be built
+        # from THIS list, not from `missing_cred[0]`: with three accepted names and
+        # the bearer reading the third, walk order would prescribe an export of a
+        # variable the bearer never interpolates — cycle 3's defect one edit away
+        # (unreachable while `_ENV_KEY_NAMES` holds two, and the whole point of
+        # deriving the tuple above is that it may not).
+        bearer_missing = [n for n in missing_cred if n in bearer_names]
+        if alias and missing_cred:
+            named = ", ".join(f"${n}" for n in alias)
+            missing_named = ", ".join(f"${n}" for n in missing_cred)
+            # ⛔ THE CONCLUSION IS SCOPED, NOT THE ANTECEDENT, because the antecedent
+            # is path-blind on purpose: this clause is TRUE for any leaf that lost
+            # its expansion, while "so fix the credential reference" is only true
+            # when that leaf is the one the request carries the bearer in.
+            # Measured false-conclusion witnesses (alias exported, canonical unset):
+            #   * `Authorization: Bearer ${TORTOISE_MCP_API_KEY}` (SET) beside an
+            #     unrelated `X-Org-Tag: ${TORTOISE_API_KEY}` — nothing about the
+            #     request's credential needs fixing;
+            #   * a credential-free bridge whose `env` passes `${TORTOISE_API_KEY}`
+            #     through — the bridge skips a blank name and falls through to the
+            #     alias (`mcp_client` reads `if value and value.strip()`), so the
+            #     entry authenticates as it stands.
+            # So the sentence states the two facts the code HAS (the name expands
+            # empty; a sibling accepted name is set), NAMES the variable it is about
+            # — several expansions can be empty at once, and "THE empty expansion"
+            # was false of the bearer's own one when an unrelated token was missing
+            # there — and names the class: a NAME mismatch, not a missing
+            # credential. It also avoids the removed overclaims: no "SAME key" (an
+            # equality nothing checked — the sibling is merely non-blank, and this
+            # module forbids value claims), no "the only thing missing" (false the
+            # moment a second unset name exists — measured on
+            # `{cwd: ${TORTOISE_HOME}, env: {VAR: ${TORTOISE_API_KEY}}}`).
+            detail += (f"; {named} IS set, and the client accepts that name too "
+                       f"(#5200) — so the empty expansion of {missing_named} is a "
+                       f"NAME mismatch, not a missing credential")
         return Verdict(
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
-            fix=("replace the entry with the credential-free bridge — no "
-                 "`${VAR}` in the config at all: "
-                 f"`tortoise onboard --harness {harness}`"),
+            fix=(
+                # ⛔ THE ONE-LINER IS SCOPED TO THE EMPTY BEARER, PER CREDENTIAL.
+                # It fires only when an unset name the BEARER interpolates is one of
+                # the accepted credential names — i.e. when naming that variable from
+                # the sibling actually refills the bearer. Everywhere else (an
+                # unrelated header carrying the credential name, a credential name in
+                # a stdio bridge's `env`, a bearer that interpolates some other unset
+                # token) the request may authenticate as it stands or be broken for an
+                # unrelated reason, and prescribing an export there is the same
+                # false-cause class in the fix. So is a credential that rides a
+                # carrier this test does not look for (`x-api-key`, a query
+                # parameter): the export would fill THAT header too, but the guard is
+                # written against `Authorization` — the shape every tortoise recipe
+                # uses — and it withholds rather than guesses, while the durable
+                # remedy stays named in every arm.
+                (f"name the credential the entry reads, from the one that exists: "
+                 f"`export {bearer_missing[0]}=\"${{{alias[0]}}}\"`, then start the "
+                 f"harness from that shell (env is read at spawn) — or "
+                 if alias and bearer_missing else "")
+                + "replace the entry with the credential-free bridge — no "
+                  "`${VAR}` in the config at all: "
+                  f"`tortoise onboard --harness {harness}`"),
             transport=transport, configs_read=read)
 
     if transport == "stdio":
