@@ -6986,6 +6986,26 @@ def test_a_structured_detail_without_a_message_never_reaches_the_wire_as_a_repr(
         "a non-dict mapping was re-encoded as its own repr inside JSON: "
         f"{mapped['error']!r}")
 
+    # ⛔ AND A NON-JSON VALUE MUST NOT TURN A REFUSAL INTO A CRASH (review P2). Both
+    # halves of one envelope are rendered by the same normaliser: `bytes` decodes and a
+    # `set` becomes a list, so `json.loads` succeeds and the MCP seam's own
+    # serialisation cannot raise on a refusal.
+    exotic = {"code": "weird", "blob": b"\xff\xfe", "tags": {"a", "b"}}
+
+    def _refuse_exotic(*_a, **_k):
+        raise _ha.HTTPException(status_code=500, detail=exotic)
+
+    with _mcp_team_context(tmp_path, monkeypatch):
+        monkeypatch.setattr(_ha, "_capture_session_impl", _refuse_exotic)
+        weird = tortoise_session_capture(
+            conversation=_CONV, harness="claude", session_id="s-11231-exotic")
+
+    parsed = json.loads(weird["error"])
+    assert set(parsed) == {"code", "blob", "tags"}, (
+        f"a non-JSON detail lost a key instead of being rendered: {weird['error']!r}")
+    assert parsed["blob"] == "\ufffd\ufffd" and sorted(parsed["tags"]) == ["a", "b"], (
+        f"a non-JSON value was not normalised: {weird['error']!r}")
+
     tok_org = _current_org_id.set("team-11231-repr")
     tok_scope = _current_scopes.set(["team:manage"])
     try:

@@ -4064,7 +4064,15 @@ def _scrub_error(msg: str) -> str:
 #: §4.1.1b). The string class travels as `error_code` instead, which is the house's
 #: existing field for exactly this (the 503 `{error_code, message}` shape,
 #: `selfhost_api`), so neither vocabulary moves.
-_ENVELOPE_RESERVED = frozenset({"error", "status", "message", "code", "error_code"})
+#:
+#: ⛔ AND THE SEAM'S OWN KEYS ARE RESERVED TOO (review P2). `_mcp_result_count` reads
+#: `result`/`results`/`nodes` (`_MCP_RESULT_COLLECTION_KEYS`) to emit the scorecard's
+#: `result_count`; a refusal detail carrying one of them would make a FAILED call
+#: report a non-null count — a plausible wrong number in the series whose contract is
+#: "exact or refused". No door sends one today; the reservation is what keeps the
+#: promote-everything decision from ever letting it.
+_ENVELOPE_RESERVED = frozenset({"error", "status", "message", "code", "error_code",
+                                "result", "results", "nodes"})
 
 #: How deep `_jsonable` will walk before answering a placeholder. A refusal detail is
 #: flat in this repo; the bound is what makes a cyclic payload terminate instead of
@@ -4079,17 +4087,23 @@ def _jsonable(value: object, _depth: int = 0) -> object:
     cannot serialise by RE-ENCODING ITS REPR — so a `MappingProxyType` nested one level
     down came out as `"{'code': 'x'}"` inside otherwise-valid JSON (review P2). This
     walks the structure itself: mappings and sequences become the matching JSON types,
-    bytes are decoded, and only a leaf that is none of those is `str()`-ed.
+    bytes are decoded, sets become lists, a non-finite float becomes its name
+    (`"nan"`, `"inf"`) because strict JSON has no such literal, and only a leaf that
+    is none of those is `str()`-ed.
     """
     if _depth > _MAX_DETAIL_DEPTH:
         return "…(nested too deep to render)"
     if isinstance(value, Mapping):
         return {_detail_key_text(k): _jsonable(v, _depth + 1)
                 for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_jsonable(v, _depth + 1) for v in value]
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).decode("utf-8", "replace")
+    if isinstance(value, float) and not math.isfinite(value):
+        # `json.dumps` emits bare `NaN`/`Infinity`, which `JSON.parse` rejects — the
+        # message must stay PARSEABLE, so the value travels as its name (review P2).
+        return str(value)
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     return str(value)
@@ -4124,7 +4138,21 @@ def _render_detail(detail: object) -> str:
 
     The message branches are why a well-worded refusal keeps its exact sentence on
     the wire (that is the #12992 convention, now enforced here rather than assumed).
+
+    ⛔ AND IT NEVER RAISES (review P2). It runs INSIDE an ``except`` arm, so an escape
+    replaces the refusal with an unhandled exception — the opposite of the job. A
+    virtual ``Mapping`` (registered, so the ABC's ``get``/``items`` mixins are absent)
+    or a mapping whose ``items()`` yields non-pairs used to do exactly that; whatever
+    defeats the reader now degrades to a named placeholder.
     """
+    try:
+        return _render_detail_text(detail)
+    except Exception:  # the one place a broad catch is the point
+        return f"<unrenderable {type(detail).__name__} detail>"
+
+
+def _render_detail_text(detail: object) -> str:
+    """`_render_detail`'s body — split out so the guard above covers every branch."""
     if isinstance(detail, str):
         return detail
     if isinstance(detail, Mapping):
@@ -4161,7 +4189,11 @@ def _detail_envelope(status: int, detail: object) -> dict:
         out["error_code"] = code
     for key, value in detail.items():
         if isinstance(key, str) and key not in _ENVELOPE_RESERVED:
-            out[key] = value
+            # ⛔ NORMALISED, LIKE THE MESSAGE (review P2): a raw non-JSON value here
+            # (`bytes`) makes the MCP seam's own serialisation raise `ToolError`, so a
+            # REFUSAL reaches the client classified as a crash. Both halves of one
+            # envelope must be renderable.
+            out[key] = _jsonable(value)
     return out
 
 
