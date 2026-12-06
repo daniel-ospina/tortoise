@@ -5581,7 +5581,11 @@ _EPIC_CITE_DOCS = {
     # ⛔ REGISTERED BY THE REVIEW THAT FOUND IT UNPINNED (#12462). `05-verify.md` D5 states
     # NINE this-head `file:line` measurements in that paragraph, and the reviewer
     # measured that reverting them left the suite GREEN — so the paragraph whose whole subject
-    # is "numbers rot" was itself the one block in this PR nothing read. ⛔ NINE IS A CELL
+    # is "numbers rot" was itself the one block in this PR nothing read. ⛔ AND THE CLAUSES
+    # BELOW THAT SAY A NUMBER IS PINNED ON A ROW OR A SOURCE KEY ARE HISTORY: the pin rows
+    # went in the B4 cut (#14439, 2026-11-23) and the source keys in #15439, so a present-tense
+    # verb in them describes the head those pins stood at, never a live check. Everything else
+    # below is current prose about the documents. ⛔ NINE IS A CELL
     # COUNT, NOT A SENTENCE COUNT: eight are in the `Measured at` sentence and `:1194` is in the sentence
     # BEFORE it on the same markdown line ("…is STAMP-bound (`:1186` is the `corpus = {…}`
     # line here; the frozen literal is at `:1194`)"). Three are pinned on the two rows
@@ -5605,9 +5609,7 @@ _EPIC_CITE_DOCS = {
     # `_BUNDLE_TOOL_SOURCES`' phrase sweep (CUT in the B4 cut) read `_BUNDLE_DOCS`, which does not contain
     # this file, so none of them could read it). MEASURED at `8e86c7e108` (413 collected there): mutating all three at once left this file 413
     # GREEN. They are pinned on the three rows below; the nine above are the nine-cell
-    # population and the whole paragraph states twelve. The registration below is what
-    # makes the next insertion red instead of silent, for as long as a leg reads that
-    # row — the header above says why a registration alone does not promise that.
+    # population and the whole paragraph states twelve.
     "05-verify.md":
         _REPO / "docs/epics/2026-11-04-7949-extractor-v4-capstone/05-verify.md",
 }

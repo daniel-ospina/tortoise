@@ -57,10 +57,10 @@ LOG = _REPO / "docs/evidence/7949-capstone/capstone.log"
 PROBE = _REPO / "docs/evidence/7949-capstone/probes/capstone_run.py"
 
 #: The bundle document this module reads as TEXT (content checks: the retired
-#: lookup, the shipped stamp). A module-level name so a pin can point those reads at a
-#: STALE COPY. ⚠️ It was also what the address pins drove through `_locate_hint`
-#: (#13033 round-10 review, P2) — those pins are DELETED (2026-12-06) with the rest of
-#: the `file.py:line` pins, so `_locate_hint` no longer has a caller in this file.
+#: lookup, the shipped stamp). It is a module-level name because the address pins this
+#: branch DELETED (2026-12-06) used it: they drove the reads through `_locate_hint`
+#: (#13033 round-10 review, P2), and pointed them at a stale copy to prove the rule reds.
+#: With those pins gone it is only a name the content readers below share.
 _README = PROBE.parents[1] / "README.md"
 
 #: The ``_MEASUREMENT_RUN_KEYS`` members the emitter writes NESTED rather than at
