@@ -3651,17 +3651,20 @@ def _classify(harness: str, *, project_dir: Path | None = None
         # had rejected their credential. The client (`mcp_client._ENV_KEY_NAMES`)
         # accepts both names in precedence order, so the fix is nameable.
         alias = _sibling_credential_names(set(unset))
-        if alias:
+        missing_cred = [n for n in unset if n in CREDENTIAL_ENV_NAMES]
+        if alias and missing_cred:
             named = ", ".join(f"${n}" for n in alias)
             detail += (f"; the credential IS set as {named} — the SAME key under "
                        f"the other name the client accepts (#5200) — so the "
-                       f"entry's own {names} reference is the only thing missing")
+                       f"entry's own ${missing_cred[0]} reference is the only "
+                       f"thing missing")
         return Verdict(
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
             fix=(
                 (f"name the credential the entry reads, from the one that exists: "
-                 f"`export {unset[0]}=\"${{{alias[0]}}}\"` — or " if alias else "")
+                 f"`export {missing_cred[0]}=\"${{{alias[0]}}}\"` — or "
+                 if alias and missing_cred else "")
                 + "replace the entry with the credential-free bridge — no "
                   "`${VAR}` in the config at all: "
                   f"`tortoise onboard --harness {harness}`"),
