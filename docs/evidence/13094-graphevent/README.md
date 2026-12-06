@@ -87,7 +87,7 @@ home. A re-home must re-point it too.
   one file holds the same statement twice. ⛔ **Where that is a proof and where it is not**: the
   `event_store.py` dedupe pair is the ONLY two occurrences of its text in that file, so deleting one reds
   the census; the two `hosted_backup.py` restore-side scans share their text with four occurrences in
-  that file (one more live read at `:3652`, plus a docstring mention at `:3491`), so those rows pin the
+  that file (one more live read at `:3683`, plus a docstring mention at `:3522`), so those rows pin the
   EXACT count — deleting any of the four reds (`occurrences`), which a `min_occurrences` floor did not
   do: measured, deleting BOTH censused sites left 2 and stayed green. What the pin still cannot do is
   say WHICH occurrence a row addresses — the `line` is that address and nothing grades it. ⚠️ Both of

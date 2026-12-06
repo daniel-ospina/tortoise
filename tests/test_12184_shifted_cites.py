@@ -400,9 +400,11 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- docs/ops/graph-retirement-plan-15138.md — a `doc_status: live` ops doc. #15383 added +31
     # lines above line 2097 of `hosted_backup.py`, which moved EVERY cite into that file below 2097
     # and nothing reddened: this doc's cites were entirely unpinned. Nine of them were correct before
-    # the shift and wrong after it. These two are pinned because the content they name is the
-    # DESTRUCTIVE verb — following a stale `:2993`/`:2409` lands on unrelated code in the section
-    # that explains what an owner-session import will replace wholesale.
+    # the shift and wrong after it. These two are pinned because following a stale address here lands
+    # on unrelated code in the section that explains what an owner-session import will replace
+    # wholesale: one names the destructive swap's delete (stale `:2993` -> `:3024`), the other the
+    # SAFE by-name copy that section prescribes in its place (stale `:2378` -> `:2409`) — not itself
+    # destructive, but the address a reader is told to use instead of the delete.
     # ⛔ RE-DERIVED BY CONTENT (`grep -n`), never by adding 31 to the old number.
     (_OPS_RETIRE, "hosted_backup.py:3024", _HB, 3024, "live_g.delete()"),
     (_OPS_RETIRE, "hosted_backup.py:2409", _HB, 2409, "def create_backup("),
