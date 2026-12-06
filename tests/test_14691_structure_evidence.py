@@ -5686,10 +5686,13 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
           `navigation.py:172-179` → `:166-173`
       D3: `bare_returned` `0/0` → `2/3`, which contradicts its own "EMPTY list"
 
-    D6's citation arm (which caught `sdk.py:62739-62758` → `:61000-61019`,
-    unrelated code) is DELETED (#15411): it was a line-range pin on a committed
-    artifact, so it reddened `main` whenever an unrelated edit moved the quoted
-    read. See `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
+    D6's citation arm (which aimed at the mutant `sdk.py:62739-62758` →
+    `:61000-61019`, unrelated code) is DELETED (#15411): it was a line-range pin
+    on a committed artifact, and it proved nothing about the read it named — it
+    was still GREEN on `main`, held up only by a docstring and a body comment
+    inside the range. The arm that actually reddened `main` is its sibling's
+    quoted-`MATCH` check, deleted in
+    `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
     A citation is a claim about a LINE RANGE, so each remaining range is read out
     of the file and asked whether it is about the thing it is cited for.
     """
