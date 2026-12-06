@@ -148,10 +148,10 @@ The docs-pin retirement programme already has **one OPEN** issue (#15355) whose 
 | verdict | rows | what it means for the deletion lane |
 |---|---:|---|
 | **PIN** | **189** | delete — no owner permission is required to change this artifact |
-| **CANONICAL** | **34** | **keep** — the test is not the gate; gate the PERMISSION |
-| **UNCERTAIN** | **17** | do not touch — the specific question that would settle each row is named |
+| **CANONICAL** | **37** | **keep** — the test is not the gate; gate the PERMISSION |
+| **UNCERTAIN** | **14** | do not touch — the specific question that would settle each row is named |
 | **BEHAVIOUR** | **7** | scanner false positive — grades the product, not a doc |
-| **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
+| **ALREADY-AUTHORISED** | **9** | excluded — #15355 already authorises these files (#15351 is CLOSED, superseded by it, and never listed them) |
 
 - `ROWS.md` — every row: `file:line · asserts · artifact · verdict · why`.
 - `BY-FILE.md` — the same split per test file, for batching deletions.
@@ -182,10 +182,12 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
 | client contract (`client/README.md`; NOT `docs/client-server-split.md`) | yes — `client/pyproject.toml:32` ships it | **yes — 2 rows** (`test_mcp_bridge.py:89,92`) | **NO** |
 | machine-consumed deploy contracts (`requirements.txt`, `.github/scripts/fly-managed-secrets.txt`, `.github/scripts/fly-secret-mitigations.txt`) | yes | **yes — 1 row each**: `test_deploy_workflow.py:13259`, `test_health_build_identity_10447.py:447`, `test_fly_secret_drift.py:7746`. CANONICAL because the document is not prose an agent may edit freely: `requirements.txt` is GENERATED from `uv.lock` and the assertion is the pre-merge parity gate for it; the `.github/scripts/fly-*` ledgers are read by `check-fly-secret-drift.py` (an UNDECLARED name blocks later deploys) and by `deploy-hosted.yml`, which filters `ARGS` by the mitigations list | **NO** (the assertions gate the FILE, not the permission to change the deployment) |
+| self-declared canonical retention promise (`docs/retention-and-deletion.md`) | yes — says "**This is the canonical document.**" and carries `note: Canonical source of truth … (owner ruling 2026-09-18)`; the repo's guard names it `CANONICAL_DOC` | **yes — 2 rows** (`test_retention_promise.py:383`, `test_8474_ontology_record.py:108`) | **NO** |
+| self-declared durability authority (`docs/durability-posture.md`) | yes — frontmatter `note: "Canonical durability authority"`, and `CANONICAL_DOC_REL` in its own guard | **yes — 1 row** (`test_rebuild_config_preservation.py:1193`) | **NO** |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
 
-⚠️ The table is the WHOLE canonical set, not a sample: its rows sum to **34**, which is exactly the
-bundle's CANONICAL verdict count, and it covers all **10** artifacts `ROWS.md` marks CANONICAL. An
+⚠️ The table is the WHOLE canonical set, not a sample: its rows sum to **37**, which is exactly the
+bundle's CANONICAL verdict count, and it covers all **12** artifacts `ROWS.md` marks CANONICAL. An
 earlier cut listed 7 members and summed to 31 — it omitted the three deploy contracts above, the one
 omission a deletion lane could act on wrongly, because they read as "not canonical" only by being
 absent from a table headed "The canonical set as found".
