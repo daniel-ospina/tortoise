@@ -13463,8 +13463,27 @@ _QUALIFIED_NOUN = (r"(?:`?\w+`?\s+){0,4}?"
 #: grade" — and refused the live block (#15141 merge review, measured on the shipped text). The
 #: claim SHAPE is `<graded subject> is/are [the] same`, so the subject is required here exactly as
 #: the identity-verb branches below require a `main` reference in the same clause.
-_SAME_SUBJECT_NOUN = (r"(?:`?\w+`?\s+){0,2}?"
-                      r"(?:maps|surfaces|pools|weights|partitions|shards|keys|entries|rows)")
+_SAME_SUBJECT_NOUN = (
+    r"(?:`?\w+`?\s+){0,2}?"
+    # ⛔ ONE VOCABULARY, NOT A SECOND CLOSED LIST (#14707/#15141 merge review, P2):
+    # an earlier cut of this narrowing shipped a 9-noun list that omitted the
+    # block's own subjects, so "the set is the same as `main`'s" — the most
+    # natural restatement of a claim about a SET DIFFERENCE — was unread while
+    # the replaced unqualified branch had read it. The list below now carries
+    # `_GRAPH_SUBJECT_RE`'s vocabulary (durations / durations_floors / tier1 /
+    # fast_pool / pool / maps / weights / rows / selector / manifest /
+    # registrations / surface lists) plus the shapes a lane actually writes
+    # about the pool (sets, numbers, counts, totals, layouts, registry).
+    # ⛔ DECLARED RESIDUAL: a PRONOUN-ONLY subject stays unread — "the two are the
+    # same", "they are the same" — because the unqualified copula that read it
+    # also refused the block's own TRUE prose ("That is the same rot in the
+    # other direction"), which is the false block this narrowing removed.
+    # Widening to a bare pronoun needs the tense/attribution distinction this
+    # arm already declines to model (#15232), not another noun.
+    r"(?:maps?|surfaces?|surface\s+lists?|pools?|weights?|partitions?|shards?"
+    r"|sets?|rows?|keys?|entries|values?|registrations?|registr(?:y|ies)"
+    r"|numbers?|counts?|totals?|layouts?"
+    r"|durations|durations_floors|tier1|selector|manifests?|fast_pool\(\)?)")
 
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"identical\s+to\s+`?(?:origin/)?main`?'s"
