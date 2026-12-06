@@ -1048,12 +1048,17 @@ team/graph` — carries **no `code`** and no `retry_after`: it is an org policy 
 `detail.code` is what makes that branch decidable; before #14700 **neither `409` carried a code**, so
 the log line (`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
 
-⛔ **The MCP tool `tortoise_session_capture` is NOT that surface and does not carry `code` or
-`retry_after`.** It reports a capacity refusal as `status: 429` plus the `message` sentence: its
-`code` field is the NUMERIC JSON-RPC vocabulary (`ERR_QUOTA = -32006`), so there is no field that
-can carry the door's string code without one of the two meanings silently changing (the decision is
-recorded at `tortoise/mcp_server.py`, `tortoise_session_capture`'s error path). An agent on the MCP
-surface branches on the numeric status and the sentence; a typed-field reader is a REST reader.
+**The MCP twin is typed too, under DIFFERENT field names** (#11231).
+`tortoise_session_capture` publishes `{error: <the sentence>, status: 429,
+ error_code: "ingest_rate_limited" | "capture_capacity_saturated", retry_after: n, scope,
+ resource, used, limit, unit}`. `code` is deliberately NOT the carrier of the class: on the MCP
+envelope `code` is the NUMERIC JSON-RPC vocabulary (`ERR_QUOTA = -32006`), and a door's class is a
+STRING, so one field cannot hold both without one meaning silently changing. `error_code` is the
+house's existing field for a string class (the 503 `{error_code, message}` shape) — the two
+vocabularies stay separate. An MCP agent branches on `error_code` and waits `retry_after`; the
+envelope carries no headers, so before #11231 the wait was unrecoverable there and the class was
+lost. A `detail` that carries no sentence is rendered as JSON, never as a Python `repr`
+(`_render_detail` in `tortoise/mcp_server.py`).
 
 A `429` here is a DEFERRAL, not a lost capture **so long as the drain runs**: the record is
 on the client's durable substrate and the drain retries it (the cursor does not advance on a
