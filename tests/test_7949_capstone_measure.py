@@ -11870,9 +11870,9 @@ def test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name():
 #: of these ship unread. Each entry WAS (label, a pattern naming `a` and `b`, a
 #: registered source key, the fragment `a`'s line must carry, the fragment `b`'s) — the
 #: pair-clause table those entries belonged to was CUT in the B4 cut and its registry went in
-#: #15439, so this shape is history rather than a live entry:
-#: number and the anchor it denotes are read by the same regex, so a re-point that moves one
-#: number onto the other's slot reds here instead of passing.
+#: #15439, so this shape is history rather than a live entry: the number and the anchor it
+#: denoted were read by the same regex, so a re-point that moved one number onto the other's
+#: slot reddened there instead of passing.
 #:
 #: ⛔ A NEEDLE IS ONE LINE'S TEXT, OR A TUPLE OF CONSECUTIVE LINES, AND THE TUPLE EXISTS
 #: BECAUSE OF A MEASURED FALSE PASS (#13956 review, round 6, P3 — MEASURED): the empty-gate
