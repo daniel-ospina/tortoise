@@ -849,7 +849,7 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     substitute either (it hits an unrelated `kind_namespace_is_approved`
     comment, `e952a6c6a6fe6`). The half that spelling defeats is proven
     POSITIVELY instead: `origin/main`'s `list_layer` returns
-    `publishable_payload(dict(r[0]), …)` (`entity_reads.py:330`) and
+    `publishable_payload(dict(r[0]), …)` (`entity_reads.list_layer`) and
     `hosted_api._layer_payload` returns `publishable_payload(...)` — no
     re-attach arm exists in either. So this arm
     pins the state of MAIN, and a resurrected `wip/cy-14593` SHOULD red it: that
@@ -877,7 +877,21 @@ def test_a_hybrid_row_is_published_IDENTICALLY_on_every_door(tmp_path, monkeypat
     the first half: a PLAIN `:Object` still answers its `objectKind`, so the
     withholding is the `:Source` half of the label set doing its job.
     """
-    from tortoise import mcp_server
+    from tortoise import mcp_server, record_serve
+
+    # ⛔ THIS ARM GRADES THE OFF MODE, so it PINS that mode rather than assuming it.
+    # `sdk.get_entity` is one of the graded doors and it is also the entry point of
+    # the armed `prefer`/`record` arm, which merges `servedFrom`/`fallbackReason`
+    # into the payload. Declaring that arm an out-of-scope residual in prose does
+    # not keep it out: `serve_mode()` reads the env directly, so on any box that
+    # sets `TORTOISE_RECORD_SERVE=prefer` the by-value parity reds with "the doors
+    # disagree … which is the #14659 defect shape" — a false red that blames the
+    # exact defect class under review. Measured, not theorised. Same pattern as
+    # `tests/test_read_routes_loop_responsiveness.py`.
+    monkeypatch.delenv("TORTOISE_RECORD_SERVE", raising=False)
+    assert record_serve.serve_mode() == record_serve.MODE_OFF, (
+        "this arm grades the record-DISARMED doors; something re-armed the seam "
+        f"after the pin ({record_serve.serve_mode()!r})")
 
     hybrid_id = "hybrid-door-parity-14659"
     secret = "HYBRID BODY THAT MUST NOT REACH ANY DOOR"
