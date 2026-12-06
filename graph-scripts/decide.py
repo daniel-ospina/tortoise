@@ -132,13 +132,6 @@ def _load_input(args) -> dict:
 # The repo root is importable whether this file is run as a script or loaded
 # from the test suite (`--db`, `main()`'s own insert, comes too late for a
 # module-level import).
-# The write door's own refusal prefix (`lifecycle_vocabulary.refuse_decision_state`).
-# Matched as a PREFIX on the door's message rather than re-deriving the five-row
-# table here: the door owns the rows, and a second spelling of them is forbidden
-# (`lifecycle_vocabulary.py`'s own note). Only the FATALITY of the refusal is
-# decided here.
-_DECISION_STATE_REFUSAL = "decision state refused at"
-
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
@@ -426,19 +419,20 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                       f"requested outcome {requested!r} is NOT applied "
                       "(revise a decision by writing a NEW event)")
         except Exception as e:
-            if isinstance(e, ValueError) and str(e).startswith(_DECISION_STATE_REFUSAL):
+            # ⛔ EVERY VALIDATION REFUSAL ON THIS PATH IS A `ValueError` — and this
+            # branch is keyed on the TYPE, never on message text. An earlier cut
+            # matched the state model's `decision state refused at ...` prefix, which
+            # closed ONE arm of the class and left the vocabulary's other family
+            # (`status '...' was refused: ...` — a bogus, retired or non-string word)
+            # still swallowed: measured, `{"status":"bogus"}`, `{"status":"outdated"}`
+            # and `{"status":["live"]}` each exited 0 with NO decision event filed.
+            if isinstance(e, ValueError):
                 # ⛔ A REFUSED DECISION IS NOT A SOFT WRITE FAILURE (measured, #15147
-                # cycle-6 review). The write door's five-row model raises, and this
-                # `except` used to swallow it: the run printed a ⚠, exited 0, and
-                # the caller's "what did we decide" answer was EMPTY — a false PASS
-                # on the one record this script exists to file, for EVERY refusal
-                # class (absent word, retired word, `deprecated` with an outcome,
-                # finished-but-no-outcome, empty outcome).
-                # ⛔ No second spelling of the table lives here: the door owns the five
-                # rows, so this only decides whether the refusal is FATAL. A guard
-                # that pre-checked the shape was removed for that reason — it also
-                # keyed on key PRESENCE, which hard-failed a null-filled template the
-                # door itself admits.
+                # cycles 5-7). This `except` used to swallow it: the run printed a
+                # ⚠, exited 0, and the caller's "what did we decide" answer was EMPTY
+                # — a false PASS on the one record this script exists to file.
+                # Non-`ValueError` failures (a connection that went away) keep the
+                # soft path: a lost write there is recoverable by re-running.
                 print(f"  ✗ decision event {ctx}: {e}")
                 raise
             print(f"  ⚠ decision event {ctx}: {e}")

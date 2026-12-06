@@ -1859,3 +1859,51 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
             f"the re-run did not say which outcome the record holds:\n{said}")
         assert "NOT applied" in said, (
             f"the re-run did not disclose that its request was declined:\n{said}")
+
+
+class TestARefusedDecisionIsNeverASilentNoOp:
+    """A write the door REFUSES must fail the run, not quietly file nothing.
+
+    MEASURED (#15147 review cycles 5-7): `file_decision` wraps its decision write
+    in `except Exception`, so every refusal the write door raises was printed as a
+    `⚠`, followed by `decision_id = None` and a SUCCESSFUL run. The caller then
+    asked "what did we decide" and got nothing, while `graph-scripts/decide.py`
+    exited 0 and even printed `✓ Structure check: 0 issues` — a false PASS on the
+    one record the script exists to file. Two refusal families reach this writer:
+    the state model's (`decision state refused at …`: absent word, `deprecated`
+    with an outcome, finished with no outcome, empty outcome) and the
+    vocabulary's (`status '…' was refused: …`: a bogus, retired or non-string
+    word). A prefix match on the first family's message closed one arm and left
+    the other swallowed — which is why this arm asserts the CLASS: a refusal has
+    to reach the caller as an exception, whatever its message says.
+
+    ⛔ The assertion names NO message text: it asserts the raise, so a future
+    recut of either family's wording cannot make it pass vacuously.
+    """
+
+    def _data(self, status):
+        return {
+            "context": "issue-15147-refusal-is-fatal",
+            "options": {"opt:a": _live("Option A")},
+            "criteria": {}, "findings": {},
+            "decision": {"outcome": "opt:a",
+                         "endedAt": "2026-12-03T17:00:00Z",
+                         "status": status},
+        }
+
+    def test_a_refused_word_raises_instead_of_filing_nothing(self, sdk):
+        decide = _load_decide_script()
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, self._data("bogus"))
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=10) or [])
+                  if e.get("name") == "issue-15147-refusal-is-fatal"]
+        assert events == [], (
+            f"a refused decision left {len(events)} record(s) behind: {events}")
+
+    def test_a_retired_word_raises_too(self, sdk):
+        """The vocabulary family: a word the model has RETIRED is refused by a
+        DIFFERENT code path than the state model, which is the arm the prefix
+        match missed. `outdated` is retired, not merely unknown."""
+        decide = _load_decide_script()
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, self._data("outdated"))
