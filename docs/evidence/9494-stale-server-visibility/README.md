@@ -156,10 +156,13 @@ decision on #8483 rather than taken here.
 
 ## Tests
 
-`tests/test_code_freshness_9494.py` — **45 tests**, **16** of them added by this
-change (8 in the original push; 8 more added by the review rounds, listed in the
-second table below with their own red-before evidence). The counts are measured, not
-remembered: `grep -c '^def test_\|^async def test_' tests/test_code_freshness_9494.py`.
+`tests/test_code_freshness_9494.py` — **48 tests**, **19** of them added by this
+work: 16 by #15440 (8 in the original push; 8 more added by its review rounds, in
+the second table below with their own red-before evidence) and 3 more by #15478,
+which replaced the per-reply `check()` with `code_freshness.stamp()` (third table).
+The count is measured, not remembered:
+`grep -c '^def test_\|^async def test_' tests/test_code_freshness_9494.py` —
+**48** at the head of #15478.
 
 | test | what it reds on |
 |---|---|
@@ -205,6 +208,16 @@ FAILED …::test_the_json_surface_carries_the_stamp_and_its_reason
 The one that passes pre-change is `test_a_stale_refusal_keeps_its_message_and_its_meta_exact`
 — a SCOPE pin (it must keep passing), not a red proof. Said plainly so it is not
 mistaken for coverage of the fix.
+
+**Added by #15478** — the stamp's cadence and its caller isolation. Each one is RED
+on the head that preceded its fix, by mutation rather than by reading (the mutants
+are listed in that PR; the message each test fails with is quoted below):
+
+| test | what it reds on |
+|---|---|
+| `test_the_hot_path_stamp_buys_one_measurement_per_ttl` | `stamp()` measuring per call again — fails with "51 stamps bought 51 measurements", i.e. a file-stat sweep back on the per-call path (and it keeps `check()` exact) |
+| `test_the_stamp_ages_from_the_measurement_start_not_its_finish` | keying the cache on when the sweep FINISHED, which serves content up to `TTL + one sweep` old against a promise of `TTL` (driven by a fake clock, so it cannot flake) |
+| `test_a_published_stamp_is_not_shared_with_the_next_caller` | handing the cached report itself to a caller, on EITHER arm — a mutation on the reuse branch (the ~all-traffic path) or on the `fresh=True` arm each reds it |
 
 ## Residuals, stated rather than absorbed
 
