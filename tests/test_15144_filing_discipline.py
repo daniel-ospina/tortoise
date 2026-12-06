@@ -175,6 +175,22 @@ def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
                              "the battery is not replaceable")[0] is True
     assert stated_opposition("not", "") == (False, frozenset())
 
+    # …and the per-call cache is keyed by the text the decision SEES, so two
+    # different non-string inputs cannot collapse onto one entry (the constant-key
+    # spelling reused the first text's tokens for the second and switched the
+    # decider off — measured).
+    class _Text:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+        def __str__(self) -> str:
+            return self.value
+
+    cache: dict = {}
+    assert stated_opposition(_Text("the battery is replaceable"),
+                             _Text("the battery is not replaceable"),
+                             _seq_cache=cache)[0] is True
+
 
 def test_two_marked_claims_agree_rather_than_contradict(sdk):
     """The OTHER half of the XOR — the case the change is FOR (#15163 P2-5).

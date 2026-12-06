@@ -18,9 +18,10 @@ enforcement bloat, so the proof is the probe and a re-measured rate).
 
 ## 1. The probe, through the door (the issue's own reproduction)
 
-`probe.py` seeds four stored claims that share the probe's vocabulary — one of
-them (`"…was not written to the Postgres record"`) marked negative — then writes
-the issue's probe, then writes a genuine stated opposition.
+`probe.py` seeds four stored claims, two of which share a 4+ character token with
+the probe (the other two are there so the scan is a real one, and neither is a
+candidate) — one of the two (`"…was not written to the Postgres record"`) marked
+negative — then writes the issue's probe, then writes a genuine stated opposition.
 
 ```bash
 uri="$(uv run python tools/test_lane.py uri)" && eval "$uri"
@@ -32,9 +33,12 @@ runs sharing a namespace scan each other's seeds and the second run's counts
 describe a different population. Both legs below ran on a namespace of their own
 (`rows_scanned=4` in both).
 
-**Before** (`8af6e1845c` — the base this branch forked from, a tree that predates
-the fix. ⛔ Name the sha, never `HEAD~N`: the offset moves with every commit added
-here, and after merge `HEAD~1` on `main` is an unrelated commit):
+**Before** (`8af6e1845c` — the base `#15453` forked from: a tree that predates the
+fix. ⛔ Cite the sha, never `HEAD~N` — the offset moves with every commit added
+here, and after merge `HEAD~1` on `main` is an unrelated commit. `8af6e1845c` is
+not THIS branch's fork point: this branch sits on `origin/main` and carries the
+review commits, so `git merge-base HEAD origin/main` is later — the sha is named
+because it is the last convenient pre-fix tree, not because it is an ancestor):
 
 ```text
 namespace=before-…  rows_scanned=4

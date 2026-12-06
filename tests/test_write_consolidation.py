@@ -398,6 +398,48 @@ class TestNudges:
         rels = [n["suggested_relation"] for n in r["nudges"]]
         assert "mitigate" in rels, f"operator candidate not nudged: {rels}"
 
+    def test_a_mitigation_anchor_survives_the_candidate_window(self, sdk):
+        """`#15452` — the anchor is the ONLY row that names an operator to use.
+
+        `supports` carries anchors AND shared-term candidates and they share one
+        `[:limit]` window, so higher-overlap candidates evicted the anchor (measured
+        at the pre-fix base: an anchor scoring 1 against three candidates scoring 3
+        vanished from `stored.supports` and from `nudges`). Reverting EITHER the
+        partition in `_connection_report` OR the anchor-first sort in `_nudges_from`
+        reds this — both were measured green-with-127-passed before this row existed.
+        """
+        a = _make_point(sdk, content="widgets are reliable")
+        b = _make_point(sdk, content="widgets break often")
+        sdk._create_operator("IMPL", a["id"], [b["id"]], label="anchor roadmap")
+        for i in range(3):
+            _make_point(sdk, content=f"widget roadmap detail line number {i}")
+        r = sdk.create_entity("object", "widget roadmap detail", objectKind="plan")
+        relations = [row["relation"]
+                     for row in r["connections"]["stored"]["supports"]]
+        assert "mitigate" in relations, (
+            f"the mitigation anchor was evicted by higher-overlap candidates: {relations}")
+
+        # …and the `nudges` VIEW must not re-sort it away. `supports` is already
+        # truncated to `limit`, so the view's own sort only bites once anchors and
+        # the contradiction rows compete for the same short window — asserted on the
+        # view directly, with ids chosen so an id-only sort puts the anchor last.
+        out = TortoiseSDK._nudges_from({"stored": {
+            "supports": [
+                {"candidate": "zz-anchor", "relation": "mitigate",
+                 "score": 1, "reason": "an operator to mitigate through"},
+                {"candidate": "aa-impl", "relation": "IMPL",
+                 "score": 9, "reason": "shared term"},
+            ],
+            "contradicts": [
+                {"candidate": "bb-nand", "relation": "NAND",
+                 "score": 8, "reason": "stated opposition"},
+                {"candidate": "cc-nand", "relation": "NAND",
+                 "score": 7, "reason": "stated opposition"},
+            ],
+        }}, limit=2)
+        assert out[0]["suggested_relation"] == "mitigate", (
+            f"the anchor must survive the `nudges` window: {out}")
+
     def test_nudges_cap_at_three_and_exclude_self(self, sdk):
         for i in range(6):
             _make_point(sdk, content=f"widget roadmap item number {i}")
