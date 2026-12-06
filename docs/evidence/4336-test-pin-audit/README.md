@@ -45,7 +45,7 @@ formatting.
 | `canonical: true` frontmatter | **NO** — zero files | `rg -l '^canonical:\s*true' --glob '*.md'` → no matches |
 | `CODEOWNERS` | **NO** | neither `.github/CODEOWNERS` nor `CODEOWNERS` exists |
 | a named manifest gating the tool roster | **YES** | `config/surface-manifest.yml` + `tools/surface-guard.py` + `tools/surface_manifest.py check` — but see the caveat below |
-| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md`, **7** over the MCP/SDK roster docs, **7** over the client-contract documents (`client/README.md` + `docs/client-server-split.md`, one of them a BEHAVIOUR row) and **3** over the machine-consumed deploy contracts (`requirements.txt` + the two `.github/scripts/fly-*` ledgers) — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
+| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md`, **7** over the MCP/SDK roster docs, **2** over `client/README.md` and **3** over the machine-consumed deploy contracts (`requirements.txt` + the two `.github/scripts/fly-*` ledgers) — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
 
 **So the owner's premise holds only in its weakest form.** The canonical set is protected today by
 *scattered content pins* — exactly the instrument `#4336` says is wrong: the pin freezes text, goes
@@ -146,9 +146,9 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 | verdict | rows | what it means for the deletion lane |
 |---|---:|---|
-| **PIN** | **194** | delete — no owner permission is required to change this artifact |
-| **CANONICAL** | **38** | **keep** — the test is not the gate; gate the PERMISSION |
-| **UNCERTAIN** | **9** | do not touch — the specific question that would settle each row is named |
+| **PIN** | **190** | delete — no owner permission is required to change this artifact |
+| **CANONICAL** | **34** | **keep** — the test is not the gate; gate the PERMISSION |
+| **UNCERTAIN** | **17** | do not touch — the specific question that would settle each row is named |
 | **BEHAVIOUR** | **6** | scanner false positive — grades the product, not a doc |
 | **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
 
@@ -157,7 +157,7 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 
 The deletion work batches well: **`tests/test_s3_prior_ablation.py` carries 29 PIN rows**, then
 `test_curation_11469.py` 18 and `test_s4_reeemit_tax.py` / `test_ax_write_eval.py` 16 each. The ten
-files carrying the most PIN rows carry 128 of the 194 pins (counted from the `PIN` column, not from
+files carrying the most PIN rows carry 128 of the 190 pins (counted from the `PIN` column, not from
 the largest row counts — `test_bridge_table.py` has many rows and none of them is a pin).
 
 ### `BEHAVIOUR` exists because the scanner cannot read intent
@@ -175,20 +175,26 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | canonical member | present? | protected by a test? | protected by a token gate? |
 |---|---|---|---|
 | `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 4 rows** (`test_2350_validity_precision.py` ×3 + the owner-gate sentence in `test_doc_affiliation_frontmatter.py`) | **NO** |
-| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold | **NO** |
+| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold. ⛔ That file is **NOT** covered by this list: OPEN #15355 tabulates it for whole-file deletion while OPEN #15351 rules KEEP for it, and the conflict is unsettled — do not delete it without an owner ruling | **NO** |
 | MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus **1 source-tier row** over `config/surface-manifest.yml` (`test_sdk_surface_declaration.py:548`) | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
-| client-contract documents (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 7 rows across 3 test files** (`test_mcp_bridge.py` 5, `test_client_status_vocabulary.py` 1, `test_ci_selection.py` 1 — all CANONICAL except that last one, which is BEHAVIOUR) | **NO** |
+| client contract (`client/README.md`; NOT `docs/client-server-split.md`) | yes — `client/pyproject.toml:32` ships it | **yes — 2 rows** (`test_mcp_bridge.py:89,92`) | **NO** |
 | machine-consumed deploy contracts (`requirements.txt`, `.github/scripts/fly-managed-secrets.txt`, `.github/scripts/fly-secret-mitigations.txt`) | yes | **yes — 1 row each**: `test_deploy_workflow.py:13259`, `test_health_build_identity_10447.py:447`, `test_fly_secret_drift.py:7746`. CANONICAL because the document is not prose an agent may edit freely: `requirements.txt` is GENERATED from `uv.lock` and the assertion is the pre-merge parity gate for it; the `.github/scripts/fly-*` ledgers are read by `check-fly-secret-drift.py` (an UNDECLARED name blocks later deploys) and by `deploy-hosted.yml`, which filters `ARGS` by the mitigations list | **NO** (the assertions gate the FILE, not the permission to change the deployment) |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
 
-⚠️ The table is the WHOLE canonical set, not a sample: its CANONICAL rows sum to **38**, which is
-exactly the bundle's CANONICAL verdict count, and it covers all **11** artifacts `ROWS.md` marks
-CANONICAL (the client-contract member also names one BEHAVIOUR row, so the table's counts total 39).
-An earlier cut listed 7 members and summed to 31 — it omitted the three deploy contracts above, the
-one omission a deletion lane could act on wrongly, because they read as "not canonical" only by being
+⚠️ The table is the WHOLE canonical set, not a sample: its rows sum to **34**, which is exactly the
+bundle's CANONICAL verdict count, and it covers all **10** artifacts `ROWS.md` marks CANONICAL. An
+earlier cut listed 7 members and summed to 31 — it omitted the three deploy contracts above, the one
+omission a deletion lane could act on wrongly, because they read as "not canonical" only by being
 absent from a table headed "The canonical set as found".
+
+A member is here only on a ground another member does not share. `docs/client-server-split.md` is
+**not** one: it ships nowhere and its only distinguishing property — being cited by
+`tools/ci_selection.py:1291` and `validation/check-license-surface.py` — is shared by 37 rows this
+audit calls PIN, so registration cannot ground CANONICAL without also grounding those. Its four rows
+are therefore **UNCERTAIN**, with that question named, rather than kept on a criterion their sibling
+rows refute.
 
 **The `docs/ONTOLOGY.md` finding, stated plainly.** That file carries its own rule, in the file:
 
@@ -222,7 +228,10 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   even though a live pin on it exists, and this document's claim of fragmentary content-pin coverage
   is a *floor*, not an inventory. The fix (constant folding in `resolve_document`) is a scanner change
   that would add rows needing their own verdicts, so it is out of scope here and tracked on
-  #15400; until it lands the list must not be read as exhaustive.
+  #15400; until it lands the list must not be read as exhaustive. ⛔ And that file is **not** covered
+  by this list in either direction: OPEN #15355 tabulates it for whole-file deletion while OPEN #15351
+  rules KEEP for it, so a lane must not delete it on the strength of either issue without an owner
+  ruling.
 - **A row whose document cannot be resolved is WITHDRAWN, not guessed.** The leaf tie-break used to
   pick the SHORTEST tracked path sharing a basename. Measured on the previous head, that fired on
   **77 doc rows**, and it made `docs/epics/2026-08-24-test-db-migration/research-brief.md` read as the
@@ -241,8 +250,11 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
   prose, no canonical-set member — so no verdict flips *today*, but that is a property of this
   population, not of the instrument. **The deletion lane must therefore re-derive `artifact` from the
   source for any row it acts on**, and treat a bare-basename cell as unverified. Two rows that DID
-  matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md`
-  / `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL** rather than PIN.
+  matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md` (a shipped
+  client contract — `client/pyproject.toml:32`), and are **CANONICAL** rather than PIN. The same
+  assertion also reads `docs/client-server-split.md`, whose own four rows are `126/164/198` plus
+  `test_client_status_vocabulary.py:324` — those are **UNCERTAIN**, not CANONICAL, because the only
+  ground they offer is shared by 37 rows this audit calls PIN.
   `_is_text_read()` now resolves the path expression instead of the whole call (the encoding kwarg was
   treated as a path literal) and the JOIN is tried before any single literal, which corrected 11 rows
   off the root `README.md`. The name-held residual is #15400.

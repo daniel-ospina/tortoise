@@ -19,7 +19,7 @@ Total **256 rows** across **71 files**.
 | `tests/test_ci_selection.py` | 5 | 0 | 0 | 0 | 5 | 0 |
 | `tests/test_evidence_8503_claims.py` | 5 | 0 | 0 | 0 | 0 | 5 |
 | `tests/test_extractor_cost_measure.py` | 5 | 5 | 0 | 0 | 0 | 0 |
-| `tests/test_mcp_bridge.py` | 5 | 0 | 5 | 0 | 0 | 0 |
+| `tests/test_mcp_bridge.py` | 5 | 0 | 2 | 3 | 0 | 0 |
 | `tests/test_state_value_verbatim_10360.py` | 5 | 5 | 0 | 0 | 0 | 0 |
 | `tests/test_window_quality_m2.py` | 5 | 5 | 0 | 0 | 0 | 0 |
 | `tests/test_11739_composed_gate_probe.py` | 4 | 4 | 0 | 0 | 0 | 0 |
@@ -27,7 +27,7 @@ Total **256 rows** across **71 files**.
 | `tests/test_2350_validity_precision.py` | 3 | 0 | 3 | 0 | 0 | 0 |
 | `tests/test_capture_consent.py` | 3 | 3 | 0 | 0 | 0 | 0 |
 | `tests/test_deploy_workflow.py` | 3 | 2 | 1 | 0 | 0 | 0 |
-| `tests/test_pack_registry_gaps.py` | 3 | 3 | 0 | 0 | 0 | 0 |
+| `tests/test_pack_registry_gaps.py` | 3 | 0 | 0 | 3 | 0 | 0 |
 | `tests/test_selfhost.py` | 3 | 3 | 0 | 0 | 0 | 0 |
 | `tests/test_taxonomy.py` | 3 | 3 | 0 | 0 | 0 | 0 |
 | `tests/test_10554_remeasurement_claims.py` | 2 | 0 | 0 | 0 | 0 | 2 |
@@ -54,13 +54,13 @@ Total **256 rows** across **71 files**.
 | `tests/test_ci_check_repair.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_ci_import_closure.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_claim_dense_leg_13732.py` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `tests/test_client_status_vocabulary.py` | 1 | 0 | 1 | 0 | 0 | 0 |
+| `tests/test_client_status_vocabulary.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_cohort_cost_cap.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_consent_key_runbook_10488.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_e1_e2_measurement.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_embedded_durability_claim.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_expansion_fusion_14344.py` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `tests/test_extractor_v2.py` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tests/test_extractor_v2.py` | 1 | 0 | 0 | 1 | 0 | 0 |
 | `tests/test_extractor_v4_failure_policy.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_fly_secret_drift.py` | 1 | 0 | 1 | 0 | 0 | 0 |
 | `tests/test_graph_diagnostics.py` | 1 | 1 | 0 | 0 | 0 | 0 |
