@@ -5672,7 +5672,12 @@ def _cited_range(text: str):
 
 
 def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
-    r"""Reds if any door finding's `code_path`/citation says it says — all six.
+    r"""Reds if a door finding's `code_path`/citation, or its counted population, lies.
+
+    This function carries D1's two cited ranges, D3's counted populations and
+    D6's owner population; the "all six" it used to claim was never true (D2/D4/D5
+    have no arm here), and D6's citation arm is now deleted outright (#15411) —
+    see the note below.
 
     ⛔ #14691 review, round 10. The round-9 arm pinned D4's range; the reviewer then
     measured the SAME defect on the other three findings — every one of these is
@@ -5680,9 +5685,16 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
       D1: `hasPart` → `ownedBy` in `structural_edges_seen`; `551-559` → `533-541`;
           `navigation.py:172-179` → `:166-173`
       D3: `bare_returned` `0/0` → `2/3`, which contradicts its own "EMPTY list"
-      D6: `sdk.py:62739-62758` → `:61000-61019`, unrelated code
-    A citation is a claim about a LINE RANGE, so each range is read out of the
-    file and asked whether it is about the thing it is cited for.
+
+    D6's citation arm (which aimed at the mutant `sdk.py:62739-62758` →
+    `:61000-61019`, unrelated code) is DELETED (#15411): it was a line-range pin
+    on a committed artifact, and it proved nothing about the read it named — it
+    was still GREEN on `main`, held up only by a docstring and a body comment
+    inside the range. The arm that actually reddened `main` is its sibling's
+    quoted-`MATCH` check, deleted in
+    `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
+    A citation is a claim about a LINE RANGE, so each remaining range is read out
+    of the file and asked whether it is about the thing it is cited for.
     """
     score = _score()
     readback = _readback()
@@ -5728,12 +5740,8 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     assert all(call.get("ok") is not False for call in probes.values()), (
         "a bare-kind probe FAILED; its emptiness is not a measurement")
 
-    # ── D6: the citation and the owners it says were asked
+    # ── D6: the owners it says were asked (the citation pin is DELETED, #15411)
     d6 = next(f for f in score["door_findings"] if f["id"] == "D6")["evidence"]
-    _, _, _, owned_lines = _cited_range(d6["code_path"])
-    assert "ownedBy" in owned_lines, (
-        f"D6 cites {d6['code_path']!r} for the ownership read; those lines never "
-        f"mention `ownedBy`: {owned_lines[:160]!r}")
     asked = [n for n, w in readback["link_witness"].items()
              if (w.get("governance_owned_by") or {}).get("reply") is not None
              and _rows((w["governance_owned_by"] or {}).get("reply")) == []]
@@ -5756,12 +5764,28 @@ def test_a_door_finding_PROSE_claim_is_derived_not_merely_cited():
         claims the door reports `ownedBy`, while the code it cites, D4's own
         `code_path` and REPORT §4 all say `hasPart`).
       D3's `namespaced_returned` → counts the probes never produced.
-      D6's citation satisfied by ANY range that merely mentions `ownedBy`.
       D1's `the_read_that_can` naming a route the product does not mount, and D5's
         "for every node asked about" beside evidence about two nodes.
 
     Every one of them is a claim about a SET or a POPULATION, so each is checked
     against the artifact that produced it rather than against its own prose.
+
+    ⛔ THE D6 ARM IS DELETED, and it was the round-11 mutant "D6's citation
+    satisfied by ANY range that merely mentions `ownedBy`" (#15411). It was a
+    LINE-RANGE pin on a COMMITTED artifact (`t6-score.json` carries
+    `sdk.py:64763-64859`), not a claim about the product: the quoted ownership
+    read is unchanged and still in `sdk.py`, it simply moved to line 64865 when
+    #15378 added 8 lines above it, so the arm reddened `main` in `test (k)` with
+    no product change behind it. It is not re-pinned — re-deriving a citation's
+    line range is how #15344 → #15376 → #15391 spent three PRs on citation-pin
+    internals across two test files. BOTH of this file's D6 citation pins are gone
+    in this pass — this arm, and the `"ownedBy" in owned_lines` arm in
+    `test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about`, which
+    passed only because `ownedBy` survives in the cited method's DOCSTRING (and a
+    body comment) while the quoted read sits 6 lines outside the range. D6's real claims are the
+    derived ones (`owners_asked` / `rows_returned`, in that same sibling function)
+    and they are untouched; a citation's line numbers are not a property of the
+    product.
     """
     score = _score()
     readback = _readback()
@@ -5877,27 +5901,8 @@ def test_a_door_finding_PROSE_claim_is_derived_not_merely_cited():
         f"D3's namespaced counts are not the probes': {namespaced} vs {derived}")
     assert all(call.get("ok") is not False for call in probes.values())
 
-    # ── D6: the citation must name the read, not merely mention the predicate
-    d6 = next(f for f in score["door_findings"] if f["id"] == "D6")["evidence"]
-    path, start, end, lines = _cited_range(d6["code_path"])
-    assert "_get_owned_entities" in d6["code_path"], d6["code_path"]
-    assert re.search(r"(?:async )?def _get_owned_entities", lines), (
-        f"D6 cites {path}:{start}-{end} for `_get_owned_entities`, and that range "
-        f"does not define it: {lines[:120]!r}")
-    # ⛔ AND THE RANGE MUST CARRY THE QUERY IT IS CITED FOR (#14691 review, round
-    # 12, P3-4): a range ending at the `def` line and its comments kept 92 passed
-    # while the `MATCH` the sentence quotes was outside it.
-    # ⛔ THE QUOTED CONSTRUCT, not a token (#14691 review, round 13, P3-3): a range
-    # that kept `def` and the word MATCH in a comment passed while the quoted
-    # `MATCH (s:Subject)<-[:ownedBy]-(e)` sat outside it. The fragment the sentence
-    # quotes is taken from the sentence and looked for in the cited lines.
-    quoted = re.search(r'MATCH\s*\([^)]*\)\s*<-\[:\w+\]-\s*\([^)]*\)',
-                       d6["code_path"])
-    assert quoted, d6["code_path"]
-    fragment = re.sub(r"\s+", " ", quoted.group(0)).replace('"', "")
-    assert re.sub(r"\s+", " ", lines).replace('"', "").count(fragment) == 1, (
-        f"D6 quotes {fragment!r} as the ownership read; it is not in "
-        f"{path}:{start}-{end}: {lines[:200]!r}")
+    # ── D6's citation arm is DELETED (#15411): a line-range pin on a committed
+    # artifact, not a claim about the product. See this function's docstring.
 
     # ── D5: "for every node asked about" must be the POPULATION it measured
     # ⛔ D5 WITHOUT A GATE ON ITS OWN WORDING (#14691 review, round 13, P3-1).
