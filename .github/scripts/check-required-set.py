@@ -449,6 +449,105 @@ _PR_IS_NOT_PULL_REQUEST = re.compile(
 _PR_IS_PULL_REQUEST = re.compile(
     r"github\.event_name\s*==\s*['\"]pull_request(?:_target)?['\"]")
 
+#: #15408's fork-PR skip guard, which carries `!= 'pull_request'` and so matches
+#: `_PR_IS_NOT_PULL_REQUEST` — but the negation is NOT what it means. Its second arm
+#: is a POSITIVE PR test (`head.repo.full_name == github.repository`), and every ref
+#: this guard is evaluated against is this repository: a member PR head, and a
+#: `mergify/merge-queue/<sha>` ref whose head repo is this repo by construction. A
+#: job gated by it therefore DOES report on the queue branch and on the PR head, so
+#: classifying it push-only is a false RED — measured as five deadlock violations on
+#: a healthy tree the moment #15408 guarded the five required jobs.
+#:
+#: Matched on BOTH arms and in this order, so the fail-closed direction is intact:
+#: `github.event_name != 'pull_request'` ALONE still classifies push-only, which is
+#: the property `_gated_off_pr_refs`' docstring says the classifier exists to keep.
+_FORK_GUARD = re.compile(
+    r"github\.event_name\s*!=\s*['\"]pull_request['\"]\s*\|\|\s*"
+    r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository")
+
+
+def _guard_position(condition: str) -> tuple[str, str]:
+    """Where does #15408's fork guard sit, and what is the predicate WITHOUT it?
+
+    Returns `(position, remainder)`:
+
+    * `only` — the guard IS the whole `if:`; the job runs on everything.
+    * `or` — a `||` operand. The guard admits every member PR by itself, so the other
+      operand can only widen the predicate: still producible.
+    * `negated` — `!(guard)`, which runs on the FORK PRs ONLY: the inverse of the guard.
+    * `and` — a `&&` conjunct (or any other embedding). The guard can only SUBTRACT the fork
+      PRs, so producibility is decided by the remainder, which the caller classifies again.
+
+    This is what stops a bare `search` from certifying `github.event_name == 'push' &&
+    (guard)` as reachable on a PR: a false GREEN in the direction these checks must never
+    fail in (a real deadlock reported as producible).
+    """
+    text = _unwrap_parens(re.sub(r"\s+", " ", condition).strip())
+    pattern = _FORK_GUARD.pattern
+    if _FORK_GUARD.fullmatch(text):
+        return "only", ""
+    # `[(\s]*` rather than one optional paren: `!((guard))` is the same predicate as `!(guard)`
+    # and must classify the same way.
+    if re.search(r"!\s*[(\s]*" + pattern, text):
+        return "negated", ""
+    # `||` is honoured only when the guard is a TOP-LEVEL operand of it. A bare regex search
+    # also matched a guard nested in a group under a push-only conjunct
+    # (`event_name == 'push' && ((guard) || needs.x)`), calling that predicate producible — a
+    # false GREEN in the direction this file must never fail in, and the mirror of the bug the
+    # depth-aware unwrap above fixed.
+    # The `||` OPERATOR's depth is what matters, not the guard's: the guard may sit in its own
+    # harmless wrapper (`(guard) || x`), while a `||` one level down is a different predicate
+    # (`push && ((guard) || x)` must stay push-only).
+    for joined, operator_at in (
+        (r"\|\|\s*[\(\s]*" + pattern, lambda m: m.start()),
+        (pattern + r"[\s)]*\|\|", lambda m: m.end() - 2),
+    ):
+        match = re.search(joined, text)
+        if match and _depth_at(text, operator_at(match)) == 0:
+            return "or", ""
+    # Any other position: substitute a NEUTRAL operand for EVERY occurrence of the guard and let
+    # the ordinary classifiers grade what is left. `true` is the honest substitution — the guard
+    # only subtracts fork PRs, so the remainder is the gate a MEMBER PR still has to meet. The
+    # substitution is a global one, so a predicate carrying the guard twice needs no special case
+    # (a single strip would leave the second copy behind and the caller would fall through to
+    # PRODUCIBLE — the fail-open direction). Stripping instead of substituting was what left a
+    # dangling `||`/paren fragment behind (`push && (x || <guard>)`).
+    return "and", re.sub(r"\(*\s*" + pattern + r"\s*\)*", "true", text)
+
+
+def _depth_at(text: str, index: int) -> int:
+    """Paren depth at `index` (0 = top level)."""
+    depth = 0
+    for char in text[:index]:
+        depth += (char == "(") - (char == ")")
+    return depth
+
+
+def _unwrap_parens(text: str) -> str:
+    """Strip parentheses that wrap the WHOLE expression, and only those.
+
+    A depth count, not `startswith("(") and endswith(")")`. Without it, `(X) && (guard)` — the
+    spelling 10 of this repo's guarded jobs use — strips ONE leading and ONE trailing paren and
+    yields `X) && (guard`, which still carries the guard, so `_guard_position` hands back a
+    remainder the `&&` branch then refuses to classify and the predicate falls through as
+    PRODUCIBLE: a real deadlock reported as reachable, the one direction this file must never
+    fail in. `(A) || (B)` is the same trap from the other side.
+    """
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for index, char in enumerate(text):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(text) - 1:
+                    return text  # the first group closes early: this is not one wrapper
+        if depth != 0:
+            return text
+        text = text[1:-1].strip()
+    return text
+
 
 def _is_a_zero_number(text: str) -> bool:
     """A numeric literal that is exactly zero — including exponent forms PyYAML
@@ -525,6 +624,24 @@ def _gated_off_pr_refs(job: dict[str, Any]) -> bool:
     `"pull_request" in condition` test also swallowed the NEGATED form
     (`!= 'pull_request'`), which is just as push-only as `== 'push'`.
 
+    ⛔ ONE EXCEPTION, matched first: #15408's fork guard (`_FORK_GUARD`). It is the
+    one predicate in the tree that carries `!= 'pull_request'` and still reaches a
+    PR ref — because its other arm is `head.repo.full_name == github.repository`,
+    which is true for every ref this guard meets (a member PR head; the
+    `mergify/merge-queue/<sha>` ref). Reading it as push-only reds all five
+    required checks at once, and the exception is narrow on purpose: BOTH arms are
+    required, so a lone `!= 'pull_request'` is still classified push-only.
+
+    And it is matched by CONTEXT, not by `search` alone (`_guard_position`). A bare `search`
+    treats any predicate that CONTAINS the guard as PR-producible, which is a false GREEN in
+    the one direction these checks must never fail in: under `&&` the guard cannot widen
+    anything, so `github.event_name == 'push' && (guard)` can never run on a PR ref. So the
+    guard is honoured as the WHOLE `if:`, as a `||` operand (where it admits every member PR
+    on its own), or as a `&&` conjunct whose REMAINDER is classified by the ordinary rules
+    below; a negated guard (`!(guard)`) is classified push-only. That is the fail-closed
+    direction: a missed exemption costs a false LANDED verdict, while a false exemption means
+    a real deadlock reports as reachable.
+
     LIMIT, stated so it is not over-trusted: the POSITIVE comparisons classified
     here are `== 'push'` and `== '<any other non-PR event>'`. An `if:` we cannot
     classify at all — an arbitrary expression, a `contains()`, a comparison against
@@ -543,6 +660,17 @@ def _gated_off_pr_refs(job: dict[str, Any]) -> bool:
     if _is_literally_off(condition):
         return True  # decidable: the job never runs, so it produces no check
     if not isinstance(condition, str):
+        return False
+    if _FORK_GUARD.search(condition):
+        position, remainder = _guard_position(condition)
+        if position in ("only", "or"):
+            return False  # #15408's guard: `!= 'pull_request'` || THIS repo's PR
+        if position == "negated":
+            return True  # `!(guard)` runs on the FORK PRs only
+        # `&&`: the guard only subtracts fork PRs, so the remainder decides — and it cannot
+        # still carry the guard, so this recurses at most once.
+        if remainder and _FORK_GUARD.search(remainder) is None:
+            return _gated_off_pr_refs({"if": remainder})
         return False
     if _PR_IS_PULL_REQUEST.search(condition):
         return False  # names a PR event positively; it CAN run on a PR ref

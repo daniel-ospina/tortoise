@@ -2152,13 +2152,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4710`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38791` and `_file_human_approval`'s `:38833`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
+    re-measured: `mcp_server.py:4602` is the `# prop named "error"` comment, the prose is at `:4710`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
-    (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
+    (`9b4e18787d153`, +12/−4), then `+34` on the `#15141` fold — re-derived BY CONTENT
+    at each move rather than by adding a constant);
     the two `:Document` docstring lines are `:38791` / `:38833` at this head (they were
     `:38743` / `:38785` at `#15109`'s landing and moved again on the `main` fold — ⛔ these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
@@ -2441,7 +2442,13 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     # cut and its head moved both anchors by one line, so the pair is `:4560` /
     # `:4668`). ⛔ #15348's `_violates_wrap_envelope` docstring then inserted 8 lines
     # above BOTH anchors, moving the pair to `:4568` / `:4676` — re-derived BY
-    # CONTENT at that head, not by adding a constant. Measured, not assumed: reverting
+    # CONTENT at that head, not by adding a constant. ⛔ The pair moved a THIRD time at
+    # `#15141` (merged as `b0c304f4a9d6`), whose landing re-emitted the same comment
+    # block above both anchors; re-derived BY CONTENT at this merged head,
+    # `mcp_server.py:4602` is the `# prop named "error" must not suppress the
+    # onboarding observation.` comment and `tortoise/mcp_server.py:4710` is the
+    # `:Document` retirement prose, which is the same pair §5 of
+    # SUBSTRATE-REBUILD-MAP.md states. Measured, not assumed: reverting
     # ONLY the docstring's `:4668` back
     # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
     # at 64 passed AT THAT HEAD — the exact stale state that commit repairs, green,
@@ -2450,11 +2457,11 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     # measurement is a record of that head, not a runnable recipe at this one; the
     # rows above are now the only copy graded. Both statements occur exactly once in
     # this docstring.
-    ("tortoise/mcp_server.py", 4568,
+    ("tortoise/mcp_server.py", 4602,
      '# prop named "error" must not suppress the onboarding observation.',
-     "`mcp_server.py:4568` is the"),
-    ("tortoise/mcp_server.py", 4676, "D10 retires :Document —",
-     "`tortoise/mcp_server.py:4676`"),
+     "`mcp_server.py:4602` is the"),
+    ("tortoise/mcp_server.py", 4710, "D10 retires :Document —",
+     "`tortoise/mcp_server.py:4710`"),
 )
 
 

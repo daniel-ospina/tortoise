@@ -4564,8 +4564,9 @@ def _declaration_re(indent: int, declaration: str) -> re.Pattern[str]:
     """The regex for `declaration` as a key at the given indent, whose line may carry a comment.
 
     ⛔ Anchored on the KEY and the VALUE, with the tail allowed to be a comment or quoted digits: this
-    repo writes `fetch-depth: 0   # PR base SHA must be present for the diff` (`.github/workflows/
-    ci.yml:89`), so a bare end-of-line anchor would red a correct depth-0 checkout. The indent is what
+    repo writes `fetch-depth: 0   # PR base SHA must be present for the diff` (in `ci.yml`'s
+    `ci.yml:changes` checkout — cited by JOB, because #15408's header comment shifts its line), so a
+    bare end-of-line anchor would red a correct depth-0 checkout. The indent is what
     keeps the match inside the cited step's own `with:` mapping instead of anywhere in the block.
     """
     key, _, value = declaration.partition(":")
@@ -5143,7 +5144,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         )
         # ── The two shapes cycle 3 fixed WITHOUT a control: reverting either left the suite green.
         # (a) `_declaration_re` must accept the values this repo actually writes — a trailing comment
-        # (`ci.yml:89` is `fetch-depth: 0   # PR base SHA …`) and a quoted `'0'`. A stricter match
+        # (the `changes` checkout's is `fetch-depth: 0   # PR base SHA …`) and a quoted `'0'`.
         # reds a correct depth-0 checkout.
         _decl_indent = " " * (len(workflow_lines[_decl_at]) - len(workflow_lines[_decl_at].lstrip()))
         for _decorated in (

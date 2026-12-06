@@ -1523,7 +1523,18 @@ SOURCE_PATTERNS = {
             # on precisely the edit that can neuter it — the #1349/#3332/#3616
             # silent-drop class. The registry it guards is config/, not api-owned,
             # which is why the test is ALSO registered in `core`.
-            "tools/registry_integrity.py"),
+            "tools/registry_integrity.py",
+            # #15138 review (F7): `tools/graph_topology_census.py` is the census the
+            # topology suite grades — its bucket vocabulary, both refusal paths, the
+            # empty-`GRAPH.LIST` refusal and the unreadable-ownership-index refusal are
+            # eight of that suite's pins. `tools/` is in NON_PYTHON_PREFIXES, so a
+            # census-only diff selected NO surface (`surfaces: []`, 108 files) and
+            # `test_15138_graph_topology.py` did not run on precisely the edit that can
+            # neuter it — the #1349/#3332/#3616 silent-drop class, measured with
+            # `--changed-files tools/graph_topology_census.py`. The suite is registered
+            # on `api` AND `core` (its subject is one resolver six readers share), so
+            # this entry is what makes the census half of it bite.
+            "tools/graph_topology_census.py"),
     # eval (#1349): the probe, LongMemEval/mini-BEIR harnesses, threshold
     # tools, benchmark infra, and the backfill script all produce gate
     # evidence — their tests live in the eval surface (config/ci-surfaces.yml).

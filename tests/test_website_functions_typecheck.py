@@ -41,6 +41,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests._fork_guard import without_fork_guard
 from tools.ci_selection import load_manifest, select
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -113,7 +114,9 @@ def test_ci_has_the_job_and_runs_the_project() -> None:
     assert JOB in ci["jobs"], f".github/workflows/ci.yml has no {JOB!r} job"
     job = ci["jobs"][JOB]
     assert job.get("needs") == "changes", job.get("needs")
-    assert job["if"] == f"needs.changes.outputs.{GATE_OUTPUT} == 'true'", job["if"]
+    # #15408: ANDed in, never substituted — the surface gate is compared with the fork guard
+    # stripped (it skips FORK PRs only; a member PR's gate is exactly this one).
+    assert without_fork_guard(job["if"]) == f"needs.changes.outputs.{GATE_OUTPUT} == 'true'", job["if"]
     runs = "\n".join(s.get("run", "") for s in job["steps"])
     assert "npm ci" in runs, f"{JOB} must install from the lockfile"
     assert "tsc -p tsconfig.website-functions.json" in runs, f"{JOB} does not run the project: {runs!r}"
