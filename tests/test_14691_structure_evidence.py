@@ -5779,7 +5779,9 @@ def _query_literals(path: str, name: str) -> str:
     return _cypher_code("\n".join(parts))
 
 
-_TYPE_FILTER = re.compile(r"\[([A-Za-z_]\w*)\s*:\s*([A-Za-z|]+)\]")
+_TYPE_FILTER = re.compile(
+    r"\[\s*(?:[A-Za-z_]\w*\s*)?:\s*"
+    r"([A-Za-z_]\w*(?:\s*\|\s*[A-Za-z_]\w*)*)\s*\]")
 
 
 def _type_filters(text: str) -> set[frozenset[str]]:
@@ -5791,9 +5793,18 @@ def _type_filters(text: str) -> set[frozenset[str]]:
     `[r:IMPL|NAND|hasPart]` to `[rel:…|dependsOn]` left the suite GREEN, so the "only"
     half was graded for one naming convention instead of for the query. Any
     identifier matches now.
+
+    ⛔ AND SPACING IS SPELLING, NOT CONTENT (#15187 review, P3). `[r:IMPL | NAND]` and
+    `[ :IMPL|NAND]` are the same filter with different formatting; a strict regex
+    returned NOTHING for them, so the filter dropped out of the set silently and the
+    arm stayed green as long as one leg still parsed. Measured: widening a RESPACED
+    filter to `[r2:IMPL | NAND | hasPart | dependsOn]` kept the suite green under the
+    strict regex (it matched no filter at all) and reds under this one. Whitespace is
+    optional on both sides of the `:` and the `|`, and the variable name is optional
+    (Cypher does not require one).
     """
-    return {frozenset(preds.split("|"))
-            for _, preds in _TYPE_FILTER.findall(text)}
+    return {frozenset(pred.strip() for pred in preds.split("|"))
+            for preds in _TYPE_FILTER.findall(text)}
 
 
 def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
@@ -5822,13 +5833,14 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     inside the range. The arm that actually reddened `main` is its sibling's
     quoted-`MATCH` check, deleted in
     `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
-    A citation is a claim about a LINE RANGE, so each remaining range is asked
-    whether it is about the thing it is cited for. Its QUERY is DERIVED from the
-    symbol (`_query_literals`) and the free-figure guard's own derivation
-    (`_hop_query_range`), never taken from the committed artifact's ordinal and never
-    read off a docstring (#15187) — the artifact is a
-    FROZEN bundle from a measured head, and pinning a live test to its line numbers
-    is the drift class behind #15187, #15411 and #15412.
+    A citation names a FILE and a range. The FILE is graded here — the citation must
+    still name the module that holds the read, exactly as D4's `code_path` file is —
+    while the ORDINALS are deliberately NOT: they belong to the frozen bundle from a
+    measured head, and pinning a live test to them is the drift class behind #15187,
+    #15411 and #15412. What each claim is ABOUT is graded against the SYMBOL
+    (`_query_literals`) and the free-figure guard's own derivation
+    (`_hop_query_range`), never against a committed ordinal and never against prose
+    (#15187).
     """
     score = _score()
     readback = _readback()
@@ -5869,6 +5881,19 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     assert "-[r]->" in compact and "<-[r]-" in compact, (
         f"D1 says {d1['explore_connections']!r}; `_hop_query`'s literal does not "
         f"merge both directions: {union_lines[:160]!r}")
+    # ⛔ THE CITATION'S FILE IS STILL GRADED — ONLY ITS ORDINALS ARE NOT (#15187
+    # review, P2). Dropping the range read left D1's citation read by NOTHING: it
+    # survived only as interpolation into an assertion message, so re-pointing
+    # `explore_connections` at another module stayed GREEN while this docstring
+    # claimed citations are asked about the thing they name. The file is the part of
+    # the claim that does not rot, so it is asserted, exactly as D4's `code_path`
+    # file is.
+    assert "tortoise/navigation.py" in d1["explore_connections"], (
+        f"D1 cites {d1['explore_connections']!r} for the undirected read, but the "
+        "citation no longer names `tortoise/navigation.py` — the module that holds "
+        "`_hop_query`, the statement this arm derives the claim from")
+    assert (REPO / "tortoise" / "navigation.py").is_file(), (
+        "D1's citation names a file this tree does not have")
     # D1's expand claim is about `search_engine.get_relationships` — the leg
     # `entity_reads`' own docstring names — so the predicates are looked for in THAT
     # function's QUERY. Its body is not read: `mechanism = row[1] or "IMPL"` used to
@@ -5878,6 +5903,15 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
         assert predicate in expand_lines, (
             f"D1's expand claim no longer covers {predicate}: "
             f"{expand_lines[:120]!r}")
+    # …and the citation names the module `entity_reads` routes the claim through, so a
+    # re-point to an unrelated file cannot stay green (the ordinals stay ungraded —
+    # see this function's docstring).
+    assert "tortoise/entity_reads.py" in d1["expand_relationships"], (
+        f"D1 cites {d1['expand_relationships']!r} for the expand read, but the "
+        "citation no longer names `tortoise/entity_reads.py` — the module whose "
+        "`entity_relations` leg is the read this claim is about")
+    assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
+        "D1's expand citation names a file this tree does not have")
 
     # ── D3: the counts must be the probes they name
     d3 = findings["D3"]["evidence"]
