@@ -5728,12 +5728,8 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     assert all(call.get("ok") is not False for call in probes.values()), (
         "a bare-kind probe FAILED; its emptiness is not a measurement")
 
-    # ── D6: the citation and the owners it says were asked
+    # ── D6: the owners it says were asked (the citation pin is DELETED, #15411)
     d6 = next(f for f in score["door_findings"] if f["id"] == "D6")["evidence"]
-    _, _, _, owned_lines = _cited_range(d6["code_path"])
-    assert "ownedBy" in owned_lines, (
-        f"D6 cites {d6['code_path']!r} for the ownership read; those lines never "
-        f"mention `ownedBy`: {owned_lines[:160]!r}")
     asked = [n for n, w in readback["link_witness"].items()
              if (w.get("governance_owned_by") or {}).get("reply") is not None
              and _rows((w["governance_owned_by"] or {}).get("reply")) == []]
@@ -5770,8 +5766,14 @@ def test_a_door_finding_PROSE_claim_is_derived_not_merely_cited():
     #15378 added 8 lines above it, so the arm reddened `main` in `test (k)` with
     no product change behind it. It is not re-pinned — re-deriving a citation's
     line range is how #15344 → #15376 → #15391 spent three PRs on one test's
-    internal model. The doc's claim is covered by the SET/POPULATION arms below;
-    a citation's line numbers are not a property of the product.
+    internal model. BOTH of this file's D6 citation pins are gone in this pass —
+    this arm, and the `"ownedBy" in owned_lines` arm in
+    `test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about`, which
+    passed only because `ownedBy` survives in the cited method's DOCSTRING while
+    the quoted read sits 6 lines outside the range. D6's real claims are the
+    derived ones (`owners_asked` / `rows_returned`, in that same sibling function)
+    and they are untouched; a citation's line numbers are not a property of the
+    product.
     """
     score = _score()
     readback = _readback()
