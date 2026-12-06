@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "exit_code": null,
+  "heartbeat_at": 1796520650,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-cf-15378-1796520650-p1889794-fa0da862",
+  "lease_until": 1796523050,
+  "pid": 1889794,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796520650,
+  "state": "RUNNING",
+  "tag": "cf-15378",
+  "worktree": "/home/cmux/tortoise/.worktrees/cf-15378"
+}
