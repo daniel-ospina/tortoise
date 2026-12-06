@@ -4676,27 +4676,35 @@ def _hop_query_range() -> tuple[int, int]:
     them wrong:
 
       * the `path:start-end` shape is REMOVED before tokenising (`_PROSE_ALLOWED`'s
-        source-line-reference pattern), so the D1 cell's own citation never reached the scan;
-        what does reach it is the bundle's provenance sentence in `## 8. Artifacts`, which
-        states the range in PROSE (`:204-222`, no path prefix) — measured: that sentence is
-        the carrier, and it is the only place that can be one, because the review log's
-        `### 8.x` sections are stripped wholesale before the scan.
+        source-line-reference pattern), so the D1 cell's own citation never reached the
+        scan — and neither does anything else. ⛔ An earlier version of this note said the
+        `## 8. Artifacts` provenance sentence reaches the scan as PROSE (`:204-222`);
+        measured on this tree that claim is FALSE: `grep -c '204-222'` over `REPORT.md`
+        and `VERIFICATION-independent.md` is **0**, and all three `:272-297` occurrences
+        are path-prefixed (below), so NO scanned text carries this term at all.
       * the numbers are FREE unless something derives them. ⛔ MEASURED, AND IT
         CONTRADICTS WHAT THIS PARAGRAPH USED TO CLAIM: stubbing this derivation out of
         `_supported_numbers()` does NOT red `test_no_FIGURE_in_the_two_documents_is_free`
         (1-2 passed), and neither does growing the comment block above `return (` so the
         literal moves to 273-298. The arm is alive (appending `98765 units.` to
         `REPORT.md` reds it with `unsupported ['98765']`), so the greens are about THIS
-        term only: since #15193 the two `:272-297` citations are path-prefixed, and the
+        term only: since #15193 ALL THREE of the `:272-297` occurrences (`REPORT.md` §4
+        and both §8 rows — measured: `grep -c '272-297'` → 3) are path-prefixed, and the
         source-line-reference pattern in `_PROSE_ALLOWED` strips them before tokenising,
         so no scanned figure needs `{271, 296}`. The term is therefore DORMANT — kept
         because it supports the true range if a citation is ever graded verbatim again,
         and because the derive-vs-re-point follow-up on #15187 will consume it — and it
         is recorded as unexercised on that issue rather than silently trusted.
 
-    Stated costs, not hidden: a fabricated count of exactly 204 or 222 would now pass (inherent
-    to one global allow-list), and a start-only drift inside `_CITATION_WIDEN_BOUND` stays green —
-    the same documented tolerance the artifact citations already carry.
+    Stated costs, not hidden: a figure drawn from the same artifact integers is
+    indistinguishable from a supported one (inherent to one global allow-list), so this
+    arm cannot police where a number CAME from; and because the term above is DORMANT,
+    no drift in it is bounded at all today. It bounds the range only once something
+    scanned carries it again. ⛔ The `204`/`222` pair this paragraph used to name is NOT a
+    live cost: measured, `"204"`/`"222"` are absent from `_supported_numbers()` and
+    `grep -c '204-222'` over both documents is **0**, so a fabricated `204` REDS the arm
+    instead of passing it — and the `## 8. Artifacts` provenance sentence an earlier
+    version of this note named as the carrier does not state the range at all.
 
     The convention is the citation's own: from `return (` to the LAST line that emits an
     `edge_to` — i.e. the whole literal, including the reverse UNION branch's `RETURN`.
