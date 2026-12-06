@@ -106,11 +106,10 @@ version: 1
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
 # `durations` row, so the header default applies). ⛔ This change's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive — and at THIS head it adds
-# `tests/test_audit_doc_pins.py` (#4336 Part A) as a pool member, carrying NO `durations` row of
-# its own, so it takes the header default (stated once, in the head-delta paragraph below).
-# `#15316`'s target-gate file `tests/test_15316_migration_targets_declared.py` is `main`'s and appears
-# on both sides of that difference, so it is not part of this delta. The `core` registration of
+# SET DIFFERENCE below, not by a possessive — and at THIS head the difference is EMPTY in BOTH
+# directions: every registration this block names is `main`'s, `tests/test_audit_doc_pins.py`
+# (#4336 Part A) included, since #15399's merge landed it there (`c2d4d6868e8bf`). That file carries
+# NO `durations` row of its own, so the header default applies to it. The `core` registration of
 # `tests/test_15170_record_tenant_count.py` is `main`'s now (`#15198`,
 # `ea5ba926f28a`), so a set difference can no longer name it or the four `#14916` retirements.
 # ⛔ THE
@@ -675,9 +674,9 @@ version: 1
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
 # with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
-# head-delta paragraph above — ⛔ measured on this tree: the FORWARD direction is the ONE `core`
-# member that clause names, and the REVERSE is `[]`; the `tests/test_14924_nand_constraint.py`
-# entry measured just above sits in BOTH pools now, so no set difference can name it. It is neither
+# head-delta paragraph above — ⛔ measured on this tree: BOTH directions are `[]`, because `#15198`
+# (`ea5ba926f28a`) and #15399's merge (`c2d4d6868e8bf`) each landed their row on `main`, which is why
+# the `tests/test_14924_nand_constraint.py` entry measured just above can no longer be named. It is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor the ONE `core` registration the
 # pre-`#15198` heads of this branch carried — TRUE there, FALSE here, the same rot in the other
