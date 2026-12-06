@@ -455,7 +455,7 @@ def _declared_stage_slot(pipeline_key, stage_id) -> str | None:
         # ⛔ THE LOOKUP ASKS THE WRITER'S PREDICATE, NOT BYTE EQUALITY (#15215). A
         # stored `core:WorkItem` (or `WorkItem`, or `workitem`) IS the connector
         # pipeline to `apply_stage_fold`, which guards with `_same_kind`
-        # (`pipeline.py:1381`) — so a byte-exact `.get(key)` answered `None` for a
+        # (`pipeline.py`'s `apply_stage_fold`) — so a byte-exact `.get(key)` answered `None` for a
         # row the fold had just CLOSED, and the caller's "no opinion" arm silently
         # dropped every transition on it, for ever. That is the same `[0,0,0]`
         # shape this function exists to remove (#13289 F4), one casing over: a
