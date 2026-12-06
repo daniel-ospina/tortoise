@@ -59,6 +59,22 @@ need.
   class alone: a ``ModuleNotFoundError`` (an absent extra), a ``NoneType``
   ``AttributeError``, or a symbol miss in a module that did NOT drift keeps
   reading as the code defect it is.
+* ``mcp_server._disclose_server_code`` → ``_meta.tortoise.server_code`` on every
+  successful tool reply. This door is the HOT one (once per dispatch), so it
+  publishes :func:`stamp` — the same measurement, reused for :data:`STAMP_TTL_S`
+  — rather than :func:`check` per call. See :func:`stamp` for why the cadence is
+  part of the correctness here and not an optimisation.
+
+## Two doors, one measurement, two cadences
+
+:func:`check` is EXACT: it measures when you call it. That is what the pull doors
+want (``tortoise_health``, ``serve_health``, a test asserting a file was noticed)
+and it stays that way. The push door rides every successful MCP reply, where the
+same sweep would be a per-call tax on the whole surface — measured at ~0.55 ms for
+80 tracked modules, against fast-path budgets of 0.5 ms (the telemetry wrapper)
+and 1.5 ms (the wait-bound seam). So a hot path calls :func:`stamp`, which reuses
+a report for :data:`STAMP_TTL_S`; the published value is then at most one second
+old, and the sweep runs at most once a second instead of once a call.
 
 Scope, stated so it is not assumed: the HOSTED app builds its own ``/health``
 dict (``hosted_api``) and does not route through ``monitoring.metrics()``, so that
@@ -98,6 +114,36 @@ _WARNED_CAP = 512
 #: (which moves the stat again) is re-read exactly once.
 _disk: dict[str, tuple[int, int, str | None]] = {}
 _lock = threading.Lock()
+
+#: How long a PUBLISHED stamp may be reused before a hot path re-measures.
+#:
+#: The property this module reports moves at human/git speed — a ``git
+#: checkout``, a rebase, an editor save — so a report one second old is the same
+#: verdict for every purpose a caller has. It is NOT a tuning knob for the
+#: measurement: :func:`check` stays exact and this bound applies only to the
+#: value a hot path REPUBLISHES (:func:`stamp`).
+#:
+#: The bound exists because the naive wiring is measurably wrong. `#9494`
+#: originally called ``check()`` on every successful tool reply; the sweep
+#: (~0.55 ms for 80 tracked modules on a laptop, and the `sys.modules` walk is
+#: about half of it) took two standing fast-path budgets over their limit, both
+#: reproduced on CI:
+#:
+#: * ``tests/test_mcp_telemetry.py::TestOverhead::
+#:   test_instrumentation_cost_is_bounded_relative_to_the_seam`` — the wrapper's
+#:   incremental median, budget **0.5 ms**, measured **1.695 ms**;
+#: * ``tests/test_transport_wait_bound.py::
+#:   test_mcp_wait_bound_fast_path_overhead_is_bounded`` — the seam's, budget
+#:   **1.5 ms**, measured **3.353 ms**.
+#:
+#: Those two guards are the reason this constant exists. Removing the rate limit
+#: is not a simplification; it puts a file-stat sweep on every dispatch.
+STAMP_TTL_S = 1.0
+
+#: ``(monotonic_at, report)`` — the last published stamp. The lock is held for
+#: the read and the write only: ``check()`` takes it itself, so it is never held
+#: ACROSS a measurement.
+_stamp: tuple[float, dict] | None = None
 
 #: How many drifted modules the report LISTS. ``changed`` is sliced to this and
 #: ``hint`` names at most this many, so neither the structured field nor the
@@ -432,6 +478,50 @@ def check() -> dict:
     }
 
 
+def _copy_report(report: dict) -> dict:
+    """A caller-private copy of a report.
+
+    A reused report is handed to many replies (and to whatever a transport does
+    with ``_meta``), so it must not be the object a previous caller could still
+    hold: one caller appending to ``changed`` would poison every reply for the
+    rest of the TTL. Cheap by construction — ``changed`` is capped at
+    ``_MAX_LISTED`` rows.
+    """
+    return {**report, "changed": [dict(row) for row in report["changed"]]}
+
+
+def stamp(*, fresh: bool = False) -> dict:
+    """The measurement a HOT PATH publishes: :func:`check`, reused for ``STAMP_TTL_S``.
+
+    Same dict shape as :func:`check` — one stamp, one vocabulary — but at most
+    one measurement per ``STAMP_TTL_S``. The trade this accepts, stated rather
+    than left implicit: within the TTL a hot path may report the state as it was
+    up to one second ago. That is invisible for the property being reported (a
+    module file changes on disk when a human or git touches the tree, not
+    between two adjacent tool calls) and it is what keeps the sweep off the
+    per-call path (see ``STAMP_TTL_S`` for the two budgets that made this
+    necessary).
+
+    ``fresh=True`` measures now and refreshes the cache — for a caller that must
+    not serve a reused verdict, and for tests that need the cadence itself to be
+    the only variable.
+
+    The FIRST call after boot/import pays the measurement; every call inside the
+    next ``STAMP_TTL_S`` is a copy of a dict.
+    """
+    global _stamp
+    if not fresh:
+        now = time.monotonic()
+        with _lock:
+            cached = _stamp
+        if cached is not None and now - cached[0] < STAMP_TTL_S:
+            return _copy_report(cached[1])
+    report = check()
+    with _lock:
+        _stamp = (time.monotonic(), report)
+    return _copy_report(report)
+
+
 def _named_module(exc: BaseException) -> str | None:
     """The MODULE a symbol-shaped failure names — the hint's provenance.
 
@@ -484,11 +574,12 @@ def staleness_hint(exc: BaseException) -> str | None:
 
 def _reset_for_tests() -> None:
     """Forget the baseline and the warned set (tests only — never a serving path)."""
-    global _baseline_at
+    global _baseline_at, _stamp
     with _lock:
         _baseline.clear()
         _disk.clear()
         _warned.clear()
+        _stamp = None
         _baseline_at = None
 
 

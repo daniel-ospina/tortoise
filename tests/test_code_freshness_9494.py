@@ -179,6 +179,84 @@ def test_a_content_identical_rewrite_is_not_drift_and_re_arms(tmp_path, monkeypa
     assert code_freshness.check()["stale"] is True
 
 
+def test_the_hot_path_stamp_buys_one_measurement_per_ttl(tmp_path, monkeypatch):
+    """The cadence the MCP seam pays for: bounded cost AND bounded staleness.
+
+    ``mcp_server._disclose_server_code`` rides EVERY successful tool reply, so it
+    calls :func:`code_freshness.stamp`, not :func:`check`. Measured on CI, the
+    per-call sweep took two standing fast-path budgets over their limit — the
+    telemetry wrapper's incremental median (budget 0.5 ms, measured 1.695 ms) and
+    the wait-bound seam's (budget 1.5 ms, measured 3.353 ms).
+
+    Asserted as a COUNT of measurements, never a clock reading: how many sweeps N
+    stamps buy is deterministic, while a timing assertion here would measure the
+    host. What must stay true is the trade — one measurement per
+    ``STAMP_TTL_S`` (the cost bound), and a stale process reported no later than
+    one TTL after the files moved (the staleness bound).
+    """
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    measured: list[int] = []
+    real_check = code_freshness.check
+
+    def _counting_check():
+        measured.append(1)
+        return real_check()
+
+    monkeypatch.setattr(code_freshness, "check", _counting_check)
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 3_600.0)
+
+    first = code_freshness.stamp()
+    assert set(first) == set(real_check()), (
+        "the hot-pass stamp must keep `check()`'s shape — one stamp, one "
+        "vocabulary, whichever door serves it")
+    for _ in range(50):
+        assert code_freshness.stamp()["stale"] is False
+    assert len(measured) == 1, (
+        f"51 stamps bought {len(measured)} measurements — the per-call sweep is "
+        "back on the dispatch path")
+
+    # The MEASUREMENT stays exact: `check()` measures now, which is what the
+    # pull doors (`tortoise_health`, `serve_health`) and this file rely on.
+    _rewrite(path)
+    assert len(measured) == 1
+    assert real_check()["stale"] is True
+    # ... while inside its TTL the published stamp is still the earlier verdict,
+    # and past it (or on demand) the drift is reported.
+    assert code_freshness.stamp()["stale"] is False
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 0.0)
+    assert code_freshness.stamp()["stale"] is True
+
+
+def test_a_published_stamp_is_not_shared_with_the_next_caller(tmp_path,
+                                                              monkeypatch):
+    """A reused report must not be the object two replies both hold.
+
+    Inside the TTL one report is handed to many replies, so a caller that
+    appended to ``changed`` (or a transport assembling ``_meta`` in place) would
+    poison every later reply in the window — including the drift rows. Each call
+    therefore gets its own copy, and ``fresh=True`` still re-measures on demand.
+    """
+    module, path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 3_600.0)
+
+    assert code_freshness.stamp()["stale"] is False  # baseline, clean
+    _rewrite(path)
+
+    stale = code_freshness.stamp(fresh=True)  # a caller may demand a measurement
+    assert stale["stale"] is True
+    assert len(stale["changed"]) == 1
+
+    stale["changed"].clear()  # a caller is free to mutate ITS copy
+    stale["stale"] = False
+
+    again = code_freshness.stamp()  # reused report, same TTL window
+    assert again["stale"] is True, "the cached report was mutated by a caller"
+    assert len(again["changed"]) == 1
+
+
 def test_the_startup_graph_is_baselined_at_import_not_at_first_health_call():
     """The design rests on the baseline being taken when the process is young.
 
