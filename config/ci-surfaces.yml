@@ -443,8 +443,8 @@ version: 1
 # carried no registration of its own then), FALSE on every head of this branch before `#15198` landed
 # (those DID carry one), and TRUE HERE AGAIN for a third reason: `#15198` (`ea5ba926f28a`) took the ONE `core` registration this
 # lane then carried (`test_15170_record_tenant_count.py`), so that head's both set differences
-# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds its own `core` members and its own
-# `durations` keys, and it states them once, in THIS HEAD'S DELTA clause above. That is the same rot in the
+# were `[]` (measured). ⛔ NOT THIS HEAD'S: this tree adds ONE `core` member and NO
+# `durations` key, and it states that once, in THIS HEAD'S DELTA clause above. That is the same rot in the
 # other direction, and it is why the reading is re-done per
 # head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference
 # returns, or do not state a delta. ⚠️ An earlier cut named
@@ -783,8 +783,9 @@ version: 1
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and no shared
 # `durations` key differing in VALUE) — ⛔ that is a PAST-TENSE reading and NOT this head's: this
-# tree's delta is the members and `durations` keys its own THIS HEAD'S DELTA clause names above,
-# so neither map is equal to `main`'s here;
+# tree's delta is the ONE `core` member its own THIS HEAD'S DELTA clause names above and NO
+# `durations` key, so `surfaces` is NOT equal to `main`'s here while `durations` IS (measured: equal
+# key for key and value for value at this head);
 # while `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` compare EQUAL key for key and
 # value for value. ⛔ RE-MEASURE, DO NOT CARRY: the per-key parse is the durable FORM (it settles
