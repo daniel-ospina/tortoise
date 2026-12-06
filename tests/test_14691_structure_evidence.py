@@ -5723,30 +5723,34 @@ def _top_level_function(src: str, path: str, name: str) -> ast.AST:
 
 
 def _query_literals(path: str, name: str) -> str:
-    """The QUERY text of `def <name>` in `path`: its string constants, nothing else.
+    """The QUERY text of `def <name>` in `path`: the composed string it BUILDS.
 
-    ⛔ A FUNCTION BODY IS NOT A QUERY (#15187 review, P2/P3-1). Reading the body made
-    three separate claims vacuous, each measured:
+    ⛔ A FUNCTION BODY IS NOT A QUERY (#15187 review, P2/P3-1). Reading every constant
+    in the body left three claims vacuous, each measured:
 
       * `mechanism = row[1] or "IMPL"` (`search_engine.py:6991`) satisfied
         D1-expand's `"IMPL" in expand_lines` AFTER `IMPL` had been deleted from every
-        type filter — a Python fallback standing in for the query, the same
-        prose/code swap this change exists to remove, one layer down. (D4's equality
-        still red; the loop could not fail on its own, so it graded nothing.)
+        type filter, so that loop could not fail on its own — a Python fallback
+        standing in for the query, the same prose/code swap this change exists to
+        remove, one layer down. Same for any other `str` in the body: a decoy
+        `_predicate_names = "IMPL NAND hasPart"` satisfied it too (measured).
       * `//` is Cypher's comment AND Python's floor division, and `://` is inside a
-        URL, so the query-comment cut over a body turns `ratio = a // b` into
-        `ratio = a ` and truncates a quoted URL. Fail-closed, but the helper was
-        documented as cutting "the QUERY's own comments" while being handed Python.
-      * a `#` comment and the docstring are Python prose that no query-bound arm
-        should ever see.
+        URL, so the query-comment cut over a body truncates a live code line.
+      * a `#` comment and every bare string STATEMENT (the docstring, and any stray
+        string anywhere in the body) are Python prose no query-bound arm should see.
+        Excluding only the FIRST statement is not enough: an f-string docstring is a
+        `JoinedStr`, not a `Constant` in first position (#15187 review, P3-2).
 
-    ⛔ THE DOCSTRING IS DROPPED BY NODE, NOT BY A RANGE SCAN (#15187 review, P3-2).
-    `get_relationships`' docstring discusses "the three predicates" and the
-    IMPL/NAND legs; a prose-only edit to it must not satisfy an arm that claims to
-    grade code. Reading `ast.Constant` nodes excludes every comment and the docstring
-    structurally, so the graded text is exactly what the read composes into its
-    statement. `ast` also gives the exact span, so no `def `-prefix scan is involved
-    (the shape that used to mis-find the end of a body holding a column-0 line).
+    ⛔ SO THE QUERY IS THE ONE COMPOSED EXPRESSION, PICKED STRUCTURALLY: the widest
+    string-valued `Assign`/`Return` in the function, measured by total literal length.
+    Every bare string statement is an `ast.Expr` and is therefore never a candidate —
+    the docstring is dropped by NODE KIND, not by position or by a line range, which
+    is also why an f-string docstring cannot sneak in. `_hop_query` returns its
+    statement (14 parts); `get_relationships` builds `template` (~1 KB) and the
+    fallbacks beside it are single short literals, so the query wins by two orders of
+    magnitude. A refactor that stops composing the query as one wide expression reds
+    loudly at the callers (`assert filters` / the arrow check) rather than silently
+    grading less — fail-closed, and the message says to re-derive.
 
     ⛔ #15187, the reason this derives from the SYMBOL rather than a line range: a
     citation is a claim about a range, and a range drifts. The artifact's
@@ -5759,16 +5763,19 @@ def _query_literals(path: str, name: str) -> str:
     """
     src = (REPO / path).read_text()
     fn = _top_level_function(src, path, name)
-    head = fn.body[0] if fn.body else None  # type: ignore[attr-defined]
-    doc = None
-    if (isinstance(head, ast.Expr) and isinstance(head.value, ast.Constant)
-            and isinstance(head.value.value, str)):
-        doc = head.value
-    parts = [node.value for node in ast.walk(fn)
-             if isinstance(node, ast.Constant) and isinstance(node.value, str)
-             and node is not doc]
-    assert parts, (
-        f"`def {name}` in {path} holds no string literal — this arm is decoration")
+    candidates = []
+    for node in ast.walk(fn):
+        value = getattr(node, "value", None)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return)) \
+                and isinstance(value, (ast.Constant, ast.JoinedStr)):
+            parts = [n.value for n in ast.walk(value)
+                     if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            if parts:
+                candidates.append(parts)
+    assert candidates, (
+        f"`def {name}` in {path} composes no string-valued assignment or return — "
+        "the arm has nothing to read, so it is decoration")
+    parts = max(candidates, key=lambda p: sum(len(part) for part in p))
     return _cypher_code("\n".join(parts))
 
 
