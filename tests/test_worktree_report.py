@@ -216,8 +216,11 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     fail, and so does the check — the shape is reproduced, not narrated.
     """
     assert tool(wt, "init").returncode == 0
+    # ⛔ DISTINCT COMMANDS, one per suite: three runs of the SAME verbatim command are a
+    # re-run, which #4157 makes supersede the row it replaces (`superseded_suites`), so they
+    # would not build the numbering gap this case is about.
     for name in ("one", "two", "three"):
-        assert tool(wt, "run", "--cmd", GREEN, "--name", name).returncode == 0
+        assert tool(wt, "run", "--cmd", f"{GREEN}; echo {name}", "--name", name).returncode == 0
 
     # Drop the middle ENTRY but keep its log: exactly what a lost suite leaves behind.
     state = state_of(wt)
@@ -225,7 +228,7 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
     put_state(wt, state)
     assert (wt / dropped["log"]).exists()
 
-    assert tool(wt, "run", "--cmd", GREEN, "--name", "four").returncode == 0
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo four", "--name", "four").returncode == 0
 
     suites = state_of(wt)["suites"]
     numbers = [suite["n"] for suite in suites]
@@ -236,6 +239,41 @@ def test_a_gap_in_the_numbering_does_not_clobber_an_earlier_suite_log(wt: Path) 
 
     check = tool(wt, "check")
     assert check.returncode == 0, check.stdout
+
+
+def test_a_retired_suites_number_is_never_re_minted(wt: Path) -> None:
+    """A number that only a RETIRED row used still owns its log file.
+
+    `_suite_numbers` takes the max across `suites` AND `superseded_suites` for exactly
+    this shape: a state whose highest-numbered row was retired out of `suites` while its
+    log stayed on disk (a hand-repaired state, or one written by a writer that retired
+    last). Numbering from `suites` alone would re-mint that number and overwrite the
+    retired row's log — the #10474 clobber, one list over. The tool's own call order
+    (number first, then retire) already keeps the max above every retired row for states
+    it writes itself, so this case builds the shape directly, which is the one the code
+    claims to cover.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo one", "--name", "one").returncode == 0
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo two", "--name", "two").returncode == 0
+
+    state = state_of(wt)
+    retired = state["suites"].pop()  # the HIGHEST number, retired out of `suites`
+    retired_log = wt / retired["log"]
+    retired_bytes = retired_log.read_bytes()
+    state["superseded_suites"] = [retired]
+    put_state(wt, state)
+
+    assert tool(wt, "run", "--cmd", f"{GREEN}; echo three", "--name", "three").returncode == 0
+
+    suites = state_of(wt)["suites"]
+    numbers = [suite["n"] for suite in suites]
+    assert suites[-1]["n"] > retired["n"], (
+        "the new run re-minted a number a retired row still owns, so its log is "
+        f"overwritten: {numbers} vs retired {retired['n']}")
+    assert len(set(numbers)) == len(numbers), f"duplicate suite number(s): {numbers}"
+    assert retired_log.read_bytes() == retired_bytes, "a retired row's log was overwritten"
+    assert tool(wt, "check").returncode == 0
 
 
 def test_counts_edited_in_the_state_are_refused_by_re_derivation(wt: Path) -> None:
@@ -316,9 +354,16 @@ def test_a_killed_suite_is_superseded_by_a_green_re_run_of_the_same_command(
     captured evidence (measured on tortoise#10452: 3 killed records from a
     predecessor lane, 5 completed re-runs, verdict still INVALID).
 
-    FAIL-ON: drop `_superseded_by_later_run` and this check returns 1 again;
-    the pair below keeps it from becoming "incomplete records are fine now" —
-    a re-run of a DIFFERENT command supersedes nothing."""
+    FAIL-ON: drop `_superseded_by_later_run` and the PRE-FIX arm below returns 1 again;
+    the pair keeps it from becoming "incomplete records are fine now" — a re-run of a
+    DIFFERENT command supersedes nothing.
+
+    ⛔ TWO ARMS, because the writer changed (#4157). A state written by TODAY's writer never
+    carries both rows in `suites` (the re-run MOVES the killed row to `superseded_suites`,
+    which is the first arm), but a state file written by the PRE-#4157 writer still does —
+    files on disk are never migrated — and `check` must keep grading that shape. The second
+    arm builds that shape directly, so the predicate stays pinned rather than passing for a
+    reason it no longer owns."""
     assert tool(wt, "init").returncode == 0
     assert tool(wt, "run", "--cmd", GREEN).returncode == 0
     state = state_of(wt)
@@ -339,6 +384,17 @@ def test_a_killed_suite_is_superseded_by_a_green_re_run_of_the_same_command(
     assert check.returncode == 0, check.stdout
     assert "suite-incomplete" not in check.stdout
     assert "37 passed" in (wt / REPORT_NAME).read_text(encoding="utf-8")
+
+    # ⛔ THE PRE-FIX STATE SHAPE: both rows in `suites` (what an older writer left on disk).
+    legacy = state_of(wt)
+    killed = dict(legacy["suites"][0], n=99, exit=None)
+    legacy["suites"].insert(0, killed)
+    put_state(wt, legacy)
+    legacy_check = tool(wt, "check")
+    assert legacy_check.returncode == 0, (
+        "a state written before #4157 still holds the killed row AND its later completed "
+        f"re-run in `suites`; `check` must grade it (measured, real tool): {legacy_check.stdout}")
+    assert "suite-incomplete" not in legacy_check.stdout
 
 
 def test_a_corrupt_state_is_reported_not_silently_trusted(wt: Path) -> None:
@@ -466,6 +522,15 @@ def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path)
     The pair: the same report is INVALID while the bad row is UNSUPERSEDED, and valid
     once a later run of the same command completes — the log corruption is unchanged
     in both halves, so the only variable is the supersede.
+
+    ⛔ TWO ARMS, because the writer changed (#4157). A state written by TODAY's writer
+    never holds both rows in `suites` (the re-run MOVES the stale row into
+    `superseded_suites`, where `check` no longer grades it — the last arm below), but a
+    state file written by the PRE-#4157 writer does, and files on disk are never
+    migrated. Without the pre-fix arm the `suite-log-hash-mismatch` skip at the
+    `_superseded_by_later_run` site is unpinned: measured, deleting it leaves this whole
+    file green, and the lanes it repairs (a stale hash from the pre-
+    `_kill_process_group` writer) go back to a permanent INVALID.
     """
     assert tool(wt, "init").returncode == 0
     assert tool(wt, "run", "--cmd", GREEN).returncode == 0
@@ -485,3 +550,104 @@ def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path)
         "re-running the command did not supersede the stale row, so an honest lane "
         f"can never clear its own INVALID: {repaired.stdout}")
     assert "suite-log-hash-mismatch" not in repaired.stdout, repaired.stdout
+
+    # (c) THE PRE-FIX STATE SHAPE: the stale row and its later completed re-run BOTH in
+    # `suites`, which is what an older writer left on disk. `check` must still grade it.
+    legacy = state_of(wt)
+    legacy["suites"] = list(legacy["superseded_suites"]) + legacy["suites"]
+    legacy["superseded_suites"] = []
+    put_state(wt, legacy)
+    legacy_check = tool(wt, "check", "--json")
+    assert legacy_check.returncode in (0, 3), (
+        "a state written before #4157 holds the stale-hash row AND its later completed "
+        f"re-run in `suites`; `check` must grade it: {legacy_check.stdout}")
+    assert "suite-log-hash-mismatch" not in legacy_check.stdout, legacy_check.stdout
+
+
+# ── #4157 (P0): the gate's own printed remedy must CONVERGE ──────────────────
+# The merge gate refuses a report whose evidence finished at or before the merging
+# commit, and its code-4 remedy is "re-run the suites AT THE HEAD through the tool,
+# `run --cmd <the exact command>` for each suite". `run` used to only APPEND, so the
+# pre-head row stayed in `suites`, the gate's per-suite `any()` kept reading it, and the
+# refusal was PERMANENT: measured on tortoise PR #15098 at 8312800794 — `VERDICT=STALE
+# reason=evidence-not-produced-after-the-merging-commit`, `rc=4`, no `ai-review-gate`,
+# one lane consumed per pass. These two cases pin the tool half of that contract.
+
+
+def test_a_rerun_supersedes_the_row_it_replaces_and_keeps_its_log(wt: Path) -> None:
+    """The remedy converges: one CURRENT row per command, the old one kept as audit trail.
+
+    Asserted at the grain the gate reads — `state["suites"]` — because that list IS the
+    current statement of the lane's evidence. A pre-head row left in it is what made the
+    remedy unable to ever converge.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+    first_log = wt / state_of(wt)["suites"][0]["log"]
+
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+
+    state = state_of(wt)
+    assert [suite["n"] for suite in state["suites"]] == [2], (
+        "the re-run must REPLACE the row it re-ran as current evidence, not stack a second "
+        f"one beside it — the merge gate grades every row in `suites`: {state['suites']}")
+    (old,) = state["superseded_suites"]
+    assert (old["n"], old["superseded_by"]) == (1, 2), old
+    assert old["finished_at"], "the audit trail keeps the evidence it recorded"
+    assert first_log.exists(), "retiring a row must never delete the output behind it"
+
+    # The rendered report shows the audit trail, and `check` still verifies the seal.
+    report = (wt / REPORT_NAME).read_text(encoding="utf-8")
+    assert "## Superseded re-runs" in report, report
+    assert tool(wt, "check").returncode == 0
+
+
+def test_a_failing_suite_rerun_green_retires_the_red_row(wt: Path) -> None:
+    """The gate's OTHER non-converging remedy converges too (rc=3, RED).
+
+    `lane-report-gate.sh` refuses with `RED … reason=recorded-suites-did-not-pass` (rc=3)
+    when any row in `suites` records a non-zero exit, and its remedy is again a re-run of
+    the failing command. A red row left in `suites` therefore held the report INVALID after
+    an honest green re-run — the same category-A loop #4157 is about, one arm over — so a
+    re-run must retire a RED row exactly as it retires a killed one.
+
+    The key is still the byte-identical command, so this does not become "any green run
+    clears a red suite": the anti-laundering case above covers the opposite direction.
+    """
+    assert tool(wt, "init").returncode == 0
+    # A command whose exit depends on the TREE, exactly like a real suite: red until the
+    # lane fixes the code, then green — run twice with no edit to the command itself.
+    command = f"test -f {wt / 'fixed'} && {GREEN}"
+    assert tool(wt, "run", "--cmd", command).returncode == 1, "run reports the suite's failure"
+
+    red = tool(wt, "check")
+    assert red.returncode == 3, f"a recorded red suite is not red evidence: {red.stdout}"
+
+    (wt / "fixed").write_text("\n", encoding="utf-8")
+    assert tool(wt, "run", "--cmd", command).returncode == 0
+
+    state = state_of(wt)
+    assert [(suite["n"], suite["exit"]) for suite in state["suites"]] == [(2, 0)], (
+        "the green re-run must REPLACE the red row it re-ran — the gate refuses while any "
+        f"row in `suites` records a non-zero exit: {state['suites']}")
+    (old,) = state["superseded_suites"]
+    assert (old["n"], old["exit"], old["superseded_by"]) == (1, 1, 2), old
+    assert tool(wt, "check").returncode == 0, "the repaired report must now be VALID"
+
+
+def test_a_reused_label_over_a_different_command_does_not_supersede(wt: Path) -> None:
+    """The anti-laundering guard on the KEY: a label is reusable, the command is the action.
+
+    If supersession keyed on `--name` instead, a lane could retire a real pre-head suite by
+    re-running a trivial command under the same label — the exact hole the gate's `any()`
+    arm exists to close, reopened by the fix. A DIFFERENT command supersedes nothing.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", GREEN, "--name", "smoke").returncode == 0
+    assert tool(wt, "run", "--cmd", "printf 'ok\n'", "--name", "smoke").returncode == 0
+
+    state = state_of(wt)
+    assert [suite["n"] for suite in state["suites"]] == [1, 2], (
+        "a different command under a reused label must NOT retire the earlier suite: "
+        f"{state['suites']}")
+    assert state["superseded_suites"] == []

@@ -104,8 +104,10 @@ _LIVE = "tortoise/live.py"
 #: PRESENT tense ("the bullet is `entity_verdict.py:43`"), so the address is head-relative.
 _EV = "tortoise/entity_verdict.py"
 _HB = "tortoise/hosted_backup.py"
+_PROJ_INIT = "tortoise/projection/__init__.py"
+_TEST_INDEXES = "tests/test_indexes.py"
 #: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2763` for
-#: `_index_has_is_operator()` at this head.
+#: `_index_has_is_operator()`.
 _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
 #: `#11609` lane P12's retention record for the ONE door the batch left live (`tortoise_ingest`).
 #: It carried THREE unpinned `file:line` cites and went stale by the commit that wrote it, which is
@@ -326,13 +328,15 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # would have re-staled the cite with nothing red — the exact class this table exists to close,
     # and the reason this branch added rows for `list_knowledge` and the `mcp_server.py` pair. Pinned
     # on the refusal statement the row quotes, re-derived by CONTENT at this head.
-    # ⛔ RE-DERIVED AGAIN at #15326: the merges landing between the base that row was cut on and its
-    # head grew `extractor_v2.py` past it, so the refusal sits at `:6161-6162` and
-    # `test_every_pinned_cite_lands_on_the_content_the_document_quotes` redded on EVERY head until
-    # the document above and this row were re-pointed TOGETHER (re-pointing either alone reds the
-    # other arm — the token is what the uniqueness arm matches). Re-derived BY CONTENT
-    # (`grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py` -> 6161), never by
-    # adding an offset.
+    # ⛔ AND IT MOVED AGAIN at `#14691`'s CUMULATIVE net insertions (`74cd504f68`), `+112` carrying it
+    # `:6049-6050` -> `:6161-6162` — the move this PR exists to record. The five commits,
+    # `fb509ff8dd` (+7), `0b3c359719` (+85), `fc0f7132c8` (+2), `79a5ba8207` (+15), `447389efef` (+3),
+    # each measured against its FIRST PARENT — `9715181c7d` and the merge `03ece9f3bf` each measure
+    # `+0`, because the anchor was already at that height when they landed; naming them would have
+    # been a false provenance record. Re-derived BY CONTENT, never by adding 112:
+    # `grep -n 'if not _carries_value(content, quote):' tortoise/extractor_v2.py`. The document's row
+    # and this token move TOGETHER, so a re-point of one alone reds. Main's own `#15326` note says
+    # the same end state (re-derived, never offset): the refusal sits at `:6161-6162`.
     (_INDEX, "`extractor_v2.py:6161-6162`", "tortoise/extractor_v2.py", 6161,
      "if not _carries_value(content, quote):"),
     # ⛔ These three rows spell their document path LITERALLY, not through a constant — so a
@@ -386,14 +390,26 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `#14560` head (`2683` on `main` → `2732` here, +11 from that PR's `hosted_backup.py` hunk and
     # +38 from the `#14560` review-F5 hold's docblock and prose): an offset-only edit would have
     # carried the cite TWO shifts' worth of staleness while reading as a correction.
-    # ⛔ RE-DERIVED BY CONTENT AGAIN at the `#15352` head: `2732` -> `2763` (+31), and the shift is
-    # three commits, not one — `0225d6ae2a2fd` (+18, to `2750`), `e5a36f6fa36d1` (+3, to `2753`)
-    # and `6fe6f79945f31` (+10, to `2763`). None re-pointed this cite, so the row went red on
-    # `main` and reddened a required `test` leg for every PR (the `#15228` class, a different
-    # root). Measured by `grep -n 'def _index_has_is_operator() -> bool:'
-    # tortoise/hosted_backup.py` — ONE occurrence, so the address is unambiguous; `2732 + 31`
-    # happens to agree, which is exactly why it is not the method used.
+    # ⛔ AND IT MOVED AGAIN as the `#15352` security series landed on `main` (`2732` → `2763`,
+    # `+31`): `0225d6ae2a2f` (+18), `e5a36f6fa36d` (+3), `6fe6f79945f3` (+10), each measured
+    # against its FIRST PARENT and summing to the observed `+31`. Re-derived BY CONTENT, never by
+    # adding 31: `grep -n 'def _index_has_is_operator() -> bool:' tortoise/hosted_backup.py` ->
+    # 2763 (the only `def`; `:2826`/`:2851` are call sites). The document's row and this token
+    # move TOGETHER, so a re-point of one alone reds the other arm.
     (_PLAN_4997, "tortoise/hosted_backup.py:2763", _HB, 2763, "def _index_has_is_operator() -> bool:"),
+    # ⛔ The other two rows of that plan's reader table were re-pointed in the same correction.
+    # ⚠️ NOT because a commit moved those files — `git diff --stat <merge-base> HEAD --
+    # tortoise/projection/__init__.py tests/test_indexes.py` is EMPTY in this PR's window, and no
+    # `#15352` commit touches either (measured 2026-12-05; an earlier revision of this comment
+    # claimed the series "moved" them, which the measurement refutes). The cites were stale from
+    # AUTHORING — `:22445` stopped five lines before the `index_catalogue_has_field(` call it
+    # names, and `95-101` ended mid-comment in a 95-111 function. This file's rule — "every
+    # re-point carries a content pin" — applies to them as well, and the table above is exactly
+    # where they would rot silently otherwise.
+    (_PLAN_4997, "tortoise/projection/__init__.py:22427-22450", _PROJ_INIT, 22427,
+     "# ── Embedded repair: drop stale composite Point indexes (#522) ──"),
+    (_PLAN_4997, "tests/test_indexes.py:95-111", _TEST_INDEXES, 95,
+     "def _range_indexes(proj):"),
     # --- docs/evidence/13083-capability-census/README.md — the PROBE's two `file:line` cites.
     # ⛔ Added 2026-11-23: deleting the census document rewrote `probe_shape_bytes.py`'s docstring,
     # which was one line SHORTER than the rewrite, so both of the README's cites into that file
@@ -443,7 +459,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND IT MOVED AGAIN at `#14919` (`c4578a88f9`): the archive's RESTORE DEPENDENCIES
     # (`INGEST_GRANULARITIES`, `INGEST_PROMOTION_POLICIES`, `_first_non_draft_status`, imported at
     # the top of `mcp_server.py` so the frozen b13-last-door handler still resolves) added eleven
-    # lines above both anchors, so the pair is `:4559`/`:4667`. Re-derived BY CONTENT
+    # lines above both anchors, so the pair became `:4559`/`:4667`. Re-derived BY CONTENT
     # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
     # why THIS row is edited together with the document: the token is what the uniqueness arm
@@ -451,8 +467,11 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND AGAIN at #15326: the merges between that cut and this head moved both anchors by one
     # line, so the pair is `:4560`/`:4668`. Same re-derivation, same rule — document and row
     # re-pointed together, by CONTENT.
-    # ⛔ AND ONCE MORE at `#15348`: THIS PR's own `tortoise/mcp_server.py` change (#15311 review
-    # residuals) added eight lines above both anchors, so the pair is `:4568`/`:4676`. Re-derived
+    # ⛔ AND ONCE MORE at `#15348`: its `tortoise/mcp_server.py` change `9b4e18787d153`
+    # (+12/−4, net `+8`) moved both anchors, so the pair is `:4568`/`:4676`. Both of the last
+    # two moves are `main`'s, not this branch's — this branch changes no `mcp_server.py` line at
+    # all. The `+1` the `#15326` note above records as "the merges between that cut and this
+    # head" is `#15311`'s landing (`f234aa32d3`, `+17/−16`, merged at `8893cfacc4`). Re-derived
     # by CONTENT (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
     # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — and the
     # doc rows in `docs/architecture/SUBSTRATE-REBUILD-MAP.md` are re-pointed in the SAME change,
@@ -592,8 +611,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # line), and neither row was a duplicate of a pair that survived, so both were restored and the
     # count is `main`'s again. What MAY be dropped is a second row for a pair that is already graded;
     # what may not is a row only `main` carried.
-    assert len(_PINS) == 39, (
-        f"_PINS carries {len(_PINS)} rows, not 39 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 41, (
+        f"_PINS carries {len(_PINS)} rows, not 41 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 

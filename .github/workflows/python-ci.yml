@@ -213,7 +213,7 @@ env:
   # full throughput lever — it cannot move the overall gate wall on its own
   # (see the run step's HONEST LIMIT note).
   PYTEST_XDIST_WORKERS: "4"
-
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt  # #15284: the CI pip prefix resolves FRESH from PyPI (pyproject carries floors), so it floated `fastapi`/`opentelemetry-api` into a pair that reds ~10 legs on every tree; this constrains it to the lock for the packages measured to interact. Workflow scope so no job can forget it, and ONE line sitting in place of the blank line that used to separate `env:` from `jobs:` ON PURPOSE — see the file's header, and do not expand it into a block: any added line renumbers every `python-ci.yml:NNNN` citation in the repo.
 jobs:
   changes:
     # #1008/#1021: selection job — always runs, always emits the artifact.
@@ -559,6 +559,15 @@ jobs:
         # are drift-checked; tests/e2e/ is deliberately exempt
         # (welcome-e2e-monitor + legal-e2e + ENV_BROKEN_FILES cover those 17).
         run: python3 tools/ci_selection.py --integrity
+      - name: "pip constraints agree with the lock (#15284)"
+        # `.github/pip-constraints.txt` stops the CI pip prefix from floating `fastapi`/`opentelemetry-api`
+        # into a pair that reds ~10 legs on every tree; it is a CONSUMER of the lock (#494), never a
+        # second source. Fail-closed on a pin mismatch, a non-exact pin, a duplicate, an empty file, or a
+        # workflow that stopped exporting it (pins applying to nothing reads as coverage). Separate step,
+        # NOT chained onto the integrity gate above: that step is pinned to invoke its command EXACTLY, so
+        # a shell operator there would let a real failure report green (#2656/#5373), which
+        # `test_ci_selection.py::test_drift_gate_cannot_skip_the_test_matrix` enforces.
+        run: python3 .github/scripts/pip-constraints-check.py
       - name: "Deployment config STATES both switches (#12926 — why: tools/embed_switch_gate.py)"
         run: python3 tools/embed_switch_gate.py
       - name: "Mergify protection invariants (config guard, #5215)"

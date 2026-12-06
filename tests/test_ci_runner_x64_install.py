@@ -4358,18 +4358,18 @@ _REFUSAL_CITATION_SITES = (".github/workflows/ci.yml", ".github/actionlint.yaml"
 #: Every citation whose target sits AT OR BELOW the insert moved DOWN by 25; the ones above it did
 #: not. Re-derive each from the workflow, never offset the old number by the insert's size.
 _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("python-ci.yml:4838", ("pip install -e '.[test,postgres]'",)),
-    ("python-ci.yml:2957-2964", ("install-cpu-torch", "pip install -e '.[test,embeddings]'")),
-    ("python-ci.yml:4828-4830", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3242", ("cache: pip",)),
+    ("python-ci.yml:4847", ("pip install -e '.[test,postgres]'",)),
+    ("python-ci.yml:2966-2973", ("install-cpu-torch", "pip install -e '.[test,embeddings]'")),
+    ("python-ci.yml:4837-4839", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:3251", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
     # adding it here is what puts a new citation under the pin instead of beside it. Each span is
     # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
     # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2950-2954", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:2995-2997", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3563-3565", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:2959-2963", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
+    ("python-ci.yml:3004-3006", ("actions/cache@v4", "path: ~/.cache/huggingface")),
+    ("python-ci.yml:3572-3574", ("actions/cache@v4", "path: ~/.cache/huggingface")),
 )
 
 #: The citation shape the completeness arm below reads — a line number or a line RANGE.
@@ -4390,7 +4390,7 @@ _WALL_CLOCK_BARE_HANDLE_RE = r"`:\d"
 #: lines since — measured 4071 the week #6744 opened — so no count belongs in this note), which is why
 #: nothing read them. The pin catches drift from ANY insert above the cited step, not from this
 #: branch's.
-_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3635", "python-ci.yml:2268-2273", "python-ci.yml:3624-3631")
+_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3635", "python-ci.yml:2277-2282", "python-ci.yml:3624-3631")
 
 
 def _unregistered_wall_clock_citations(
@@ -5166,7 +5166,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         # the second pointer is registered nothing. Without this branch that shape is GREEN and the
         # completeness arm sees nothing (both pointers sit in a block that names the marker).
         _two_pointers = [
-            "# The required legs CANNOT be routed here: `python-ci.yml:2151` — refused.",
+            "# The required legs CANNOT be routed here: `python-ci.yml:2160` — refused.",
             "# `" + _declaration + "` is the same call; #9075 review r6 P1 made it too. The"
             " `python-ci.yml`'s own checkout step,",
             f"# and `python-ci.yml`'s own note, the one the {_marker} marker names.",
@@ -5244,7 +5244,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         # this control DISCRIMINATE: no single line carries the pointer, so a revert to the per-line
         # scan cannot leave this green.
         _wrapped_pointer = [
-            "# The required legs CANNOT be routed here: `python-ci.yml:2151` — refused.",
+            "# The required legs CANNOT be routed here: `python-ci.yml:2160` — refused.",
             "# See `python-ci.yml`'s own",
             "# checkout step for the same rule.",
         ]

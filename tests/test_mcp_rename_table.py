@@ -37,7 +37,10 @@ import re
 import sys
 from pathlib import Path
 
-from tests._docs_drift_step import EXPECTED_DOCS_DRIFT_STEP
+from tests._docs_drift_step import (
+    EXPECTED_DOCS_DRIFT_STEP,
+    gate_scope_violations,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 GENERATOR = ROOT / "tools" / "mcp_rename_table.py"
@@ -1296,9 +1299,9 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
         "make the check inherit the docs-PR skip it exists to close"
     )
     docs_job = ci["jobs"]["docs"]
-    assert "if" not in docs_job, (
-        "the docs job must be unconditional — a job-level `if` makes the guard skippable"
-    )
+    # The docs job's own `if:` refusal is part of the SHARED scope policy below
+    # (`gate_scope_violations`), so it is no longer restated here: a local copy is the one-edit-reds-
+    # one-shard drift `tests/_docs_drift_step.py` exists to end (#11412).
     required = json.loads((ROOT / "docs" / "ci" / "required-contexts.json").read_text())
     assert "docs" in required["required_contexts"], (
         "the docs job must be a REQUIRED context, or a skipped check blocks nothing"
@@ -1328,28 +1331,12 @@ def test_docs_only_edit_of_the_generated_doc_is_guarded_by_the_docs_job() -> Non
         f"the drift step may carry only {sorted(_allowed_step_keys)}; found "
         f"{_extra_keys}. Any other Actions step key is a silencing vector (#2656)"
     )
-    for scope, label in ((ci, "ci.yml"), (docs_job, "the docs job")):
-        _run_defaults = (scope.get("defaults") or {}).get("run") or {}
-        for key in ("shell", "working-directory"):
-            assert not _run_defaults.get(key), (
-                f"a `defaults.run.{key}` on {label} can swallow the drift check's "
-                "exit code or run it against a stub tree (#2656)"
-            )
-        # Neither of these is a key ON the drift step, so the allow-list above
-        # cannot see them, and each shims `python3` for the whole scope beneath.
-        assert "if" not in scope, (
-            f"an `if:` on {label} can skip the guard entirely — the `docs` job is a "
-            "REQUIRED context and a skipped job never runs the `--check`s (#2656)"
-        )
-        assert not scope.get("env"), (
-            f"an `env:` on {label} can shim PATH for every step beneath it — "
-            "including the drift check (#2656)"
-        )
-        assert "container" not in scope, (
-            f"a `container:` on {label} replaces the image the `--check`s run in; "
-            "with a doctored image they pass vacuously and the drift step's own "
-            "shape stays clean (#2656)"
-        )
+    # The scope-level knobs (`defaults.run`, `if:`, `env:`, `container:`) on the workflow and on the
+    # `docs` job are ONE policy shared with `tests/test_merge_throughput.py`, so it lives in
+    # `tests/_docs_drift_step.py` beside `EXPECTED_DOCS_DRIFT_STEP` for the same #11412 reason: a
+    # policy stated twice reds two shards on the next correct edit.
+    _scope_violations = gate_scope_violations(ci, docs_job)
+    assert not _scope_violations, "\n".join(_scope_violations)
     # A sibling step can install the shim without touching the drift step:
     # appending a directory holding an `exit 0` stub named `python3` to
     # `$GITHUB_PATH` leaves the drift step's own shape pristine. This scan reds

@@ -3656,7 +3656,17 @@ _SAFE_STEP_KEYS = {"name", "run", "id", "timeout-minutes"}
 #: runs at interpreter startup, and `LD_PRELOAD` loads before either — every one of them can exit 0
 #: with the real check never running. So the KEY SET is an allow-list: a new key is a deliberate
 #: edit here, not a silent one. The `changes` job carries no `env:` of its own today.
-_SAFE_WORKFLOW_ENV = frozenset({"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS"})
+_SAFE_WORKFLOW_ENV = frozenset(
+    {"TORTOISE_SECRET_PEPPER", "TORTOISE_FAST_ATEXIT", "PYTEST_XDIST_WORKERS", "PIP_CONSTRAINT"}
+)
+#: The ONE value permitted for an allow-listed key whose value is itself an input to a command this
+#: job runs. `PIP_CONSTRAINT` is the first: pip honours index options inside a constraints file, so a
+#: free value is a way to pull an arbitrary wheel into the interpreter that later runs the gate
+#: (`#15284`, argument in the register above). Pinning the key and leaving the value free is the
+#: mistake this mapping exists to prevent — the pair moves together.
+_SAFE_ENV_VALUES: dict[str, str] = {
+    "PIP_CONSTRAINT": "${{ github.workspace }}/.github/pip-constraints.txt",
+}
 _SAFE_JOB_ENV: dict[str, frozenset[str]] = {}
 
 #: The runner the gate's job AND the required aggregate must stay on. `container:` is refused
@@ -3749,6 +3759,20 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           still no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no exit-code
 #:           swallowing, no early return; `grep -qE 'failure|cancelled'` survives as a
 #:           literal line of code (#9240).
+#:   #15284 — `PIP_CONSTRAINT` is allowed at workflow scope, but ONLY with ONE pinned VALUE
+#:           (`_SAFE_ENV_VALUES`), and that distinction is the whole finding. The key does not hook
+#:           the interpreter by itself — it is read by `pip` alone — but this job RUNS pip
+#:           (`Install pyyaml` → `pip install pyyaml==6.0.2`, python-ci.yml:290-291) on the same
+#:           `python3` that later runs the gate, and pip honours INDEX OPTIONS inside a constraints
+#:           file (`--extra-index-url` via `req_file._handle_option_line`). A free-valued key would
+#:           therefore let a decoy constraint file pull a wheel whose top-level `sitecustomize.py`
+#:           runs at interpreter startup — `python3` exits 0 with the real check never running,
+#:           which is the lever this allow-list closes. So the KEY is admitted and the VALUE is
+#:           pinned: `${{ github.workspace }}/.github/pip-constraints.txt`, nothing else. Step
+#:           scope cannot express the pin (≈20 `pip install` sites across the workflows, and the
+#:           local `install-cpu-torch` action overrides the variable — which is why it now MERGES),
+#:           and the drift gate (`pip-constraints-check.py`) independently refuses any scoped
+#:           override, so the two pins agree.
 #:   #10186 — `changes`: `Emit push matrix (#1472/#6135)` + `Tier-2 duration split (#1473)` — digest-only
 #:           movement, and it is the `env:` block being MOVED, not added or widened. #6897's
 #:           `CI_SHARD_ROUTING` opt-in was at JOB scope; this pin's `_SAFE_JOB_ENV` is empty and names
@@ -3987,6 +4011,15 @@ def ci_ordering_half_violations(workflow: dict) -> list[str]:
                 violations.append(
                     f"`defaults.run.{key}` on {label} ({value!r}) can swallow the gate's exit "
                     "code or run it against a stub tree"
+                )
+        for key, expected in _SAFE_ENV_VALUES.items():
+            env_here = scope.get("env") or {}
+            if key in env_here and env_here[key] != expected:
+                violations.append(
+                    f"`env.{key}` on {label} is {env_here[key]!r}, not the one permitted value "
+                    f"{expected!r} — its value is an input to a `pip install` that runs in this job "
+                    "(`--extra-index-url` is honoured inside a constraints file), so allowing the "
+                    "key with a free value reopens the lever the allow-list closes (#15284)"
                 )
         extra_env = sorted(set(scope.get("env") or {}) - allowed_env)
         if extra_env:
@@ -4229,6 +4262,11 @@ _EXPECTED_MESSAGE = {
     "a step-level `if: false` on the aggregate": "unconditional",
     "an aggregate stripped of the failure sweep": "no longer carry",
     "a silenced gate step hidden behind a decoy": "exactly ONE step",
+    # The VALUE half of the `env:` allow-list, not just its KEY half. `PIP_CONSTRAINT` is
+    # allow-listed at workflow scope, so a decoy path there is invisible to every key test:
+    # pip honours index options inside a constraints file, which pulls an arbitrary wheel into
+    # the very interpreter that later runs the gate.
+    "a decoy `PIP_CONSTRAINT` value": "not the one permitted value",
 }
 
 
@@ -4287,6 +4325,17 @@ def _mutations():
         # Same hook, other keys — the `PATH`-only test could not see any of them.
         "a workflow-level `BASH_ENV` hook": lambda w: w.setdefault("env", {}).__setitem__(
             "BASH_ENV", ".ci-hooks/env.sh"),
+        # ⛔ THE VALUE half, not only the key allow-list (`#15284`). Every case above puts a key
+        # OUTSIDE `_SAFE_WORKFLOW_ENV`, so each one is refused by the key sweep and none of them
+        # can reach `_SAFE_ENV_VALUES`' value arm. `PIP_CONSTRAINT` is allow-listed at workflow
+        # scope, so a decoy path here is the one shape the key sweep cannot object to — and pip
+        # honours `--extra-index-url` inside a constraints file, so it hijacks the interpreter
+        # that later runs the gate while every key check stays green.
+        # The JOB scope needs no separate case: `_SAFE_JOB_ENV` is empty, so the same edit there
+        # is already refused by the key sweep, and a case that reds on the key arm cannot
+        # falsify the value arm.
+        "a decoy `PIP_CONSTRAINT` value": lambda w: w.setdefault("env", {}).__setitem__(
+            "PIP_CONSTRAINT", "/tmp/decoy-constraints.txt"),
         "a workflow-level `PYTHONPATH` hook": lambda w: w.setdefault("env", {}).__setitem__(
             "PYTHONPATH", ".ci-hooks"),
         "a job-level `LD_PRELOAD` hook": lambda w: w["jobs"]["changes"].__setitem__(

@@ -78,9 +78,9 @@ ONE LANE ARM IS DELIBERATELY WIDER HERE, AND IT IS NAMED RATHER THAN CLAIMED
 CLOSED. `lane_declaration()` folds `TORTOISE_TEST_CARVE_OUT` into `False`
 (a URI-less declaration — the same opt-in `_p4_uri_required` demands), while
 the guard's own `lane_expects_live_uri()` reads only `TORTOISE_TEST_EXPECT_URI`.
-So on CI's `test-carve-out` leg (`python-ci.yml:2611` sets the carve-out flag
-and NOT the expectation, and its matcher at `:2818` runs WITHOUT
-`--manifest-only`) the log matcher sees lane `None` and would hold an
+So on CI's `test-carve-out` leg (`python-ci.yml:3456` sets the carve-out flag
+and NOT the expectation, and its skip-guard runs WITHOUT
+`--manifest-only`, `:3752-3754`) the log matcher sees lane `None` and would hold an
 availability skip against the run, where this gate exempts it. That asymmetry
 is deliberate on this side, and it is CREATED here (the guard's derivation and
 that leg's matcher are what pre-exist): epic #1647 P4 records the carve-out
@@ -98,7 +98,7 @@ skips this gate is about, not about whether a skip is a violation:
 
   * a lane that DECLARED itself URI-less gets no verdict at all, because CI runs
     no skip matcher on that lane: the URI-unset `test-d14-hosted-api` leg passes
-    `--manifest-only` (`python-ci.yml:3047-3052`) with its own reason — "this
+    `--manifest-only` (`python-ci.yml:4079-4085`) with its own reason — "this
     lane's skips are the expected state (URI unset), so the docker-calibrated
     skip matchers would false-red every e2e module (24, measured)". The lane
     question is the same `lane_declaration()` the reason arm already uses, so
@@ -243,7 +243,7 @@ _COLLECTION_SKIP_MESSAGE = "collection skipped"
 
 #: Subtrees whose whole-module aborts are NOT this gate's class: they are not
 #: selectable, so no CI skip matcher is ever run against them (#1349 in
-#: `tests/test_uri_requiring_selection.py`; `python-ci.yml:3047-3052` names the
+#: `tests/test_uri_requiring_selection.py`; `python-ci.yml:4079-4085` names the
 #: 24 opt-in e2e gates the matchers would false-red). The PREFIX is only the
 #: fallback spelling: `CollectReport.nodeid` is ROOTDIR-relative, so a run that
 #: moves the rootdir (`--rootdir`, `-c` from another tree, an installed layout)
@@ -347,7 +347,7 @@ def collection_violation(report: pytest.CollectReport) -> str | None:
     policy for the question, so the in-process and CI verdicts cannot drift.
 
     Three SCOPE exemptions run before the verdict — a declared URI-less lane
-    (mirroring CI's `--manifest-only`, `python-ci.yml:3047-3052`), a
+    (mirroring CI's `--manifest-only`, `python-ci.yml:4079-4085`), a
     non-selectable subtree (`tests/e2e/**`), and pytest's `importorskip` shape
     (the optional-extra class that stays a skip in a lane). They are statements
     about which skips this gate is about, not a second verdict; the module
