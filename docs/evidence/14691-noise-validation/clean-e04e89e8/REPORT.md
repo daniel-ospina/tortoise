@@ -250,8 +250,13 @@ So the mechanism is **not new at this head** — it is present, and larger, in e
 orphans (the hold strips the structural references). It is reported here as a measured mechanism, not as a
 cause attributed to any commit — §10.1 explains why no such attribution is available.
 
-Hold integrity is otherwise sound in this run: **0 S4 errors, 0 operator drops** (`held_entity_operators_dropped`
-is 0 on every capture), so the hold removed references and never silently deleted an operator.
+Hold integrity is otherwise sound in this run: **0 S4 errors**, and `held_entity_operators_dropped` is **0 on
+every capture** — the hold removed references and never silently deleted an operator. ⛔ **That counter is not
+a count of all operator loss, and this run did lose operators by a different route:** the same receipt warns
+**10** `operator dropped: src/dst did not resolve to an emitted point/event` lines under the `#10999` rule
+(pass 1 doc-05 **6**, pass 2 doc-05 **4**) — an endpoint that never became a Point or Event. They are warned,
+never silent, so the hold's own integrity claim above stands; they are recorded here because a bare "0 operator
+drops" would read as no operator loss at all. This report does not measure their effect on the five tests.
 
 ## 9. Door findings and gaps (recorded, never worked around)
 
