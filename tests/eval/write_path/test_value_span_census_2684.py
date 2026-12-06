@@ -227,9 +227,9 @@ def _stamp_inputs(point: dict) -> tuple[str, str]:
     write path clamps them.
 
     ⛔ Not the receipt's raw strings. ``extractor_v2`` trims the content to
-    ``_MAX_CONTENT`` (``:11695``) and the quote to ``_MAX_QUOTE`` (``:11763``)
-    BEFORE ``_value_verbatim_span(content, quote, ...)`` is called (``:12025``);
-    only ``_resolve_source_turn`` gets the raw point (``:12000``, deliberately).
+    ``_MAX_CONTENT`` and the quote to ``_MAX_QUOTE`` BEFORE
+    ``_value_verbatim_span(content, quote, ...)`` is called; only
+    ``_resolve_source_turn`` gets the raw point (deliberately).
     A census on the raw strings therefore answers a question production never
     asks: a >``_MAX_QUOTE``-char quote gets an address production cannot stamp.
     Measured over the sealed corpus: 3 of the 217 points carry a
@@ -397,7 +397,7 @@ def test_the_census_stamps_on_the_inputs_production_hands_it():
 
     ``_stamp_inputs`` trims the content to ``_MAX_CONTENT`` and the quote to
     ``_MAX_QUOTE`` because that is what ``extractor_v2`` hands
-    ``_value_verbatim_span`` (``:11695`` / ``:11763`` -> ``:12025``). Measured at
+    ``_value_verbatim_span``. Measured at
     this head: 3 points in the population carry a >``_MAX_QUOTE``-char quote and
     exactly ONE of them is value-bearing AND spanned — ``wp04_aurora_perf``/``raw``
     — and it is the only place the two readings differ, ``(0, 201)`` raw vs

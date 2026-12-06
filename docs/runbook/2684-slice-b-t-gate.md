@@ -263,7 +263,7 @@ corpus that cannot tell the two apart.
 **The one decisive pair is `wp07_bluepeak_followup`/narrative, turn 14**: a
 value-bearing point paired with a strict SUB-quote that carries no value, at quote
 overlap **1.00**. Delete `if _pkg_differ_value_critical(qa, qb): return False`
-(`_pkg_overlap`'s gate) and the overlap gate collapses those two into one slot
+(`_same_fact`'s quote-value guard) and the overlap gate collapses those two into one slot
 — so the guard changes exactly one outcome on this corpus, and that outcome is a
 value-bearing claim losing its own words. ⚠️ The value-bearing-only row is the
 **weaker** reading and its zero is a property of the narrowing, not of the
