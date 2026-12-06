@@ -1200,13 +1200,17 @@ this bundle's probes now drive the private `sdk._capture_session`) →
 
 📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds WAS
 re-derived from the tree at the head it was stamped at, paired with the symbol it names — plus a
-short quote for the `sdk.py` cites. ⛔ NOTHING RE-CHECKS THESE LINE NUMBERS NOW: the sweep that resolved them
-was DELETED 2026-12-06 with the rest of the line-number pins (`AGENTS.md`: a pin on an absolute
-line number measures the artifact about the product). So **the symbol is authoritative and the
-line is a convenience that may be stale**; where a cite could not be pinned without drift it was
-written symbol-only. (`tests/test_7949_capstone_measure.py` still pins the cite each cause string
-carries — a pin on the EMITTER, not on these numbers — and a line number here resolves only when
-a reader greps the symbol at the head they care about.)
+short quote for the `sdk.py` cites. ⛔ THE SWEEP THAT RESOLVED THEM WAS DELETED 2026-12-06, with
+the rest of the line-number pins (`AGENTS.md`: a pin on an absolute line number measures the
+artifact about the product) — and it is NOT replaced by a general check. TWO NARROW LEGS DO STILL
+GRADE SOMETHING HERE, and naming them keeps this box from over-claiming in the other direction:
+`tests/test_7949_capstone_measure.py` pins the cite each cause string carries (a pin on the
+EMITTER, not on these numbers), and `test_the_per_surface_prose_cites_are_the_probe_tables_own_numbers`
+grades the S2.2/S2.3 `extractor_v2.py` spans below against `_EXTRACTOR_SITES` (see the ⚠️ paragraph
+below, above the step table). Every OTHER number here is graded by nothing: **the symbol is authoritative
+and the line is a convenience that may be stale**, and it resolves only when a reader greps the
+symbol at the head they care about. Where a cite could not be pinned without drift it was written
+symbol-only.
 
 ⚠️ **What the sweep could and could not read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
 they_do` resolved a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
