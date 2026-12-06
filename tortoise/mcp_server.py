@@ -7569,10 +7569,15 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
 # true}` here — every row IS a dict, so no real payload can fail it). It does not close the class.
 # The nine `-> Any` container doors (`get`, `get_entity`, `overview`, `graph_overview`,
 # `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`,
-# `review_link_candidates`) derive no output schema under fastmcp 4 and so ship a bare
-# text block for a list return (`tortoise_overview` builds its `{"result": …}` by hand
-# for exactly this reason). Typing them is an ADVERTISED-output-schema change on nine
-# contract doors and owes an owner approval; it is not a tidy-up for this lane.
+# `review_link_candidates`) all derive no output schema under fastmcp 4, but only THREE of
+# them ship a bare text block for a list return — `get`, `get_entity` and
+# `review_link_candidates`. SIX build `{"result": …}` by hand at the container boundary
+# (`_row_section_envelope`: `overview` — which `graph_overview` delegates to —
+# `search_knowledge`, `list_knowledge`, `check_confidence`, `explore_connections`), so
+# they are already correct on the wire and typing them would REPLACE a working
+# hand-built envelope on live contract doors. Typing any of them is an
+# ADVERTISED-output-schema change without an owner approval behind it, so the scope here
+# is stated as three doors, not nine: it is not a tidy-up for this lane.
 def tortoise_get_governance(subject_id: str) -> list[dict]:
     """Every entity joined to a Subject by an ownedBy edge, each with its direction.
 
