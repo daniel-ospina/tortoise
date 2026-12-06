@@ -961,13 +961,20 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 
 # ── the DOOR-LEVEL pin (#15431 review) ────────────────────────────────────
 # Every `graph_storage` assertion above exercises the gate DIRECTLY
-# (`enforce_allowances(...)`). None drove a REST write door into a refusal, so
-# deleting a door's `_check_org_limit_off_loop(org, "points", sdk=sdk)` left
-# the whole suite green: the BYTES allowance — the cap the ruling names as the
-# replacement for the node count — silently stopped binding four write doors
-# while the suite still reported full storage coverage. A cap that can be
-# deleted with every storage assertion green is a cap with no guard, so the
-# guard is the door's own reach to the gate, pinned here.
+# (`enforce_allowances(...)`); none drove a REST write door into a refusal. A
+# STATIC guard did exist for the deletion — `test_no_read_path_can_reach_the_
+# allowance_gate`'s `_GATE_DOORS` census — and it went red when the four calls
+# were removed. But a census is a list, and a diff that deletes the call can
+# delete the four rows in the same commit; nothing then observes the door. The
+# residual is therefore not "no guard" but "no guard a diff cannot edit away",
+# and closing it is a BEHAVIOURAL pin: the door's own reach to the BYTES gate.
+#
+# SCOPE, stated rather than implied: the three doors below are the ones this
+# fixture can drive. The FOURTH restored door, `ingest_graph_bundle`
+# (`POST /v1/graphs/{graph_id}/ingest`, `hosted_api.py:35695`), needs the
+# custom-graph fixture of `tests/test_14919_rest_ingest.py`; it is pinned there
+# and by the census, NOT here — so if that call is ever removed, the census is
+# the only guard standing in front of it.
 #
 # The fixture is imported for its `client` (the authenticated TestClient over a
 # temp DB) — the same pattern `test_graph_write_loop_responsiveness.py` uses.
@@ -986,12 +993,24 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
     The gate is replaced by one that raises the ruled-dimension refusal, so the
     assertion is about the DOOR: a door that never calls the seam answers 200
     (writes through an over-cap tenant), and one that calls it answers 402
-    naming the storage dimension. That is the property four doors lost in
-    #15431 while every test in this file stayed green.
+    naming the storage dimension.
+
+    The stub refuses ONLY for a resource `graph_storage` actually gates
+    (`ALLOWANCE_GATED_RESOURCES` minus its own `resources` set) and delegates
+    every other resource to the real gate — which is UNARMED for them in this
+    fixture, so such a door answers 200 and fails here. Without that
+    delegation a door that asked for `sessions` instead of `points` would pass,
+    i.e. the pin would report green on exactly the class it names: the BYTES
+    allowance silently ceasing to bind this door.
     """
     from tortoise import allowance_gate
 
-    def _over_the_storage_cap(_limits, **_kwargs):
+    real_gate = allowance_gate.enforce_allowances
+    storage_gated = {d.dimension: d for d in DIMENSIONS}["graph_storage"].resources
+
+    def _over_the_storage_cap(limits, **kwargs):
+        if kwargs.get("resource") not in storage_gated:
+            return real_gate(limits, **kwargs)
         raise QuotaExceededError(
             "graph storage at the hard stop: 153 MB measured of a 102 MB "
             "allowance",
