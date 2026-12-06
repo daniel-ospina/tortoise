@@ -85,11 +85,14 @@ CREATE INDEX IF NOT EXISTS object_text_fts_13103
         coalesce(name, '') || ' ' || coalesce(title, '')
         || ' ' || coalesce(canonical_name, '')));
 
--- ── subject: name ∪ canonical_name ─────────────────────────────────────────
+-- ── subject: name ──────────────────────────────────────────────────────────
+-- ⚠️ `subject` has NO `canonical_name` (measured on the real schema: its columns are
+-- `name`, `subject_kind`, `superseded_by`, `superseded_at`). An index whose
+-- expression names a column the table does not have fails the migration rather
+-- than degrading — which is the right failure — but it must be right here.
 CREATE INDEX IF NOT EXISTS subject_text_fts_13103
     ON public.subject
-    USING gin (to_tsvector('simple',
-        coalesce(name, '') || ' ' || coalesce(canonical_name, '')));
+    USING gin (to_tsvector('simple', coalesce(name, '')));
 
 -- ── ANALYZE, and it is LOAD-BEARING rather than tidiness ──────────────────
 --

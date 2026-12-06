@@ -141,7 +141,12 @@ LABEL_SERVED: dict[str, tuple[str, str, str, tuple[str | None, str | None]]] = {
     "subject": (
         "subject",
         "coalesce(t.id, t.node_key)",
-        "coalesce(t.name, '') || ' ' || coalesce(t.canonical_name, '')",
+        # ⚠️ `public.subject` has NO `canonical_name` column (its columns are
+        # `name`, `subject_kind`, `superseded_by`, `superseded_at` — measured on
+        # the real schema). Naming a column the table does not have would make the
+        # statement raise on every `subject` read, so the expression is `name`
+        # alone and the migration's GIN index matches it exactly.
+        "coalesce(t.name, '')",
         (None, None),
     ),
 }
