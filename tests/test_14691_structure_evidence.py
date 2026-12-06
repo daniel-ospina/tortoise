@@ -6158,9 +6158,15 @@ def _first_py_path(citation: str) -> str | None:
 
     ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): a `//`-led URL,
     an absolute path and a `..`-led one are refused here, so the message that says the
-    citation "names no repo-relative `.py` path" is TRUE of what this returns. A URL
-    citation is therefore refused rather than truncated at its scheme — deliberate: these
-    arms grade a cite a reader can follow in the tree. ⛔ AND A HIDDEN DIRECTORY IS STILL
+    citation "names no repo-relative `.py` path" is TRUE of what this returns. A `//`-hosted
+    URL is therefore refused rather than truncated at its HOST — deliberate: these arms
+    grade a cite a reader can follow in the tree. ⛔ A scheme WITHOUT slashes is a
+    DIFFERENT shape and is not defended here: `file:a.py` returns `a.py` and
+    `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme, not refused.
+    A truncation onto a REAL repo path is graded as that path (`file:tortoise/navigation.py`
+    -> `tortoise/navigation.py`, measured, so it names the file it names); anything else
+    fails closed downstream on membership / `is_file()`. A stated residual, not a promise.
+    ⛔ AND A HIDDEN DIRECTORY IS STILL
     REPO-RELATIVE (#15187 review, P3): requiring a WORD as the first path character
     refused `.github/scripts/x.py` and `.husky/x.py` — over-blocks that made the message
     false for them — so a leading `.` is allowed. A `..` SEGMENT is refused wherever it
@@ -6210,7 +6216,9 @@ def _first_py_path(citation: str) -> str | None:
 # over-block that made the arms' message false, and the traversal the contract refuses,
 # could each return without a red. One line per measured SPELLING, and each names the arm
 # that refuses it: a pin two arms can satisfy stays green with either one gone, which is
-# how this block started out.
+# how this block started out. The two SUFFIX guards are pinned at the end, because they
+# carry the `.pyc` / `.py.orig` boundary the docstring above records as measured GREEN,
+# and dropping either was silent over the whole file.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
@@ -6236,6 +6244,12 @@ assert _first_py_path("../a.py and tortoise/b.py") is None, (
     r"a `..` candidate IS the citation's first path — with a `(?!\.\.)` lookahead the "
     r"match skipped it and graded the TRAILING `tortoise/b.py`, which is the substring "
     r"behaviour this helper exists to remove")
+assert _first_py_path("tortoise/navigation.pyc") is None, (
+    r"a COMPILED artifact is not the module — `(?!\w)` is the only guard that refuses "
+    r"it, and the path it would otherwise yield EXISTS")
+assert _first_py_path("tortoise/navigation.py.orig") is None, (
+    r"a BACKUP spelling is not the module — `(?!\.\w)` is the only guard that refuses "
+    r"it (`.py.bak` is the same arm)")
 
 
 def _cypher_values(text: str) -> str:
