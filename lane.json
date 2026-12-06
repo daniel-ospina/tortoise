@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-F2-1796592886-p913404-4176d125",
+  "_sha": "a6a4647cc7c62163f7e8851272bb439e75098942",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/F2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15354-mcp-wrap-envelope-pin"
+    },
+    {
+      "kind": "sha",
+      "value": "b2e52934973ce1bcb7449b55e5081c6a5d18ad0e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.worktrees/F2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 22200,
+  "duration_s": 759,
+  "ended_at": 1796593645,
+  "exit_code": 0,
+  "heartbeat_at": 1796593645,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-F2-1796592886-p913404-4176d125",
+  "lease_until": 1796615845,
+  "pid": 913404,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796592886,
+  "state": "DONE",
+  "tag": "F2",
+  "worktree": "/home/cmux/.worktrees/F2"
+}
