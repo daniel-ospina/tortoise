@@ -185,7 +185,7 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | canonical member | present? | protected by a test? | protected by a token gate? |
 |---|---|---|---|
 | `docs/ONTOLOGY.md` | yes — declares *"Status: LIVE — canonical"* | **yes, 4 rows** (`test_2350_validity_precision.py` ×3 + the owner-gate sentence in `test_doc_affiliation_frontmatter.py`) | **NO** |
-| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold — and that module is one of the 11 PR #15355 deleted on 2026-12-06, so the surviving instance is `tests/test_references_boundary_5213.py:236` (`(_ROOT / "docs/architecture/STORAGE-ARCHITECTURE.md").read_text(…)`, a binding the scanner also cannot fold: that file yields 2 rows, both over `graph-scripts/backfill_references.py`, and none over this document). ⛔ That file is **NOT** covered by this list in either direction, and **nothing authorises deleting it**: #15351 names `docs/architecture/STORAGE-ARCHITECTURE.md` under its own **"Not touched"**, and #15355 — the PR that superseded it, **merged 2026-12-06** — deletes test modules and never that document (it is named in neither its body nor its review comments, and the file is still on `main`). Do not delete it without an owner ruling | **NO** |
+| `docs/architecture/STORAGE-ARCHITECTURE.md` | yes | **0 rows in the census — a scanner gap, not an absent pin.** `tests/test_10191_record_move_doc_pin.py` derives a `## N.` section from that document and asserts the ruling lands in it, but binds the path through a module constant (`ROOT / _STORAGE`), which the scanner cannot fold — and that module is one of the 11 PR #15355 deleted on 2026-12-06. Witnesses that survive on `main` are invisible for a different reason, measured: `tests/test_references_boundary_5213.py:236` reads the document, and `resolve_document` resolves that path fine — what the scanner cannot follow is the slice the asserts grade (`section = doc[start:end]`), a derived name it never binds, so that file yields 2 rows, both over `graph-scripts/backfill_references.py` and none over the document it reads; `tests/test_9397_about_edge_properties.py:1869` is a second such witness, and constant folding (#15400) recovers neither. ⛔ That file is **NOT** covered by this list in either direction, and **nothing authorises deleting it**: #15351 names `docs/architecture/STORAGE-ARCHITECTURE.md` under its own **"Not touched"**, and #15355 — the PR that superseded it, **merged 2026-12-06** — deletes test modules and never that document (it is named in neither its body nor its review comments, and the file is still on `main`). Do not delete it without an owner ruling | **NO** |
 | MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus **1 source-tier row** over `config/surface-manifest.yml` (`test_sdk_surface_declaration.py:548`) | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
@@ -232,17 +232,24 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
 - **A pin the scanner cannot see**: a test that reads a document through a helper defined in another
   module, or through a shell function that `cat`s a tracked file. The STORAGE case below is the
   confirmed instance, so this caveat is not hypothetical.
-- **A path composed from a module-level constant** (`_STORAGE = "docs/…"; (ROOT / _STORAGE).read_text()`)
-  is resolved by neither the literal path nor the name-binding rule, so it produces **no row**. This is
-  not hypothetical and it is not counted above: `tests/test_10191_record_move_doc_pin.py` (38 assert
-  statements over `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`,
-  `docs/INGEST_CONTRACT.md` and two epic docs) reports `0 rows` — and that module is one of the 11
-  PR #15355 deleted, so the witness that survives on `main` is
-  `tests/test_references_boundary_5213.py:236`, which yields 2 rows over
-  `graph-scripts/backfill_references.py` and none over the document it reads. Consequently `STORAGE-ARCHITECTURE.md` has **0 rows** in the census
-  even though a live pin on it exists, and this document's claim of fragmentary content-pin coverage
-  is a *floor*, not an inventory. The fix (constant folding in `resolve_document`) is a scanner change
-  that would add rows needing their own verdicts, so it is out of scope here and tracked on
+- **A pin the scanner cannot follow past a derived name.** Two shapes, both real, and only the first
+  is what #15400's constant folding addresses:
+  - a **module-level constant** — `_STORAGE = "docs/…"; (ROOT / _STORAGE).read_text()`. The
+    measured instance was `tests/test_10191_record_move_doc_pin.py` (38 assert statements over
+    `docs/architecture/STORAGE-ARCHITECTURE.md`, `docs/ONTOLOGY.md`, `docs/INGEST_CONTRACT.md` and two
+    epic docs, `0 rows`), which PR #15355 deleted on 2026-12-06 — so the shape is cited historically;
+  - a **derived name** — the shape that survives on `main` today, and the folding does **not** fix it.
+    `tests/test_references_boundary_5213.py:236` reads
+    `(_ROOT / "docs/architecture/STORAGE-ARCHITECTURE.md").read_text(…)`, which `resolve_document`
+    resolves correctly; the asserts then grade `section = doc[start:end]`, a slice-derived name
+    nothing binds, so that file yields 2 rows, both over `graph-scripts/backfill_references.py` and
+    none over the document it reads. `tests/test_9397_about_edge_properties.py:1869` is a second
+    instance (`section = _flat(_section(…))`).
+
+  So `STORAGE-ARCHITECTURE.md` has **0 rows** in the census while live pins on it exist, and this
+  document's claim of fragmentary content-pin coverage
+  is a *floor*, not an inventory. The fix is a scanner change that would add rows needing their own
+  verdicts, so it is out of scope here and tracked on
   #15400; until it lands the list must not be read as exhaustive. ⛔ And that file is **not** covered
   by this list in either direction, and **nothing authorises deleting it**: #15351 names it under its
   own "Not touched", and #15355 — the PR that superseded it, **merged 2026-12-06** — deletes test

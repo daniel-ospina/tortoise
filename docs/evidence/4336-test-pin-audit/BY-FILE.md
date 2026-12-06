@@ -2,6 +2,14 @@
 
 Total **256 rows** across **71 files**.
 
+⚠️ **A snapshot — not the live population, and this file is the one a deletion lane batches from.**
+The census now live on `main` is **245 rows over 67 files** (re-measured with the generator at
+`origin/main`): the four modules carrying the 9 `ALREADY-AUTHORISED` rows —
+`test_evidence_8503_claims.py` 5, `test_10554_remeasurement_claims.py` 2, `test_memory_md_hygiene.py`
+1, `test_blog_authoring_doc.py` 1 — were deleted whole by PR #15355 on 2026-12-06, and 2 rows left
+`test_ci_selection.py` with the doc-pin cases it removed. Drop those 4 file rows and 2 cells before
+batching: see `README.md` → "Already authorised".
+
 | test file | rows | PIN | CANONICAL | UNCERTAIN | BEHAVIOUR | ALREADY-AUTH |
 |---|---:|---:|---:|---:|---:|---:|
 | `tests/test_s3_prior_ablation.py` | 29 | 29 | 0 | 0 | 0 | 0 |
