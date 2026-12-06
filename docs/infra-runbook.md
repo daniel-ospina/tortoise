@@ -1048,12 +1048,24 @@ team/graph` — carries **no `code`** and no `retry_after`: it is an org policy 
 `detail.code` is what makes that branch decidable; before #14700 **neither `409` carried a code**, so
 the log line (`HTTP 409 retry_after=30s`) named no class — only the header's presence did, implicitly.
 
-⛔ **The MCP tool `tortoise_session_capture` is NOT that surface and does not carry `code` or
-`retry_after`.** It reports a capacity refusal as `status: 429` plus the `message` sentence: its
-`code` field is the NUMERIC JSON-RPC vocabulary (`ERR_QUOTA = -32006`), so there is no field that
-can carry the door's string code without one of the two meanings silently changing (the decision is
-recorded at `tortoise/mcp_server.py`, `tortoise_session_capture`'s error path). An agent on the MCP
-surface branches on the numeric status and the sentence; a typed-field reader is a REST reader.
+**The MCP twin is typed too, under DIFFERENT field names** (#11231). A refusal that carries a
+class publishes **`error_code`** (the STRING class) beside `error` (the sentence) and `status`, and
+a refusal that is **retryable** also publishes `retry_after` — not every classed refusal carries a
+wait: the control-plane `503` has none (nothing to wait for), and a `402` is cleared by upgrading,
+not by waiting. `code` is deliberately NOT the carrier: on the MCP envelope `code` is the NUMERIC
+JSON-RPC vocabulary (`ERR_QUOTA = -32006`), and a door's class is a STRING, so one field cannot hold
+both without one meaning silently changing. `error_code` is the house's existing field for a string
+class (the `503 {error_code, message}` shape) — the two vocabularies stay separate. **Every other
+key the door's `detail` carries is published too**, so read those from the door rather than from
+this paragraph, which cannot enumerate them: an `ingest_rate_limited` 429 carries `scope`/
+`resource`/`used`/`limit`/`unit`/`retry_after`, a `capture_capacity_saturated` 429 carries
+`in_flight`/`limit`/`retry_after` (no `scope`/`resource`/`used`/`unit`), a capture points `402`
+carries `resource`/`used`/`limit`/`estimate`, and the sibling **in-flight `409`** is typed on this
+surface as well (`error_code: "capture_session_in_flight"` + `retry_after: 30`) — the
+RECORDING-DISABLED `409` carries no class, exactly as on REST. The envelope carries no headers, so
+before #11231 the wait was unrecoverable there and the class was lost. A `detail` that carries no
+sentence is rendered as JSON (a mapping or a sequence, including FastAPI's 422 list), never as a
+Python `repr` (`_render_detail` in `tortoise/mcp_server.py`).
 
 A `429` here is a DEFERRAL, not a lost capture **so long as the drain runs**: the record is
 on the client's durable substrate and the drain retries it (the cursor does not advance on a
@@ -4778,7 +4790,7 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:3747-3751` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    `:3795-3799` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader);
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
@@ -4897,7 +4909,7 @@ violation reds here instead of leaving the runbook quoting a sentence no operato
 ⛔ **And the transition must be PERFORMED AND VERIFIED — but it cannot START from `main`, and that is
 the requirement the LANDING satisfies.** While the manifest is
 unparseable (`main`'s duplicate pair) every `deploy-hosted` run dies at exit **2**, and exit 2 has no
-bypass at all (`deploy-hosted.yml:743` gates RC=1 only) — so no release can carry `[env]` to the box
+bypass at all (`deploy-hosted.yml` gates RC=1 only) — so no release can carry `[env]` to the box
 and #13923's steps 2–4 cannot begin. Its own status comment states it: *"Steps 2-4 are
 blocked until the duplicate is removed."* Removing the duplicate is therefore the PRECONDITION of the transition,
 not a substitute for it: follow the manifest's route-(b) block for the four steps (the deploy must be the

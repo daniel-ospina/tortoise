@@ -88,12 +88,17 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from tests._fork_guard import gates_a_mergeable_pr, without_fork_guard  # noqa: E402
+
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 VERSION_FILE = REPO_ROOT / "config" / "wrangler-version"
 VERSION_SOURCE = "config/wrangler-version"
@@ -949,16 +954,33 @@ def test_the_ci_yml_wrangler_wiring_is_exercised_by_an_ungated_job() -> None:
     `ci.yml` carries three of the five consumers and every assertion, and it is
     deliberately absent from the `website`/`dashboard_e2e` gates (a workflow-only
     change would otherwise run two full e2e suites). What makes that safe is
-    this: an UNGATED job installs, verifies and boots from the same wiring, so
-    the lane is executed on every PR that can change it.
+    this: one job with no PATH gate installs, verifies and boots from the same
+    wiring, so the lane is executed on every PR that can change it.
+
+    `legal-e2e` is that job, and it carries #15408's fork guard. The guard is
+    NOT a path gate and must not be read as one: it skips FORK PRs only, so
+    every member PR still exercises the wiring — and a fork PR cannot land a
+    `ci.yml` change without a member branch carrying it. Before the guard existed
+    this assertion was the reason `legal-e2e` was recorded as an exemption from
+    #15408, which left fork code executing on a pool-eligible runner in a
+    REQUIRED job — the gap the issue exists to close, kept open by a pin whose
+    real contract ("no path gate") the guard does not touch. So the guard is
+    stripped here, exactly as the five other pins that grade a different contract
+    on the same `if:` do.
     """
     ci_jobs = _load(WORKFLOWS / "ci.yml")["jobs"]
     verified = {job for job, _step in _steps_named(VERIFY_STEP)} & set(ci_jobs)
     assert verified, f"no job in ci.yml carries {VERIFY_STEP!r} — the probe is wrong"
-    ungated = {job for job in verified if ci_jobs[job].get("if") is None}
+    # ⛔ `gates_a_mergeable_pr`, not a strip-and-truthiness test (#15408 review): the
+    # strip maps a falsy `if:` to `""`, so `if: false` counted as "the ungated job that
+    # exercises the wiring" — a disabled job standing in for the wiring proof.
+    ungated = {
+        job for job in verified if not gates_a_mergeable_pr(ci_jobs[job])
+    }
     assert ungated, (
         "every job carrying the wrangler wiring is gated by `changes`, and ci.yml is in "
-        f"no gate — a ci.yml-only wiring change would run none of them: gated={sorted(verified)}"
+        f"no gate — a ci.yml-only wiring change would run none of them: gated={sorted(verified)},"
+        f" fork-guard-stripped gates={ {job: without_fork_guard(ci_jobs[job].get('if')) for job in sorted(verified)} }"
     )
 
 

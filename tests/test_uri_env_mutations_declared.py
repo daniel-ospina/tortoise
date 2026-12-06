@@ -134,6 +134,17 @@ def _scan_key(path: Path) -> str:
 # one declared regex. The regexes are site-CLASS patterns (robust to line
 # drift); the lane intent is documented per entry.
 DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
+    # #15138: the census's open seam is driven through a FAKE projection
+    # (`monkeypatch.setattr("tortoise.projection.FalkorProjection", _FakeProjection)`),
+    # so the URI is NEVER dialled — it is the INPUT that selects `from_uri` over the
+    # path arm, and the test asserts which kwargs the seam passes (`via="uri"` vs
+    # `via="path"`). DELIBERATE_URI intent: the fake IS the subject, so a real URI
+    # would defeat the assertion rather than exercise anything; `monkeypatch`-scoped,
+    # so no lane state leaks.
+    "test_15138_graph_topology.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"redis://localhost:6379/0"',
+    ],
+
     # #14919: the two TestClient FIXTURES force the embedded lane — the delenv IS the
     # fixture, not a workaround. ⚠️ CORRECTED (#15164 review round 1, P2): an earlier
     # spelling of this entry credited the sites to "two cases assert the route refuses

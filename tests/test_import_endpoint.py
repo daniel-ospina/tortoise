@@ -703,6 +703,28 @@ class TestImportCaps:
 
 
 class TestImportValidationFailClosed:
+    def test_import_id_shaped_graph_name_is_a_409_row_defect(self, sb_client, as_user):
+        """A control-plane row whose `graph_name` is an ID answers 409, not a 500 (#15138 round 17, P3).
+
+        ⛔ The arm existed with no reader: the sweep's `org_graph_name` refusal was pinned as a CLASS,
+        but nothing drove `import_org` through it, so flipping the handler's `status_code=409` to 500
+        left 420 tests green. An unclassified 500 tells the operator "retry"; 409 tells them the row
+        is defective and nothing was imported — which is what the message says and what they need.
+        """
+        tc, fake, _db_path = sb_client
+        gid = "g_311d79c684de4d0e8953d189ed"
+        _seed_team(fake)
+        # ⛔ MUTATE the seeded row, do not re-seed: `FakeControlPlane.seed` EXTENDS the table, so a
+        # second row with the same id leaves the healthy one first and the resolver reads it.
+        fake.tables["organizations"][0]["graph_name"] = gid
+        as_user()
+        key = os.urandom(32)
+        artifact = _build_artifact(_build_payload(), key)
+        r = _post_import(tc, artifact, key)
+        assert r.status_code == 409, r.text
+        assert "organizations.graph_name" in r.json()["detail"]
+        assert "nothing was imported" in r.json()["detail"]
+
     def test_import_tampered_blob_422(self, sb_client, as_user, capture_audit):
         """A corrupted blob whose clear header was NOT rewritten is rejected by
         the sha256 integrity gate — pre-decrypt, pre-restore (#3545).

@@ -665,9 +665,15 @@ def _used_memory(proj) -> int | None:
 
     ⛔ It is an INSTANCE-WIDE reading, so the delta carries whatever else the
     instance did in the window (a tenant write, a peer sweep). That is the
-    measurement's residual, stated rather than corrected away: a per-graph memory
-    figure does not exist on FalkorDB, and inventing one from the name or the node
-    count would be the same false-negative the create-probe produces.
+    measurement's residual, stated rather than corrected away, and inventing a
+    figure from the name or the node count would be the same false-negative the
+    create-probe produces. ⛔ A per-graph figure DOES exist and this sentence used
+    to deny it: `GRAPH.MEMORY USAGE <graph> SAMPLES <n>`, wrapped by
+    `graph_storage.measure_graph_storage` — a SAMPLES estimate blind to the HNSW
+    index, hence a RANGE rather than an allocation. The reason this tool reads the
+    INSTANCE instead is that a reap's whole point is the delta ACROSS graphs, and a
+    per-graph estimate cannot be summed into an instance total without the sum
+    inheriting every per-graph sampling error twice (before and after).
 
     Returns ``None`` — never ``0`` — when the reading is unavailable: a 0 would be
     minted downstream as "freed nothing", which is the opposite of "not measured"

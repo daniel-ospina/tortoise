@@ -916,6 +916,50 @@ def _unioned_files(root: Path) -> set[str]:
 
 _PR_EVENT = r"(?:github\.)?event_name"
 
+#: #15408's fork-PR skip guard, as the workflows spell it: `push`/`schedule`/
+#: `workflow_dispatch`/`workflow_call` (no PR payload) OR a MEMBER pull request.
+#: Recognised by `_fork_guard_remainder` below, and ONLY with BOTH arms — the shape
+#: the repo requires on every `pull_request`-reachable job.
+_FORK_GUARD_CORE = (
+    r"github\.event_name\s*!=\s*['\"]pull_request['\"]\s*\|\|\s*"
+    r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository"
+)
+_GUARD = rf"(?:\({_FORK_GUARD_CORE}\)|{_FORK_GUARD_CORE})"
+_GUARD_ALONE = re.compile(rf"^{_GUARD}$")
+_GUARD_THEN = re.compile(rf"^{_GUARD}\s*&&\s*(.+)$")
+_THEN_GUARD = re.compile(rf"^(.+?)\s*&&\s*{_GUARD}$")
+
+
+def _unwrap_parens(text: str) -> str:
+    """Strip one FULLY-ENCLOSING paren pair at a time (`((A))` -> `A`).
+
+    A pair encloses only when its depth returns to 0 at the LAST character, so
+    `(A) || (B)` is left alone instead of becoming `A) || (B`.
+    """
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for index, char in enumerate(text):
+            depth += (char == "(") - (char == ")")
+            if depth == 0 and index != len(text) - 1:
+                return text
+        text = text[1:-1].strip()
+    return text
+
+
+def _fork_guard_remainder(inner: str) -> str | None:
+    """`inner` with #15408's fork guard removed, or None when it carries no guard.
+
+    Returns `""` when the guard was the WHOLE predicate — the job is gated on
+    nothing else, so a member PR reaches it on every event it can run.
+    """
+    if _GUARD_ALONE.fullmatch(inner):
+        return ""
+    for pattern in (_GUARD_THEN, _THEN_GUARD):
+        match = pattern.fullmatch(inner)
+        if match:
+            return _unwrap_parens(match.group(1).strip())
+    return None
+
 
 def _if_excludes_pull_request(expr: Any) -> bool:
     """True unless the `if:` is PROVABLY safe to run on a `pull_request`.
@@ -929,9 +973,23 @@ def _if_excludes_pull_request(expr: Any) -> bool:
     UNCONDITIONALLY, or under a predicate from a small auditable allow-list.
 
     Deliberately rejected even though they *can* reach PR: `!= 'push'`, a bare
-    `github.event_name`, and disjunctions. A conditionally-run gate is not a
-    gate, and the remedy (drop the `if:`) is trivial — fail-closed over-rejection
-    is preferred to any fail-open form.
+    `github.event_name`, and general disjunctions. A conditionally-run gate is
+    not a gate, and the remedy (drop the `if:`) is trivial — fail-closed
+    over-rejection is preferred to any fail-open form.
+
+    ⛔ ONE NAMED EXCEPTION: #15408's fork guard, and only in its exact two-arm
+    spelling (`_FORK_GUARD_CORE`). It is a disjunction, but not of the rejected
+    kind: its arms are `not a pull_request` and `a MEMBER pull request`, so the
+    job runs on every landing PR and merely skips FORK ones. That IS the
+    remedy-availability test failing in the other direction: #15408 requires the
+    `if:` on every job that checks this repo out on `pull_request` — including
+    the job hosting the union validator — so "drop the `if:`" is a security
+    REGRESSION, not the trivial fix this docstring offers. The exception stays
+    narrow: BOTH arms are mandatory (`event_name != 'push'` alone still reds),
+    and an ANDed remainder is graded by this same allow-list, so an unrecognised
+    core still excludes the job. Pinned by
+    `test_mergify_config_guard.py::test_clause_vii_fork_guarded_job_still_validates`
+    and its two fail-closed controls.
     """
     if expr is None:
         return False
@@ -947,6 +1005,11 @@ def _if_excludes_pull_request(expr: Any) -> bool:
         return False
     if re.fullmatch(rf"{_PR_EVENT}\s*==\s*['\"]pull_request['\"]", inner):
         return False
+    remainder = _fork_guard_remainder(_unwrap_parens(inner))
+    if remainder is not None:
+        # The guard alone gates on nothing else; any other core is graded on its
+        # own merits, so an unrecognised remainder still excludes the job.
+        return _if_excludes_pull_request(remainder) if remainder else False
     return not re.fullmatch(
         rf"contains\s*\(\s*{_PR_EVENT}\s*,\s*['\"]pull_request['\"]\s*\)", inner
     )

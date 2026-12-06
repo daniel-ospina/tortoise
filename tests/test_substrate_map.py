@@ -2147,11 +2147,11 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4676`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4949`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38764` and `_file_human_approval`'s `:38806`
+    docstring at `tortoise/sdk.py:38770` and `_file_human_approval`'s `:38812`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
+    re-measured: `mcp_server.py:4841` is the `# prop named "error"` comment, the prose is at `:4949`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
     (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
     the two `:Document` docstring lines are `:38632` / `:38674` — ⛔ and these four
@@ -2200,7 +2200,7 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     ⛔ AND AT `#13134`, whose `tortoise/sdk.py` capture-writer fold sits above both addresses (hunks at
     `:3307` / `:3350` / `:4209` / `:4287` / `:4345` / `:4680` / `:4691`, net `+84`). Both addresses were
     re-derived BY CONTENT again — each fragment grepped in `tortoise/sdk.py` — and every stamped figure
-    above is left as that head's reading: `:38632`→`:38764` and `:38674`→`:38806` at this head, which
+    above is left as that head's reading: `:38632`→`:38770` and `:38674`→`:38812` at this head, which
     is what `_MOVE_LIST_DOCUMENT_CITES` now pins and what §5's copy states.
 
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
@@ -2413,14 +2413,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38764` and `:38806` each occur TWICE in that paragraph (the move-list sentence and
+#: `:38770` and `:38812` each occur TWICE in that paragraph (the move-list sentence and
 #: the "re-measured" recap), so reverting the move-list mention to its predecessor while
 #: leaving the recap intact kept the first version of this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
-    ("tortoise/sdk.py", 38764, "``:Document`` node).", "`tortoise/sdk.py:38764`"),
-    ("tortoise/sdk.py", 38806, "``:Document`` node).", "`_file_human_approval`'s `:38806`"),
+    ("tortoise/sdk.py", 38770, "``:Document`` node).", "`tortoise/sdk.py:38770`"),
+    ("tortoise/sdk.py", 38812, "``:Document`` node).", "`_file_human_approval`'s `:38812`"),
     ("tortoise/live.py", 1506, "``:Document``/``:Source`` kind read through", "`tortoise/live.py:1506`"),
     ("tortoise/live.py", 1516, "for what a ``:Document``/", "`:1516`"),
     # ⛔ THE `mcp_server.py` PAIR, added by `#15326` (review round 3, P2). The two
@@ -2429,18 +2429,18 @@ _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     # was stale at `#15109`, and stale AGAIN at `#15326` (the merges between that
     # cut and its head moved both anchors by one line, so the pair is `:4560` /
     # `:4668`). ⛔ #15348's `_violates_wrap_envelope` docstring then inserted 8 lines
-    # above BOTH anchors, moving the pair to `:4568` / `:4676` — re-derived BY
+    # above BOTH anchors, moving the pair to `:4841` / `:4949` — re-derived BY
     # CONTENT at that head, not by adding a constant. Measured, not assumed: reverting
     # ONLY the docstring's `:4668` back
     # to `:4667` left `tests/test_substrate_map.py tests/test_12184_shifted_cites.py`
     # at 64 passed — the exact stale state this commit repairs, green, because
     # `test_12184_shifted_cites` grades the DOCUMENT's copy and nothing graded
     # this one. Both statements occur exactly once in this docstring.
-    ("tortoise/mcp_server.py", 4568,
+    ("tortoise/mcp_server.py", 4841,
      '# prop named "error" must not suppress the onboarding observation.',
-     "`mcp_server.py:4568` is the"),
-    ("tortoise/mcp_server.py", 4676, "D10 retires :Document —",
-     "`tortoise/mcp_server.py:4676`"),
+     "`mcp_server.py:4841` is the"),
+    ("tortoise/mcp_server.py", 4949, "D10 retires :Document —",
+     "`tortoise/mcp_server.py:4949`"),
 )
 
 
@@ -2451,7 +2451,7 @@ def test_the_move_lists_second_copy_cites_the_lines_that_carry_document() -> Non
     `tortoise/sdk.py:38311` and `:38353`, which are the `Args:` lines of
     `record_decision` and `_file_human_approval` AT THAT TREE (the `:Document` lines
     are four below; that pair read `:38315` / `:38357` there and the ``:Document`` lines
-    read `:38764` / `:38806` at this head, so this head's `Args:` lines are `:38760` /
+    read `:38770` / `:38812` at this head, so this head's `Args:` lines are `:38760` /
     `:38802`), and
     `tortoise/live.py:1371,1381`, which are
     `return f"{alias}.{EPISTEMIC_ID_KEYS[0]}"` and a `#:` line of the same scope note

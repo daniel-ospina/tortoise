@@ -25,7 +25,7 @@ import hashlib
 import importlib.util
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -4676,20 +4676,35 @@ def _hop_query_range() -> tuple[int, int]:
     them wrong:
 
       * the `path:start-end` shape is REMOVED before tokenising (`_PROSE_ALLOWED`'s
-        source-line-reference pattern), so the D1 cell's own citation never reached the scan;
-        what does reach it is the bundle's provenance sentence in `## 8. Artifacts`, which
-        states the range in PROSE (`:204-222`, no path prefix) — measured: that sentence is
-        the carrier, and it is the only place that can be one, because the review log's
-        `### 8.x` sections are stripped wholesale before the scan.
-      * the numbers are FREE unless something derives them: stubbing this derivation out of
-        `_supported_numbers()` REDs `test_no_FIGURE_in_the_two_documents_is_free` with
-        `['204', '222']`, and growing the comment block above `return (` so the literal becomes
-        206-224 REDs it again — so a citation gone stale against a moved literal cannot ride an
-        artifact integer any more.
+        source-line-reference pattern), so the D1 cell's own citation never reached the
+        scan — and neither does anything else. ⛔ An earlier version of this note said the
+        `## 8. Artifacts` provenance sentence reaches the scan as PROSE (`:204-222`);
+        measured on this tree that claim is FALSE: `grep -c '204-222'` over `REPORT.md`
+        and `VERIFICATION-independent.md` is **0**, and all three `:272-297` occurrences
+        are path-prefixed (below), so NO scanned text carries this term at all.
+      * the numbers are FREE unless something derives them. ⛔ MEASURED, AND IT
+        CONTRADICTS WHAT THIS PARAGRAPH USED TO CLAIM: stubbing this derivation out of
+        `_supported_numbers()` does NOT red `test_no_FIGURE_in_the_two_documents_is_free`
+        (1-2 passed), and neither does growing the comment block above `return (` so the
+        literal moves to 273-298. The arm is alive (appending `98765 units.` to
+        `REPORT.md` reds it with `unsupported ['98765']`), so the greens are about THIS
+        term only: since #15193 ALL THREE of the `:272-297` occurrences (`REPORT.md` §4
+        and both §8 rows — measured: `grep -c '272-297'` → 3) are path-prefixed, and the
+        source-line-reference pattern in `_PROSE_ALLOWED` strips them before tokenising,
+        so no scanned figure needs `{271, 296}`. The term is therefore DORMANT — kept
+        because it supports the true range if a citation is ever graded verbatim again,
+        and because the derive-vs-re-point follow-up on #15187 will consume it — and it
+        is recorded as unexercised on that issue rather than silently trusted.
 
-    Stated costs, not hidden: a fabricated count of exactly 204 or 222 would now pass (inherent
-    to one global allow-list), and a start-only drift inside `_CITATION_WIDEN_BOUND` stays green —
-    the same documented tolerance the artifact citations already carry.
+    Stated costs, not hidden: a figure drawn from the same artifact integers is
+    indistinguishable from a supported one (inherent to one global allow-list), so this
+    arm cannot police where a number CAME from; and because the term above is DORMANT,
+    no drift in it is bounded at all today. It bounds the range only once something
+    scanned carries it again. ⛔ The `204`/`222` pair this paragraph used to name is NOT a
+    live cost: measured, `"204"`/`"222"` are absent from `_supported_numbers()` and
+    `grep -c '204-222'` over both documents is **0**, so a fabricated `204` REDS the arm
+    instead of passing it — and the `## 8. Artifacts` provenance sentence an earlier
+    version of this note named as the carrier does not state the range at all.
 
     The convention is the citation's own: from `return (` to the LAST line that emits an
     `edge_to` — i.e. the whole literal, including the reverse UNION branch's `RETURN`.
@@ -5335,27 +5350,174 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     assert tokens == {"IMPL", "NAND", "hasPart"}, claimed.group(1)
     known = set(_score()["directions"]) | {"IMPL", "NAND"}
     assert tokens <= known, (tokens - known)
-    # ⛔ AND THE LINE RANGE IS THE CITATION'S CONTENT (#14691 review, round 9).
-    # The filename and the predicate set were pinned, the range was not:
-    # `entity_reads.py:551-559` → `:533-541` (same length) left 86 passed and moved
-    # the citation onto `entity_relations`' def line — the read that returns NO
-    # direction, i.e. exactly the contrast this field exists to draw. The cited
-    # lines are read out of the file, so a moved range cannot stay green.
-    span = re.search(r"(tortoise/[\w/]+\.py):(\d+)-(\d+)",
-                     d4["evidence"]["code_path"])
-    assert span, d4["evidence"]["code_path"]
-    path, start, end = span.group(1), int(span.group(2)), int(span.group(3))
-    cited = (REPO / path).read_text().splitlines()[start - 1:end]
-    text = "\n".join(cited)
-    for token in tokens:
-        assert token in text, (
-            f"D4 cites {path}:{start}-{end} as the read that covers {token}, and "
-            f"those lines do not mention it: {text[:120]!r}")
-    assert "EPISTEMIC" in text.upper(), (
-        f"D4's cited range no longer states the read is epistemic-only: {text[:120]!r}")
-    assert "tortoise/entity_reads.py" in d4["evidence"]["code_path"]
-    assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
-        "D4's code_path names a file this tree does not have")
+    # ⛔ AND THE PREDICATE LIST IS READ OUT OF THE QUERY, NOT OUT OF A CITATION
+    # (#14691 review, round 9, then #15187). Round 9 read the artifact's cited
+    # LINE RANGE, because `entity_reads.py:551-559` → `:533-541` (same length) left
+    # 86 passed and moved the citation onto `entity_relations`' def line. But that
+    # range is a DOCSTRING: the arm was satisfied by PROSE, so a range sliding onto
+    # comments stayed green while the code it named could have lost a predicate.
+    # The read is `search_engine.get_relationships` (`_expand_relationships`' leg,
+    # named by `entity_reads` itself), so the QUERY it composes is what must carry
+    # the tokens — its string constants, not its body: the Python fallback
+    # `row[1] or "IMPL"` used to satisfy this loop on its own (#15187 review, P2).
+    code = _query_literals("tortoise/search_engine.py", "get_relationships")
+    # ⛔ SORTED, because `tokens` is a SET (#15187 review, P3): the loop's message names
+    # whichever token it reached first, so the same defect reported `hasPart` under one
+    # `PYTHONHASHSEED` and `IMPL` under another — a "measured" failure quote that
+    # re-measures differently reads as fabricated. Order is not a claim here; the message
+    # is, so it is pinned.
+    for token in sorted(tokens):
+        assert token in code, (
+            f"D4 says the read covers {token}; `search_engine.get_relationships`'s "
+            f"QUERY does not mention it: {code[:160]!r}")
+    # ⛔ AND THE "ONLY" HALF IS THE LITERAL, NOT A WORD (#15187 review, P3):
+    # `"EPISTEMIC" in code.upper()` graded the WORD, which three places in that body
+    # satisfy (`epistemic_disjunction`, `epistemic_label_queries`, and the
+    # `one epistemic label — ` warning) — so WIDENING the read to
+    # `IMPL|NAND|hasPart|dependsOn` stayed green, i.e. the half of the sentence that
+    # says "only" was graded not at all. The type filters are the literal, and they
+    # are what is read now.
+    #
+    # ⛔ AND IT IS GRADED ON THE QUERY'S OWN TYPE FILTERS, OVER EVERY IDENTIFIER
+    # (#15187 review, P2). Two holes were measured in the first cut of this half:
+    #
+    #   * the regex was `\[[a-z]\d?:`, i.e. the `r`/`r2`/`d` spellings this tree
+    #     happens to use, so widening `[r:IMPL|NAND|hasPart]` to
+    #     `[rel:…|dependsOn]` left the arm GREEN — the "only" half was graded for
+    #     one naming convention. `_type_filters` takes any identifier, and that
+    #     replay is RED now (measured);
+    #   * a filter can be graded only by what it NAMES. `MATCH (n)-[r:IMPL|NAND]-(op)`
+    #     (the first operator hop, narrowed) is predicate-for-predicate the same set
+    #     as the direct-edge probe `MATCH (n)-[d:IMPL|NAND]-(other)`, so no rule over
+    #     predicate sets can tell "a structural leg lost `hasPart`" from "this is the
+    #     epistemic probe" — an assertion that tried to would be pinning how many
+    #     legs the query is written in. That mutant IS graded, by the arm that owns
+    #     the behaviour: `tests/test_expand_relationships_6976.py::test_hub_matches_raw_cypher`
+    #     REDS on it (measured). What this arm must own is the claim in D4's own
+    #     sentence — that the read's filters together cover exactly
+    #     IMPL|NAND|hasPart — which is the union below, in both directions.
+    values_blanked = _cypher_values(code)
+    filters = _type_filters(values_blanked)
+    assert filters, (
+        "`get_relationships` composes no `[var:PRED|…]` type filter, so the "
+        f"'only' half of D4's sentence grades nothing: {code[:160]!r}")
+    # ⛔ AND AN UNPARSED BRACKET IS A DROP-OUT, NOT A TOLERANCE (#15187 review, P3):
+    # a filter this parser does not know used to vanish instead of redding, so a WIDENED
+    # leg in an unknown spelling left the half TRUE and silent. Every bracket that
+    # carries a `:` must be one of the parsed filters. ⛔ The property-map
+    # (`[r:… {idx: 0}]`) and length-suffix (`[r:…*1..2]`) spellings DO parse — the
+    # regex accepts `\s*(?:[*{][^\]]*)?\]` — so they are graded by `covered == tokens`
+    # below, not by this count; a spelling THE PARSER does not know still REDS here
+    # (#15187 review P3: this comment said "NOT a property map or a length suffix" for
+    # several commits after the regex learned both — a count no reader should re-derive,
+    # because what matters is the stale claim, which read as a protection this line does
+    # not give).
+    # The residual is stated rather than guessed: a filter spelled `WHERE type(r) IN
+    # ['IMPL','NAND','hasPart']` carries D4's claim in a canonical Cypher idiom this
+    # parser does not read, so it reds below (measured) — fail-closed, and the message
+    # says the half grades nothing rather than that the read is wider than it is.
+    assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", values_blanked)) \
+        == len(_TYPE_FILTER.findall(values_blanked)), (
+            f"a type filter in `get_relationships`' query is spelled in a form "
+            f"`_TYPE_FILTER` does not parse, so the 'only' half ignores it: {code[:200]!r}")
+    covered = set().union(*filters)
+    assert covered == tokens, (
+        f"D4 says the read is typed to {sorted(tokens)}; its filters carry "
+        f"{sorted(covered)}")
+    # ⛔ AND EVERY RELATIONSHIP THE QUERY TRAVERSES MUST CARRY ITS TYPE (#15187
+    # review, P2). The union above is blind to a bracket that loses its filter
+    # ENTIRELY: `[r:IMPL|NAND|hasPart]` → `[r]` leaves the other legs carrying the
+    # token set, so `covered` is unchanged, and the read then traverses EVERY
+    # predicate — which is exactly the sentence D4 publishes. Measured: that mutant
+    # was GREEN here and in `tests/test_expand_relationships_6976.py` (105 + 19
+    # passed). No leg count is pinned — only that no traversed relationship is
+    # untyped — so a query written in two legs or five is graded the same.
+    # ⛔ SPACING IS SPELLING, NOT CONTENT — the rule `_TYPE_FILTER` already states
+    # (#15187 review, P2). Requiring `-[` to be ADJACENT made this check blind one
+    # space deep: `MATCH (n) - [r] - (op)` is identical Cypher, emptied the same
+    # filter, and stayed GREEN in both files (measured), while a formatter that merely
+    # respaced the three real legs red the "traverses no relationship" assert — a
+    # false RED that would have read as thoroughness. Compact first, as the D1 arrow
+    # arm already does.
+    compact = re.sub(r"\s+", "", _cypher_values(code))
+    traversed = re.findall(r"-\[([^\]]*)\]", compact)
+    assert traversed, (
+        f"`get_relationships` traverses no relationship at all: {code[:160]!r}")
+    # ⛔ A COLON IS NOT A TYPE (#15187 review, P3): `[r {idx: 0}]` has its filter
+    # removed and a PROPERTY MAP left behind — `":" in rel` called that typed and the
+    # read traversed everything (measured GREEN). A relationship type is the colon in
+    # the FIRST position, after an optional variable name.
+    untyped = [rel for rel in traversed
+               if not re.match(r"(?:[A-Za-z_]\w*)?:", rel)]
+    assert not untyped, (
+        f"`get_relationships` traverses {untyped} with no relationship TYPE, so the "
+        f"read covers every predicate — D4's 'only IMPL|NAND|hasPart' is then false")
+    # ⛔ AND CYPHER HAS A BRACKET-LESS SPELLING (#15187 review, P2): `()-()-`,
+    # `()-->()`, `()<--()` traverse with NO type at all and carry no bracket for the
+    # scan above to inspect — measured: `MATCH (n)-[r:IMPL|NAND|hasPart]-(op)` →
+    # `MATCH (n)--(op:Point)` was GREEN here (it reds 14 tests in
+    # `test_expand_relationships_6976.py`, so the behaviour is covered there; the arm's
+    # own claim, "no traversed relationship is untyped", was not).
+    #
+    # ⛔ AND IT IS ANCHORED BETWEEN NODE PARENS, WITH EVERY DIRECTION SPELLED (#15187
+    # review, P2). BEFORE `_cypher_values` blanked string values, a bare `--` scan had no
+    # notion of literals, so the first `'a--b'` in a value red the arm on a claim that had
+    # not changed (measured; with the blanking in place a bare scan is GREEN, so it is the
+    # blanking that closes that direction and the anchoring is not credited with it).
+    # `-->` still mis-reports as `--` under a bare scan, because `--` consumes both
+    # dashes — that is what the spelled-out direction list below is for. A relationship
+    # is what sits BETWEEN two node parentheses — typed legs are `-[r:…]-` /
+    # `-[r:…]->` / `<-[r:…]-` and so cannot contain a bare `--` between parens.
+    # `<-->` was dropped when this was first anchored and the engine accepts it (measured),
+    # so it is spelled out longest-first, and the spacing form is covered by `compact`.
+    #
+    # Residual, stated: the ANCHORING itself is not pinned by an arm — reverting to a bare
+    # `--` scan stays GREEN because no value in these two queries contains `--` today. A
+    # meta-test of this detector would be a test whose only job is to verify another
+    # test's plumbing, which AGENTS.md names as bloat; the behaviour it protects (an
+    # untyped leg) is graded above, and the over-block it removes fails closed.
+    bracketless = re.findall(r"\)\s*(?:<-->|<--|-->|--)\s*\(", compact)
+    assert not bracketless, (
+        f"`get_relationships` traverses {bracketless} — a relationship with no bracket "
+        f"carries no TYPE, so the read covers every predicate: {code[:160]!r}")
+    # ⛔ THE CITATION'S FILE IS GRADED — BUT NOT PINNED TO ONE OF THE TWO TRUTHFUL
+    # HOMES (#15187 review, P2/P3). D4's sentence is about `expand_relationships`
+    # being the leg `entity_reads` NAMES; the query this arm grades is composed in
+    # `search_engine.py`. Re-pointing the citation at `search_engine.py:6917-6945` —
+    # the truthful home of the query, and one of the re-points #15187 still owes —
+    # is ACCEPTED: a guard that refuses a MORE accurate citation is the re-pin
+    # treadmill (AGENTS.md, "the code IS the design"). What it still refuses is an
+    # unrelated module, an emptied citation, or a file this tree does not have.
+    #
+    # ⛔ AND IT IS THE FIRST PATH THAT IS GRADED, not any mention (#15187 review, P3):
+    # a substring test over the WHOLE citation let
+    # `tortoise/sdk.py:551-559 — the read covers IMPL|NAND|hasPart only (see
+    # tortoise/entity_reads.py)` pass, i.e. an unrelated module first and a truthful
+    # one in passing — the citation you read first is the one that points. The path is
+    # parsed once and graded BOTH ways below.
+    # ⛔ AND THE FIRST PATH IS OF ANY SHAPE (#15187 review, P3): matching only
+    # `tortoise/…` made the "first" path mean "the first TORTOISE path", so a
+    # `tests/…` (or `tools/…`) lead was skipped and the truthful mention behind it was
+    # graded instead — measured GREEN at all three arms with a `tests/` path first.
+    # `_first_py_path` names the leading path: repo-relative, boundary-anchored (so
+    # `tortoise/navigation.pyc` is NOT the module) and `./`-normalised (so a truthful
+    # cite is not refused for its spelling). Whether it is one of the truthful homes is
+    # this assert's question, never the parse's.
+    cited_modules = {"tortoise/entity_reads.py", "tortoise/search_engine.py"}
+    cited = d4["evidence"]["code_path"]
+    cited_file = _first_py_path(cited)
+    assert cited_file and cited_file in cited_modules, (
+        "D4's code_path names no repo-relative `.py` path first that is either the "
+        "module that NAMES the expand leg (`entity_reads.py`) or the one that composes "
+        f"the query it grades (`search_engine.py`): {cited!r}")
+    # ⛔ AND THE CITED FILE MUST EXIST (#15187 review, P3). Dropping the hard-coded
+    # `is_file()` was right — it asserted one repo fact twice, from a literal the
+    # citation could drift away from — but it left "a file this tree does not have"
+    # ungraded (measured: moving `tortoise/entity_reads.py` away left both arms
+    # GREEN). Parsed FROM the citation, so it moves with it, and it is not dead
+    # weight: deleting the named file reds it.
+    assert (REPO / cited_file).is_file(), (
+        f"D4's code_path names {cited_file}, which this tree does not have")
 
     # ⛔ IN MEMORY, for the reason the D1 arm above states: no committed artifact is
     # written, so a killed run cannot leave `out/readback.json` mutated.
@@ -5659,32 +5821,539 @@ def _producer_answered(reply, call=None):
                                   else {"ok": True, "reply": reply})
 
 
-def _cited_range(text: str):
-    """`(path, start, end, lines)` for the first `file.py:start-end` in `text`."""
-    span = re.search(r"((?:tortoise/)?[\w/]+\.py):(\d+)-(\d+)", text or "")
-    assert span, f"no citation to check: {text!r}"
-    path, start, end = span.group(1), int(span.group(2)), int(span.group(3))
-    target = REPO / path if (REPO / path).is_file() else REPO / "tortoise" / path
-    assert target.is_file(), f"cited file does not exist: {path}"
-    lines = target.read_text().splitlines()[start - 1:end]
-    assert lines, f"{path}:{start}-{end} is empty"
-    return path, start, end, "\n".join(lines)
+def _quote_closes(text: str, start: int) -> bool:
+    """Does the quote at `start` have a matching close later in `text`?"""
+    quote, i = text[start], start + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            return True
+        i += 1
+    return False
+
+
+def _cypher_code(text: str) -> str:
+    """`text` with the QUERY's own comments cut, and STRING VALUES left intact.
+
+    ⛔ A PYTHON-COMMENT CUT IS NOT A QUERY-PROSE CUT (#15187 review, P3-1/P3-2). The
+    Cypher lives inside f-string literals, where `//` and `/* */` are LIVE comments that
+    `tokenize` cannot see — and this repo writes `//` notes inside its queries
+    (`tortoise/analyze.py:129-133`). Replays: delete `get_relationships`' type filter and
+    leave `// was [r:IMPL|NAND|hasPart]`, or delete `_hop_query`'s reverse branch and leave
+    `/* reverse leg was <-[r]- */`, and the arm stayed GREEN with the code GONE — the
+    same false PASS, one syntax deeper. It is only ever handed QUERY text
+    (`_query_literals`), never Python source: in Python `//` is floor division and `://`
+    is inside a URL, so the same cut over a body would truncate a live code line.
+
+    ⛔ AND A COMMENT CUT MUST NOT EAT A STRING VALUE (#15187 review, P2). A regex cut is
+    literal-blind, and it produced BOTH failure directions on these queries:
+    `n.url <> 'http://x'` placed before a leg made the `//` swallow the rest of the
+    graded text — an UNTYPED leg then went GREEN (measured 105 passed), the worst
+    direction — and the same value before the filters made D4 report "the QUERY does
+    not mention hasPart" about a query that plainly does (measured 2 failed). So the
+    cut is a scanner now: it tracks `'`/`"` spans and only removes `//` and `/* */`
+    OUTSIDE them. Never a regex `sub`.
+
+    Residual, stated: `_quote_closes` (a quote opens a literal only when one actually
+    closes) is NOT pinned by any arm — reverting it to `return True` leaves both suites
+    green (measured), because no graded query holds a stray apostrophe today. A revert
+    re-opens exactly the fail-OPEN direction this exists to remove (an apostrophe would
+    swallow a following `//` tail, leaving prose inside the graded text), but closing
+    that with a test of this helper's own plumbing is the bloat the owner ruling on test
+    grain names, so it is stated here instead. Measured by hand: the query ``MATCH (`it's`)-[r:A]-(o) // tail``
+    keeps the note when reverted and drops it here.
+    """
+    out: list[str] = []
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:          # escaped char inside a literal
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "'\"":
+            # ⛔ AN UNBALANCED QUOTE DOES NOT OPEN A LITERAL (#15187 review, P3). Running
+            # the quote state to EOF left every `//` after a stray apostrophe (an
+            # identifier spelled `` `it's` ``, or invalid Cypher) INSIDE the graded text,
+            # which is the one fail-OPEN direction of this scanner: a prose note could
+            # then satisfy an arm. Open a literal only when one actually CLOSES.
+            if _quote_closes(text, i):
+                quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("//", i):
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        if text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            i = n if close == -1 else close + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _top_level_function(src: str, path: str, name: str) -> ast.AST:
+    """The top-level `def <name>` node of `src`, or a loud assert naming the drift."""
+    fn = next((node for node in ast.parse(src).body
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and node.name == name), None)
+    assert fn is not None, (
+        f"{path} has no top-level `def {name}` — the derivation behind this arm has "
+        "stopped working, so the arm is decoration")
+    return fn
+
+
+#: What makes a composed statement's literals CYPHER rather than just a string it
+#: happens to hold: a clause keyword, a relationship arrow, or a type filter. ⛔ THE
+#: CLAUSE ALONE IS NOT ENOUGH (#15187 review, P2): a leg hoisted into a FRAGMENT
+#: constant (`_leg1 = "[r:IMPL|NAND|hasPart|dependsOn]"`) carries no clause, so a
+#: clause-only gate graded it as ordinary text and the widening stayed green here and
+#: in every sibling suite (measured). A literal that names a typed bracket or a
+#: relationship arrow IS query text.
+_QUERY_TEXT = re.compile(
+    r"\b(?:MATCH|MERGE|UNION|RETURN|WHERE|WITH|CREATE|DELETE|SET|OPTIONAL|CALL)\b"
+    r"|<-?\[|-\[|\[[A-Za-z_]\w*\s*:")
+
+
+def _literal_text(value: ast.AST | None) -> list[str]:
+    """The LITERAL parts of a string expression — never the Python code inside it.
+
+    A `JoinedStr`'s `values` are `Constant` (literal text) or `FormattedValue`, whose
+    `.value` is an arbitrary EXPRESSION; only the former is query text (#15187 review).
+    """
+    if isinstance(value, ast.Constant):
+        return [value.value] if isinstance(value.value, str) else []
+    if isinstance(value, ast.JoinedStr):
+        return [node.value for node in value.values
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    # ⛔ A WRAPPER EXPRESSION IS NOT AN ABSENT QUERY (#15187 review, P2). Returning
+    # `[]` for anything that is not a bare `Constant`/`JoinedStr` dropped a query
+    # composed by CONCATENATION: `template = "MATCH (x)-[w:IMPL|NAND|hasPart|dependsOn]-(y) "
+    # + template` contributed NOTHING, so the widening never reached the graded text and
+    # D4 stayed GREEN (measured: 3 passed here, and 19 in the sibling suite — no arm
+    # anywhere saw it), while the SAME text as a tuple element or as a named `_leg2`
+    # appended with `+` red it. So the wrappers that carry literal text are unwrapped:
+    # `a + b` (string concatenation), `x if c else y` (both arms), and `"".join((…))`
+    # over literal elements. A CALL to anything else is still NOT unwrapped — its
+    # arguments are a helper's, not the query's, which is the leak this gate exists to
+    # stop (`epistemic_disjunction('other')`, `_is_claim.format(a='other')`).
+    # ⛔ SO A LEG BUILT WITH `.format()` OR `%` CONTRIBUTES NOTHING — a STATED residual,
+    # not a silent one (#15187 review, P2). Both forms return `[]` here, and `assert
+    # queries` fires only when NO candidate carries a clause, so a partial drop or a
+    # widening built that way is invisible (measured: replacing a leg with
+    # `"MATCH (n)-[d:{}]-(other) ".format("IMPL|NAND|dependsOn")` left the suite GREEN
+    # with `dependsOn` added to the read). Deliberately not closed: unwrapping a `Call`
+    # re-opens the helper-argument hole this gate exists to stop, and unwrapping it ONLY
+    # for a literal receiver with all-literal arguments is the dataflow question the
+    # owner's ruling on test grain puts out of scope. This same function composes a
+    # fragment with `_is_claim.format(a='other')`, so a leg written that way must
+    # re-derive this read rather than inherit the arm's protection.
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        return _literal_text(value.left) + _literal_text(value.right)
+    if isinstance(value, ast.IfExp):
+        return _literal_text(value.body) + _literal_text(value.orelse)
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and value.func.attr == "join"
+            and isinstance(value.func.value, ast.Constant)
+            and isinstance(value.func.value.value, str) and not value.func.value.value):
+        chunks: list[str] = []
+        for arg in value.args:
+            elements = arg.elts if isinstance(arg, (ast.List, ast.Tuple)) else [arg]
+            for element in elements:
+                chunks += _literal_text(element)
+        return chunks
+    return []
+
+
+def _query_literals(path: str, name: str) -> str:
+    """The QUERY text of `def <name>` in `path`: the composed string it BUILDS.
+
+    ⛔ A FUNCTION BODY IS NOT A QUERY (#15187 review, P2/P3-1). Reading every constant
+    in the body left three claims vacuous, each measured:
+
+      * `mechanism = row[1] or "IMPL"` (`search_engine.py:6991`) satisfied
+        D1-expand's `"IMPL" in expand_lines` AFTER `IMPL` had been deleted from every
+        type filter, so that loop could not fail on its own — a Python fallback
+        standing in for the query, the same prose/code swap this change exists to
+        remove, one layer down. Same for any other `str` in the body: a decoy
+        `_predicate_names = "IMPL NAND hasPart"` satisfied it too (measured).
+      * `//` is Cypher's comment AND Python's floor division, and `://` is inside a
+        URL, so the query-comment cut over a body truncates a live code line.
+      * a `#` comment and every bare string STATEMENT (the docstring, and any stray
+        string anywhere in the body) are Python prose no query-bound arm should see.
+        Excluding only the FIRST statement is not enough: an f-string docstring is a
+        `JoinedStr`, not a `Constant` in first position (#15187 review, P3-2).
+
+    ⛔ SO THE QUERY IS EVERY CANDIDATE THAT CARRIES A CYPHER CLAUSE, PICKED
+    STRUCTURALLY: the string-valued `Assign`/`AnnAssign`/`AugAssign`/`Return` values in
+    the function, each reduced to its OWN literal chunks (never a helper's arguments).
+    Every bare string statement is an `ast.Expr` and is therefore never a candidate —
+    the docstring is dropped by NODE KIND, not by position or by a line range, which
+    is also why an f-string docstring cannot sneak in. Margins, measured: the widest
+    candidate in `get_relationships` is `template` at 868 chars against a nearest rival
+    of 88 (10x), while the named fallbacks carry no Cypher clause at all; `_hop_query`
+    has exactly one QUERY-CARRYING candidate (two by node count: `structural_only`'s
+    `""` is a candidate whose literal is empty, which the `parts` guard below drops).
+    Grading EVERY clause-carrying candidate is what makes a
+    split (`_leg1`/`_leg2`, `template += …`) visible instead of leaving half ungraded.
+
+    ⛔ THE RESIDUALS, stated rather than claimed away (#15187 review, P2/P3). The
+    candidate rule is TEXTUAL: a non-query string that writes a Cypher clause is graded
+    as query text (D1's arms need the CLAUSE alone; D4's "only" half additionally needs
+    a plausible `[var:PRED|…]` filter to move the union), so that shape must re-derive
+    this read. ⛔ AND THE ADMISSION IS WIDER THAN "A CLAUSE": `_QUERY_TEXT` also admits a
+    literal that names only a typed bracket or only an arrow, because a hoisted
+    fragment leg carries no clause and a clause-only gate graded it as ordinary text
+    (measured). So a single UNUSED literal is enough to alibi a deleted leg: deleting
+    `_hop_query`'s reverse `MATCH …<-[r]-(m)` AND planting `_arrow_note = "<-[r]-"`
+    leaves the D1 arrow arm GREEN (measured; the deletion alone reds that arm, and the
+    16 rows the sibling suite reds are the mutant's DANGLING `UNION`, not the missing
+    direction — a CLEAN whole-leg deletion leaves that suite at 19 passed, measured).
+    That is not closable textually — separating an unused
+    literal from the composed query needs dataflow, and pinning the exact set of
+    assignments would re-pin the design, which the owner ruling on test grain forbids.
+    It is stated here so the next reader does not take this arm for a proof against a
+    decoy that carries no clause. A query hoisted out of the function is not read at all, which reds
+    loudly at `assert candidates` (nothing to read) or at the callers (`assert filters`
+    / the arrow arm) — both messages say the arm is decoration. ⛔ A PARTIAL hoist is
+    NOT covered by a sibling suite: that file's ONLY literal clause pin is leg 2's
+    (`"(n)-[d:IMPL|NAND]-(other)"`), and its hub comparison re-spells both legs itself,
+    so a leg-1 widening it never wires cannot be seen.
+
+    ⛔ A FUNCTION-LOCAL fragment is graded here, a MODULE-LEVEL one is STILL UNOWNED, and
+    the difference is measured rather than argued (#15187 review, P2). `_query_literals`
+    walks `ast.walk(fn)` — the function only — so `_QUERY_TEXT` never sees a module
+    constant. Function-local: `_leg1 = "[r:IMPL|NAND|hasPart|dependsOn]"` interpolated
+    into a leg reds `covered == tokens` ("its filters carry [..., 'dependsOn', ...]").
+    Module-level, the NATURAL spelling is silent: `_LEG1 = "-[r:IMPL|NAND|hasPart|dependsOn]-"`
+    with `f"MATCH (n){_LEG1}(op:Point) "` passes — 105 here AND 19 in
+    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read. The
+    residual is that no arm reads a module constant, so a hoisted fragment's CONTENT is
+    unseen: WIDENING a leg through one adds a predicate nothing grades. Such a fragment
+    can still red incidentally, in two shapes, NEITHER of which is this arm seeing the
+    hoist: (a) its dashes sit OUTSIDE the interpolation (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`,
+    `f"MATCH (n)-{_LEG1}-(other) "`) — a formatting coincidence, since the two literal
+    chunks abut as `)--(` after whitespace compaction, so the bracket-less arm fires on
+    the seam; or (b) it takes a claimed token OUT of the function's own literals
+    (`_LEG = "[r:IMPL|NAND|hasPart]"` used for every leg) — measured, `D4 says the read
+    covers IMPL; …QUERY does not mention it` (`sorted` makes it the FIRST missing token,
+    not whichever the set yielded) and `D1's expand claim no longer covers IMPL`, i.e. the
+    remove direction reds on the claim rather than on the hoist.
+
+    So this is a STATED residual, not a covered case — and it is not closable textually
+    for the same reason the unused-literal alibi is not: seeing a module constant
+    requires following the name, which is dataflow, and pinning the exact constant set
+    would re-pin the design. An earlier cut of this comment claimed "105 passed" was the
+    measured result of a hoist (it is the OPPOSITE: 105 is the failure to notice) and
+    that a module-level fragment was owned; both were false, and the pointer it left on
+    #15187 carried no such record either. The alternatives (trust a variable name, or grade
+    only the widest string) are the false PASSes measured above; a decoy that carries
+    none of the three shapes, and a body-wide token sweep, are still excluded.
+
+    ⛔ #15187, the reason this derives from the SYMBOL rather than a line range: a
+    citation is a claim about a range, and a range drifts. The artifact's
+    `explore_connections` cite read `navigation.py:272-297` while the live derivation
+    yielded 271-296, and the arm stayed GREEN on the frozen ordinal — its fixed window
+    ended 11 lines past the reverse-arrow line, so up to 11 inserted lines kept both
+    arrows inside the slice (measured: GREEN at +1/+5/+10/+11, RED at +12). D4's cited
+    `entity_reads.py:551-559` is a **DOCSTRING**, so its token arm was satisfied by
+    PROSE about a range containing no code at all.
+    """
+    src = (REPO / path).read_text()
+    fn = _top_level_function(src, path, name)
+    candidates = []
+    for node in ast.walk(fn):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign,
+                                 ast.Return)):
+            continue
+        # ⛔ THE EXPRESSION'S OWN CHUNKS, NOT ITS ARGUMENTS (#15187 review, P2):
+        # `ast.walk(value)` descends into every `FormattedValue` subexpression, so a
+        # string ARGUMENT to an interpolated helper (`epistemic_disjunction('other')`,
+        # `_is_claim.format(a='other')`) was spliced into the graded text — the real
+        # output ended `...other\nother\nother\nother\nn`, and a diagnostic helper given
+        # `"type filters were [r:IMPL|NAND|hasPart]"` satisfied both arms while the
+        # query itself carried only `[r2:IMPL]` (measured). A helper's argument is not
+        # the query. Read only the literal chunks the expression itself contributes.
+        parts = _literal_text(getattr(node, "value", None))
+        # ⛔ AN EMPTY LITERAL IS NOT A CANDIDATE (#15187 review, P3): `""` is a candidate
+        # with nothing in it, so it satisfied `assert candidates` while grading nothing.
+        # It does NOT open a false pass — `assert queries` below reds a body whose only
+        # text carries no clause (measured both ways) — so this guard's effect is that
+        # the SPECIFIC message is the one a reader gets, instead of the vaguer one a
+        # step later.
+        if parts and "".join(parts):
+            candidates.append(parts)
+    assert candidates, (
+        f"`def {name}` in {path} composes no string-valued assignment or return — "
+        "the arm has nothing to read, so it is decoration")
+    # ⛔ EVERY QUERY-TEXT CANDIDATE IS GRADED, NOT THE WIDEST ONE (#15187 review, P2).
+    # Taking `max(...)` grades a SINGLE string, so a readability refactor that splits it
+    # puts the rest out of reach: splitting `template` into `_leg1`/`_leg2` and widening
+    # the second leg to `|dependsOn` left 105 passed as long as the first leg still
+    # carried the claimed set, and `template += "MATCH …|dependsOn"` was invisible too
+    # (measured) — `AugAssign` is its own statement node. A candidate is query text when
+    # it carries a Cypher clause; a decoy body string (`_predicate_names = "IMPL NAND
+    # hasPart"`) carries none and stays out, so this does not reopen the fallback hole.
+    queries = [parts for parts in candidates
+               if _QUERY_TEXT.search("\n".join(parts))]
+    assert queries, (
+        f"`def {name}` in {path} composes no string carrying a Cypher clause "
+        "(`MATCH`/`RETURN`/`WHERE`/`UNION`/`OPTIONAL`/`CALL`) — the arm has nothing "
+        "to read, so it is decoration")
+    return _cypher_code("\n".join("\n".join(parts) for parts in queries))
+
+
+# ⛔ THE PREDICATE LIST STOPS AT THE SUFFIX, NOT AT `]` (#15187 review, P2). A
+# legitimate Cypher type filter may be followed by a property map or a
+# variable-length suffix — `[r:IMPL|NAND|hasPart {idx: 0}]`, `[r:…*1..2]` — and
+# D4's sentence is still TRUE of both (the read covers exactly those predicates).
+# Requiring `]` right after the list false-RED them on a claim that had not
+# changed, which is the over-block this repo treats as a defect rather than a
+# safety margin. The property map / suffix is matched but not graded.
+_TYPE_FILTER = re.compile(
+    r"\[\s*(?:[A-Za-z_]\w*\s*)?:\s*"
+    r"([A-Za-z_]\w*(?:\s*\|\s*[A-Za-z_]\w*)*)"
+    r"\s*(?:[*{][^\]]*)?\]")
+
+
+#: A Cypher STRING value: `'…'` or `"…"`, escapes included.
+_CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+#: The FIRST repo-relative `.py` path in a citation, normalised. Not a word or a path
+#: character before it (`-` included, which a citation uses as a range or a flag tail),
+#: and not a word or a further `.suffix` after it, so
+#: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
+#: an absolute path is not a repo path either, and neither is a `//`-hosted URL whose
+#: host is followed directly by `/`; a host followed by `:` or preceded by userinfo
+#: truncates at that token (see the docstring's residual). A `..` SEGMENT is refused by
+#: `_first_py_path`'s post-check rather than by a lookahead here.
+_FIRST_PY_PATH = re.compile(r"(?<![\w./\\-])([\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
+
+
+def _first_py_path(citation: str) -> str | None:
+    r"""The path a citation POINTS AT first, repo-relative, or ``None``.
+
+    ⛔ A CITATION IS ITS FIRST PATH (#15187 review, P3). Every arm below used to ask
+    `module in citation` — a substring test over the whole string — so an unrelated
+    module could lead while a truthful one trailed, and the citation a reader follows
+    is the first one.
+
+    ⛔ AND IT IS A PATH, NOT A TOKEN CONTAINING `.py` (#15187 review, P3): a bare
+    `[\w./-]+\.py` matched the prefix of `tortoise/navigation.pyc`, so a citation
+    naming a COMPILED artifact was graded as the module and passed both the membership
+    check and `is_file()` (measured GREEN). Both boundaries are closed: `(?!\.\w)` also
+    refuses a further suffix, because `.pyc` was one spelling of the same hole and
+    `.py.orig` / `.py.bak` are the next ones (measured GREEN before this). `./tortoise/x.py`
+    normalises to `tortoise/x.py` instead of being refused for its spelling.
+
+    ⛔ AND "REPO-RELATIVE" IS A CONTRACT, NOT A HOPE (#15187 review, P3): an absolute path
+    is refused by the START BOUNDARY itself — the lookbehind refuses a match that begins
+    after `/` or `\`, so `/abs/a.py`, `//host/a.py` and `C:\Windows\a.py` yield no
+    candidate at all — and a path carrying a `..` SEGMENT is refused below, so the
+    message that says the citation "names no repo-relative `.py` path" is TRUE of what
+    this returns. A `//`-hosted URL is therefore refused rather than truncated at its
+    HOST — deliberate: these arms grade a cite a reader can follow in the tree.
+    ⛔ UNLESS a `:` follows the host or `@` precedes it (userinfo): `//host:8080/x/a.py`
+    truncates at the colon to `8080/x/a.py`, `//host:tortoise/navigation.py` to
+    `tortoise/navigation.py`, and `//user@tortoise/navigation.py` to
+    `tortoise/navigation.py` — which EXISTS, so those are GRADED (all measured). That is
+    the same truncation class as `file:` below, refused only where the fabricated path is
+    not a real repo path; it is a STATED residual and it has no pin, because the shape
+    the pin would need (`is None`) is false.
+
+    ⛔ A scheme WITHOUT slashes is a DIFFERENT shape and is NOT defended here: `file:a.py`
+    returns `a.py` and `git@host:org/a.py` returns `org/a.py`, i.e. truncated at the scheme,
+    not refused. A truncation onto a REAL repo path is graded as that path
+    (`file:tortoise/navigation.py` -> `tortoise/navigation.py`, measured, so it names the
+    file it names); anything else fails closed downstream on membership / `is_file()`. A
+    stated residual, not a promise.
+
+    ⛔ AND A HIDDEN DIRECTORY IS STILL REPO-RELATIVE (#15187 review, P3): requiring a WORD
+    as the first path character refused `.github/scripts/x.py` and `.husky/x.py` —
+    over-blocks that made the message false for them — so a leading `.` is allowed. A `..`
+    SEGMENT is refused wherever it sits, and separators are normalised before the refusal
+    — both are carried by the post-check below, not by the regex. It is the SEGMENT, not
+    the leading `.`, because a segment is what a traversal IS: a first segment that merely
+    BEGINS with `..` (`..hidden/a.py`, `..x/a.py`) is repo-relative and is accepted, the
+    same way `tools/a..b.py` is (a `..` inside a segment is not a traversal). Refusing
+    those is the over-block `.github/scripts/x.py` was, one spelling over.
+    """
+    match = _FIRST_PY_PATH.search(citation or "")
+    # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
+    # to a path no membership test contains (measured: `'tortoise/navigation'`).
+    if not match:
+        return None
+    # ⛔ A `..` IS REFUSED HERE, NOT BY A LOOKAHEAD (#15187 review, P2/P3). The regex
+    # used to carry `(?!\.\.)`, which only guards where the MATCH STARTS — a `./` in
+    # front of a traversal hid it (`./../tortoise/a.py` normalised to `../tortoise/a.py`,
+    # `.//../a.py` to `/../a.py`, both measured), and a traversal reached through a prefix
+    # it could not see was never refused at all. Two guards that each cover part of one
+    # contract is how the part each misses stays invisible, so the lookahead is GONE and
+    # this post-check is the single statement of it: a repo-relative path carries no `..`
+    # SEGMENT. A LEADING `..` is not the test, because it is not the traversal: `..x/a.py`
+    # is a directory whose name begins with `..` and it resolves inside the tree, while
+    # `tortoise/../a.py` and `../a.py` do not — so a prefix test refuses `..x/a.py` and
+    # `../a.py` for their NAME (the over-block this file was reported for) AND lets the
+    # inner-segment `tortoise/../a.py` through (a hole): one wrong answer in each
+    # direction, which is why the test is per SEGMENT and not on the prefix.
+    #
+    # ⛔ AND THE SEPARATORS ARE NORMALISED, NOT STRIPPED (#15187 review, P3): a string
+    # transform got this wrong in both directions. `removeprefix("./")` strips ONE
+    # prefix, so `.//a.py` came back as `/a.py` (refused as absolute) and `././x.py` as
+    # `./x.py` (refused as a spelling no membership test contains) — while an internal
+    # `tortoise//navigation.py` or `tortoise/./navigation.py` came back UNCHANGED and was
+    # refused by the arms' equality test, a false red on a citation naming the right file
+    # (all three measured). POSIX normalisation is the rule the contract actually states,
+    # so `PurePosixPath` applies it: `.//a.py` and `././x.py` become `a.py` and `x.py`,
+    # `tortoise//navigation.py` becomes `tortoise/navigation.py`, and `../a.py` keeps its
+    # `..` segment for the refusal below. (No absolute-result check is needed here and
+    # none is written: a match can never START with `/` — the start class cannot consume
+    # one and the lookbehind refuses a start after it — so an absolute result is
+    # unreachable rather than merely unobserved. Pinned at the boundary instead.)
+    path = str(PurePosixPath(match.group(0)))
+    # ⛔ AND A `..` IS A SEGMENT, NOT A PREFIX (#15187 review, P3): the refusal is stated
+    # per segment because that is what a traversal is. `..x/a.py` and `tools/a..b.py` both
+    # resolve inside the tree and are accepted; `../a.py` and `tortoise/../a.py` are not.
+    return None if ".." in path.split("/") else path
+
+
+# ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
+# (#15187 review, P3). WITH THIS BLOCK REMOVED, reverting `[\w.]` to `[\w]`, dropping the
+# `..`-segment test, replacing the `PurePosixPath` normalisation with a `./` strip, or
+# dropping `/`, `\`, `.` or `-` from the lookbehind are ALL silent over the whole file —
+# the over-block that made the arms' message false, and the traversal the contract
+# refuses, can each return without a red. One line per measured SPELLING, each pinned
+# with a shape only that arm refuses: a pin two arms can satisfy stays green with either
+# one gone, which is how this block started out. The two SUFFIX guards are pinned at the
+# end because they carry the `.pyc` / `.py.orig` boundary the docstring above records as
+# measured GREEN.
+assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
+    "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
+    "message false about a citation that names one")
+assert _first_py_path("tortoise/../a.py") is None, (
+    r"an INNER `..` segment is not repo-relative — and it starts with neither `..` nor "
+    r"`/`, so ONLY the segment test refuses it")
+assert _first_py_path(".//tortoise/navigation.py") == "tortoise/navigation.py", (
+    "redundant separators are a spelling, not a path — POSIX collapses `.//`, and a "
+    "string transform that strips one `./` leaves `/tortoise/navigation.py`, i.e. an "
+    "ABSOLUTE result that `REPO / path` turns into a filesystem-root lookup")
+assert _first_py_path("tortoise//navigation.py") == "tortoise/navigation.py", (
+    "an internal `//` is the same spelling — unnormalised it is refused by the arms' "
+    "equality test, a false red on a citation naming the right file")
+assert _first_py_path("/abs/tortoise/a.py") is None, (
+    "an ABSOLUTE path is not repo-relative — the lookbehind's `/` is what refuses it "
+    "(a match can never start with `/`)")
+assert _first_py_path("/../tortoise/navigation.py") is None, (
+    "this `/../`-prefixed traversal is refused by the lookbehind's `.` — without it the "
+    "match starts at the second dot and normalises onto `tortoise/navigation.py`, the "
+    "module this tree HAS (measured with `.` removed: that path)")
+assert _first_py_path("-tortoise/navigation.py") is None, (
+    "a flag / range tail is not a boundary a path may start after — the lookbehind's "
+    "`-` refuses it, or `-tortoise/navigation.py` is graded as the module (measured)")
+assert _first_py_path(r"C:\Windows\tortoise\a.py") is None, (
+    r"a `C:\`-led path is refused by the lookbehind's `\` — without it only the TAIL "
+    r"(`tortoise\a.py` truncated at `a.py`) is graded, i.e. the drive is silently dropped")
+assert _first_py_path("//host/tortoise/a.py") is None, (
+    "a `//`-HOSTED path is a URL, not a repo path — the lookbehind's `/` is what refuses "
+    "it (a match can never start with `/`); widening the start class alone does NOT, "
+    "measured")
+assert _first_py_path("https://host/tortoise/a.py") is None, (
+    "a scheme-qualified URL is not a repo path either — the arms grade a cite a reader "
+    "can follow in the tree, and this is the case the docstring promises is REFUSED")
+assert _first_py_path("tools/a..b.py") == "tools/a..b.py", (
+    r"a `..` INSIDE a segment is not a traversal — the test must be per SEGMENT, or a "
+    r"substring test (`..` matched anywhere) refuses `a..b.py` and the arms' message is "
+    r"false about a file this tree could hold (measured: a substring test reds THIS pin "
+    r"and the `..x` accept pin, and nothing else)")
+assert _first_py_path("././x.py") == "x.py", (
+    "repeated `./` is a spelling, not a path — one strip leaves `./x.py`, which no "
+    "membership test contains")
+assert _first_py_path("..x/a.py") == "..x/a.py", (
+    r"a first segment BEGINNING with `..` is a directory NAME, not a traversal — it "
+    r"resolves inside the tree, and refusing it is the over-block `.github/scripts/x.py` "
+    r"was (measured: a prefix test reds THIS pin AND the inner-`..` pin above, which "
+    r"fires first at import)")
+assert _first_py_path("../a.py and tortoise/b.py") is None, (
+    r"a `..` candidate IS the citation's first path — with a `(?!\.\.)` lookahead the "
+    r"match skipped it and graded the TRAILING `tortoise/b.py`, which is the substring "
+    r"behaviour this helper exists to remove")
+assert _first_py_path("tortoise/navigation.pyc") is None, (
+    r"a COMPILED artifact is not the module — `(?!\w)` is the only guard that refuses "
+    r"it, and the path it would otherwise yield EXISTS")
+assert _first_py_path("tortoise/navigation.py.orig") is None, (
+    r"a BACKUP spelling is not the module — `(?!\.\w)` is the only guard that refuses "
+    r"it (`.py.bak` is the same arm)")
+
+
+def _cypher_values(text: str) -> str:
+    """`text` with every Cypher STRING value blanked to `''`.
+
+    ⛔ A VALUE IS NOT A TRAVERSAL (#15187 review, P3). `_cypher_code` now keeps its
+    comment cut OUT of string values, which fixed the PROSE direction; the BRACKET
+    scans still read inside them, so a value spelling `'n-[x]'` invented a relationship
+    and red the "no untyped hop" claim on a query that had not changed (measured: 1
+    failed, `traverses ['x']`). Blanking the values is the general form, so the bracket
+    scan and the bracket-less hop scan are both literal-blind instead of each patching
+    its own regex.
+    """
+    return _CYPHER_STRING.sub("''", text)
+
+
+def _type_filters(text: str) -> set[frozenset[str]]:
+    r"""`{predicate set}` for every `[var:PRED|PRED]` type filter in `text`.
+
+    ⛔ THE VARIABLE NAME IS SHAPE, NOT CONTENT (#15187 review, P2). The first cut
+    matched `\[[a-z]\d?:` — exactly the `r`/`r2`/`d` names this tree happens to use.
+    Renaming the variable therefore deleted the filter from the arm: widening
+    `[r:IMPL|NAND|hasPart]` to `[rel:…|dependsOn]` left the suite GREEN, so the "only"
+    half was graded for one naming convention instead of for the query. Any
+    identifier matches now.
+
+    ⛔ AND SPACING IS SPELLING, NOT CONTENT (#15187 review, P3). `[r:IMPL | NAND]` and
+    `[ :IMPL|NAND]` are the same filter with different formatting; a strict regex
+    returned NOTHING for them, so the filter dropped out of the set silently and the
+    arm stayed green as long as one leg still parsed. Measured: widening a RESPACED
+    filter to `[r2:IMPL | NAND | hasPart | dependsOn]` kept the suite green under the
+    strict regex (it matched no filter at all) and reds under this one. Whitespace is
+    optional on both sides of the `:` and the `|`, and the variable name is optional
+    (Cypher does not require one).
+    """
+    return {frozenset(pred.strip() for pred in preds.split("|"))
+            for preds in _TYPE_FILTER.findall(text)}
 
 
 def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     r"""Reds if a door finding's `code_path`/citation, or its counted population, lies.
 
-    This function carries D1's two cited ranges, D3's counted populations and
-    D6's owner population; the "all six" it used to claim was never true (D2/D4/D5
-    have no arm here), and D6's citation arm is now deleted outright (#15411) —
-    see the note below.
+    This function carries D1's two CODE claims (the union really merges both
+    directions, and the read really covers its three predicates — the "ONLY" half
+    is graded in the D4 arm), D3's counted populations and D6's owner population;
+    the "all six" it used to claim was never true (D2/D4/D5 have no arm here), and
+    D6's citation arm is now deleted outright (#15411) — see the note below.
 
     ⛔ #14691 review, round 10. The round-9 arm pinned D4's range; the reviewer then
     measured the SAME defect on the other three findings — every one of these is
     byte-neutral, keeps the artifact's size and re-derives cleanly:
-      D1: `hasPart` → `ownedBy` in `structural_edges_seen`; `551-559` → `533-541`;
-          `navigation.py:172-179` → `:166-173`
+      D1: `hasPart` → `ownedBy` in `structural_edges_seen`
       D3: `bare_returned` `0/0` → `2/3`, which contradicts its own "EMPTY list"
+    Citation ORDINALS are deliberately no longer graded (#15187): both D1 claims are
+    derived from a SYMBOL (the `_hop_query` / `get_relationships` QUERY literals;
+    `_hop_query_range` is the free-figure guard's derivation, not this arm's), so
+    re-pointing the artifact's `551-559` → `533-541` (which this file DID catch
+    before) is invisible here BY DESIGN — the frozen bundle's ordinals are not claims
+    this file polices any more. The FILE each citation names is still asserted.
 
     D6's citation arm (which aimed at the mutant `sdk.py:62739-62758` →
     `:61000-61019`, unrelated code) is DELETED (#15411): it was a line-range pin
@@ -5693,8 +6362,19 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     inside the range. The arm that actually reddened `main` is its sibling's
     quoted-`MATCH` check, deleted in
     `test_a_door_finding_PROSE_claim_is_derived_not_merely_cited`.
-    A citation is a claim about a LINE RANGE, so each remaining range is read out
-    of the file and asked whether it is about the thing it is cited for.
+    A citation names a FILE and a range. The FILE is graded here — it must still name
+    the module the claim is ABOUT (D1: `navigation.py`, which holds `_hop_query`; D4:
+    `entity_reads.py`, the docstring that NAMES `search_engine.get_relationships` as the
+    expand leg) — while the ORDINALS are deliberately NOT: they belong to the frozen
+    bundle from a measured head, and pinning a live test to them is the drift class
+    behind #15187, #15411 and #15412. What each claim is ABOUT is graded against the
+    SYMBOL (`_query_literals`), never against a committed ordinal and never against
+    prose (#15187). ⛔ SO THE TWO MODULES ARE BOTH TRUTHFUL AND BOTH ACCEPTED: D4's
+    `code_path` may name `entity_reads.py` (where the read is NAMED) or
+    `search_engine.py` (where the query is COMPOSED and graded), and re-pointing it at
+    the query it actually quotes is ACCEPTED, not refused — a guard that reds on a
+    MORE accurate citation is the re-pin treadmill (measured: both accepted, an
+    unrelated module still refused, and the cited file must exist).
     """
     score = _score()
     readback = _readback()
@@ -5714,20 +6394,98 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     assert seen == {"dependsOn", "hasPart", "managedBy", "ownedBy"}, sorted(seen)
     assert seen <= structural, sorted(seen - structural)
     assert seen.isdisjoint(epistemic)
-    _, _, _, union_lines = _cited_range(d1["explore_connections"])
+    # ⛔ THE QUERY IS DERIVED FROM THE SYMBOL, NOT READ OUT OF THE ARTIFACT'S ORDINAL
+    # (#15187). The ARROW claim is about the statement `_hop_query` composes, so it
+    # reads that function's query text: a frozen `272-297` window stayed GREEN here for
+    # 11 inserted lines, and the range's comments restate both arrow forms in prose.
+    # (`_hop_query_range` is a SEPARATE derivation consumed by `_supported_numbers`; it
+    # is not consulted here and — measured — stubbing it out of that allow-list leaves
+    # the free-figure arm GREEN, so this arm does not rest on it.)
+    union_lines = _query_literals("tortoise/navigation.py", "_hop_query")
     # ⛔ BOTH ARM DIRECTIONS, not the word UNION (#14691 review, round 13, P3-3): a
     # range holding the ROOT-branch union join passed, because it also says UNION.
     # The claim is that the read merges the two directions, so both arrow forms must
-    # be in the cited lines.
-    compact = re.sub(r"\s+", "", union_lines)
-    assert "-[r]->" in compact and "<-[r]-" in compact, (
-        f"D1 cites {d1['explore_connections']!r} for the undirected read; those "
-        f"lines do not merge both directions: {union_lines[:160]!r}")
-    _, _, _, expand_lines = _cited_range(d1["expand_relationships"])
+    # be in the derived query.
+    # ⛔ AND A QUERY'S OWN COMMENT IS PROSE TOO (#15187 review, P3-1/P3-3): the reverse
+    # leg lives INSIDE an f-string, where Cypher's `//` and `/* */` comments are live
+    # text tokenize cannot see — this repo writes such notes in f-string queries
+    # (`tortoise/analyze.py` does). Replay: delete the reverse branch and leave either
+    # note behind -> the arm stayed GREEN with the branch GONE. `_cypher_code` cuts them
+    # first.
+    # ⛔ AND A VALUE IS NOT A TRAVERSAL, HERE TOO (#15187 review, P2): the arrow scan read
+    # INSIDE string values, so deleting the reverse branch and planting the arrow in a
+    # value (`WHERE n.note <> '<-[r]-'`) left this arm GREEN with the branch GONE — the
+    # same false PASS `_cypher_values` already closes for the bracket scans. The scan
+    # runs on the value-blanked text now, so the direction must be in the QUERY.
+    compact = re.sub(r"\s+", "", _cypher_values(union_lines))
+    # ⛔ THE CLAIM IS THE DIRECTION, NOT THE VARIABLE'S SPELLING (#15187 review, P3).
+    # `"-[r]->" in compact and "<-[r]-" in compact` pinned the name `r`: renaming the
+    # reverse leg's variable (`<-[rel]-(m)`, `type(rel)`) is behaviour-identical and
+    # left the arrow arm RED with both directions still merged (measured). Match the
+    # arrow, not the identifier.
+    forward = re.search(r"-\[[^\]]*\]->", compact)
+    reverse = re.search(r"<-\[[^\]]*\]-", compact)
+    assert forward and reverse, (
+        f"D1 says {d1['explore_connections']!r}; `_hop_query`'s literal does not "
+        f"merge both directions: {union_lines[:160]!r}")
+    # ⛔ THE CITATION'S FILE IS STILL GRADED — ONLY ITS ORDINALS ARE NOT (#15187
+    # review, P2). Dropping the range read left D1's citation read by NOTHING: it
+    # survived only as interpolation into an assertion message, so re-pointing
+    # `explore_connections` at another module stayed GREEN while this docstring
+    # claimed citations are asked about the thing they name. The file is the part of
+    # the claim that does not rot, so it is asserted, exactly as D4's `code_path`
+    # file is.
+    # ⛔ GRADED ON THE FIRST PATH, not on any mention (#15187 review, P3): `in` over the
+    # whole citation accepted `tortoise/search_engine.py:272-297 … (see
+    # tortoise/navigation.py)`, where the path a reader follows is the wrong module —
+    # and the FIRST PATH IS OF ANY SHAPE (P3), so a `tests/…` lead is graded rather than
+    # skipped in favour of the truthful mention behind it.
+    d1_cited_file = _first_py_path(d1["explore_connections"])
+    assert d1_cited_file == "tortoise/navigation.py", (
+        f"D1 cites {d1['explore_connections']!r} for the undirected read, but its first "
+        "repo-relative `.py` path is not `tortoise/navigation.py` — the module that "
+        "holds `_hop_query`, the statement this arm derives the claim from")
+    # (no `is_file()` here: the derivation above already read that file, so a missing
+    # one raises there — an assert here could never fire)
+    # D1's expand claim is about `search_engine.get_relationships` — the leg
+    # `entity_reads`' own docstring names — so the predicates are looked for in THAT
+    # function's QUERY. Its body is not read: `mechanism = row[1] or "IMPL"` used to
+    # satisfy `IMPL` on its own after every filter had lost it (#15187 review, P2).
+    expand_lines = _query_literals("tortoise/search_engine.py", "get_relationships")
     for predicate in ("IMPL", "NAND", "hasPart"):
         assert predicate in expand_lines, (
-            f"D1's expand citation no longer covers {predicate}: "
+            f"D1's expand claim no longer covers {predicate}: "
             f"{expand_lines[:120]!r}")
+    # …and the citation names one of the TWO truthful homes: `entity_reads` routes the
+    # claim through the expand leg, and `search_engine` composes the query this arm
+    # grades. Either is a true citation, so BOTH are accepted — refusing the more
+    # accurate one is the re-pin treadmill (AGENTS.md, "the code IS the design"), and
+    # re-pointing these cites at the query they actually quote is one of the re-points
+    # #15187 still owes. An unrelated module, an emptied citation or a missing file
+    # still reds.
+    #
+    # ⛔ `entity_relations` IS A DIFFERENT READ (#15187 review, P3): it implements its
+    # own Cypher (direction + `type(r)`, no `get_relationships` call). `entity_reads`
+    # NAMES the expand leg — `search_engine.get_relationships` — in that read's
+    # docstring, and `sdk._expand_relationships` calls it as its epistemic leg.
+    #
+    # ⛔ AND ON ITS FIRST PATH (#15187 review, P3), for the reason D4's arm states: a
+    # substring test over the whole citation let an unrelated module lead while a
+    # truthful one trailed, and the leading path — of ANY shape — is the one a reader
+    # follows.
+    cited = d1["expand_relationships"]
+    cited_file = _first_py_path(cited)
+    assert (cited_file is not None
+            and cited_file in ("tortoise/entity_reads.py",
+                               "tortoise/search_engine.py")), (
+        f"D1 cites {cited!r} for the expand read, but its first repo-relative `.py` "
+        "path is neither the module that NAMES that leg (`entity_reads.py`) nor the one "
+        "that composes it (`search_engine.py`)")
+    # …and the cited FILE must exist, parsed from the citation so it moves with it
+    # (#15187 review, P3): dropping the hard-coded `is_file()` left a citation naming
+    # a deleted module GREEN (measured: `mv tortoise/entity_reads.py` away).
+    assert (REPO / cited_file).is_file(), (
+        f"D1's expand citation names {cited_file}, which this tree does not have")
 
     # ── D3: the counts must be the probes they name
     d3 = findings["D3"]["evidence"]

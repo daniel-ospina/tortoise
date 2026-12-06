@@ -123,6 +123,11 @@ NO_SNAPSHOT_CARRIER = frozenset({
     "hasMember", "holdsRole", "memberOf", "reportsTo",
     "participatesIn", "hasPart", "related", "dependsOn", "references",
     "wasDerivedFrom", "aboutSource", "aboutAction",
+    # #15147 S4: the decision menu. No SNAPSHOT carrier (an option's record holds
+    # no `aboutEntities` entry for a decision it was weighed in) and a RECORD
+    # carrier — the mint journals `DirectEdgeCreated`, which is what makes the
+    # menu survive `rebuild_all`.
+    "consideredIn",
 })
 
 DOC_URL = "https://docs9195.test/page"

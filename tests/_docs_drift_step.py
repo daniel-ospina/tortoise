@@ -23,6 +23,8 @@ no `--check` flag (this one verifies by default), which is precisely how the
 duplication went stale.
 """
 
+from tests._fork_guard import gates_a_mergeable_pr  # #15408, see `gate_scope_violations`
+
 # Every invocation the step's `run:` block must carry, in order. The `pip
 # install` is first because the siblings after it need the package installed;
 # the tool listed last is stdlib-only but is pinned INSIDE the exact list rather
@@ -181,10 +183,17 @@ def gate_scope_violations(workflow: dict, docs_job: dict) -> list[str]:
                     f"a `defaults.run.{key}` on {label} ({run_defaults[key]!r}) can swallow the "
                     "drift check's exit code or run it against a stub tree (#2656)"
                 )
-        if "if" in scope:
+        # ⛔ #15408 EXCEPTION, and it is not a loosening: an `if:` that can skip the job on a
+        # MEMBER PR is still refused. The fork guard skips FORK PRs only — its first arm is true
+        # on `push`/`schedule`/`workflow_call` and on every member PR — so the scope is graded
+        # with it stripped. A guard that could skip a real PR would fail this arm. Note the
+        # question is asked of the JOB, not of `scope.get("if")`: a falsy `if:` (`false`, null,
+        # empty) SKIPS the job, and the stripper maps every falsy value to `""`.
+        if gates_a_mergeable_pr(scope):
             violations.append(
                 f"an `if:` on {label} can skip the guard entirely — the `docs` job is a REQUIRED "
-                "context and a skipped job never runs the `--check`s (#2656)"
+                "context and a skipped job never runs the `--check`s (#2656). The ONLY accepted "
+                "`if:` is #15408's fork-PR guard, which a member PR never hits"
             )
         violations.extend(gate_env_violations(scope, label, permitted))
         if "container" in scope:

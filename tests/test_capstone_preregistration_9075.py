@@ -32,6 +32,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests._fork_guard import gates_a_mergeable_pr as _gates_a_mergeable_pr  # noqa: E402
 from tools import capstone_preregistration_check as check  # noqa: E402
 
 PREREG_DIR = REPO_ROOT / "docs" / "evidence" / "7949-capstone"
@@ -3759,6 +3760,33 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           still no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no exit-code
 #:           swallowing, no early return; `grep -qE 'failure|cancelled'` survives as a
 #:           literal line of code (#9240).
+#:   #15408 — `python-ci-gate` → `Aggregate matrix result`: the `skipped` arm gains ONE
+#:           disjunct that is true only on a FORK PR (`event_name == 'pull_request'` and the
+#:           head repo is not this repo), because the guard skips `changes` and every leg
+#:           `needs:` it, so a fork PR schedules NOTHING. Keyed on FORK-NESS, never on
+#:           "`changes` was skipped": a member PR with a skipped `changes` is still a lost
+#:           shard and still reds (#5219), which
+#:           `tests/test_ci_selection.py::test_drift_gate_cannot_skip_the_test_matrix`
+#:           asserts in both directions. No early return, no `env:`/`uses:`/`$GITHUB_ENV`
+#:           write, no exit-code swallowing; the `failure|cancelled` sweep and the row set
+#:           are unchanged, and the job still has exactly ONE step.
+#:   #15408 review (re-cut) — `python-ci-gate` → `Aggregate matrix result`, second cut of the
+#:           same change. The first cut left TWO holes a fresh reviewer reproduced, and both
+#:           are in this step's text, so the digest moves again:
+#:             ① the fork-PR arm SKIPS every `skipped` row, including `ci-introduced-failure`
+#:               (whose selector is `-`). So on a fork PR a failed DEFERRABLE leg reached the
+#:               verdict with no certifier and printed "certified every failing id as main's own
+#:               pre-existing red" over a job that never executed. Delegation now requires
+#:               `needs.ci-introduced-failure.result == 'success'`; otherwise the leg reds. An
+#:               absent verdict is not a clean one (#9984 constraint 1).
+#:             ② the fork branch reused the selector's wording — "skipped by the selector (not
+#:               selected for this diff)" for 13 legs on a run where NO selector executed
+#:               (`changes` was never scheduled). #9240's class inverted: a green that sends the
+#:               operator to an artefact that cannot contain the answer. The fork cause is now
+#:               named per leg, and the summary line is branched on the same predicate.
+#:           Still ONE step, still no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH` write, no
+#:           exit-code swallowing, no early return; the row set, the `failure|cancelled` sweep and
+#:           the `if: always()` on the job are all unchanged.
 #:   #15284 — `PIP_CONSTRAINT` is allowed at workflow scope, but ONLY with ONE pinned VALUE
 #:           (`_SAFE_ENV_VALUES`), and that distinction is the whole finding. The key does not hook
 #:           the interpreter by itself — it is read by `pip` alone — but this job RUNS pip
@@ -3837,7 +3865,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "c40947981e1f62d77e17de090244ed6e09a5877f6c61a32fbb87b31f291772d7"),
+         "5c440b7368b301b223198445e6ab4fcde94da671db027564177cb1f47ca783ff"),
     ),
 }
 
@@ -4029,7 +4057,12 @@ def ci_ordering_half_violations(workflow: dict) -> list[str]:
                 "`LD_PRELOAD`, `PATH`) so `python3` exits 0 with the real check never running; "
                 f"only {sorted(allowed_env)} are permitted"
             )
-    if "if" in job:
+    if _gates_a_mergeable_pr(job):
+        # #15408's fork-PR skip is NOT a condition on a mergeable PR: it skips FORK PRs only, and a
+        # member PR satisfies its first arm, so the gate step still runs on every PR that can
+        # merge. The verdict is taken on the predicate UNDER the guard — and on the JOB, not on
+        # `job.get("if")`: a falsy `if:` (`false`, null, empty) SKIPS the job and the stripper
+        # maps every falsy value to `""`, so `job.get` would read a disabled gate as unconditional.
         violations.append(
             f"the `{job_name}` job must be unconditional — `if:` on the job skips the gate "
             "entirely (a skipped leg certifies nothing)"

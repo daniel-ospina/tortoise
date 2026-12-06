@@ -13979,6 +13979,13 @@ def _cmd_mcp_status(args) -> int:
             # parsing prose out of `detail`.
             "tier": verdict.tier,
             "tier_source": verdict.tier_source,
+            # ⛔ SEPARATE FROM `ok` FOR THE SAME REASON THE TIER IS (#9494): `ok`
+            # says the ENDPOINT answers. It cannot say which revision is behind
+            # it — a process started before a fix keeps serving the code it
+            # imported at start, and this is the one field that answers it.
+            # `null` with a `server_code_reason` means NOT MEASURED, never fresh.
+            "server_code": verdict.server_code,
+            "server_code_reason": verdict.server_code_reason,
             "exit_code": verdict.exit_code,
         }, indent=2, ensure_ascii=False))
     else:
@@ -17891,7 +17898,7 @@ def _cmd_decide(args) -> int:
     ⚠️ WHAT THIS DOOR DOES NOT WRITE (#15147 review P3-5). Both doors share
     `decide_wiring.create_decision_nodes` — the NODE shapes cannot drift — but
     they do not produce the same MODEL: `graph-scripts/decide.py` also writes the
-    decision `:Event` and the option menu (`aboutObject` edges), and this verb
+    decision `:Event` and the option menu (`consideredIn` edges), and this verb
     writes neither. It is a ranking verb over the graph's committed belief, so
     `tortoise decide` alone leaves no decision record and no menu. Use
     `graph-scripts/decide.py` (or the served Decide skill's flow) when the run

@@ -226,6 +226,14 @@ def _returns_plain_dict_refusal(fn: ast.AST, producers: set[str]):
             for target in sub.targets:
                 if isinstance(target, ast.Name):
                     assigned.setdefault(target.id, []).append(sub.value)
+        elif (isinstance(sub, ast.AnnAssign) and sub.value is not None
+              and isinstance(sub.target, ast.Name)):
+            # ⛔ AN ANNOTATED ASSIGNMENT IS STILL AN ASSIGNMENT (#11231). The walk used to
+            # read `ast.Assign` only, so `out: dict = {"error": …}` — a perfectly
+            # ordinary way to build a refusal — made its producer INVISIBLE: the
+            # by-name mutation below reported `set()` and this file red on a shape it is
+            # supposed to catch, which is the walk passing by scanning nothing.
+            assigned.setdefault(sub.target.id, []).append(sub.value)
     hits = []
     for sub in ast.walk(fn):
         if not isinstance(sub, ast.Return) or sub.value is None:

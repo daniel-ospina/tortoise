@@ -2421,6 +2421,155 @@ def test_the_terminal_status_set_is_the_canonical_ones():
     assert "props ->> 'outdated'" not in predicate, predicate
 
 
+def test_the_position_axis_is_read_from_the_props_carrier():
+    """#15116 — the record's gate answers the POSITION axis too, from `props`.
+
+    `live._terminal_expression` ends a node on TWO axes / FOUR markers: the
+    lifecycle word, the legacy `outdated` flag, the durable `isClosed` marker,
+    and a stage in the `terminal` pipeline slot. This module's mirror carried
+    only the first two, so a point ended by `isClosed` — the marker a
+    journalling door carries, e.g. `sdk.update_point(..., isClosed=True)` via
+    `emit_props` (`sdk.py:24248-24253` → `:24321-24324`); ⛔ NOT
+    `update_knowledge`, whose Point arm journals no `isClosed` at all — or by a
+    terminal slot read as LIVE here and TERMINAL by the gate on the live graph.
+    The predicate feeds the chain MOVE's `moved` conjunct, so the divergence was
+    a row the graph's delete-leg removed and the record kept (#9972/#9973's
+    `live != record-rebuild` class, one axis over).
+
+    Three things are pinned, and the third is the one that would rot quietly:
+
+    1. both arms are in the predicate, **by their full literal** including the
+       COALESCE DEFAULTS — the invariant that a row carrying neither prop is
+       unaffected (#15122 review, P2: pinning only arm *presence* let a flipped
+       default turn EVERY prop-less row terminal, and the chain MOVE then
+       re-parents `public.relation` rows at every point that has a successor);
+    2. the slot literal IS `live.TERMINAL_STAGE_SLOT` (restated for the
+       STANDALONE load, pinned to the canonical declaration so it cannot drift);
+    3. the prop NAMES are the ones the WRITER emits — `pipeline.stage_move_props`
+       is asked rather than believed — AND neither has a COLUMN, which is what
+       makes a `props` read live here while the `outdated` leg's was dead. If a
+       column for either name is ever added, the placement moves and this reds.
+
+    The `isClosed` arm is pinned as the JSONB `<> 'false'` form on purpose: the
+    text form (`->> ... = 'true'`) reads a stored `1`/`"yes"` as LIVE while the
+    Cypher arm and this layer's own `record_vector` leg read it ENDED.
+    """
+    from tortoise import pipeline
+    from tortoise.live import TERMINAL_STAGE_SLOT
+
+    assert rp._TERMINAL_POINT_SLOT == TERMINAL_STAGE_SLOT, (
+        rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
+    predicate = rp._terminal_point_sql("p")
+    position_props = (rp._POSITION_PROP_IS_CLOSED, rp._POSITION_PROP_PIPELINE_SLOT)
+    # …the named constants are the literal spellings, so an arm cannot read a name
+    # the golden below does not pin.
+    assert rp._POSITION_PROP_IS_CLOSED == "isClosed", rp._POSITION_PROP_IS_CLOSED
+    assert rp._POSITION_PROP_PIPELINE_SLOT == "pipelineSlot", (
+        rp._POSITION_PROP_PIPELINE_SLOT)
+    # THE WHOLE PREDICATE, as one whitespace-normalized golden string — the only
+    # pin that catches an arm ADDED, dropped, reordered or respelled (a substring
+    # pin cannot, and it reds on a harmless re-wrap, so there are none left: this
+    # equality entails every one of them). Two additions that each INVERT the rule
+    # passed the whole suite before it: an `OR {alias}.status IS NULL` makes every
+    # status-less point terminal (the inverse of `live.py:155-157`, and a
+    # `PointAdded` snapshot may carry no `status` VALUE, leaving the column NULL),
+    # and a presence test
+    # (`props ? 'isClosed'`) makes `isClosed: false` read TERMINAL — the row-loss
+    # the JSONB form exists to avoid. A lowercase `is null` or a `jsonb_exists`
+    # rewrite evades any spelling ban, which is why the whole string is compared.
+    expected = (
+        "(p.status IN (" + ", ".join(f"'{s}'" for s in rp._TERMINAL_POINT_STATUSES)
+        + ") OR coalesce(p.outdated, false) = true "
+        "OR coalesce(nullif(p.props -> 'isClosed', 'null'::jsonb), "
+        "'false'::jsonb) <> 'false'::jsonb "
+        f"OR coalesce(p.props ->> 'pipelineSlot', '') = '{TERMINAL_STAGE_SLOT}')")
+    assert " ".join(predicate.split()) == expected, (predicate, expected)
+    # The predicate is COMPOSED, not written once: a dropped or doubled paren is a
+    # syntax error the DB-free suite cannot otherwise see (it emits a string), and
+    # the arms above are spliced at the tail of that composition.
+    assert predicate.count("(") == predicate.count(")"), predicate
+    assert predicate.startswith("(") and predicate.endswith(")"), predicate
+    # The defaults ARE the "a prop-less row keeps its verdict" claim: a flipped
+    # default makes every prop-less row terminal, so the `moved` conjunct fires at
+    # every point that HAS a successor and a resolvable destination (the MOVE
+    # re-parents `public.relation` rows between points — `public.point` is only
+    # READ). Pinned by the golden above.
+
+    # The carrier, from the writer that produces it.
+    stage = pipeline.PipelineStage(stage_id="cancelled", label="Cancelled",
+                                   order=9, slot=TERMINAL_STAGE_SLOT)
+    emitted = pipeline.stage_move_props("acme", stage, at=None)
+    assert set(position_props) <= set(emitted), (
+        position_props, sorted(emitted))
+    assert emitted["isClosed"] is True, emitted   # a terminal stage CLOSES
+    # …and the placement, from the schema and the splitter that decides it.
+    cols = rp.table_columns().get("point", frozenset())
+    refused = rp.refused_props_names().get("point", frozenset())
+    for prop in position_props:
+        assert rp.snake(prop) not in cols, (
+            prop, "gained a COLUMN — the props tail is no longer its carrier")
+        assert prop not in refused, (prop, "the schema refuses it as a props key")
+    # ⛔ NO COLUMN AND NOT REFUSED IS NECESSARY, NOT SUFFICIENT (#15122 review
+    # cycles 2-4, each measured): `_split_properties` runs drop paths BEFORE the
+    # tail — `_STORED_ONLY_IF_COLUMNED`, the effect's own `drop` set, and
+    # `GENERATED_COLUMNS` — plus the pre-split `_RECORD_ONLY_KEYS` strip and the
+    # per-effect `from_payload`/`renames` filter upstream of it. Any one of them
+    # eating `isClosed` leaves `props -> 'isClosed'` always NULL: the arm goes
+    # INERT and #15116's resurrection returns, with every assertion above green.
+    #
+    # So drive REAL records through BOTH mutation shapes that carry a marker to a
+    # `public.point` row — `PointRevised` (`from_payload=None`: extras ride the
+    # flat payload verbatim; this IS the producer `update_point` uses,
+    # `sdk.py:24321-24324` `_emit_event("PointRevised", …, **emit_props)`) and
+    # `EntityMutated op=revise` (the record's op-dispatch shape, whose `drop`
+    # union is built AT ITS CALL SITE,
+    # `never_store.get(table) | {"cache_tier"}` — where a prior lane added
+    # `cache_tier`, and where the union is a declaration-level test cannot see);
+    # and require both props in each emitted `props` parameter. Together these
+    # cover `_RECORD_ONLY_KEYS`, `renames`, `from_payload`, `drop=effect.drop`,
+    # every call-site drop literal, `patch=True`, `_STORED_ONLY_IF_COLUMNED` and
+    # `GENERATED_COLUMNS`.
+    # ⛔ Door 2 is the RECORD's shape, not the sdk's Point producer: for a Point,
+    # `sdk.update_knowledge` emits `PointRevised` and journals no `isClosed` at all
+    # (see the predicate docstring's "WHICH DOOR" note — a write-side residual,
+    # not this test's subject). It is here for the CALL-SITE drop union, which is
+    # keyed by table and therefore still applies to a Point row.
+    marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
+    doors = {
+        "PointRevised": {"type": "PointRevised", "id": "01ABC",
+                         **marker, "new_content": "x"},
+        "EntityMutated": {"type": "EntityMutated", "op": "revise",
+                          "label": "Point", "id": "01ABC",
+                          "state": dict(marker)},
+    }
+    for door, record in doors.items():
+        emitted_sql = rp.mutations_for(record, org_id="o", graph_id="g")
+        props_params = [p for s in emitted_sql for p in s.params
+                        if isinstance(p, str) and p.startswith("{")]
+        assert props_params, (door, [s.sql for s in emitted_sql])
+        carried = json.loads(props_params[0])
+        assert set(position_props) <= set(carried), (
+            door, carried, props_params[0])
+        assert carried["isClosed"] is True, (door, carried)
+
+    # …and the splitter itself, over every `drop` any record effect DECLARES.
+    # This is a restatement, not the pin: it covers declaration-level `drop=`
+    # additions (and would red on `never_store["point"]`), NOT a call-site drop —
+    # that is what the two door assertions above are for.
+    cols_map, refused_map = rp.table_columns(), rp.refused_props_names()
+    declared_drops = {"cache_tier"}
+    for mutation in rp.RECORD_MUTATIONS.values():
+        effect = getattr(mutation, "effect", None)
+        declared_drops |= set(getattr(effect, "drop", ()) or ())
+        declared_drops |= set(getattr(effect, "never_store", {}).get("point", ()))
+    for drop in (frozenset(), rp._RECORD_ONLY_KEYS, frozenset(declared_drops)):
+        col_values, tail = rp._split_properties(
+            "point", marker, columns=cols_map, refused=refused_map,
+            drop=drop, patch=True)
+        assert set(tail) == set(position_props), (drop, col_values, tail)
+        assert col_values == {}, (drop, col_values)
+
+
 def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
     """#9972 indicator 1 — the target is resolved by NAME, never by id.
 
@@ -2484,16 +2633,81 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
     assert "'Point', dest.node_key" in insert, insert
     # `_final(src) == src` is a clean NO-OP, not a delete-then-reinsert: a
     # re-created LIVE incarnation owns its edges (`_src_is_terminal`).
+    # ⛔ PINNED VERBATIM, as one string (#15122 review cycle 8, measured): three
+    # INDEPENDENT substring asserts were invariant under any connective inserted
+    # BETWEEN them, and `A OR (B AND C)` survived the whole suite — the DELETE
+    # then fires for a terminal src even when no `depth = 2` row exists, so the
+    # INSERT's `dest` is empty and relation rows are deleted with no
+    # replacement, verbatim the row loss the third conjunct exists to prevent.
+    # `(A AND B) OR C` survived too (re-parenting rows at LIVE points), as did a
+    # `NOT (...)` wrap. The conjunct's TEXT is the only thing that pins its
+    # polarity and connectives, so the whole string is asserted.
+    moved = ("(SELECT terminal FROM succ WHERE depth = 1) "
+             "AND EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL) "
+             "AND EXISTS (SELECT 1 FROM succ WHERE depth = 2)")
+    # The CONNECTOR and the BOUNDARY are part of the pin: a bare `moved in sql`
+    # is satisfied by `AND NOT ({moved})` and by `AND (({moved}))`, and a prefix
+    # match is satisfied by a connective appended AFTER the third conjunct —
+    # measured: `… AND depth = 2) OR true` stayed GREEN and made the gate
+    # `(A AND B AND C) OR true`, i.e. the DELETE fires with no destination and the
+    # row-loss class returns. So each half is anchored where the module emits it:
+    # the DELETE's conjunct is the statement's TAIL, the INSERT's is followed by
+    # its `ON CONFLICT` (`record_projection.py:5483`, `:5506`). Whitespace is
+    # normalized first, so a re-wrap or an extra space is not a false red.
+    normalized_delete = " ".join(delete.split())
+    normalized_insert = " ".join(insert.split())
+    assert normalized_delete.endswith(f"AND {moved}"), delete
+    assert f"AND {moved} ON CONFLICT" in normalized_insert, insert
+    # ⛔ AND THE GATE IS THE CURRENCY RULE, not a literal (#15122 review cycle 4,
+    # measured): `_terminal_point_sql` enters SQL at exactly TWO splices in
+    # `_supersede_chain_cte` — the anchor's `terminal` column and the recursive
+    # term's — and nothing pinned either. Replacing the anchor's splice with
+    # `false` left the whole suite GREEN while the MOVE stopped firing for
+    # `isClosed=true`, i.e. #15116's resurrection returned with every assertion
+    # above intact. So assert BOTH splices are in the statement, with the alias
+    # each splice actually uses: the anchor's is `p`, the recursive term's is `n`.
+    # ⛔ The `n` splice is not redundant: with the wrong alias there (`p` where
+    # only `n`/`s` are in scope) the emitted statement fails at RUNTIME —
+    # `missing FROM-clause entry for table "p"` — while the suite stayed green,
+    # because only `succ.terminal` at `depth = 1` is read today (the recursive
+    # column is dead until a deeper hop is read, and this assertion is what keeps
+    # that change honest).
     for sql in (delete, insert):
-        assert "(SELECT terminal FROM succ WHERE depth = 1)" in sql, sql
-        assert "EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL)" in sql, sql
-        # ⛔ The DESTINATION conjunct, on BOTH halves. Without it the pair is not
-        # one mutation: a successor whose `point` row the record does not hold
-        # (or a path-guarded cycle that never leaves `src`) satisfies the two
-        # conjuncts above (src is terminal and HAS a successor) while the
-        # INSERT's `dest` subquery is empty, so the DELETE ran and wrote no
-        # replacement — the row left the superseded point and landed nowhere.
-        assert "EXISTS (SELECT 1 FROM succ WHERE depth = 2)" in sql, sql
+        assert rp._terminal_point_sql("p") in sql, sql
+        assert rp._terminal_point_sql("n") in sql, sql
+    # The alias is honoured by EVERY `props` read, not just the two position arms
+    # (a `status`-arm alias hardcoded to `p` reds at runtime with `missing
+    # FROM-clause entry for table "p"` and is invisible to a substring pin).
+    for alias, other in (("p", "n"), ("n", "p")):
+        rendered = rp._terminal_point_sql(alias)
+        assert rendered.count(f"{alias}.props") == 2, rendered
+        assert f"{other}.props" not in rendered, rendered
+    # ⛔ THE STATEMENTS AROUND THE PINNED WINDOW (review cycle 9, measured): the
+    # predicate and the `moved` tail were pinned, so three widenings of the
+    # SURROUNDING text survived every instrument — `graph_id = %s` →
+    # `(graph_id = %s OR true)` (the DELETE hits every graph), the target
+    # conjunction `tgt_label = %s AND tgt_key = …` → `OR` (it hits every target),
+    # and an `AND p.status IS NOT NULL` in the anchor WHERE (the MOVE stops firing
+    # for a status-less row). Each is a contiguous AND-joined run, so matching the
+    # run — whitespace-normalized, on a named tenant/graph — reds all three.
+    flat_delete = " ".join(delete.split())
+    flat_insert = " ".join(insert.split())
+    for flat in (flat_delete, flat_insert):
+        assert ("FROM public.point p WHERE p.org_id = %s AND p.graph_id = %s "
+                "AND p.node_key = %s UNION ALL") in flat, flat
+        assert ("WHERE s.depth < %s AND NOT (n.node_key = ANY (s.path)))") in flat, flat
+    assert ("DELETE FROM public.relation WHERE org_id = %s AND graph_id = %s "
+            "AND rel_type = %s AND src_label = 'Point' AND src_key = "
+            "(SELECT node_key FROM succ WHERE depth = 1) AND tgt_label = %s "
+            "AND tgt_key = ") in flat_delete, delete
+    assert ("INSERT INTO public.relation (org_id, graph_id, rel_type, src_label, "
+            "src_key, tgt_label, tgt_key, idx, props) SELECT %s, %s, %s, 'Point', "
+            "dest.node_key, %s, tgt.node_key, %s, %s FROM (SELECT node_key FROM "
+            "succ WHERE depth = 2) dest, ") in flat_insert, insert
+    assert ("WHERE dest.node_key <> tgt.node_key AND "
+            "(SELECT terminal FROM succ WHERE depth = 1)") in flat_insert, insert
+    for flat in (flat_delete, flat_insert):
+        assert "status IS NOT NULL" not in flat, flat
     # NO SELF-EDGE (E2E-11.6): a chain that collapses the endpoints onto one node
     # must not mint `(X)-[:aboutPoint]->(X)`.
     assert "dest.node_key <> tgt.node_key" in insert, insert
