@@ -2489,8 +2489,11 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
 
     The loop ends when the queue is empty (nothing left to claim), when the store
     is unavailable, or when the drain is cancelled at shutdown. An item whose
-    worker dies is reclaimed by the queue's own lease (`reclaim_stale`) on the
-    next drain of that tenant — never silently dropped.
+    worker dies is reclaimed by the queue's own lease (`reclaim_stale`,
+    `CAPTURE_INTAKE_RECLAIM_AFTER_S` = 900 s) on a LATER drain of that tenant —
+    not the next one (the next drain still sees the row `extracting` and forgets
+    the tenant; the staged body outlives the row, so the enrol pass re-admits
+    it) — and it is never silently dropped.
 
     ⛔ FAULT CLASSES ARE NOT ONE CLASS (#14707 review P1/P2). A CONDITION
     (capacity, a same-session capture already in flight, a store that answered
@@ -4465,13 +4468,24 @@ async def _stop_liveness(app) -> None:
     # tuple holds the SWEEP), and nothing else cancelled them, so both arms were
     # inert: they described a shutdown path that did not exist. Cancelling here
     # makes the documented contract real. A mid-item row is left `extracting` on
-    # purpose — the queue's own lease (`reclaim_stale`) returns it on the tenant's
-    # next drain, which is the drain's stated drop-free contract. The drainer set
-    # is cleared so a same-process re-entry kicks cleanly instead of being skipped
-    # for a key whose task is gone.
+    # purpose — the queue's own lease (`reclaim_stale`, `CAPTURE_INTAKE_RECLAIM_AFTER_S`
+    # = 900 s) returns it on a LATER drain once the lease has expired, and the drain
+    # that arrives before then forgets the tenant (nothing is lost: the staged body
+    # outlives the row, so the enrol pass re-admits it). That is the drain's stated
+    # drop-free contract. The drainer set is cleared so a same-process re-entry kicks
+    # cleanly instead of being skipped for a key whose task is gone.
+    #
+    # ⛔ THE CANCEL IS INSIDE THE SUPPRESSION (#14707 merge review, P2): `Task.cancel()`
+    # schedules on the task's OWN loop, so a task left over from a closed loop raises
+    # `RuntimeError: Event loop is closed`. Outside a guard that would abort this block
+    # BEFORE the drainer set is cleared, leaving a key that makes every later kick a
+    # no-op — a permanently stranded queue — while the caller's `suppress(Exception)`
+    # hides the cause. The module already guards its other task set for exactly this
+    # hazard; the cancel loop now sits in the same suppression as the gather.
     drains = list(_CAPTURE_INTAKE_TASKS)
-    for task in drains:
-        task.cancel()
+    with suppress(Exception):
+        for task in drains:
+            task.cancel()
     if drains:
         with suppress(Exception):
             await asyncio.gather(*drains, return_exceptions=True)
