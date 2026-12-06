@@ -29,9 +29,9 @@ enumeration, its re-measured figures, its section-by-section cite families, its
 sit"*, i.e. a documentation defect and never a product break. Its cost is the pin loop itself:
 B2's own count is **208** line-pinned cites, so every lane that inserted above one had to
 re-derive the table
-(the audit's own figure for that loop is ~45 runner-hours/day), and at this head two OPEN
-PRs still carry hunks into this document and this file (`#14296`, `#14140`, read with
-`gh pr list --json files`). `#14038` is the third, and it is MERGED — its merge
+(the audit's own figure for that loop is ~45 runner-hours/day), and at the head that read was
+taken two PRs still carried hunks into this document and this file (`#14296`, `#14140`, read with
+`gh pr list --json files`; both have since CLOSED unmerged, so that set is now empty). `#14038` is the third, and it is MERGED — its merge
 resolution is what dropped the `sdk.py:22127` row this file now restores, so it is cited
 here as history rather than as a live conflict. It is deleted rather than re-cut, and the
 arms that existed only to grade it went with it.
@@ -374,7 +374,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
     # survivor-rejection sentence cited `sdk.py:28759`, which at this head (`:29091`) is a line of
     # `_dedup_content_candidates`'s docstring about `fold_allowed` (the pre-merge base's `:28759`,
-    # `f0753381ca09^`, was `# Tier 1: hash vs existing decisions`, `:28796` at `f0753381ca09` and `:29017` here — never `origin/main`'s).
+    # `f0753381ca09^`, was `# Tier 1: hash vs existing decisions`, `:28796` at `f0753381ca09` and `:29128` here — never `origin/main`'s).
     # The statement that HONOURS a named survivor is
     # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
     # is graded here by content so the pair of cites in this file cannot rot apart again.

@@ -2055,7 +2055,7 @@ def test_a_tracked_non_text_file_under_tortoise_is_a_stated_state_error(
     the literal bytes `:Document`, so excluding it narrows the population the
     figure is stated in — the same false-CLEAN class as the `.py`-only walk,
     arriving by a different door. There are zero such files at this head (all
-    287 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
+    361 tracked paths under `tortoise/` decode as UTF-8), so the arm cannot fire
     today; it exists so that adding one is a decision, not a silent subtraction.
     """
     target = _tracked_files_under(_TRACKED_DIR)[0]
@@ -2185,7 +2185,7 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     copy was NOT re-cut in that commit: at `8b19a3887b` `docs/architecture/SUBSTRATE-REBUILD-MAP.md`
     still read `sdk.py:38315` (`git show 8b19a3887b:docs/architecture/SUBSTRATE-REBUILD-MAP.md |
     grep -n 'sdk.py:3831'`), which is exactly how the two copies came to disagree; both read
-    `:38632`/`:38674` at the `#15163` head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
+    `:38632`/`:38674` at the `8e4d9cac3f675` head. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
     re-measured rather than assumed — a `+80` that reached them would have been an artefact of assuming
     every cite moved.
 
