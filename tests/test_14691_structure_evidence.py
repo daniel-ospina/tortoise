@@ -5361,7 +5361,12 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # the tokens — its string constants, not its body: the Python fallback
     # `row[1] or "IMPL"` used to satisfy this loop on its own (#15187 review, P2).
     code = _query_literals("tortoise/search_engine.py", "get_relationships")
-    for token in tokens:
+    # ⛔ SORTED, because `tokens` is a SET (#15187 review, P3): the loop's message names
+    # whichever token it reached first, so the same defect reported `hasPart` under one
+    # `PYTHONHASHSEED` and `IMPL` under another — a "measured" failure quote that
+    # re-measures differently reads as fabricated. Order is not a claim here; the message
+    # is, so it is pinned.
+    for token in sorted(tokens):
         assert token in code, (
             f"D4 says the read covers {token}; `search_engine.get_relationships`'s "
             f"QUERY does not mention it: {code[:160]!r}")
@@ -6033,11 +6038,16 @@ def _query_literals(path: str, name: str) -> str:
     into a leg reds `covered == tokens` ("its filters carry [..., 'dependsOn', ...]").
     Module-level, the NATURAL spelling is silent: `_LEG1 = "-[r:IMPL|NAND|hasPart|dependsOn]-"`
     with `f"MATCH (n){_LEG1}(op:Point) "` passes — 105 here AND 19 in
-    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read. A
-    module-level fragment reds ONLY when its dashes sit OUTSIDE the interpolation
-    (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`, `f"MATCH (n)-{_LEG1}-(other) "`), and that red
-    is a formatting coincidence: the two literal chunks abut as `)--(` after whitespace
-    compaction, so the bracket-less arm fires on the seam, not on the hoist.
+    `tests/test_expand_relationships_6976.py`, with `dependsOn` added to the read.
+    A module-level fragment that WIDENS a leg is silent here (that is the residual). It
+    reds in two shapes, neither of which is this arm seeing the hoist: (a) its dashes sit
+    OUTSIDE the interpolation (`_LEG1 = "[d:IMPL|NAND|dependsOn]"`,
+    `f"MATCH (n)-{_LEG1}-(other) "`) — a formatting coincidence, since the two literal
+    chunks abut as `)--(` after whitespace compaction, so the bracket-less arm fires on
+    the seam; or (b) it takes a claimed token OUT of the function's own literals
+    (`_LEG = "[r:IMPL|NAND|hasPart]"` used for every leg) — measured, `D4 says the read
+    covers hasPart; …QUERY does not mention it` and `D1's expand claim no longer covers
+    IMPL`, i.e. the remove direction reds on the claim rather than on the hoist.
 
     So this is a STATED residual, not a covered case — and it is not closable textually
     for the same reason the unused-literal alibi is not: seeing a module constant
@@ -6123,7 +6133,7 @@ _CYPHER_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 #: character before it, and not a word or a further `.suffix` after it, so
 #: `tortoise/navigation.pyc`, `.py.orig` and `.py.bak` are NOT `tortoise/navigation.py`;
 #: a `//`-led URL, an absolute path and a `..`-led one are not repo paths either.
-_FIRST_PY_PATH = re.compile(r"(?<![\w./])(?!//)((?:\./)?[\w][\w./-]*?)\.py(?!\w)(?!\.\w)")
+_FIRST_PY_PATH = re.compile(r"(?<![\w./])(?!//)(?!\.\.)((?:\./)?[\w.][\w./-]*?)\.py(?!\w)(?!\.\w)")
 
 
 def _first_py_path(citation: str) -> str | None:
@@ -6146,12 +6156,26 @@ def _first_py_path(citation: str) -> str | None:
     an absolute path and a `..`-led one are refused here, so the message that says the
     citation "names no repo-relative `.py` path" is TRUE of what this returns. A URL
     citation is therefore refused rather than truncated at its scheme — deliberate: these
-    arms grade a cite a reader can follow in the tree.
+    arms grade a cite a reader can follow in the tree. ⛔ AND A HIDDEN DIRECTORY IS STILL
+    REPO-RELATIVE (#15187 review, P3): requiring a WORD as the first path character
+    refused `.github/scripts/x.py` and `.husky/x.py` — over-blocks that made the message
+    false for them — so a leading `.` is allowed and only a leading `..` is not.
     """
     match = _FIRST_PY_PATH.search(citation or "")
     # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
     # to a path no membership test contains (measured: `'tortoise/navigation'`).
     return match.group(0).removeprefix("./") if match else None
+
+
+# ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises either half
+# (#15187 review, P3): reverting `[\w.]` to `[\w]` and dropping `(?!\.\.)` were BOTH
+# silent over the whole file — the over-block that made the arms' message false can
+# return without a red. Two lines, one behaviour each.
+assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
+    "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
+    "message false about a citation that names one")
+assert _first_py_path("../x.py") is None, (
+    r"a `..`-led path is not repo-relative — this is the half `(?!\.\.)` carries")
 
 
 def _cypher_values(text: str) -> str:
