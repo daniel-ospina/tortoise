@@ -27,9 +27,12 @@ Three kinds of node carry the fixtures, and they are not owned by one handle:
 
 ⛔ A session that is in the graph but has NO record row (`GET` → 404) is NOT
 skipped silently and NOT force-deleted as if it were a row we understood: it is
-reported as `record_absent`, and its Points/Source are retired by id through the
-same MCP confirm. That is the one row `#15446` requires to be *accounted for*
-rather than assumed — see the JSON's `record_absent` list.
+reported as `record_absent`, and it FAILS CLOSED (`unverified`) in both modes,
+because the census cannot name its Point ids — with no `points` key there is
+nothing to retire by id, and nothing here deletes a `session:<id>` Source (the only
+session DELETE is `_delete_http`, reachable from the `present` path). That is the
+one row `#15446` requires to be *accounted for* rather than assumed — see the JSON's
+`record_absent` list and the README's §4.
 
 USAGE
     set -a; . ~/keys.env; set +a
