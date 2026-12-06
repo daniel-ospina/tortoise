@@ -5250,8 +5250,8 @@ def test_no_document_quotes_the_superseded_runs_e1_aux_numbers_as_current():
 #     each row names is the claim; the number beside it is a convenience that may
 #     lag `main`.
 #
-# ONE document is row-scoped: `docs/00_index.md` routes ~140 table rows, so another
-# epic's `sdk.py` cite there is not about these numbers. The extractor's
+# ONE document is row-scoped: `docs/00_index.md` is a shared ledger of many epics'
+# rows, so another epic's `sdk.py` cite there is not about these numbers. The extractor's
 # architecture doc was row-scoped too until 2026-12-06, when its filter was
 # deleted with the sweep. It is unscoped now, and it is read as TEXT by the E2
 # content check — never for its cites.
@@ -5272,7 +5272,7 @@ _BUNDLE_DOCS = (
      _REPO / "docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md"),
 )
 
-# `docs/00_index.md` is a shared router of ~140 table rows, so only the ROW that
+# `docs/00_index.md` is a shared router of many epics' table rows, so only the ROW that
 # names this bundle is this bundle's to read: another epic's row citing `sdk.py`
 # is not about these numbers. The paragraph is the wrong unit — the whole §5 table
 # is ONE paragraph, so a paragraph-scoped filter matches every row in it. The
@@ -5505,10 +5505,15 @@ class _ManifestShapeError(RuntimeError):
     """
 
 
-#: The epic bundle's documents that carry claims this module reads by CONTENT.
+#: The epic bundle's documents registered here by name.
 #: ⛔ `_BUNDLE_DOCS` carries the bundle's own six documents, so `00-plan.md`,
-#: `03-test-design.md` and `RECONCILE-A1-A2-A5.md` are not in it; this table is
-#: where a document this bundle EDITS gets registered so a leg reads it too.
+#: `03-test-design.md` and `RECONCILE-A1-A2-A5.md` are not in it — they are
+#: registered here instead. ⚠️ REGISTRATION IS NOT COVERAGE: a row is where a
+#: document this bundle edits gets an entry, and only the rows a live leg actually
+#: reads are covered. The independent registry that carried the other source keys
+#: was DELETED in #15439 (it had no reader once its arm went), so those keys are
+#: read by nothing now — a row is evidence of a claim's home, never proof that a
+#: leg reads it.
 #: ⚠️ The `file.py:line` citation sweep that used to be the other caller is GONE
 #: (2026-12-06, `main` red): a pin on an ABSOLUTE LINE NUMBER measures the artifact
 #: ABOUT the product, so its only repair is a re-derived number — every insertion
@@ -5600,9 +5605,9 @@ _EPIC_CITE_DOCS = {
     # `_BUNDLE_TOOL_SOURCES`' phrase sweep (CUT in the B4 cut) read `_BUNDLE_DOCS`, which does not contain
     # this file, so none of them could read it). MEASURED at `8e86c7e108` (413 collected there): mutating all three at once left this file 413
     # GREEN. They are pinned on the three rows below; the nine above are the nine-cell
-    # population and the whole paragraph states twelve. A document this bundle EDITS is a document this
-    # bundle READS — the convention the `_EPIC_CITE_DOCS` comment above states; registering the
-    # file is what makes the next insertion red instead of silent.
+    # population and the whole paragraph states twelve. The registration below is what
+    # makes the next insertion red instead of silent, for as long as a leg reads that
+    # row — the header above says why a registration alone does not promise that.
     "05-verify.md":
         _REPO / "docs/epics/2026-11-04-7949-extractor-v4-capstone/05-verify.md",
 }
