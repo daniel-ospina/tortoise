@@ -7,8 +7,18 @@ The census now live on `main` is **245 rows over 67 files** (re-measured with th
 `origin/main`): the four modules carrying the 9 `ALREADY-AUTHORISED` rows —
 `test_evidence_8503_claims.py` 5, `test_10554_remeasurement_claims.py` 2, `test_memory_md_hygiene.py`
 1, `test_blog_authoring_doc.py` 1 — were deleted whole by PR #15355 on 2026-12-06, and 2 rows left
-`test_ci_selection.py` with the doc-pin cases it removed. Drop those 4 file rows and 2 cells before
-batching: see `README.md` → "Already authorised".
+`test_ci_selection.py` with the doc-pin cases it removed. Before batching, apply both edits — a table
+operation, not a rule of thumb:
+
+1. **Drop those 4 file rows** (`test_evidence_8503_claims.py`, `test_10554_remeasurement_claims.py`,
+   `test_memory_md_hygiene.py`, `test_blog_authoring_doc.py`) — 71 → 67 files.
+2. **Decrement the retained `tests/test_ci_selection.py` row**, which stays in the table: the table
+   below shows it at `rows 5`, `BEHAVIOUR 5`, every other verdict column `0` — so the 2 rows that
+   left it were BEHAVIOUR rows, and both the `rows` count and the `BEHAVIOUR` column become **3**
+   (5 → 3). Do not decrement a PIN/CANONICAL/UNCERTAIN/ALREADY-AUTH column: all four are already `0`
+   for this file, so decrementing one would make the row's columns fail to sum to its `rows`.
+
+See `README.md` → "Already authorised".
 
 | test file | rows | PIN | CANONICAL | UNCERTAIN | BEHAVIOUR | ALREADY-AUTH |
 |---|---:|---:|---:|---:|---:|---:|

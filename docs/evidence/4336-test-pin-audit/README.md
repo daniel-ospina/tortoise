@@ -27,7 +27,13 @@ lane executes deletions from this list, because deleting a test is the one irrev
 - the storage-architecture document — `docs/architecture/STORAGE-ARCHITECTURE.md`
 - the approved MCP/SDK tool roster — `config/surface-manifest.yml` + its documentation
 - a public contract other things depend on
-- any document declaring itself canonical (`canonical: true` frontmatter / a named manifest)
+- any document declaring itself canonical (a `canonical: true` frontmatter, a named manifest, an in-file
+  "this is the canonical document" sentence, or a `related[].note` naming it the canonical
+  source/authority). ⛔ Read this clause as a CLASS, not as a probe for the frontmatter key alone: no
+  file in the repo carries `canonical: true` (the row below measures zero), so a reader who requires
+  that key finds the set empty and judges the CANONICAL rows below unjustified — the two promise
+  documents qualify by the sentence and the `note`, and a deletion lane that misses them deletes two
+  owner-gated, customer-facing guards
 
 **Explicitly NOT canonical** (so their tests are pins): `ONTOLOGY-CHANGELOG.md`; recorded
 UX/architecture decision documents; ordinary docs, docstrings, comments, prose, line numbers,
