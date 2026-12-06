@@ -2901,7 +2901,9 @@ def test_the_dispatcher_prompts_carry_the_carve_out_once_and_compactly(
 def test_the_value_fidelity_rule_rides_the_s2s4_slot_and_no_master_render() -> None:
     """The row's `never S1, never the master render` claim, pinned in BOTH directions.
 
-    `tests/test_extractor_v4_citation_rot.py` pins never-S1 and
+    This test's own loop is what asserts the never-S1 half now: the
+    `tests/test_extractor_v4_citation_rot.py` arm that used to carry it was a
+    document-shape pin deleted by `#14924`, and
     `tests/test_extractor_v2.py` byte-pins the CORE-ONLY master render, but the
     DEFAULT master render (`_render_master_verbose`) was pinned by nothing, so a
     lane appending the rule there shipped a SECOND copy of the same instruction

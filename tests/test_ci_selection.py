@@ -153,15 +153,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "and a docs-only edit runs only tier1; without this pin a re-staled "
         "`found`-omission claim merges green (#4309 class)"
     )
-    assert "test_10191_record_move_doc_pin.py" in tier1, (
-        "#10244 review (P3): the #10191 record-side MOVE pin must be in tier1 — "
-        "it guards `docs/INGEST_CONTRACT.md`, which is in NON_PYTHON_PREFIXES "
-        "and matches no SOURCE_PATTERNS entry, so an INGEST-only diff selects "
-        "no surface and runs tier1 ONLY. The `core` row and the `durations` row "
-        "both survive a dropped `tier1` row, so nothing would red: the manifest "
-        "stays internally consistent while the pin sleeps on the exact edit it "
-        "exists to catch (#4309/#8474 class, the hole #10244 closed)"
-    )
     assert "test_fly_secret_drift.py" in tier1, (
         "#8614: the runbook's secret-drift guards read docs/infra-runbook.md "
         "(`docs/` is in NON_PYTHON_PREFIXES and the runbook matches no "
@@ -241,22 +232,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "arm only: `docs/00_index.md`, the other file the guard reads, is in "
         "`CORE_ALSO`, so an index-only edit measures `surfaces=['core']` and "
         "needs no tier1 row (#5086 review P3, cycle 6)"
-    )
-
-    assert "test_12184_shifted_cites.py" in tier1, (
-        "#12184: the evidence-cite pin binds `file:line` citations in "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md, the #12298 M3 recall brief, "
-        "the #13083 census README, docs/architecture/ENTITY-VERDICT-BANDS.md, "
-        "docs/00_index.md and the #4997 vector-index-parity plan, and `docs/` is in "
-        "NON_PYTHON_PREFIXES "
-        "while none of those documents matches a SOURCE_PATTERNS entry — so a "
-        "docs-only diff takes the tier1-only early return and a `core`-only row "
-        "ran the pin ZERO times on exactly the change class that re-points a "
-        "cite (measured: `--changed-files "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md` -> `surfaces: []` and the "
-        "file ABSENT from `test_files`). It shipped `core`-only with a comment "
-        "claiming the opposite, which is the #4309/#11739/#11810 silent-drop "
-        "class — same dual registration as the sibling doc guards above"
     )
 
 
@@ -656,57 +631,6 @@ def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
     )
 
 
-def test_the_shifted_cite_pin_runs_on_a_docs_only_diff():
-    """#12184: the cite pin must run on the DIFF that re-points a cite.
-
-    `tests/test_12184_shifted_cites.py` binds `file:line` citations in six living
-    documents (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`, the #12298 M3 recall
-    brief, the #13083 census README, `docs/architecture/ENTITY-VERDICT-BANDS.md`,
-    `docs/00_index.md` and the #4997 vector-index-parity plan; the
-    `CAPABILITY-PLACEMENT-AUDIT.md` it also bound was deleted with its arms, #14428)
-    to the CONTENT of the line each names — the defect it
-    was written for was a FALSE CORRECTION (a correct `:4549` re-pointed to `:4552`
-    by applying the branch's `+3` twice), and no delta or marker can prove a number
-    right. The file shipped registered on `core` only, whose comment stated the
-    mechanism backwards: a docs-only diff selects NO surface and runs `tier1` ONLY,
-    so the pin ran zero times on the one edit class that can re-point a citation.
-
-    Measured before the fix: `select(["docs/architecture/SUBSTRATE-REBUILD-"
-    "MAP.md"], "pull_request", …)["test_files"]` did not contain this file, while
-    the sibling `test_substrate_map.py` (dual-registered for the same map) did.
-    Dropping the `tier1` row re-opens that hole (#4309 silent-drop class).
-    """
-    r = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_12184_shifted_cites.py" in r["test_files"], (
-        "a docs-only edit of a document this pin guards must select the pin — "
-        "otherwise a cite can be re-pointed and merge green (#12184, #4309 class)"
-    )
-
-
-def test_the_cache_projection_cite_pin_runs_on_a_docs_only_diff():
-    """#13439 review P3: the cited-legs arm must run on the diff that adds a cite.
-
-    `tests/test_10000_cache_projection_cite_pin.py` is the ONE arm of the retired
-    `test_10000_cache_projection_doc_pin.py` that `#13439`'s own rule keeps —
-    invariant-protecting, "a cited symbol still exists" — and it is the only thing
-    that can see the epic artifact's `### The pin` section cite a test name no
-    longer defined. A docs-only diff selects NO surface and runs `tier1` ONLY, so
-    the `core` row alone would leave the arm asleep on exactly the edit class that
-    adds a citation. Dropping the `tier1` row re-opens that hole (#4309
-    silent-drop class).
-    """
-    r = _sel(["docs/epics/2026-10-10-7879-postgres-record/06-cache-projection.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == [], r["surfaces"]
-    assert "test_10000_cache_projection_cite_pin.py" in r["test_files"], (
-        "a docs-only edit of the artifact whose `### The pin` section this arm "
-        "guards must select the arm — otherwise a dangling cite can merge green "
-        "(#13439 review P3, #4309 class)"
-    )
-
-
 def test_fly_secret_drift_gate_runs_on_a_runbook_only_diff():
     """#8614 review (P2): the runbook's own guards must run on the runbook.
 
@@ -979,60 +903,6 @@ def test_the_supabase_applier_guard_runs_on_a_readme_only_diff():
         "printed remedies (`test_supabase_deploy_applier_config.py`) — "
         "otherwise a README edit dropping `--yes` merges green (#11104 review, "
         "#4309 class)"
-    )
-
-
-def test_the_8503_docs_pins_run_on_a_docs_only_diff():
-    """#8503 round 9 (P1): the bundle's own pins must run on the bundle.
-
-    `tests/test_evidence_8503_claims.py` binds two DOC claims: the single
-    `docs/00_index.md` row that routes a reader into
-    `docs/evidence/8503/README.md`, and that README's verdict banner (the zero
-    operator-drop count `does NOT make every edge_missing a selection miss`;
-    the pre-fix banner said the opposite). `docs/` is in
-    NON_PYTHON_PREFIXES and `docs/evidence/8503/` matches no CORE_ALSO entry,
-    so a bundle-README-only diff filters to `changed == []` and takes the
-    docs-only early return — tier1 ONLY, measured: `surfaces == []`,
-    `slow_run is False`, 63 test files.
-
-    Both pins used to live in `tests/test_extractor_v2.py`, registered `core`
-    AND a `slow_files` member — and slow files are SUBTRACTED from tier1, so
-    on that diff they ran in NO leg (adding them to tier1 there would have
-    been a no-op). Deleting the index row, or restoring the banner's
-    "so no edge_missing is an extractor-side drop" over-claim, therefore
-    merged GREEN and only reddened `main` post-merge — the #1349/#3332/#3616/
-    #4309 silent-drop class, the same shape as `test_fly_secret_drift.py`
-    above.
-
-    Non-vacuity: dropping the `tier1` entry below re-opens exactly that hole,
-    and the second half asserts it by driving `select()` on a manifest copy
-    with the entry removed.
-    """
-    r = _sel(["docs/evidence/8503/README.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == []
-    assert "test_evidence_8503_claims.py" in r["test_files"], (
-        "a bundle-README-only diff must select the pins that bind its prose "
-        "(`test_evidence_8503_claims.py`) — otherwise a docs-only edit that "
-        "deletes the index row or restores the banner's over-claim merges "
-        "green (#8503 round 9, #4309 class)"
-    )
-    # the `docs/00_index.md` half rides the same lane
-    idx = _sel(["docs/00_index.md"])
-    assert "test_evidence_8503_claims.py" in idx["test_files"], (
-        "a docs/00_index.md-only diff must select the row pin too"
-    )
-    # ... and the pre-fix home must NOT be relied on: it is a slow file, which
-    # tier1 subtracts, so it cannot cover the docs-only lane.
-    assert "test_extractor_v2.py" not in r["test_files"]
-
-    # non-vacuity: without the `tier1` entry the pin is asleep again.
-    m = copy.deepcopy(load_manifest())
-    m["tier1"] = [f for f in m["tier1"] if f != "test_evidence_8503_claims.py"]
-    blind = select(["docs/evidence/8503/README.md"], "pull_request", m)
-    assert "test_evidence_8503_claims.py" not in blind["test_files"], (
-        "the tier1 registration is what makes this pin run on a docs-only "
-        "diff; `core` alone does not reach that lane"
     )
 
 
@@ -1591,7 +1461,6 @@ def test_the_site_icon_set_and_card_select_the_guard_that_reads_their_bytes():
         assert "test_website_static.py" in r["test_files"], (
             f"{asset} does not select test_website_static.py")
         assert r["slow_run"] is False, f"{asset} must not pull a slow leg"
-
 
 
 def test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans():
@@ -4069,57 +3938,6 @@ def test_the_dashboard_price_guard_runs_on_a_spec_only_diff():
     assert "test_website_static.py" in r["test_files"], (
         f"a spec-only edit to {changed} does not run tests/test_website_static.py, "
         "so the static price check cannot fire on the drift it names (#11767)")
-
-
-def test_the_csp_plan_doc_guard_runs_on_its_plan_doc_too():
-    """#8334 review (P2, Finding 1): the doc guard's own subject must select it.
-
-    `test_csp_plan_doc_consistency.py` guards
-    `docs/plans/2026-09-22-3525-csp-no-store.md` — the artifact a lane reads before
-    touching the CSP. `docs/` is in NON_PYTHON_PREFIXES and is not itself a
-    SOURCE_PATTERNS pattern, so without the concrete `docs/plans/...` entry a
-    docs-only edit selects NO surface (`surfaces=[]`) and the guard never sees the
-    doc it guards — while the `config/ci-surfaces.yml` registration comment claimed
-    the coverage existed. Same silent-drop class as the #3524 docs records above.
-    """
-    root = Path(__file__).resolve().parents[1]
-    changed = "docs/plans/2026-09-22-3525-csp-no-store.md"
-    assert (root / changed).exists(), f"guarded plan doc is gone: {changed}"
-    r = _sel([changed])
-    assert r["full"] is False
-    assert "onboarding" in r["surfaces"], (
-        f"{changed} selects {r['surfaces']} — a docs-only edit to the plan doc runs "
-        "the guard nowhere"
-    )
-    assert "test_csp_plan_doc_consistency.py" in r["test_files"], (
-        f"a docs-only edit to {changed} does not run "
-        "tests/test_csp_plan_doc_consistency.py, so its doc guard cannot fire (#8334)"
-    )
-
-
-def test_the_blog_authoring_doc_guard_runs_on_its_doc_too():
-    """#8379 (finding 2): the authoring-doc guard's own subject must select it.
-
-    `test_blog_authoring_doc.py` renders `docs/blog-authoring.md` with a real
-    CommonMark parser (markdownlint cannot see an unterminated fence). `docs/` is
-    in NON_PYTHON_PREFIXES and is not itself a SOURCE_PATTERNS pattern, so without
-    the concrete `docs/blog-authoring.md` entry a docs-only edit selects NO surface
-    and the guard never sees the page it guards — the same silent-drop class as the
-    #3524 docs records and the #8334 plan doc above.
-    """
-    root = Path(__file__).resolve().parents[1]
-    changed = "docs/blog-authoring.md"
-    assert (root / changed).exists(), f"guarded docs record is gone: {changed}"
-    r = _sel([changed])
-    assert r["full"] is False
-    assert "onboarding" in r["surfaces"], (
-        f"{changed} selects {r['surfaces']} — the guard is not in tier1, so a "
-        "docs-only edit to the authoring contract runs it nowhere"
-    )
-    assert "test_blog_authoring_doc.py" in r["test_files"], (
-        f"a docs-only edit to {changed} does not run tests/test_blog_authoring_doc.py, "
-        "so its render guard cannot fire on the change it pins (#8379)"
-    )
 
 
 def test_the_session_declaration_guard_runs_on_its_docs_subjects_too():
@@ -20678,7 +20496,6 @@ def test_the_overrides_arm_is_anchored_to_the_block_it_governs():
         _test_job_cache_overrides_block(inside, prune_name)
 
 
-
 def test_the_cache_key_scan_reads_restore_keys_and_not_key_alone():
     """#11065 cycle 8 (P2): a cache guard is only as wide as the fields it reads.
 
@@ -27867,7 +27684,6 @@ def test_the_workflow_matrix_is_derived_and_the_watchdog_is_per_shard():
     dl = next(s for s in wf["jobs"]["canary-streak"]["steps"]
               if s.get("name", "").startswith("Download producer-shard"))
     assert dl["with"]["name"] == "pytest-canary-producer"
-
 
 
 # ── a record that says an arm is GONE must agree with the tree ────────────────

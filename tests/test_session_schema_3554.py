@@ -1638,8 +1638,9 @@ def _refuse_a_bare_or_disclaimed_citation(block: str) -> None:
     release can still pair a REAL, resolvable id with a FABRICATED quotation in
     exactly the accepted shape. Closing that needs the comment's own text, which is a
     reviewer step (this suite is static by design — see
-    `tests/test_extractor_v4_citation_rot.py` on its own citations), and it is
-    recorded in #12068.
+    `tests/test_extractor_v4_citation_rot.py` on its own citations; that file was a
+    document-shape pin deleted by `#14924`, and the limit it states is the same), and
+    it is recorded in #12068.
     """
     unfolded = _unfold_block(block)
     citations = list(_CITATION_RE.finditer(unfolded))
@@ -2907,8 +2908,9 @@ def test_the_newest_block_recording_4_3_cites_a_comment_id() -> None:
     cited comment does not contain. Closing THAT needs the comment's own text —
     `gh api repos/daniel-ospina/tortoise/issues/comments/<id> --jq .body` read against
     the block's quotation — which is a reviewer step, because this suite is static by
-    design (`tests/test_extractor_v4_citation_rot.py` states the same limit for its
-    own citations); it is recorded in #12068.
+    design (`tests/test_extractor_v4_citation_rot.py` stated the same limit for its
+    own citations; `#14924` deleted that file as a document-shape pin); it is recorded
+    in #12068.
 
     ⛔ SCOPED TO A RELEASE THAT RECORDS §4.3, because the unconditional form was
     measured to false-block. Demanding a comment id in EVERY newest block reds

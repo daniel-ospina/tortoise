@@ -10227,7 +10227,8 @@ def test_the_fourth_legs_container_arm_asks_the_whole_family():
       ⛔ Both cites in this paragraph are by CONSTRUCT, not by line number, on purpose: an earlier
       revision pinned `:9990` / `:9994` and both were wrong within one commit (a string fragment
       and a blank line) — see `tests/test_12184_shifted_cites.py`, written for exactly that
-      false-correction shape. Do not re-pin them.
+      false-correction shape until `#14924` deleted it as a document-shape pin. Do not
+      re-pin them.
       The assertions below ask `leg1 OR leg3` on purpose — the record is about the redundancy, not
       about a leg — and the record says so rather than naming leg 1 as a guard it cannot be.
       Repairing the asymmetry would mean deleting leg 1, which is the one direction this file

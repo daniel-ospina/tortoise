@@ -159,7 +159,7 @@ CLAIMS: tuple[Claim, ...] = (
 #: search path does not read their mapping table"* is a legitimate sentence about
 #: the comparable's mechanism, and a guard that reds on design prose is a guard
 #: that gets deleted (the standard `tests/test_extractor_v4_citation_rot.py`
-#: states for its own arms).
+#: stated for its own arms before `#14924` deleted it).
 UNSCOPED_CLAIM_RE = re.compile(
     r"the\s+primary\s+search\s+path\s+does\s*\*{0,2}\s*not\s*\*{0,2}\s*read\s+"
     r"(?:it\b|the\s+(?:`?aboutObject`?\s+)?edge\b)",
