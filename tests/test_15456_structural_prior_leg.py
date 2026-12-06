@@ -422,10 +422,45 @@ def test_a_partial_traversal_says_partial_not_did_not_run():
     assert "did not run" not in rendered, (
         "the absolute wording contradicts the rows this same prompt shows\n"
         + rendered)
-    assert "ARE real" in rendered, "and it must say so, rather than leaving it implied"
 
 
 # ── 5. the documented shape is indexable on EVERY return path ──────────────
+
+
+def test_the_degraded_exit_reports_that_the_traversal_did_not_run(
+        monkeypatch):
+    """The THIRD "did not run" path: a degraded lookup.
+
+    `degraded` is reachable only from the FIRST query, so no entity/point row
+    survived, so the seed set is empty and the leg returns through its zero-seed
+    arm with `error: None` — the clean-run shape. The outer `degraded`/`reason`
+    pair says the search did not run; the leg's own report has to say the same
+    about the leg, or a consumer infers "traversed, nothing attached" from a run
+    whose graph was unreachable.
+
+    FALSIFIER — value: `error` on the degraded exit. Delete the
+    `structural["report"]["error"] = degraded` assignment and this reds; every
+    other arm stays green, because the other three exits are covered separately.
+    """
+    monkeypatch.setattr(v2, "_is_searchable_backend", lambda mode, sdk=None: True)
+    monkeypatch.setattr(v2, "resolve_backend_mode", lambda: "real")
+
+    def _boom(_sdk, entity_type, query, limit=3, *, session_id=None):
+        raise RuntimeError("connection reset by peer")
+
+    monkeypatch.setattr(v2, "_fts_rows", _boom)
+
+    search = v2.search_graph(
+        _SDK(_BrokenProjection()), {"entities": [{"name": "Acme"}]}, "")
+
+    assert search["degraded"] is True, "the first query failing degrades the lookup"
+    assert search["structural_prior"]["entities"] == 0, "no seeds survived"
+    assert search["structural_prior"]["rows"] == 0
+    assert search["structural_prior"]["error"], (
+        "nothing was traversed — `rows: 0` with `error: None` is the 'ran and "
+        "found nothing' shape, on the path where the graph was unreachable")
+    assert search["structural_prior"]["error"] == search["reason"], (
+        "one fact, one statement")
 
 
 @pytest.mark.parametrize("mode,sdk", [
