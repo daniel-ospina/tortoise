@@ -43,19 +43,7 @@ verdict value here:
 * **⛔ writing `dedup_reviewed='link'` is worse than inert — it silently
   DEQUEUES.** The write is one call (`sdk.update_entity` → `_update_entity`'s
   `SET n += $props`), but the content review queue filters `dedup_reviewed IS
-<<<<<<< HEAD
-  NULL` (`sdk.py:29132`), so ANY non-NULL value removes the row from review with
-||||||| merged common ancestors
-<<<<<<<<< Temporary merge branch 1
-  NULL` (`sdk.py:29239`), so ANY non-NULL value removes the row from review with
-||||||||| f999d92e721a4
-  NULL` (`sdk.py:29128`), so ANY non-NULL value removes the row from review with
-=========
-  NULL` (`sdk.py:29132`), so ANY non-NULL value removes the row from review with
->>>>>>>>> Temporary merge branch 2
-=======
   NULL` (`sdk.py:29243`), so ANY non-NULL value removes the row from review with
->>>>>>> 34e39b24dedea
   no verdict applied. A band that wrote `'link'` today would delete a review
   nobody counts.
 
@@ -118,19 +106,7 @@ evaluable at this layer: the verdict defers to it by leaving `target_suppressed`
 here (the target-less form, which suppresses regardless of pair) and by never
 re-offering a reviewed pair (the queue's own universe). Stated rather than
 approximated: a rejection that names a survivor is honoured by the merge verb
-<<<<<<< HEAD
-(`sdk.py:29491`), not by this module.
-||||||| merged common ancestors
-<<<<<<<<< Temporary merge branch 1
-(`sdk.py:29598`), not by this module.
-||||||||| f999d92e721a4
-(`sdk.py:29487`), not by this module.
-=========
-(`sdk.py:29491`), not by this module.
->>>>>>>>> Temporary merge branch 2
-=======
-(`sdk.py:29602`), not by this module.
->>>>>>> 34e39b24dedea
+(`sdk.py:29607`), not by this module.
 
 Closure re-verification (M-4)
 -----------------------------

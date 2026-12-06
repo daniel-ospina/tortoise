@@ -109,8 +109,9 @@ version: 1
 # SET DIFFERENCE below, not by a possessive — and at THIS head it is TWO ADDED `core` ROWS:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly
 # `tests/test_15138_filing_quality.py` and `tests/test_15138_retirement_gates.py`, this lane's own, while
-# the reverse returns `[]` and no `durations` row moves either (neither file holds one, so each
-# takes the header default) — stated once, in the head-delta
+# the reverse returns `[]`, and the ONLY `durations` delta in either direction is the two rows THIS
+# head adds (`tests/test_15138_filing_quality.py`, `tests/test_15138_retirement_gates.py`; flat
+# `DEFAULT_FAST_WEIGHT` until a sweep measures them) — stated once, in the head-delta
 # paragraph below. ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
@@ -196,8 +197,8 @@ version: 1
 # (`tests/test_15138_filing_quality.py`, `tests/test_15138_retirement_gates.py`) with an EMPTY reverse
 # difference — the `#15170` registration this lane once added is `main`'s now (`#15198`,
 # `ea5ba926f28a`) and sits in BOTH pools, so it is NOT one of the two — with nothing retired, and
-# `durations` differs by NOTHING in either direction (measured: the keys-only-head,
-# keys-only-main and VALUE-diff sets are all `[]`).
+# `durations` differs ONLY by those two added keys (measured: keys-only-head = those two,
+# keys-only-main = `[]`, VALUE-diff = `[]`).
 # ⛔ THE SET DIFFERENCE AT THIS DELTA IS TWO ADDED `core` ROWS (the reverse is empty), so this
 # tree's emission is re-derived from ITS OWN pool rather than carried: those two rows are packed
 # into the existing hulls, and `--emit-push-matrix` on THIS tree prints eight at 794.3 s and four at

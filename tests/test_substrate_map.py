@@ -2154,7 +2154,8 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     re-measured: `mcp_server.py:4568` is the `# prop named "error"` comment, the prose is at `:4676`
     (both moved `+1` at `#15311`'s landing, `f234aa32d3`, then a net `+8` at `#15348`
     (`9b4e18787d153`, +12/−4); re-derived BY CONTENT rather than by adding a constant);
-    the two `:Document` docstring lines are `:38743` / `:38785` — ⛔ and these four
+    the two `:Document` docstring lines are `:38791` / `:38833` at this head (they were
+    `:38743` / `:38785` at `#15109`'s landing and moved again on the `main` fold — ⛔ these four
     addresses are re-derived BY CONTENT at `#15109`, not by adding a constant: this
     copy had been left at `:38311` / `:38353` and `:1371` / `:1381`, i.e. four lines
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
@@ -2414,9 +2415,9 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #: abbreviated.
 #: ⛔ AND ONCE MORE AT `#15245` (`928ba823dd84`): its `sdk.py` change is `+111/−0`
 #: (hunks at `:11650`, `:19859`, `:19932`, `:20747`), so both `sdk.py` addresses in
-#: this copy moved by exactly that much — re-derived BY CONTENT at this head, the
-#: fragment grepped and the pin re-anchored on the line carrying it: `:38632`/
-#: `:38674` → `:38743`/`:38785`. The `live.py` pair is UNMOVED by that insert, and
+#: this copy moved by exactly that much — re-derived BY CONTENT at `#15109`'s landing,
+#: `:38632`/`:38674` → `:38743`/`:38785`, then re-derived again on the `main` fold (below).
+#: The `live.py` pair is UNMOVED by that insert, and
 #: the `+80` / `+131` / `+111` history above stays bound to the heads it was
 #: measured at. ⛔ AND THE FOLD OF `main` FORWARD GREW BOTH FILES ONE MORE TIME:
 #: on the merged tree the `:Document` docstring lines read `:38791` / `:38833`
