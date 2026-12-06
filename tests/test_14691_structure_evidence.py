@@ -5445,13 +5445,21 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # `test_expand_relationships_6976.py`, so the behaviour is covered there; the arm's
     # own claim, "no traversed relationship is untyped", was not).
     #
-    # ⛔ AND IT IS ANCHORED BETWEEN NODE PARENS, NOT MATCHED ANYWHERE (#15187 review,
-    # P2). A bare `--` scan over query text has no notion of string LITERALS, so the
-    # first `'a--b'` in a value red the arm on a claim that had not changed (measured);
+    # ⛔ AND IT IS ANCHORED BETWEEN NODE PARENS, WITH EVERY DIRECTION SPELLED (#15187
+    # review, P2). A bare `--` scan over query text has no notion of string LITERALS, so
+    # the first `'a--b'` in a value red the arm on a claim that had not changed (measured);
     # `-->` also mis-reported as `--`, because `--` consumed both dashes. A relationship
     # is what sits BETWEEN two node parentheses — typed legs are `-[r:…]-` /
     # `-[r:…]->` / `<-[r:…]-` and so cannot contain a bare `--` between parens.
-    bracketless = re.findall(r"\)\s*(?:<--|-->|--)\s*\(", compact)
+    # `<-->` was dropped when this was first anchored and the engine accepts it (measured),
+    # so it is spelled out longest-first, and the spacing form is covered by `compact`.
+    #
+    # Residual, stated: the ANCHORING itself is not pinned by an arm — reverting to a bare
+    # `--` scan stays GREEN because no value in these two queries contains `--` today. A
+    # meta-test of this detector would be a test whose only job is to verify another
+    # test's plumbing, which AGENTS.md names as bloat; the behaviour it protects (an
+    # untyped leg) is graded above, and the over-block it removes fails closed.
+    bracketless = re.findall(r"\)\s*(?:<-->|<--|-->|--)\s*\(", compact)
     assert not bracketless, (
         f"`get_relationships` traverses {bracketless} — a relationship with no bracket "
         f"carries no TYPE, so the read covers every predicate: {code[:160]!r}")
@@ -5781,25 +5789,58 @@ def _producer_answered(reply, call=None):
                                   else {"ok": True, "reply": reply})
 
 
-_CYPHER_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-
-
 def _cypher_code(text: str) -> str:
-    """`text` with the QUERY's own comments cut.
+    """`text` with the QUERY's own comments cut, and STRING VALUES left intact.
 
     ⛔ A PYTHON-COMMENT CUT IS NOT A QUERY-PROSE CUT (#15187 review, P3-1/P3-2). The
     Cypher lives inside f-string literals, where `//` and `/* */` are LIVE comments that
-    `tokenize` cannot see — and this repo writes both (`tortoise/analyze.py` carries `//`
-    notes inside its queries, `tortoise/cypher_guard.py` masks `/* */` as prose). Replays:
-    delete `get_relationships`' type filter and leave `// was [r:IMPL|NAND|hasPart]`, or
-    delete `_hop_query`'s reverse branch and leave `/* reverse leg was <-[r]- */`, and the
-    arm stayed GREEN with the code GONE — the same false PASS, one syntax deeper. Neither
-    form occurs in the two queries today, so this cuts nothing but a note. It is only
-    ever handed QUERY text (`_query_literals`), never Python source: in Python `//` is
-    floor division and `://` is inside a URL, so the same cut over a body would truncate
-    a live code line.
+    `tokenize` cannot see — and this repo writes `//` notes inside its queries
+    (`tortoise/analyze.py:129-133`). Replays: delete `get_relationships`' type filter and
+    leave `// was [r:IMPL|NAND|hasPart]`, or delete `_hop_query`'s reverse branch and leave
+    `/* reverse leg was <-[r]- */`, and the arm stayed GREEN with the code GONE — the
+    same false PASS, one syntax deeper. It is only ever handed QUERY text
+    (`_query_literals`), never Python source: in Python `//` is floor division and `://`
+    is inside a URL, so the same cut over a body would truncate a live code line.
+
+    ⛔ AND A COMMENT CUT MUST NOT EAT A STRING VALUE (#15187 review, P2). A regex cut is
+    literal-blind, and it produced BOTH failure directions on these queries:
+    `n.url <> 'http://x'` placed before a leg made the `//` swallow the rest of the
+    graded text — an UNTYPED leg then went GREEN (measured 105 passed), the worst
+    direction — and the same value before the filters made D4 report "the QUERY does
+    not mention hasPart" about a query that plainly does (measured 2 failed). So the
+    cut is a scanner now: it tracks `'`/`"` spans and only removes `//` and `/* */`
+    OUTSIDE them. Never a regex `sub`.
     """
-    return _CYPHER_COMMENT.sub("", text)
+    out: list[str] = []
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:          # escaped char inside a literal
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("//", i):
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        if text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            i = n if close == -1 else close + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _top_level_function(src: str, path: str, name: str) -> ast.AST:
