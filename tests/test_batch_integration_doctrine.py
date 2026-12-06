@@ -594,7 +594,7 @@ nailed: a count recorded when a check landed, and never re-derived after the nex
 
 **The `7fb722a9a` review's P2 is recorded as MEASURED FALSE, not "fixed".** It reported that
 ``ci-introduced-failure`` and ``DEFERRABLE_LEGS`` "do not exist" and that the leg-table pointer is out
-of range, measured against a ``python-ci.yml`` of **3791** lines. At this head that file is **5840**
+of range, measured against a ``python-ci.yml`` of **3791** lines. At this head that file is **5870**
 lines and every clause of the doctrine holds: the job is declared at
 ``.github/workflows/python-ci.yml:5397`` (``if: always() && #15408's fork-PR skip``, ``actions:
 read``, ``GH_TOKEN``, and "Reading the run's jobs and their step logs is the whole requirement"), it

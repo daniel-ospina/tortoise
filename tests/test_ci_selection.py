@@ -22255,9 +22255,8 @@ def test_drift_gate_cannot_skip_the_test_matrix():
         # a failed test arm used to reach the verdict and print "certified every failing
         # id as main's own pre-existing red" over a job that never executed. Unreachable
         # today only because every deferrable leg carries the guard too; the invariant is
-        # not a property of the legs, so it is pinned here. `tests/
-        # test_ci_new_failure_gate.py` case (d) states the rule: an absent verdict is not
-        # a clean one (#9984 constraint 1).
+        # not a property of the legs, so it is pinned here. THIS FILE's case (d) states
+        # the rule: an absent verdict is not a clean one (#9984 constraint 1).
         assert DECLINABLE, "the aggregate must have deferrable legs to assert on"
         for leg in DECLINABLE:
             fork_delegated = dict(fork_skips)

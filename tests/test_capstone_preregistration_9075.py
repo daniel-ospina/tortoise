@@ -3865,7 +3865,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "505a6f4ef5b8b98de147c321f64b342e8c3241e8e18c718c0c664ee0243837a4"),
+         "5c440b7368b301b223198445e6ab4fcde94da671db027564177cb1f47ca783ff"),
     ),
 }
 

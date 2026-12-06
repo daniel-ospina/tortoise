@@ -213,7 +213,7 @@ env:
   # full throughput lever — it cannot move the overall gate wall on its own
   # (see the run step's HONEST LIMIT note).
   PYTEST_XDIST_WORKERS: "4"
-  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt  # #15284: the CI pip prefix resolves FRESH from PyPI (pyproject carries floors), so it floated `fastapi`/`opentelemetry-api` into a pair that reds ~10 legs on every tree; this constrains it to the lock for the packages measured to interact. Workflow scope so no job can forget it, and ONE line sitting in place of the blank line that used to separate `env:` from `jobs:` ON PURPOSE — see the file's header, and do not expand it into a block: any added line renumbers every `python-ci.yml:NNNN` citation in the repo.
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/pip-constraints.txt  # #15284: the CI pip prefix resolves FRESH from PyPI (pyproject carries floors), so it floated `fastapi`/`opentelemetry-api` into a pair that reds ~10 legs on every tree; this constrains it to the lock for the packages measured to interact. Workflow scope so no job can forget it, and ONE line sitting in place of the blank line that used to separate `env:` from `jobs:` ON PURPOSE — see the one-line doctrine at the `_WALL_CLOCK_CITATION_ANCHORS` paragraph, and do not expand it: an added line renumbers every `python-ci.yml:NNNN` citation.
 jobs:
   changes:
     # #1008/#1021: selection job — always runs, always emits the artifact.
@@ -524,14 +524,14 @@ jobs:
             exit 1
           fi
           echo "secrets scan clean"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (file header).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
   manifest-integrity:
     # #2656: the manifest drift gate, as a PEER of the test matrix instead of a
     # prerequisite of it. It used to be a step inside `changes`, and every other
     # job has `needs: changes` — so a drift made GitHub mark the whole matrix
     # "skipped" (not failed: never run), which is why a one-line bookkeeping
     # miss in one lane could stop another lane's fix from being verified.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (file header).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
     # Splitting it out keeps BOTH properties:
     #   * the tests still run, so a red run tells you about the code; and
     #   * a drift still fails loudly and still blocks the merge, because
@@ -4251,7 +4251,7 @@ jobs:
   # is how a surface change slips through a docs-only path, and a skipped job reports Success.
   # Its ONLY `if:` is #15408's fork skip below; a member PR never hits it.
   surface-guard:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: ONLY `if:` this job may carry; a member PR never hits it. ONE line — an added line renumbers python-ci.yml's graded citations (file header).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: ONLY `if:` this job may carry; a member PR never hits it. ONE line — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
     runs-on: ubuntu-latest
     # Sibling `manifest-integrity` documents the same decision for the same reason:
     # this job owns a network install AND feeds the REQUIRED aggregate, so without a
@@ -4576,7 +4576,7 @@ jobs:
     # red, ABSENT, and an absent required check cannot block a merge. Observed
     # on #6212, where the run reported `total_count: 0` with "This run likely
     # failed because of a workflow file issue".
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (file header).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository  # #15408: fork PRs skip; first arm keeps push/schedule alive; ANDed in, never substituted. ONE line on purpose — an added line renumbers python-ci.yml's graded citations (see the `_WALL_CLOCK_CITATION_ANCHORS` paragraph below).
     # SCOPE LIMIT, stated because it bounds what this leg can claim: the leg
     # reads every workflow file it can LOAD, so it catches a malformed
     # expression in any workflow OTHER than this one. If this file
@@ -5744,7 +5744,9 @@ jobs:
                 # selector RAN — `changes` never executed — so the honest cause is the
                 # fork itself, and naming the selector sends the operator to an artefact
                 # that cannot contain the answer (#9240's class, inverted: a green that
-                # misdirects). `selected` is `-` on every fork row, which is the signal.
+                # misdirects). FORK-NESS is the signal — never `selected`: the six diff-gated
+                # rows carry an EMPTY selector on a fork PR (no `changes` output exists), so
+                # keying on `-` would let them fall through to a lost-shard red.
                 if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
                   echo "  $leg: skipped — FORK PR (#15408: outsider code never runs on the pool; landing requires a member branch)"
                   continue
@@ -5775,7 +5777,7 @@ jobs:
                 # fork PR a failed deferrable leg reached here with NO certifier and was
                 # reported as "certified every failing id as main's own pre-existing red"
                 # over a job that never executed. An absent verdict is not a clean one
-                # (`tests/test_ci_new_failure_gate.py` case (d), #9984 constraint 1).
+                # (`tests/test_ci_selection.py` case (d), #9984 constraint 1).
                 case " $DEFERRABLE_LEGS " in
                   *" $leg "*)
                     if [ "${{ needs.ci-introduced-failure.result }}" = "success" ]; then
