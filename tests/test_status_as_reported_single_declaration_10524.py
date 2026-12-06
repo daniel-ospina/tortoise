@@ -213,7 +213,8 @@ def test_the_point_idiom_pointer_names_the_section_that_prints_it():
     """The named § must actually CONTAIN the idiom it points at.
 
     Section numbers drift; the claim that matters is "go here and you will find
-    it". Pre-fix this named §4.3 and red; §5 is where `:1149` lives.
+    it". Pre-fix this named §4.3 and red; §5's Point Status Vocabulary is where
+    the idiom is printed.
     """
     window = _pointer_text()
     named = re.search(r"§(\d+(?:\.\d+)?)", window)
