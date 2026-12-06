@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-15452-nand-1796576994-p1522530-063b6159",
+  "_sha": "7c22e06749e209ffff4849933e1aeb7318d07c39",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/15452-nand.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15452-nand-cycle3"
+    },
+    {
+      "kind": "sha",
+      "value": "82d91ade8250f37e8a576649686567f3862ff0c9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/15452-nand"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3954,
+  "ended_at": 1796580948,
+  "exit_code": 0,
+  "heartbeat_at": 1796580948,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-15452-nand-1796576994-p1522530-063b6159",
+  "lease_until": 1796617548,
+  "pid": 1522530,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796576994,
+  "state": "DONE",
+  "tag": "15452-nand",
+  "worktree": "/home/cmux/tortoise/.worktrees/15452-nand"
+}
