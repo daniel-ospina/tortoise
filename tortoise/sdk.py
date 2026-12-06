@@ -13774,6 +13774,50 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
     _usage_record(label, rows)
 
 
+#: The Point properties that ARE a stored vector, or that exist only as
+#: bookkeeping for one — the family #15429 removes from every served row.
+#:
+#: ⛔ A DENY-LIST, deliberately, and the reason is a property of the door rather
+#: than of taste: both arms that serve these rows (`search_knowledge`
+#: ``mode="full_text"`` and ``list_knowledge(kind="claim")``) accept ARBITRARY
+#: property filters through ``**filters``, so an ALLOW-list would hide the very
+#: property the caller filtered on — and would be a second copy of the storage
+#: schema, drifting from it silently. The vector family is the one set that must
+#: never leave the door: `embedding` is the 384-float array itself (#15429's ~5
+#: vectors per page, every search), `embeddingText` is the enriched text it is
+#: computed from, and the rest are its derivation bookkeeping (`embedding_width`
+#: f32/f64, `embedding_verbatim`/`embedding_preserved`/`embedding_revision`,
+#: `embedding_text_hash`) — meaningless without the array and no answer to any
+#: question the read is asked.
+#:
+#: ⛔ The ledger counts do NOT move when this is applied: `_ledger_record` runs on
+#: the RAW rows at every site below, so `f` still measures the read of the
+#: population. Projecting before the record would lower `f` for keys a caller can
+#: no longer read — a measurement drift inside a leak fix.
+_ROW_VECTOR_PROPS = (
+    "embedding", "embeddingText", "embedding_width", "embedding_verbatim",
+    "embedding_preserved", "embedding_revision", "embedding_text_hash",
+)
+
+
+def _drop_vector_props(row: dict) -> dict:
+    """#15429: the WIRE shape of a Point row — raw vectors never leave a read door.
+
+    A Point row is ``properties(n)``: the internal storage shape. Shipping it
+    verbatim made every search reply carry the stored vectors, which is (a) a
+    large useless token cost on EVERY search, and (b) an unnecessary disclosure —
+    an embedding is a derived representation of the stored text, and the caller
+    asked for text. It is also what made #15429's wrong-answer page unreadable
+    rather than merely wrong: ~5 vectors in a page the caller never asked for.
+
+    Returns the row unchanged when it carries no vector property (the common
+    case), rather than copying every row of every page.
+    """
+    if not any(k in row for k in _ROW_VECTOR_PROPS):
+        return row
+    return {k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}
+
+
 def _ledger_record(label: str, rows: list[dict], *, kind: str | None = None,
                    seed: str | None = None) -> None:
     """#7983/#13084: feed the READ LEDGER (the instrument for `f` and the mix).
@@ -31084,7 +31128,13 @@ class TortoiseSDK:
         # the split's own saving).
         _ledger_record("Point", results, kind="lookup")
 
-        return {"results": results, "total": total, "hasMore": skip + limit < total}
+        # #15429: the record ABOVE runs on the RAW rows on purpose (see
+        # `_ROW_VECTOR_PROPS`), and the projection here is what leaves the door.
+        # ONE site covers BOTH approved names for this read — `list_knowledge(
+        # kind="claim")` and `search_knowledge(mode="full_text")` — because the
+        # docstring's delegation is exactly why the two cannot disagree.
+        return {"results": [_drop_vector_props(r) for r in results],
+                "total": total, "hasMore": skip + limit < total}
 
     def _get_point(self, id: str, *, served_out: dict | None = None) -> dict:
         """Get a Point by ID. Returns dict of all properties, or ``{}`` if absent.
@@ -31465,6 +31515,16 @@ class TortoiseSDK:
               engine has no standalone lexical leg (the RRF legs are fused, not
               selectable), so "full text" here is the exact read, never a
               vector-free hybrid — stated rather than implied.
+
+              ⛔ Because it is an ENUMERATION and not a search, ``query=`` is
+              REFUSED on this arm rather than ignored (#15429): a query that
+              cannot be applied answers the whole population, so the only
+              alternatives are a wrong-full page that looks like an answer or an
+              error naming ``mode='hybrid'``. Measured 2026-12-06: a two-hit
+              question returned ``total: 39360``. The refusal is the arm's own
+              declared rule — ``min_confidence``/``order_by``/``entity_type``
+              were already refused here for the same reason (#12500/#12372/
+              #12455); ``query`` was simply missing from it.
           tag — the Points reachable through one Tag. Sliced from a full scan, so
               a walked tag page is approximate, not the complete set (#5346).
               Retracted Points are excluded unless ``include_retracted=True`` —
@@ -31482,6 +31542,13 @@ class TortoiseSDK:
         list (`docs/product/bridge-table.md` §D4 records it, and resolving it is
         the owner's), so the read is implemented ONCE and both approved names
         reach it.
+
+        ⛔ EVERY served row is the WIRE shape, not ``properties(n)``: the stored
+        vector family never leaves the door (#15429). A caller asked for text and
+        got 384 floats per row on every search — a token cost on every reply and
+        a disclosure of a derived representation of the stored text, which is
+        also the field that made a wrong-answer page unreadable. `list_knowledge`
+        and both row-serving search arms share :func:`_drop_vector_props`.
         """
         mode = (mode or "hybrid").strip().lower()
         if mode not in self.SEARCH_KNOWLEDGE_MODES:
@@ -31499,6 +31566,19 @@ class TortoiseSDK:
         # The "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
         if mode in ("full_text", "tag"):
             dropped = []
+            # ⛔ #15429: `query` is the argument this guard was MISSING, and the
+            # miss is the whole defect. `full_text` is a delegation to
+            # `list_knowledge` (see the docstring), so a `query` sent here was
+            # accepted and never applied: the call enumerated the kind's WHOLE
+            # population and paged from the start, presenting a plausible page of
+            # unrelated rows as the answer to a question that was never asked
+            # (measured 2026-12-06 on the hosted graph: `total: 39360` for a
+            # two-hit question, `hasMore: true` as the only hint). The wrong-FULL
+            # page is the wrong-EMPTY class inverted, and neither is recoverable
+            # by the caller because nothing says the question was discarded.
+            # The `tag` arm drops text the same way, so it refuses too.
+            if query and str(query).strip():
+                dropped.append("query")
             if min_confidence:
                 dropped.append("min_confidence")
             if order_by not in (None, "", "relevance"):
@@ -31512,7 +31592,9 @@ class TortoiseSDK:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
                     f"asked — this arm does not apply {'/'.join(dropped)}, so it would not honour "
-                    f"it (#12500/#12372/#12455). `page=` -> `offset=`; `text=` -> hybrid `query=`; "
+                    f"it (#12500/#12372/#12455/#15429). `page=` -> `offset=`; `text=` -> hybrid "
+                    f"`query=`; `query=` -> `mode='hybrid'` (the text mode — this arm is the exact "
+                    f"population read, not a search, so it cannot answer a question); "
                     f"`filters=` -> `full_text`; rest -> hybrid (`min_confidence`: point).")
         if mode == "hybrid":
             return self._tortoise_fts_query(
@@ -31568,7 +31650,11 @@ class TortoiseSDK:
                     stage_slot=r.get("pipelineSlot"))]
             page = rows[offset:offset + (limit or 100)]
             _ledger_record("Point", page, kind="lookup")  # #7983: the served page
-            return {"results": page, "total": len(rows),
+            # #15429: the tag rows are `properties(n)` too, so they leak the same
+            # vectors the `full_text` arm did. Recorded above on the RAW page, for
+            # the reason `_ROW_VECTOR_PROPS` states.
+            return {"results": [_drop_vector_props(r) for r in page],
+                    "total": len(rows),
                     "hasMore": offset + (limit or 100) < len(rows)}
         if mode == "sessions":
             if not query:
