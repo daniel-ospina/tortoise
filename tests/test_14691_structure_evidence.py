@@ -5483,9 +5483,15 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # tortoise/entity_reads.py)` pass, i.e. an unrelated module first and a truthful
     # one in passing — the citation you read first is the one that points. The path is
     # parsed once and graded BOTH ways below.
+    # ⛔ AND THE FIRST PATH IS OF ANY SHAPE (#15187 review, P3): matching only
+    # `tortoise/…` made the "first" path mean "the first TORTOISE path", so a
+    # `tests/…` (or `tools/…`) lead was skipped and the truthful mention behind it was
+    # graded instead — measured GREEN at all three arms with a `tests/` path first.
+    # Any `.py` token is the leading path; whether it is one of the truthful homes is
+    # the next assert's question, never this regex's.
     cited_modules = {"tortoise/entity_reads.py", "tortoise/search_engine.py"}
     cited = d4["evidence"]["code_path"]
-    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
+    cited_file = re.search(r"[\w./-]+\.py", cited)
     assert cited_file and cited_file.group(0) in cited_modules, (
         "D4's code_path names neither the module that NAMES the expand leg "
         f"(`entity_reads.py`) nor the one that composes the query it grades "
@@ -6043,9 +6049,12 @@ def _query_literals(path: str, name: str) -> str:
         # query itself carried only `[r2:IMPL]` (measured). A helper's argument is not
         # the query. Read only the literal chunks the expression itself contributes.
         parts = _literal_text(getattr(node, "value", None))
-        # ⛔ AN EMPTY LITERAL IS NOT A CANDIDATE (#15187 review, P3): `""` satisfied
-        # `assert candidates` while grading nothing, so a function composing NO query
-        # could pass on the strength of a conditional that resolved to nothing.
+        # ⛔ AN EMPTY LITERAL IS NOT A CANDIDATE (#15187 review, P3): `""` is a candidate
+        # with nothing in it, so it satisfied `assert candidates` while grading nothing.
+        # It does NOT open a false pass — `assert queries` below reds a body whose only
+        # text carries no clause (measured both ways) — so this guard's effect is that
+        # the SPECIFIC message is the one a reader gets, instead of the vaguer one a
+        # step later.
         if parts and "".join(parts):
             candidates.append(parts)
     assert candidates, (
@@ -6225,8 +6234,10 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     # file is.
     # ⛔ GRADED ON THE FIRST PATH, not on any mention (#15187 review, P3): `in` over the
     # whole citation accepted `tortoise/search_engine.py:272-297 … (see
-    # tortoise/navigation.py)`, where the path a reader follows is the wrong module.
-    d1_cited_file = re.search(r"tortoise/[\w/]+\.py", d1["explore_connections"])
+    # tortoise/navigation.py)`, where the path a reader follows is the wrong module —
+    # and the FIRST PATH IS OF ANY SHAPE (P3), so a `tests/…` lead is graded rather than
+    # skipped in favour of the truthful mention behind it.
+    d1_cited_file = re.search(r"[\w./-]+\.py", d1["explore_connections"])
     assert (d1_cited_file is not None
             and d1_cited_file.group(0) == "tortoise/navigation.py"), (
         f"D1 cites {d1['explore_connections']!r} for the undirected read, but the "
@@ -6258,9 +6269,10 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
     #
     # ⛔ AND ON ITS FIRST PATH (#15187 review, P3), for the reason D4's arm states: a
     # substring test over the whole citation let an unrelated module lead while a
-    # truthful one trailed, and the leading path is the one a reader follows.
+    # truthful one trailed, and the leading path — of ANY shape — is the one a reader
+    # follows.
     cited = d1["expand_relationships"]
-    cited_file = re.search(r"tortoise/[\w/]+\.py", cited)
+    cited_file = re.search(r"[\w./-]+\.py", cited)
     assert (cited_file is not None
             and cited_file.group(0) in ("tortoise/entity_reads.py",
                                         "tortoise/search_engine.py")), (
