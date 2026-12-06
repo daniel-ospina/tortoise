@@ -334,8 +334,11 @@ version: 1
 # `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
 # it (or any `main` row) as this PR's delta credits a move this PR did not make. The four suite
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
-# (`#14916`), so none of them is this change's — this change's ELEVEN RETIREMENTS are the
-# document-shape pins, stated once in the head-delta clause above.
+# (`#14916`), so none of them is this change's. ⛔ THE ELEVEN RETIREMENTS ARE **NOT THIS
+# CHANGE'S EITHER**, and an earlier spelling of this sentence said they were: they are `main`'s
+# `#15355` landing (the document-shape pins `#14924` deletes), recorded in the base-bound reading
+# above as that landing's backward members, and this branch deletes NOTHING — its reverse set
+# difference against `origin/main` is `[]`.
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
