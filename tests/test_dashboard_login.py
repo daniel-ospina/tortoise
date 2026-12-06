@@ -1007,6 +1007,89 @@ class TestBackupsSessionAuth:
         assert r.status_code == 401, r.text
 
 
+class TestBackupsListGraphBoundGuard:
+    """#15262: GET /backups is the whole-ORG pool, so it is an org-level
+    surface.
+
+    ``list_backups(..., graph_id=None)`` enumerates EVERY graph of the org
+    (legacy flat artifacts included), and each entry carries `graph_id` /
+    `name` / `node_count` / `created_at` / `backup_id`. A graph-scoped `tk_`
+    key read the tenancy layout of graphs it has no access to. Both siblings
+    already guard (`POST /backups` on `graphs:read`, `POST /backups/restore`
+    on graph-binding) and `get_current_org_session_ungated` is not a second
+    line of defence — it never tests `graph_id`.
+
+    The resolved-org dict is the seam here on purpose: the guard is the
+    property under test, and the org dict the dependency returns is exactly
+    the shape a minted graph-bound key resolves to (`graph_id` set) versus a
+    legacy/org-wide key or a session JWT (`graph_id` None).
+    """
+
+    @staticmethod
+    def _seed_two_graphs(monkeypatch, org_id: str):
+        """Two graphs' manifests in the org pool — the data a bound key must
+        never see, and the data an org-wide caller must still get."""
+        import json
+
+        from tortoise.hosted_backup import MemoryStorage
+        storage = MemoryStorage()
+        for gid, name, count in (("g_a", "acme", 3), ("g_b", "beta", 7)):
+            bid = f"{org_id}/{gid}/20260101T000000Z_aaaa"
+            storage.upload(
+                f"backups/{bid}/manifest.json",
+                json.dumps({"backup_id": bid, "graph_id": gid,
+                            "graph_name": name, "node_count": count,
+                            "created_at": "2026-01-01T00:00:00Z"}).encode(),
+            )
+        touched: list[str] = []
+
+        def _storage():
+            touched.append("storage")
+            return storage
+
+        monkeypatch.setattr(ha_mod, "_backup_storage", _storage)
+        return touched
+
+    def test_graph_bound_key_is_refused_before_the_pool_is_read(
+            self, client, fake, monkeypatch):
+        from tortoise.hosted_api import get_current_org_session_ungated
+
+        touched = self._seed_two_graphs(monkeypatch, "org_15262")
+        graph_key = {"org_id": "org_15262", "graph_id": "g_a",
+                     "graph_namespace": "org_15262_g_a"}
+        app.dependency_overrides[get_current_org_session_ungated] = \
+            lambda: graph_key
+        try:
+            r = client.get("/v1/backups")
+        finally:
+            app.dependency_overrides.pop(get_current_org_session_ungated, None)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "GRAPH_SCOPED_TEAM_SURFACE"
+        # BEFORE any query: the guard sits above the try block, so the refusal
+        # costs no storage read. A guard that ran after the list would have
+        # already leaked through a log line or a side channel.
+        assert touched == [], (
+            "the graph-bound refusal read the backup pool first — the guard must "
+            "run before list_backups"
+        )
+
+    def test_org_wide_caller_still_gets_the_full_cross_graph_pool(
+            self, client, fake, monkeypatch):
+        """Non-vacuity: the guard must not narrow the legitimate path."""
+        from tortoise.hosted_api import get_current_org_session_ungated
+
+        self._seed_two_graphs(monkeypatch, "org_15262")
+        org_wide = {"org_id": "org_15262", "graph_id": None}
+        app.dependency_overrides[get_current_org_session_ungated] = \
+            lambda: org_wide
+        try:
+            r = client.get("/backups")
+        finally:
+            app.dependency_overrides.pop(get_current_org_session_ungated, None)
+        assert r.status_code == 200, r.text
+        assert sorted(b["graph_id"] for b in r.json()["backups"]) == ["g_a", "g_b"]
+
+
 def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
         monkeypatch):
     """#8802: the deterministic refusal pin for this module's client seam.
