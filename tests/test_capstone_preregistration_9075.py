@@ -3765,6 +3765,20 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           which left them in place — and RESTORED by `#14481`, so `resolve_fold_runner` is
 #:           graded again; the emitter-reach arm that proves the workflow's env KEYS are the
 #:           selector's constants is live too.)
+#:   #15475 — `python-ci-gate` → `Aggregate matrix result`: ONE row appended to the LEGS heredoc
+#:           (`ruff|…|-`), so a lint-red PR reds the required aggregate by name instead of merging.
+#:           The edit landed (#15475, `afeab208cc`) without re-cutting this allow-list — the third
+#:           instance of the #10206 shape — so `main` was red on this pin: measured on a pristine
+#:           `origin/main` worktree at `18166c3a73`, **46 failures** of `test_the_ci_pin_*` / the
+#:           ordering-half arm, all from the one `the unmutated workflow must stay clean` assertion.
+#:           Verified by diffing the step's `run:` at the last re-cut (`1f5e3499e5`) against this
+#:           head, NOT by reading the patch: exactly one added line, the row above, and nothing
+#:           else. The row is a STRENGTHENING one and it is reachable — `ruff` is a declared job in
+#:           `needs:`, carries no job-scope `if:` (so it always reports a conclusion), and its
+#:           result now decides the aggregate the way every other leg does. Key set is still
+#:           `{name, run}`, still exactly ONE step, no `env:`/`uses:`/`$GITHUB_ENV`/`$GITHUB_PATH`
+#:           write, no exit-code swallowing, no early return; the sweep's marker words are
+#:           unchanged, which is why every other check in this pin stays quiet.
 _GATE_SENTINEL = "<the gate step — pinned by its own allow-list>"
 _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     "changes": (
@@ -3796,7 +3810,7 @@ _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     # deletes the whole failure sweep. Both leave every other check in this pin clean.
     "python-ci-gate": (
         ("Aggregate matrix result",
-         "5c440b7368b301b223198445e6ab4fcde94da671db027564177cb1f47ca783ff"),
+         "cc16fc71f31e557fe89788ddf55a24f86040956554821a9cfb2fdd5cb87b54d3"),
     ),
 }
 
