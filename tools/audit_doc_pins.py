@@ -40,8 +40,8 @@ import sys
 # #4336 Part A) — so the red would otherwise have landed on the next lane that
 # touched it. ⛔ The entry is per-file and does NOT close the class: of the 242
 # tracked `tools/**.py` paths, 127 still select the guard test nowhere (57 select
-# no surface at all, 52 `eval`, 7 `api`, 6 `sdk`, 5 `onboarding`; the other 22
-# take the full matrix and do run it) — measured with
+# no surface at all, 52 `eval`, 7 `api`, 6 `sdk`, 5 `onboarding`); the remaining 115 DO run it,
+# 22 of them only because they take the full matrix and 93 through `core` — measured with
 # `ci_selection.select([path], 'pull_request', manifest)`. `tools/ask_spotcheck.py`
 # is one, and it carries its own guard. That residual is the documented
 # #3261/#3362/#4115 silent-drop class, named in the guard test's own docstring.
