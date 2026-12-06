@@ -2783,7 +2783,11 @@ class TestDrAclReconcile:
         calls: list = []
         monkeypatch.setattr(
             "tortoise.acl_graph_users.create_acl_user",
-            lambda graph_id, org_id: calls.append((graph_id, org_id))
+            # `**kw` because the reconcile passes the row's DECLARED namespace
+            # (`#15138`): a two-argument stub turned that into a TypeError the
+            # reconcile's fail-soft `except Exception` swallowed, so the call
+            # reported 0 provisioned and this test reded (#15138 review).
+            lambda graph_id, org_id, **kw: calls.append((graph_id, org_id))
             or AclProvisionResult(AclStatus.PROVISIONED, username="u"),
         )
         r = client.post(
@@ -2826,7 +2830,7 @@ class TestDrAclReconcile:
             "CREATE (g:Graph {id:'g_off', org_id:'team_x', kind:'custom', "
             "namespace:'team_team_x_g_off', status:'active'})")
 
-        def _replay(graph_id, org_id):
+        def _replay(graph_id, org_id, **kw):  # **kw: the declared namespace (#15138)
             if graph_id == "g_denied":
                 return AclProvisionResult(
                     AclStatus.DENIED, username="tenant_g_denied",

@@ -1663,6 +1663,12 @@ def _org_sdk_for_credential(org: dict) -> TortoiseSDK:
             else _make_sdk(namespace=org["org_id"]))
 
 
+#: #15138: (org_id, graph_id) pairs already reported for an unopenable graph name.
+#: Same de-duplication rationale as `_ACL_ABSENCE_ANNOUNCED` — a per-request
+#: condition announced per request is an alert storm, not observability.
+_UNOPENABLE_GRAPH_ANNOUNCED: set[tuple[str, str]] = set()
+
+
 def _data_graph_name(org: dict) -> str | None:
     """The FULL DB graph name this request's data path will open — #3365.
 
@@ -1691,7 +1697,49 @@ def _data_graph_name(org: dict) -> str | None:
     of every real graph's bucket — fail closed, never widen.
     """
     if org.get("graph_id"):
-        return org.get("graph_namespace") or None
+        name = org.get("graph_namespace") or None
+        if name is None:
+            return None
+        # #15138: the one guard. A graph-bound credential's `graph_namespace`
+        # comes from `graphs.namespace`; if that row carries an ID instead of a
+        # locator, opening it would read/write a graph named by a control-plane
+        # id — the phantom "third naming scheme" this issue measured. Refusing it
+        # here fails CLOSED (the caller raises 403 GRAPH_NOT_FOUND) instead of
+        # widening onto a graph no other surface can name.
+        # ⛔ The ID was not the only wrong name: a namespace that EMBEDS another
+        # graph's id is not id-shaped, so the id guard alone opened it here while
+        # the ACL fell back to this tenant's derived pattern. `assert_tenant_locator`
+        # refuses both (a freely-named graph is untouched).
+        from tortoise.graph_identity import (
+            GraphIdentityError,
+            assert_tenant_locator,
+        )
+
+        try:
+            # ⛔ `.get`, not a subscript: this branch's contract is "`None` = the
+            # binding did not resolve → fail CLOSED (403)", and an `org` dict
+            # carrying `graph_id`/`graph_namespace` without `org_id` would
+            # otherwise raise KeyError out of the admission gate and
+            # `_capture_session_key` as an unclassified 500. The id is used only
+            # in the refusal message (`assert_tenant_locator` needs it for prose,
+            # never for the decision).
+            return assert_tenant_locator(
+                name, org_id=org.get("org_id"), graph_id=org.get("graph_id"),
+                where="_data_graph_name")
+        except GraphIdentityError as exc:
+            # ⛔ ONCE per (org, graph), and at WARNING: this runs on the request
+            # path (the admission gate and `_capture_session_key` both call it), so
+            # a defective credential row would otherwise log at ERROR for the whole
+            # lifetime of the key — an alert storm from a data defect (#15138
+            # review F5). The condition is loud where it matters: the refusal is a
+            # 403 on every request the credential makes.
+            key = (str(org.get("org_id") or ""), str(org.get("graph_id") or ""))
+            if key not in _UNOPENABLE_GRAPH_ANNOUNCED:
+                _UNOPENABLE_GRAPH_ANNOUNCED.add(key)
+                _logger.warning(
+                    "bound credential resolves an unopenable graph name (403 on "
+                    "every request until the row is repaired): %s", exc)
+            return None
     # Org-wide key / session auth: the org's DEFAULT graph. #10180: that is the
     # promoted graph's namespace when the org has promoted one (see
     # `_default_graph_name`, which `_data_sdk` opens with — the two MUST agree,
@@ -21529,6 +21577,32 @@ def _announce_acl_absence_once(status: str, reason: str, graph_id: str,
             status, graph_id, detail)
 
 
+def _declared_graph_namespace(org_id: str, graph_id: str) -> str | None:
+    """The graph ROW's own `graphs.namespace`, or ``None`` when unreadable.
+
+    The ACL must govern the graph the WRITER opens (#15138), and the writer opens
+    `graphs.namespace` — so the mint reads the same row through the same resolver
+    (`supabase_control._graph_namespace_for`) instead of deriving a name from the
+    ids. ``None`` (registry lane, one migration behind, a control-plane blip)
+    degrades to the derivation, which is the pre-#15138 behaviour and never worse
+    than it.
+    """
+    try:
+        from tortoise.supabase_control import (
+            _graph_namespace_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+
+        if not is_supabase_enabled():
+            return None
+        return _graph_namespace_for(get_control_plane(), org_id, graph_id, None)
+    except Exception:
+        _logger.debug("declared graph namespace unreadable for %s/%s",
+                      org_id, graph_id, exc_info=True)
+        return None
+
+
 def _acl_user_create_hook(graph_id: str, org_id: str, *,
                           strict: bool = False) -> None:
     """C4 seam — create the per-graph ACL user (defense-in-depth).
@@ -21557,7 +21631,9 @@ def _acl_user_create_hook(graph_id: str, org_id: str, *,
     except ImportError:
         return  # C4 not shipped — seam dormant
     try:
-        result = create_acl_user(graph_id, org_id)
+        result = create_acl_user(graph_id, org_id,
+                                 namespace=_declared_graph_namespace(org_id,
+                                                                    graph_id))
     except AclLayerError as e:
         if strict and _acl_layer_declared_strict():
             raise  # provisioning rollback (no graph without its ACL user)
@@ -33967,10 +34043,66 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
             continue
         if graph_id == "default":
             if row.get("kind") == "default":
-                return row.get("namespace") or f"org_{org_id}"
+                # ⛔ THE DEFAULT ROW'S OWN ID, NOT `None` (#15138 round 19, P2): passing `None` skips
+                # `assert_tenant_locator`'s EMBEDDED-id arm, so a promoted default row whose
+                # namespace embedded ANOTHER graph's id was OPENED here while the custom arm
+                # answered 404 for the same string. The id is in hand on this row — it is the value
+                # the custom arm compares — so there is no "no claimed id" residual to hide behind.
+                # A promoted default (`org_{org}_{own_gid}`) still passes, and a legacy
+                # `org_{org}` has no embedded id to check.
+                # ⛔ AND THE ID IS THE ROW'S REAL ONE, WHICH IS NOT ALWAYS `graph_id` (#15138 round
+                # 20, P1 — a regression this arm's round-19 form INTRODUCED): on the Supabase lane
+                # `graph_metadata` returns `graph_id="default"` for the derived default row and puts
+                # the real id in `stable_id`, so passing `graph_id` made `assert_tenant_locator`
+                # compare the namespace's embedded `g_…` against the sentinel `"default"` and refuse
+                # every legitimately PROMOTED default — both pack endpoints answered 404 for the
+                # org's primary graph while the data path and the sweep still opened it. Registry
+                # rows carry no `stable_id` and keep their previous behaviour.
+                # ⛔ AND WHEN NO ID IS KNOWN, CLAIM NONE — DO NOT CLAIM THE SENTINEL (#15138 round
+                # 21, P2, the same regression one level down): `graph_metadata` documents
+                # `stable_id=None` as reachable ("no row yet"; its own `except` arm calls it "one
+                # migration behind"), and the fallback then handed `assert_tenant_locator` the
+                # literal `"default"`, which never equals the namespace's embedded `g_…` — so a
+                # promoted org's PRIMARY graph 404'd on both pack endpoints in exactly the degrade
+                # state, while the data path opened it. Claiming no id lands on
+                # `assert_tenant_locator`'s already-stated residual ("a foreign locator with an
+                # ABSENT or MATCHING id … is not refused here") and restores `main`'s answer.
+                _claimed_id = row.get("stable_id") or row.get("graph_id")
+                if _claimed_id == "default":  # the historical SENTINEL, never a graph id
+                    _claimed_id = None
+                return _openable_data_namespace(
+                    row.get("namespace") or f"org_{org_id}",
+                    org_id=org_id, graph_id=_claimed_id)
         elif row.get("graph_id") == graph_id:
-            return row.get("namespace")
+            return _openable_data_namespace(
+                row.get("namespace"), org_id=org_id, graph_id=graph_id)
     return None
+
+
+def _openable_data_namespace(name: str | None, *, org_id: str,
+                             graph_id: str | None) -> str | None:
+    """``name`` if it is a locator this row may be OPENED as, else ``None`` (fail closed).
+
+    ⛔ THE PACK ENDPOINTS' OWN GUARD (#15138 round 16). `_data_graph_name` refuses an id-shaped or
+    foreign-id namespace for the DATA path, but this resolver handed `graphs.namespace` VERBATIM to
+    `_make_sdk(graph_name=…)` — the same constructor whose open-then-probe CREATES a graph it does
+    not hold (#11113). Measured before the fix: a row `{graph_id: g_…, namespace: g_…}` resolved to
+    `g_…`, so `GET`/`PUT /v1/graphs/{gid}/packs` opened (and the PUT wrote) a graph named by a
+    control-plane id while the data path answered the same row with 403 GRAPH_NOT_FOUND. One seam,
+    both endpoints, and `None` is what each caller already turns into a 404.
+    """
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
+
+    if name is None:
+        return None
+    try:
+        return assert_tenant_locator(name, org_id=org_id, graph_id=graph_id,
+                                     where="_resolve_graph_data_namespace")
+    except GraphIdentityError as exc:
+        _logger.warning(
+            "graph row resolves an unopenable namespace (404 on this graph's pack "
+            "endpoints until the row is repaired): %s", exc)
+        return None
 
 
 def _pack_catalog_rows() -> tuple[dict[str, dict], bool]:
@@ -38436,10 +38568,37 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
     the stored name verbatim removes the dependence on the prefix rule
     entirely, for both conventions and for custom sub-graphs.
     """
+    # ⛔ #15138: this column is the SAME one `backup_sweep.org_graph_name` now refuses,
+    # and it is an OPENER — the caller hands the return value to
+    # `_make_sdk(graph_name=...)`, whose `_get_proj()` runs `_ensure_indexes()` and an
+    # open-time health probe (both CREATE a graph the store does not hold, #11113).
+    # Until this guard existed, a row whose `graph_name` carried an ID exported (and
+    # could create) a graph NAMED BY AN ID, one door over from where the sweep refused
+    # it — the exact divergence `graph_identity` exists to remove. Narrow on purpose:
+    # only the id SHAPE is refused, so a self-host deployment's free-form names
+    # (`tortoise`, `org_{name}`) pass untouched. `graph_id` is not in scope here (this
+    # helper holds no claimed id), so the EMBEDDED-id arm stays the documented residual
+    # it is in `backup_sweep.org_graph_name`.
+    from tortoise.graph_identity import GraphIdentityError, assert_openable_graph_name
+
     graph_name = org_node.get("graph_name")
-    if graph_name:
-        return str(graph_name)
-    return f"org_{org_id}"
+    try:
+        if graph_name:
+            return assert_openable_graph_name(
+                str(graph_name), where="hosted_api._org_graph_name")
+        return assert_openable_graph_name(
+            f"org_{org_id}", where="hosted_api._org_graph_name")
+    except GraphIdentityError as exc:
+        # 409, not 500: the request is well-formed and the ORG exists — the stored
+        # locator is the defect, and only a control-plane repair fixes it. The detail
+        # names the column so the operator is not left guessing (the sweep's identical
+        # refusal is the other half of the same repair).
+        raise HTTPException(
+            status_code=409,
+            detail=("This organization's stored graph locator is an ID, not a graph "
+                    "name, so there is no graph to export. Repair "
+                    "`organizations.graph_name` to the graph's namespace and retry."),
+        ) from exc
 
 
 def _export_graph_snapshot(graph_name: str):
@@ -38525,10 +38684,19 @@ async def export_org(org_id: str, request: Request,
     if deleted_at:
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
 
+    # ⛔ THE LOCATOR RESOLUTION IS OUTSIDE THE `try` (#15138 round 18, P2). `_org_graph_name`
+    # answers 409 for a row defect, and `except Exception` below catches `HTTPException` too — so
+    # inside the `try` its typed refusal was replaced by an unclassified 500 "Export failed", which
+    # tells the operator to RETRY a request that cannot succeed until a human repairs the row. The
+    # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
+    # only a genuine read failure as 500.
+    live = _org_graph_name(org_node, org_id)
     try:
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, _org_graph_name(org_node, org_id)
+            _export_graph_snapshot, live
         )
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger("tortoise.api").exception("team export failed")
         raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
@@ -39595,8 +39763,32 @@ async def import_org(org_id: str, request: Request,
             else:
                 registry_sdk = _registry_sdk()
                 cp_source = registry_sdk._get_registry()
-            from tortoise.backup_sweep import org_graph_name
-            graph_name = org_graph_name(cp_source, org_id)
+            from tortoise.backup_sweep import GraphLocatorRefused, org_graph_name
+            try:
+                graph_name = org_graph_name(cp_source, org_id)
+            except GraphLocatorRefused as e:
+                # #15138: the sweep's locator guard refuses a control-plane value
+                # that is not this tenant's graph NAME (a graph id, or a namespace
+                # embedding another graph's id). Fail CLOSED either way — and answer
+                # 409 rather than let it escape the outer `try` (whose only arm here
+                # is a `finally`) as an unclassified 500: the defect is a row a human
+                # must repair, and NOTHING has been restored, swapped or quarantined
+                # at this point (the refusal precedes the temp graph).
+                # ⛔ Same rule as the MCP lanes: the caller is told WHICH COLUMN
+                # is defective, never the value in it — `e` names the stored
+                # namespace, and a row embedding a foreign graph id would hand this
+                # tenant another tenant's locator through a refusal.
+                _logger.error(
+                    "import: organizations.graph_name is not a valid graph "
+                    "locator for %s — row repair needed: %s", org_id, e)
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Import cannot resolve this team's graph name: the "
+                        "control-plane row is not a valid graph locator. "
+                        "Repair public.organizations.graph_name (and the "
+                        "graphs.namespace it mirrors); nothing was imported."),
+                ) from e
             # Import-mode graph_name override (logged — the migration is
             # legitimate BECAUSE the payload's selfhost graph name is not
             # matched; cross-org isolation is enforced by owner auth).
@@ -52290,22 +52482,38 @@ def _reconcile_acl_users_sync() -> dict:
         except Exception as e:
             results[org_id] = {"status": "error", "error": str(e)}
             continue
-        ok = absent_by_design = denied = absent = defaults = 0
+        ok = absent_by_design = denied = absent = defaults = row_defects = 0
         absent_reasons: dict[str, int] = {}
+        row_defect_reasons: dict[str, int] = {}
         errors: list[str] = []
         for row in graphs:
             if row.get("_invalid"):
+                # #15138: a row defect is a REFUSAL, and a refusal reported as
+                # `status: reconciled` with `errors: []` is invisible to the DR
+                # operator who just ran this step. Before this PR the arm was
+                # reachable only for a row missing id/namespace; `_sweep_graph_list`
+                # now also marks a row `_invalid` when its namespace is id-shaped or
+                # embeds ANOTHER graph's id — a class of ACTIVE custom graphs this
+                # rebuild never attempts. Counted and named, never silently skipped
+                # (no wrong graph is governed, so it is a reporting defect, not a
+                # fail-open).
+                row_defects += 1
+                reason = str(row.get("_invalid_reason")
+                             or "invalid Graph row — cannot provision its ACL user")
+                row_defect_reasons[reason] = row_defect_reasons.get(reason, 0) + 1
                 continue
             if row["kind"] == "default":
                 # The default graph's ACL protection rides the ORG-scoped
                 # tenant ACL (its namespace is the org namespace —
                 # org_{name}/{graph_name}); per-graph ACL users only exist
                 # for CUSTOM graphs (namespace org_{tid}_{gid}, the pattern
-                # acl_graph_users._graph_namespace derives).
+                # acl_graph_users._graph_namespace derives WHEN the row declares
+                # nothing — a declared `graphs.namespace` wins, #15138).
                 defaults += 1
                 continue
             try:
-                r = create_acl_user(row["graph_id"], org_id)
+                r = create_acl_user(row["graph_id"], org_id,
+                                    namespace=row.get("graph_name"))
             except Exception as e:
                 # A RAISED failure (server-reachable AclLayerError class) is
                 # surfaced in the summary — never silently swallowed.
@@ -52338,6 +52546,8 @@ def _reconcile_acl_users_sync() -> dict:
                             "absent": absent,
                             "absent_reasons": absent_reasons,
                             "default_skipped": defaults,
+                            "row_defect_skipped": row_defects,
+                            "row_defect_reasons": row_defect_reasons,
                             "errors": errors}
     return {"status": "reconciled", "organizations": len(results), "results": results}
 
@@ -56687,7 +56897,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 220 tracked files (507 distinct
+# ABSOLUTE line number from 220 tracked files (508 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason
