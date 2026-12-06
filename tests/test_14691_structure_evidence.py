@@ -6162,7 +6162,8 @@ def _first_py_path(citation: str) -> str | None:
     REPO-RELATIVE (#15187 review, P3): requiring a WORD as the first path character
     refused `.github/scripts/x.py` and `.husky/x.py` — over-blocks that made the message
     false for them — so a leading `.` is allowed. A `..` SEGMENT is refused wherever it
-    sits, which is the half the regex alone cannot carry (below).
+    sits, and an ABSOLUTE result is refused after the `./` strip — both carried by the
+    post-check below, not by the regex.
     """
     match = _FIRST_PY_PATH.search(citation or "")
     # `group(0)` carries the `.py`; the lazy group(1) is the stem only, which normalises
@@ -6177,7 +6178,17 @@ def _first_py_path(citation: str) -> str | None:
     # part of one contract is how the part each misses stays invisible, so the lookahead
     # is GONE and this post-check is the single statement of it: a repo-relative path
     # neither begins with `..` nor carries a `..` segment.
-    path = match.group(0).removeprefix("./")
+    #
+    # ⛔ AND THE `./` STRIP IS A LOOP, NOT `removeprefix` (#15187 review, P3): one strip
+    # leaves `.//a.py` as `/a.py` — an ABSOLUTE path returned by a function whose
+    # contract says absolute paths are refused, and `REPO / '/a.py'` discards the repo
+    # root — and leaves `././x.py` as `./x.py`, a truthful citation refused because no
+    # membership test contains a `./`-prefixed path (both measured). Every `./` prefix is
+    # stripped, and an empty or absolute result is refused HERE rather than handed to a
+    # caller that joins it onto the repo.
+    path = re.sub(r"^(?:\./)+", "", match.group(0))
+    if not path or path.startswith("/"):
+        return None
     # ⛔ AND A `..`-LED PATH HAS NO SEGMENT TO CATCH (#15187 review, P3): `./..x/a.py`
     # normalises to `..x/a.py`, which `".." in path.split("/")` does NOT refuse — the
     # start-anchored guard hidden by `./` again, the same root as the segment case. So the
@@ -6188,9 +6199,11 @@ def _first_py_path(citation: str) -> str | None:
 
 # ⛔ THE CONTRACT IS PINNED HERE, because no committed citation exercises any half
 # (#15187 review, P3): reverting `[\w.]` to `[\w]`, dropping the `..`-led `startswith`,
-# and dropping the `..`-segment test were ALL silent over the whole file — the over-block
-# that made the arms' message false, and the traversal the contract refuses, could each
-# return without a red. One line per arm, one behaviour each.
+# dropping the `..`-segment test, the absolute refusal or the `./` loop were ALL silent
+# over the whole file — the over-block that made the arms' message false, and the
+# traversal the contract refuses, could each return without a red. ONE LINE PER ARM, and
+# each is pinned with a shape ONLY that arm refuses: a pin two arms can satisfy stays
+# green with either one gone, which is how this block started out.
 assert _first_py_path(".github/scripts/x.py") == ".github/scripts/x.py", (
     "a hidden-directory path is repo-relative — refusing it makes the citation arms' "
     "message false about a citation that names one")
@@ -6200,10 +6213,19 @@ assert _first_py_path("..tortoise/x.py") is None, (
 assert _first_py_path("./..x/a.py") is None, (
     r"a `..`-LED path is not repo-relative once `./` hides it from `(?!\.\.)` — the half "
     r"the `startswith` arm carries, and the one the `..`-segment post-check cannot reach")
-assert _first_py_path(".//../a.py") is None, (
-    r"a `..` SEGMENT is not repo-relative — pinned with `.//../a.py`, whose `./` strip "
-    r"leaves `/../a.py`, a shape the leading-`..` test cannot see, so this is the half the "
-    r"segment test carries")
+assert _first_py_path("tortoise/../a.py") is None, (
+    r"an INNER `..` segment is not repo-relative either — and it starts with neither `..` "
+    r"nor `/`, so ONLY the segment test refuses it")
+assert _first_py_path(".//a.py") is None, (
+    "an ABSOLUTE result is not repo-relative — the `./` strip must not hand `REPO / path` "
+    "something that discards the repo root (`.//a.py` returned `/a.py` before the loop)")
+assert _first_py_path("././x.py") == "x.py", (
+    "repeated `./` is a spelling, not a path — one strip leaves `./x.py`, which no "
+    "membership test contains")
+assert _first_py_path("../a.py and tortoise/b.py") is None, (
+    r"a `..` candidate IS the citation's first path — with a `(?!\.\.)` lookahead the "
+    r"match skipped it and graded the TRAILING `tortoise/b.py`, which is the substring "
+    r"behaviour this helper exists to remove")
 
 
 def _cypher_values(text: str) -> str:
