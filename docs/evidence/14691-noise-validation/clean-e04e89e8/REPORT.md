@@ -72,7 +72,9 @@ reported as an invented edge.
 ## 3. T1 — the noise test, and the three mechanisms behind it
 
 `RULE_T1` = 0 new Objects, 0 new Subjects, 0 same-name entities, and no pass-2 Point re-stating a pass-1
-Point. **Two conjuncts fail**: Object **+1** and **31 restatements**.
+Point. **Two conjuncts fail**: Object **+1** and **22 of the 54** `new` rows restating a pass-1 Point (the score
+artifact's `31 of 63` is the whole-receipt-row population, of which the 9 `content_hash_hit` rows minted nothing —
+see mechanism 1 below).
 
 What grew, and what did not:
 
@@ -242,10 +244,15 @@ equal `held_entities` on every row;
 | Magnitude, per run, same corpus | `kind_conflict` vetoes | held-entity warnings | `stats.held` | `held_entities` | refs stripped |
 |---|---|---|---|---|---|
 | `31a320e392` (bundle root) | 8 | 14 | 11 | 8 | 20 |
+| `remeasure-0187bd5791/before` | 13 | 17 | 17 | 11 | 35 |
+| `remeasure-0187bd5791/after` | 15 | 23 | 17 | 16 | 46 |
 | `c70009dbbb` (clean) | 9 | 16 | 11 | 10 | 39 |
 | **`e04e89e8` (this run)** | **14** | **21** | **18** | **14** | **44** |
 
-So the mechanism is **not new at this head** — it is present, and larger, in every committed run. It is a
+So the mechanism is **not new at this head** — it is present in **every** committed run. This run is larger than
+the two earlier **clean** runs (`31a320e392`, `c70009dbbb`) but it is **not the largest of the five**:
+`remeasure-0187bd5791/after` is above it on four of the five columns (15 vetoes · 23 held-entity warnings ·
+16 `held_entities` · 46 refs stripped). It is a
 **contributor** to T1's Point growth (a restatement that cannot attach still becomes a new Point) and to T3's
 orphans (the hold strips the structural references). It is reported here as a measured mechanism, not as a
 cause attributed to any commit — §10.1 explains why no such attribution is available.
