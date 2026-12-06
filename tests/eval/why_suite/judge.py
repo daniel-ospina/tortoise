@@ -181,10 +181,13 @@ PINNED_PROTOCOL_SHA256 = "118b75cfaf8dd72598a29fc0e797980818136a476afcfb8b4c7e6a
 # graded corpus moved when #12901's SDK final retirement (``127294ccad``)
 # privatised two SDK methods, and ``adversarial.py`` is part of the hashed
 # protocol surface, so the digest moved while this constant stayed at v4's
-# value and the pin was broken.  That went unnoticed by CI BY CONSTRUCTION —
-# ``tests/eval/**`` is not in the merge-gating set (owner decision A, #10194)
-# and ``eval-suite-manual.yml`` has no ``push``/``pull_request``/``schedule``
-# trigger, so nothing here can red a PR — it surfaced only on a direct run.
+# value and the pin was broken.  Nothing in the MERGE-GATING path can red a PR
+# for it — ``tests/eval/**`` is not in the merge-gating set (owner decision A,
+# #10194), and ``eval-suite-manual.yml`` has no
+# ``push``/``pull_request``/``schedule`` trigger.  The one surface that would
+# see it is ``post-merge-validation`` (``push:main``, ``pytest tests/``); that
+# job SKIPS its run whenever python-ci's push run on the same tree is green, so
+# on the normal path nothing observes this pin at all.
 # The change is FOUR lines, all identifier-only: ``sdk.create_operator`` →
 # ``sdk._create_operator`` and ``sdk.mitigate_operator`` →
 # ``sdk._mitigate_operator`` (twice each, at the two corpus arms).  The
