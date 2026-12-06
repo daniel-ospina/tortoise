@@ -25,14 +25,14 @@ CASES = [
     {
         "tool": "tortoise_poll_events",
         "args": {"limit": 3},
-        "expect": {"events.0.seq": 1, "events.0.type": "PointAdded"},
-        "why": "the cursor stream starts at the seed's first write, and each event carries a sequence and a type.",
+        "expect": {"events.0.seq": 1, "events.0.type": "PointAdded", "events.#": 3},
+        "why": "the stream starts at the seed's first write AND honours `limit=3` — a log that ignored the bound would answer more.",
     },
     {
         "tool": "tortoise_graph_set_recording",
         "args": {"recording": True},
         "expect": {"recording": True},
-        "why": "the override is stored and echoed — reading it back, not merely accepting the call.",
+        "why": "the override is accepted AND reflected back — a handler that swallowed the argument would answer the old value.",
     },
     {
         "tool": "tortoise_get_entity",
