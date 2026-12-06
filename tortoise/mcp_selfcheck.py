@@ -48,6 +48,7 @@ import os
 import re
 import shutil
 import urllib.parse
+import warnings
 from collections import namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -4232,15 +4233,33 @@ def _authz_scope_leads() -> tuple[str, ...]:
     """The refusal leads that mean "this key lacks a graph data scope".
 
     Taken from `mcp_auth` rather than re-spelled, so the classifier cannot drift
-    from the producer of the message. Lazy import + a defensive fallback: this
-    module is imported by the CLI on boxes where the graph stack is absent, and a
-    status command must not become unimportable because of a diagnostic nicety.
+    from the producer of the message. Lazy import + a fallback: this module is
+    imported by the CLI on boxes where the graph stack is absent, and a status
+    command must not become unimportable because of a diagnostic nicety.
+
+    ⛔ A BARE `except Exception` HERE WAS A SILENT-FAILURE HOLE (review round 3):
+    the fallback strings are only correct until `mcp_auth` renames a constant, and a
+    rename would have made the scope branch unreachable with no error, no log, and —
+    because the quoted server text also contains `graphs:read` — no red test. So the
+    two causes are named (`ImportError` = the stated reason for the fallback,
+    `AttributeError` = the constant MOVED, which is drift), and drift WARNS. A
+    stale copy is then visible in the one place that shows it (the reason string).
     """
     try:
         from tortoise import mcp_auth
         return (mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD,
                 mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD)
-    except Exception:
+    except ImportError:
+        # The graph stack is genuinely absent on this box — the documented reason
+        # this fallback exists. Nothing has drifted; stay quiet.
+        return ("Key lacks a graph data scope (graphs:read) for tool ",
+                "Key lacks graphs:write scope for tool ")
+    except AttributeError:  # pragma: no cover - exercised by a test that renames
+        warnings.warn(
+            "mcp_auth's scope-refusal leads are missing or renamed; falling back to "
+            "a COPY, which will drift. Re-point _REFUSAL_AUTHZ_*_SCOPE_LEAD or "
+            "update this fallback.",
+            UserWarning, stacklevel=2)
         return ("Key lacks a graph data scope (graphs:read) for tool ",
                 "Key lacks graphs:write scope for tool ")
 

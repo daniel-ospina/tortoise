@@ -1020,6 +1020,12 @@ def test_mcp_status_never_greens_a_stamp_it_could_not_read(_probe_client):
     assert refusal in verdict.server_code_reason, (
         "the reason must carry the SERVER's own message, not a guess: "
         + verdict.server_code_reason)
+    # ⛔ THE BRANCH'S OWN SENTENCE, not merely `graphs:read`: the quoted server text
+    # contains that word too, so a DEAD branch still satisfied the loose assertion
+    # (review finding, round 3 — verified by patching `_authz_scope_leads` to return
+    # a never-matching lead and watching every assertion stay true).
+    assert "the stamp needs a key carrying a graph data scope" in (
+        verdict.server_code_reason), verdict.server_code_reason
     assert "graphs:read" in verdict.server_code_reason
     assert "graphs:write" not in verdict.server_code_reason, (
         "health is `read` risk — over-provisioning is not the fix")
@@ -1210,3 +1216,39 @@ def test_the_named_stamp_channel_wins_over_a_lookalike_top_level_field():
     stamp = mcp_selfcheck._stamp_from_payload(payload)
 
     assert stamp is payload["server_code"], stamp
+
+
+def test_the_scope_classifier_cannot_drift_from_the_mcp_auth_leads():
+    """The leads are the PRODUCER's, not a re-spelling.
+
+    If `mcp_auth` renames a lead, the scope branch would go unreachable while the
+    quoted server text still contained `graphs:read` — invisible to every assertion
+    that reads the message. Pinned against the constants themselves, so a rename is
+    a red here rather than a silent wrong remedy in the field.
+    """
+    from tortoise import mcp_auth, mcp_selfcheck
+
+    assert mcp_selfcheck._authz_scope_leads() == (
+        mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD,
+        mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD)
+
+
+def test_a_renamed_lead_warns_instead_of_failing_silently(monkeypatch):
+    """A stale COPY must be visible, not absorbed (review finding, round 3).
+
+    The fallback strings are correct only until `mcp_auth` moves; a bare
+    `except Exception` swallowed exactly that drift with no error, no log and no red.
+    The two causes are now separated: `ImportError` is the documented reason for the
+    fallback (quiet), `AttributeError` is drift (a warning).
+    """
+    from tortoise import mcp_auth, mcp_selfcheck
+
+    monkeypatch.delattr(mcp_auth, "_REFUSAL_AUTHZ_READ_SCOPE_LEAD")
+
+    with pytest.warns(UserWarning, match="will drift"):
+        leads = mcp_selfcheck._authz_scope_leads()
+
+    # the fallback still classifies (so the branch survives the rename), and the
+    # warning above is what makes the copy's staleness findable
+    assert leads == ("Key lacks a graph data scope (graphs:read) for tool ",
+                     "Key lacks graphs:write scope for tool ")

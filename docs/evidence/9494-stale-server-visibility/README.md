@@ -134,7 +134,10 @@ decision on #8483 rather than taken here.
 
 ## Tests
 
-`tests/test_code_freshness_9494.py` — 37 tests, 8 of them new here:
+`tests/test_code_freshness_9494.py` — **45 tests**, **16** of them added by this
+change (8 in the original push; 8 more added by the review rounds, listed in the
+second table below with their own red-before evidence). The counts are measured, not
+remembered: `grep -c '^def test_\|^async def test_' tests/test_code_freshness_9494.py`.
 
 | test | what it reds on |
 |---|---|
@@ -162,6 +165,20 @@ FAILED …::test_mcp_status_never_greens_a_stamp_it_could_not_read
 FAILED …::test_mcp_status_says_not_measured_when_the_server_has_no_stamp
 FAILED …::test_the_json_surface_carries_the_stamp_and_its_reason
 ```
+
+**Added by the review rounds** (each RED at the head that preceded its fix —
+`163446b` for the first six, the pre-`ac8ec1b` head for the last two):
+
+| test | what it reds on |
+|---|---|
+| `test_a_transport_failure_while_reading_the_stamp_is_not_measured` | conflating a transport failure with a tool-level refusal (different mechanisms) |
+| `test_a_shapeless_stamp_is_unmeasured_never_fresh` | a shape nobody can read rendering as a plain green with no clause |
+| `test_the_stamp_does_not_rebuild_or_re_serialize_the_payload` | rebuilding the envelope instead of mutating it (2.0 ms per call, subclass loss) |
+| `test_a_refusal_that_is_not_about_scope_does_not_get_the_scope_remedy` | a scope remedy appended to a refusal whose cause is not scope (a wedged server) |
+| `test_the_timeout_sentence_is_reachable_at_all` | an `except TimeoutError` arm the SDK can never reach |
+| `test_the_named_stamp_channel_wins_over_a_lookalike_top_level_field` | a heuristic winning over `payload["server_code"]` |
+| `test_the_scope_classifier_cannot_drift_from_the_mcp_auth_leads` | the classifier's leads drifting from the producer's constants |
+| `test_a_renamed_lead_warns_instead_of_failing_silently` | a stale fallback copy swallowed with no warning |
 
 The one that passes pre-change is `test_a_stale_refusal_keeps_its_message_and_its_meta_exact`
 — a SCOPE pin (it must keep passing), not a red proof. Said plainly so it is not
