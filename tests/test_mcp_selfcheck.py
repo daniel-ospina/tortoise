@@ -157,6 +157,31 @@ def test_an_ordinary_unset_variable_is_not_told_a_credential_is_present(
         f"is present under another name': {verdict.line()}")
 
 
+def test_the_alias_fix_names_the_credential_not_an_unrelated_unset_name(
+        project, monkeypatch):
+    """Two unset names, one of them a credential: the one-liner must use the credential.
+
+    `unset` is the expansion's full payload in WALK order, so `unset[0]` can be a
+    working directory. Prescribing `export <dir>="$TORTOISE_MCP_API_KEY"` would be
+    a new false instruction inside the fix for a false-cause bug.
+    """
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_TEST_ABSENT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
+    _write_config(project, {
+        "type": "http",
+        "url": "https://api.example.invalid/mcp/",
+        "cwd": "${TORTOISE_TEST_ABSENT_DIR}",
+        "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.ENV_UNSET
+    assert "export TORTOISE_API_KEY=" in verdict.fix, verdict.fix
+    assert "TORTOISE_TEST_ABSENT_DIR=\"" not in verdict.fix, (
+        f"the fix must name the CREDENTIAL it can satisfy, never an unrelated "
+        f"unset variable: {verdict.fix}")
+
+
 def test_entry_absent_names_every_file_it_read(project):
     # ⛔ A git top-level BOUNDS the read walk. Without one the walk runs to the
     # filesystem root (it mirrors the `mcp-client` extension), so on a box where an
