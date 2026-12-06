@@ -30,7 +30,9 @@ lane executes deletions from this list, because deleting a test is the one irrev
 - any document declaring itself canonical (a `canonical: true` frontmatter, a named manifest, an in-file
   "this is the canonical document" sentence, or a `related[].note` naming it the canonical
   source/authority). ⛔ Read this clause as a CLASS, not as a probe for the frontmatter key alone: no
-  file in the repo carries `canonical: true` (the row below measures zero), so a reader who requires
+  markdown document carries `canonical: true` in its frontmatter (the row below measures zero; the
+  only other hits in the tree are per-tool flags inside `config/surface-manifest.yml`, which is
+  canonical by the named-manifest branch above), so a reader who requires
   that key finds the set empty and judges the CANONICAL rows below unjustified — the two promise
   documents qualify by the sentence and the `note`, and a deletion lane that misses them deletes two
   owner-gated, customer-facing guards
