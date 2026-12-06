@@ -150,18 +150,65 @@ def without_fork_guard(condition: object) -> str:
     return _unwrap_parens(_strip_guard(normalise(condition)))
 
 
+def _split_top_level(text: str, operator: str) -> list[str]:
+    """Split on `operator` at paren depth 0 — a `||` inside a group is one operand."""
+    parts, depth, start = [], 0, 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and text.startswith(operator, index):
+            parts.append(text[start:index])
+            index += len(operator)
+            start = index
+            continue
+        index += 1
+    parts.append(text[start:])
+    return [part.strip() for part in parts]
+
+
+def _excludes_pull_request(text: str) -> bool:
+    """Does this operand carry an `event_name == '<a non-PR event>'` CONJUNCT?
+
+    A conjunct that is false on a `pull_request` event makes its whole `&&` chain unreachable
+    from a PR — which is why `always() && github.event_name == 'push'` is push-only while
+    `github.event_name == 'push' || needs.x == 'true'` is not.
+    """
+    return any(
+        operator == "==" and literal != "pull_request"
+        for operator, literal in _EVENT_ARM.findall(text)
+    )
+
+
 def admits_pull_request(condition: object) -> bool:
     """Can a `pull_request` event satisfy this predicate, by its own `event_name` arms?
 
     Call it on `without_fork_guard(condition)`: the guard exists precisely so a MEMBER PR still
     reaches the job, so reading its `event_name != 'pull_request'` arm directly would exclude
     every job the guard was just added to.
+
+    ⛔ THE DEFAULT IS "REACHABLE", and it has to be. The only way to prove a job never sees a
+    `pull_request` is to show that EVERY top-level disjunct carries an event comparison that is
+    false on a PR: `github.event_name == 'push'` qualifies, and so does
+    `always() && github.event_name == 'push'` (the comparison is a conjunct, so the operand is
+    dead for PRs). A disjunct with NO such arm is one we cannot bound — a `needs:` output, a
+    `contains()`, anything — and a PR may well satisfy it, so it counts as reachable. Reading a
+    bare arm as the whole story instead dropped such jobs from the population entirely, and the
+    scan then reported a clean bill over a job it had stopped seeing. The population floor only
+    guards SHRINKAGE, so nothing would have caught it. `!=` arms are also read as reachable,
+    which is the same conservative direction.
     """
     text = normalise(condition)
     arms = _EVENT_ARM.findall(text)
     if not arms:
         return True
-    for operator, literal in arms:
-        if (literal != "pull_request") if operator == "!=" else (literal == "pull_request"):
-            return True
-    return False
+    if any((literal != "pull_request") if operator == "!=" else (literal == "pull_request")
+           for operator, literal in arms):
+        return True
+    return any(
+        not _excludes_pull_request(disjunct)
+        for disjunct in _split_top_level(text, "||")
+    )

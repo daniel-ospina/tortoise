@@ -482,9 +482,7 @@ def _guard_position(condition: str) -> tuple[str, str]:
     (guard)` as reachable on a PR: a false GREEN in the direction these checks must never
     fail in (a real deadlock reported as producible).
     """
-    text = re.sub(r"\s+", " ", condition).strip()
-    while text.startswith("(") and text.endswith(")"):
-        text = text[1:-1].strip()
+    text = _unwrap_parens(re.sub(r"\s+", " ", condition).strip())
     pattern = _FORK_GUARD.pattern
     if _FORK_GUARD.fullmatch(text):
         return "only", ""
@@ -501,7 +499,7 @@ def _guard_position(condition: str) -> tuple[str, str]:
     # guard" guard would then fall through to PRODUCIBLE — the fail-open direction.
     stripped = text
     for _ in range(8):
-        for joined in (r"&&\s*\(\s*" + pattern + r"\s*\)", r"\(\s*" + pattern + r"\s*\)\s*&&",
+        for joined in (r"&&\s*\(*\s*" + pattern + r"\s*\)*", r"\(*\s*" + pattern + r"\s*\)*\s*&&",
                        r"&&\s*" + pattern, pattern + r"\s*&&"):
             candidate = re.sub(joined, "", stripped, count=1).strip()
             if candidate != stripped:
@@ -510,6 +508,32 @@ def _guard_position(condition: str) -> tuple[str, str]:
         else:
             break
     return "and", stripped
+
+
+def _unwrap_parens(text: str) -> str:
+    """Strip parentheses that wrap the WHOLE expression, and only those.
+
+    A depth count, not `startswith("(") and endswith(")")`. Without it, `(X) && (guard)` — the
+    spelling 10 of this repo's guarded jobs use — strips ONE leading and ONE trailing paren and
+    yields `X) && (guard`, which still carries the guard, so `_guard_position` hands back a
+    remainder the `&&` branch then refuses to classify and the predicate falls through as
+    PRODUCIBLE: a real deadlock reported as reachable, the one direction this file must never
+    fail in. `(A) || (B)` is the same trap from the other side.
+    """
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for index, char in enumerate(text):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(text) - 1:
+                    return text  # the first group closes early: this is not one wrapper
+        if depth != 0:
+            return text
+        text = text[1:-1].strip()
+    return text
 
 
 def _is_a_zero_number(text: str) -> bool:

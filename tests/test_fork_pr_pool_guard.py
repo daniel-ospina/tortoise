@@ -103,8 +103,8 @@ OUT_OF_POPULATION: dict[str, str] = {
     "ci.yml:drift-check": "`uses:` a reusable workflow — same cascade pin as agent-infra-ci",
     "ci.yml:dashboard-js-tests": "`uses:` a reusable workflow — same cascade pin as "
                                  "agent-infra-ci",
-    "python-ci.yml:python-ci-gate": "the REQUIRED aggregate: `needs:` and `-` selectors only, "
-                                    "no steps and so nothing to check out",
+    "python-ci.yml:python-ci-gate": "the REQUIRED aggregate: one shell step over `needs` only "
+                                    "(`test_ci_selection.py` pins `len(steps) == 1`), no checkout",
     "ai-review-gate.yml:ai-review-gate": "`pull_request_target` only, so no `pull_request` event "
                                          "reaches it and it runs the DEFAULT branch's code",
     "inbound-relay.yml:relay": "`pull_request_target` only — the same boundary as the gate",
@@ -472,6 +472,25 @@ def test_an_existing_if_is_and_ed_into_rather_than_replaced():
         )
 
 
+def _has_top_level_disjunct(text: str) -> bool:
+    """Does `text` contain a `||` that is NOT inside a parenthesised group?
+
+    The distinction the conjunct pin turns on. `(A || B) && (guard)` is a conjunct — the `||`
+    is one closed operand. `A || B && (guard)` is `A || (B && guard)`, so the guard is outranked
+    and a fork PR whose `A` holds still runs the job. A depth walk, because both spellings are
+    the same length and both end in `)`.
+    """
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 0 and text[index + 1:index + 2] == "|":
+            return True
+    return False
+
+
 def test_the_guard_is_a_top_level_conjunct_of_every_guarded_job():
     """`is_guard` proves the arms are PRESENT; this proves they are not OUTRANKED.
 
@@ -499,9 +518,17 @@ def test_the_guard_is_a_top_level_conjunct_of_every_guarded_job():
             continue
         before = text[:at].strip()
         after = text[at + len(spelling):].strip()
-        conjunct = (not before or before.endswith("&&")) and (
-            not after or after.startswith("&&")
-        )
+        if after:  # the guard must END the predicate: `A || (guard) || B` is not a conjunct
+            offenders.append(f"{key}: if: {predicate!r} (guard is not last)")
+            continue
+        if not before:
+            continue  # guard-only
+        # The guard must be ANDed to something that is ONE operand: `(A || B) && (guard)` is a
+        # conjunct, `A || B && (guard)` is `A || (B && guard)` and is NOT. Checking only
+        # `before.endswith("&&")` cannot tell them apart — the difference is whether the
+        # remainder is a single balanced group.
+        rest = before.removesuffix("&&").strip()
+        conjunct = not _has_top_level_disjunct(rest)
         if not conjunct:
             offenders.append(f"{key}: if: {predicate!r}")
     assert not offenders, (

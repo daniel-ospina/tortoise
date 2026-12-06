@@ -69,7 +69,7 @@ jobs:
   # See the block comment above them before splitting one back out.
   changes:
     # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
-    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # must report non-red; the landing rail treats skipped/neutral as non-red).
     # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
     # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
     if: >-
@@ -702,7 +702,7 @@ jobs:
     # #682: canonical pricing must exist on main and stay in sync with the
     # tier_limits() table — a missing/renamed product/pricing.json fails CI.
     # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
-    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # must report non-red; the landing rail treats skipped/neutral as non-red).
     # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
     # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
     if: >-
@@ -895,7 +895,7 @@ jobs:
 
   docs:
     # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
-    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # must report non-red; the landing rail treats skipped/neutral as non-red).
     # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
     # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
     if: >-
@@ -1612,7 +1612,7 @@ jobs:
 
   test-isolation:
     # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
-    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # must report non-red; the landing rail treats skipped/neutral as non-red).
     # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
     # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
     if: >-
@@ -1815,7 +1815,7 @@ jobs:
     # cap bounds a hung harness without failing a slow-runner run.
     timeout-minutes: 15
     # Outsider code never touches the self-hosted pool (#15267 A). SKIPPED, not
-    # rejected: a fork PR must not show a red X, and the landing rail treats
+    # rejected: a fork PR's jobs must report non-red, and the landing rail treats
     # skipped/neutral as non-red — so this cannot block a contribution from being
     # adopted, it only means it is not auto-checked until a member pushes it.
     # The `github.event_name != 'pull_request' ||` arm is LOAD-BEARING: without it,
@@ -2065,7 +2065,7 @@ jobs:
 
   license-surface:
     # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
-    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # must report non-red; the landing rail treats skipped/neutral as non-red).
     # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
     # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
     if: >-
@@ -2536,7 +2536,7 @@ jobs:
 
   legal-e2e:
     # Outsider (fork) code never runs here (#15408) — SKIPPED, not rejected (a fork PR
-    # must not show a red X; the landing rail treats skipped/neutral as non-red).
+    # must report non-red; the landing rail treats skipped/neutral as non-red).
     # ⛔ LOAD-BEARING first arm: without it push/schedule/workflow_call runs (no PR
     # payload ⇒ empty `head.repo.full_name`) skip too, disabling this job on main.
     if: >-
