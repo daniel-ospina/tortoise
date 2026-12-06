@@ -60202,12 +60202,22 @@ class TortoiseSDK:
                 # `stated_opposition` is "the rule cannot decide", never "they agree".
                 row["relation"] = "IMPL"
                 row["reason"] += (
-                    "; a shared-term candidate only — no relation is asserted by "
-                    "either side")
+                    "; a shared-term candidate — IMPL is the default link to "
+                    "consider, neither side asserts it")
                 supports.append(row)
-        for bucket in (supports, contradicts):
-            bucket.sort(key=lambda r: (-r["score"], r["candidate"]))
-        report["stored"]["supports"] = supports[:limit]
+        # ⛔ A MITIGATION ANCHOR IS NOT INTERCHANGEABLE WITH A CANDIDATE (#15452
+        # review, verified). Both are `supports` rows, but only an anchor names an
+        # OPERATOR the caller can mitigate; a candidate asserts no relation at all.
+        # One shared `[:limit]` window let higher-overlap candidates evict the
+        # anchor — measured: with three overlapping non-marker rows present, the
+        # `mitigate` row dropped out of the reply entirely, and `_nudges_from` could
+        # no longer pass it on.
+        anchors = sorted((r for r in supports if r["relation"] == "mitigate"),
+                         key=lambda r: (-r["score"], r["candidate"]))
+        candidates = sorted((r for r in supports if r["relation"] != "mitigate"),
+                            key=lambda r: (-r["score"], r["candidate"]))
+        contradicts.sort(key=lambda r: (-r["score"], r["candidate"]))
+        report["stored"]["supports"] = (anchors + candidates)[:limit]
         report["stored"]["contradicts"] = contradicts[:limit]
         return report
 

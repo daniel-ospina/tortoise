@@ -136,8 +136,14 @@ def test_a_nand_needs_asserted_incompatibility_not_a_shared_word(sdk):
     word must not be one, and a stated opposition must still be one.
     """
     shared = uuid.uuid4().hex[:8]
+    # ⛔ THE SEED CARRIES THE MARKER ON PURPOSE. A "no NAND" assertion whose two
+    # sides contain NO marker word passes on the pre-fix tree as well — the deleted
+    # rule required exactly one side marked, so such a fixture discriminates nothing
+    # (measured: both halves of this test were green at `HEAD~1` before the seed
+    # gained its `not`). With the marker on one side, the old substring XOR emits a
+    # NAND here and the assertion reds.
     sdk.create_entity(
-        "point", f"Durability note {shared} was written to the staging ledger.",
+        "point", f"Durability note {shared} was not written to the staging ledger.",
         pointKind="statement")
     probe = sdk.create_entity(
         "point", f"Record durability probe {shared}: this exact claim must appear "

@@ -370,10 +370,15 @@ class TestNudges:
         Both halves are here because a fix that drops the first and the second has
         disabled the feature rather than corrected it.
         """
-        _make_point(sdk, content="the draft was written to the staging ledger")
+        # ⛔ The seed CARRIES THE MARKER, and shares real content tokens with the
+        # probe. A fixture with no marker on either side passes on the pre-fix tree
+        # as well (the deleted rule needed exactly one side marked) and one sharing
+        # no 4+ character token is not even a candidate — both measured green at
+        # `HEAD~1`, i.e. discriminating nothing.
+        _make_point(sdk, content="the draft was not written to the staging ledger")
         probe = sdk.create_entity(
             "point",
-            "Record durability probe: this exact claim must appear in the record",
+            "Record durability probe: the draft must appear in the staging ledger record",
             pointKind="statement")
         assert not any(n["suggested_relation"] == "NAND" for n in probe["nudges"]), (
             f"a shared word is not a contradiction: {probe['nudges']}")
