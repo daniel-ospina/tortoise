@@ -960,13 +960,15 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 
 
 # ── the DOOR-LEVEL pin (#15431 review) ────────────────────────────────────
-# The `graph_storage` assertions above drive the gate directly
-# (`enforce_allowances(...)`), with ONE exception: `test_the_REST_door_serves_
-# where_it_used_to_answer_500` drives the REST seam `_check_org_limit` and
-# asserts that a configured allowance with NO usable reading SERVES. None of
-# them drove a REST write DOOR into a STORAGE refusal. Three guards do stand in
-# front of this deletion already, and what each of them actually observes is
-# worth being exact about:
+# The property that matters here is stated directly rather than by counting
+# exceptions in the tests above (which also arm the tier, declare the
+# dimension, and read the meter without ever calling the gate): NO assertion
+# above drives a REST write DOOR into a STORAGE refusal. The closest is
+# `test_the_REST_door_serves_where_it_used_to_answer_500`, which reaches the
+# REST seam `_check_org_limit` in-process — and asserts the OPPOSITE direction,
+# that a configured allowance with NO usable reading SERVES. Three guards do
+# stand in front of this deletion already, and what each of them actually
+# observes is worth being exact about:
 #   * `test_no_read_path_can_reach_the_allowance_gate` — a STATIC call-site
 #     census. It asserts no refusal at all; it notices a door whose gate call
 #     is gone, and would notice the gate call disappearing from
@@ -1069,7 +1071,14 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
     # not land". Verified non-vacuous: the same read finds a write made without
     # the refusing stub.
     needle = payload[needle_field]
-    rows = client.get(read_path, params={"limit": 200}).json()[read_key]
+    listing = client.get(read_path, params={"limit": 200})
+    # Assert the read's own status FIRST: a read-side refusal would otherwise
+    # surface as a bare `KeyError` on the response body, which names nothing.
+    assert listing.status_code == 200, (
+        f"the read-back {read_path} failed ({listing.status_code}), so this "
+        f"pin cannot tell whether the refused write landed: "
+        f"{listing.text[:200]}")
+    rows = listing.json()[read_key]
     assert needle not in [row.get(needle_field) for row in rows], (
         f"{path} answered 402 but the write LANDED — {needle!r} is in "
         f"{read_path}")
