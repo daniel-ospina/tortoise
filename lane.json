@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-F3-1796592899-p914248-68fb217e",
+  "_sha": "a7e14c27ea7ce63d05f3a981b7cdd5732e91667f",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/F3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/5200-mcp-config-key-var"
+    },
+    {
+      "kind": "sha",
+      "value": "26fa1633345efe64cb7b45015bf07f8f6c8edfa3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.worktrees/F3"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 22200,
+  "duration_s": 370,
+  "ended_at": 1796593269,
+  "exit_code": 0,
+  "heartbeat_at": 1796593269,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-F3-1796592899-p914248-68fb217e",
+  "lease_until": 1796615469,
+  "pid": 914248,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796592899,
+  "state": "DONE",
+  "tag": "F3",
+  "worktree": "/home/cmux/.worktrees/F3"
+}
