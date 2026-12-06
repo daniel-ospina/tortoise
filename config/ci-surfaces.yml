@@ -195,7 +195,7 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade.
 #
 # ⛔ THIS HEAD'S DELTA — the ONE clause that states it, measured on this tree with the verb and
-# with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `ad4cedfb7476` — the
+# with `set(fast_pool(head)) - set(fast_pool(main))` against `origin/main` `eee7e9b530` — the
 # tree this branch has MERGED, so the forward direction is `[]` by construction and the delta is
 # read in the REVERSE direction: the
 # forward difference is `[]` — this delta ADDS no pool member and no `durations` key — and the
@@ -215,7 +215,7 @@ version: 1
 # `origin/main`'s `eight at 795.1 / four at 795.2` to this head's `eight at 793.9 / four at 794.0`
 # — the greedy packer re-cuts every bin from the smaller pool, so EVERY shard moves and none of it
 # is a measurement — with the worst shard staying on the same 27 m watchdog and the headroom
-# ratio still printing 2.04 (2.0385 -> 2.0416).
+# ratio still printing 2.04 (2.0372 -> 2.0403).
 # ⛔ THE SET DIFFERENCE IS STATED ONCE, HERE. Every earlier passage in this block that reads
 # "the set difference is EMPTY" describes the head it was measured at; the readings it names
 # (`test_15170_record_tenant_count.py` being `main`'s since `#15198`, the `#15125` trio,
@@ -238,7 +238,7 @@ version: 1
 # (`1cae28f4b5`) and sits in BOTH pools here, so it is not "the addition the emission above
 # includes" either. The +0.2 s re-pack named here belongs to `#15198`'s landing
 # (`six at 793.7 / six at 793.8` at `82abff1638` -> `ten at 793.9 / two at 794.0`), not to this
-# delta; THIS delta moves EVERY bin and takes the worst shard 794.7 -> 793.5 (-1.2 s), with 14.4 s
+# delta; THIS delta moves EVERY bin and takes the worst shard 795.2 -> 794.0 (-1.2 s), with 14.4 s
 # of committed weight leaving the map (stated once, in the head-delta clause above) — so the +0.2 s
 # figure in the sentence above is `#15198`'s and is stated
 # there, and the `#15316`-era one is `main`'s record further down. NEITHER is restated here.
@@ -357,10 +357,10 @@ version: 1
 #
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE: the emission figures are re-derived on THIS
 # tree with the verb rather than carried, which is why
-# they read `eight at 793.4 / four at 793.5` here against `origin/main`'s `eight at 794.6 /
-# four at 794.7` — each measured with the verb rather than one of them restated from the other, and
-# the -1.2 s on the worst shard between them is this delta's eleven retirements net of the one row
-# `main` added — and the
+# they read `eight at 793.9 / four at 794.0` here against `origin/main`'s `eight at 795.1 /
+# four at 795.2` — each measured with the verb rather than one of them restated from the other, and
+# the -1.2 s on the worst shard between them is this delta's eleven retirements (`14.4 s / 12`
+# bins), the one row `main` added sitting in BOTH pools — and the
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
@@ -726,9 +726,11 @@ version: 1
 # `794.8 / 794.7` at `6524b41a38c0a` and `795.2 / 795.3` from `4926b9f369f51` until `#15330`
 # (`bd08ba21199e5`) deleted `tests/test_docs_citation_refs.py` and its `durations` row, which moved
 # `main` to `nine at 794.3 / three at 794.2` — that `#15330` step did not re-emit this block, and
-# `main` itself re-derived it twice afterwards (`12c589ca0ba9c`, then `8fd80ed441aa1`, the latter
-# the partition the head-delta clause quotes as this delta's input; `4d1cf139c849c` re-packed the
-# bins between them without re-emitting this block at all, the same defect one landing on) — and
+# `main` itself re-derived it five times after that — `12c589ca0ba9c` -> `794.4 / 794.5`, then
+# `8fd80ed441aa1` -> `794.4 / 794.5`, `4ca9bc751e642` -> `794.6 / 794.7`, `70e909be857e9` ->
+# `795.0 / 794.9`, and `a6604af99bcd6` -> `795.1 / 795.2`, the last the partition the head-delta
+# clause quotes as this delta's input, with `4d1cf139c849c` re-packing the bins between the first
+# two without re-emitting this block at all, the same defect one landing on — and
 # this delta then takes it to the graded clause's split (stated once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
