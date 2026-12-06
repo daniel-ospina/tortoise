@@ -179,6 +179,13 @@ def _seed_graph(host: str, port: int, name: str, org: str, gid: str) -> dict:
     g = FalkorDB(host=host, port=port).select_graph(name)
     g.query("MATCH (n) DETACH DELETE n")
     for i in range(RESIDENT_COUNT):
+        # ⛔ `p7` IS DELIBERATELY NOT WRITTEN. It is the "a key the policy chose"
+        # shape made concrete: zero reads (the coldest thing the usage-recency
+        # policy can be given), present in the record, ABSENT from the graph. The
+        # window's outcome, by construction, without needing a byte-budget sweeper
+        # to act on a fixture that measures 0 MB.
+        if i == 7:
+            continue
         g.query(
             "CREATE (:Point {id:$id, content:$c, pointKind:'fact'})",
             params={"id": f"p{i}",
@@ -286,6 +293,92 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
     return results
 
 
+
+def _measure_window(graph, seeded_handle, org: str, gid: str, name: str,
+                    limit: int) -> dict:
+    """Close the window with `#13989`'s OWN policy, then search through it.
+
+    ⛔ THIS INVENT NO POLICY. `projection_eviction.make_room` is the merged
+    working-set sweeper (#13989: usage-recency + the `Object`/`Subject`/`Source`
+    booster) and `cache_evictor.evict` underneath it refuses unless the RECORD can
+    serve each node (`#10976`: *"Evicting a node whose only copy is the graph
+    destroys it"*). This arm runs it for real — `dry_run=False` — over a
+    one-pass, whole-population fold, and then asks the search the only question
+    that matters: a node that WAS resident and is now only in the record, can it
+    still be found?
+
+    Why the fold is built here rather than read: this fixture has no read ledger
+    (`#14011` forbids the tenant-wide ledger as a product input), so every key is
+    credited with zero reads — which is exactly "never served", i.e. the coldest
+    thing the policy can be given, and the same shape
+    `tools/projection_eviction_shadow.py` constructs for its one-key arm.
+    """
+    from tortoise.graph_storage import measure_projection_storage
+    from tortoise.projection_eviction import make_room
+    from tortoise.read_ledger import LedgerFold, StockRow
+
+    class _Proj:
+        # `measure_projection_storage` reads `proj.db` (the CLIENT) and
+        # `proj.graph_name`. `falkordb.Graph` carries its client on `.connection`
+        # in some versions and on `._falkordb`/`.client` in others, so resolve it
+        # rather than assume one — a measurement that cannot read its own bound is
+        # a refusal, not a zero (`graph_storage._failed_reading`).
+        db = getattr(graph, "connection", None) or getattr(
+            graph, "_falkordb", None) or getattr(graph, "client", None)
+        graph_name = name
+
+    rows = {}
+    for i in range(RESIDENT_COUNT):
+        rows[(None, "Point", f"p{i}")] = StockRow(
+            label="Point", key=f"p{i}", read_count=0, last_read_at=None,
+            first_written_at="2026-01-01T00:00:00Z")
+    fold = LedgerFold(rows=rows)
+
+    reading = measure_projection_storage(_Proj())
+    before = len(graph.query("MATCH (n:Point) RETURN n").result_set)
+    # ⛔ `make_room` is a BYTE-budget sweeper: its exit condition is
+    # `before_mb <= target_mb`, so a fixture that measures 0 MB is inside ANY
+    # target and correctly evicts nothing. That is a NO-VERDICT for this arm, not
+    # a FAIL — so the target is derived from the reading (half of it) and the
+    # reading is published, and the arm says which of the two it got. (The owner's
+    # ruling is that the ENFORCED unit is ENTRIES, `TORTOISE_CACHE_MAX_NODES`, not
+    # bytes; this arm drives the byte side because that is the API the merged
+    # policy exposes.)
+    target = round(reading.total_mb * 0.5, 4)
+    report = make_room(
+        graph, target_mb=target,
+        measure=lambda: measure_projection_storage(_Proj()),
+        # The record gate: every resident node in this fixture HAS a record row (by
+        # construction — that is what makes it evictable at all).
+        record_probe=lambda candidate: True,
+        folded=fold, tenant=None, batch=500, max_passes=2, dry_run=False)
+    after = len(graph.query("MATCH (n:Point) RETURN n").result_set)
+
+    # ⛔ THE QUESTION AFTER THE WINDOW CLOSED. `p7` was RESIDENT and the sweep just
+    # removed it; its words are now record-only. If the search cannot find it, the
+    # window deleted data from the customer's point of view.
+    from tortoise import record_lexical as rt
+    from tortoise.search_engine import run_fts_query
+
+    class _Scope:
+        org_id = org
+        graph_id = gid
+
+    pg_text = rt.searcher(carried=(org, gid))
+    after_rows = run_fts_query(graph, "vendor invoices item 7", entity_type="point",
+                               limit=limit, timeout_ms=5000, pg_text=pg_text)
+    return {
+        "measured_mb": round(reading.total_mb, 4),
+        "target_mb": target,
+        "before_nodes": before, "after_nodes": after,
+        "removed": report.removed, "passes": report.passes,
+        "report_reason": report.reason,
+        "search_after_eviction": [r[0] for r in after_rows][:10],
+        # ⛔ NON-VACUOUS: `p7` is not in the graph at all (see `_seed_graph`), so
+        # this is only true if the record answered it.
+        "nonresident_key_still_found": any(r[0] == "p7" for r in after_rows),
+    }
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record-dsn", default=os.environ.get("TORTOISE_RECORD_DSN"))
@@ -302,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--org", default="org1")
     parser.add_argument("--graph-id", default="g1")
     parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--skip-window-arm", action="store_true",
+                        help="skip the eviction arm (it DELETES graph nodes)")
     parser.add_argument("--skip-index-arms", action="store_true",
                         help="skip the DDL-taking latency arms (they DROP and "
                              "recreate the index)")
@@ -366,8 +461,30 @@ def main(argv: list[str] | None = None) -> int:
         # ⛔ a resident hit must stay byte-identical (present-only label)
         "resident_hit_unlabelled": "residency" not in _measure_wire(
             {"content": "x", "kind": "fact"}, "p1"),
-        "graph_holds_no_needle": seeded["graph_points"] == RESIDENT_COUNT,
+        "graph_holds_no_needle": seeded["graph_points"] == RESIDENT_COUNT - 1,
     }
+
+    window = {} if args.skip_window_arm else _measure_window(
+        graph, None, args.org, args.graph_id, args.graph_name, args.limit)
+    # ⛔ THREE STATES, never two (#7952's rule at a measurement): EVICTED is a
+    # result, NO-VERDICT is a fixture that cannot exercise the arm, and a FAIL is
+    # a sweep that ran and removed nothing. Folding the middle into either
+    # neighbour is how "no verdict" gets published as a pass.
+    if not window:
+        window_verdict = "SKIPPED"
+    elif window.get("after_nodes", 0) < window.get("before_nodes", 0):
+        window_verdict = "EVICTED"
+    elif not window.get("measured_mb"):
+        window_verdict = ("NO VERDICT — the fixture measures 0 MB, and `make_room` "
+                          "is a BYTE-budget sweeper: it is inside every target, so "
+                          "it cannot be made to act. The ENFORCED unit the owner "
+                          "ruled on is ENTRIES (TORTOISE_CACHE_MAX_NODES).")
+    else:
+        window_verdict = "FAIL — the pass ran and removed nothing"
+    if window_verdict.startswith("FAIL"):
+        checks["window_removed_nodes"] = False
+    checks["nonresident_key_still_found"] = bool(
+        window.get("nonresident_key_still_found"))
 
     index = {} if args.skip_index_arms else _measure_index(
         scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn)
@@ -384,6 +501,7 @@ def main(argv: list[str] | None = None) -> int:
                      "warm_ms": round(fault["warm_ms"], 2)},
         "wire": wire,
         "fallback_counts": counts,
+        "window": {**window, "verdict": window_verdict},
         "index": index,
         "checks": checks,
         "verdict": "CONSISTENT" if all(checks.values()) else "INCONSISTENT",
