@@ -986,7 +986,8 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 # already (#8906's tests red on a door that stops refusing); the exception is
 # `ingest_graph_bundle`, the one door #8906 does not drive — see SCOPE below.
 # The pin below is what observes the STORAGE dimension refusing at the door
-# itself.
+# itself, and it asserts BOTH halves of that contract — the 402 AND that the
+# refused write did not land — so a gate moved AFTER its write is caught too.
 #
 # SCOPE, stated rather than implied: the three doors below are the ones this
 # fixture can drive. The FOURTH restored door, `ingest_graph_bundle`
@@ -1001,13 +1002,16 @@ def test_the_cap_is_per_account_in_MB_with_no_node_or_graph_count():
 from tests.test_hosted_api import client as client  # noqa: E402
 
 
-@pytest.mark.parametrize("path,payload", [
-    ("/v1/points", {"content": "over the storage allowance"}),
-    ("/v1/objects", {"name": "over-the-storage-allowance"}),
-    ("/v1/subjects", {"name": "over-the-storage-allowance"}),
+@pytest.mark.parametrize("path,payload,read_path,read_key,needle_field", [
+    ("/v1/points", {"content": "over the storage allowance"},
+     "/v1/points", "points", "content"),
+    ("/v1/objects", {"name": "over-the-storage-allowance"},
+     "/v1/objects", "objects", "name"),
+    ("/v1/subjects", {"name": "over-the-storage-allowance"},
+     "/v1/subjects", "subjects", "name"),
 ])
 def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
-        client, monkeypatch, path, payload):
+        client, monkeypatch, path, payload, read_path, read_key, needle_field):
     """Each points door must reach the BYTES gate and surface its refusal as 402.
 
     The gate is replaced by one that raises the ruled-dimension refusal, so the
@@ -1024,12 +1028,14 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
       so such a door answers 200 and fails here. Without this a door that asked
       for `sessions` instead of `points` would pass, i.e. the pin would report
       green on exactly the class it names;
-    * `truth_carried=True` — `graph_storage` declares `derived_layer`, so that
-      arm SERVES the write as a cache-fold decline instead of refusing (#13829,
-      pinned earlier in this file). A door that opts into it would call the
-      gate, be served over cap in production, and still leave an
-      unconditional-raising stub green. Delegating makes such a door answer 200
-      and fail here.
+    * `truth_carried=True` — this fixture leaves the dimension UNCONFIGURED, so
+      the delegated real gate SERVES a call that carries the flag, the door
+      answers 200, and it fails here. (In production the same flag takes
+      `graph_storage`'s `derived_layer` cache-fold arm and serves the write as a
+      decline instead of refusing — #13829, pinned earlier in this file. The
+      cause differs from production's; the outcome this pin observes is the
+      same.) What the pin CANNOT see is WHICH arm served: a door that opts into
+      the flag and is refused somewhere else still reads green here.
     """
     from tortoise import allowance_gate
 
@@ -1055,3 +1061,15 @@ def test_a_write_door_REFUSES_on_the_graph_storage_allowance(
     refusal = r.json()["detail"]
     assert refusal["resource"] == "graph_storage", (
         f"{path} refused, but not for the storage dimension: {refusal}")
+    # The OTHER half of a refusal, and the one a status-only assertion cannot
+    # see: a door whose gate sits AFTER its write still answers 402 naming the
+    # right dimension while the node is in the graph — a 402 over a write that
+    # happened. This is the "a reorder" shape the comment above claims the pin
+    # observes, and the sibling precedent is `test_8906`'s "a refused write must
+    # not land". Verified non-vacuous: the same read finds a write made without
+    # the refusing stub.
+    needle = payload[needle_field]
+    rows = client.get(read_path, params={"limit": 200}).json()[read_key]
+    assert needle not in [row.get(needle_field) for row in rows], (
+        f"{path} answered 402 but the write LANDED — {needle!r} is in "
+        f"{read_path}")
