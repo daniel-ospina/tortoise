@@ -395,10 +395,11 @@ with the `provenance-stale` label instead of letting it be acted on silently. It
 > (1) *"a cited symbol still exists"* — the owner's rule for `#14924` is that a citation is
 > not behaviour, so the symbol-resolution arms **in the files this change deletes** went with the
 > address arms. ⛔ This does NOT retire the class: `tests/_cite_resolution.py` is KEPT — this PR
-> changes only its own explanatory prose, never its resolver — and
-> still pins `file:line` addresses for `tests/test_7949_capstone_measure.py` and
-> `tests/test_7949_capstone_verdict_check.py`, so an address pin that a customer-facing artefact
-> needs is still legal and still gated. ⚠️ STATUS 2026-12-06 (recorded, not a ruling): the
+> changes only its own explanatory prose, never its resolver — so an address pin that a
+> customer-facing artefact needs is still legal, and the resolver is still there to gate it.
+> What changed is that the module now has **no caller**: its only two importers were the
+> `tests/test_7949_capstone_measure.py` and `tests/test_7949_capstone_verdict_check.py` arms
+> this PR deleted, so nothing is currently checked through it. ⚠️ STATUS 2026-12-06 (recorded, not a ruling): the
 > `main`-red fix DELETED four of the address pins in those two files — the four that were red
 > (`test_the_bundles_cites_resolve_where_the_bundle_says_they_do`,
 > `test_the_readmes_line_citations_resolve_to_the_symbols_they_name`,
