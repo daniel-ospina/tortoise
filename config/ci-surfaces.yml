@@ -674,9 +674,11 @@ version: 1
 # `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
 # paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
 # with an EMPTY reverse difference; at THIS head the same set difference is stated ONCE, in the
-# head-delta paragraph above — ⛔ measured on this tree: BOTH directions are `[]`, because `#15198`
-# (`ea5ba926f28a`) and #15399's merge (`c2d4d6868e8bf`) each landed their row on `main`, which is why
-# the `tests/test_14924_nand_constraint.py` entry measured just above can no longer be named. It is neither
+# head-delta paragraph above — ⛔ measured on this tree: BOTH directions are `[]`. Each row this
+# region measured reached `main` in its own landing — `test_15170_record_tenant_count.py` with
+# `#15198` (`ea5ba926f28a`), `test_audit_doc_pins.py` with #15399's merge (`c2d4d6868e8bf`), and
+# `test_14924_nand_constraint.py` with `#14978` (`eeb4950a2803f`) — so no difference here can name
+# any of them. It is neither
 # "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
 # sentence, which credited `#14916`'s rows to this lane) nor the ONE `core` registration the
 # pre-`#15198` heads of this branch carried — TRUE there, FALSE here, the same rot in the other
