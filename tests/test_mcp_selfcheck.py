@@ -128,10 +128,24 @@ _CRED_IN_BEARER = {
         "cwd": "${TORTOISE_TEST_ABSENT_DIR}",
         "env": {"TORTOISE_API_KEY": "${TORTOISE_API_KEY}"},
     }, True, False),
+    # The credential appears ONLY outside the bearer, and the bearer interpolates
+    # a different unset token: `blank_credential` is true per ENTRY here, so a
+    # per-entry gate would prescribe an export that leaves `Authorization: Bearer `
+    # still empty — a remedy for a failure it cannot fix. The gate is per
+    # CREDENTIAL, so no one-liner.
+    ({
+        "type": "http",
+        "url": "https://api.example.invalid/mcp/",
+        "headers": {
+            "Authorization": "Bearer ${TORTOISE_TEST_PROXY_TOKEN}",
+            "X-Org-Tag": "${TORTOISE_API_KEY}",
+        },
+    }, True, False),
     # The plain #10605 shape: NEITHER name set, so there is no sibling to name and
     # the verdict must stay the pre-#5200 one — no alias sentence, no one-liner.
     (_CRED_IN_BEARER, False, False),
-], ids=["credential-in-bearer", "credential-in-bridge-env", "no-credential-anywhere"])
+], ids=["credential-in-bearer", "credential-in-bridge-env",
+        "credential-outside-the-bearer", "no-credential-anywhere"])
 def test_env_unset_answers_with_the_name_mismatch_when_the_key_exists(
         project, monkeypatch, config, alias_set, expects_export):
     """#5200: the key IS present — under another name the client also accepts.
@@ -143,7 +157,7 @@ def test_env_unset_answers_with_the_name_mismatch_when_the_key_exists(
     this issue stayed open while every reader was told the server had rejected
     their credential.
 
-    One behaviour, three shapes: when the key exists under another accepted name,
+    One behaviour, four shapes: when the key exists under another accepted name,
     the verdict names it and the class (a NAME mismatch); the one-liner that
     names the entry's variable from it is prescribed ONLY where the lost
     expansion actually reaches the bearer, and never names an unrelated unset
@@ -152,6 +166,7 @@ def test_env_unset_answers_with_the_name_mismatch_when_the_key_exists(
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_TEST_ABSENT_DIR", raising=False)
+    monkeypatch.delenv("TORTOISE_TEST_PROXY_TOKEN", raising=False)
     if alias_set:
         monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
     _write_config(project, config)

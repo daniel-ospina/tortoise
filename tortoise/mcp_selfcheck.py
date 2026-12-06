@@ -3652,6 +3652,17 @@ def _classify(harness: str, *, project_dir: Path | None = None
         blank_credential = any(
             "author" in p.lower() and set(_expand(v)[1]) & set(unset)
             for p, v in leaves)
+        # Which unset names the BEARER itself interpolates. `blank_credential` is
+        # per-ENTRY ("some unset name sits in an Authorization leaf"); prescribing
+        # `export <credential>=…` needs per-CREDENTIAL, or the fix is aimed at a
+        # variable that is not what left the bearer empty. Measured
+        # (`{"Authorization": "Bearer ${PROXY_TOKEN}", "X-Org-Tag":
+        # "${TORTOISE_API_KEY}"}`, alias set, `PROXY_TOKEN` unset): the per-entry
+        # form prescribed an export that leaves `Authorization: Bearer ` still
+        # empty — a remedy that cannot fix the failure it is attached to, which is
+        # the false-cause class this change exists to delete.
+        bearer_names = {n for p, v in leaves if "author" in p.lower()
+                        for n in _expand(v)[1]}
         detail = (f"the entry interpolates {names}, which the harness "
                   f"environment does not set — an unset variable expands to an "
                   f"empty string")
@@ -3698,17 +3709,22 @@ def _classify(harness: str, *, project_dir: Path | None = None
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
             fix=(
-                # ⛔ THE ONE-LINER IS SCOPED TO THE EMPTY BEARER. `blank_credential`
-                # is the fact that the lost expansion lands in an `Authorization`
-                # header; everywhere else (an unrelated header, a bridge entry's
-                # `env`) the request may authenticate perfectly, and prescribing an
-                # export there is the same false-cause class in the fix. The
-                # durable remedy — the credential-free bridge, which reads every accepted
-                # name and skips blanks — is named in every arm.
+                # ⛔ THE ONE-LINER IS SCOPED TO THE EMPTY BEARER, PER CREDENTIAL.
+                # It fires only when an unset name the BEARER interpolates is one of
+                # the accepted credential names — i.e. when naming that variable from
+                # the sibling actually refills the bearer. Everywhere else (an
+                # unrelated header carrying the credential name, a credential name in
+                # a stdio bridge's `env`, a bearer that interpolates some other unset
+                # token) the request may authenticate as it stands or be broken for an
+                # unrelated reason, and prescribing an export there is the same
+                # false-cause class in the fix. The durable remedy — the
+                # credential-free bridge, which reads every accepted name and skips
+                # blanks — is named in every arm.
                 (f"name the credential the entry reads, from the one that exists: "
                  f"`export {missing_cred[0]}=\"${{{alias[0]}}}\"`, then start the "
                  f"harness from that shell (env is read at spawn) — or "
-                 if alias and missing_cred and blank_credential else "")
+                 if alias and missing_cred
+                 and (set(missing_cred) & bearer_names) else "")
                 + "replace the entry with the credential-free bridge — no "
                   "`${VAR}` in the config at all: "
                   f"`tortoise onboard --harness {harness}`"),
