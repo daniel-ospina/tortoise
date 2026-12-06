@@ -248,7 +248,7 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
     `section = doc[start:end]`, a slice-derived name nothing binds, so that file yields 2 rows, both
     over `graph-scripts/backfill_references.py` and none over the document it reads.
     `tests/test_9397_about_edge_properties.py:1869` is a second instance (the section is derived at
-    `:1873`).
+    `:1874`).
   - a **read path passed in as a parameter or loop variable** (`_doc(path)`,
     `(ROOT / path).read_text()`) — no literal and no bound name, so likewise no row; the `_doc(path)`
     reads in `tests/test_9397_about_edge_properties.py` are of this shape.
