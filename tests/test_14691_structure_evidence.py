@@ -5402,18 +5402,35 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     assert covered == tokens, (
         f"D4 says the read is typed to {sorted(tokens)}; its filters carry "
         f"{sorted(covered)}")
-    # ⛔ THE CITATION'S FILE IS GRADED TOO, AND IT IS NOT THE FILE THE QUERY IS READ
-    # FROM (#15187 review, P2). D4's sentence is about `expand_relationships` being the
-    # leg `entity_reads` NAMES, so its `code_path` must keep naming `entity_reads.py`;
-    # the query this arm then grades is composed in `search_engine.py`. The pair is the
-    # claim. Re-pointing the citation at `search_engine.py:6917-6945` — the truthful
-    # home of the query — is refused here on purpose (measured): it would still say
-    # "the read covers … only" while the module that names the read is gone.
-    assert "tortoise/entity_reads.py" in d4["evidence"]["code_path"], (
-        "D4's code_path no longer names `tortoise/entity_reads.py` — the module that "
-        "names `search_engine.get_relationships` as the expand leg this arm grades")
-    assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
-        "D4's code_path names a file this tree does not have")
+    # ⛔ AND EVERY RELATIONSHIP THE QUERY TRAVERSES MUST CARRY ITS TYPE (#15187
+    # review, P2). The union above is blind to a bracket that loses its filter
+    # ENTIRELY: `[r:IMPL|NAND|hasPart]` → `[r]` leaves the other legs carrying the
+    # token set, so `covered` is unchanged, and the read then traverses EVERY
+    # predicate — which is exactly the sentence D4 publishes. Measured: that mutant
+    # was GREEN here and in `tests/test_expand_relationships_6976.py` (105 + 19
+    # passed). No leg count is pinned — only that no traversed relationship is
+    # untyped — so a query written in two legs or five is graded the same.
+    traversed = re.findall(r"-\[([^\]]*)\]", code)
+    assert traversed, (
+        f"`get_relationships` traverses no relationship at all: {code[:160]!r}")
+    untyped = [rel for rel in traversed if ":" not in rel]
+    assert not untyped, (
+        f"`get_relationships` traverses {untyped} with no relationship TYPE, so the "
+        f"read covers every predicate — D4's 'only IMPL|NAND|hasPart' is then false")
+    # ⛔ THE CITATION'S FILE IS GRADED — BUT NOT PINNED TO ONE OF THE TWO TRUTHFUL
+    # HOMES (#15187 review, P2/P3). D4's sentence is about `expand_relationships`
+    # being the leg `entity_reads` NAMES; the query this arm grades is composed in
+    # `search_engine.py`. Re-pointing the citation at `search_engine.py:6917-6945` —
+    # the truthful home of the query, and one of the re-points #15187 still owes —
+    # is ACCEPTED: a guard that refuses a MORE accurate citation is the re-pin
+    # treadmill (AGENTS.md, "the code IS the design"). What it still refuses is an
+    # unrelated module, an emptied citation, or a file this tree does not have.
+    cited_modules = {"tortoise/entity_reads.py", "tortoise/search_engine.py"}
+    cited = d4["evidence"]["code_path"]
+    assert any(module in cited for module in cited_modules), (
+        "D4's code_path names neither the module that NAMES the expand leg "
+        f"(`entity_reads.py`) nor the one that composes the query it grades "
+        f"(`search_engine.py`): {cited!r}")
 
     # ⛔ IN MEMORY, for the reason the D1 arm above states: no committed artifact is
     # written, so a killed run cannot leave `out/readback.json` mutated.
@@ -5796,13 +5813,16 @@ def _query_literals(path: str, name: str) -> str:
     has exactly one candidate. Grading EVERY clause-carrying candidate is what makes a
     split (`_leg1`/`_leg2`, `template += …`) visible instead of leaving half ungraded.
 
-    ⛔ THE RESIDUALS, stated rather than claimed away (#15187 review, P3). The
+    ⛔ THE RESIDUALS, stated rather than claimed away (#15187 review, P2/P3). The
     candidate rule is TEXTUAL: a non-query string that writes a Cypher clause is graded
     as query text (D1's arms need the CLAUSE alone; D4's "only" half additionally needs
     a plausible `[var:PRED|…]` filter to move the union), so that shape must re-derive
     this read. A query hoisted out of the function is not read at all, which reds
     loudly at `assert candidates` (nothing to read) or `assert queries` (nothing
-    carrying a clause) — both messages say the arm is decoration. The
+    carrying a clause) — both messages say the arm is decoration. A PARTIAL hoist (one
+    leg moved to a module constant) leaves the remaining leg carrying the claim and
+    does not red HERE; that shape is graded by
+    `tests/test_expand_relationships_6976.py`, which pins both legs' clauses. The
     alternatives (trust a variable name, or grade only the widest string) are the false
     PASSes measured above; a decoy that carries no clause, and a body-wide token sweep,
     are still excluded.
@@ -5994,20 +6014,24 @@ def test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about():
         assert predicate in expand_lines, (
             f"D1's expand claim no longer covers {predicate}: "
             f"{expand_lines[:120]!r}")
-    # …and the citation names the module `entity_reads` routes the claim through, so a
-    # re-point to an unrelated file cannot stay green (the ordinals stay ungraded —
-    # see this function's docstring).
+    # …and the citation names one of the TWO truthful homes: `entity_reads` routes the
+    # claim through the expand leg, and `search_engine` composes the query this arm
+    # grades. Either is a true citation, so BOTH are accepted — refusing the more
+    # accurate one is the re-pin treadmill (AGENTS.md, "the code IS the design"), and
+    # re-pointing these cites at the query they actually quote is one of the re-points
+    # #15187 still owes. An unrelated module, an emptied citation or a missing file
+    # still reds.
     #
     # ⛔ `entity_relations` IS A DIFFERENT READ (#15187 review, P3): it implements its
     # own Cypher (direction + `type(r)`, no `get_relationships` call). `entity_reads`
     # NAMES the expand leg — `search_engine.get_relationships` — in that read's
     # docstring, and `sdk._expand_relationships` calls it as its epistemic leg.
-    assert "tortoise/entity_reads.py" in d1["expand_relationships"], (
-        f"D1 cites {d1['expand_relationships']!r} for the expand read, but the "
-        "citation no longer names `tortoise/entity_reads.py` — the module that NAMES "
-        "that leg (`search_engine.get_relationships`) in `entity_relations`' docstring")
-    assert (REPO / "tortoise" / "entity_reads.py").is_file(), (
-        "D1's expand citation names a file this tree does not have")
+    cited = d1["expand_relationships"]
+    assert any(module in cited
+               for module in ("tortoise/entity_reads.py", "tortoise/search_engine.py")), (
+        f"D1 cites {cited!r} for the expand read, but the citation names neither the "
+        "module that NAMES that leg (`entity_reads.py`) nor the one that composes it "
+        "(`search_engine.py`)")
 
     # ── D3: the counts must be the probes they name
     d3 = findings["D3"]["evidence"]
