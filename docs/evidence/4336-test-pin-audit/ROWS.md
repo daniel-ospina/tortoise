@@ -9,8 +9,12 @@ it removed, so the census now live on `main` is **245 rows over 67 files** (meas
 generator in a worktree at `origin/main`; see `README.md` → "Already authorised").
 
 ⛔ **The `file:line` column is the emit's ordinal, never a claim about another head.** A row's identity
-is its `asserts` text plus its `artifact`; the ordinal moves on any insertion above it, and it is the
-ordinal that rots. Measured at this bundle's head (`61538d83`): **eight** of these cells no longer
+is its `asserts` text plus its `artifact` — and where a file asserts the same thing over the same
+document more than once the rows are interchangeable rather than ambiguous: exactly one such group
+exists (`tests/test_ci_runner_x64_install.py`, three rows of `assert 1 <= start <= end <= len(doc), (`
+over `docs/ops/ci-runner-x64.md`, all three `PIN` with the same `why`). The ordinal moves on any
+insertion above it, and it is the ordinal that rots. Measured at this bundle's head (`61538d83`):
+**eight** of these cells no longer
 point at their own assertion (five in `test_ci_selection.py`, and one each in `test_fly_secret_drift.py`,
 `test_extractor_v2.py`, `test_deploy_workflow.py`), and nine more sit in modules #15355 deleted. So
 re-run `tools/audit_doc_pins.py --json` and match a row by its `asserts` text before acting on it.
