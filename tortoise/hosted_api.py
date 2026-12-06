@@ -20419,7 +20419,7 @@ def _gotrue_admin_get_user(user_id: str) -> tuple[int, dict] | None:
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SERVICE_KEY")
     try:
         resp = httpx.get(
-            f"{url}/auth/v1/admin/users/{user_id}",
+            f"{url}/auth/v1/admin/users/{_gotrue_path_segment(user_id)}",  # #15262
             headers={"Authorization": f"Bearer {key}", "apikey": key},
             timeout=15.0,
         )
@@ -20453,7 +20453,7 @@ def _supabase_admin_delete_user(user_id: str) -> int:
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SERVICE_KEY")
     try:
         resp = httpx.delete(
-            f"{url}/auth/v1/admin/users/{user_id}",
+            f"{url}/auth/v1/admin/users/{_gotrue_path_segment(user_id)}",  # #15262
             headers={"Authorization": f"Bearer {key}", "apikey": key},
             timeout=15.0,
         )
@@ -51571,10 +51571,22 @@ async def backups_list(org: dict = Depends(get_current_org_session_ungated)):  #
     get_current_org dependency 401'd and the Backups card silently
     disappeared for Builder-plan (`pro`) users. Ungated dual-auth accepts session JWT OR
     tt_ key; only org["org_id"] is read below, so a session-resolved
-    dict behaves identically."""
+    dict behaves identically.
+
+    #15262: the whole-ORG pool is an org-level surface — `list_backups(...,
+    graph_id=None)` enumerates every graph's `graph_id`/`name`/`node_count`,
+    so a graph-bound `tk_` key read the tenancy layout of graphs it has no
+    access to. Both siblings already guard (`POST /backups` on scope,
+    `POST /backups/restore` on graph-binding), and
+    `get_current_org_session_ungated` is NOT a second line of defence — it
+    never tests `graph_id`. Refuse here, like `backups_restore`."""
     org_id = org.get("org_id")
     if not org_id:
         raise HTTPException(status_code=401, detail="Missing Authorization header")
+    # C5 #2114 (parity with `backups_restore`): a graph-bound key must never
+    # enumerate the org-wide backup pool — that is a cross-graph read of the
+    # whole tenancy's backup inventory. Org-wide keys + session auth pass.
+    _reject_graph_bound_org_surface(org, "backup inventory")
     try:
         listed = await asyncio.to_thread(
             list_backups, _backup_storage(), org_id)
@@ -56756,3 +56768,46 @@ _report_gates()
 # ``hosted_api_cite_census.py --check`` (which grades figures, not addresses)
 # and ``tests/test_docs_citation_refs.py`` (a shift onto a different non-blank
 # line stays green). The field carries a one-line pointer instead.
+
+
+def _gotrue_path_segment(user_id: str) -> str:
+    """#15262: a user id as ONE opaque URL path segment for the GoTrue ADMIN API.
+
+    The request carries the SERVICE-ROLE key, so the id must not be able to name
+    a different path. Two mechanisms, because encoding alone does not get there:
+
+    * REFUSE an id that can form a dot-segment or a second path component
+      (``.``, ``..``, or anything containing ``/`` or ``\\``). This is the load
+      bearing half: ``urllib.parse.quote`` never encodes ``.`` (it is
+      unreserved), and percent-encoding the dots does not fix it either — a
+      server that decodes and then cleans the path turns ``%2E%2E`` back into
+      ``..``. MEASURED (httpx):
+      ``httpx.URL("https://x/auth/v1/admin/users/..").path == "/auth/v1/admin"``
+      — the sibling admin endpoint. Only refusing the shape is decidable here.
+    * QUOTE everything else, so query/fragment/control characters cannot end the
+      segment early (``id?admin=1`` would otherwise be a query, not an id).
+
+    Not reachable today (all three callers pass a control-plane row id), and the
+    point is that it stays that way for a future caller. The refusal is a
+    ``RuntimeError``, which the two callers already absorb: the session-login
+    path maps it to a 502, and the account-purge sweep catches it, logs a
+    warning and KEEPS the ledger row for a later retry — fail-closed either way,
+    and in neither case is a request issued.
+
+    ⛔ THIS HELPER LIVES AT THE END OF THE MODULE ON PURPOSE. It was first placed
+    next to its callers and that 30-line insert above line 20416 re-pointed ~100
+    line-anchored citations of this file (`hosted_api.py:<n>` across docs/, tests/
+    and tools/) by +41 — the machine-graded census caught 8 of them and the rest
+    would have gone silently stale. Defining it here costs one thing (distance
+    from its callers, which name it by name) and buys the property that the
+    module's line numbering above `_report_gates()` is unchanged. If you move it,
+    run `uv run python tools/hosted_api_cite_census.py --check` AND re-derive the
+    ``hosted_api.py:<n>`` cites in docs/ by CONTENT, not by delta.
+    """
+    from urllib.parse import quote
+
+    if not isinstance(user_id, str) or not user_id:
+        raise RuntimeError("auth-service user id is empty")
+    if "/" in user_id or "\\" in user_id or user_id in (".", ".."):
+        raise RuntimeError("auth-service user id is not a single path segment")
+    return quote(user_id, safe="")

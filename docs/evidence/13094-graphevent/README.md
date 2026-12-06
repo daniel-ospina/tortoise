@@ -53,7 +53,7 @@ naming it (that scan's text occurs four times in `hosted_backup.py`; the two row
 | 10 | `purge_overflow` (delete) | `event_store.py:1215` | ordered, limited delete | maintenance |
 | 11 | `reestablish_watermark` (the POST-wipe re-establishment; the pre-wipe capture reads `:GraphEventMeta`) | `event_store.py:645` | aggregate `max, min` | maintenance |
 | 12 | `_refresh_first_seq` | `event_store.py:1266` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
-| 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
+| 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1068` | aggregate `max` | maintenance |
 | 14 | `_restore_event_meta` | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
 | 15 | whole-graph scan (restore's dirty-target pre-check) | `hosted_backup.py:1382` | a label-agnostic read of the target graph | maintenance |
 | 16 | whole-graph scan (restore's node-count verification) | `hosted_backup.py:1583` | a label-agnostic read of the graph | maintenance |
@@ -427,7 +427,7 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
    delete a row unless the census proves coverage in the same process (the `#13610`/`#13796` pattern
    already used for vectors: a gate that is **measured, never asserted**).
 4. **Re-point the four maintenance readers** that reach the label directly rather than through
-   `read_after`: `_events_head` (`webhook_delivery.py:1049`), `_restore_event_meta`
+   `read_after`: `_events_head` (`webhook_delivery.py:1068`), `_restore_event_meta`
    (`hosted_backup.py:892`), and the two restore-side scans (`:1382`/`:1583`). ⚠️ Neither is an
    export scan — both are in `restore_graph`, and the export side is NOT censused at all
    (`hosted_backup.py:454` and `hosted_api.py:38445`, #14204), so a re-point driven by this census

@@ -192,7 +192,7 @@ node, which is what the call asked for.
   compared against `keep_numeric=True`, so the test cannot pass with the mechanism removed).
 - R4 **The write path indexes text that was not scrubbed** (ruling risk 2) →
   `TestWritePath::test_redacted_span_contributes_no_secret_alias` — a `[REDACTED:…]` span yields no
-  alias containing the secret, because redaction replaces the whole value (`tortoise/security.py:488`).
+  alias containing the secret, because redaction replaces the whole value (`tortoise/security.py:516`).
 - R5 **A point with no identifier is written differently** (raw-retrieval regression) →
   `TestWritePath::test_no_identifier_takes_the_pre_8933_path` — a plain point still writes no
   `search_keys` at all.

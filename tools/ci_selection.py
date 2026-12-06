@@ -1854,6 +1854,19 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # Pinned by
              # tests/test_13989_eviction_arming.py::test_a_tool_only_diff_selects_this_pin.
              "tools/projection_eviction_shadow.py",
+             # #4336 Part A: the doc-pin census renderer, `tools/audit_doc_pins.py`.
+             # Same silent-drop class as the rows above, and MEASURED before this entry:
+             # `--changed-files tools/audit_doc_pins.py` -> `surfaces: []`, `full: false`,
+             # with `test_audit_doc_pins.py` ABSENT from the selected set. The tool is an
+             # analysis instrument, but its OUTPUT is a committed document the REQUIRED
+             # `docs` check lints (`docs/evidence/4336-test-pin-audit/ROWS.md`), and a bad
+             # `code_span` there reddened that check with 46 `MD038` findings — so the diff
+             # most able to break the required check is exactly the one whose pins never ran.
+             # `core`, not `docs` or `eval`: the pins live in
+             # `tests/test_audit_doc_pins.py`, registered `core` in `config/ci-surfaces.yml`,
+             # so another surface here would select a set in which they do not run.
+             # With the entry: `surfaces=['core']` and the suite is selected.
+             "tools/audit_doc_pins.py",
              # #9607: `tortoise/quadrature.py` is registered in `onboarding` (its
              # /docs formula guard lives there), and a SOURCE_PATTERNS match
              # REPLACES the `core` fallback (#2938) — so without this entry the
@@ -5273,8 +5286,8 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # cannot run in a URI-SET leg; these cannot run in a URI-EMPTY one, and the
     # tier-2 PR legs ARE URI-empty BY DESIGN — both the URI and EXPECT_URI are
     # emptied, which is what keeps the E2E-6 tripwire INERT on the tier-2 shape
-    # (it arms only when full==true, where both are set; python-ci.yml:1243-1245
-    # and 2516-2518; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
+    # (it arms only when full==true, where both are set; python-ci.yml:1254-1255
+    # and 2529-2530; epic #1647 Task 9, cycle-6 P2-8), so 'provision the URI' is
     # a reversal of a recorded
     # decision, not an available fix. Handed to such a leg each of these
     # module-skips at import, so it collects ZERO tests and `pytest
@@ -5283,7 +5296,7 @@ def select(changed_files: list[str], event: str, manifest: dict,
     # no `FAILED <nodeid>` for the merge rail to attribute — it refuses for want
     # of a failure identity (the #6798 shape; #6390 was clean-reviewed AT HEAD,
     # `mergeable=true`, `behind=0`, and still unlandable). A shard left with no
-    # files hits the empty-shard branch at python-ci.yml:1283 ('no selected files
+    # files hits the empty-shard branch at python-ci.yml:1298 ('no selected files
     # for this shard — no manifest (guard skips)') and greys out green having run
     # nothing — honest only because a tier-2 selection cannot get that small
     # (`tier1` is FAR larger than `fast_shards:` 10 — 73 rows at the commit that
