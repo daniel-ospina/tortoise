@@ -4432,7 +4432,7 @@ def _task_awaitable_here(task, loop) -> bool:
     """
     try:
         task_loop = task.get_loop()
-    except Exception:  # noqa: BLE001 - an unreadable loop cannot be awaited
+    except Exception:  # an unreadable loop cannot be awaited
         return False
     return task_loop is loop and not task_loop.is_closed()
 

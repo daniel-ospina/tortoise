@@ -485,15 +485,15 @@ def test_the_settle_router_sends_a_5xx_to_fail_not_park(
     """
     calls: list[str] = []
 
-    async def _fail(org, item, exc):  # noqa: ANN001 - test double
+    async def _fail(org, item, exc):
         calls.append("fail")
         return "failed"
 
-    async def _park(org, item, error):  # noqa: ANN001 - test double
+    async def _park(org, item, error):
         calls.append("park")
         return "parked"
 
-    async def _defer(org, item, error):  # noqa: ANN001 - test double
+    async def _defer(org, item, error):
         calls.append("defer")
         return "queued"
 
@@ -726,7 +726,7 @@ def test_only_an_ANSWERED_capacity_refusal_is_counted(
         asyncio.run(ha.capture_session(_body(3), None, _org()))
     assert _in_flight.value.status_code == 409
     assert _in_flight.value.detail.get("code") == "capture_session_in_flight"
-    assert ha._CAPTURE_CAPACITY_REFUSED_TOTAL == before, (
+    assert before == ha._CAPTURE_CAPACITY_REFUSED_TOTAL, (
         "a same-session 409 was counted as a CAPACITY refusal — `/health."
         "capture.refusing` then reports saturation for a duplicate retry")
 
@@ -803,25 +803,25 @@ def test_the_recovered_tenant_capture_opens_the_graph_its_row_lives_in(
     opened: list[dict] = []
 
     class _FakeSDK:
-        def _get_proj(self):  # noqa: ANN202 - probe stub
+        def _get_proj(self):
             class _G:
                 @staticmethod
-                def query(*_a, **_k):  # noqa: ANN002, ANN003
+                def query(*_a, **_k):
                     class _R:
-                        result_set = [(0, None, None, None)]
+                        result_set = ((0, None, None, None),)
                     return _R()
 
             class _P:
                 g = _G()
             return _P()
 
-    def _make(**kw):  # noqa: ANN003
+    def _make(**kw):
         opened.append(kw)
         return _FakeSDK()
 
     monkeypatch.setattr(ha, "_make_sdk", _make)
 
-    async def _passthru(fn, *, op=None, timeout=None):  # noqa: ANN001
+    async def _passthru(fn, *, op=None, timeout=None):
         return fn()
 
     monkeypatch.setattr(ha, "_graph_offload", _passthru)
@@ -829,6 +829,6 @@ def test_the_recovered_tenant_capture_opens_the_graph_its_row_lives_in(
     recovered = {"org_id": "org_1", ha._INTAKE_GRAPH_NAME_KEY: "org_1_g7"}
     asyncio.run(ha._capture_session_probe_off_loop(recovered, "s1"))
     assert opened and opened[-1] == {"graph_name": "org_1_g7"}, (
-        "the recovered tenant's capture opened %r — not the graph its intake row "
+        f"the recovered tenant's capture opened {opened!r} — not the graph its intake row "
         "lives in, so the turn is written to another tenant's memory and the row "
-        "is then deleted from the graph that never saw it" % (opened,))
+        "is then deleted from the graph that never saw it")
