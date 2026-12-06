@@ -338,7 +338,7 @@ is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
 `:Document` docstring lines are `:38680` in `record_decision` (opening `:38660`;
 `:38679` is the `:Source` line immediately above it) and `:38722` in `_file_human_approval`
 (opening `:38700`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 40 higher in this tree —
+insert (hunks at `:31909` / `:31923` / `:31964` AT THAT COMMIT, and 175 higher in this tree —
 `git show 8b19a3887b -- tortoise/sdk.py | grep '^@@'` prints them) sits BELOW
 `TortoiseSDK.list_knowledge`, which `#15158` therefore did NOT move (it reads `:31597` here against
 `:31422` at `8b19a3887b` — the `+175` is the intervening landings', NOT this diff's: this diff's own
