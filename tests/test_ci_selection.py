@@ -13483,7 +13483,7 @@ _SAME_SUBJECT_NOUN = (
     r"(?:maps?|surfaces?|surface\s+lists?|pools?|weights?|partitions?|shards?"
     r"|sets?|rows?|keys?|entries|values?|registrations?|registr(?:y|ies)"
     r"|numbers?|counts?|totals?|layouts?"
-    r"|durations|durations_floors|tier1|selector|manifests?|fast_pool\(\)?)")
+    r"|durations|durations_floors|tier1|selector|manifests?|fast_pool(?:\(\))?)")
 
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"identical\s+to\s+`?(?:origin/)?main`?'s"
@@ -13526,6 +13526,16 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # grade"), which refused the block the arm must PASS. A restatement of the retracted sentence
     # ("the two `durations` maps are the same, value by value") is still read.
     rf"|(?<![\w-])\b{_SAME_SUBJECT_NOUN}\b[^.;]{{0,40}}?\b(?:is|are)\s+(?:the\s+)?same\b"
+    # ⛔ AND THE COMPLEMENT, because the subject alone is not the whole claim (#15141
+    # merge review, P2). `the same <NOUN>` is ATTRIBUTIVE prose — "the set is the same
+    # size as last run", "the layouts are the same shape" — which compares nothing, and
+    # the widened noun list made those refusable beside the block's own delta (the
+    # round-1 false-BLOCK class, reached through the new nouns). A zero-delta claim says
+    # "the same AS/TO X" or stands at the clause end; the attributive form does not.
+    # Measured: the six attributive probes above are now accepted, while
+    # "the set is the same as `main`'s." and "the two `durations` maps are the same,
+    # value by value." still read, and the live block is still accepted.
+    r"(?:\s+(?:as|to)\b|(?=[\s]*[,.;:!?]|\s*$))"
     # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
     # single word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the
     # header assert exactly the retracted claim, and this arm stayed GREEN, because `identical` was
