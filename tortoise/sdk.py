@@ -31691,10 +31691,11 @@ class TortoiseSDK:
         # arm, `full_text` included (where property filters ARE forwarded), and
         # STRIPPED before those keywords are forwarded so an empty mapping cannot
         # slip through as a filter named `filters`.
+        pseudo_filter_refused = "filters" in filters and bool(filters["filters"])
         if "filters" in filters:
-            if filters["filters"]:
-                dropped.append("filters")
             filters = {k: v for k, v in filters.items() if k != "filters"}
+        if pseudo_filter_refused:
+            dropped.append("filters")
         # The archived door's `text=`/`page=` spellings are NEVER property names:
         # left to `**filters` they are applied as `n.`text` = $text` and match
         # nothing — an authoritative EMPTY page (#6146), which is worse than the
@@ -31722,7 +31723,10 @@ class TortoiseSDK:
             unapplied_filters = sorted(
                 key for key, value in filters.items()
                 if value or key not in _NOT_SET_WHEN_FALSY_FILTERS)
-            if unapplied_filters:
+            # ⛔ Once only: the pseudo-key above may already have added `filters`,
+            # and "filters, filters" in the head clause is a duplicated token
+            # (measured in review cycle 7).
+            if unapplied_filters and not pseudo_filter_refused:
                 dropped.append("filters")
         if dropped:
             raise ValueError(
@@ -31736,7 +31740,7 @@ class TortoiseSDK:
                 f"keyword (`status=\"live\"`), never as `filters=`; "
                 f"`agent=`/`topics=`/`after=`/`before=` -> "
                 f"`mode='sessions'`; `title=`/`body=`/`repo=` -> `mode='issue_insight'`; "
-                f"`tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
+                f"`include_retracted=` -> `full_text`/`tag`; `tag=` -> `mode='tag'`; `kind=` -> `hybrid`/`full_text`; `offset=` -> "
                 f"`full_text`/`tag`/`sessions` (`hybrid` takes no offset); `page=` -> `offset=`."
                 + (f" The filter key(s) this arm cannot apply: "
                    f"{', '.join(unapplied_filters)}." if unapplied_filters else ""))

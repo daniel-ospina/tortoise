@@ -372,13 +372,30 @@ def test_a_filter_is_not_set_by_its_VALUE_but_by_its_KEY(monkeypatch):
     # ⛔ The PSEUDO-KEY `filters=` is never a property name: a truthy mapping is
     # refused on EVERY arm — `full_text` included, where property filters ARE
     # forwarded — because `n.`filters` = $filters` matches nothing and answers an
-    # authoritative empty page (#6146). An EMPTY one is stripped and served.
+    # authoritative empty page (#6146).
+    #
+    # ⛔ NO `query=` on the `full_text` leg: that arm refuses `query` too, so the
+    # call would raise for the OTHER reason and this case would stay green with the
+    # pseudo-key guard deleted (measured by review cycle 7). And the assertion is
+    # the HEAD clause, not a substring — the remedy sentence always contains
+    # `filters=`, so `"filters" in str(exc)` is satisfied by every refusal.
     for mode, extra in (("full_text", {"filters": {"status": "live"}}),
-                        ("hybrid", {"filters": {"status": "live"}})):
-        kwargs = {"mode": mode, "query": "q", **extra}
+                        ("hybrid", {"filters": {"status": "live"}, "query": "q"})):
         with pytest.raises(ValueError) as exc:
-            sdk.search_knowledge(**kwargs)
-        assert "filters" in str(exc.value), exc.value
+            sdk.search_knowledge(mode=mode, **extra)
+        assert str(exc.value).startswith("search_knowledge: filters "), exc.value
+
+    # ⛔ The STRIP half, on the one arm that actually forwards filters: `filters={}`
+    # is served AND does not become a filter named `filters` (left in, it would be
+    # built into `n.`filters` = $filters` by `_paginated_query` and answer an
+    # authoritative empty page — the #6146 class this whole block exists for).
+    forwarded: list = []
+    sdk.list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
+        forwarded.append(kw), {"results": [], "total": 0, "hasMore": False})[1]
+    sdk.search_knowledge(mode="full_text", filters={})
+    assert forwarded and "filters" not in forwarded[0], (
+        f"an empty `filters=` mapping reached the accessor as a property filter: "
+        f"{forwarded!r}")
 
     # A falsy value on any OTHER key is a CONSTRAINT: refused, never dropped.
     for mode, extra in (("hybrid", {"isClosed": False}),
