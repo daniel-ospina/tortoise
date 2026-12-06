@@ -536,8 +536,9 @@ def bridge_entry(*, url: str | None = None,
     entry["_comment"] = (
         "Registered by `tortoise onboard`. Deliberately carries NO "
         "credential: the bridge resolves the key on every request from "
-        "TORTOISE_API_KEY / TORTOISE_MCP_API_KEY (first one SET wins, in that "
-        "order) / ./.tortoise / ~/.tortoise/credentials.json "
+        "TORTOISE_API_KEY / TORTOISE_MCP_API_KEY (in that precedence: the "
+        "first one SET AND NON-BLANK wins — an exported-but-empty name falls "
+        "through) / ./.tortoise / ~/.tortoise/credentials.json "
         "(#10605 — a credential in a config is a capture of an env var the "
         "harness read once, at spawn; #5200 — the fleet exports the second "
         "name, so naming only the first here read as 'your key is not "

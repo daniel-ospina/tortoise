@@ -104,28 +104,37 @@ def test_env_unset_entry_is_the_capture_class(project, monkeypatch):
     assert verdict.source.endswith(".mcp.json")
 
 
-@pytest.mark.parametrize("config", [
-    # The shipped failure shape: one unset name, and it IS the credential.
-    {
-        "type": "http",
-        "url": "https://api.example.invalid/mcp/",
-        "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
-    },
-    # Two unset names, the CREDENTIAL not first in the expansion's walk order.
-    # Measured: `cwd` survives the merge on stdio and is DROPPED on http, so this
-    # arm must be stdio — an http spelling of it collapses to the case above and
-    # the assertions below then pass on pre-#5200-fix code (a false PASS for the
-    # very defect the "name the credential, not a sibling" arm exists to catch).
-    {
+_CRED_IN_BEARER = {
+    "type": "http",
+    "url": "https://api.example.invalid/mcp/",
+    "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"},
+}
+
+
+@pytest.mark.parametrize("config, alias_set, expects_export", [
+    # The shipped failure shape: the unset name IS the name the bearer is built
+    # from, so the lost expansion lands in `Authorization` and the one-liner is
+    # the request's fix.
+    (_CRED_IN_BEARER, True, True),
+    # Two unset names, the CREDENTIAL second in the expansion's walk order
+    # (measured: stdio yields ['TORTOISE_TEST_ABSENT_DIR', 'TORTOISE_API_KEY']).
+    # Nothing about a bridge entry's credential is broken — the bridge skips a
+    # blank name and falls through — so the sentence stands and the one-liner is
+    # NOT prescribed (it would be a false instruction inside a fix).
+    ({
         "type": "stdio",
         "command": "python3",
         "args": ["-m", "tortoise.mcp_bridge"],
         "cwd": "${TORTOISE_TEST_ABSENT_DIR}",
         "env": {"TORTOISE_API_KEY": "${TORTOISE_API_KEY}"},
-    },
-], ids=["credential-only", "credential-after-a-sibling"])
-def test_env_unset_names_the_alias_that_holds_the_key(project, monkeypatch, config):
-    """#5200: the key IS present — under the other name the client accepts.
+    }, True, False),
+    # The plain #10605 shape: NEITHER name set, so there is no sibling to name and
+    # the verdict must stay the pre-#5200 one — no alias sentence, no one-liner.
+    (_CRED_IN_BEARER, False, False),
+], ids=["credential-in-bearer", "credential-in-bridge-env", "no-credential-anywhere"])
+def test_env_unset_answers_with_the_name_mismatch_when_the_key_exists(
+        project, monkeypatch, config, alias_set, expects_export):
+    """#5200: the key IS present — under another name the client also accepts.
 
     The shipped failure: an entry interpolates `${TORTOISE_API_KEY}`, the box
     exports the fleet's `TORTOISE_MCP_API_KEY` instead, and the verdict said only
@@ -134,28 +143,40 @@ def test_env_unset_names_the_alias_that_holds_the_key(project, monkeypatch, conf
     this issue stayed open while every reader was told the server had rejected
     their credential.
 
-    One behaviour under two shapes: a mismatched-name config must resolve to an
-    ACTION that names both variables, and the action it prescribes must be the
-    CREDENTIAL's — never an unrelated unset name that happened to expand first.
+    One behaviour, three shapes: when the key exists under another accepted name,
+    the verdict names it and the class (a NAME mismatch); the one-liner that
+    names the entry's variable from it is prescribed ONLY where the lost
+    expansion actually reaches the bearer, and never names an unrelated unset
+    variable. When no accepted name is set, none of it fires.
     """
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_TEST_ABSENT_DIR", raising=False)
-    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
+    if alias_set:
+        monkeypatch.setenv("TORTOISE_MCP_API_KEY", "tt_alias_present")
     _write_config(project, config)
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.ENV_UNSET
     line = verdict.line()
     assert "$TORTOISE_API_KEY" in line, line
-    assert "$TORTOISE_MCP_API_KEY" in line, (
-        f"the verdict must name the accepted name that IS set — otherwise a reader "
-        f"with a valid key is told only what they lack: {line}")
-    assert "TORTOISE_MCP_API_KEY" in verdict.fix, (
-        f"a refusal owes a fixable third part, and here it is one line: name the "
-        f"key that exists — got fix={verdict.fix!r}")
-    assert "export TORTOISE_API_KEY=" in verdict.fix, verdict.fix
-    assert "TORTOISE_TEST_ABSENT_DIR=" not in verdict.fix, (
-        f"the one-liner must prescribe the CREDENTIAL it can satisfy, never an "
-        f"unrelated unset name: {verdict.fix}")
+    if not alias_set:
+        assert "the client accepts" not in line, (
+            f"no accepted name is set, so there is no sibling to name: {line}")
+        assert "export " not in verdict.fix, (
+            f"nothing exists to export FROM, so no one-liner may be prescribed: "
+            f"{verdict.fix!r}")
+    else:
+        assert "$TORTOISE_MCP_API_KEY" in line, (
+            f"the verdict must name the accepted name that IS set — otherwise a "
+            f"reader with a valid key is told only what they lack: {line}")
+        assert "NAME mismatch" in line, (
+            f"the sentence must name the CLASS it can prove (a name mismatch, not "
+            f"a missing credential): {line}")
+        assert ("export TORTOISE_API_KEY=" in verdict.fix) is expects_export, (
+            f"the one-liner is prescribed only where the lost expansion reaches the "
+            f"bearer — expected {expects_export}: {verdict.fix!r}")
+        assert "TORTOISE_TEST_ABSENT_DIR=" not in verdict.fix, (
+            f"the fix must never prescribe an unrelated unset name: {verdict.fix}")
     # The value never leaks into prose; a name is all the message may carry.
     assert "tt_alias_present" not in line and "tt_alias_present" not in verdict.fix
 
@@ -173,9 +194,9 @@ def test_an_ordinary_unset_variable_is_not_told_a_credential_is_present(
     })
     verdict = mcp_selfcheck.classify("pi", project_dir=project)
     assert verdict.status == mcp_selfcheck.ENV_UNSET
-    assert "the key is already present" not in verdict.line(), (
-        "an unset working directory must not be answered with 'your credential "
-        f"is present under another name': {verdict.line()}")
+    assert "the client accepts" not in verdict.line(), (
+        "an unset working directory must not be answered with 'your key is set "
+        f"under another name the client accepts': {verdict.line()}")
 
 
 def test_entry_absent_names_every_file_it_read(project):

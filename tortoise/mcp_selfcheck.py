@@ -54,7 +54,12 @@ from pathlib import Path
 
 #: The credential env names are ASKED OF THE CLIENT, never re-listed here — see
 #: `CREDENTIAL_ENV_NAMES` below for why a second copy is the #5200 fail-open.
-#: `mcp_client`'s own module scope is stdlib-only, so this costs no heavy import.
+#: ⛔ IT IS NOT FREE: `mcp_client` imports `httpx2` (the fork fastmcp validates
+#: `Client(auth=…)` against) at MODULE scope, so this costs ~45 ms on the
+#: config-only `mcp-status` path — measured, and accepted because both are declared
+#: engine dependencies and this module is not in the client dist
+#: (`client/shared_modules.sh`). (An earlier revision of this comment claimed
+#: "stdlib-only, no heavy import"; it was false.)
 from tortoise.mcp_client import _ENV_KEY_NAMES as _CLIENT_ENV_KEY_NAMES
 
 #: The server name the harness must declare. One name, everywhere.
@@ -3667,32 +3672,43 @@ def _classify(harness: str, *, project_dir: Path | None = None
         missing_cred = [n for n in unset if n in CREDENTIAL_ENV_NAMES]
         if alias and missing_cred:
             named = ", ".join(f"${n}" for n in alias)
-            # ⛔ NO COMPARISON-THE-CODE-DID-NOT-MAKE, AND NO COMPLETENESS CLAIM.
-            # "the SAME key" asserts the two names hold equal VALUES, which nothing
-            # here checked (the sibling is merely non-blank) — and this module's own
-            # doctrine forbids sentences about the credential's value. "is the only
-            # thing missing" is false the moment the entry interpolates a second
-            # unset name (a stdio entry's `cwd` survives the merge, an http entry's
-            # does not): the clause above then lists two missing names and this one
-            # calls the credential "the only" — measured on
-            # `{"cwd": "${TORTOISE_HOME}", "env": {"VAR": "${TORTOISE_API_KEY}"}}`.
-            detail += (f"; the key is already present under {named} — the other "
-                       f"name the client accepts (#5200) — so the credential's own "
-                       f"${missing_cred[0]} reference is what to fix")
+            # ⛔ THE CONCLUSION IS SCOPED, NOT THE ANTECEDENT, because the antecedent
+            # is path-blind on purpose: this clause is TRUE for any leaf that lost
+            # its expansion, while "so fix the credential reference" is only true
+            # when that leaf is the one the request carries the bearer in.
+            # Measured false-conclusion witnesses (alias exported, canonical unset):
+            #   * `Authorization: Bearer ${TORTOISE_MCP_API_KEY}` (SET) beside an
+            #     unrelated `X-Org-Tag: ${TORTOISE_API_KEY}` — nothing about the
+            #     request's credential needs fixing;
+            #   * a credential-free bridge whose `env` passes `${TORTOISE_API_KEY}`
+            #     through — the bridge skips a blank name and falls through to the
+            #     alias (`mcp_client` reads `if value and value.strip()`), so the
+            #     entry authenticates as it stands.
+            # So the sentence states the two facts the code HAS (the name expands
+            # empty; a sibling accepted name is set) and names the class — a NAME
+            # mismatch, not a missing credential. It also avoids the removed
+            # overclaims: no "SAME key" (an equality nothing checked — the sibling
+            # is merely non-blank, and this module forbids value claims), no "the
+            # only thing missing" (false the moment a second unset name exists —
+            # measured on `{cwd: ${TORTOISE_HOME}, env: {VAR: ${TORTOISE_API_KEY}}}`).
+            detail += (f"; {named} IS set, and the client accepts that name too "
+                       f"(#5200) — so the empty expansion is a NAME mismatch, not "
+                       f"a missing credential")
         return Verdict(
             status=ENV_UNSET, detail=detail + _also_consulted(source, read),
             source=(_origin_of(unset_field) if unset_field else None) or source,
             fix=(
-                # The export is a SHELL fact, not a config fix: this module's own
-                # capture-at-spawn rule (harness_onboard) says an env value is read
-                # when the harness starts, so an agent that runs the snippet in a
-                # fresh shell and re-runs the verifier changes nothing. The
-                # durable remedy — the credential-free bridge — is named too, and
-                # the one-liner says what it does and does not do.
+                # ⛔ THE ONE-LINER IS SCOPED TO THE EMPTY BEARER. `blank_credential`
+                # is the fact that the lost expansion lands in an `Authorization`
+                # header; everywhere else (an unrelated header, a bridge entry's
+                # `env`) the request may authenticate perfectly, and prescribing an
+                # export there is the same false-cause class in the fix. The
+                # durable remedy — the credential-free bridge, which reads every accepted
+                # name and skips blanks — is named in every arm.
                 (f"name the credential the entry reads, from the one that exists: "
                  f"`export {missing_cred[0]}=\"${{{alias[0]}}}\"`, then start the "
                  f"harness from that shell (env is read at spawn) — or "
-                 if alias and missing_cred else "")
+                 if alias and missing_cred and blank_credential else "")
                 + "replace the entry with the credential-free bridge — no "
                   "`${VAR}` in the config at all: "
                   f"`tortoise onboard --harness {harness}`"),
