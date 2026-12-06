@@ -174,12 +174,6 @@ tenant's storage root (the volume `fly.toml` mounts at `/data`), not in a proces
 machine that cannot read a body PARKS it visibly instead of losing it; (d) *the body in the row* — the
 placement this document used to specify, and §9.1 forbids it.
 
-**Rejected:** (a) *reuse #14261's in-process task registry* — not durable, lost on restart, and
-downstream of admission so it cannot absorb a refusal; (b) *an in-memory `asyncio.Queue`* — the same
-loss, plus an OOM risk the current comment is right about; (c) *a local disk spool on the API host* —
-durable across a process restart but **not** across a Fly machine replacement, and the client has
-already dropped its copy by the time it sees a 2xx.
-
 ### D2 — What the agent sees on acceptance, and what it can query
 
 **Chosen:** HTTP **202** with `status: "accepted"` (the existing `memory_write_v1` vocabulary member),

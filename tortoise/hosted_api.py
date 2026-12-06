@@ -2365,8 +2365,8 @@ def _capture_intake_fault_is_a_condition(exc: BaseException) -> bool:
     status = getattr(exc, "status_code", None)
     if status is None:
         # No HTTP verdict: OUR own store down is a condition (defer); a staged
-        # body that no longer models is the fault that charges an attempt. The
-        # old arm deferred both, which made the attempt bound unreachable.
+        # body that no longer models is the fault that charges an attempt, since
+        # `StagedBodyUnavailable` subclasses `_IntakeStoreUnavailable`.
         return isinstance(exc, _IntakeStoreUnavailable) and not isinstance(
             exc, _StagedBodyUnavailable)
     detail = getattr(exc, "detail", None)
