@@ -65,7 +65,7 @@ Total **256 rows** across **71 files**.
 | `tests/test_fly_secret_drift.py` | 1 | 0 | 1 | 0 | 0 | 0 |
 | `tests/test_graph_diagnostics.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_health_build_identity_10447.py` | 1 | 0 | 1 | 0 | 0 | 0 |
-| `tests/test_mcp_selfcheck.py` | 1 | 0 | 0 | 1 | 0 | 0 |
+| `tests/test_mcp_selfcheck.py` | 1 | 0 | 0 | 0 | 1 | 0 |
 | `tests/test_memory_md_hygiene.py` | 1 | 0 | 0 | 0 | 0 | 1 |
 | `tests/test_oauth_consent_bff_routes.py` | 1 | 1 | 0 | 0 | 0 | 0 |
 | `tests/test_onboarding_variants.py` | 1 | 0 | 0 | 1 | 0 | 0 |

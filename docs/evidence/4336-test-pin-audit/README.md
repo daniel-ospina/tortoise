@@ -45,7 +45,7 @@ formatting.
 | `canonical: true` frontmatter | **NO** — zero files | `rg -l '^canonical:\s*true' --glob '*.md'` → no matches |
 | `CODEOWNERS` | **NO** | neither `.github/CODEOWNERS` nor `CODEOWNERS` exists |
 | a named manifest gating the tool roster | **YES** | `config/surface-manifest.yml` + `tools/surface-guard.py` + `tools/surface_manifest.py check` — but see the caveat below |
-| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md`, **7** over the MCP/SDK roster docs, **2** over the shipped client contract and **3** over the machine-consumed deploy contracts (`requirements.txt` + the two `.github/scripts/fly-*` ledgers) — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
+| content pins over the canonical docs | **YES, fragmentarily** | the census holds **4** rows over `docs/ONTOLOGY.md`, **7** over `docs/INGEST_CONTRACT.md`, **11** over `docs/product/beta-sdk-surface.md`, **7** over the MCP/SDK roster docs, **7** over the client-contract documents (`client/README.md` + `docs/client-server-split.md`, one of them a BEHAVIOUR row) and **3** over the machine-consumed deploy contracts (`requirements.txt` + the two `.github/scripts/fly-*` ledgers) — and **0** over `STORAGE-ARCHITECTURE.md`, whose real pin the scanner misses (see `unverified`) |
 
 **So the owner's premise holds only in its weakest form.** The canonical set is protected today by
 *scattered content pins* — exactly the instrument `#4336` says is wrong: the pin freezes text, goes
@@ -148,8 +148,8 @@ deletions are **already authorised** and are **not** re-listed as fresh findings
 |---|---:|---|
 | **PIN** | **194** | delete — no owner permission is required to change this artifact |
 | **CANONICAL** | **38** | **keep** — the test is not the gate; gate the PERMISSION |
-| **UNCERTAIN** | **10** | do not touch — the specific question that would settle each row is named |
-| **BEHAVIOUR** | **5** | scanner false positive — grades the product (a selector's answer), not a doc |
+| **UNCERTAIN** | **9** | do not touch — the specific question that would settle each row is named |
+| **BEHAVIOUR** | **6** | scanner false positive — grades the product, not a doc |
 | **ALREADY-AUTHORISED** | **9** | excluded — #15351 / #15355 already authorise these files |
 
 - `ROWS.md` — every row: `file:line · asserts · artifact · verdict · why`.
@@ -179,14 +179,15 @@ the selector; the 12 installer rows that used to sit here have left the census e
 | MCP/SDK roster (`config/surface-manifest.yml`, `docs/product/canonical-mcp-tools.md`, `canonical-sdk-methods.md`, `mcp-sdk-surface.md`, `mcp-rename-table.md`, `bridge-table.md`) | yes | **yes — 7 document rows across 2 test files** (`bridge-table.md` 4, `canonical-mcp-tools.md` 2, `mcp-sdk-surface.md` 1, in `test_bridge_table.py` and `test_surface_manifest.py`), plus **1 source-tier row** over `config/surface-manifest.yml` (`test_sdk_surface_declaration.py:548`) | **NO** (the manifest is a *drift* control) |
 | public SDK contract (`docs/product/beta-sdk-surface.md`) | yes | **yes — 11 rows** | **NO** |
 | public contract (`docs/INGEST_CONTRACT.md`) | yes | **yes — 7 rows** | **NO** |
-| shipped client contract (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 7 rows across 3 test files** (`test_mcp_bridge.py` 5, `test_client_status_vocabulary.py` 1, `test_ci_selection.py` 1 — all CANONICAL except that last one, which is BEHAVIOUR) | **NO** |
-| machine-consumed deploy contracts (`requirements.txt`, `.github/scripts/fly-managed-secrets.txt`, `.github/scripts/fly-secret-mitigations.txt`) | yes | **yes — 1 row each** (`test_deploy_workflow.py` ×3). CANONICAL because the document is not prose an agent may edit freely: `requirements.txt` is GENERATED from `uv.lock` and the assertion is the pre-merge parity gate for it; the `.github/scripts/fly-*` ledgers are read by `check-fly-secret-drift.py` (an UNDECLARED name blocks later deploys) and by `deploy-hosted.yml`, which filters `ARGS` by the mitigations list | **NO** (the assertions gate the FILE, not the permission to change the deployment) |
+| client-contract documents (`client/README.md`, `docs/client-server-split.md`) | yes | **yes — 7 rows across 3 test files** (`test_mcp_bridge.py` 5, `test_client_status_vocabulary.py` 1, `test_ci_selection.py` 1 — all CANONICAL except that last one, which is BEHAVIOUR) | **NO** |
+| machine-consumed deploy contracts (`requirements.txt`, `.github/scripts/fly-managed-secrets.txt`, `.github/scripts/fly-secret-mitigations.txt`) | yes | **yes — 1 row each**: `test_deploy_workflow.py:13259`, `test_health_build_identity_10447.py:447`, `test_fly_secret_drift.py:7746`. CANONICAL because the document is not prose an agent may edit freely: `requirements.txt` is GENERATED from `uv.lock` and the assertion is the pre-merge parity gate for it; the `.github/scripts/fly-*` ledgers are read by `check-fly-secret-drift.py` (an UNDECLARED name blocks later deploys) and by `deploy-hosted.yml`, which filters `ARGS` by the mitigations list | **NO** (the assertions gate the FILE, not the permission to change the deployment) |
 | a doc declaring `canonical: true` | **none exist** | n/a | n/a |
 
-⚠️ The table is the WHOLE canonical set, not a sample: its rows sum to **34**, which is exactly the
-bundle's CANONICAL verdict count, and it covers all **10** artifacts `ROWS.md` marks CANONICAL. An
-earlier cut listed 7 members and summed to 31 — it omitted the three deploy contracts above, the one
-omission a deletion lane could act on wrongly, because they read as "not canonical" only by being
+⚠️ The table is the WHOLE canonical set, not a sample: its CANONICAL rows sum to **38**, which is
+exactly the bundle's CANONICAL verdict count, and it covers all **11** artifacts `ROWS.md` marks
+CANONICAL (the client-contract member also names one BEHAVIOUR row, so the table's counts total 39).
+An earlier cut listed 7 members and summed to 31 — it omitted the three deploy contracts above, the
+one omission a deletion lane could act on wrongly, because they read as "not canonical" only by being
 absent from a table headed "The canonical set as found".
 
 **The `docs/ONTOLOGY.md` finding, stated plainly.** That file carries its own rule, in the file:
@@ -233,14 +234,14 @@ rows) and simultaneously the reason this audit does not finish Part A — the to
 - **The `artifact` column is a resolved path, and one residual class still degrades to a leaf.**
   `(BUNDLE / "README.md").read_text()` — where the directory is held in a NAME, not a literal —
   resolves to the root `README.md` (it is a tracked path, so the join step finds it). **47 rows still
-  name a bare basename**, and that splits: **42** degrade to the root `README.md` (not the document
-  read — evidence-bundle and tool READMEs, a shipped dashboard `SKILL.md`), while **5** are the
-  CORRECT root file (`requirements.txt` 1, `AGENTS.md` 3, `MEMORY.md` 1) and need no re-derivation. The
-  42 are classified on the same reasoning as their true document — all prose, no canonical-set member
-  — so no verdict flips *today*, but that is a property of this population, not of the instrument: the
-  42 include rows whose true document is a shipped skill. **The deletion lane must therefore re-derive
-  `artifact` from the source for any row it acts on**, and treat a bare-basename cell as unverified.
-  Two rows that DID matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md`
+  name a bare basename**, and that splits: **42** degrade to a leaf that is not the document read
+  (evidence-bundle and tool READMEs, and one `AGENTS.md` the installer wrote into `tmp_path`), while
+  **5** are the CORRECT root file (`requirements.txt` 1, `AGENTS.md` 2, `MEMORY.md` 1, `README.md` 1)
+  and need no re-derivation. They are classified on the same reasoning as their true document — all
+  prose, no canonical-set member — so no verdict flips *today*, but that is a property of this
+  population, not of the instrument. **The deletion lane must therefore re-derive `artifact` from the
+  source for any row it acts on**, and treat a bare-basename cell as unverified. Two rows that DID
+  matter were corrected here: `test_mcp_bridge.py:89,92` resolve to `client/README.md`
   / `docs/client-server-split.md`, a shipped client contract, and are **CANONICAL** rather than PIN.
   `_is_text_read()` now resolves the path expression instead of the whole call (the encoding kwarg was
   treated as a path literal) and the JOIN is tried before any single literal, which corrected 11 rows
