@@ -1,0 +1,201 @@
+"""The MCP surface eval — one line per live tool, asserting the ANSWER, not a status.
+
+The product surface is settled at 27 tools — 23 proposed at the owner's 2026-09-18
+approval (`pr=4120`), a target of 26 at the 2026-09-22 amendment, and 27 since the
+2026-10-17 `#3540` amendment (`docs/product/canonical-mcp-tools.md:22` states the
+27/26 pair and owns the change; its `:32` records that "the **23** is this list's own
+proposal count; the **MCP target was 26 at that ruling**", i.e. at the 09-22 amendment,
+not at the 09-18 approval).
+`tests/test_mcp_surface_eval.py` drives every line here over the authenticated
+transport against the existing seeded fixture and asserts the `expect` fields;
+a tool with no line fails that suite, so a 28th tool cannot arrive unmeasured.
+
+`args` is a VALID request. `@name@` is a placeholder for a seeded value — the
+fixture's own ids, so the expectation pins the thing the seed wrote rather than
+"something came back". `expect` maps a dotted path into the answer (a list index,
+or `#` for its length) to the value the contract states.
+
+`why` says what the line proves. Where a tool's contract is genuinely narrower
+than a happy path, the `why` says which arm this is and why the others are not
+reachable on a fresh graph (see `ARM_GAPS` in `tests/test_13036_capstone_v2.py`).
+"""
+
+CASES = [
+    {
+        "tool": "tortoise_approve_merge",
+        "args": {"candidate_id": "@claim@", "action": "reject"},
+        "expect": {"error": "Point '@claim@' is not a dedup/temporal candidate"},
+        "why": "a non-candidate must be REFUSED by name — the success arm needs an ambiguity pair the seed cannot mint (ARM_GAPS).",
+    },
+    {
+        "tool": "tortoise_poll_events",
+        "args": {"limit": 3},
+        "expect": {"events.0.seq": 1, "events.0.type": "PointAdded", "events.#": 3},
+        "why": "the stream starts at the seed's first write AND honours `limit=3` — a log that ignored the bound would answer more.",
+    },
+    {
+        "tool": "tortoise_graph_set_recording",
+        "args": {"recording": True},
+        "expect": {"recording": True},
+        "why": "the override is accepted and ROUND-TRIPPED through the graph handler: a real `graph_id` is resolved before the write (an unknown one 404s), and the value answered is the one sent. ⛔ LIMIT: the answer RESTATES the request (`hosted_api._apply_graph_recording_override` returns `{graph_id, recording: body.recording}`), so it does not prove the override was PERSISTED — re-reading it is a second call this one-line table does not chain, and the persisted value is not read back here.",
+    },
+    {
+        "tool": "tortoise_get_entity",
+        "args": {"id": "@claim@"},
+        "expect": {"id": "@claim@", "content": "The capstone V2 lane proves payloads, not statuses."},
+        "why": "the seeded claim comes back BY IDENTITY with the CONTENT it was written with — not the id we asked for restated.",
+    },
+    {
+        "tool": "tortoise_create_entity",
+        "args": {
+            "type": "point",
+            "name": "A surface-eval point",
+            "props": {"statement": "The surface eval wrote this statement."},
+        },
+        "expect": {
+            "node.statement": "The surface eval wrote this statement.",
+            "identity.outcome": "minted",
+        },
+        "why": "the write path applies the props it was handed, not a default or an empty node. ⛔ LIMIT — BOTH halves are derivable from the request (`node.statement` is `props.statement`, `identity.outcome` is the constant `minted`), so a handler that minted nothing and echoed passes this line (MEASURED with a request-shaped stub); the created node is not read back here, and V2 owns the write.",
+    },
+    {
+        "tool": "tortoise_delete_knowledge",
+        "args": {"id": "@claim2@"},
+        "expect": {"found": True, "deleted": False, "edges_removed": 2},
+        "why": "the first call is a PREVIEW that FINDS the node and reports the 2 edges it would take with it. LIMIT: non-destruction is not re-read here — one line cannot chain a read-back, and `deleted` is the tool's own claim (V2 reads the node back instead).",
+    },
+    {
+        "tool": "tortoise_get_historical_knowledge",
+        "args": {"point_id": "@calibrated@", "at_date": "2030-01-01"},
+        "expect": {"status": "found", "valid_point.content": "A calibrated seeded claim for the confidence arm."},
+        "why": "a live point resolves to ITSELF as the valid point at a future date, through the chain walk.",
+    },
+    {
+        "tool": "tortoise_link_entities",
+        "args": {"relation": "IMPL", "from_id": "@claim@", "to_id": "@object@"},
+        "expect": {"created": True, "direct_edge": "IMPL", "from": "@claim@", "to": "@object@"},
+        "why": "`created` is this writer's real creation flag (a re-link answers false), so the edge was made between the endpoints asked for. ⛔ LIMIT — `direct_edge`/`from`/`to` are the request restated and `created: True` is a constant a stub can answer, so this line grades the door's reply shape and NOT the write (MEASURED with a request-shaped stub); the reply's endpoint fields have no get lane to be read back from, and V2 owns the edge.",
+    },
+    {
+        "tool": "tortoise_graph_overview",
+        "args": {"section": "structure_check"},
+        "expect": {"0.type": "orphan_use_case", "0.id": "@use_case@"},
+        "why": "the chain validator reports the seeded orphan by RULE — an empty list would mean it never ran.",
+    },
+    {
+        "tool": "tortoise_search_knowledge",
+        "args": {"query": "The capstone retrieval window ships in Q3.", "mode": "hybrid"},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.point_kind": "decision"},
+        "why": "the best hit is the seeded decision the query restates — VERBATIM, so the lexical and vector legs agree and the top-1 cannot flip per box (`#13886` r8). ⛔ The echo objection is answered by the SECOND assertion, not by the wording: an echo of the query has no `point_kind`, so it cannot satisfy `0.point_kind='decision'`; a paraphrase here would buy nothing and would put the top-1 at the mercy of how the two legs fuse on a box that carries an embedding model.",
+    },
+    {
+        "tool": "tortoise_list_knowledge",
+        "args": {"kind": "source"},
+        "expect": {"0.url": "@source@", "0.sourceKind": "web"},
+        "why": "the source collection returns the seeded source with its kind — the query kept its WHERE.",
+    },
+    {
+        "tool": "tortoise_check_confidence",
+        "args": {"topic": "@topic@"},
+        "expect": {"0.content": "The capstone retrieval window ships in Q3.", "0.pointKind": "decision"},
+        "why": "a topic resolves as an ENTITY and walks `aboutObject` to the seeded decision.",
+    },
+    {
+        "tool": "tortoise_explore_connections",
+        "args": {"node_id": "@claim@", "hops": 1},
+        "expect": {"entity.id": "@claim@", "connected.operators.0.op_type": "IMPL"},
+        "why": "the BFS starts at the requested node and walks the seeded IMPL operator off it.",
+    },
+    {
+        "tool": "tortoise_review_link_candidates",
+        "args": {"kind": "connections"},
+        "expect": {"add.#": 1, "add.0.similarity": 1.0, "prune": []},
+        "why": "the engineered unconnected pair is proposed at full similarity; the connected pair is skipped (`prune` empty).",
+    },
+    {
+        "tool": "tortoise_update_knowledge",
+        "args": {"id": "@claim@", "props": {"statement": "The surface eval rewrote this statement."}},
+        "expect": {"statement": "The surface eval rewrote this statement.",
+                   "content": "The capstone V2 lane proves payloads, not statuses."},
+        "why": "the revise verb applies the new field and answers with the node it changed, whose OTHER field (the seeded `content`) is what it was before the call. ⛔ LIMIT — a handler that read the node and merged the props without writing passes this (MEASURED with a read-only stub), so the line grades the answer's composition, not the persistence; V2's `test_update_knowledge_lands_and_is_read_back` grades the write.",
+    },
+    {
+        "tool": "tortoise_supersede_knowledge",
+        "args": {"old_id": "@claim2@", "new_id": "@review_pair.0@"},
+        "expect": {"invalidated": True, "corrected_by": "@review_pair.0@", "edges_transferred": 1},
+        "why": "the reply names the successor it corrected to, and `edges_transferred: 1` is the PRIMARY edge count, not the node's edge count: both of this seeded node's edges move (`delete_knowledge`'s preview on the same id reports `edges_removed: 2`) but the `IMPL` is counted and the `INPUT` mirror rides along uncounted — `sdk.py`'s own docstring says so (`edges_transferred` counts the PRIMARY edges (operator/direct/structural); the INPUT mirrors ride along uncounted). LIMIT: the `superseded` status is the tool's own claim — not re-read here (V2's family arm reads it back).",
+    },
+    {
+        "tool": "tortoise_adjust_relationship",
+        "args": {"id": "@operator@", "reason": "surface eval", "strength": 0.25},
+        "expect": {"content": "[MITIGATION] surface eval", "mitigation_strength": 0.25,
+                   "pointKind": "statement", "baseline_set": True,
+                   "baseline_source": "system-default"},
+        "why": "the mitigation arm files a MITIGATION node carrying the stated reason and strength — and the answer carries the EP BASELINE the write froze (`baseline_set: True`, `baseline_source: 'system-default'`), which are the graph's own values, not the request's; `content`/`mitigation_strength`/`pointKind` alone are request-shaped and a stub can answer them. LIMIT: the mitigation node is not read back here; V2's `test_adjust_relationship_requires_reason_then_writes_a_mitigation` grades the write.",
+    },
+    {
+        "tool": "tortoise_refresh_confidence",
+        "args": {"scope": "dirty"},
+        "expect": {"error.code": -32004},
+        "why": "the refresh family is served by the hosted REST / stdio lane — the tenant door must REFUSE it, not answer.",
+    },
+    {
+        "tool": "tortoise_write_question",
+        "args": {"options": ["JSON", "YAML"], "evidence": ["JSON is already parsed here"], "choice": 0},
+        "expect": {"option_ids.#": 2, "evidence_ids.#": 1},
+        "why": "one option Point per option and one per evidence statement. ⛔ LIMIT — these are the REQUEST's own counts (`len(options)`, `len(evidence)`), so a handler that minted nothing and counted the arguments satisfies them (MEASURED with a request-shaped stub). The answer also carries `decision_id` and minted `option_ids`, but a minted id is not a value that can be stated ahead of the call — the LIMIT is real, not a wording choice — and one line cannot chain the read-back that would resolve it, so V2 owns the write.",
+    },
+    {
+        "tool": "tortoise_record_decision",
+        "args": {
+            "approver_id": "@subject@",
+            "artifact_id": "@object@",
+            "point_ids": ["@claim@", "@claim2@"],
+            "decision_content": "The surface eval approved this.",
+        },
+        "expect": {"confidence_delta.@claim@": None, "confidence_delta.@claim2@": None},
+        "why": "every covered claim is keyed in the answer BY ITS OWN ID — the two keys are the ids the request named, so a reply that keyed by position, by count, or by one shared key reds here. (The values are `None` because neither seeded point is calibrated, which is why the KEYS are what this line asserts, not the values.) ⛔ LIMIT — a stub that answers `{id: None}` for each requested id also passes, so the fan-out is graded but the WRITE is not; V2's family arm is where the decision is read back.",
+    },
+    {
+        "tool": "tortoise_manage_sources",
+        "args": {"action": "list"},
+        "expect": {"sources.github_issues.enabled": True, "sources.agent_sessions.scope": "source"},
+        "why": "the configured source set comes back as a non-empty three-row envelope, not an empty one. ⛔ LIMIT — stated because this is the one line in the table whose assertions are both weak: `scope` is a literal the handler emits unconditionally (`mcp_server.py:9853/9860/9865`) and `enabled` falls back to `default=True` when the projection carries no intent flag (`_flag_on`), so neither can distinguish \"read on\" from \"defaulted\". What this line proves is that `_sources_view` ran and the projection was not `_UNAVAILABLE`; the enable/disable WRITE and its read-back are V2's arm (`test_manage_sources_disable_arm_lands_and_is_read_back`).",
+    },
+    {
+        "tool": "tortoise_register_source",
+        "args": {"url": "https://surface-eval.test/a", "sourceKind": "web"},
+        "expect": {"id": "https://surface-eval.test/a", "version": 1, "urlAliases.#": 1},
+        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint — and the answer is a SERVER-SHAPED source record: `version` and `urlAliases` are fields the write produces, so the bare echo this line used to accept (the request's own `id`/`url`/`sourceKind`, MEASURED green) now reds. ⛔ what that does NOT prove: `version` is `coalesce(s.version, 1)` on a first write and `urlAliases` is `[url]`, so a stub that also fabricates those two passes; the registration itself is not read back here — V2 owns the write.",
+    },
+    {
+        "tool": "tortoise_manage_source_trust",
+        "args": {"url": "@source@", "tier": "T1"},
+        "expect": {"url": "@source@", "credibilityTier": "T1", "sourceKind": "web"},
+        "why": "the tier is set on the source named by url AND the answer carries the node's OWN `sourceKind`, read from the graph (`sdk._set_source_tier` queries `MATCH (s:Source {url}) RETURN s.sourceKind` before writing), so `web` is a value the REQUEST cannot supply — an echo of the argument would have to omit it. LIMIT: the stored tier is not re-read by a second call here; V2 drives the round trip where it exists.",
+    },
+    {
+        "tool": "tortoise_index_sources_from_directory",
+        "args": {"directory": "/tmp"},
+        "expect": {"error.code": -32004},
+        "why": "a HOST filesystem walk is excluded from the tenant door by design — the refusal IS the contract.",
+    },
+    {
+        "tool": "tortoise_mine_knowledge_from_session",
+        "args": {"items": [{"wing": "surface", "room": "eval", "content": "A mined surface-eval fact."}]},
+        "expect": {"filed": 1, "duplicates": 0},
+        "why": "the item is filed ONCE — a re-send reporting a duplicate is the only other correct answer. ⛔ LIMIT — `filed` is the request's own item count and `duplicates: 0` is the constant an echo answers, so this line proves the door dispatched and nothing about the write (MEASURED with a request-shaped stub). The discriminating arm is the SECOND call to the same item (`filed: 0, duplicates: 1`), which a one-line-per-tool table cannot chain; V2 owns the write.",
+    },
+    {
+        "tool": "tortoise_mine_knowledge_from_directory",
+        "args": {"directory": "/tmp"},
+        "expect": {"error.code": -32004},
+        "why": "same HOST filesystem walk as indexing — the tenant door refuses it, and the refusal is asserted by code.",
+    },
+    {
+        "tool": "tortoise_check_connection",
+        "args": {},
+        "expect": {"connected": True, "graph.namespace": "@org@"},
+        "why": "the credential resolves to the tenant graph the fixture provisioned — the namespace, not just `connected`.",
+    },
+]

@@ -965,6 +965,130 @@ def _t_floor(art, header):
     return rows
 
 
+def _price_usd() -> dict[str, float]:
+    """Each windowed tier's monthly price, read from the price artifact of record.
+
+    ⛔ Never a constant here: `product/pricing.json` is the owner's (`#11758`), and
+    a price copied into this test would let the record's USD figures drift from the
+    number the product actually charges while every other pin stayed green.
+    """
+    tiers = json.loads(PRICING.read_text())["tiers"]
+    return {tier: tiers[tier]["price_usd_monthly"] for tier in TIERS}
+
+
+def _window_mb(art, tier: str) -> float:
+    """A tier's shipped window, from the artifact (which reads `pricing.json`)."""
+    return art["windows"]["mb"][tier]
+
+
+def _marginal_at_window(art, key: str, size_mb: int, window_mb: float) -> dict | None:
+    """The artifact's marginal row whose coverage interval CONTAINS `W/S`.
+
+    A marginal is only defined BETWEEN two grid points, so a window is read against
+    the interval it lands in — never against the nearest endpoint, which is how a
+    mid-interval slope gets mistaken for a local derivative. `None` where the
+    window fully covers the tenant: past `F = 1` the curve's domain has ended and
+    the marginal is zero by construction rather than small.
+    """
+    coverage = min(1.0, window_mb / size_mb)
+    if coverage >= 1.0:
+        return None
+    for row in art["labels"][key]["marginal"][str(size_mb)]:
+        if row["from_coverage"] <= coverage <= row["to_coverage"]:
+            return row
+    raise AssertionError(
+        f"{key}/{size_mb} MB: coverage {coverage:.4f} falls in no marginal interval")
+
+
+def _marginal_table(key: str):
+    """§11 — pp of fault-in rate removed by the next MB, at each shipped window.
+
+    Read down a column to see the marginal fall as the window grows; read across the
+    `S` rows at one tier to see how little the TENANT moves it. Both are claims, so
+    both are recomputed here rather than typed.
+    """
+    def build(art, header):
+        rows = []
+        for size in (150, 300, 600, 1200):
+            cells = []
+            for tier in TIERS:
+                row = _marginal_at_window(art, key, size, _window_mb(art, tier))
+                cells.append("0 (fully resident)" if row is None else
+                             f"{_num(row['pp_per_mb'], 3)} "
+                             f"({row['from_coverage']:g}→{row['to_coverage']:g})")
+            rows.append((f"{size} MB", cells))
+        return rows
+    return build
+
+
+#: The tenant size each tier's marginal is read at, so all THREE sit near the
+#: coverage their window actually uses (≈0.5) and are therefore comparable. Team's
+#: 615 MB covers every smaller tenant outright, so its marginal exists only above
+#: 615 MB — which is why it is read at 1200 and not at 150.
+_MARGINAL_SIZE = {"solo": 150, "pro": 150, "team": 1200}
+
+
+def _t_price_marginal(art, header):
+    """§12 — pp removed per USD of *allowance*, at the margin.
+
+    `pp/MB ÷ USD/MB`. The numerator is measured (the artifact's marginal); the
+    denominator is read from the price artifact. Their ratio is the only form in
+    which "the relationship between miss rate and tier price" is a measurement,
+    and it is stated as a RATIO: ⛔ it sets no price.
+    """
+    price = _price_usd()
+    rows = []
+    for key, name in (("object", "`:Object`"), ("point", "`:Point`")):
+        cells = []
+        for tier in TIERS:
+            window = _window_mb(art, tier)
+            row = _marginal_at_window(art, key, _MARGINAL_SIZE[tier], window)
+            assert row is not None, f"{key}/{tier}: no marginal — the read size is wrong"
+            cells.append(_num(row["pp_per_mb"] / (price[tier] / window), 2))
+        rows.append((name, cells))
+    return rows
+
+
+def _t_price(art, header):
+    """§12 — what each tier's monthly price holds at the 10 % bar.
+
+    The covered-tenant column is the measured `largest_tenant_mb`; the per-USD
+    column divides it by the tier's own price. If those ratios were NOT flat, a
+    bigger tier would be a better miss-rate deal per dollar — which is the one thing
+    this table exists to answer from measurement instead of assumption.
+    """
+    price = _price_usd()
+    rows = []
+    for tier in TIERS:
+        window = _window_mb(art, tier)
+        held = {key: art["labels"][key]["largest_tenant_mb"]["per_window"]["0.10"][tier]
+                for key in ("object", "point")}
+        rows.append((tier, [
+            _num(price[tier], 0), _num(window, 0), _num(price[tier] / window, 4),
+            f"{_num(held['object'], 0)} MB", _num(held["object"] / price[tier], 2),
+            f"{_num(held['point'], 0)} MB", _num(held["point"] / price[tier], 2),
+        ]))
+    return rows
+
+
+def _t_flatten_size(art, header):
+    """§11 — the MB at which the declared 0.1 pp/MB criterion is crossed, per S.
+
+    The one table whose criterion is `S`-dependent by construction, which is why the
+    record publishes the coverage caveat beside it. Recomputed from
+    `flattening.per_tenant_size`, so a row cannot be transposed between labels.
+    """
+    sizes = [int(cell.replace(" MB", "")) for cell in header[1:]]
+    rows = []
+    for key, name in (("point", "`:Point` flattens by"), ("object", "`:Object` flattens by")):
+        cells = []
+        for size in sizes:
+            row = art["labels"][key]["flattening"]["per_tenant_size"]["rows"][str(size)]
+            cells.append("not reached" if row is None else f"{_num(row['w_mb'], 0)} MB")
+        rows.append((name, cells))
+    return rows
+
+
 # name -> (header prefix, `after` marker, builder). The §4 pair shares its header,
 # so each is anchored under its own label's heading.
 _TABLES = {
@@ -978,6 +1102,11 @@ _TABLES = {
     "uniform-control": ("| coverage | `:Object` mass reads |", None, _t_control),
     "policy": ("| coverage | `:Object` usage |", None, _t_policy),
     "floor": ("| label | complete graph, mass reads |", None, _t_floor),
+    "marginal-object": ("| pp removed per MB — `:Object` |", None, _marginal_table("object")),
+    "marginal-point": ("| pp removed per MB — `:Point` |", None, _marginal_table("point")),
+    "price-per-dollar": ("| pp removed per USD of allowance |", None, _t_price_marginal),
+    "price": ("| tier | price (USD/mo) |", None, _t_price),
+    "flatten-by-size": ("| tenant graph `S` | 75 MB |", None, _t_flatten_size),
 }
 
 
@@ -1086,10 +1215,13 @@ def test_no_record_percentage_is_outside_the_artifact():
                 f"the doc and the evidence have drifted")
 
 
-# The one `pp` figure no run of this instrument's artifact can hold: §10's
-# run-to-run reproducibility band, which needs TWO re-runs to measure and is
-# recorded in prose for that reason (see §10, "Measured between two runs:").
-_CROSS_RUN_FIGURES = {"0.4"}
+#: The one `pp` figure no run of this instrument's artifact can hold: a run-to-run
+#: reproducibility band. It is EMPTY at the 2026-12-06 re-cut, because those two
+#: runs are byte-identical outside `generated_at` and `params.graph_prefix`, so
+#: the record states equality rather than a band (README §10/§13). The allowlist
+#: stays because a future cut whose arms DO move needs somewhere to name the band,
+#: and an empty set is the honest state for a cut that measured none.
+_CROSS_RUN_FIGURES: set[str] = set()
 
 
 def _provenance_cells() -> dict[str, str]:
@@ -1527,18 +1659,24 @@ def test_coverage_for_miss_reports_the_smallest_covering_grid_point():
 # ── the pins that guard the PROSE claims a cell pin cannot reach ──────────────
 
 def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
-    """The `10.4 – 12.0 pp per doubling` range is scoped to AFTER the first step.
+    """The `10.2 – 12.2 pp per doubling` range is scoped to AFTER the first step.
 
-    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `15.5` cell, so
-    reverting §0's scoping to "at every size" left every other pin green (measured: 71/71 on
+    ⛔ This pins the CLAIM, not the datum. §3's table pin already holds the `13.8` cell, so
+    reverting §3's scoping to "at every size" left every other pin green (measured: 71/71 on
     `d5bc1df8`). The claim is mechanically checkable — the artifact holds the first doubling's
     gain and it lies OUTSIDE the printed range — so a sentence that prints the range without
     excluding that step is a sentence the artifact refutes.
+
+    ⚠️ **A re-cut must RE-DERIVE `lo`/`hi`, not leave them.** They were `10.4, 12.0` until the
+    2026-12-06 re-cut moved the gains; left alone, the loop below matched no paragraph and the
+    pin went inert while `81/81` stayed green — a false PASS in the one pin written for this
+    sentence. The premise assert catches only a MOVED ARTIFACT, never a stale bound, which is
+    why the values are named in the docstring as well as the code.
     """
     art = _artifact()
     first = next(g for g in art["labels"]["object"]["flattening"]["scale_free"]["gains"]
                  if round(g["from_coverage"], 4) == 0.05 and round(g["to_coverage"], 4) == 0.1)
-    lo, hi = 10.4, 12.0
+    lo, hi = 10.2, 12.2
     assert not (lo <= first["pp_removed"] <= hi), (
         "the premise moved: the first doubling no longer sits outside the range, so this pin "
         f"has lost its subject ({first['pp_removed']} pp vs {lo}–{hi})")
@@ -1567,13 +1705,19 @@ def test_the_object_doubling_range_excludes_the_first_doubling_it_names():
 _NON_FIGURE_TABLES = {
     "| quantity | definition | what it decides |",
     "| | |",
+    # §13 is a LIST OF GAPS, not a table of the curve's figures: every cell is prose
+    # naming what could not be measured and why. There is nothing here to recompute
+    # from the artifact — the figures it quotes (entity counts, the tenant's MB) are
+    # reads of the live graph and of §17.4.2's byte model, which this artifact does
+    # not hold, and a pin over them would be a pin over prose.
+    "| what | why it could not be measured | what it would change |",
 }
 
 
 def test_every_readme_table_is_registered_in_the_cell_pins():
     """The cell-recompute census is a CENSUS, not a list that only sees itself.
 
-    `_TABLES` names ten tables and every one is recomputed cell by cell — but a table ADDED to
+    `_TABLES` names fifteen tables and every one is recomputed cell by cell — but a table ADDED to
     the record and not registered here was invisible to every pin (measured on `d5bc1df8`:
     a new table carrying two real-but-transposed artifact values left 71/71 green, because the
     `%`/`pp` membership pins accept any figure the artifact holds SOMEWHERE). So the number of

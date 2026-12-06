@@ -38,19 +38,20 @@ the corrected reading:
    ``a``/``b`` pair cite could carry is only ever checkable for one of them —
    that pair form is how ONE number came to stand for BOTH of S2.3's calls, two lines apart,
    while the README's one-symbol row was right. The
-   SYMBOL is authoritative and the line is a convenience — the three
-   FILE-NAMED cites above are resolved against the tree by the bundle's pin,
-   and EACH of the nine bare step cites is resolved by the same pin
+   SYMBOL is authoritative and the line is a convenience — the two
+   FILE-NAMED cites above were resolved against the tree by the bundle's sweep
+   (``_bundle_sweep``, also deleted 2026-12-06), the bare ``:20151`` by a
+   probe-cite pin that is deleted too, and each of the nine bare step
+   cites USED to be resolved by a pin
    (``tests/test_7949_capstone_verdict_check.py::
-   test_the_probes_line_citations_resolve_too``, which requires the cited line
-   to carry the symbol it is cited for), so a merge that moves them reds a
-   registered test instead of shipping a number that names unrelated code.
-   They need that separate leg because a bare ``:NNNN`` carries no filename, so
-   the bundle's own sweep (``_BUNDLE_CITE``) cannot see them: ``#10243`` moved
-   ``extractor_v2.py`` by +88 and every cite in the list went stale while every
-   other pin stayed green, which an earlier sentence here used to deny by
-   pointing at a README cross-pin ``#10211`` had already invalidated. No line in
-   that list is claimed to be self-detecting on its own. (No derivation head is
+   test_the_probes_line_citations_resolve_too``, which required the cited line
+   to carry the symbol it is cited for). That pin family was DELETED 2026-12-06,
+   with the rest of the line-number pins: an absolute line number is derived data,
+   so it reddens on any insertion above it and its only repair is to type a new
+   number (AGENTS.md, "Measuring the artifact is not measuring the product — delete
+   it"; the family ``#15330``/``#15350`` deleted). So the LABEL and the SYMBOL are
+   the claim, and the number beside them is a convenience that may lag `main` by a
+   few lines — nothing asserts it. (No derivation head is
    named here on purpose: the
    stamps such a sentence used to name re-staled the moment `main` moved, and a
    claim that can only re-stale is not worth keeping.) So the capstone drives
