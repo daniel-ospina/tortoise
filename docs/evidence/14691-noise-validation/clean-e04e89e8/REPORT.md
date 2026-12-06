@@ -48,16 +48,17 @@ fix) and the tenant consolidation.
 
 **No — a second reading of the same six documents still builds a second model of their claims: the entity
 layer holds (Subject +0, Object +1, no duplicate names) and the relation layer does not grow at all
-(15 → 10 edges), but the Point layer grows 162 → 299 (+137, +85%), 31 of the 63 pass-2 receipt rows re-state a
-pass-1 Point, every event-kind Point is minted twice (40 → 80), no decision is minted as a decision-kind
-entity, and two of the six orphans and the single unsupported relation are names the extractor coined rather
-than words the business used.**
+(15 → 10 edges), but the Point layer grows 162 → 299 (+137, +85%), **22 of the 54** newly minted pass-2 Points
+re-state a pass-1 Point at the 0.8 band (40.7 % — and the other **9** of the 63 rows are not new at all: they
+resolved to the existing pass-1 node and minted nothing), every event-kind Point is minted twice (40 → 80), no
+decision is minted as a decision-kind entity, and two of the six orphans and the single unsupported relation
+are names the extractor coined rather than words the business used.**
 
 ## 2. The five, as numbers
 
 | # | test | target (from the issue) | measured | verdict |
 |---|---|---|---|---|
-| **T1** | duplicate multiplication | second ingestion adds ~**0** entities, ~**0** relations | `Point 162 → 299` (**+137**, +84.6 %) · `Event 13 → 25` (+12) · `Subject 10 → 10` (**+0**) · `Object 14 → 15` (**+1**) · `Source 6 → 12` (+6, one per re-upload) · `structure 132 → 247` (+115) · `operators 30 → 52` (+22) · **relations 15 → 10 (−5)**. **31 of 63** pass-2 receipt rows restate a pass-1 Point (49.2 %); pass-2 dedup verdicts `new` **54**, `content_hash_hit` **9**, `merges` **0**. Event-kind Points **40 → 80** — exactly double. | **FAIL** |
+| **T1** | duplicate multiplication | second ingestion adds ~**0** entities, ~**0** relations | `Point 162 → 299` (**+137**, +84.6 %) · `Event 13 → 25` (+12) · `Subject 10 → 10` (**+0**) · `Object 14 → 15` (**+1**) · `Source 6 → 12` (+6, one per re-upload) · `structure 132 → 247` (+115) · `operators 30 → 52` (+22) · **relations 15 → 10 (−5)**. pass-2 dedup verdicts `new` **54**, `content_hash_hit` **9**, `rephrase_linked` **0**, `merges` **0** — **22 of the 54 `new` rows restate a pass-1 Point** (40.7 %), and the **9** `content_hash_hit` rows resolved to the existing pass-1 node and minted nothing (the score artifact's `restated_points_pass_2` reports **31 of 63** over the whole receipt-row population, which counts those 9 pre-existing nodes; see §3 mechanism 1). Event-kind Points **40 → 80** — exactly double. | **FAIL** |
 | **T2** | same fact, two wordings | **+0 entities, +1 source link** | entity delta across the doc-06 ingest = `Object 0 + Subject 0` = **0** ✅ · source rows `5 → 6` = **+1** (⛔ the point→Source *link* itself is ungraded — D7) · **goal resolution: `shared` ids = `[]`** — doc-03 emits **1** goal point, doc-06 emits **4** candidates, none reuses a doc-03 id ❌. doc-06's own ingest added `Point +26`, `Event +2`. | **FAIL** |
 | **T3** | orphan share | low, **every orphan explainable** as standalone | orphan share **6 of 24 = 25 %** — the *majority* conjunct **passes** (75 % carry a written entity→entity edge) · traceability conjunct **fails on 2 of 6**: `cold-chain below 4 degrees rule` (best **0.75**, doc-02) and `chilled-goods operation` (**0.667**, doc-02). The other four clear the 0.8 band exactly or near-exactly (`temperature log`, `cold chain`, `food safety auditor`, `the ColdPath cold-chain audit`). | **FAIL** |
 | **T4** | type collapse | decisions as the decision/event type, roles as Subjects, documents as Sources | flat distribution **non-degenerate** (`Point 299 · Event 25 · Subject 10 · Object 15 · Source 12`) ✅ · documents leg **6/6** ingested documents carry a Source, `sources_with_points` 12 ✅ · roles leg **4** Subject-layer role entities (`Sales Lead`, `Finance Director`, `Operations Lead`, `food safety auditor`) ✅ · **decision leg: `decision_entities: []`** — the artifact's `decisions_stated: 3` counts decision-worded Points (all from doc-05; the corpus has exactly **two** literal `Decision:` sentences, doc-01 and doc-05, and doc-01's landed as *"ColdPath Logistics is our chosen delivery partner"*, which the scorer's matcher does not catch), and every one lands as a `statement` Point; **no `core:decision` entity is minted**. **8** distinct kinds used. | **FAIL** |
@@ -95,10 +96,16 @@ entity delta is 0: the duplication is a T2-class defect **inside pass 1**, not T
 
 Three mechanisms, each measured in this run:
 
-1. **The dedup path runs and then writes anyway.** Of pass-2's 63 receipt rows, **54 carry `dedup: "new"`** (not
-   recognised at all) and **9 carry `content_hash_hit`** — recognised as a duplicate **and created
-   regardless**. `merges: 0`, `deletions: 0` for every document in both passes. This is an **admission-test
-   failure**, not a missing producer: the identity that would merge exists and is bypassed.
+1. **The dedup path resolves what it is handed, and mints the rest.** Of pass-2's 63 receipt rows, **54 carry
+   `dedup: "new"`** (not recognised at all) and **9 carry `content_hash_hit`** — those 9 **resolved to the
+   existing pass-1 node**: all nine carry a `point_id` already present in a pass-1 `points[]` row, and
+   `content_hash_hit` means *no duplicate point was minted* (`tortoise/dedup_classify.py`,
+   `tortoise/write_verb.py`, `tortoise/sdk.py`). So the duplicate growth is **22 of those 54 `new` rows
+   restating a pass-1 Point at the 0.8 band (40.7 %)**, not the 31 of 63 the score artifact reports over the
+   whole row population. `rephrase_linked` fires **0** times in both passes (`merges: 0`, `deletions: 0` for
+   every document), which is the mechanism: the paraphrase leg never fires, so a re-wording is minted as
+   `new`. This is an **admission-test failure** — the identity that would merge exists and the `new` rows are
+   never handed it.
 2. **The lookup that would find the prior did not run.** All **12** captures carry an `S3 identity partial`
    warning; **11 report a non-zero unchecked count** (pass-2 doc-06 carries the sibling sentence — *"part of the
    lookup did not run … but every candidate's own query ran"*, i.e. zero unchecked there). Counted per capture:
