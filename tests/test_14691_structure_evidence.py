@@ -5391,7 +5391,8 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     #     REDS on it (measured). What this arm must own is the claim in D4's own
     #     sentence — that the read's filters together cover exactly
     #     IMPL|NAND|hasPart — which is the union below, in both directions.
-    filters = _type_filters(code)
+    values_blanked = _cypher_values(code)
+    filters = _type_filters(values_blanked)
     assert filters, (
         "`get_relationships` composes no `[var:PRED|…]` type filter, so the "
         f"'only' half of D4's sentence grades nothing: {code[:160]!r}")
@@ -5402,8 +5403,8 @@ def test_D4_cannot_survive_its_witnesses_all_failing():
     # TRUE — measured: `-[r:IMPL|NAND|hasPart|dependsOn {idx: 0}]-` graded as the three
     # predicates and stayed green. Every bracket that carries a `:` must be one of the
     # parsed filters, so a spelling this parser does not know REDS instead of vanishing.
-    assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", code)) \
-        == len(_TYPE_FILTER.findall(code)), (
+    assert len(re.findall(r"\[\s*(?:[A-Za-z_]\w*\s*)?:", values_blanked)) \
+        == len(_TYPE_FILTER.findall(values_blanked)), (
             f"a type filter in `get_relationships`' query is spelled in a form "
             f"`_TYPE_FILTER` does not parse, so the 'only' half ignores it: {code[:200]!r}")
     covered = set().union(*filters)
@@ -5789,6 +5790,19 @@ def _producer_answered(reply, call=None):
                                   else {"ok": True, "reply": reply})
 
 
+def _quote_closes(text: str, start: int) -> bool:
+    """Does the quote at `start` have a matching close later in `text`?"""
+    quote, i = text[start], start + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            return True
+        i += 1
+    return False
+
+
 def _cypher_code(text: str) -> str:
     """`text` with the QUERY's own comments cut, and STRING VALUES left intact.
 
@@ -5826,7 +5840,13 @@ def _cypher_code(text: str) -> str:
             i += 1
             continue
         if ch in "'\"":
-            quote = ch
+            # ⛔ AN UNBALANCED QUOTE DOES NOT OPEN A LITERAL (#15187 review, P3). Running
+            # the quote state to EOF left every `//` after a stray apostrophe (an
+            # identifier spelled `` `it's` ``, or invalid Cypher) INSIDE the graded text,
+            # which is the one fail-OPEN direction of this scanner: a prose note could
+            # then satisfy an arm. Open a literal only when one actually CLOSES.
+            if _quote_closes(text, i):
+                quote = ch
             out.append(ch)
             i += 1
             continue
@@ -5877,6 +5897,31 @@ def _literal_text(value: ast.AST | None) -> list[str]:
     if isinstance(value, ast.JoinedStr):
         return [node.value for node in value.values
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    # ⛔ A WRAPPER EXPRESSION IS NOT AN ABSENT QUERY (#15187 review, P2). Returning
+    # `[]` for anything that is not a bare `Constant`/`JoinedStr` dropped a query
+    # composed by CONCATENATION: `template = "MATCH (x)-[w:IMPL|NAND|hasPart|dependsOn]-(y) "
+    # + template` contributed NOTHING, so the widening never reached the graded text and
+    # D4 stayed GREEN (measured: 3 passed here, and 19 in the sibling suite — no arm
+    # anywhere saw it), while the SAME text as a tuple element or as a named `_leg2`
+    # appended with `+` red it. So the wrappers that carry literal text are unwrapped:
+    # `a + b` (string concatenation), `x if c else y` (both arms), and `"".join((…))`
+    # over literal elements. A CALL to anything else is still NOT unwrapped — its
+    # arguments are a helper's, not the query's, which is the leak this gate exists to
+    # stop (`epistemic_disjunction('other')`, `_is_claim.format(a='other')`).
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        return _literal_text(value.left) + _literal_text(value.right)
+    if isinstance(value, ast.IfExp):
+        return _literal_text(value.body) + _literal_text(value.orelse)
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and value.func.attr == "join"
+            and isinstance(value.func.value, ast.Constant)
+            and isinstance(value.func.value.value, str) and not value.func.value.value):
+        chunks: list[str] = []
+        for arg in value.args:
+            elements = arg.elts if isinstance(arg, (ast.List, ast.Tuple)) else [arg]
+            for element in elements:
+                chunks += _literal_text(element)
+        return chunks
     return []
 
 
