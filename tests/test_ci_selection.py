@@ -13535,7 +13535,7 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # Measured: the six attributive probes above are now accepted, while
     # "the set is the same as `main`'s." and "the two `durations` maps are the same,
     # value by value." still read, and the live block is still accepted.
-    r"(?:\s+(?:as|to)\b|(?=[\s]*[,.;:!?]|\s*$))"
+    r"(?:\s+(?:as|to)\b|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))"
     # ⛔ AND THE BARE COPULA (#15138 round 15, P2) — the hole with a live-block proof: deleting the
     # single word `NOT` from the shipped sentence ("so the two maps are NOT identical") made the
     # header assert exactly the retracted claim, and this arm stayed GREEN, because `identical` was
@@ -13685,7 +13685,21 @@ _BARE_COPULA_RE = re.compile(
     # are in `_NEGATION_TOKEN_RE`'s family and must keep negating from INSIDE the match.
     r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
     r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
-    r"(?:identical|equal|alike|same|unchanged|untouched|byte-identical)\b", re.IGNORECASE)
+    r"(?:identical|equal|alike|unchanged|untouched|byte-identical)\b", re.IGNORECASE)
+
+#: ⛔ `same` IS READ HERE, NOT IN `_BARE_COPULA_RE` (#15141 merge review, P2):
+#: `the same <NOUN>` is ATTRIBUTIVE prose that compares nothing — "the maps are the same
+#: size as last run" — and in the copula family it was refused beside the block's delta
+#: while `identical`/`equal` are not attributive-prone that way. It needs the same
+#: comparison complement the subject-bound branch uses: `same AS/TO X`, or `same` at a
+#: clause boundary. Measured: "the maps are the same size as last run" and "the two
+#: `durations` maps are the same shape as `main`'s" are now accepted, while "the maps
+#: are the same as before" and "the two `durations` maps are the same — value by value"
+#: are still read.
+_BARE_SAME_RE = re.compile(
+    r"\b(?:is|are|was|were|remains?)\s+(?:the\s+)?"
+    r"(?!(?:hardly|barely|scarcely|rarely|seldom)\b)(?:\w+ly\s+)?"
+    r"same\b(?:\s+(?:as|to)\b|(?=[\s]*[,.;:!?\u2014\u2013]|\s*$))", re.IGNORECASE)
 #: ⛔ THE DELTA NOUN, gated on its SUBJECT (#15138 round 19, measured): "the `durations` delta
 #: against `main` is zero" is a zero-delta claim, but the live block also says "the delta against
 #: `main` is EMPTY" about ONE row's gift — TRUE prose — so this family is not in the flat regex; the
@@ -13771,6 +13785,10 @@ def _zero_delta_claim(text: str):
     for copula in _BARE_COPULA_RE.finditer(text):
         if _GRAPH_SUBJECT_RE.search(_subject_before(text, copula.start())):
             candidates.append((copula, False))
+    # ⛔ `same` carries its own comparison-complement test (#15141 merge review, P2).
+    for same in _BARE_SAME_RE.finditer(text):
+        if _GRAPH_SUBJECT_RE.search(_subject_before(text, same.start())):
+            candidates.append((same, False))
     # …and the verb forms are followed by their subject ("leaves the SELECTOR untouched"), so both
     # sides are read — the round-17 retracted sentence is exactly this shape.
     for verb in _BARE_VERB_RE.finditer(text):
@@ -14248,6 +14266,68 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
             "this block does not make, and a guard that reds on true prose pushes the repair onto "
             "the wrong sentence")
+
+
+def test_the_copula_reader_reads_claims_and_accepts_attributive_prose():
+    """Pins BOTH directions of the subject-bound `same` reader (#15141 merge review, P2).
+
+    ⛔ NEITHER DIRECTION WAS PINNED, and that was measured: deleting the complement guard
+    changed nothing across all 515 tests, so the narrowing could silently regress into the
+    round-1 false BLOCK (ordinary prose refused, and the refusal tells the lane to delete a
+    TRUE sentence), and the widening could silently regress into a no-op. Each shape below
+    runs through the real arm with the live block's delta spelling beside it.
+
+    The attributive group is the one the guard exists for: `the same <NOUN>` compares
+    nothing, and the block's own register is attributive ("the same defect", "the same
+    rule"). It is pinned with GRAPH subjects too, because `_BARE_COPULA_RE` read `same`
+    without a complement from that side and refused them — the same mechanism, one family
+    over.
+    """
+    tail = " The pool gains TWO rows.\nfast_shards: 11\n"
+    reads = (
+        "the set is the same.",
+        "the set is the same as `main`'s.",
+        "the registry is the same as `main`'s.",
+        "the numbers are the same.",
+        "the counts are the same.",
+        "the totals are the same.",
+        "the layouts are the same.",
+        "the two `durations` maps are the same, value by value.",
+        "the two `durations` maps are the same — value by value.",
+        "fast_pool is the same as `main`'s.",
+        "`fast_pool` is the same as `main`'s.",
+        "every file in fast_pool is the same as `main`'s.",
+        # the copula family must read `same` too, not only the subject-bound branch
+        "the maps are the same as before.",
+    )
+    accepts = (
+        # pronoun-only: the declared residual
+        "the two are the same.",
+        # the block's own true prose
+        "That is the same rot in the other direction.",
+        "which is false and is the same possessive `x` exists to grade",
+        # ATTRIBUTIVE — `the same <NOUN>` compares nothing
+        "the set is the same size as last run.",
+        "the counts are the same width.",
+        "the totals are the same colour as before.",
+        "the layouts are the same shape.",
+        "the values are the same sign.",
+        "the registry is the same format as the manifest.",
+        # …and the same attributive shape on GRAPH subjects, which `_BARE_COPULA_RE` refused
+        "the maps are the same size as last run.",
+        "the two `durations` maps are the same shape as `main`'s.",
+        "the `durations` rows are the same width as `main`'s.",
+    )
+    for sentence in reads:
+        assert _zero_delta_contradiction(
+            _emission_block_header(sentence + tail)) is not None, (
+            f"the arm is BLIND to a zero-delta claim it used to read: {sentence!r} — a"
+            " narrowing that loses coverage is the no-op gate this arm is named for")
+    for sentence in accepts:
+        assert _zero_delta_contradiction(
+            _emission_block_header(sentence + tail)) is None, (
+            f"the arm REFUSES prose that asserts no zero delta: {sentence!r} — a guard that"
+            " reds on true prose pushes the repair onto the wrong sentence")
 
 
 def test_every_sentence_the_block_records_as_RETRACTED_is_refused():
