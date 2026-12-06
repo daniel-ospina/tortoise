@@ -246,7 +246,7 @@ STEPS = ("S0", "S1", "S2.1", "S2.2", "S2.3", "S3", "S5", "S6")
 
 #: The node classes the pre-registration's E3 denominator names: ``Point`` (the anchor sits on the
 #: node, #5038) plus the LINK-anchored classes the writer itself names —
-#: ``_DERIVATION_REFERENCES_LABELS`` (``Event``, ``Document``; ``edges.py:843``).
+#: ``_DERIVATION_REFERENCES_LABELS`` (``Event``, ``Document``; ``edges.py:879``).
 #: ⛔ DERIVED, not hardcoded (#9736). This constant used to read ``("Point", "Object", "Event")``
 #: with the comment "not a choice this probe makes" — and that WAS a choice: ``:Object`` mention
 #: links carry no ``sourceVersion`` BY DESIGN (#5199 option A — ``Object`` is deliberately ABSENT
@@ -276,7 +276,7 @@ ANCHOR_OUT = ("extractedFrom",)
 
 #: The relationship type that points AT a derived node: ``(Source)-[:references]
 #: ->(Event|Document)``, written by ``_EdgeHandlers.link_source_to_event``
-#: (``tortoise/projection/edges.py:3058-3083``, ``MERGE (s)-[r:references]->(e)
+#: (``tortoise/projection/edges.py:3101-3126``, ``MERGE (s)-[r:references]->(e)
 #: ON CREATE SET r.sourceVersion = s.contentHash``) and reached from the capture
 #: path at ``tortoise/sdk.py:22845`` (``proj.link_source_to_event(source_key,
 #: event_id)`` — ``(Source)-[:references]->(sessionCaptured Event)``). The anchor
@@ -293,13 +293,13 @@ E3_RULE = (
     "interchangeable: extractedFrom points FROM the derived node at its source "
     "((Point)-[:extractedFrom]->(GraphEvent|Event)), while references points AT "
     "the derived node ((Source)-[:references]->(Event|Document) — "
-    "tortoise/projection/edges.py:3058-3083 link_source_to_event, reached from "
+    "tortoise/projection/edges.py:3101-3126 link_source_to_event, reached from "
     f"the capture path at {LINK_SOURCE_CITE} "
     "(proj.link_source_to_event(source_key, event_id))). The anchor is a "
     "property of the "
-    "DERIVATION LINK (tortoise/projection/edges.py:870-878 "
+    "DERIVATION LINK (tortoise/projection/edges.py:906-914 "
     "_anchor_on_create/_DERIVATION_ANCHOR_SET), and the references target labels "
-    "are _DERIVATION_REFERENCES_LABELS (edges.py:843: Event, Document). A "
+    "are _DERIVATION_REFERENCES_LABELS (edges.py:879: Event, Document). A "
     "Source->Object link is identity/mention and carries none BY DESIGN (owner "
     "option A, #5199; #9736)"
 )

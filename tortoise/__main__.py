@@ -17891,7 +17891,7 @@ def _cmd_decide(args) -> int:
     ⚠️ WHAT THIS DOOR DOES NOT WRITE (#15147 review P3-5). Both doors share
     `decide_wiring.create_decision_nodes` — the NODE shapes cannot drift — but
     they do not produce the same MODEL: `graph-scripts/decide.py` also writes the
-    decision `:Event` and the option menu (`aboutObject` edges), and this verb
+    decision `:Event` and the option menu (`consideredIn` edges), and this verb
     writes neither. It is a ranking verb over the graph's committed belief, so
     `tortoise decide` alone leaves no decision record and no menu. Use
     `graph-scripts/decide.py` (or the served Decide skill's flow) when the run
