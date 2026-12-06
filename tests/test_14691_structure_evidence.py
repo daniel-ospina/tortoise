@@ -5778,8 +5778,8 @@ def test_a_door_finding_PROSE_claim_is_derived_not_merely_cited():
     internals across two test files. BOTH of this file's D6 citation pins are gone
     in this pass — this arm, and the `"ownedBy" in owned_lines` arm in
     `test_every_DOOR_finding_citation_names_CODE_it_can_actually_be_about`, which
-    passed only because `ownedBy` survives in the cited method's DOCSTRING while
-    the quoted read sits 6 lines outside the range. D6's real claims are the
+    passed only because `ownedBy` survives in the cited method's DOCSTRING (and a
+    body comment) while the quoted read sits 6 lines outside the range. D6's real claims are the
     derived ones (`owners_asked` / `rows_returned`, in that same sibling function)
     and they are untouched; a citation's line numbers are not a property of the
     product.
