@@ -896,15 +896,24 @@ class _FakeResult:
 
 
 class _FakeClient:
-    """The two calls `probe()` makes, and the record of what it was asked."""
+    """The two calls `probe()` makes, and the record of what it was asked.
+
+    ⛔ `refuse_with` produces the shape a tool-level refusal ACTUALLY has:
+    `raise_on_error=False` makes fastmcp return an `is_error=True` RESULT with the
+    message in `content[0].text` (`fastmcp/client/mixins/tools.py`: ``if
+    result.is_error and raise_on_error: raise ToolError(...)``). The first cut of
+    this fake RAISED instead, which tested a branch production cannot take for a
+    tool-level refusal and hid the real defect (review finding #1).
+    """
 
     def __init__(self, *, stamp=None, meta_stamp=None, raise_on_call=None,
-                 payload_only=False):
+                 payload_only=False, refuse_with=None):
         self.calls: list[tuple[str, dict]] = []
         self._stamp = stamp
         self._meta_stamp = meta_stamp
         self._raise = raise_on_call
         self._payload_only = payload_only
+        self._refuse_with = refuse_with
 
     async def __aenter__(self):
         return self
@@ -923,6 +932,11 @@ class _FakeClient:
             "verdict has to be able to say 'not measured' and why")
         if self._raise is not None:
             raise self._raise
+        if self._refuse_with is not None:
+            refused = _FakeResult(meta={}, structured=None, is_error=True)
+            refused.content = [types.SimpleNamespace(
+                type="text", text=self._refuse_with)]
+            return refused
         if self._payload_only:
             return _FakeResult(structured={"server_code": self._stamp})
         return _FakeResult(meta=({"tortoise": {"server_code": self._meta_stamp}}
@@ -984,25 +998,53 @@ def test_mcp_status_reads_the_payload_channel_when_meta_is_absent(_probe_client)
 def test_mcp_status_never_greens_a_stamp_it_could_not_read(_probe_client):
     """⛔ THE FAIL-OPEN THIS TEST EXISTS TO PREVENT: "could not ask" is not "fresh".
 
-    `tortoise_health` is `admin` risk, so a scoped read-only key is refused. The
-    verdict must then say NOT MEASURED — naming a fixable remedy — instead of
-    leaving a green that a reader would take as "serving the repo".
+    A tool-level refusal arrives as an `is_error` RESULT, not an exception, so the
+    reason must be built from the server's OWN message — otherwise every real
+    refusal reads as "the server predates the measurement", which is a false
+    explanation that leaves the operator nothing to act on (review finding #1).
+
+    The remedy names `graphs:read`, not `graphs:write`: `tortoise_health` is
+    `risk="read"` in the registry (`writes=False`), so a read-only key can read
+    this stamp — telling an operator to over-provision would be an actionable and
+    wrong third part (review finding #2).
     """
     from tortoise import mcp_selfcheck
 
-    _probe_client(_FakeClient(raise_on_call=RuntimeError("AuthorizationError")))
+    refusal = "Key lacks a graph data scope (graphs:read) for tool tortoise_health."
+    _probe_client(_FakeClient(refuse_with=refusal))
 
     verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
 
     assert verdict.status == mcp_selfcheck.OK
     assert verdict.server_code is None
-    assert verdict.server_code_reason, "an unmeasured stamp must say why"
-    assert "graphs:write" in verdict.server_code_reason, (
-        "the reason must carry the FIXABLE third part (#10183): "
+    assert refusal in verdict.server_code_reason, (
+        "the reason must carry the SERVER's own message, not a guess: "
         + verdict.server_code_reason)
+    assert "graphs:read" in verdict.server_code_reason
+    assert "graphs:write" not in verdict.server_code_reason, (
+        "health is `read` risk — over-provisioning is not the fix")
     line = verdict.line()
     assert "NOT measured" in line, line
     assert "STALE" not in line
+
+
+def test_a_transport_failure_while_reading_the_stamp_is_not_measured(_probe_client):
+    """The other arm: the call itself fails (transport), which DOES raise.
+
+    Kept separate from the refusal test above because the two arrive by different
+    mechanisms and the first cut conflated them — one branch can only be reached by
+    a raise, the other only by a result.
+    """
+    from tortoise import mcp_selfcheck
+
+    _probe_client(_FakeClient(raise_on_call=RuntimeError("connection lost")))
+
+    verdict = mcp_selfcheck.probe(url="http://127.0.0.1:9/mcp", token="tt_x")
+
+    assert verdict.ok is True, "a stamp failure must not fail the probe"
+    assert verdict.server_code is None
+    assert "connection lost" in verdict.server_code_reason
+    assert "NOT measured" in verdict.line()
 
 
 def test_mcp_status_says_not_measured_when_the_server_has_no_stamp(_probe_client):
@@ -1046,3 +1088,58 @@ def test_the_json_surface_carries_the_stamp_and_its_reason(monkeypatch, capsys):
     payload = _json.loads(capsys.readouterr().out)
     assert payload["server_code"] is None
     assert "graphs:write" in payload["server_code_reason"]
+
+
+def test_a_shapeless_stamp_is_unmeasured_never_fresh():
+    """⛔ THE GREEN WITH NO CLAUSE AT ALL (review finding #3).
+
+    `_stamp_from_payload` serves servers of UNKNOWN shape — that is the whole
+    reason it has three branches — and one of them accepted a bare dict, so
+    ``{"result": {"server_code": {}}}`` became ``server_code={}``. `line()` then
+    found no `stale` key and no `None`, so it printed a PLAIN GREEN: on the wire a
+    fresh server and a shapeless payload were indistinguishable. Every branch now
+    applies the same test (a dict carrying `stale`), and `_server_code_fields`
+    re-checks it, so a shape nobody can read is UNMEASURED — with a reason.
+    """
+    from tortoise import mcp_selfcheck
+
+    for payload in ({"result": {"server_code": {}}},
+                    {"result": {"server_code": {"tracked": 3}}},
+                    {"server_code": {}},
+                    {}):
+        assert mcp_selfcheck._stamp_from_payload(payload) is None, payload
+        fields = mcp_selfcheck._server_code_fields(payload.get("server_code"))
+        assert fields["server_code"] is None, payload
+        assert fields["server_code_reason"], payload
+        verdict = mcp_selfcheck.Verdict(
+            status=mcp_selfcheck.OK, detail="live call succeeded", **fields)
+        assert "NOT measured" in verdict.line(), payload
+
+
+def test_the_stamp_does_not_rebuild_or_re_serialize_the_payload(served_tool):
+    """The stamp must MUTATE the envelope, not reconstruct it (review finding #4).
+
+    `ToolResult(...)` re-serializes `structured_content` through pydantic — measured
+    **2.0 ms** per dispatch on a 270 KB payload (vs **0.007 ms** for `model_copy`),
+    on the event loop, for every successful call — and it rebuilds as the BASE
+    class, silently dropping a subclass such as SEP-2322's
+    `InputRequiredToolResult`. Object IDENTITY is the assertion because it is the
+    property that distinguishes the two implementations: a rebuild cannot preserve
+    it.
+    """
+    import asyncio
+
+    async def _drive():
+        return await served_tool.mcp.call_tool("probe_9494", {"note": "hi"})
+
+    result = asyncio.run(_drive())
+    before = result.structured_content
+    stamped = served_tool._disclose_server_code(result)
+
+    assert stamped.structured_content is before, (
+        "the payload object was rebuilt — see the model_copy note in "
+        "`_disclose_server_code`")
+    assert type(stamped) is type(result)
+    assert _server_code_of(stamped) is not None
+    # and the untampered value still round-trips
+    assert stamped.structured_content == {"id": "pt_1", "note": "hi"}

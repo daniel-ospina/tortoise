@@ -2990,6 +2990,20 @@ def _disclose_server_code(result: Any) -> Any:
     ``check()`` is measured on EVERY successful dispatch (~0.55 ms for 80 tracked
     modules, measured on this tree). That cost is paid to stat files, not to read
     them: digests are computed only for a mismatched stat.
+
+    ⛔ ``model_copy`` AND NOT ``ToolResult(...)`` — the construction call REBUILDS the
+    payload through pydantic, which is both a cost and a hazard (review finding,
+    both reproduced before fixing):
+
+    * cost — on a 270 KB ``structured_content`` the rebuild measured **2.0 ms** per
+      dispatch, on the event loop, versus **0.007 ms** for ``model_copy``. #10084
+      gets away with the rebuild because it stamps WRITES only; this one rides
+      EVERY successful call, so the difference is a per-call tax on the whole
+      surface rather than on one tool class.
+    * hazard — rebuilding as the base class drops a subclass:
+      ``InputRequiredToolResult`` (SEP-2322 ``input_required``) would silently become
+      a plain ``ToolResult``. ``model_copy`` preserves the class and the
+      ``structured_content`` object identity.
     """
     if not isinstance(result, ToolResult) or getattr(result, "is_error", False):
         return result
@@ -3004,12 +3018,12 @@ def _disclose_server_code(result: Any) -> Any:
         **(tortoise_meta if isinstance(tortoise_meta, dict) else {}),
         _SERVER_CODE_META_KEY: stamp,
     }
-    return ToolResult(
-        content=getattr(result, "content", None),
-        structured_content=getattr(result, "structured_content", None),
-        meta=meta,
-        is_error=False,
-    )
+    try:
+        return result.model_copy(update={"meta": meta})
+    except Exception:  # a result shape we cannot copy: omit the stamp, never fail
+        _log.debug("could not stamp server_code onto %r", type(result).__name__,
+                   exc_info=True)
+        return result
 
 
 def _disclose_graph_resolution(result: Any, name: str,

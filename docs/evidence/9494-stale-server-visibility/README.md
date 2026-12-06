@@ -175,10 +175,14 @@ mistaken for coverage of the fix.
    but no test here *spawns* `python -m tortoise.mcp_server`, connects over stdio and
    mutates `tortoise/sdk.py` under it. That needs a DB lane (every served tool that
    answers something touches the SDK), which this carve-out run does not have.
-2. **`mcp-status` needs `graphs:write` to read the stamp**, because `tortoise_health`
-   is `admin` risk. A scoped read-only key gets `server_code: null` + a fixable
-   reason; it is never greened. Making the stamp readable on a read-only key would
-   mean a new tool or a risk-class change — both barred by the 27/40 surface freeze.
+2. **`mcp-status` reads the stamp with a key carrying a graph data scope** —
+   `tortoise_health` is `risk="read"` in the registry (`writes=False`), so
+   `graphs:read` suffices (`graphs:write` satisfies it too). A key with NO graph
+   scope gets `server_code: null` plus the server's own refusal text and that
+   remedy; it is never greened. ⚠️ The first cut of this file claimed the stamp
+   needed `graphs:write`, and the PR's "barred by the surface freeze" reasoning
+   rested on the same false premise — corrected on review (`tool_registry.py`,
+   `risk="read"`, `writes=False`).
 3. **`code_freshness`'s own window** (import → first check, documented in its
    docstring by #9538) is unchanged and is not closed here.
 4. **The operator remediation #9494 records** (restarting shared servers) is still a

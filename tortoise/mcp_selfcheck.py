@@ -4157,10 +4157,18 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
 #: The tool whose payload IS the #9494 stamp. `tortoise_health` is the tool an
 #: agent (and the issue's own acceptance criteria) call first, so asking it is the
 #: cheapest question that can be answered about the PROCESS rather than the
-#: endpoint. It is `admin` risk in the registry, i.e. it needs `graphs:write`; a
-#: scoped read-only key is refused and that refusal is reported as NOT MEASURED —
-#: never as fresh.
+#: endpoint.
+#:
+#: ⛔ ITS RISK CLASS IS `read`, NOT `admin` — verified in `tool_registry.py`
+#: (`risk="read"`, `writes=False`), so `_enforce_mcp_tool_scope` needs only a graph
+#: data scope (`graphs:read`, which `graphs:write` also satisfies). The first cut of
+#: this comment claimed `admin`/`graphs:write` and the consequence was a remedy that
+#: told a read-only operator to over-provision — a wrong fixable third part is
+#: worse than none, because it is actionable and wrong (#10183).
 _SERVER_CODE_TOOL = "tortoise_health"
+
+#: The scope the stamp needs, named in the remedy. Read-only is enough.
+_SERVER_CODE_SCOPE = "graphs:read"
 
 #: Bounded so a status command cannot hang on a slow health probe. The tool's own
 #: budget is larger (it probes the graph); this bound exists so `mcp-status` fails
@@ -4169,11 +4177,21 @@ _SERVER_CODE_TOOL = "tortoise_health"
 _SERVER_CODE_TIMEOUT_S = 20.0
 
 
-def _server_code_fields(stamp: dict | None) -> dict:
-    """The `Verdict` fields for a measured (or unmeasured) served stamp."""
-    if isinstance(stamp, dict):
+def _server_code_fields(stamp: dict | str | None) -> dict:
+    """The `Verdict` fields for a measured (or unmeasured) served stamp.
+
+    ⛔ THE ONLY THING THAT COUNTS AS MEASURED IS A DICT CARRYING ``stale``. An
+    empty/short dict is NOT a stamp: accepting one let a payload of
+    ``{"result": {"server_code": {}}}`` produce ``server_code={}``, which
+    `line()` then rendered as a PLAIN GREEN with no clause at all — the exact
+    fail-open this command exists to remove (found in review, reproduced before
+    fixing).
+    """
+    if isinstance(stamp, dict) and "stale" in stamp:
         return {"server_code": stamp, "server_code_reason": ""}
-    reason = stamp if isinstance(stamp, str) else ""
+    reason = stamp if isinstance(stamp, str) and stamp else (
+        "the server answered without a usable `server_code` stamp — this is NOT "
+        "a fresh verdict")
     return {"server_code": None, "server_code_reason": reason}
 
 
@@ -4184,6 +4202,10 @@ def _stamp_from_payload(payload: object) -> dict | None:
     successful tool reply carries the same object in `_meta.tortoise.server_code`.
     Both are read, payload first: a server that predates the `_meta` arm still
     answers the payload.
+
+    All three branches apply the SAME test (a dict carrying ``stale``), because this
+    function serves UNKNOWN-SHAPED older servers — the branch that trusted a bare
+    dict was the one that could turn a shapeless payload into a green.
     """
     if not isinstance(payload, dict):
         return None
@@ -4191,9 +4213,31 @@ def _stamp_from_payload(payload: object) -> dict | None:
         if isinstance(candidate, dict) and "stale" in candidate:
             return candidate
     inner = payload.get("result")
-    if isinstance(inner, dict) and isinstance(inner.get("server_code"), dict):
-        return inner["server_code"]
+    if isinstance(inner, dict):
+        inner_stamp = inner.get("server_code")
+        if isinstance(inner_stamp, dict) and "stale" in inner_stamp:
+            return inner_stamp
     return None
+
+
+def _refusal_text(result) -> str:
+    """A refused call's OWN first line, bounded — the server's words, not ours.
+
+    `raise_on_error=False` means a tool-level refusal arrives as a RESULT with
+    `is_error`, not as an exception (`fastmcp/client/mixins/tools.py`:
+    ``if result.is_error and raise_on_error: raise ToolError(...)``). The first cut
+    of `_server_code_from` only caught exceptions, so every real refusal fell into
+    the "the server predates the measurement" branch — an honest-sounding reason
+    that was FALSE, with the server's own explanation thrown away (found in review;
+    the test passed only because its fake RAISED, a branch production cannot take
+    for a tool-level refusal).
+    """
+    for block in (getattr(result, "content", None) or []):
+        text = getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            first = text.strip().splitlines()[0]
+            return first if len(first) <= 200 else first[:199] + "…"
+    return "the call was refused and its message was empty"
 
 
 async def _server_code_from(client) -> dict | str | None:
@@ -4212,9 +4256,16 @@ async def _server_code_from(client) -> dict | str | None:
         return (f"`{_SERVER_CODE_TOOL}` did not answer within "
                 f"{_SERVER_CODE_TIMEOUT_S:.0f}s")
     except Exception as exc:
-        return (f"`{_SERVER_CODE_TOOL}` was refused or failed "
-                f"({type(exc).__name__}); a key without `graphs:write` cannot "
-                f"read it — re-run with one, or call `tortoise_health` yourself")
+        return (f"`{_SERVER_CODE_TOOL}` could not be called "
+                f"({type(exc).__name__}: {_first_line(exc)}) — re-run once the "
+                f"transport is healthy, or call `{_SERVER_CODE_TOOL}` yourself")
+    # ⛔ A REFUSAL IS A RESULT, NOT AN EXCEPTION. Cheap enough to check first, and
+    # the order is the point: reading the stamp before this branch is what turned
+    # "the key lacks a graph scope" into "the server predates the measurement".
+    if getattr(result, "is_error", False):
+        return (f"`{_SERVER_CODE_TOOL}` was refused: {_refusal_text(result)} — the "
+                f"stamp needs a key carrying a graph data scope "
+                f"(`{_SERVER_CODE_SCOPE}` is enough); re-run with one")
     meta = getattr(result, "meta", None) or {}
     tortoise_meta = meta.get("tortoise") if isinstance(meta, dict) else None
     if isinstance(tortoise_meta, dict):
@@ -4225,8 +4276,7 @@ async def _server_code_from(client) -> dict | str | None:
     if stamp is not None:
         return stamp
     return (f"`{_SERVER_CODE_TOOL}` answered without a `server_code` stamp — the "
-            f"server predates the measurement or refused the call; this is NOT a "
-            f"fresh verdict")
+            f"server predates the measurement; this is NOT a fresh verdict")
 
 
 @contextlib.contextmanager
