@@ -3606,7 +3606,14 @@ def search_graph(sdk, embed_list: dict, story: str, *,
          "point_query_groups": [[id, …], …]  # #14691: point ids per query, in
                                        # run order — the RENDER's round-robin
                                        # input (the `points` list stays the
-                                       # query-major union the classifier reads)
+                                       # query-major union the classifier reads).
+                                       # #15456: a FINAL group carries the ids
+                                       # the attachment traversal contributed, so
+                                       # those rows get a share of the render
+                                       # instead of falling to its remainder
+                                       # sweep (which an ordinary 2-query point
+                                       # leg never reaches). Present only when
+                                       # the leg added a row.
          "events": [{id, content, kind}], "queries_run": int,
          "query_coverage": {"derived"|"ran"|"failed": {leg: int}},
          "query_results": {"ran": [key], "failed": [key]}}
@@ -3626,11 +3633,18 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # worst place to have one (#5095 review A5).  ``point_query_groups`` (#14691)
     # is the same contract for the same reason: it is in the documented Returns
     # block, so it must exist here too, empty.
+    # #15456: ``structural_prior`` is the THIRD key under that same rule — the
+    # documented shape has to be indexable on the two EARLY exits (an
+    # unsearchable backend, a missing client), because those are exactly the
+    # paths where the traversal could not run and where a consumer reads
+    # ``["error"]`` to find out why. Zeroed is the honest value: the leg issued
+    # no query, so it found nothing and failed at nothing.
     empty = {"mode": mode, "degraded": True, "reason": None,
              "entities": [], "points": [], "events": [], "queries_run": 0,
              "point_query_groups": [],
              "query_coverage": {"derived": {}, "ran": {}, "failed": {}},
-             "query_results": {"ran": [], "failed": []}}
+             "query_results": {"ran": [], "failed": []},
+             "structural_prior": {"entities": 0, "rows": 0, "error": None}}
     if not _is_searchable_backend(mode, sdk):
         store = ("FalkorDBLite (embedded)"
                  if _sdk_backend_is_embedded(sdk) else repr(mode))
@@ -3806,10 +3820,25 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         sdk, _structural_prior_seeds(results, entity_labels),
         session_id=session_id)
     _present_point_ids = {str(pid) for pid in results["points"]}
+    _structural_ids: list[str] = []
     for _row in structural["rows"]:
         if _row["id"] in _present_point_ids:
             continue
         results["points"][_row["id"]] = _row
+        _structural_ids.append(_row["id"])
+    # #15456 / #14691: the traversal's rows are a FOURTH source of point rows, so
+    # they need their own round-robin group or the render starves them. They land
+    # in `points` but in NO group, and `_round_robin_points` only reaches an
+    # ungrouped row through its remainder sweep — which runs `if len(out) < cap`.
+    # The point leg now offers a full `_POINT_PRIOR_WINDOW` per query, so two
+    # queries fill the 40-row cap on their own: in the ordinary capture the sweep
+    # is never reached and an attached prior is in the candidate set the
+    # classifier adjudicates but absent from the prompt the gap reviewer reads.
+    # A group of their own makes them a SHARE of the render instead of the tail
+    # of it. Appended only when non-empty so no empty group appears in a run that
+    # traversed nothing.
+    if _structural_ids:
+        point_groups.append(_structural_ids)
     if degraded is not None:
         return {
             "mode": mode, "degraded": True, "reason": degraded,

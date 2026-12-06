@@ -290,3 +290,94 @@ def test_a_client_without_a_projection_is_inert(monkeypatch, live_backend):
     assert search["structural_prior"] == {"entities": 1, "rows": 0, "error": None}, (
         "a lightweight client holds no graph to traverse — the leg is inert, not "
         "broken, and says so by contributing no rows and no error")
+
+
+# ── 5. the documented shape is indexable on EVERY return path ──────────────
+
+
+@pytest.mark.parametrize("mode,sdk", [
+    # path 1: the backend is not searchable (embedded FalkorDBLite, no URI)
+    ("unsearchable", _SDK(_BrokenProjection())),
+    # path 2: there is no graph client at all
+    ("searchable", None),
+])
+def test_the_early_exits_still_carry_the_structural_prior_record(
+        monkeypatch, mode, sdk):
+    """#15456 / #5095 review A5 — a documented key must exist on EVERY return path.
+
+    The two EARLY exits (an unsearchable backend, a missing client) return the
+    ``empty`` shape before any query runs, and both omit the traversal entirely.
+    They are exactly the paths where a consumer reads ``search["structural_prior"]
+    ["error"]`` to learn WHY no traversal happened — the fail-open contract exists
+    for the unresolved case, so a KeyError there is the one place it must not be.
+    The file states the rule 20 lines above ``empty`` for ``query_coverage`` /
+    ``query_results``; ``structural_prior`` is the third key under it.
+
+    FALSIFIER — value: whether the key is in the returned dict at all. Delete the
+    ``structural_prior`` line from ``empty`` and BOTH params raise
+    ``KeyError: 'structural_prior'``.
+    """
+    if mode == "unsearchable":
+        monkeypatch.setattr(v2, "_is_searchable_backend", lambda m, s=None: False)
+        monkeypatch.setattr(v2, "resolve_backend_mode", lambda: "embedded")
+    else:
+        monkeypatch.setattr(v2, "_is_searchable_backend", lambda m, s=None: True)
+        monkeypatch.setattr(v2, "resolve_backend_mode", lambda: "real")
+
+    search = v2.search_graph(sdk, {"entities": [{"name": "Acme"}]}, "")
+
+    assert search["degraded"] is True, "both of these are early exits"
+    assert search["reason"], "the early exit states why it did not search"
+    assert search["structural_prior"] == {"entities": 0, "rows": 0, "error": None}, (
+        "an early exit ran no traversal: it reports zero seeds, zero rows and NO "
+        "error — but the key must be there to be read")
+    # and the render must not choke on the shape either.
+    assert v2._render_search_results(search)
+
+
+# ── 6. the traversal's rows reach the S4 prompt, not just the classifier ───
+
+
+def test_a_traversed_prior_is_rendered_even_when_the_point_groups_fill_the_cap(
+        monkeypatch, live_backend, graph):
+    """#15456 / #14691 — a row the run CONSIDERED must not vanish from the prompt.
+
+    The traversal's rows land in ``points`` but in no ``point_query_groups``
+    entry, and the render walks those groups round-robin. It has a remainder
+    sweep for ungrouped rows, but that sweep runs only ``if len(out) < cap`` —
+    and the point leg now offers a FULL ``_POINT_PRIOR_WINDOW`` (40) per query,
+    so two queries fill the 40-row cap on their own. In the ordinary capture the
+    sweep is therefore never reached and an attached prior is adjudicated by the
+    classifier while being absent from the gap reviewer's prompt, with no note
+    saying so. Giving the traversal its own group makes it a SHARE of the render.
+
+    FALSIFIER — value: whether the attached claim's id appears in the rendered
+    text. Drop the ``point_groups.append(_structural_ids)`` and the row is
+    present in ``search["points"]`` (the classifier's set) but missing from
+    ``_render_search_results`` — the subset becomes silent.
+    """
+    acme = graph.entity("Object", "Acme", "company")
+    attached = graph.claim("Acme deploy takes 10 minutes.", attached_to=acme)
+
+    # Two point queries' worth of BLIND FTS rows (40 each, ids distinct from the
+    # attached claim), so the round-robin groups alone fill the 40-row cap.
+    filler = [{"id": f"{graph.tag}-f{i}", "content": f"filler claim {i}",
+               "kind": "statement"} for i in range(v2._POINT_PRIOR_WINDOW)]
+    _install_fts(monkeypatch,
+                 entities=[{"id": acme, "name": "Acme", "kind": "company"}],
+                 points=filler)
+
+    search = v2.search_graph(
+        _SDK(graph.proj),
+        {"entities": [{"name": "Acme"}],
+         "points": [{"content": "alpha claim"}, {"content": "beta claim"}]}, "")
+
+    assert attached in _point_ids(search), "the attached prior is in the classifier's set"
+    assert len(search["point_query_groups"]) >= 3, (
+        "the traversal contributes its own render group: "
+        f"{search['point_query_groups']!r}")
+    rendered = v2._render_search_results(search)
+    assert f"- {attached} |" in rendered, (
+        "a traversed prior must be VISIBLE to the S4 gap reviewer, not only to "
+        "the classifier — otherwise the prompt omits a row the run considered "
+        "and nothing says so.\n" + rendered)
