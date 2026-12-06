@@ -6068,7 +6068,9 @@ _EPIC_CITE_DOCS = {
     # `03-test-design.md`, and a row resolves only against the `doc_label` it names, so they
     # cannot read this document — citing them as coverage is how a dropped row goes unseen),
     # and the last four (`capstone_run.py:1186`, `:1194`, `EXTRACTOR-V4-ARCHITECTURE.md:1400`,
-    # `:1418`) on the two source keys registered just below. ⛔ THE POPULATION IS NINE, NOT
+    # `:1418`) on the two source keys `_EPIC_CITE_SOURCES` carried just below this table — that
+    # registry was DELETED in #15439 (it had no reader once its arm went), so those four now
+    # resolve through no key at all and this clause is history, not a live registration. ⛔ THE POPULATION IS NINE, NOT
     # SEVEN: the first two cuts each miscounted it, and the two numbers they left out were
     # exactly the shape this PR exists to close (mutating `:1194` or `:1418` alone left the file
     # GREEN until they were pinned — a collected count that moves with every row added above
@@ -11865,8 +11867,10 @@ def test_the_probes_cross_file_cites_resolve_to_the_symbols_they_name():
 #: ⛔ WHY THEY ARE NOT `_D5_CURRENT_CLAIMS` ENTRIES (that tuple was CUT in the B4 cut): it carried ONE named `n` per
 #: entry, and each of these clauses asserts TWO numbers in one sentence, so a per-entry row
 #: could grade at most half of it — and a half-graded pair is exactly the state that let both
-#: of these ship unread. Each entry is (label, a pattern naming `a` and `b`, the
-#: registered source key, the fragment `a`'s line must carry, the fragment `b`'s): the
+#: of these ship unread. Each entry WAS (label, a pattern naming `a` and `b`, a
+#: registered source key, the fragment `a`'s line must carry, the fragment `b`'s) — the
+#: pair-clause table those entries belonged to was CUT in the B4 cut and its registry went in
+#: #15439, so this shape is history rather than a live entry:
 #: number and the anchor it denotes are read by the same regex, so a re-point that moves one
 #: number onto the other's slot reds here instead of passing.
 #:
