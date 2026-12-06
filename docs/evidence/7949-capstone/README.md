@@ -1198,13 +1198,15 @@ this bundle's probes now drive the private `sdk._capture_session`) →
 `sdk._extract_session_v2` (`sdk.py:21275`; called at `:20151`) →
 `extractor_v2.extract_session_v2` (`extractor_v2.py:15480`), which calls, in one pass.
 
-📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds is
-re-derived from the tree at the head it is stamped at and is paired with the symbol it names —
-plus a short quote for the `sdk.py` cites — so a number that stops resolving is self-detecting:
-**the symbol is authoritative and the line is a convenience**. Where a cite cannot be pinned
-without drift it is symbol-only on purpose. (`tests/test_7949_capstone_measure.py` pins the cite
-each cause string and the composition line carry, so one cannot be dropped silently; the
-number's resolution is checked against the tree when it is re-derived.)
+📌 **Cite convention for this bundle's own cites.** Every `file:line` THIS bundle adds WAS
+re-derived from the tree at the head it was stamped at, paired with the symbol it names — plus a
+short quote for the `sdk.py` cites. ⛔ NOTHING RE-CHECKS THESE LINE NUMBERS NOW: the sweep that resolved them
+was DELETED 2026-12-06 with the rest of the line-number pins (`AGENTS.md`: a pin on an absolute
+line number measures the artifact about the product). So **the symbol is authoritative and the
+line is a convenience that may be stale**; where a cite could not be pinned without drift it was
+written symbol-only. (`tests/test_7949_capstone_measure.py` still pins the cite each cause string
+carries — a pin on the EMITTER, not on these numbers — and a line number here resolves only when
+a reader greps the symbol at the head they care about.)
 
 ⚠️ **What the sweep could and could not read.** `test_the_bundles_cites_resolve_where_the_bundle_says_
 they_do` resolved a cite that NAMES ITS FILE (`extractor_v2.py` plus a line number), because only a
